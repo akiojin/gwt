@@ -140,8 +140,12 @@ export class TerminalScreen {
     this.line.onfocus = () => this.shown && !this.justCame() && this.keep();
     this.line.oninput = () => {
       this.keep();
+      if (!this.shown) return;
       this.kept.lines.set(this.shown, this.line.value);
+      if (this.pane()) this.kept.names.set(this.shown, this.nameOf(this.pane()));
       this.problem.hidden = true;
+      // Nothing is left to say to one that ended.
+      if (!this.line.value && ENDED.includes(this.pane()?.status)) this.project(this.tab);
     };
     const send = element("button", { className: "primary", type: "submit" }, "Send");
     const form = element("form", { className: "typing" }, this.line, send);
@@ -166,7 +170,8 @@ export class TerminalScreen {
     });
     root.replaceChildren(
       this.view,
-      element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), this.problem, form),
+      ...(atDesk ? [this.problem] : []),
+      element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), ...(atDesk ? [] : [this.problem]), form),
     );
     this.latest = element("button", { type: "button", className: "latest", hidden: true }, "↓ Latest");
     this.latest.onclick = () => {
@@ -218,6 +223,10 @@ export class TerminalScreen {
     if (this.shown && !this.away && !this.justCame() && this.isUnsure?.()) {
       this.held.push({ id: this.shown, data, line });
       return true;
+    }
+    if (this.isStrange && !line && this.shown && !this.away) {
+      this.say(`${this.pane() ? this.nameOf(this.pane()) : "Another terminal"} is shown now. Press it first, then your keys go there.`);
+      return false;
     }
     if (!this.takesKeys()) {
       if (!this.shown || !this.justCame()) this.refused?.();
@@ -365,6 +374,7 @@ export class TerminalScreen {
     } else if (event.kind === "terminal_snapshot") {
       pane.parts = [pane.grid, fromBase64(event.data_base64)];
       pane.seen = !isBlank(pane.parts[1]);
+      pane.came = true;
       pane.size = 0;
       if (event.id === this.shown) this.drawSoon();
       else if (this.shown && !this.picked && this.isEmpty(this.shown)) this.look();
@@ -433,11 +443,15 @@ export class TerminalScreen {
     this.tab = tab;
     const pm = this.pmOf?.() ?? { now: null, earlier: [] };
     const all = tab.workspace.windows.filter(({ preset }) => TERMINALS.includes(preset));
-    const running = all.filter(({ id, status }) => !ENDED.includes(status) && !(pm.now && pm.earlier.includes(id)));
+    const live = all.filter(({ status }) => !ENDED.includes(status));
+    // The one before goes once the PM's new terminal is in the list.
+    const isReplaced = live.some(({ id }) => id === pm.now);
+    const running = live.filter(({ id }) => !(isReplaced && pm.earlier.includes(id)));
     const isRunning = id => running.some(pane => pane.id === id);
     const isFirst = pane => pane.id === pm.now;
-    const left = this.panes.map(pane => all.find(({ id }) => id === pane.id) ?? { ...pane, status: "stopped" })
-      .filter(({ id }) => !isRunning(id) && this.hasWords(id));
+    const left = [...new Set([...this.kept.lines.keys(), ...this.held.map(({ id }) => id)])]
+      .filter(id => !isRunning(id) && this.hasWords(id))
+      .map(id => all.find(pane => pane.id === id) ?? { preset: "agent", title: this.kept.names.get(id) ?? "A terminal", ...this.panes.find(pane => pane.id === id), id, status: "stopped" });
     const was = this.pane() && { id: this.shown, name: this.nameOf(this.pane()), wasPm: this.shown === this.wasPm };
     this.panes = [...running.filter(isFirst), ...running.filter(pane => !isFirst(pane)), ...left];
     const known = new Set(this.panes.map(pane => pane.id));
@@ -448,19 +462,34 @@ export class TerminalScreen {
     }
     this.choose.replaceChildren(...this.panes.map(pane =>
       new Option(`${this.nameOf(pane)}${isRunning(pane.id) ? "" : " (ended)"}`, pane.id, false, pane.id === this.shown)));
-    this.choose.hidden = this.panes.length < 2;
+    this.choose.hidden = this.panes.length < 2 && !this.waitsForPm;
     this.wasPm = pm.now;
     // Whoever did not choose one here sees the PM's, once it is known.
+    if (isRunning(this.wanted)) return this.pick(this.wanted);
+    if (isRunning(pm.now)) this.waitsForPm = false;
+    else if (this.waitsForPm) return;
     const isTheirs = this.picked || this.shown === pm.now || !isRunning(pm.now) || this.hasWords(this.shown);
     if (known.has(this.shown) && isTheirs) return;
     // Nobody chose the one that takes the place of a closed one.
     if (this.shown || !known.has(this.kept.terminal)) this.leave();
     if (this.shown) this.cameAt = performance.now();
+    // Nothing that is meant for the PM may go to an agent: until the PM is there
+    // again, only the person chooses another one.
+    const isLost = Boolean(was) && !known.has(was.id) && (was.wasPm || was.name === "PM") && !isRunning(pm.now);
+    if (isLost) {
+      this.waitsForPm = true;
+      this.picked = false;
+      this.show(null);
+      this.choose.hidden = !this.panes.length;
+      return this.note("The PM's terminal has ended. It is shown here again once the PM runs.");
+    }
     const latest = [...running].sort((a, b) => b.z_index - a.z_index)[0];
     const chosen = known.has(this.kept.terminal) && this.kept.picked === this.kept.terminal;
     const before = known.has(this.kept.terminal) ? this.kept.terminal : null;
     this.picked = chosen;
     this.show(chosen ? before : isRunning(pm.now) ? pm.now : before ?? latest?.id ?? null);
+    // Keys that were meant for the one before do not reach this one.
+    this.isStrange = Boolean(was) && !known.has(was.id);
     if (!this.shown) this.note(`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
     if (was && !known.has(was.id) && was.name !== "PM" && !was.wasPm) this.say(`${was.name} has ended.${this.shown && this.shown === pm.now ? " This is the PM's terminal." : ""}`);
   }
@@ -483,10 +512,17 @@ export class TerminalScreen {
   }
 
   /// The person's own choice. It stays, also while it has nothing to show.
+  /// Answers whether that terminal is there.
   pick(id) {
-    if (this.tab && !this.panes.some(pane => pane.id === id)) return this.say("That terminal has ended, so it is not here any more.");
+    if (this.tab && !this.panes.some(pane => pane.id === id)) {
+      this.wanted = id;
+      this.say("That terminal does not run now. It opens here if it starts again.");
+      return false;
+    }
+    this.waitsForPm = false;
     this.show(id);
     this.keep();
+    return true;
   }
 
   justCame() {
@@ -496,6 +532,8 @@ export class TerminalScreen {
   /// The person writes here or chose it: nothing takes its place by itself.
   keep() {
     this.picked = true;
+    this.isStrange = false;
+    this.wanted = null;
     this.kept.picked = this.shown;
   }
 
@@ -512,6 +550,11 @@ export class TerminalScreen {
     this.looking = setTimeout(() => {
       this.looking = null;
       if (!this.shown || !this.isEmpty(this.shown)) return;
+      // On a slow network its screen may still be on the way.
+      if (!this.paneOf(this.shown).came && (this.waited += 1) < 6) {
+        this.note("Loading this terminal…");
+        return this.look();
+      }
       const isPm = this.shown === this.pmOf?.().now;
       const other = !this.picked && !isPm && [...this.panes].sort((a, b) => b.z_index - a.z_index).find(({ id }) => !this.isEmpty(id));
       if (other) {
@@ -536,9 +579,11 @@ export class TerminalScreen {
     }
     clearTimeout(this.looking);
     this.looking = null;
+    this.waited = 0;
     this.shown = id;
     if (id) this.kept.terminal = id;
     this.choose.value = id ?? "";
+    this.onShow?.();
     const words = this.kept.lines.get(id) ?? "";
     if (words !== this.line.value || !id) {
       endConversion(this.line);

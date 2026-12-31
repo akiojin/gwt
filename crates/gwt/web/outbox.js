@@ -110,7 +110,10 @@ export class Outbox {
   /// of gwt says so: another one does not know what the one before it was given.
   receive(messages, run) {
     this.run = run;
-    for (const item of [...this.items]) {
+    // Without names the same words can stand for two of them: then it is the one
+    // that is on its way, before one that was said not to have gone.
+    const rank = ({ state, sure }) => (state !== "not" ? 0 : sure ? 2 : 1);
+    for (const item of [...this.items].sort((one, other) => rank(one) - rank(other))) {
       if (item.asked && item.run === undefined) item.run = run;
       const there = messages.find(({ id, pm, name, text }) =>
         name ? name === item.name : !pm && item.asked && !item.known.has(id) && !this.found.has(id) && isText(text, item));

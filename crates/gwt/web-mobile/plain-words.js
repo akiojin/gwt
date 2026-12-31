@@ -2,7 +2,7 @@
 // (markdown-tree.js). A question comes as plain text, and an earlier gwt sends
 // everything so. Only what a PM uses is known here; the rest stays as it is.
 
-const MARKS = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g;
+const MARKS = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^[\]\n]+)\]\((https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g;
 
 /// One line of words.
 export function wordsOf(text) {
@@ -37,7 +37,7 @@ export function treeOf(text) {
   };
   for (let at = 0; at < lines.length; at += 1) {
     const line = lines[at];
-    const [, language] = line.match(/^\s*```(\S*)/) ?? [];
+    const [, language] = line.match(/^\s*```([^`\s]*)[^`]*$/) ?? [];
     const [, marks, title] = line.match(/^(#{1,6})\s+(.*)$/) ?? [];
     const [item, number, words] = line.match(ITEM) ?? [];
     if (language !== undefined) {

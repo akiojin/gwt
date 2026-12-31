@@ -605,6 +605,8 @@ export class Connection {
     this.prove = prove;
     this.sequence = 0n;
     this.partial = null;
+    /// When anything came last.
+    this.heardAt = performance.now();
     this.onEvent = () => {};
     this.onEnd = () => {};
     /// Whether nothing arrives for now, though the connection may come back.
@@ -658,6 +660,7 @@ export class Connection {
   }
 
   receive(text) {
+    this.heardAt = performance.now();
     let event;
     try {
       const frame = JSON.parse(text);
@@ -707,6 +710,12 @@ export class Connection {
   /// Give one pane this phone's size. A PC that cannot do it does nothing.
   size(window, { cols, rows }) {
     this.send({ type: "terminal_size", window, cols, rows });
+  }
+
+  /// Of the terminals only this one is on the screen, or none is. An earlier
+  /// gwt does not know this, and sends what is in all of them.
+  watch(window) {
+    this.send({ type: "terminal_watch", window });
   }
 
   resync() {

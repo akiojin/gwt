@@ -75,13 +75,7 @@ pub fn build_mobile_snapshot(
         .iter()
         // gwt's own screens, such as Settings, are for the computer alone.
         .filter(|pane| pane.preset.requires_process() && allows_pane(&pane.id))
-        // One that ended has nothing to read there and takes no input.
-        .filter(|pane| {
-            !matches!(
-                pane.status,
-                WindowState::Stopped | WindowState::Error | WindowState::Interrupted
-            )
-        })
+        .filter(|pane| !is_over(pane.status))
         .cloned()
         .map(|mut pane| {
             pane.placement = WindowPlacement::Surface;
@@ -118,6 +112,15 @@ pub fn build_mobile_snapshot(
             recent_projects: Vec::new(),
         },
     })
+}
+
+/// Whether the program of a terminal ended. A phone has no use for such a one:
+/// there is nothing to read, and it takes no input.
+pub fn is_over(status: WindowState) -> bool {
+    matches!(
+        status,
+        WindowState::Stopped | WindowState::Error | WindowState::Interrupted
+    )
 }
 
 /// Check whether the event is eligible for mobile delivery. The caller supplies
@@ -577,6 +580,9 @@ pub struct MobileReadPump {
     sized: HashMap<String, Option<(u16, u16)>>,
     next_snapshot: u64,
     repair_panes: Vec<String>,
+    /// The one terminal that the page shows, if any, once it says so. An
+    /// earlier page does not, and gets them all.
+    watched: Option<Option<String>>,
     /// The computer's own screens. Everything else goes before them.
     screen: ScreenLane,
 }
@@ -600,6 +606,7 @@ impl MobileReadPump {
             sized: HashMap::new(),
             next_snapshot: 0,
             repair_panes: Vec::new(),
+            watched: None,
             screen: ScreenLane::default(),
         }
     }
@@ -617,6 +624,8 @@ impl MobileReadPump {
         mut now: impl FnMut() -> u64,
         allows_pane: impl Fn(&str) -> bool,
     ) -> Result<MobileReadPumpStatus, MobileReadSendError> {
+        let watched = self.watched.clone();
+        let shows_pane = |pane: &str| allows_pane(pane) && watches(&watched, pane);
         loop {
             if let Some((delivery, index)) = &mut self.pending {
                 match delivery.try_send_frame(
@@ -679,7 +688,7 @@ impl MobileReadPump {
                 continue;
             }
             for pane in repair_panes {
-                if allows_pane(&pane) && !self.repair_panes.contains(&pane) {
+                if shows_pane(&pane) && !self.repair_panes.contains(&pane) {
                     self.repair_panes.push(pane);
                 }
             }
@@ -706,7 +715,7 @@ impl MobileReadPump {
                 source_project.as_deref(),
                 &snapshot_id,
                 &self.project,
-                &allows_pane,
+                &shows_pane,
             ) {
                 self.pending = Some((delivery, 0));
             }
@@ -715,12 +724,12 @@ impl MobileReadPump {
 
     /// Replace the waiting Project projection, unless the phone has the same
     /// one. A tab of another Project, or one too large to send, is ignored.
-    /// True when it names a terminal that the one before did not.
+    /// The terminals it names and the one before did not.
     fn push_projection(
         &mut self,
         tab: &ProjectTabView,
         allows_pane: impl Fn(&str) -> bool,
-    ) -> bool {
+    ) -> Vec<String> {
         let shown = build_mobile_snapshot(
             env!("CARGO_PKG_VERSION"),
             tab,
@@ -730,7 +739,7 @@ impl MobileReadPump {
         )
         .and_then(|event| serde_json::to_string(&event).ok());
         if shown.is_none() || shown == self.sent_projection {
-            return false;
+            return Vec::new();
         }
         let snapshot_id = format!("project-{}", self.next_snapshot);
         self.next_snapshot += 1;
@@ -742,9 +751,11 @@ impl MobileReadPump {
             &self.project,
             allows_pane,
         ) {
-            let mut opened = false;
+            let mut opened = Vec::new();
             for pane in &delivery.pane_ids {
-                opened |= !self.sized.contains_key(pane);
+                if !self.sized.contains_key(pane) && watches(&self.watched, pane) {
+                    opened.push(pane.clone());
+                }
                 self.sized.entry(pane.clone()).or_default();
             }
             self.sized
@@ -753,7 +764,22 @@ impl MobileReadPump {
             self.sent_projection = shown;
             return opened;
         }
-        false
+        Vec::new()
+    }
+
+    /// The page shows this terminal from now on, or none.
+    fn watch(&mut self, window: Option<String>) {
+        self.watched = Some(window);
+        let watched = &self.watched;
+        self.repair_panes.retain(|pane| watches(watched, pane));
+        // The rest of a long screen that nobody looks at only holds up others.
+        let is_left = |delivery: &MobileReadDelivery| {
+            delivery.frame_count() > 1
+                && matches!(delivery.pane_ids.as_slice(), [pane] if !watches(watched, pane))
+        };
+        if self.pending.as_ref().is_some_and(|(one, _)| is_left(one)) {
+            self.pending = None;
+        }
     }
 
     /// Replace the waiting view, unless the phone has the same one.
@@ -936,6 +962,10 @@ pub enum MobileCommand {
     Terminals {
         on: bool,
     },
+    /// The page shows this one terminal, or none of them.
+    TerminalWatch {
+        window: Option<String>,
+    },
     ProjectAsk {
         id: u64,
         ask: MobileAsk,
@@ -994,6 +1024,10 @@ enum WireCommand {
     ProjectOpen {},
     Terminals {
         on: bool,
+    },
+    TerminalWatch {
+        #[serde(default)]
+        window: Option<String>,
     },
     ProjectAsk {
         id: u64,
@@ -1056,6 +1090,7 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
         WireCommand::SnapshotResync {} => Ok(MobileCommand::SnapshotResync),
         WireCommand::ProjectOpen {} => Ok(MobileCommand::ProjectOpen),
         WireCommand::Terminals { on } => Ok(MobileCommand::Terminals { on }),
+        WireCommand::TerminalWatch { window } => Ok(MobileCommand::TerminalWatch { window }),
         WireCommand::ProjectAsk { id, ask } => Ok(MobileCommand::ProjectAsk { id, ask }),
         WireCommand::TerminalInput {
             window,
@@ -1116,6 +1151,10 @@ pub enum MobileInbound {
     /// Send the terminals from now on, or not.
     Terminals {
         on: bool,
+    },
+    /// Of the terminals send only what is in this one from now on.
+    TerminalWatch {
+        window: Option<String>,
     },
     /// Hand to the runtime, which repeats the authorization check.
     ProjectAsk(Box<MobileAskRequest>),
@@ -1200,6 +1239,9 @@ pub fn admit_command(
                 MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
                 MobileCommand::ProjectOpen => Some(MobileInbound::ProjectOpen),
                 MobileCommand::Terminals { on } => Some(MobileInbound::Terminals { on }),
+                MobileCommand::TerminalWatch { window } => Some(MobileInbound::TerminalWatch {
+                    window: window.filter(|window| allows_pane(window)),
+                }),
                 MobileCommand::ProjectAsk { id, ask } => {
                     Some(MobileInbound::ProjectAsk(Box::new(MobileAskRequest {
                         access: access(),
@@ -1322,6 +1364,30 @@ pub enum MobileSessionEnd {
     TooMuchInput,
 }
 
+/// Whether the page shows this terminal, as far as it said so.
+fn watches(watched: &Option<Option<String>>, pane: &str) -> bool {
+    watched
+        .as_ref()
+        .is_none_or(|window| window.as_deref() == Some(pane))
+}
+
+/// Whose screens a phone needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MobileScreens {
+    All,
+    /// Those of these terminals, or none.
+    Of(Vec<String>),
+}
+
+impl MobileScreens {
+    pub fn has(&self, pane: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Of(panes) => panes.iter().any(|one| one == pane),
+        }
+    }
+}
+
 /// A mobile client that needs the Project's current tab. The runtime replies
 /// with it and, when `screens` is set, queues a terminal snapshot of each pane.
 /// It names no authority; the session checks what it may send.
@@ -1329,7 +1395,7 @@ pub enum MobileSessionEnd {
 pub struct MobileResync {
     pub client_id: String,
     pub project: ProjectKey,
-    pub screens: bool,
+    pub screens: MobileScreens,
     pub reply: mpsc::Sender<ProjectTabView>,
 }
 
@@ -1938,8 +2004,9 @@ async fn run_session(
     let mut datagram = vec![0; DATAGRAM_BYTES];
     let (tabs, mut projected) = mpsc::channel(1);
     let mut resync = false;
+    let mut repair: Vec<String> = Vec::new();
     let mut first_word = Some(Instant::now() + FIRST_WORD);
-    let mut with_screens = false;
+    let mut on_their_way = MobileScreens::Of(Vec::new());
     let mut resynced_at = None;
     let mut renewal: Option<(String, Instant)> = None;
     let places = Arc::new(Semaphore::new(INPUTS_AT_ONCE));
@@ -1977,24 +2044,34 @@ async fn run_session(
             resync = !pump.quiet;
         }
         if let Some(tab) = projected.try_recv().ok().filter(|_| !pump.quiet) {
-            resync |= pump.push_projection(&tab, &allows_pane) && !with_screens;
+            let opened = pump.push_projection(&tab, &allows_pane).into_iter();
+            repair.extend(opened.filter(|pane| !on_their_way.has(pane)));
         }
         pump.push_grids(|pane| hub.pane_grid(project, pane));
-        resync |= !pump.take_repair_panes().is_empty();
+        // Only what is missing: all the others once more would hold up the
+        // same slow link, and then more goes missing.
+        repair.extend(pump.take_repair_panes());
         // A phone or a slow link must not make the runtime project endlessly.
-        if (resync || pump.outdated)
+        if (resync || pump.outdated || !repair.is_empty())
             && resynced_at.is_none_or(|at: Instant| at.elapsed() >= RESYNC_INTERVAL)
         {
-            with_screens = std::mem::take(&mut resync);
+            let all = std::mem::take(&mut resync);
+            let missing = std::mem::take(&mut repair);
             pump.outdated = false;
-            if with_screens {
+            let screens = match &pump.watched {
+                _ if !all => MobileScreens::Of(missing),
+                None => MobileScreens::All,
+                Some(window) => MobileScreens::Of(window.iter().cloned().collect()),
+            };
+            on_their_way = screens.clone();
+            if all {
                 pump.sent_projection = None;
             }
             resynced_at = Some(Instant::now());
             request_resync(MobileResync {
                 client_id: client_id.to_owned(),
                 project: project.clone(),
-                screens: with_screens,
+                screens,
                 reply: tabs.clone(),
             });
         }
@@ -2073,6 +2150,14 @@ async fn run_session(
                             pump.show_terminals(on);
                             first_word = None;
                             resync = on;
+                        }
+                        Ok(MobileInbound::TerminalWatch { window }) => {
+                            repair.clear();
+                            pump.watch(window);
+                            first_word = None;
+                            // Its screen now, and the list of all in any case.
+                            resync = !pump.quiet;
+                            resynced_at = None;
                         }
                         Ok(MobileInbound::ProjectOpen) => {
                             // A page that shows terminals starts with this.
@@ -2189,7 +2274,8 @@ async fn run_session(
             _ = pump.screen.wait() => {}
             Some(tab) = projected.recv() => {
                 if !pump.quiet {
-                    resync |= pump.push_projection(&tab, &allows_pane) && !with_screens;
+                    let opened = pump.push_projection(&tab, &allows_pane).into_iter();
+                    repair.extend(opened.filter(|pane| !on_their_way.has(pane)));
                 }
             }
             received = async { view.as_mut().expect("a view is awaited").recv().await }, if view.is_some() => {
@@ -2214,7 +2300,7 @@ mod tests {
     };
     use crate::{
         mobile_host::transport::MAX_FRAME_BYTES,
-        persistence::{default_workspace_state, ProjectKind, WindowPlacement},
+        persistence::{default_workspace_state, ProjectKind, WindowPlacement, WindowState},
         project_runtime::agent_dispatch::collect_running_agents,
         project_transport::{ClientHub, ClientScope, DrainStep, OutboundEvent},
         protocol::{

@@ -2316,18 +2316,21 @@ const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
 const BARE_ADDRESS = /(?<![\w/])(https?:\/\/(?:[\w\-.~:/?#[\]@!$&'*+,;=%]|\([\w\-.~:/?#@!$&'*+,;=%]*\))*(?:[\w/~#=&%+-]|\([\w\-.~:/?#@!$&'*+,;=%]*\)))/i;
 const link = (href, h, ...words2) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...words2);
 function inlines(nodes, h, inLink = false) {
-  return (nodes || []).map((node) => inline(node, h, inLink)).flat().filter((child) => child !== null);
+  return (nodes || []).map((node, index) => inline(node, h, inLink, nodes[index + 1])).flat().filter((child) => child !== null);
 }
-function words(text, h, inLink) {
+const MARKED = ["strong", "emphasis", "strikethrough"];
+const goesOn = (part, rest, next) => rest ? part.endsWith("/") && /^[\p{Script=Han}\p{Script=Katakana}]/u.test(rest) : MARKED.includes(next?.type);
+function words(text, h, inLink, next) {
   if (inLink) return text;
+  const plain = (part) => h.text && part ? h.text(part) : part;
   return text.split(BARE_ADDRESS).map(
-    (part, index) => index % 2 ? link(part, h, part) : h.text && part ? h.text(part) : part
+    (part, index, all) => index % 2 && !goesOn(part, all[index + 1], next) ? link(part, h, part) : plain(part)
   ).filter((part, _, all) => part !== "" || all.length === 1);
 }
-function inline(node, h, inLink) {
+function inline(node, h, inLink, next) {
   switch (node?.type) {
     case "text":
-      return words(node.text ?? "", h, inLink);
+      return words(node.text ?? "", h, inLink, next);
     case "code":
       return h("code", null, node.text ?? "");
     case "strong":

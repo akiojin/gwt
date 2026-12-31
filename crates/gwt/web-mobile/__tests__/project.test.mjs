@@ -263,6 +263,22 @@ test("one that was refused and is read goes from what waits here", async () => {
   assert.deepEqual(own(screen), [{ text: "Go on", sign: "Read", note: null, ways: [] }]);
 });
 
+// mobile-remote-access FR-062
+test("what did not change in the talk is not drawn again", () => {
+  const messages = [{ id: "m1", pm: true, text: "One", at: at(9) }, mine("Two", "arrived", "n2"), { id: "m3", pm: true, text: "Three", at: at(10) }];
+  const { screen } = open({ view: view({ ...quiet, messages }) });
+  const drawn = () => [...screen.said.childNodes];
+  const before = drawn();
+  screen.receive(view({ ...quiet, messages: structuredClone(messages) }));
+  screen.sees([{ id: "w", title: "x", status: "running" }]);
+  assert.ok(drawn().every((node, index) => node === before[index]) && drawn().length === 3);
+  screen.receive(view({ ...quiet, messages: [messages[0], { ...messages[1], sent: "read" }, messages[2], { id: "m4", pm: true, text: "Four", at: at(11) }] }));
+  const after = drawn();
+  assert.deepEqual(after.map(node => before.includes(node)), [true, false, true, false]);
+  assert.deepEqual(after.map(node => node.querySelector(".words").textContent), ["PM: One", "You: Two", "PM: Three", "PM: Four"]);
+  assert.equal(screen.once.size, 4, "what is gone is not kept");
+});
+
 // mobile-remote-access FR-058, AC-063
 test("links and tables are drawn, also from the plain words of an earlier gwt", () => {
   const guide = "https://github.com/akiojin/gwt/blob/develop/docs/phone-connection.ja.md#できること";

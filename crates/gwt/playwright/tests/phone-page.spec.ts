@@ -160,6 +160,7 @@ async function serveKnown(page: Page, atDesk = false) {
         if (phone.connect === "ended") throw new LinkFailure("ended");
         const channel = { readyState: "open", send: text => phone.sent.push(JSON.parse(text)), close() {} };
         const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
+        phone.peer = peer;
         phone.turn = state => {
           peer.connectionState = state;
           peer.dispatchEvent(new Event("connectionstatechange"));
@@ -374,6 +375,27 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await turn("failed");
   await expect(page.getByRole("heading", { name: "This phone’s access has ended" })).toBeVisible();
   await expect(rowsText).toHaveCount(0);
+});
+
+// mobile-remote-access FR-062, AC-067
+test("a connection that died without a word is noticed and made anew by itself", async ({ page }) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  const asked = await page.evaluate(() => (window as any).phone.sent.filter(({ type }: any) => /^terminal_watch$|^project_open$/.test(type)));
+  expect(asked[0].type, "only what is on the screen is sent, from the start").toBe("terminal_watch");
+  expect(asked.filter(({ type }: any) => type === "terminal_watch").at(-1)).toEqual({ type: "terminal_watch", window: "w1" });
+
+  // The browser goes on saying "connected", and not one byte arrives.
+  await page.evaluate(() => {
+    const still = new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: 5 }]]);
+    (window as any).phone.peer.getStats = async () => still;
+  });
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeVisible({ timeout: 12_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).phone.connects), { timeout: 12_000 }).toBe(2);
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeHidden();
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
 });
 
 // mobile-remote-access FR-042, AC-042

@@ -21,25 +21,36 @@ const link = (href, h, ...words) =>
 
 function inlines(nodes, h, inLink = false) {
   return (nodes || [])
-    .map((node) => inline(node, h, inLink))
+    .map((node, index) => inline(node, h, inLink, nodes[index + 1]))
     .flat()
     .filter((child) => child !== null);
 }
 
-function words(text, h, inLink) {
+// Whether the address goes on in what follows it, so that its first part alone
+// would open another page: "…/wiki/京都", or "__init__" that was read as bold.
+const MARKED = ["strong", "emphasis", "strikethrough"];
+const goesOn = (part, rest, next) =>
+  rest
+    ? part.endsWith("/") && /^[\p{Script=Han}\p{Script=Katakana}]/u.test(rest)
+    : MARKED.includes(next?.type);
+
+function words(text, h, inLink, next) {
   if (inLink) return text;
+  const plain = (part) => (h.text && part ? h.text(part) : part);
   return text
     .split(BARE_ADDRESS)
-    .map((part, index) =>
-      index % 2 ? link(part, h, part) : h.text && part ? h.text(part) : part,
+    .map((part, index, all) =>
+      index % 2 && !goesOn(part, all[index + 1], next)
+        ? link(part, h, part)
+        : plain(part),
     )
     .filter((part, _, all) => part !== "" || all.length === 1);
 }
 
-function inline(node, h, inLink) {
+function inline(node, h, inLink, next) {
   switch (node?.type) {
     case "text":
-      return words(node.text ?? "", h, inLink);
+      return words(node.text ?? "", h, inLink, next);
     case "code":
       return h("code", null, node.text ?? "");
     case "strong":

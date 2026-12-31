@@ -560,7 +560,7 @@ test("only terminals that run can be chosen, each by one short line, the PM's fi
   // One of the Tasks screen that ended meanwhile.
   screen.pick("done");
   assert.equal(screen.shown, "pm");
-  assert.match(screen.problem.textContent, /That terminal has ended/);
+  assert.match(screen.problem.textContent, /That terminal does not run now/);
   screen.receive({ ...list, workspace: { tabs: [{ workspace: { windows: list.workspace.tabs[0].workspace.windows.filter(({ id }) => id === "pm" || id === "old") } }] } });
   assert.equal(screen.choose.hidden, true, "nothing to choose");
 });
@@ -587,6 +587,86 @@ test("the PM's terminal takes the place of one that ended, and says so", () => {
   screen.pmOf = () => ({ now: "task", earlier: ["pm"] });
   screen.receive(list("pm"));
   assert.deepEqual([screen.shown, screen.problem.hidden], ["task", true]);
+});
+
+/// The PM's terminal and one of a task, each with how it is.
+const both = (pm, task) => {
+  const all = project("task", "pm");
+  const status = { pm, task };
+  all.workspace.tabs[0].workspace.windows = all.workspace.tabs[0].workspace.windows.filter(({ id }) => status[id]);
+  for (const pane of all.workspace.tabs[0].workspace.windows) pane.status = status[pane.id];
+  return all;
+};
+
+test("when the PM's terminal ends, nothing meant for the PM goes to an agent", () => {
+  const { screen, sent, write, send } = open();
+  screen.pmOf = () => ({ now: "pm", earlier: [] });
+  screen.receive(both("running", "running"));
+  screen.pick("pm");
+  screen.receive(both(null, "running"));
+  screen.receive(both(null, "waiting"));
+  assert.equal(screen.shown, null);
+  assert.match(screen.view.textContent, /The PM's terminal has ended/);
+  assert.equal(screen.choose.hidden, false, "the person can choose the other one");
+  assert.equal(screen.line.readOnly, true);
+  write("hello PM");
+  screen.cameAt -= 1_000;
+  send();
+  screen.type("y");
+  assert.deepEqual(sent, []);
+  screen.receive(both("running", "running"));
+  assert.equal(screen.shown, "pm", "it comes back");
+  // The next one is told before its window is in the list.
+  screen.pmOf = () => ({ now: "next", earlier: ["pm"] });
+  screen.receive(both("running", "running"));
+  assert.equal(screen.shown, "pm", "nothing took its place yet");
+});
+
+for (const atDesk of [false, true]) {
+  test(`keys wait after the terminal in view ended and another came${atDesk ? ", also at a computer" : ""}`, () => {
+    const { screen, sent } = open(keptWords(), atDesk);
+    screen.pmOf = () => ({ now: "pm", earlier: [] });
+    screen.receive(both("running", "running"));
+    screen.pick("task");
+    screen.receive(both("running", null));
+    screen.cameAt -= 1_000;
+    screen.type("y");
+    assert.deepEqual([screen.shown, sent], ["pm", []]);
+    assert.match(screen.problem.textContent, /^PM is shown now/);
+    assert.equal(Boolean(screen.problem.closest("[hidden]")), false, "it can be read");
+    screen.view.onclick();
+    screen.type("y");
+    assert.deepEqual(sent, [["pm", "y"]]);
+  });
+}
+
+test("words for a terminal that ended while another computer was in front are still there", () => {
+  const kept = keptWords();
+  const before = open(kept);
+  before.screen.receive(both("running", "running"));
+  before.screen.pick("task");
+  before.write("long draft");
+  before.screen.dispose();
+  const { screen, write } = open(kept);
+  screen.pmOf = () => ({ now: "pm", earlier: [] });
+  screen.receive(both("running", null));
+  assert.deepEqual([...screen.choose.querySelectorAll("option")].map(node => node.textContent), ["PM", "Window task (ended)"]);
+  screen.pick("task");
+  assert.equal(screen.line.value, "long draft");
+  write("");
+  assert.deepEqual([...screen.choose.querySelectorAll("option")].map(node => node.textContent), ["PM"]);
+});
+
+test("a terminal that is asked for before it is in the list opens once it is", () => {
+  const { screen } = open();
+  const shown = [];
+  screen.onShow = () => shown.push(screen.shown);
+  screen.pmOf = () => ({ now: "pm", earlier: [] });
+  screen.receive(both("running", null));
+  assert.equal(screen.pick("task"), false, "nothing is sized for it");
+  screen.receive(both("running", "running"));
+  assert.equal(screen.shown, "task");
+  assert.deepEqual(shown, ["pm", "task"], "the computer is told of each");
 });
 
 test("a phone draws the signs of a terminal as text, also one that comes in two parts", () => {

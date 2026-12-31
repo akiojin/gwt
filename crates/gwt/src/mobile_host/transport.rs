@@ -2262,7 +2262,7 @@ mod tests {
         use serde_json::Value;
 
         use crate::{
-            mobile_transport::drive_peer,
+            mobile_transport::{drive_peer, MobileScreens},
             persistence::{default_workspace_state, ProjectKind},
             project_transport::OutboundEvent,
             protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
@@ -2340,17 +2340,25 @@ mod tests {
         };
 
         let first = asked.recv().await.unwrap();
-        assert!(first.screens);
+        assert_eq!(first.screens, MobileScreens::All);
         first.reply.try_send(tab(1)).unwrap();
         assert_eq!(windows().await, 1);
 
         changed();
         let list = asked.recv().await.unwrap();
-        assert!(!list.screens, "a changed list needs no screens");
+        assert_eq!(
+            list.screens,
+            MobileScreens::Of(Vec::new()),
+            "a changed list needs no screens"
+        );
         list.reply.try_send(tab(2)).unwrap();
         assert_eq!(windows().await, 2);
-        // The new window has a screen of its own to send.
-        assert!(asked.recv().await.unwrap().screens);
+        // The new window has a screen of its own to send, and only that goes.
+        let opened = default_workspace_state().windows[1].id.clone();
+        assert_eq!(
+            asked.recv().await.unwrap().screens,
+            MobileScreens::Of(vec![opened])
+        );
 
         stop.send(true).unwrap();
         driver.await.unwrap();
@@ -2362,7 +2370,9 @@ mod tests {
         use serde_json::{json, Value};
 
         use crate::{
-            mobile_transport::drive_peer, project_transport::OutboundEvent, protocol::BackendEvent,
+            mobile_transport::{drive_peer, MobileScreens},
+            project_transport::OutboundEvent,
+            protocol::BackendEvent,
         };
 
         let mut live = live_session().await;
@@ -2414,9 +2424,30 @@ mod tests {
         assert!(asked.try_recv().is_err(), "no screen was asked for");
 
         write(json!({"type": "terminals", "on": true}));
-        assert!(asked.recv().await.unwrap().screens);
+        assert_eq!(asked.recv().await.unwrap().screens, MobileScreens::All);
         output("c2hvd24=");
         assert_eq!(next().await["data_base64"], "c2hvd24=");
+
+        // FR-062: a page that says which one it shows gets that one alone.
+        write(json!({"type": "terminal_watch", "window": null}));
+        assert_eq!(
+            asked.recv().await.unwrap().screens,
+            MobileScreens::Of(Vec::new())
+        );
+        output("dW5zZWVu");
+        write(json!({"type": "snapshot_resync"}));
+        assert_eq!(
+            asked.recv().await.unwrap().screens,
+            MobileScreens::Of(Vec::new()),
+            "nor when it asks for all of it again"
+        );
+        write(json!({"type": "terminal_watch", "window": LIVE_PANE}));
+        assert_eq!(
+            asked.recv().await.unwrap().screens,
+            MobileScreens::Of(vec![LIVE_PANE.into()])
+        );
+        output("c2Vlbg==");
+        assert_eq!(next().await["data_base64"], "c2Vlbg==");
 
         stop.send(true).unwrap();
         driver.await.unwrap();

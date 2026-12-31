@@ -73,6 +73,8 @@ function signOf(path) {
 
 const MAX_FRAME_BYTES = 16 * 1024;
 const ANSWER_MS = 30_000;
+/// How a file in the work folder names what was uploaded.
+const uploadOf = place => place.match(/^[0-9a-f]{32}(?=-)/)?.[0];
 const refusal = message => Object.assign(new Error(message), { refused: true });
 
 /// The asks on their way to the PC. Each settles once: by the PC's own word, or
@@ -115,7 +117,7 @@ export class Asks {
 
 /// What is typed and not yet sent, and whether the terminal in use has this
 /// screen's size, and which one. It outlives a lost connection.
-export const keptWords = () => ({ tab: "pm", message: "", files: [], outbox: new Outbox(), answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map() });
+export const keptWords = () => ({ tab: "pm", message: "", files: [], outbox: new Outbox(), answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map(), names: new Map() });
 
 /// What was typed for this project of this computer, or nothing yet. Each of
 /// the person's computers and projects has its own in `kept`.
@@ -137,11 +139,13 @@ export class ProjectScreen {
   /// back to the person's computers. `openTasks` hears whether the Tasks were
   /// open already: then the person goes back to their list. `upload` takes a
   /// file to the computer, for a message to the PM.
-  constructor(element, { ask, upload, openTerminal, openTasks, openTask, openScreen, leaveTasks, leave, pictures = new Pictures(""), atDesk = false, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, upload, openTerminal, openTasks, openTask, openScreen, leaveTasks, leave, pictures, atDesk, kept, now });
+  constructor(element, { ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, leaveTasks, leave, pictures = new Pictures(""), atDesk = false, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, leaveTasks, leave, pictures, atDesk, kept, now });
     pictures.changed = () => this.view && this.drawTalk();
     this.view = null;
     this.windows = [];
+    // The messages as they were drawn last, by their ids.
+    this.once = new Map();
     this.busy = new Set();
     this.composing = false;
     this.missed = false;
@@ -296,6 +300,7 @@ export class ProjectScreen {
     if (shown !== "questions" && this.panes.questions.contains(this.questions)) this.composing = false;
     if (this.view && this.missed) this.drawQuestions();
     if (key === "pm") this.toEnd();
+    this.screenIs?.();
     if (key === "terminal") this.openTerminal?.(null);
     if (key === "tasks") this.openTasks?.(again);
     if (shown !== "tasks") this.leaveTasks?.();
@@ -467,7 +472,7 @@ export class ProjectScreen {
     messages.push(...items.filter(item => !messages.some(message => message.item === item)).map(item => ({ item })));
     const asks = this.pmAsks(view);
     const none = asks ? [] : [this.empty("No messages yet", "Tell the PM what you want to get done.")];
-    this.said.replaceChildren(...(messages.length ? messages.map(message => this.drawMessage(message)) : none));
+    this.lay(messages.length ? messages.map(message => this.drawnOnce(message)) : none);
     this.drawAsks(asks);
     const { talk_problem: problem } = view;
     const note = pmNote(view.pm, this.now()) || (problem === undefined ? "" : `What the PM says cannot be shown here. ${problem}`.trim());
@@ -476,6 +481,31 @@ export class ProjectScreen {
     this.drawThinking(!asks && !note, messages);
     this.drawSend();
     if (atEnd) this.toEnd();
+  }
+
+  /// Put these under each other. What stands there already is not touched: a long
+  /// talk costs a phone much to draw, and a selection in it would go.
+  lay(nodes) {
+    const { said } = this;
+    const there = [...said.childNodes];
+    let same = 0;
+    while (same < nodes.length && nodes[same] === there[same]) same += 1;
+    for (const node of there.slice(same)) if (!nodes.includes(node)) node.remove();
+    said.append(...nodes.slice(same));
+    for (const id of this.once.keys()) if (!nodes.includes(this.once.get(id).node)) this.once.delete(id);
+  }
+
+  /// A message that is as before keeps what was drawn of it.
+  drawnOnce(message) {
+    if (message.item) return this.drawMessage(message);
+    const { id, at, text } = message;
+    const uploads = message.pm ? [] : (withoutFiles(text)?.places ?? []);
+    const looks = JSON.stringify([message, timeLabel(at, this.now()), this.canOpenTasks, uploads.map(place => Boolean(this.pictures.show(uploadOf(place))))]);
+    const before = this.once.get(id);
+    if (before?.looks === looks) return before.node;
+    const node = this.drawMessage(message);
+    this.once.set(id, { looks, node });
+    return node;
   }
 
   /// One message with its time, and beside it what became of it.
@@ -493,7 +523,7 @@ export class ProjectScreen {
     const { text: words, files, places } = withoutFiles(text) ?? { text, files: [], places: [] };
     // An earlier gwt only sends what the PM read, or what waits for it.
     const state = about ? null : sent ?? (waits ? "arrived" : "read");
-    return element("div", { className: "said mine" }, ...head, this.ownWords(words, files.map((name, index) => ({ name, id: places[index].match(/^[0-9a-f]{32}(?=-)/)?.[0] }))), ...this.when(at, time, state), ...this.notRead(message));
+    return element("div", { className: "said mine" }, ...head, this.ownWords(words, files.map((name, index) => ({ name, id: uploadOf(places[index]) }))), ...this.when(at, time, state), ...this.notRead(message));
   }
 
   /// One that the computer's list does not hold yet.
