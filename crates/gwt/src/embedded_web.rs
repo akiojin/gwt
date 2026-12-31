@@ -662,9 +662,7 @@ pub fn screen_files() -> std::io::Result<Arc<gwt::mobile_screen::ScreenFiles>> {
         .iter()
         .map(|asset| (asset.path, asset.source));
     let texts = STATIC_ASSETS.iter().filter_map(|asset| match asset.body {
-        AssetBody::Text(_) if asset.route == WORDS_ROUTE => {
-            Some((asset.route, words_in(language)))
-        }
+        AssetBody::Text(_) if asset.route == WORDS_ROUTE => Some((asset.route, words_in(language))),
         AssetBody::Text(text) => Some((asset.route, text)),
         AssetBody::Bytes(_) => None,
     });

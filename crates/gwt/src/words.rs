@@ -119,7 +119,11 @@ impl Words {
 
     fn fits(&self, form: &Form, text: &str) -> Option<String> {
         let parts = parts_of(&form.key);
-        let value = if form.letters < FEW { r"([\d.,]+)" } else { "(.+?)" };
+        let value = if form.letters < FEW {
+            r"([\d.,]+)"
+        } else {
+            "(.+?)"
+        };
         let pattern: String = parts
             .iter()
             .map(|part| match part {
@@ -172,9 +176,8 @@ impl Words {
     /// Several sentences in one text, and whether each of them is known.
     fn sentences(&self, text: &str) -> Option<(String, bool)> {
         static GAP: OnceLock<regex::Regex> = OnceLock::new();
-        let gap = GAP.get_or_init(|| {
-            regex::Regex::new(r"[.!?…](?P<gap> |\n+)").expect("a fixed pattern")
-        });
+        let gap = GAP
+            .get_or_init(|| regex::Regex::new(r"[.!?…](?P<gap> |\n+)").expect("a fixed pattern"));
         let gaps: Vec<_> = gap
             .captures_iter(text)
             .filter_map(|found| found.name("gap"))
