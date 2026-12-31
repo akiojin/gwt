@@ -5,6 +5,7 @@ import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { TerminalKeys } from "../components/TerminalKeys.jsx";
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { followEnd, restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
+import { Site } from "../components/Site.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { SessionFacts } from "../components/SessionFacts.jsx";
 import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
@@ -614,6 +615,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         {selected?.running && selected.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? <button type="button" className="wizard-button is-compact" data-action="stop" ref={stopButton} aria-expanded={stopping === selected.id}
           onClick={() => { setStopping(selected.id); setAfterStop(undefined); }}>Stop…</button> : null}
       </header>
+      {view.site && view.tab === "conversation" ? <Site site={view.site} /> : null}
       <Glance view={view} actions={actions} />
       {view.followUp ? null : <Progress session={selected} />}
       {view.stop && (view.stop.line || view.stop.busy || view.stop.error) ? <StopState stop={view.stop} actions={actions} /> : null}

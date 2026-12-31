@@ -39,6 +39,7 @@ const ROOT_MODULES = new Set([
   // Issue #7639 — Home conversation host imported by hub-app.js.
   "home-conversation.js",
   "project-chat.js",
+  "site-work.js",
   "task-screen.js",
   "task-conversation.js",
   "task-sessions.js",
@@ -280,6 +281,9 @@ function resolveAssetPath(pathname: string): string | null {
   if (pathname.startsWith("/assets/fonts/")) {
     return path.join(WEB_ROOT, "fonts", path.basename(pathname));
   }
+  if (pathname.startsWith("/site/")) {
+    return path.join(WEB_ROOT, "site", path.basename(pathname));
+  }
   if (pathname.startsWith("/styles/")) {
     return path.join(WEB_ROOT, "styles", path.basename(pathname));
   }
@@ -297,5 +301,6 @@ function contentTypeFor(assetPath: string): string {
     return "text/javascript";
   }
   if (assetPath.endsWith(".woff2")) return "font/woff2";
+  if (assetPath.endsWith(".png")) return "image/png";
   return "application/octet-stream";
 }

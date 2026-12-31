@@ -18,6 +18,8 @@ const REQUIRED_PAIRS = [
   ["--color-text", "--px-mine", NORMAL_AA, "the words of the person"],
   ["--color-text-strong", "--px-lift", NORMAL_AA, "the words on a plank"],
   ["--px-tape-dark", "--px-tape", NORMAL_AA, "a count on the tape"],
+  ["--px-night-text", "--px-sky-night", NORMAL_AA, "the words above a site at night, in both themes"],
+  ["--px-night-muted", "--px-sky-night", NORMAL_AA, "the second line above a site at night"],
   ["--px-off", "--px-card", LARGE_AA, "a switch that is off, on its card"],
   ["--px-knob", "--px-off", LARGE_AA, "the knob of a switch that is off"],
   ["--color-text", "--color-canvas", NORMAL_AA, "body text on canvas"],

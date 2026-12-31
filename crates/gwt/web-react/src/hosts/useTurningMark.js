@@ -19,7 +19,7 @@ function turn(element, on) {
   }
 }
 
-function watchWindow(document) {
+export function watchWindow(document) {
   if (watchedDocument === document) return;
   watchedDocument = document;
   document.addEventListener("visibilitychange", () => {

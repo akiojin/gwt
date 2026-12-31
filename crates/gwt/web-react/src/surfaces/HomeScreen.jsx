@@ -60,11 +60,11 @@ function Waiting({ projects }) {
   );
 }
 
-export function HomeScreen({ store, actions }) {
+export function HomeScreen({ store, actions, side }) {
   const view = useStoreSelector(store, selectView);
   const drafts = useRef(null);
   if (view.decisionsOnly) return <NeedsYou view={view} actions={actions} />;
-  const chat = <HomeConversation store={store} actions={actions} drafts={drafts} />;
+  const chat = <HomeConversation store={store} actions={actions} drafts={drafts} side={side} />;
   if (view.inProject) return chat;
   return (
     <div className="home-screen">

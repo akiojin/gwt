@@ -7682,6 +7682,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 /* The same speaker goes on: closer, without the name and the face. */
 .gwt-home__msg[data-continued] { margin-top: -10px; }
 .gwt-home__msg[data-continued] > .gwt-home__face { height: 0; visibility: hidden; }
+.gwt-home__msg[data-home-replying] > .gwt-home__face { height: 40px; visibility: visible; }
 .gwt-home__msg[data-continued] .gwt-home__words { border-radius: var(--radius-lg); }
 .gwt-home__msg[data-continued] .gwt-home__meta { display: contents; }
 .gwt-home__msg--pm[data-continued] .gwt-home__tools {
@@ -9160,3 +9161,6 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
   .cells i[data-full] { background: Highlight; forced-color-adjust: none; }
   :root[data-theme] .app-foot { border-top: 2px solid CanvasText; }
 }
+
+/* The face of the PM is a window on the building site (site.css). */
+.gwt-home__msg > .gwt-home__face, .gwt-home__head > .gwt-home__face, .home-screen .gwt-home__face { width: 40px; height: 40px; border: 0; border-radius: 0; background: none; overflow: hidden; }

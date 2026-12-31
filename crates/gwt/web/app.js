@@ -3806,6 +3806,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openLoneAgent: id => openTask({ windowId: id }),
         taskStop: number => readTaskStop(number),
         taskReplies: taskReplyModel, projectKey: routeProjectKey,
+        showsWorkers: () => showsSite,
+        commitsOf: id => worksTelemetryModel.read().by_window?.[id]?.ahead_of_base ?? null,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
         agentAccountChoice: id => worksTelemetryModel.read().by_window?.[id]?.account_choice,
@@ -5936,15 +5938,17 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       const setSpecsHost = hostedScreen(projectSpecs.element, shown => { if (shown) projectSpecs.reload(); });
       // task-conversation-screen: one task, its conversation first.
+      // `?site=off` shows the page without the figures, to compare its load.
+      const showsSite = new URLSearchParams(window.location.search).get("site") !== "off";
       const readTaskSources = () => ({
         projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
         roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
         works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
-        askedOf: appChrome.taskAsked.of,
+        askedOf: appChrome.taskAsked.of, town: appChrome.taskAsked.town(),
         finishedTaskOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number),
-        toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
+        showsSite, toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
       });
       readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({
