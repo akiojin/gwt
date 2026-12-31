@@ -23,6 +23,15 @@ const RETRY_MS = [2_000, 5_000];
 const HOLD_MS = 15_000;
 /// Most connections are back before this, and nothing is said of them.
 const GRACE_MS = 3_000;
+/// An update of gwt ends the connection. This long the last screens stay and
+/// the page goes on trying, before that counts as a fault.
+const UPDATE_MS = 10 * 60_000;
+const AGAIN_MS = 5_000;
+/// A computer that did not answer is asked again by itself, this often.
+const ANEW_MS = 60_000;
+const ANEW_TIMES = 15;
+const OLD_WORDS = "Reconnecting. This may be old.";
+const UPDATE_WORDS = "gwt is updating on the computer. This page connects again by itself.";
 /// How often a connection is looked after, from when on it is quiet, and how
 /// long the computer may take to answer then.
 const LOOK_MS = 2_000;
@@ -294,13 +303,21 @@ function tell(link, isAway) {
   if (link.told === isAway) return;
   link.told = isAway;
   link.project.node.classList.toggle("away", isAway);
-  link.notice.hidden = !isAway;
+  showNotice(link);
+}
+
+function showNotice(link) {
+  link.notice.hidden = !link.told && !isUpdating(link);
+  link.notice.lastChild.textContent = isUpdating(link) ? UPDATE_WORDS : OLD_WORDS;
   showStates();
 }
 
+/// The computer said that it ends this connection for an update.
+const isUpdating = link => Boolean(link?.updatingAt) && Date.now() - link.updatingAt < UPDATE_MS;
+
 /// How long the last screens may still stay, from when nothing arrived any
 /// more. That is before the connection ended.
-const heldFor = (link = shown) => (link ? HOLD_MS - (Date.now() - link.since) : 0);
+const heldFor = (link = shown) => (link ? (isUpdating(link) ? UPDATE_MS : HOLD_MS) - (Date.now() - link.since) : 0);
 
 function askToInstall() {
   screen({
@@ -393,7 +410,7 @@ function stateOf(computer) {
   const { lastUsedAt, os } = computer;
   const link = together.get(placeOf(computer));
   if (link) {
-    const state = link.connection && !link.told ? [(link.project.view && needYou(link.project.waiting)) || "Connected", !link.project.view && "Checking…"] : [link.told ? "Reconnecting…" : link.away ? "Connected" : "Connecting…"];
+    const state = link.connection && !link.told ? [(link.project.view && needYou(link.project.waiting)) || "Connected", !link.project.view && "Checking…"] : [isUpdating(link) ? "gwt is updating…" : link.told ? "Reconnecting…" : link.away ? "Connected" : "Connecting…"];
     return ["", [SYSTEMS[os], ...state].filter(Boolean).join(" · ")];
   }
   const trouble = troubles.get(placeOf(computer));
@@ -524,7 +541,7 @@ function boxOf(computer) {
     wordsFor(kept, place).tab = "questions";
     choose(computer);
   };
-  const old = element("p", { className: "note", role: "status" }, "Reconnecting. This may be old.");
+  const old = element("p", { className: "note", role: "status" }, OLD_WORDS);
   const box = element("section", { hidden: true, ariaLabel: fullNameOf(computer) }, open, old);
   guard(box, () => !together.get(place) || refuses(together.get(place)), ".from");
   heights?.observe(box);
@@ -938,7 +955,9 @@ async function resume(pause = 0) {
   if (control.signal.aborted) return;
   let failure;
   let ready = early?.ready;
-  for (const wait of [pause, ...RETRY_MS]) {
+  const waits = [pause, ...RETRY_MS];
+  while (waits.length || isUpdating(shown)) {
+    const wait = waits.length ? waits.shift() : AGAIN_MS;
     try {
       if (wait) await new Promise(resolve => setTimeout(resolve, wait));
       control.signal.throwIfAborted();
@@ -956,7 +975,8 @@ async function resume(pause = 0) {
       if (control.signal.aborted) return;
       failure = error;
       // Trying again cannot change these.
-      if (["ended", "key", "computer", "invalid"].includes(error.kind)) break;
+      if (["ended", "key", "invalid"].includes(error.kind)) break;
+      if (error.kind === "computer" && !isUpdating(shown)) break;
     }
   }
   explain(failure);
@@ -1027,7 +1047,7 @@ function linkTo(computer) {
   const words = wordsFor(kept, place);
   const link = { computer, place, words, connection: null, asks: null, uploads: (words.uploads ??= new Uploads()), view: null, away: false, since: 0 };
   link.notice = element("p", { className: "notice", role: "status", hidden: true },
-    element("i", { ariaHidden: "true" }), "Reconnecting. This may be old.");
+    element("i", { ariaHidden: "true" }), OLD_WORDS);
   link.project = new ProjectScreen(element, {
     ask: ask => link.asks.ask(ask),
     upload: (file, signal) => link.uploads.forMessage(file, signal),
@@ -1041,6 +1061,7 @@ function linkTo(computer) {
       link.view.use();
       link.view.focus();
     },
+    typeInto: (window, keys) => link.connection?.input(window, keys),
     openTask: issue => {
       if (!link.pcScreens) return;
       link.project.show("tasks");
@@ -1130,6 +1151,13 @@ function follow(link, connection, quiet = false) {
   link.sends = frame => connection.send(frame);
   link.uploads.follows(link.sends);
   link.view?.follows(connection);
+  // The update is over, and what it kept gets the time of any other loss.
+  if (link.updatingAt) {
+    link.updatingAt = 0;
+    link.since = Date.now();
+    showNotice(link);
+  }
+  anew = 0;
   // What is seen is old until all of it came again.
   const came = new Set();
   let old = link.away;
@@ -1159,6 +1187,10 @@ function follow(link, connection, quiet = false) {
     judge();
   };
   connection.onEvent = event => {
+    if (event.type === "updating") {
+      link.updatingAt = event.on === true ? Date.now() : 0;
+      return showNotice(link);
+    }
     if (event.type === "screen_upload" || event.type === "screen_uploaded") return link.uploads.receive(event);
     if (event.type?.startsWith("screen_")) return link.screens?.receive(event);
     if (event.kind === "mobile_project") {
@@ -1233,7 +1265,7 @@ const FAILURES = {
   },
   computer: {
     title: name => `${name} did not answer`,
-    text: `GitHub is reachable, but gwt on ${THERE} did not reply.`,
+    text: `GitHub is reachable, but gwt on ${THERE} did not reply. This page asks again every minute.`,
     checks: [
       ["done", `This ${HERE}`, "Online"],
       ["failed", There, "No answer"],
@@ -1330,6 +1362,20 @@ function explain(error, pairing = false) {
   });
   // Looking at the phone again is a try of its own, unless a code is needed.
   if (!rescan && !pairing) attempt = null;
+  if (error?.kind === "computer" && computer && !pairing) askAnew(computer);
+}
+
+/// Nobody has to press "Try again" for a computer that sleeps, starts or
+/// updates. With every try GitHub is asked, so this ends after a while.
+let anew = 0;
+let asksAnew;
+function askAnew(computer) {
+  clearTimeout(asksAnew);
+  if ((anew += 1) > ANEW_TIMES) return;
+  asksAnew = setTimeout(() => {
+    if (attempt || session || !remembered || !samePlace(remembered, computer) || document.visibilityState !== "visible") return;
+    resume();
+  }, ANEW_MS);
 }
 
 const theme = matchMedia("(prefers-color-scheme: dark)");
@@ -1348,6 +1394,7 @@ if (window.top === window.self) {
       return together.rest();
     }
     lookedAt = Date.now();
+    anew = 0;
     // Its last screens stay as long as after any other loss, from now on.
     if (shown?.away) since(shown);
     if (session) return ask(session.link, session.connection);

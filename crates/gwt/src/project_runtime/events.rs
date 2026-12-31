@@ -12,6 +12,10 @@ pub const QUESTION_ON_SCREEN: &str = "This agent is asking a question on its scr
 /// that nobody had seen yet.
 pub const QUESTION_CAME_UP: &str = "The agent began to ask a question while this waited, so nothing was sent. Answer it in the terminal first.";
 
+/// Why a text of several lines is not sent once more by itself: the agent may
+/// have some of its lines.
+pub const ONLY_A_PART_WENT: &str = "gwt could not tell whether the agent got all of this. Look at its terminal before you send it again.";
+
 /// Read-only physical input facts; consumers cannot grant input with this snapshot.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct OwnerInputObservation {

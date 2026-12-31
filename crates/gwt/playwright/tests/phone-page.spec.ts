@@ -161,7 +161,7 @@ async function serveKnown(page: Page, atDesk = false) {
         const phone = (window.phone ??= { sent: [], connects: 0, without: null });
         phone.connects += 1;
         if (phone.connect === "wait") return new Promise(() => {});
-        if (phone.connect === "ended") throw new LinkFailure("ended");
+        if (["ended", "computer"].includes(phone.connect)) throw new LinkFailure(phone.connect);
         const channel = { readyState: "open", send: text => phone.sent.push(JSON.parse(text)), close() {} };
         const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
         phone.peer = peer;
@@ -400,6 +400,48 @@ test("a connection that died without a word is noticed and made anew by itself",
   await expect.poll(() => page.evaluate(() => (window as any).phone.connects), { timeout: 12_000 }).toBe(2);
   await expect(page.getByText("Reconnecting. This may be old.")).toBeHidden();
   await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+});
+
+// mobile-remote-access FR-064, AC-069
+test("an update of gwt is no fault, and nobody has to press anything", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.clock.install();
+  await page.goto(`${ORIGIN}/`);
+  const rowsText = page.locator(".xterm-rows");
+  const connects = () => page.evaluate(() => (window as any).phone.connects);
+  await expect(rowsText).toContainText("ready for you");
+  await page.evaluate(() => (window as any).phone.receive({ type: "updating", on: true }));
+  const updating = page.getByText("gwt is updating on the computer. This page connects again by itself.");
+  await expect(updating).toBeVisible();
+  const shot = info.outputPath("phone-updating-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-updating-390", { path: shot, contentType: "image/png" });
+
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(60_000);
+  await expect.poll(connects, "it goes on asking").toBeGreaterThan(5);
+  await expect(updating).toBeVisible();
+  await expect(rowsText, "the last screen can be read meanwhile").toContainText("ready for you");
+  await expect(page.getByRole("heading", { name: /Connecting|did not answer/ })).toHaveCount(0);
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(6_000);
+  await expect(updating).toBeHidden();
+  await expect(rowsText).toContainText("ready for you");
+
+  // One that ends without a word is asked again by itself, too.
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(30_000);
+  await expect(page.getByRole("heading", { name: /did not answer/ })).toBeVisible();
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(61_000);
+  await expect(rowsText).toContainText("ready for you");
 });
 
 // mobile-remote-access FR-042, AC-042

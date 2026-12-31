@@ -7,7 +7,7 @@ import { createComposerFiles, withoutFiles } from "./composer-files.js";
 import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
 import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } from "./markdown-tree.js";
-import { Outbox } from "./outbox.js";
+import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
 
@@ -83,6 +83,10 @@ export function pmFace(element, stance = "still", told) {
 /// How long a message is new enough to be pointed at.
 const NEW_MS = 5000;
 
+/// As a person clears an input line with it: at once, in lines too, and without
+/// stopping the work or ending the tool, as Ctrl+C can do.
+const BACKSPACE = "\x7f";
+const CLEARS = 1_000;
 const MAX_FRAME_BYTES = 16 * 1024;
 const ANSWER_MS = 30_000;
 /// How a file in the work folder names what was uploaded.
@@ -150,9 +154,10 @@ export class ProjectScreen {
   /// with an error whose `refused` says that the PC did not do it. `leave` goes
   /// back to the person's computers. `openTasks` hears whether the Tasks were
   /// open already: then the person goes back to their list. `upload` takes a
-  /// file to the computer, for a message to the PM.
-  constructor(element, { ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, leaveTasks, leave, pictures = new Pictures(""), atDesk = false, kept = keptWords(), now = () => new Date() }) {
-    Object.assign(this, { element, ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, leaveTasks, leave, pictures, atDesk, kept, now });
+  /// file to the computer, for a message to the PM. `typeInto` presses keys in one
+  /// of the computer's terminals.
+  constructor(element, { ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, typeInto, leaveTasks, leave, pictures = new Pictures(""), atDesk = false, kept = keptWords(), now = () => new Date(), soon = act => setTimeout(act, 500) }) {
+    Object.assign(this, { element, ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, typeInto, leaveTasks, leave, pictures, atDesk, kept, now, soon });
     pictures.changed = () => this.view && this.drawTalk();
     this.view = null;
     this.windows = [];
@@ -161,6 +166,8 @@ export class ProjectScreen {
     // The messages at which the PM has waved.
     this.pointed = new Set();
     this.busy = new Set();
+    // The messages for which the PM's input line is being cleared.
+    this.clears = new Set();
     this.composing = false;
     this.missed = false;
     this.seen = [];
@@ -556,7 +563,7 @@ export class ProjectScreen {
     const { outbox } = this.kept;
     const words = [sure ? "Not sent." : outbox.once || why ? "Not confirmed." : UNSURE, why].filter(Boolean).join(" ");
     // Only a computer that knows its name gives one to the PM once.
-    const again = sure || outbox.once ? [["Send again", () => outbox.resend(name)]] : [];
+    const again = sure || outbox.once ? [this.sendAgain(name, why, () => outbox.resend(name))] : [];
     const edit = sure || !outbox.once ? [["Edit", () => this.edit(item)]] : [];
     node.append(this.trouble(words, [...again, ...edit, ["Dismiss", () => this.dismiss(name)]]));
     return node;
@@ -564,17 +571,37 @@ export class ProjectScreen {
 
   /// One that the PM's terminal lost, or that nobody knows to be there.
   notRead({ text, sent, name, why }) {
-    const words = { lost: "The PM ended before it read this.", unsure: "Not confirmed. If the PM does not answer, send it again.", refused: `Not sent. ${why ?? ""}`.trim() }[sent];
+    const words = { lost: "The PM ended before it read this.", unsure: "Not confirmed. If the PM does not answer, send it again.", refused: `Not sent. ${reasonOf(why)}`.trim() }[sent];
     if (!words) return [];
     const { outbox } = this.kept;
     const again = () => {
+      // The person can have done something else with it in the meantime.
+      if (!this.view?.messages.some(message => message.name === name && message.sent === sent)) return;
       this.forgetMessage(name);
       outbox.add(text, [], this.view.messages);
       this.redraw();
       this.toEnd();
     };
     // What was cut for this phone is not all of it.
-    return [this.trouble(words, [...(text.endsWith("…") ? [] : [["Send again", again]]), ["Dismiss", () => this.dismiss(name)]])];
+    return [this.trouble(words, [...(text.endsWith("…") ? [] : [this.sendAgain(name, why, again)]), ["Dismiss", () => this.dismiss(name)]])];
+  }
+
+  /// Words that wait in the PM's terminal go away first, as the person says so
+  /// here. Where nothing waits any more, the keys do nothing.
+  sendAgain(name, why, send) {
+    if (!isHeldBack(why) || !this.typeInto) return ["Send again", send];
+    return ["Clear them and send", () => {
+      if (this.clears.has(name)) return;
+      this.clears.add(name);
+      // The PM can run in another terminal by now.
+      const { now } = this.pmWindows();
+      if (now) this.typeInto(now, BACKSPACE.repeat(CLEARS));
+      // The keys take a way of their own, and have to be there first.
+      this.soon(() => {
+        this.clears.delete(name);
+        send();
+      });
+    }];
   }
 
   /// The person is done with one that did not get there.

@@ -10,7 +10,7 @@ import { agentAvatar } from "./agent-avatar.js";
 import { formatClockTime } from "./time-format.js";
 import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
-import { Outbox, isUnsure } from "./outbox.js";
+import { Outbox, isHeldBack, isUnsure, reasonOf } from "./outbox.js";
 import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
@@ -63,7 +63,7 @@ const COPY = {
   unsure: "Not confirmed. If the PM does not answer, send it again.",
   unknown: "Not confirmed.",
   lost: "The PM ended before it read this.",
-  refusedOf: error => /^No Project Manager is running for this project\./.test(error) ? COPY.noManagerWhy : COPY.refusedWhy,
+  refusedOf: error => /^No Project Manager is running for this project\./.test(error) ? COPY.noManagerWhy : isHeldBack(error) ? reasonOf(error) : COPY.refusedWhy,
   notConfirmed: "Delivery was not confirmed. The request may have reached the project. Check the project before trying again.",
   disconnected: "gwt cannot be reached right now, so this was not sent. It connects again by itself. Then try again.",
   offlineWhy: "gwt cannot be reached right now. It connects again by itself.",
