@@ -115,6 +115,7 @@ fn standing(row: TaskRow<'static>, beside: &str) -> TaskStanding<'static> {
     let agents = agents_of(beside);
     TaskStanding::of(&TaskFacts {
         row: Some(row),
+        closed: row.closed,
         in_line: row.state == Row::Queued,
         agents: &agents,
         decision: beside == "decision",
@@ -272,6 +273,28 @@ fn an_old_blocked_post_holds_no_task_that_nobody_works_on() {
     assert_eq!(state(&old, &[]), TaskState::NotQueued);
     let idle = [agent(WindowProcessStatus::Idle, true)];
     assert_eq!(state(&old, &idle), TaskState::Stuck);
+}
+
+/// Its Issue is closed, and the queue does not have it any more.
+#[test]
+fn what_is_left_of_a_closed_task_asks_for_nothing() {
+    let notes = |closed: &[u64]| TaskNotes {
+        decisions: [7].into(),
+        closed: closed.iter().copied().collect(),
+        ..Default::default()
+    };
+    let state = |notes: &TaskNotes, live| {
+        let agents = [agent(WindowProcessStatus::Error, live)];
+        let queue = QueueFacts::default();
+        TaskStanding::of(&queue.of(7, None, &agents, Some(notes), 1)).state
+    };
+    assert_eq!(state(&notes(&[]), false), TaskState::NeedsYou);
+    assert_eq!(state(&notes(&[7]), false), TaskState::Finished);
+    assert_eq!(
+        state(&notes(&[7]), true),
+        TaskState::NeedsYou,
+        "it is there"
+    );
 }
 
 /// `scheduler.status` while the windows are seen, while nobody sees them, and

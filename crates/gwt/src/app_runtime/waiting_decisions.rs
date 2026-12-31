@@ -29,11 +29,17 @@ impl AppRuntime {
     /// PM's own while it is on. These are the ones Home adds up.
     pub(crate) fn scan_waiting_decisions(&mut self) {
         // Two tabs of one folder share its queue, and each has its own agents.
-        let mut roots = BTreeMap::<PathBuf, (usize, Vec<gwt::AskingAgentView>)>::new();
+        type Asked = (
+            usize,
+            Vec<gwt::AskingAgentView>,
+            std::collections::BTreeSet<u64>,
+        );
+        let mut roots = BTreeMap::<PathBuf, Asked>::new();
         for tab in self.listed_tabs() {
-            let (checks, asking) = roots.entry(tab.project_root.clone()).or_default();
+            let (checks, asking, left) = roots.entry(tab.project_root.clone()).or_default();
             *checks = self.own_checks_of(&tab.project_root).len();
             asking.extend(self.asking_agents_of(tab));
+            left.extend(self.failures_out_of_the_queue(tab));
         }
         self.waiting_decisions.asked += 1;
         let scan = self.waiting_decisions.asked;
@@ -45,10 +51,10 @@ impl AppRuntime {
             }
             let mut waiting = WaitingDecisions::default();
             let mut tasks = BTreeMap::new();
-            for (root, (checks, asking)) in roots {
+            for (root, (checks, asking, left)) in roots {
                 let queue = gwt::pm_current::waiting_queue(&root);
                 waiting.partial |= queue.is_none();
-                let named = gwt::pm_current::task_notes(&root, before.get(&root));
+                let named = gwt::pm_current::task_notes(&root, before.get(&root), &left);
                 let queue = queue.unwrap_or_default();
                 waiting.count += queue.count + checks + queue.without_its_own(asking).len();
                 tasks.insert(root, named);

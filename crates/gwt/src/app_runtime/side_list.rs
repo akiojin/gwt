@@ -528,6 +528,30 @@ impl AppRuntime {
         tasks
     }
 
+    /// The tasks whose agent ended with an error and that the queue does not
+    /// have, so that only the Issue tells whether they are over.
+    pub(super) fn failures_out_of_the_queue(&self, tab: &ProjectTabRuntime) -> HashSet<u64> {
+        let windows = &tab.workspace.persisted().windows;
+        let failed = |window: &&gwt::PersistedWindowState| {
+            let id = combined_window_id(&tab.id, &window.id);
+            self.window_status(&id).unwrap_or(window.status) == WindowProcessStatus::Error
+        };
+        let mut numbers: HashSet<_> = (windows.iter().filter(failed))
+            .filter_map(|window| window.linked_issue_number)
+            .collect();
+        if let Some(state) = self.project_state_for_tab(&tab.id) {
+            for item in state
+                .scheduler_inbox_cache
+                .borrow()
+                .as_deref()
+                .unwrap_or(&[])
+            {
+                numbers.remove(&item.issue.number);
+            }
+        }
+        numbers
+    }
+
     fn side_list(&self) -> SideList {
         self.read_side_list(now_ms(), None).0
     }
@@ -854,7 +878,7 @@ impl AppRuntime {
             item.state == MonitorInboxState::Queued
                 && !shown
                     .iter()
-                    .any(|task| task.issue_number == Some(item.issue.number))
+                    .any(|task| task.recent && task.issue_number == Some(item.issue.number))
         };
         if !status.enabled {
             return Vec::new();

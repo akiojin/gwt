@@ -10025,6 +10025,12 @@ impl AppRuntime {
         self.tab(project_tab_id)?;
         let tab_ids = self.scheduler_project_tab_ids(project_tab_id);
         let session_metadata = &session_metadata;
+        // Until the owner told of its panes, none here has a process, and that
+        // says nothing of the agents.
+        let seen = (self.runtimes.keys()).any(|id| {
+            let address = self.window_lookup.get(id);
+            address.is_some_and(|address| tab_ids.contains(&address.tab_id))
+        });
         let windows = self
             .tabs
             .iter()
@@ -10095,7 +10101,7 @@ impl AppRuntime {
                             } else {
                                 window.status
                             },
-                            task_agent: Some(self.observed_task_agent(&window_id, window)),
+                            task_agent: seen.then(|| self.observed_task_agent(&window_id, window)),
                             window_id,
                         })
                     })

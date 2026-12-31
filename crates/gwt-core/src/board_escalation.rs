@@ -55,8 +55,8 @@ pub struct BoardEscalation {
     pub resolved_at: Option<UtcTimestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_by_entry_id: Option<String>,
-    /// The Session that asked reported other work after it: it does not stand
-    /// still for this any more. The request stays open until it is answered.
+    /// The work went on after it, so that nothing stands still for it any more.
+    /// The request stays open until it is answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub went_on_at: Option<UtcTimestamp>,
 }
@@ -98,6 +98,35 @@ impl BoardEscalation {
     fn resolve_with(&mut self, entry: &BoardEntry) {
         self.resolved_at = Some(entry.created_at);
         self.resolved_by_entry_id = Some(entry.id.clone());
+    }
+
+    /// Whether `entry` tells that the work did not stand still: the Session that
+    /// asked reports of it, or another one took the task over. gwt writes a post
+    /// itself as each Session starts and as each turn ends, and the end of a
+    /// turn says nothing.
+    fn goes_on_with(&self, entry: &BoardEntry) -> bool {
+        let asked =
+            entry.origin_session_id.is_some() && entry.origin_session_id == self.origin_session_id;
+        let started = entry.state.as_deref() == Some("started");
+        let ready = entry.state.as_deref() == Some("ready");
+        if asked {
+            return !started
+                && !ready
+                && matches!(
+                    entry.kind,
+                    BoardEntryKind::Status
+                        | BoardEntryKind::Claim
+                        | BoardEntryKind::Handoff
+                        | BoardEntryKind::Decision
+                );
+        }
+        let takes_over =
+            entry.kind == BoardEntryKind::Claim || entry.kind == BoardEntryKind::Status && started;
+        takes_over
+            && entry
+                .related_owners
+                .iter()
+                .any(|it| self.concerns_owner(it))
     }
 
     /// Two escalations from the same session about the same owner set are the
@@ -157,22 +186,13 @@ impl BoardEscalationStore {
             }
         }
 
-        let goes_on = matches!(
-            entry.kind,
-            BoardEntryKind::Status
-                | BoardEntryKind::Claim
-                | BoardEntryKind::Handoff
-                | BoardEntryKind::Decision
-        );
-        if goes_on && entry.origin_session_id.is_some() {
-            for escalation in self.escalations.iter_mut().filter(|escalation| {
-                escalation.is_open()
-                    && escalation.went_on_at.is_none()
-                    && escalation.origin_session_id == entry.origin_session_id
-            }) {
-                escalation.went_on_at = Some(entry.created_at);
-                changed = true;
-            }
+        for escalation in self.escalations.iter_mut().filter(|escalation| {
+            escalation.is_open()
+                && escalation.went_on_at.is_none()
+                && escalation.goes_on_with(entry)
+        }) {
+            escalation.went_on_at = Some(entry.created_at);
+            changed = true;
         }
 
         if entry.kind == BoardEntryKind::Blocked {
@@ -811,6 +831,9 @@ mod tests {
         assert!(!store.apply_entry(&other), "another Session");
         let question = by(entry("q1", BoardEntryKind::Question, &[], "which?"), "one");
         assert!(!store.apply_entry(&question), "it still waits");
+        let mut ready = by(entry("r1", BoardEntryKind::Status, &[], "is ready"), "one");
+        ready.state = Some("ready".into());
+        assert!(!store.apply_entry(&ready), "gwt says so after each turn");
         let status = by(
             entry("s2", BoardEntryKind::Status, &[], "found a way"),
             "one",
@@ -823,6 +846,15 @@ mod tests {
         let open: Vec<_> = store.open().collect();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].went_on_at, None, "it stands still again");
+        let started = |id, owner| {
+            let post = entry(id, BoardEntryKind::Status, &[owner], "started work");
+            BoardEntry {
+                state: Some("started".into()),
+                ..by(post, "three")
+            }
+        };
+        assert!(!store.apply_entry(&started("s3", "7")), "another task");
+        assert!(store.apply_entry(&started("s4", "2338")), "a new agent");
     }
 
     #[test]

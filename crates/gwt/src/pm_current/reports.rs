@@ -564,18 +564,53 @@ pub fn blocked_tasks(repo: &Path) -> Option<BlockedTasks> {
     Some(blocked)
 }
 
+/// Where the Issues of `repo` are kept. Finding it can start Git, and every
+/// visible page has the notes read each few seconds.
+fn issues_of(repo: &Path) -> Option<PathBuf> {
+    type Known = std::collections::HashMap<PathBuf, PathBuf>;
+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<Known>> = std::sync::OnceLock::new();
+    let known = || {
+        KNOWN
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(cache) = known().get(repo) {
+        return Some(cache.clone());
+    }
+    let cache = crate::issue_cache::issue_cache_root_for_repo_path(repo)?;
+    known().insert(repo.to_owned(), cache.clone());
+    Some(cache)
+}
+
 /// What is written about the tasks of `repo` beside its queue. A part that
-/// cannot be read now is what it was `before`.
+/// cannot be read now is what it was `before`. `asked` are tasks out of the
+/// queue that would ask for a look, unless their Issue is closed.
 pub fn task_notes(
     repo: &Path,
     before: Option<&crate::task_state::TaskNotes>,
+    asked: &std::collections::BTreeSet<u64>,
 ) -> crate::task_state::TaskNotes {
     let queue = waiting_queue(repo).map(|queue| queue.issues);
     let was = || before.cloned().unwrap_or_default();
-    crate::task_state::TaskNotes {
+    let mut notes = crate::task_state::TaskNotes {
         decisions: queue.unwrap_or_else(|| was().decisions),
         blocked: blocked_tasks(repo).unwrap_or_else(|| was().blocked),
+        closed: Default::default(),
+    };
+    let named: std::collections::BTreeSet<_> = (asked.iter())
+        .chain(&notes.decisions)
+        .chain(notes.blocked.keys())
+        .copied()
+        .collect();
+    if let Some(cache) = (!named.is_empty()).then(|| issues_of(repo)).flatten() {
+        let is_open = |number| crate::issue_cache::issue_is_open_in_cache(&cache, number);
+        notes.closed = named
+            .into_iter()
+            .filter(|it| is_open(*it) == Some(false))
+            .collect();
     }
+    notes
 }
 
 /// Issue #8121: the bridge decodes the whole report journal, and every page

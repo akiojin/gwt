@@ -1110,7 +1110,7 @@ fn attach_task_standings(
     status: &mut crate::SchedulerAgentStatus,
     output: &mut serde_json::Value,
 ) {
-    let notes = crate::pm_current::task_notes(project_root, None);
+    let notes = crate::pm_current::task_notes(project_root, None, &Default::default());
     let now = gwt_core::timestamp::UtcTimestamp::now().timestamp_millis();
     let now_ms = u64::try_from(now).unwrap_or(0);
     let windows = crate::persistence::workspace_state_path(project_root);

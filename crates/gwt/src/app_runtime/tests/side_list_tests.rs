@@ -1090,6 +1090,7 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
     let notes = task_state::TaskNotes {
         decisions: [26].into(),
         blocked: [(4, outside.clone()), (25, outside)].into(),
+        closed: [20].into(),
     };
 
     let view = monitor.inbox_view_at(&now);

@@ -41,8 +41,8 @@ test("gwt has nothing to say of a task that waits in no queue", () => {
   assert.equal(standingView(undefined, { closed: true }).group, "done");
 });
 
-test("a closed task is over, however the agent in a window that stayed ended", () => {
-  const groups = state => standingView({ state, reason: "It broke." }, { closed: true });
-  for (const state of ["error", "stuck", "not_queued", "finished"]) assert.deepEqual([groups(state).group, groups(state).halted], ["done", false], state);
-  for (const [state, group] of [["running", "active"], ["needs_you", "needs"]]) assert.equal(groups(state).group, group);
+test("a closed task waits for nobody, and what gwt says of its agents holds", () => {
+  const group = state => standingView({ state, reason: "It broke." }, { closed: true }).group;
+  assert.deepEqual(["queued", "not_queued", "finished"].map(group), ["done", "done", "done"]);
+  assert.deepEqual(["running", "needs_you", "error"].map(group), ["active", "needs", "error"]);
 });

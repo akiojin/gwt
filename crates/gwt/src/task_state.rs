@@ -251,6 +251,7 @@ impl<'a> TaskAgent<'a> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TaskFacts<'a> {
     pub row: Option<TaskRow<'a>>,
+    pub closed: bool,
     /// It has a place in the queue of this computer.
     pub in_line: bool,
     pub agents: &'a [TaskAgent<'a>],
@@ -370,6 +371,9 @@ pub struct TaskNotes {
     pub decisions: BTreeSet<u64>,
     /// What an agent said that it cannot go on without, while nobody answered.
     pub blocked: BTreeMap<u64, BlockedPost>,
+    /// The ones among them, and among those that were asked about, whose Issue
+    /// is closed: the queue does not have such a task any more.
+    pub closed: BTreeSet<u64>,
 }
 
 /// What the queue of a project says of all its tasks.
@@ -409,6 +413,8 @@ impl QueueFacts {
             });
         TaskFacts {
             row,
+            closed: row.is_some_and(|row| row.closed)
+                || notes.is_some_and(|notes| notes.closed.contains(&number)),
             in_line: self.line.contains(&number),
             agents,
             decision: notes.is_some_and(|notes| notes.decisions.contains(&number)),
@@ -509,7 +515,7 @@ impl<'a> TaskStanding<'a> {
         let has_live = agents.iter().any(|agent| agent.live);
         let works = agents.iter().any(TaskAgent::works);
         let landed = facts.row.is_some_and(|row| row.landed());
-        let closed = facts.row.is_some_and(|row| row.closed);
+        let closed = facts.closed;
 
         if let Some(asking) = TaskAgent::first(agents, |agent| agent.asks) {
             return Self::new(TaskState::NeedsYou, Some(NextMove::Person))
