@@ -3978,6 +3978,103 @@ fn a_pm_that_keeps_ending_waits_before_the_next_automatic_start() {
     ));
 }
 
+/// pm-agent AS-PM-RESTART-FAST-EXIT: the tool deleted the conversation. It is
+/// not opened again, the next one knows whose place it takes, and only the
+/// first start in a row comes at once.
+#[test]
+fn a_pm_whose_conversation_is_gone_starts_a_new_one_and_does_not_spin() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let context = runtime.project_context("tab-1").expect("project context");
+    let gone = |runtime: &mut AppRuntime, session: &str| {
+        runtime.owner_pm_lifecycle_events(
+            &context,
+            gwt::project_runtime::pm_delivery::PmLifecycleOutcome {
+                session_id: session.into(),
+                deregistered: true,
+                respawn: true,
+                conversation_is_gone: true,
+                prefs: Default::default(),
+            },
+        );
+        let state = runtime.project_state(&context).unwrap();
+        let left = state.pm_fallback_restarts.left_behind();
+        assert_eq!(left, Some(session));
+        std::mem::take(
+            &mut runtime
+                .project_state_mut(&context)
+                .unwrap()
+                .pending_pm_worktree_preparations,
+        )
+        .len()
+    };
+    assert_eq!(gone(&mut runtime, "pm-1"), 1, "a new one starts at once");
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+    for _ in 0..3 {
+        assert_eq!(gone(&mut runtime, "pm-2"), 0, "the next one waits");
+        assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+        runtime.retry_transient_pm_launch_failures();
+        assert!(runtime.pending_startup_pm_tabs.is_empty());
+    }
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pm_fallback_restarts
+        .end_wait();
+    runtime.retry_transient_pm_launch_failures();
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+}
+
+/// A PM that waits after crashes comes back by itself once its wait is over.
+#[test]
+fn a_crashed_pm_is_kept_in_the_queue_until_its_wait_is_over() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+    let path = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let mut registration = pm_registration_fixture("pm-1", &repo);
+    registration.consecutive_crashes = 2;
+    registration.next_not_before = Some("2999-01-01T00:00:00Z".into());
+    gwt::pm_registry::try_register_pm(&path, registration, |_| false).unwrap();
+    let prefs = gwt::pm_registry::load_pm_prefs(&path).unwrap();
+    runtime.owner_pm_lifecycle_events(
+        &context,
+        gwt::project_runtime::pm_delivery::PmLifecycleOutcome {
+            session_id: "pm-1".into(),
+            deregistered: false,
+            respawn: false,
+            conversation_is_gone: false,
+            prefs: Box::new(prefs),
+        },
+    );
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    gwt::pm_registry::mutate_pm_prefs(&path, |prefs| {
+        prefs.registration.as_mut().unwrap().next_not_before = Some("2020-01-01T00:00:00Z".into());
+    })
+    .unwrap();
+    runtime.retry_transient_pm_launch_failures();
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+}
+
 /// A refusal the owner marks retryable keeps the registration: the next
 /// automatic start retries the same conversation.
 #[test]

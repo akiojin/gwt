@@ -251,6 +251,23 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     assert.ok(!rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && /usage limit has reset/.test(row.params.question)), "the PM answers people only");
   }));
 
+  // pm-agent AS-PM-RESTART-FAST-EXIT. Claude Code deletes old conversations.
+  test("the conversation of the PM is gone from its tool", () => walk({ pace: 12 }, async (rig, step) => {
+    const ask = async what => { const from = await rig.answers(); await rig.takes("How is this project doing?"); await rig.until(what, async () => await rig.answers() > from, 60_000, 1000); };
+    await step("the PM answers", () => ask("the first answer"));
+    const starts = () => rig.lines("claude-starts.jsonl").filter(row => isPm(row.cwd));
+    const before = starts().length;
+    await step("a new conversation takes its place", async () => {
+      await rig.powerCut();
+      rmSync(rig.at(`${FIRST}/projects`), { recursive: true, force: true });
+      await rig.start(); await rig.openProject();
+      await rig.until("the PM starts anew", () => starts().slice(before).find(row => !row.argv.includes("--resume")), 90_000);
+      await sleep(10_000);
+      assert.ok(starts().length - before <= 3, `started ${starts().length - before} times`);
+    });
+    await step("the PM answers again", () => ask("the second answer"));
+  }));
+
   // scheduler AC-048. A limit takes the task off its agent for a moment, and the
   // next look, some 20 seconds later, gives it back.
   test("a limit, and the machine goes down right after it", () => walk({ pace: 12 }, async (rig, step) => {
