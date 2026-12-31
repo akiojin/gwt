@@ -2,9 +2,7 @@
 //! generation is still the same process in the same pane. Its messages, its
 //! stop and its slot have to follow it (SPEC agent-interruption-lifecycle).
 
-use super::pane_control_tests::{
-    control_close, control_launch_config, control_owner_launch, control_register_pm,
-};
+use super::pane_control_tests::{control_close, control_launch_config};
 use super::*;
 use gwt::project_runtime::test_support::{OwnerRuntimeProbe, ProjectOwnerHarness};
 use gwt::scheduler::{TaskStopHow, TaskStopNext};
@@ -198,6 +196,7 @@ impl Seat {
 #[cfg(unix)]
 #[test]
 fn a_message_of_the_pm_reaches_the_agent_that_carried_on() {
+    use super::pane_control_tests::{control_owner_launch, control_register_pm};
     use std::os::unix::fs::PermissionsExt;
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
