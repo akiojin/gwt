@@ -448,8 +448,9 @@ function ownLinesFrom(project, inProject) {
 }
 
 // A question that was old already goes without a word: it is in Needs you.
+const wasOld = ({ withdrawal, created_at: asked }) => isPast(asked, Date.parse(withdrawal.withdrawn_at));
 function takenBackHere(state, project, shown, from) {
-  return project.withdrawn.filter(({ id, withdrawal, created_at: asked }) => withdrawal && !shown.has(topicId(project.key, id)) && withdrawal.withdrawn_at >= from && !isPast(asked, Date.parse(withdrawal.withdrawn_at)))
+  return project.withdrawn.filter(item => item.withdrawal && !shown.has(topicId(project.key, item.id)) && item.withdrawal.withdrawn_at >= from && !wasOld(item))
     .map(item => withdrawnTopic(state, { id: topicId(project.key, item.id), projectKey: project.key, project: project.title, item }));
 }
 
@@ -739,6 +740,7 @@ function overallView(state) {
       const decisionId = topicId(key, decision.id);
       if (shown.has(decisionId)) continue;
       shown.add(decisionId);
+      if (decision.withdrawal && wasOld(decision) && !open.has(decisionId)) continue;
       const item = decisionItemFromQueue(decision);
       const about = { id: decisionId, project: title(key) ?? name, projectKey: key, createdAt: message.at, issue: key === state.own?.key ? null : decision.issue ?? null };
       entries.push({ at: message.at, topic: open.get(decisionId)

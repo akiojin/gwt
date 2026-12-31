@@ -3412,8 +3412,9 @@ enum UserEvent {
         waiting: gwt::cli::tray::menu::WaitingDecisions,
         tasks: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<u64>>,
     },
-    /// When agents at rest worked last, by their combined window ids.
-    AgentRestsRead(HashMap<String, u64>),
+    /// When agents at rest worked last: the Session and the time, by their
+    /// combined window ids.
+    AgentRestsRead(HashMap<String, (String, u64)>),
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
