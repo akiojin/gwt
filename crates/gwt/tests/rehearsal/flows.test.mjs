@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { layOlderHome } from "./older-home.mjs";
 import { open, sleep } from "./rig.mjs";
 
@@ -98,7 +98,9 @@ function limitFor(ms) {
 const FIRST = ".claude", LONG = 3 * 60 * 60_000;
 const isAgent = cwd => cwd.endsWith(`issue-${NUMBER}`), isPm = cwd => /[/\\]pm[/\\]runtime$/.test(cwd);
 const sum = file => createHash("sha256").update(readFileSync(file)).digest("hex");
-const conversationIn = (home, session) => readdirSync(home, { recursive: true }).find(name => basename(name) === `${session}.jsonl`);
+// Only where conversations are: the locks beside them come and go while it reads.
+const conversationIn = (home, session) => (existsSync(join(home, "projects")) ? readdirSync(join(home, "projects"), { recursive: true }) : [])
+  .filter(name => basename(name) === `${session}.jsonl`).map(name => join("projects", name))[0];
 
 // The person adds a second account of Claude Code; which agents start on it,
 // and which on the first.
