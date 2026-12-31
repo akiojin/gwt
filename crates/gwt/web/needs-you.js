@@ -150,7 +150,7 @@ const checksOf = (project, named) => (project.checks || []).map(({ issue_number:
 // Agents that wait in their terminal for the person (decision-queue FR-019).
 const askingOf = (project, named) => project.asking.map(({ window_id: windowId, issue_number: issue, title, detail }) => ({
   id: windowId, windowId, issue: issue ?? null, projectKey: project.key, question: title,
-  note: [detail || say`Asks in its terminal`, named ? project.title : ""].filter(Boolean).join(" · "),
+  note: [said(detail) || say`Asks in its terminal`, named ? project.title : ""].filter(Boolean).join(" · "),
 }));
 
 // `topics` are the waiting decisions, `projects` the ones they come from, and

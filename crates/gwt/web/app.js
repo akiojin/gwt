@@ -1929,7 +1929,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // otherwise the live dynamic title detail.
       function windowActivityDetail(windowData) {
         const statusDetail = String(detailMap.get(windowData?.id) || "").trim();
-        if (statusDetail) return unheardView(statusDetail)?.reason ?? statusDetail;
+        if (statusDetail) return unheardView(statusDetail)?.reason ?? said(statusDetail);
         return String(windowData?.dynamic_title_detail || "").trim();
       }
 
@@ -4183,7 +4183,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const waiting = pm && catalog.runtimeStates?.[pm.id] === "waiting";
         const detail = waiting && catalog.waitingDetails?.[pm.id];
         return JSON.stringify({ windowId: pm?.id || "",
-          waiting: waiting ? [say`Waiting for input`, detail && (waitInWords(detail) || detail)].filter(Boolean).join(" · ") : "" });
+          waiting: waiting ? [say`Waiting for input`, detail && (waitInWords(detail) || said(detail))].filter(Boolean).join(" · ") : "" });
       }, terminal => pmSettingsPanel.applyTerminal(JSON.parse(terminal)));
 
       const pmRestartRejection = createUiStateStore(null);

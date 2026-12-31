@@ -115,7 +115,7 @@ function rowOf(state, check) {
     row.accounts = { label: COPY.accounts(names.length), open: state.open === id, names };
     if (tool?.runs_work === false) row.detail = say`gwt does not start work with it by itself.`;
     else if (tool?.billed_by) {
-      row.detail = COPY.billed.note(tool.billed_by);
+      row.detail = COPY.billed.note(said(tool.billed_by));
       if (state.ways !== id && waitsForOk(state, check) && !hasUsableTool(state)) act("payByUse", COPY.billed.use);
     }
     offerAccount(false);

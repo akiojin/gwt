@@ -1,7 +1,7 @@
 // Issue #8515: times and identifiers read as product copy. A time is shown
 // relative to now with its local clock time; the exact value stays in title.
 
-import { lang, locale, say } from "./say.js";
+import { lang, locale, said, say } from "./say.js";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 
@@ -85,20 +85,20 @@ export function formatClockTime(value, { now = new Date(), timeZone } = {}) {
 // The words gwt keeps for an agent that waits without asking anybody, as a
 // person says them, or "" when they say something else (pm_limit.rs, pm_hold.rs).
 export function waitInWords(detail, options) {
-  const said = typeof detail === "string" ? detail.trim() : "", again = until => {
+  const words = typeof detail === "string" ? detail.trim() : "", again = until => {
     const { text, title } = formatClockTime(until, options);
     return title ? say`It goes on ${text}.` : say`It goes on when it resets.`;
   };
-  const limit = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(said);
+  const limit = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(words);
   if (limit) {
     const tool = `${limit[1][0].toUpperCase()}${limit[1].slice(1)}`;
     return say`The usage limit of ${tool} is reached. ${again(limit[2])}`;
   }
-  if (said === "Resuming with another account") return say`It goes on with another account.`;
-  const held = /^Waiting to resume \((.+?)\)(?:\.? (.+))?$/.exec(said);
+  if (words === "Resuming with another account") return say`It goes on with another account.`;
+  const held = /^Waiting to resume \((.+?)\)(?:\.? (.+))?$/.exec(words);
   if (!held) return "";
   const resets = /^account (?:resets at (\S+)|reset time unknown)$/.exec(held[1]);
-  return resets ? say`Every account it can use is at its limit. ${again(resets[1])}` : held[2] ? say`It cannot go on: ${held[1]}. ${held[2]}` : say`It cannot go on: ${held[1]}.`;
+  return resets ? say`Every account it can use is at its limit. ${again(resets[1])}` : held[2] ? say`It cannot go on: ${said(held[1])}. ${said(held[2])}` : say`It cannot go on: ${said(held[1])}.`;
 }
 
 // A hash or ID is shown by its first eight characters; the full value is the title.

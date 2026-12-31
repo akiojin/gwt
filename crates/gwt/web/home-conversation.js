@@ -492,7 +492,7 @@ function waitingIn(state, waiting) {
 // its page.
 function newConversations(began, key, text, from) {
   return (began ?? []).filter(({ at }) => at >= from)
-    .map(({ at, reason }) => ({ id: `new:${key}:${at}`, kind: "new-conversation", createdAt: at, text, why: reason ?? "" }));
+    .map(({ at, reason }) => ({ id: `new:${key}:${at}`, kind: "new-conversation", createdAt: at, text, why: said(reason) ?? "" }));
 }
 
 // A PM that began anew several times without a word between says so once.

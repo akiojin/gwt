@@ -4,7 +4,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 import { Action, Dialog } from "./ProjectThemes.jsx";
 import { localTimeLabel } from "./time-labels.js";
-import { say } from "../../../web/say.js";
+import { say, said } from "../../../web/say.js";
 
 // One thing the person asked the project's PM (issue-window-sole-work-surface
 // FR-084 and FR-085), opened from the Tasks screen. It has the form of a theme.
@@ -140,7 +140,7 @@ function History({ entries, total }) {
           <li key={entry.revision} className="project-themes__row">
             <span className="project-themes__row-text">
               <span className="project-themes__row-title">{`${ACTIONS[entry.action] ?? entry.action} · ${BY[entry.actor_kind] ?? entry.actor_kind}`}</span>
-              {entry.reason?.text ? <span className="project-themes__meta">{entry.reason.text}</span> : null}
+              {entry.reason?.text ? <span className="project-themes__meta">{said(entry.reason.text)}</span> : null}
             </span>
             <span className="project-themes__meta" title={entry.actor_id?.text || undefined}>{localTimeLabel(entry.at)}</span>
           </li>

@@ -235,7 +235,7 @@ export function createSettingsSurface({
 
   // The words of a language come with the page, so the page that chose another
   // one is read anew once it is saved. A phone gets its pages from the computer.
-  systemSettingsModel.subscribe(state => state.languageRead, () => { if (!phone) reload(); });
+  systemSettingsModel.subscribe(state => state.languageRead, times => { if (times && !phone) reload(); });
 
   // What the backend last said is saved. A refused save goes back to it, so
   // the screen never keeps showing a choice that is not in effect.

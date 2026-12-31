@@ -71,7 +71,7 @@ export function startWaitHelp({ code, link, detail, blocked_by: numbers = [] }) 
 const STUCK_KINDS = { dependency: say`Waits for another task`, decision: say`Waits for a decision`, information: say`Waits for information`,
   environment: say`Waits for a tool, access or a release`, conflict: say`Waits for other work`, external: say`Waits for someone outside the project` };
 export function stuckView(stuck) {
-  const kind = Object.hasOwn(STUCK_KINDS, stuck?.kind ?? "") ? stuck.kind : null, reason = text(stuck?.reason);
+  const kind = Object.hasOwn(STUCK_KINDS, stuck?.kind ?? "") ? stuck.kind : null, reason = said(text(stuck?.reason));
   return kind || reason ? { kind, label: kind ? STUCK_KINDS[kind] : "", reason } : null;
 }
 

@@ -4,7 +4,7 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { locale, say } from "../../../web/say.js";
 
 const LEVELS = [["debug", say`All`], ["info", say`Info and up`], ["warn", say`Warnings and up`], ["error", say`Errors only`]];
-const SCOPES = [["project", say`Project logs`], ["global", say`gwt logs`], ["commands", say`Commands`]];
+const SCOPES = [["project", say`Project logs##scope`], ["global", say`gwt logs##scope`], ["commands", say`Commands`]];
 const KINDS = [["messages", say`Messages between agents`], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", say`Tasks and PM`], ["runner", say`Search index`]];
 
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });

@@ -393,20 +393,20 @@ function formatClockTime(value, { now = /* @__PURE__ */ new Date(), timeZone } =
   return { text: localTime(new Date(time), now, timeZone, " at "), title: value };
 }
 function waitInWords(detail, options) {
-  const said = typeof detail === "string" ? detail.trim() : "", again = (until) => {
+  const words = typeof detail === "string" ? detail.trim() : "", again = (until) => {
     const { text, title } = formatClockTime(until, options);
     return title ? import_say.say`It goes on ${text}.` : import_say.say`It goes on when it resets.`;
   };
-  const limit = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(said);
+  const limit = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(words);
   if (limit) {
     const tool = `${limit[1][0].toUpperCase()}${limit[1].slice(1)}`;
     return import_say.say`The usage limit of ${tool} is reached. ${again(limit[2])}`;
   }
-  if (said === "Resuming with another account") return import_say.say`It goes on with another account.`;
-  const held = /^Waiting to resume \((.+?)\)(?:\.? (.+))?$/.exec(said);
+  if (words === "Resuming with another account") return import_say.say`It goes on with another account.`;
+  const held = /^Waiting to resume \((.+?)\)(?:\.? (.+))?$/.exec(words);
   if (!held) return "";
   const resets = /^account (?:resets at (\S+)|reset time unknown)$/.exec(held[1]);
-  return resets ? import_say.say`Every account it can use is at its limit. ${again(resets[1])}` : held[2] ? import_say.say`It cannot go on: ${held[1]}. ${held[2]}` : import_say.say`It cannot go on: ${held[1]}.`;
+  return resets ? import_say.say`Every account it can use is at its limit. ${again(resets[1])}` : held[2] ? import_say.say`It cannot go on: ${(0, import_say.said)(held[1])}. ${(0, import_say.said)(held[2])}` : import_say.say`It cannot go on: ${(0, import_say.said)(held[1])}.`;
 }
 function shortIdentifier(value) {
   const full = String(value ?? "");
@@ -9632,7 +9632,7 @@ function Body({ view, actions }) {
     view.subtasks.editable && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SubtaskForm, { draft: view.subtasks.draft, number: view.number, actions }),
     view.description && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Description, { description: view.description, number: view.number, actions }),
     view.sections.map((section, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "knowledge-section", open: section.open, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { className: "knowledge-section-title", children: section.title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { className: "knowledge-section-title", children: (0, import_say.said)(section.title) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Content, { content: section.content, className: "knowledge-section-body" })
     ] }, `${index}:${section.title}`)),
     view.comments && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Comments, { comments: view.comments, number: view.number, actions }),
@@ -10832,7 +10832,7 @@ var import_CopyMark = require("src/components/CopyMark.jsx");
 var import_useSlidingMark = require("src/hosts/useSlidingMark.js");
 var import_say = require("../web/say.js");
 const LEVELS = [["debug", import_say.say`All`], ["info", import_say.say`Info and up`], ["warn", import_say.say`Warnings and up`], ["error", import_say.say`Errors only`]];
-const SCOPES = [["project", import_say.say`Project logs`], ["global", import_say.say`gwt logs`], ["commands", import_say.say`Commands`]];
+const SCOPES = [["project", import_say.say`Project logs##scope`], ["global", import_say.say`gwt logs##scope`], ["commands", import_say.say`Commands`]];
 const KINDS = [["messages", import_say.say`Messages between agents`], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", import_say.say`Tasks and PM`], ["runner", import_say.say`Search index`]];
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const day = new Intl.DateTimeFormat(import_say.locale, { month: "short", day: "numeric" });
@@ -14955,7 +14955,7 @@ function History({ entries, total }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "project-themes__list", children: entries.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "project-themes__row", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "project-themes__row-text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__row-title", children: `${ACTIONS[entry.action] ?? entry.action} · ${BY[entry.actor_kind] ?? entry.actor_kind}` }),
-        entry.reason?.text ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", children: entry.reason.text }) : null
+        entry.reason?.text ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", children: (0, import_say.said)(entry.reason.text) }) : null
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", title: entry.actor_id?.text || void 0, children: (0, import_time_labels.localTimeLabel)(entry.at) })
     ] }, entry.revision)) }),
@@ -16087,12 +16087,13 @@ __export(RegistrationNotice_exports, {
 });
 module.exports = __toCommonJS(RegistrationNotice_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_say = require("../web/say.js");
 function RegistrationNotice({ id, title, lines, link, buttons, error, busy, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__notice gwt-hub__change", "aria-labelledby": "registration-notice-title", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "registration-notice-title", children: title }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: lines.map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: line }, line)) }),
     link ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "gwt-hub__notice-link", href: link.href, target: "_blank", rel: "noopener noreferrer", children: link.label }) : null,
-    error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "alert", children: error }) : null,
+    error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "alert", children: (0, import_say.said)(error) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-hub__change-actions", children: buttons.map(({ label, change }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", disabled: busy, onClick: () => actions.press(change), children: label }, label)) })
   ] }, id);
 }
@@ -20418,7 +20419,7 @@ function NotResumed({ view, actions }) {
               row.number ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-number", children: name }) : null,
               row.title
             ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-key": "reason", children: row.reason }) })
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-key": "reason", children: (0, import_say.said)(row.reason) }) })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-left__ways", children: [
             row.resume ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(

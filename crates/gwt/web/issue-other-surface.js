@@ -36,7 +36,7 @@ export function createActiveWorkProjectionModel() {
             reason: item.attention.reason })) : null;
       return { projection: { ...derived, attentionSummary: { count: items?.length ?? null, items: items || [],
         summary: items ? [say`Work needing attention ${items.length}`,
-          ...items.map(item => `${item.label}: ${item.reason}`)].join("\n") : "" } } };
+          ...items.map(item => `${item.label}: ${said(item.reason)}`)].join("\n") : "" } } };
     });
   }
   return { model, applyActiveWorkProjectionReceiveEvent };
@@ -804,8 +804,8 @@ function rowView(item, selectedId) {
     hookError: hook === "degraded" ? { status: hook, title: say`Managed Hooks: ${hookHealthStatusLabel(hook)}` } : null,
     age: item.updated_at ? { text: formatRelativeTime(item.updated_at), title: item.updated_at } : null,
     meta: purpose ? shown(branch, item.owner !== purpose && item.owner) : shown(item.owner), pr: prOf(item),
-    reason: attention.lane === "needs_attention" ? attention.reason : "",
-    next: item.next_action !== attention.reason && attention.lane !== "paused" ? item.next_action : "",
+    reason: attention.lane === "needs_attention" ? said(attention.reason) : "",
+    next: item.next_action !== attention.reason && attention.lane !== "paused" ? said(item.next_action) : "",
   };
 }
 
@@ -902,7 +902,7 @@ function detailView(item, isPending) {
       : item.cleanup_blocked_reason ? cleanupBlockedLabel(item) : item.merged_into_base && say`Merged`,
     statusLabel(item.status_category), item.owner, formatLifecycleStageLabel(item.lifecycle_stage)),
     progress: item.progress_summary, hooks: hooksView(item.managed_hook_health),
-    state: { rows: rowsOf([[say`Now`, item.intent], [say`Next`, item.next_action]]), latest: latest !== item.intent && latest !== purpose ? latest : "", blocked: item.blocked_reason },
+    state: { rows: rowsOf([[say`Now`, item.intent], [say`Next`, said(item.next_action)]]), latest: latest !== item.intent && latest !== purpose ? said(latest) : "", blocked: item.blocked_reason },
     execution: executionView(item.execution_diagnosis),
     worktree: item.worktree_path || item.cleanup_candidate || item.cleanup_blocked_reason ? { path: compactPath(item.worktree_path),
       cleanup: item.cleanup_candidate ? { blocked: "" } : item.cleanup_blocked_reason ? { blocked: cleanupBlockedTitle(item.cleanup_blocked_reason) } : null } : null,
