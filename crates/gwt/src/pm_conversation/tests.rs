@@ -427,9 +427,10 @@ fn task_reconciliation_wakes_remain_internal_and_preserve_human_text() {
     );
     let periodic = crate::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION;
     let still = crate::pm_registry::PM_STILL_WAKE_INSTRUCTION;
+    let again = crate::pm_registry::PM_AGAIN_WAKE_INSTRUCTION;
     let delta = "[gwt] Monitor activity while the PM was idle (needs_human:42). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).";
     let due = crate::pm_quiet::Reason::Due(vec!["weekly review".into()]).instruction();
-    for base in [periodic, still, &due, delta] {
+    for base in [periodic, again, still, &due, delta] {
         let old = format!("{base}{suffix}");
         let new = format!(
             "{base} Read `pm.request_tasks.read`; absent or unreadable is unresolved.{suffix}"

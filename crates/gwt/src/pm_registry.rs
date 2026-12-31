@@ -99,6 +99,13 @@ pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
      `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
      (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).";
 
+/// The same where gwt saw no change since the last round. The Stop hook starts
+/// no other round after it.
+pub const PM_AGAIN_WAKE_INSTRUCTION: &str =
+    "[gwt] One supervision round; gwt saw no change since the last: read a fresh \
+     `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
+     (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close), then stop.";
+
 /// For open work that stayed the same, while the overall PM is in use.
 pub const PM_STILL_WAKE_INSTRUCTION: &str =
     "[gwt] Open Issues have not moved for a while: read a fresh `issue.monitor.status` \
@@ -375,6 +382,7 @@ pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Opti
         let tools = project_manager_tools(&store, saved);
         let tool = tools
             .into_iter()
+            .chain(["claude".to_string()])
             .find(|tool| store.tool_waits_for_a_yes(tool))?;
         Some((store, tool))
     };
@@ -383,11 +391,19 @@ pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Opti
     // before the person is told to allow what is billed.
     store.learn_how_it_is_billed(&tool);
     let (_, tool) = waits()?;
-    let tool = &tool;
-    Some(format!(
-        "{} Then use Restart Project Manager.",
-        crate::execution_environments::waits_for_a_yes_reason(tool) + "."
-    ))
+    let reason = crate::execution_environments::waits_for_a_yes_reason(&tool);
+    Some(if crate::bypass_notice::waits_for_the_answer(&reason) {
+        format!("{reason}.")
+    } else {
+        format!("{reason}. Then use Restart Project Manager.")
+    })
+}
+
+/// Whether the Project Manager has an account to start on again, read from the
+/// files alone.
+pub fn project_manager_has_a_place(project_root: &Path, saved: &str) -> bool {
+    store_of_project(project_root)
+        .is_some_and(|store| !project_manager_places(&store, saved, &Default::default()).is_empty())
 }
 
 fn paid_use_waits(project_root: &Path) -> Option<std::collections::BTreeSet<String>> {
@@ -664,6 +680,15 @@ pub(crate) fn project_manager_places(
                     .is_some_and(crate::account_homes::is_billed_by_api_key),
             });
         }
+    }
+    // Neither a signed-out account nor another tool that is not here is a way
+    // around the question that Claude Code waits for (agent-management FR-261).
+    if !store.accounts_with_an_open_notice().is_empty() {
+        places.retain(|place| {
+            let account = place.account.as_deref().and_then(|id| store.account(id));
+            !account.is_some_and(crate::account_homes::files_show_no_sign_in)
+                && (place.tool == "claude" || tool_is_here(&place.tool))
+        });
     }
     // The user's one order goes across the tools. While there is none, what is
     // billed comes last, as the list of accounts shows it.
@@ -5663,6 +5688,9 @@ pub struct PmLoopState {
     /// it so queued prompts and Stop hooks cannot revive a pre-pause cycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_wake_id: Option<String>,
+    /// This turn is one round that gwt spaces out, and no other one follows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_one_round: bool,
 }
 
 /// `pm-loop.json` path derived from the PM worktree itself. The hook's cwd is
@@ -6549,13 +6577,25 @@ pub(super) fn write_repaired_pm_registration(
     })
 }
 
+/// Whether `next` takes the place of one that did not run for long. Its count of
+/// crashes then goes on: another Session alone does not make it a healthy one.
+fn ended_early(previous: &PmRegistration, next: &PmRegistration) -> bool {
+    let started = [&previous.created_at, &previous.next_not_before];
+    let ran = started
+        .into_iter()
+        .flatten()
+        .filter_map(|from| rfc3339_delta_secs(from, next.created_at.as_deref()?))
+        .min();
+    ran.is_some_and(|ran| ran < PM_HEALTHY_UPTIME_SECS)
+}
+
 /// FR-001 singleton gate: register `candidate` unless a live PM already
 /// exists. `is_live` judges the stored registration; a dead one is replaced
 /// (stale regeneration), a live one rejects the candidate without touching
 /// the stored bytes.
 pub fn try_register_pm(
     path: &Path,
-    candidate: PmRegistration,
+    mut candidate: PmRegistration,
     is_live: impl Fn(&PmRegistration) -> bool,
 ) -> io::Result<(PmPrefs, PmRegisterOutcome)> {
     with_pm_state_writer(path, || {
@@ -6576,6 +6616,11 @@ pub fn try_register_pm(
             Some(stale) => PmRegisterOutcome::ReplacedStale { previous: stale },
             None => PmRegisterOutcome::Registered,
         };
+        if let PmRegisterOutcome::ReplacedStale { previous } = &outcome {
+            if ended_early(previous, &candidate) {
+                candidate.consecutive_crashes = previous.consecutive_crashes;
+            }
+        }
         prefs.registration = Some(candidate);
         prefs.title_activity = None;
         save_pm_prefs_unlocked(path, &prefs)?;
@@ -6779,6 +6824,9 @@ pub struct PmStatusReport {
     /// here — it is the input `pm.stop` needs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repository_registrations: Vec<PmRepositoryRegistrationView>,
+    /// Why gwt leaves the PM alone, and for how long, while nothing changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<crate::pm_quiet::Quiet>,
 }
 
 /// One row of [`PmStatusReport::repository_registrations`].
@@ -6915,6 +6963,7 @@ pub fn pm_status_report_for_caller(
         worktree_freshness: prefs.worktree_freshness.clone(),
         start_block: prefs.start_block.clone(),
         repository_registrations: Vec::new(),
+        quiet: None,
     }
 }
 
@@ -8234,6 +8283,33 @@ mod tests {
             prefs.registration.map(|r| r.session_id),
             Some("session-b".to_string())
         );
+    }
+
+    /// pm-agent AS-PM-RESTART-FAST-EXIT: each start has a new Session, and that
+    /// alone does not make a Project Manager that keeps ending a healthy one.
+    #[test]
+    fn a_new_session_goes_on_with_the_crash_count() {
+        let (_dir, path) = temp_prefs_path();
+        let mut waits = Vec::new();
+        // The minutes it starts and ends at.
+        for (session, start, end) in [
+            ("a", 0, 1),
+            ("b", 1, 2),
+            ("c", 3, 4),
+            ("d", 6, 20),
+            // It was not the one before that kept ending.
+            ("e", 40, 41),
+        ] {
+            let mut started = registration(session);
+            started.created_at = Some(format!("2026-12-31T01:{start:02}:00Z"));
+            let (prefs, _) = try_register_pm(&path, started, |_| false).unwrap();
+            let mut crashed = prefs.registration.unwrap();
+            assert_eq!(crashed.next_not_before, None);
+            let now = format!("2026-12-31T01:{end:02}:00Z");
+            waits.push(!apply_pm_crash_backoff(&mut crashed, &now));
+            mutate_pm_prefs(&path, |prefs| prefs.registration = Some(crashed)).unwrap();
+        }
+        assert_eq!(waits, [false, true, true, false, false], "d ran for long");
     }
 
     #[test]

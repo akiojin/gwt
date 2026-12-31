@@ -2767,6 +2767,8 @@ pub struct AppRuntime {
     pub(crate) pending_pm_launch_retry_tabs: Vec<String>,
     /// Projects whose PM did not start because its tool is not installed.
     pub(crate) pm_tabs_without_a_tool: Vec<String>,
+    /// Projects whose PM waits for the person's answer to Claude Code's notice.
+    pub(crate) pms_without_an_answer: pm::PmsWithoutAnAnswer,
     /// Issue #7702: FrontendReady owner snapshots that did not fit in this
     /// event-loop slice. A fresh budget emits them on `GuiSliceContinue`.
     pub(crate) pending_frontend_ready_snapshots: Vec<gui_slice::PendingFrontendSnapshots>,
@@ -5988,6 +5990,7 @@ impl AppRuntime {
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
             pm_tabs_without_a_tool: Vec::new(),
+            pms_without_an_answer: Default::default(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -9760,6 +9763,7 @@ impl AppRuntime {
     pub(crate) fn scheduler_scheduled_tick_events_at(&mut self, now: &str) -> Vec<OutboundEvent> {
         let mut events = self.agent_switch_tick_events();
         self.retry_transient_pm_launch_failures();
+        events.extend(self.bypass_question_events());
         if !self.scheduler_materializer_ready() {
             return events;
         }
@@ -10376,12 +10380,9 @@ impl AppRuntime {
         }
     }
 
-    /// The Issues as the daemon published them last, for a PM that is woken
-    /// only when something changed.
+    /// The Issues as the daemon published them last, to see what changed.
     fn inbox_for_pm_tick(&self, project_root: &Path) -> Option<Vec<gwt::SchedulerInboxItem>> {
-        gwt::overall_pm::enabled()
-            .then(|| self.project_state_for_root(project_root))
-            .flatten()
+        self.project_state_for_root(project_root)
             .and_then(|state| state.scheduler_inbox_cache.borrow().clone())
     }
 
@@ -18836,11 +18837,12 @@ impl AppRuntime {
         };
         let mut pm_restart_retry = None;
         let mut pm_restore_retry = None;
-        // Without its tool a new PM never ran: its pane holds nothing to keep,
+        // The start of gwt brought the PM back, which no ensure marked as its own.
+        let mut restored_pm = false;
+        // Without its tool, or an answer it waits for, a new PM never ran: its pane holds nothing to keep,
         // and one more would stay after every start of gwt
         // (clean-environment-bootstrap AC-004).
-        let pm_that_never_ran = (pm_failure
-            .is_some_and(|detail| Self::missing_tool(detail).is_some())
+        let pm_that_never_ran = (pm_failure.is_some_and(|detail| Self::a_step_comes_first(detail))
             && restore_feedback.is_none()
             && !pending_pm_restart_resume)
             .then(|| window_id.clone());
@@ -18855,7 +18857,7 @@ impl AppRuntime {
                     .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
             {
                 self.report_pm_launch_failure(&context, &window_id, detail);
-            } else if pending_pm_restart_resume && Self::missing_tool(detail).is_none() {
+            } else if pending_pm_restart_resume && !Self::a_step_comes_first(detail) {
                 if let Some(state) = self.project_state_mut(&context) {
                     state.pending_pm_launches.remove(&window_id);
                 }
@@ -19060,6 +19062,7 @@ impl AppRuntime {
                             let changed = self.pm_session_for_root(&context.project_root)
                                 != Some(&registration.session_id);
                             self.sync_pm_session_cache(&context.project_root, Some(registration));
+                            restored_pm = true;
                             changed
                         }
                         _ => false,
@@ -19357,7 +19360,7 @@ impl AppRuntime {
             ));
         } else if let Some(trigger) = pm_restore_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
-        } else if pm_launch {
+        } else if pm_launch || restored_pm {
             if let Some(window_id) = pm_that_never_ran {
                 wizard_events.extend(self.close_window_events(&window_id));
             }

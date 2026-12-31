@@ -403,7 +403,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::MigrationDone { .. } | B::MigrationError { .. } | B::UpdateSettings { .. } | B::HookDoctor { .. }
         | B::BugReport { .. } | B::DeveloperMode { .. } | B::Team { .. } | B::OwnMachines { .. }
         | B::UpdateRestartImpact { .. } | B::SystemSettings { .. } | B::MachineSettings { .. }
-        | B::ProjectsFolderLook { .. }
+        | B::ProjectsFolderLook { .. } | B::BypassNotice { .. }
         | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
         | B::SystemSettingsUpdated { .. } | B::SystemSettingsError { .. } | B::AutostartStatus { .. }
         | B::AutostartError { .. } | B::UiTraceSaved { .. } | B::UiTraceError { .. }
