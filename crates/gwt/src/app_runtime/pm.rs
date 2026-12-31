@@ -813,7 +813,10 @@ impl AppRuntime {
         if trigger == PmEnsureTrigger::Automatic && !prefs.settings.auto_start {
             if let Some(deadline) = self
                 .project_state_for_root_mut(&project_root)
-                .and_then(|state| state.startup_pm_wait_until.as_mut())
+                .and_then(|state| {
+                    state.pm_start_waits_until = None;
+                    state.startup_pm_wait_until.as_mut()
+                })
             {
                 *deadline = std::time::Instant::now();
                 self.queue_gui_slice_continue();
@@ -867,8 +870,18 @@ impl AppRuntime {
         }
         let registered_session =
             registered_session.filter(|session| session.worktree_path.exists());
+        // A Restart goes by the same order, and its launch chooses the account.
+        if matches!(
+            trigger,
+            PmEnsureTrigger::Automatic | PmEnsureTrigger::Explicit
+        ) {
+            if let Some(events) = self.start_pm_where_there_is_room(tab_id, &project_root, &prefs) {
+                return events;
+            }
+        }
         if let Some(state) = self.project_state_for_root_mut(&project_root) {
             state.pm_fallback_restarts.deferred_source = None;
+            state.pm_start_waits_until = None;
         }
         Self::clear_pm_start_block(&project_root);
         let mut events = Vec::new();
@@ -912,6 +925,77 @@ impl AppRuntime {
             events.extend(self.spawn_pm_agent(tab_id, &project_root, restart_source, left_behind));
         }
         events
+    }
+
+    /// launch-resolver FR-039: do not start this PM on an account that is known
+    /// to be at its limit. Its conversation goes on where there is room, and
+    /// while there is none, the PM is not started. `None` where nothing speaks
+    /// against the start.
+    fn start_pm_where_there_is_room(
+        &mut self,
+        tab_id: &str,
+        project_root: &Path,
+        prefs: &pm_registry::PmPrefs,
+    ) -> Option<Vec<OutboundEvent>> {
+        use pm_registry::ProjectManagerStart;
+        match self.pm_start_now(project_root, prefs) {
+            ProjectManagerStart::Now => None,
+            ProjectManagerStart::Elsewhere => self.move_pm_off_its_limit(project_root),
+            // Nobody comes back to a PM that gwt does not start by itself.
+            ProjectManagerStart::WaitsUntil(_) if !prefs.settings.auto_start => None,
+            ProjectManagerStart::WaitsUntil(until) => {
+                let state = self.project_state_for_root_mut(project_root)?;
+                let is_new = state.pm_start_waits_until.replace(until).is_none();
+                // What the startup holds back for the PM does not wait for this.
+                if let Some(deadline) = state.startup_pm_wait_until.as_mut() {
+                    *deadline = Instant::now();
+                }
+                if is_new {
+                    tracing::info!(
+                        project_root = %project_root.display(),
+                        until = %until.to_rfc3339(),
+                        "every account the Project Manager can use is at its usage limit; it starts when one is back"
+                    );
+                }
+                if !self
+                    .pending_pm_launch_retry_tabs
+                    .iter()
+                    .any(|tab| tab == tab_id)
+                {
+                    self.pending_pm_launch_retry_tabs.push(tab_id.to_owned());
+                }
+                self.queue_gui_slice_continue();
+                Some(Vec::new())
+            }
+        }
+    }
+
+    fn pm_start_now(
+        &self,
+        project_root: &Path,
+        prefs: &pm_registry::PmPrefs,
+    ) -> pm_registry::ProjectManagerStart {
+        let conversation = prefs
+            .registration
+            .as_ref()
+            .and_then(|registration| Self::pm_runs_on(&self.sessions_dir, &registration.session_id));
+        pm_registry::project_manager_start(
+            project_root,
+            &prefs.settings.launch_profile_or_default().agent_id,
+            conversation.as_ref(),
+        )
+    }
+
+    /// Until when a PM that does not run was not started, because every
+    /// account is at its limit.
+    pub(super) fn pm_start_waits(&self, project_root: &Path) -> Option<gwt::pm_limit::PmLimit> {
+        let state = self.project_state_for_root(project_root)?;
+        let returns_at = state
+            .pm_start_waits_until
+            .filter(|_| !self.starts_a_pm(state));
+        returns_at.map(|at| gwt::pm_limit::PmLimit {
+            returns_at: Some(at),
+        })
     }
 
     /// #4486 AC-7: persist why the PM did not start, for the refusals a
@@ -1214,18 +1298,35 @@ impl AppRuntime {
                 self.pending_pm_launch_retry_tabs.push(tab_id);
                 continue;
             }
-            let live = pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root))
-                .ok()
-                .and_then(|prefs| prefs.registration)
+            let prefs =
+                pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root)).ok();
+            let live = prefs
+                .as_ref()
+                .and_then(|prefs| prefs.registration.as_ref())
                 .is_some_and(|registration| {
                     self.live_pm_window_id(&registration.session_id).is_some()
                 });
             if live || self.pending_startup_pm_tabs.contains(&tab_id) {
                 continue;
             }
+            // Another account can have room before the time that was named, and
+            // that time can move.
+            if self.pm_start_waits(&root).is_some() {
+                // Turned off since, it is not started any more.
+                let start = prefs
+                    .filter(|prefs| prefs.settings.auto_start)
+                    .map(|prefs| self.pm_start_now(&root, &prefs));
+                if let Some(pm_registry::ProjectManagerStart::WaitsUntil(until)) = start {
+                    if let Some(state) = self.project_state_for_root_mut(&root) {
+                        state.pm_start_waits_until = Some(until);
+                    }
+                    self.pending_pm_launch_retry_tabs.push(tab_id);
+                    continue;
+                }
+            }
             tracing::info!(
                 project_root = %root.display(),
-                "PM ensure: retrying after a transient machine capacity refusal"
+                "PM ensure: retrying after a start that had to wait"
             );
             self.pending_startup_pm_tabs.push(tab_id);
             queued = true;

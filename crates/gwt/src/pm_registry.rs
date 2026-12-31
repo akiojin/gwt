@@ -431,11 +431,64 @@ pub fn project_manager_next_place(
     Some((next.into(), one_more_reply))
 }
 
-fn project_manager_choice(
+/// Whether gwt starts a Project Manager now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectManagerStart {
+    /// Where its conversation is, or where a new one goes.
+    Now,
+    /// The place of its conversation is used up, and another one is not.
+    Elsewhere,
+    /// Every place it can use is used up, until then at least.
+    WaitsUntil(gwt_core::timestamp::UtcTimestamp),
+}
+
+/// Ask before a start, so that no Project Manager is started only to be
+/// refused (launch-resolver FR-039). A place that does not say what is left, or
+/// when it is back, counts as one to try.
+pub fn project_manager_start(
+    project_root: &Path,
+    saved: &str,
+    conversation: Option<&ProjectManagerRuns>,
+) -> ProjectManagerStart {
+    let Some((_, places)) = places_of_project(project_root, saved, conversation) else {
+        return ProjectManagerStart::Now;
+    };
+    start_among(&places, conversation)
+}
+
+fn start_among(
+    places: &[ProjectManagerPlace],
+    conversation: Option<&ProjectManagerRuns>,
+) -> ProjectManagerStart {
+    let used_up_until = |place: &ProjectManagerPlace| {
+        let room = place.room.filter(|room| room.left <= 0.0)?;
+        room.resets_at
+    };
+    let every: Option<Vec<_>> = places.iter().map(used_up_until).collect();
+    if let Some(first) = every.and_then(|resets| resets.into_iter().min()) {
+        return ProjectManagerStart::WaitsUntil(first);
+    }
+    let its_own = |place: &&ProjectManagerPlace| {
+        conversation.is_some_and(|conversation| conversation.is_on(place))
+    };
+    let mut own = places.iter().filter(its_own).peekable();
+    if own.peek().is_some() && own.all(|place| used_up_until(place).is_some()) {
+        ProjectManagerStart::Elsewhere
+    } else {
+        ProjectManagerStart::Now
+    }
+}
+
+/// The places the Project Manager of a project can start on, and the accounts
+/// they are of.
+fn places_of_project(
     project_root: &Path,
     saved: &str,
     running: Option<&ProjectManagerRuns>,
-) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
+) -> Option<(
+    crate::execution_environments::Store,
+    Vec<ProjectManagerPlace>,
+)> {
     let store = crate::execution_environments::load().ok()?;
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
@@ -444,6 +497,15 @@ fn project_manager_choice(
     let store = store.used_by(&prefs);
     let mut places = project_manager_places(&store, saved, &holds);
     leave_out_missing_tools(&mut places, running, tool_is_here);
+    Some((store, places))
+}
+
+fn project_manager_choice(
+    project_root: &Path,
+    saved: &str,
+    running: Option<&ProjectManagerRuns>,
+) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
+    let (store, mut places) = places_of_project(project_root, saved, running)?;
     // A new start leaves out a sign-in its maker refused (scheduler FR-103), but
     // only for one that is there: alone it says best what is wrong.
     let mut refused: Option<ProjectManagerPlace> = None;
@@ -6904,6 +6966,40 @@ mod tests {
     /// owner would refuse the launch and leave the PM down.
     /// launch-resolver FR-026: a sign-in whose tool is not on this computer is
     /// no place to move to.
+    /// launch-resolver FR-039.
+    #[test]
+    fn a_start_waits_only_where_every_place_is_known_to_be_used_up() {
+        use crate::environment_choice::Room;
+        use ProjectManagerStart::{Elsewhere, Now, WaitsUntil};
+        let at = |time: &str| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(time).unwrap();
+        let (soon, late) = (at("2026-12-31T01:00:00Z"), at("2026-12-31T05:00:00Z"));
+        let place = |account: &str, room: Option<(f32, Option<_>)>| ProjectManagerPlace {
+            tool: "claude".into(),
+            account: Some(account.into()),
+            room: room.map(|(left, resets_at)| Room { left, resets_at }),
+            billed: false,
+        };
+        let on_a = ProjectManagerRuns {
+            tool: "claude".into(),
+            account: Some("a".into()),
+            lowered: false,
+        };
+        let (full, back) = (Some((0.0, Some(late))), Some((0.0, Some(soon))));
+        for (a, b, new, resumed) in [
+            (Some((1.0, Some(late))), full, Now, Now),
+            (full, Some((40.0, Some(soon))), Now, Elsewhere),
+            (full, None, Now, Elsewhere),
+            (full, Some((0.0, None)), Now, Elsewhere),
+            (None, full, Now, Now),
+            (full, back, WaitsUntil(soon), WaitsUntil(soon)),
+        ] {
+            let places = [place("a", a), place("b", b)];
+            assert_eq!(start_among(&places, None), new, "{places:?}");
+            assert_eq!(start_among(&places, Some(&on_a)), resumed, "{places:?}");
+        }
+        assert_eq!(start_among(&[], Some(&on_a)), Now);
+    }
+
     #[test]
     fn the_project_manager_does_not_move_to_a_tool_that_is_not_here() {
         let place = |tool: &str| ProjectManagerPlace {
