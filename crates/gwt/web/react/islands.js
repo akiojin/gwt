@@ -344,7 +344,7 @@ function formatObservedTime(value, { now = /* @__PURE__ */ new Date(), timeZone 
   if (!Number.isFinite(time)) return { text: import_say.say`Not observed`, title: "" };
   const date = new Date(time), elapsed = Math.max(0, now.getTime() - time);
   const relative = elapsed < MINUTE ? import_say.say`just now` : elapsed < HOUR ? import_say.say`${Math.floor(elapsed / MINUTE)} min ago` : elapsed < DAY ? import_say.say`${Math.floor(elapsed / HOUR)} h ago` : import_say.say`${Math.floor(elapsed / DAY)} days ago`;
-  return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
+  return { text: import_say.say`${relative} (${localTime(date, now, timeZone)})`, title: value };
 }
 function localTime(date, now, timeZone, before = " ") {
   const at = parts(date, timeZone), today = parts(now, timeZone);

@@ -24,7 +24,7 @@ export function formatObservedTime(value, { now = new Date(), timeZone } = {}) {
     : elapsed < HOUR ? say`${Math.floor(elapsed / MINUTE)} min ago`
       : elapsed < DAY ? say`${Math.floor(elapsed / HOUR)} h ago`
         : say`${Math.floor(elapsed / DAY)} days ago`;
-  return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
+  return { text: say`${relative} (${localTime(date, now, timeZone)})`, title: value };
 }
 
 function localTime(date, now, timeZone, before = " ") {

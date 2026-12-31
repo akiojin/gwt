@@ -2204,7 +2204,7 @@ globalThis.gwtWords = { lang: "ja", words: {
   "Other people will be able to read these messages": "ほかの人がこれらのメッセージを読めるようになります",
   "Other providers saved for Claude Code and Codex": "Claude CodeとCodex用に保存した別の提供元",
   "Other tasks": "ほかのタスク",
-  "Other views": "ほかの表示",
+  "Other views": "その他",
   "Other ways to start, resume, or focus this agent.": "このエージェントを始める、再開する、表示するほかの方法です。",
   "Others waited for its answer": "PMの答えまでの待ち時間",
   "Out of date": "古くなっています",
