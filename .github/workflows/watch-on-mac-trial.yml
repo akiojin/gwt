@@ -1,3 +1,4 @@
+# Measured again with 6821181e70, which watches no worktree and no folder of temporary files.
 name: watch-on-mac-trial
 on:
   push:
