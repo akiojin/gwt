@@ -4051,6 +4051,7 @@ summary.profile-group-title:focus-visible {
   }
   .notification-center__mark-read,
   .notification-center__clear,
+  .text-button.notification-center__earlier,
   .notification-center__open {
     min-height: 44px;
   }
@@ -6366,6 +6367,12 @@ body.route-body {
   font-size: var(--type-xs);
 }
 
+.gwt-hub__off {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-sm);
+}
+
 .gwt-hub__facts:empty {
   display: none;
 }
@@ -6865,6 +6872,12 @@ select.issue-new-title { max-width: 100%; }
 
 .gwt-hub__change ul {
   padding-left: var(--space-4);
+}
+
+.gwt-hub__change-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .gwt-hub__change,

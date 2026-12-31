@@ -1080,6 +1080,14 @@ fn words_to_a_pm_on_its_way_to_another_account_are_kept() {
     }
 }
 
+/// The person accepted the notice of Claude Code there (agent-management
+/// FR-261).
+fn accept_the_notice_in_claude_code(home: &Path) {
+    let settings = r#"{"skipDangerousModePermissionPrompt":true}"#;
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(home.join(".claude/settings.json"), settings).unwrap();
+}
+
 /// AC-025. A PM that its limit stopped has no round of its own, and the
 /// overall PM never has one.
 #[test]
@@ -1087,6 +1095,7 @@ fn a_pm_its_limit_stopped_goes_on_with_another_contract() {
     for overall in [false, true] {
         let temp = tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
+        accept_the_notice_in_claude_code(temp.path());
         let (_, (first, second)) = gwt::execution_environments::mutate(|store| {
             let first = store.register_account("claude").unwrap().id.clone();
             Ok((first, store.add_pool_account("claude")?))
@@ -1193,6 +1202,171 @@ fn a_pm_its_limit_stopped_goes_on_with_another_contract() {
             [Some(first.clone()), Some(second.id.clone())]
         );
     }
+}
+
+/// launch-resolver FR-039, AC-036.
+#[test]
+fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
+    use gwt_core::usage::{account_limits, LimitObservation, UsageProvider};
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    accept_the_notice_in_claude_code(temp.path());
+    let (_, (first, second)) = gwt::execution_environments::mutate(|store| {
+        let first = store.register_account("claude").unwrap().id.clone();
+        Ok((first, store.add_pool_account("claude")?))
+    })
+    .unwrap();
+    fs::write(
+        Path::new(second.credential_home.as_ref().unwrap()).join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
+    )
+    .unwrap();
+    let limits = account_limits::account_limits_path();
+    let refused = |account: &str, back: &str| {
+        let limit = account_limits::AccountLimit {
+            provider: UsageProvider::ClaudeCode,
+            account_id: account.into(),
+            observation: LimitObservation {
+                detected_at: gwt_core::timestamp::UtcTimestamp::now(),
+                resets_at: Some(back.parse().unwrap()),
+                series: None,
+            },
+        };
+        account_limits::record_account_limit(&limits, limit).unwrap();
+    };
+    refused(&first, "2999-01-02T00:00:00Z");
+    refused(&second.id, "2999-01-01T00:00:00Z");
+
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let worktree = gwt::pm_registry::pm_worktree_path_for_repo_path(&repo);
+    fs::create_dir_all(&worktree).unwrap();
+    let mut session = gwt_agent::Session::new(&worktree, "", gwt_agent::AgentId::ClaudeCode);
+    // Its window stands there from before gwt closed.
+    let mut persisted = empty_workspace_state();
+    let mut window = sample_window("agent-1", WindowPreset::Agent, WindowProcessStatus::Stopped);
+    window.agent_id = Some("claude".into());
+    window.session_id = Some(session.id.clone());
+    persisted.windows.push(window);
+    persisted.next_z_index = 2;
+    let mut tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let (mut runtime, _raised) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    session.restore_window_on_startup = true;
+    session.update_status(gwt_agent::AgentStatus::Stopped);
+    session.agent_session_id = Some("conversation".into());
+    session.execution_account = Some(gwt_agent::ExecutionAccount {
+        account_id: first.clone(),
+        env_key: "CLAUDE_CONFIG_DIR".into(),
+        credential_home: None,
+        owner_identity: None,
+    });
+    session.save(&runtime.sessions_dir).unwrap();
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let registration = pm_registration_fixture(&session.id, &worktree);
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    let registered = || {
+        let prefs = gwt::pm_registry::load_pm_prefs(&prefs).unwrap();
+        prefs
+            .registration
+            .map(|registration| registration.session_id)
+    };
+    let context = runtime.test_context();
+    let starts = |runtime: &mut AppRuntime| {
+        runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+        runtime.pm_start_in_flight(&context)
+    };
+
+    // Opened again, neither way back starts it just where it was.
+    let restored = |runtime: &mut AppRuntime| {
+        let asked = std::mem::take(&mut runtime.pending_startup_pm_tabs);
+        (runtime.pm_start_in_flight(&context), asked == ["tab-1"])
+    };
+    runtime.restore_open_project_windows("tab-1");
+    assert_eq!(restored(&mut runtime), (false, true));
+    let pending = super::super::PendingStartupAutoResumeSession {
+        tab_id: "tab-1".into(),
+        session: session.clone(),
+        workspace_resume_context: None,
+    };
+    runtime.startup_auto_resume_admission_prepared_events(
+        super::super::StartupAutoResumeAdmissionPrepared {
+            sessions: vec![(pending, true)],
+        },
+    );
+    assert!(!runtime.pm_start_in_flight(&context));
+    assert!(
+        runtime.pm_start_waits(&repo).is_some(),
+        "its start looked for room"
+    );
+
+    // No account has room: the person reads when one does.
+    assert!(!starts(&mut runtime));
+    assert_eq!(
+        registered(),
+        Some(session.id.clone()),
+        "nothing was given up"
+    );
+    let shown = |runtime: &mut AppRuntime| {
+        let ask = serde_json::json!({"kind": "load_home_conversation", "request_id": 1});
+        hub(runtime, ask).remove(0)["projects"][0].clone()
+    };
+    let home = shown(&mut runtime);
+    assert_eq!(home["pm_limit"]["returns_at"], "2999-01-01T00:00:00Z");
+    assert!(home.get("pm_hold").is_none(), "{home}");
+    let (row, _) = runtime
+        .pm_row(runtime.listed_tabs().next().unwrap())
+        .unwrap();
+    assert_eq!(row.state, gwt::protocol::PmCondition::Limit);
+    // What is said meanwhile waits with it.
+    let said = serde_json::json!({"kind": "home_pm_send", "project_key": context.project_key.to_string(),
+        "text": "Are you there?", "request_id": 5});
+    assert_eq!(hub(&mut runtime, said).remove(0)["ok"], true);
+    assert_eq!(shown(&mut runtime)["held"][0]["text"], "Are you there?");
+
+    // A person got it going another way, and stopped it again.
+    let window = "tab-1::agent-1";
+    let mut active = sample_active_agent_session("tab-1", window);
+    active.session_id = session.id.clone();
+    runtime.active_agent_sessions.insert(window.into(), active);
+    runtime.set_window_status("tab-1", "agent-1", WindowProcessStatus::Waiting);
+    assert!(runtime.live_pm_window_id(&session.id).is_some());
+    assert!(runtime.pm_start_waits(&repo).is_none());
+    runtime.retry_transient_pm_launch_failures();
+    runtime.active_agent_sessions.remove(window);
+    runtime.set_window_status("tab-1", "agent-1", WindowProcessStatus::Stopped);
+    assert!(
+        runtime.pm_start_waits(&repo).is_none(),
+        "nobody waits any more"
+    );
+    assert!(!starts(&mut runtime));
+
+    // Asked again, it waits on, until another account has room.
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+    fs::remove_file(&limits).unwrap();
+    refused(&first, "2999-01-02T00:00:00Z");
+    runtime.retry_transient_pm_launch_failures();
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+    runtime.pending_startup_pm_tabs.clear();
+    assert!(starts(&mut runtime));
+    assert_eq!(
+        registered(),
+        None,
+        "its successor takes the conversation over"
+    );
+    let runs = gwt::pm_registry::ProjectManagerRuns {
+        tool: "claude".into(),
+        account: Some(first.clone()),
+        lowered: false,
+    };
+    let place = gwt::pm_registry::project_manager_place(&repo, "claude", Some(&runs));
+    assert_eq!(place.account, Some(second.id.clone()));
+    assert_eq!(shown(&mut runtime)["held"][0]["text"], "Are you there?");
+    assert!(shown(&mut runtime).get("pm_limit").is_none());
 }
 
 #[test]

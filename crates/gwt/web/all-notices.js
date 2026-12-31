@@ -21,6 +21,8 @@ export function createAllNotices({ document, send, projectName, open, openSettin
   const element = createDetachedIslandContainer(document);
   const list = createNoticeList({ send });
   let filter = "all";
+  // Whether what is more than three days old is in sight (FR-048).
+  let earlier = false;
   let shown = false;
   let island = null;
 
@@ -30,7 +32,7 @@ export function createAllNotices({ document, send, projectName, open, openSettin
     const { unreadCount, categoryCounts } = countNotices(rows, now());
     const view = {
       rows: rows.map(row => shownNotice(row, row.project_key === null ? null : projectName(row.project_key))),
-      dropped, filter, now: now(), unread: unreadCount, lead: LEAD, openSettings,
+      dropped, filter, earlier, now: now(), unread: unreadCount, lead: LEAD, openSettings,
       categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL, categoryCounts,
       ...actions,
     };
@@ -48,17 +50,20 @@ export function createAllNotices({ document, send, projectName, open, openSettin
     },
     markAllRead: () => list.markRead(list.read().rows.filter(row => !isPastNotice(row, now())).map(row => row.id)),
     dismiss: id => list.dismiss([id]),
-    // Without `earlier`, what is folded stays (FR-048).
-    clear: ({ earlier }) => list.dismiss(list.read().rows
+    // What is folded stays.
+    clear: () => list.dismiss(list.read().rows
       .filter(row => (filter === "all" || row.category === filter) && (earlier || !isPastNotice(row, now()))).map(row => row.id)),
     setFilter(next) { filter = next; draw(); },
+    setEarlier(next) { earlier = next; draw(); },
   };
 
-  list.subscribe(rows => {
-    const { unreadCount, unreadDecisions, unreadHasError } = countNotices(rows, now());
+  // A notice can grow old between two changes, so the bell counts with the screen.
+  function tell() {
+    const { unreadCount, unreadDecisions, unreadHasError } = countNotices(list.read().rows, now());
     onCount({ count: unreadCount, decisions: unreadDecisions, hasError: unreadHasError });
     draw();
-  });
+  }
+  list.subscribe(tell);
 
   return {
     element, list, activate: actions.activate,
@@ -66,7 +71,8 @@ export function createAllNotices({ document, send, projectName, open, openSettin
     // The screen is drawn only while it shows.
     setShown(next) {
       shown = next;
-      draw();
+      if (next && list.read().loaded) tell();
+      else draw();
     },
     // The names of the projects arrive on their own.
     refresh: draw,

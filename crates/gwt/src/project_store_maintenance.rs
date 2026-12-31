@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(listed(181), 1);
     }
 
-    /// project-data-directory AC-021: a person sees whose records these are.
+    /// project-data-directory AC-022: a person sees whose records these are.
     #[test]
     fn unused_stores_are_described_oldest_first_and_stay_as_they_are() {
         let (_temp, projects) = fixture();

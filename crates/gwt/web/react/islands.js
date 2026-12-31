@@ -8848,7 +8848,14 @@ function OpenRow({ project, side, actions }) {
   ] });
 }
 function ClosedRow({ project, actions }) {
-  const { gone, opened } = project;
+  const { gone, opened, off } = project;
+  if (off) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__row", "data-off-list": project.key, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-hub__main", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__off", children: [
+      project.name,
+      " is off this list. Its files and records stay. Opening it brings it back."
+    ] }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__screens", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-put-back": "", "aria-label": `Undo: put ${project.name} back on this list`, onClick: () => actions.setListed(project.key, true), children: "Undo" }) })
+  ] });
   return project.key ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__row", "data-project-row": project.key, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__main", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectLink, { project }),
@@ -8857,7 +8864,10 @@ function ClosedRow({ project, actions }) {
         opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "at", children: opened }) : null
       ] }) : null
     ] }),
-    gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__screens", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-find-folder": "", "aria-label": `Open the folder of ${project.name} from where it is now`, onClick: actions.openFolder, children: "Open its folder…" }) }) : null
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-hub__screens", children: [
+      gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-find-folder": "", "aria-label": `Open the folder of ${project.name} from where it is now`, onClick: actions.openFolder, children: "Open its folder…" }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-take-off-list": "", "aria-label": `Take ${project.name} off the list`, onClick: () => actions.setListed(project.key, false), children: "Take off the list" })
+    ] })
   ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__project is-pending", "aria-disabled": "true", children: project.name });
 }
 function OrphanRow({ project, actions }) {
@@ -12318,6 +12328,8 @@ function NotificationCenter({
   unread,
   now,
   setFilter,
+  earlier: open,
+  setEarlier,
   clear,
   markAllRead,
   bindFooter,
@@ -12326,7 +12338,6 @@ function NotificationCenter({
   ...actions
 }) {
   const shown = filter === "all" ? rows : rows.filter((row) => row.category === filter);
-  const [open, setOpen] = (0, import_react.useState)(false);
   const recent = shown.filter((row) => !(0, import_recent.isPastNotice)(row, now)), earlier = shown.length - recent.length;
   const drawn = open ? shown : recent;
   const tabs = (0, import_useSlidingMark.useSlidingMark)('[aria-pressed="true"]', "::after");
@@ -12355,7 +12366,7 @@ function NotificationCenter({
       )) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-center__actions", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__mark-read", disabled: !unread, onClick: markAllRead, children: COPY.markRead(unread) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__clear", disabled: !drawn.length, onClick: () => clear({ earlier: open }), children: filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter]) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-center__clear", disabled: !drawn.length, onClick: clear, children: filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter]) })
       ] })
     ] }),
     shown.length ? drawn.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-center__empty", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: COPY.quiet }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-center__empty", children: [
@@ -12370,7 +12381,7 @@ function NotificationCenter({
       ] }),
       day.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NoticeRow, { row, categoryLabels, ...actions }, row.id))
     ] }, day.key)) }),
-    earlier ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button notification-center__earlier", "data-notices-earlier": true, "aria-expanded": open, onClick: () => setOpen(!open), children: open ? COPY.hideEarlier : COPY.earlier(earlier) }) : null,
+    earlier ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button notification-center__earlier", "data-notices-earlier": true, "aria-expanded": open, onClick: () => setEarlier(!open), children: open ? COPY.hideEarlier : COPY.earlier(earlier) }) : null,
     dropped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "notification-center__dropped", children: COPY.dropped(dropped) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("footer", { className: "notification-center__footer", ref: bindFooter, children: openSettings ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "notification-settings", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "notification-settings__toggle", onClick: openSettings, children: COPY.settings }) }) : null })
   ] });
@@ -16175,12 +16186,14 @@ __export(RegistrationNotice_exports, {
 });
 module.exports = __toCommonJS(RegistrationNotice_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-function RegistrationNotice({ title, lines, actions }) {
+function RegistrationNotice({ id, title, lines, link, buttons, error, busy, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__notice gwt-hub__change", "aria-labelledby": "registration-notice-title", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "registration-notice-title", children: title }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: lines.map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: line }, line)) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: actions.read, children: "Got it" })
-  ] });
+    link ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "gwt-hub__notice-link", href: link.href, target: "_blank", rel: "noopener noreferrer", children: link.label }) : null,
+    error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "alert", children: error }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-hub__change-actions", children: buttons.map(({ label, change }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", disabled: busy, onClick: () => actions.press(change), children: label }, label)) })
+  ] }, id);
 }
 });
 

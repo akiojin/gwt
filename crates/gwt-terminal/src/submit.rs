@@ -128,6 +128,11 @@ impl TypedText {
         self.text.is_empty()
     }
 
+    /// Whether the input line holds this text and nothing else.
+    pub(crate) fn is_all_of(&self, words: &str) -> bool {
+        !self.text.is_empty() && self.text == shape(words)
+    }
+
     /// Whether the text left the input line, so that no later screen matters.
     pub(crate) fn is_over(&self) -> bool {
         self.seen && self.entered && !self.waits_again()

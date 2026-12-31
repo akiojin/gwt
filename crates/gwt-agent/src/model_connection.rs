@@ -388,6 +388,18 @@ pub fn report_claude_stops(
     })
 }
 
+/// The setting in which Claude Code keeps that a person accepted its notice
+/// about running without asking (seen with 2.1.358).
+pub const BYPASS_ACCEPTED: &str = "skipDangerousModePermissionPrompt";
+
+/// Tell this launch of Claude Code that the person accepted that notice. It
+/// holds for this one only: `--settings` is never saved.
+pub fn accept_bypass_notice(config: &mut LaunchConfig) -> std::io::Result<()> {
+    edit_claude_settings(config, |settings| {
+        settings.insert(BYPASS_ACCEPTED.into(), true.into());
+    })
+}
+
 /// Change what one launch gives Claude Code in its single `--settings`.
 fn edit_claude_settings(
     config: &mut LaunchConfig,

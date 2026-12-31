@@ -23,6 +23,9 @@ pub(crate) struct Room {
     pub resets_at: Option<UtcTimestamp>,
 }
 
+/// The series that can have a limit of their own, by the word in their names.
+pub(crate) const SERIES_WITH_A_LIMIT: [&str; 3] = ["fable", "opus", "sonnet"];
+
 /// The series that has a weekly limit of its own, by the word in its name.
 fn applies_to(kind: WindowKind, model: &str) -> bool {
     match kind {
@@ -160,7 +163,7 @@ const PROJECT_MANAGER_MOVES_TO: f32 = 50.0;
 
 /// What is left, in percent, when the Project Manager moves to any place with
 /// more. It moves between two replies, so it goes before the limit stops one.
-const PROJECT_MANAGER_MOVES_AT: f32 = 5.0;
+pub(crate) const PROJECT_MANAGER_MOVES_AT: f32 = 5.0;
 
 /// One contract of one tool the Project Manager can run on.
 #[derive(Debug, Clone, PartialEq)]

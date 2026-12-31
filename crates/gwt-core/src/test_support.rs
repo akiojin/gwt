@@ -286,10 +286,12 @@ pub fn link_folder(target: &Path, link: &Path) {
 /// that a test runner may lack.
 #[cfg(windows)]
 pub fn link_folder(target: &Path, link: &Path) {
+    // `mklink` takes the `/b` of a path joined with "a/b" for a switch.
+    let native = |path: &Path| path.components().collect::<std::path::PathBuf>();
     let made = crate::process::hidden_command("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
+        .arg(native(link))
+        .arg(native(target))
         .output()
         .expect("run mklink");
     assert!(made.status.success(), "{made:?}");

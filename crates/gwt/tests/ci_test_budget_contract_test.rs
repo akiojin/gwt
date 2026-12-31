@@ -815,7 +815,7 @@ fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
     let file = "crates/gwt/tests/rehearsal/flows.test.mjs";
     assert_eq!(step["run"], format!("node --test {file}"));
     let flows = read(file);
-    assert_eq!(flows.matches("  test(\"").count(), 10);
+    assert_eq!(flows.matches("  test(\"").count(), 12);
     assert!(!flows.contains(".skip") && !flows.contains(".only"));
 }
 
@@ -1058,7 +1058,7 @@ node() {
     let required = job_body(&workflow, "  test-rust-required:");
     assert!(required.contains("name: Test (Rust)\n"));
     assert!(
-        required.contains("needs: [test, test-linux-infrastructure, test-linux-live, source-sync]")
+        required.contains("needs: [test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, source-sync]")
     );
     assert!(required.contains(
         "if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}"

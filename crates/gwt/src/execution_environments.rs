@@ -176,11 +176,19 @@ pub struct Store {
     /// not chosen by the place it had as a plan.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     was_a_plan: BTreeSet<String>,
-    /// [`Store::accounts_that_wait_for_a_yes`] of the whole computer, kept
+    /// What the person said to Claude Code's notice about running without
+    /// asking, for each account (agent-management FR-261).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) bypass_answers: BTreeMap<String, crate::bypass_notice::BypassAnswered>,
+    /// [`Store::accounts_that_wait_for_paid_use`] of the whole computer, kept
     /// while a project's part of it is taken: leaving a plan out in a project
     /// does not choose what is billed by use.
     #[serde(skip)]
     waiting: Option<BTreeSet<String>>,
+    /// [`Store::accounts_with_an_open_notice`], kept for the same time. Empty
+    /// for work that a person starts: they are there to answer the tool.
+    #[serde(skip)]
+    open_notices: Option<BTreeSet<String>>,
     /// The user allowed a speed that is paid on top of the plan (Issue #9052,
     /// launch-resolver FR-023). Nothing else ever turns it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -207,6 +215,9 @@ pub const WAITS_FOR_A_YES: &str = "so gwt does not start it by itself";
 
 /// Why nothing starts by itself on a tool whose sign-in waits for a yes.
 pub(crate) fn waits_for_a_yes_reason(tool: &str) -> String {
+    if let Some(reason) = crate::bypass_notice::reason(tool) {
+        return reason;
+    }
     let why = if keeps_one_account(tool) {
         "was signed in outside gwt"
     } else {
@@ -277,6 +288,8 @@ impl Default for Store {
             paid_use_asks: false,
             never_signed_in: BTreeSet::new(),
             was_a_plan: BTreeSet::new(),
+            bypass_answers: BTreeMap::new(),
+            open_notices: None,
             waiting: None,
             paid_speed_allowed: false,
             speed: None,
@@ -735,7 +748,7 @@ impl Store {
         }
         // Work starts on a model server, or on a sign-in that is billed by
         // use, only where the user says so.
-        let waiting = self.accounts_that_wait_for_a_yes();
+        let waiting = self.accounts_that_wait_for_paid_use();
         let another = self.accounts.iter().any(|other| {
             other.id != account_id
                 && !is_retired(&other.tool)
@@ -825,7 +838,7 @@ impl Store {
     /// Before an account goes: what may be billed now goes on, and nothing
     /// else becomes the first in the order without a word of the person.
     fn keep_paid_use_as_it_is(&mut self) {
-        let waiting = self.accounts_that_wait_for_a_yes();
+        let waiting = self.accounts_that_wait_for_paid_use();
         if waiting.is_empty() {
             return;
         }
@@ -892,7 +905,7 @@ impl Store {
     /// and nobody chose them (tools-and-accounts FR-008). The one the person
     /// put first, or that is the only kind there ever was, is chosen. What
     /// gwt only found (FR-051) is chosen by turning it on alone.
-    pub fn accounts_that_wait_for_a_yes(&self) -> BTreeSet<String> {
+    pub fn accounts_that_wait_for_paid_use(&self) -> BTreeSet<String> {
         if let Some(waiting) = &self.waiting {
             return waiting.clone();
         }
@@ -996,7 +1009,7 @@ impl Store {
         off.extend(
             self.clone()
                 .without_accounts_off()
-                .accounts_that_wait_for_a_yes(),
+                .accounts_that_wait_for_paid_use(),
         );
         off
     }
@@ -1008,15 +1021,60 @@ impl Store {
         let own = store.accounts.iter().filter(|account| account.tool == tool);
         let own: Vec<String> = own.map(|account| account.id.clone()).collect();
         let used = self.clone().without_accounts_off();
-        if used.tool_waits_for_a_yes(tool) {
+        if used.tool_waits_for_paid_use(tool) {
             store.paid_use_allowed.extend(own);
         }
-        store
+        store.without_open_notices()
     }
 
-    /// Whether all that `tool` could sign in with here waits for that yes.
+    /// The accounts of Claude Code whose notice gwt still has to ask about
+    /// (agent-management FR-261).
+    pub(crate) fn accounts_with_an_open_notice(&self) -> BTreeSet<String> {
+        if let Some(open) = &self.open_notices {
+            let here = |id: &&String| self.account(id).is_some();
+            return open.iter().filter(here).cloned().collect();
+        }
+        self.accounts
+            .iter()
+            .filter(|account| crate::bypass_notice::is_open_for(self, account))
+            .map(|account| account.id.clone())
+            .collect()
+    }
+
+    /// Every account that nothing starts on by itself before the person said
+    /// yes: to what each use costs, or an answer to the notice.
+    pub fn accounts_that_wait_for_a_yes(&self) -> BTreeSet<String> {
+        let mut waiting = self.accounts_that_wait_for_paid_use();
+        let open = self.accounts_with_an_open_notice();
+        if !open.is_empty() {
+            // One that is signed out is no way around the question.
+            let signed_out = self.accounts.iter().filter(|account| {
+                account.tool == "claude" && crate::account_homes::files_show_no_sign_in(account)
+            });
+            waiting.extend(signed_out.map(|account| account.id.clone()));
+            waiting.extend(open);
+        }
+        waiting
+    }
+
+    /// The same store for what shows no notice, or shows it to a person.
+    pub(crate) fn without_open_notices(mut self) -> Self {
+        self.open_notices = Some(BTreeSet::new());
+        self
+    }
+
+    /// Whether all that `tool` could sign in with here waits for a word of the
+    /// person.
     pub(crate) fn tool_waits_for_a_yes(&self, tool: &str) -> bool {
-        let waiting = self.accounts_that_wait_for_a_yes();
+        self.are_all_of(tool, &self.accounts_that_wait_for_a_yes())
+    }
+
+    /// The same for the yes to paid use alone, where no notice is shown.
+    pub(crate) fn tool_waits_for_paid_use(&self, tool: &str) -> bool {
+        self.are_all_of(tool, &self.accounts_that_wait_for_paid_use())
+    }
+
+    fn are_all_of(&self, tool: &str, waiting: &BTreeSet<String>) -> bool {
         !waiting.is_empty()
             && self
                 .accounts
@@ -1047,7 +1105,10 @@ impl Store {
     fn with_what_waits(mut self) -> Self {
         if self.waiting.is_none() {
             let on = self.clone().take_accounts_off();
-            self.waiting = Some(on.accounts_that_wait_for_a_yes());
+            self.waiting = Some(on.accounts_that_wait_for_paid_use());
+        }
+        if self.open_notices.is_none() {
+            self.open_notices = Some(self.accounts_with_an_open_notice());
         }
         self
     }
@@ -1313,6 +1374,7 @@ impl Store {
         self.running_work_may_take.remove(account_id);
         self.never_signed_in.remove(account_id);
         self.was_a_plan.remove(account_id);
+        self.bypass_answers.remove(account_id);
         if let Some(next) = self
             .accounts
             .iter()
@@ -2813,6 +2875,7 @@ mod tests {
     fn an_api_key_comes_after_every_plan_until_the_person_moves_it() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        crate::bypass_notice::accept_in_claude_code(home.path());
         let mut store = store_with(&["claude", "codex"]);
         with_accounts(&mut store, &[("claude-2", "claude")]);
         let key = store
@@ -2821,6 +2884,8 @@ mod tests {
             .find(|account| account.id == "claude-2")
             .unwrap();
         key.api_key_end = Some("1234".into());
+        let shared = home.path().join(".claude");
+        key.credential_home = Some(shared.to_string_lossy().into_owned());
         let places = |store: &Store| -> Vec<String> {
             crate::pm_registry::project_manager_places(store, "claude", &BTreeMap::new())
                 .into_iter()
@@ -2849,7 +2914,7 @@ mod tests {
             };
             std::fs::write(codex.join("auth.json"), auth).unwrap();
         };
-        let waits = |store: &Store| !store.accounts_that_wait_for_a_yes().is_empty();
+        let waits = |store: &Store| !store.accounts_that_wait_for_paid_use().is_empty();
         let with_plan = |tools: &[&str]| {
             let mut store = store_with(tools);
             store.was_signed_in("claude");

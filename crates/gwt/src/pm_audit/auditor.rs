@@ -139,7 +139,8 @@ pub(super) fn choose(
     lot: impl FnOnce(usize) -> usize,
 ) -> Result<Auditor, Nobody> {
     // Nothing that is billed by use starts by itself for an audit.
-    let mut store = store.clone();
+    // It runs in print mode, which shows no notice.
+    let mut store = store.clone().without_open_notices();
     let billed = store.accounts_found_on_a_key();
     store
         .accounts
