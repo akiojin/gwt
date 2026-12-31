@@ -1884,7 +1884,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const candidates = [
           windowData?.dynamic_title,
           windowData?.purpose_title,
-          windowData?.title,
+          // The name of the screen, which gwt gave the window in English.
+          ["agent", "claude", "codex"].includes(windowData?.preset) ? windowData.title : said(windowData?.title),
           windowData?.branch,
           windowData?.agent_id,
         ];

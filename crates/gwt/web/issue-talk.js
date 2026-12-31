@@ -89,7 +89,7 @@ export function createIssueTalk({ send, project, repliesModel, isShown = () => t
       else {
         settled = question.id;
         // An approval has let its one step go ahead.
-        change({ question: null, answered: question.kind === "Approval" ? null : { id: question.id, question: question.question, answer: question.reply, busy: false, error: "" } });
+        change({ question: null, answered: question.approval ? null : { id: question.id, question: question.question, answer: question.reply, busy: false, error: "" } });
       }
     } else if (mine && answered?.busy && event.request_id === answered.requestId) {
       if (event.ok) settled = null;

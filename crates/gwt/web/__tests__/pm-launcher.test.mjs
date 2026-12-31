@@ -17,7 +17,7 @@ import { shouldShowWindowWorktreeBadge } from "../window-worktree-form.js";
 import { createFooterInfo } from "../footer-info.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { projectManagerState } from "../pm-settings-panel.js";
-import { say } from "../say.js";
+import { say, said } from "../say.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(resolve(here, "../index.html"), "utf8");
@@ -28,8 +28,8 @@ const appJs = readFileSync(resolve(here, "../app.js"), "utf8");
 test("Issue #3823: PM titles use only their own typed operation activity", () => {
   const definitions = ["windowDisplayTitle", "windowTitleTooltip"].map(name =>
     appJs.match(new RegExp(`      function ${name}\\([^]*?\\n      \\}`))[0]).join("\n");
-  const { title, tooltip } = new Function("PM_WINDOW_TITLE", "say", `${definitions};
-    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager", say);
+  const { title, tooltip } = new Function("PM_WINDOW_TITLE", "say", "said", `${definitions};
+    return { title: windowDisplayTitle, tooltip: windowTitleTooltip };`)("Project Manager", say, said);
   const foreign = {
     is_pm: true, agent_name: "Maple", title: "Another agent failed",
     dynamic_title: "Board: workspace.ensure refused", purpose_title: "Fix worker",

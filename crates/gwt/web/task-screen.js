@@ -162,10 +162,10 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     const mine = event.id === project && notes.question?.busy && event.request_id === notes.question.requestId;
     if (mine && event.ok && event.action === "defer") mark({ busy: false, status: null, error: null, deferred: true });
     else if (mine && event.ok) {
-      const { id, question, kind, reply } = notes.question;
+      const { id, question, approval, reply } = notes.question;
       answered = { id: event.decision_id, reads };
       // An approval has let its one step go ahead.
-      notes = { ...notes, question: null, said: kind === "Approval" ? null : { id, question, answer: reply, busy: false, error: "" } };
+      notes = { ...notes, question: null, said: approval ? null : { id, question, answer: reply, busy: false, error: "" } };
       draw();
     } else if (mine) mark({ busy: false, status: null, error: said(event.error) || say`The answer was not recorded.` });
     // Answered somewhere else, it is not asked here any more either.

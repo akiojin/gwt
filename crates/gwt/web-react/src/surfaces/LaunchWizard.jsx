@@ -24,8 +24,9 @@ const Section = ({ title, copy, children }) => (
 const Grid = ({ children }) => <div className="launch-form-grid">{children}</div>;
 const Note = ({ children, className = "" }) => <div className={`launch-note${className}`}>{children}</div>;
 const Help = ({ children, className = "" }) => <div className={`launch-field-help${className}`}>{children}</div>;
-// The rows whose value a person or a tool named, and the others, which gwt words.
-const NAMED_ROWS = [say`Branch`, say`Agent`, say`Account`, say`Model`, "Version"];
+// The rows whose value a person or a tool named, by the label gwt sends in
+// English; gwt words the others.
+const NAMED_ROWS = ["Branch", "Agent", "Account", "Model", "Version"];
 const Summary = ({ items }) => (items || []).map((item, index) => (
   <div key={index} className="wizard-summary-item">
     <div className="wizard-summary-label">{said(item.label)}</div>

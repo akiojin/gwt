@@ -100,8 +100,8 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
         );
     }
     let metadata = root_js_module_source("/project-page-metadata.js");
-    assert!(metadata
-        .contains(r#"${running} running · ${blocked} ${blocked === 1 ? "needs" : "need"} you"#));
+    assert!(metadata.contains("say`${name} — ${running} running · ${needYou(blocked)} — gwt`"));
+    assert!(metadata.contains("waiting === 1 ? say`1 needs you` : say`${waiting} need you`"));
     assert!(!metadata.contains("RUN ${running}"));
     let shell = root_js_module_source("/operator-shell.js");
     assert!(!shell.contains("Q${queue} A${active}"));

@@ -294,11 +294,15 @@ export function decidedOf(own) {
   return items.length || note ? { items, note } : null;
 }
 
+// A reason stays in English, for a report about gwt carries it too: the screen
+// puts it into words.
+const NO_REASON = "gwt recorded no reason.";
+
 // A task gwt does not start again by itself: why, after how many tries, and
 // whether putting it back is what it needs (scheduler FR-014, FR-068).
 function heldOf(status, number, item, begun) {
   const { tries, reason } = givenUp(item.error_message), canRetry = !waitsForAnswer(status, number);
-  return { held: true, stopped: begun, reason: reason || say`gwt recorded no reason.`,
+  return { held: true, stopped: begun, reason: reason || NO_REASON,
     detail: [tries === 1 ? say`gwt tried it once and does not try again by itself.` : tries > 0 && say`gwt tried it ${tries} times and does not try again by itself.`,
       canRetry ? say`Putting it back starts the count of tries again.` : say`It goes on once its question is answered.`].filter(Boolean).join(" "),
     automatic: false, canRetry };
@@ -316,7 +320,7 @@ function triesOf(automatic, history) {
   const before = tries.map(item => Date.parse(item.failed_at) || 0);
   return { tries: tries.map((item, index) => {
     const who = history.find(({ at }) => at && at <= before[index] && !(index && at <= before[index - 1]));
-    return { number: item.number, at: clockTime(item.failed_at), name: who?.name ?? "", reason: text(item.reason) || say`gwt recorded no reason.` };
+    return { number: item.number, at: clockTime(item.failed_at), name: who?.name ?? "", reason: text(item.reason) || NO_REASON };
   }) };
 }
 // Where a queued task stands: its turn, and the tasks next to it. The queue
@@ -394,7 +398,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const failed = FAILED.has(item?.state) && item.issue?.state !== "closed";
   const failure = failed || refused ? {
     stopped: item?.state === "agent_failed",
-    reason: text(item?.error_message) || text(refused?.launch.failure) || say`gwt recorded no reason.`,
+    reason: text(item?.error_message) || text(refused?.launch.failure) || NO_REASON,
     // It waits outside the queue until it is put back.
     automatic: false, canRetry: failed, ...triesOf(automatic, history), ...aroundOf(number, sessions, works, inbox, status),
     // It never got past its container, so this computer itself may still do.

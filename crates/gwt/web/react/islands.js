@@ -249,7 +249,7 @@ function createWords({ lang: lang2 = "en", words = {}, sent = {} } = {}) {
   }).sort((left, right) => right.count - left.count);
   function sentence(text) {
     if (Object.hasOwn(sent, text)) return sent[text];
-    if (has(text)) return words[text];
+    if (/\s/.test(text) && has(text)) return words[text];
     for (const { key, hint, slots, form } of matchers()) {
       const found = text.includes(hint) && form.exec(text);
       if (!found) continue;
@@ -10302,7 +10302,7 @@ const Section = ({ title, copy, children }) => /* @__PURE__ */ (0, import_jsx_ru
 const Grid = ({ children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-form-grid", children });
 const Note = ({ children, className = "" }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: `launch-note${className}`, children });
 const Help = ({ children, className = "" }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: `launch-field-help${className}`, children });
-const NAMED_ROWS = [import_say.say`Branch`, import_say.say`Agent`, import_say.say`Account`, import_say.say`Model`, "Version"];
+const NAMED_ROWS = ["Branch", "Agent", "Account", "Model", "Version"];
 const Summary = ({ items }) => (items || []).map((item, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "wizard-summary-item", children: [
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "wizard-summary-label", children: (0, import_say.said)(item.label) }),
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "wizard-summary-value", children: NAMED_ROWS.includes(item.label) ? item.value : (0, import_say.said)(item.value) })

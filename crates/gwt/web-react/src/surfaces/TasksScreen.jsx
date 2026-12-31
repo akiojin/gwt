@@ -218,7 +218,7 @@ function NotResumed({ view, actions }) {
             <div key={row.key} className="knowledge-row task-terminal" role="listitem" data-not-resumed={row.key}>
               <span className="task-row__text">
                 <span className="task-row__title">{row.number ? <span className="knowledge-row-number">{name}</span> : null}{row.title}</span>
-                <small><span data-key="reason">{row.reason}</span></small>
+                <small><span data-key="reason">{said(row.reason)}</span></small>
               </span>
               <span className="task-left__ways">
                 {row.resume ? <button type="button" className="wizard-button is-compact" data-action="resume-left" aria-label={say`Resume ${name}`} disabled={row.resume.busy}

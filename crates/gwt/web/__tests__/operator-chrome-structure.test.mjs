@@ -9,7 +9,7 @@ import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
 import { operatorPage, shownPage } from "./operator-page.mjs";
 import { createWorkspaceWindow } from "../workspace-window.js";
-import { say } from "../say.js";
+import { say, said } from "../say.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
@@ -883,8 +883,8 @@ test("Agent window chrome resolves dynamic purpose titles before legacy titles",
 });
 
 test("An agent window is titled by its current purpose, whoever works in it", () => {
-  const displayTitle = windowData => new Function("windowData", "PM_WINDOW_TITLE", "say",
-    extractFunctionBody(appSource, "windowDisplayTitle"))(windowData, "Project Manager", say);
+  const displayTitle = windowData => new Function("windowData", "PM_WINDOW_TITLE", "say", "said",
+    extractFunctionBody(appSource, "windowDisplayTitle"))(windowData, "Project Manager", say, said);
   const data = { preset: "agent", agent_id: "codex", title: "Codex", purpose_title: "Initial task", dynamic_title: "Fix cache" };
   assert.equal(displayTitle({ ...data, agent_name: "Lumen" }), "Fix cache");
   assert.equal(displayTitle(data), "Fix cache");

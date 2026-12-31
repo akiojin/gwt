@@ -102,7 +102,7 @@ export function cardOf({ id, issue, item, project, projectKey, status, error }) 
   return {
     id, issue, project, projectKey, rule, question: rule ? rule.asks : item.question, createdAt: item.createdAt, deferred: item.deferred, askedDaysAgo: item.askedDaysAgo, status, error, lead,
     kind: changed ? say`Changed first` : item.confirms ? say`Approval` : rule ? say`Rule` : say`Decision##kind`,
-    changed, changes,
+    changed, changes, approval: !changed && Boolean(item.confirms),
     balance: facts(balanceOf(item)),
     options: (item.options || []).map((option, index) => optionOf(option, index, item)),
     facts: facts([

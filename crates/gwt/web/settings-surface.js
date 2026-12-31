@@ -82,7 +82,11 @@ export function createSettingsSurface({
   signal,
   // Opens a view of Tools and accounts.
   onOpenTools = () => {},
-  reload = () => document.defaultView?.location?.reload(),
+  // Reads the page anew, with the settings open again.
+  reload = () => {
+    const place = document.defaultView?.location;
+    place?.replace(`${place.pathname}?view=settings`);
+  },
   // gwt's own log, which also holds what updates recorded.
   onOpenLogs = () => {},
   // What a button does that the page has no command for (`op:command`).
@@ -231,12 +235,7 @@ export function createSettingsSurface({
 
   // The words of a language come with the page, so the page that chose another
   // one is read anew once it is saved. A phone gets its pages from the computer.
-  let languageAsked = false;
-  systemSettingsModel.subscribe(state => state.statusKind, kind => {
-    if (!languageAsked || kind === "info") return;
-    languageAsked = false;
-    if (kind === "success" && !phone) reload();
-  });
+  systemSettingsModel.subscribe(state => state.languageRead, () => { if (!phone) reload(); });
 
   // What the backend last said is saved. A refused save goes back to it, so
   // the screen never keeps showing a choice that is not in effect.
@@ -244,14 +243,17 @@ export function createSettingsSurface({
   function applySystemSettingsEvent(event) {
     systemSettingsModel.update(state => {
       if (event.kind === "system_settings_error") {
-        return { ...state, ...savedSystemSettings,
+        return { ...state, ...savedSystemSettings, languageAsked: null,
           statusMessage: event.message || say`Failed to update system settings.`, statusKind: "error" };
       }
       const updated = event.kind === "system_settings_updated";
       const clearStatus = !state.statusMessage || state.statusKind === "info";
+      const languageSaved = updated && Boolean(state.languageAsked) && event.language === state.languageAsked;
       return {
         ...state,
         language: event.language || (updated ? state.language : "auto"),
+        languageAsked: languageSaved ? null : state.languageAsked,
+        languageRead: languageSaved ? (state.languageRead || 0) + 1 : state.languageRead,
         codexTrustManagedHooks: event.codex_trust_managed_hooks !== false,
         boardProvider: event.board_provider || state.boardProvider || "local",
         agentResource: normalizeAgentResource(event.agent_resource, state.agentResource),
@@ -564,7 +566,7 @@ export function createSettingsSurface({
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
-        languageAsked = true;
+        systemSettingsModel.update(state => ({ ...state, languageAsked: language }));
         saveSystem({ language }, { language });
       },
       setCodexTrust: trust => saveSystem({ codexTrustManagedHooks: trust }, { codex_trust_managed_hooks: trust }),

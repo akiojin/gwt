@@ -1014,7 +1014,8 @@ export function createKnowledgeKanbanSurface({
       }
 
       // gwt's log takes these errors in English, so only the screen translates.
-      const LOAD_TIMED_OUT = say`Timed out loading cache-backed data`, SUBTASK_NOT_SENT = say`Could not edit the subtask. Reconnect and try again.`;
+      // They go to the log of errors too, so they are kept in English.
+      const LOAD_TIMED_OUT = "Timed out loading cache-backed data", SUBTASK_NOT_SENT = "Could not edit the subtask. Reconnect and try again.";
       const LOAD_ERRORS = { [LOAD_TIMED_OUT]: say`Timed out loading cache-backed data`, [SUBTASK_NOT_SENT]: say`Could not edit the subtask. Reconnect and try again.` };
       const shownLoadError = message => LOAD_ERRORS[message] ?? said(message);
 

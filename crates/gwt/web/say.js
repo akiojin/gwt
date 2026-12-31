@@ -64,7 +64,8 @@ export function createWords({ lang = "en", words = {}, sent = {} } = {}) {
 
   function sentence(text) {
     if (Object.hasOwn(sent, text)) return sent[text];
-    if (has(text)) return words[text];
+    // One word could be a name that a person gave, so only what gwt sends counts.
+    if (/\s/.test(text) && has(text)) return words[text];
     for (const { key, hint, slots, form } of matchers()) {
       const found = text.includes(hint) && form.exec(text);
       if (!found) continue;

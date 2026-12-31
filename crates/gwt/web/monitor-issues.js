@@ -98,7 +98,7 @@ export function givenUp(message) {
   const spent = /^(?:autonomous (?:launch )?|window creation )?attempts exhausted \((\d+)\/\d+\)(?: with an unchanging failure)?:\s*(.*)$/is.exec(written);
   if (spent) return { tries: Number(spent[1]), reason: spent[2].replace(/\.? After checking host load, retry with issue\.monitor\.requeue\.$/, ".").trim() };
   const closed = /^closed without completing \((\d+)\/\d+ attempts used\)$/i.exec(written);
-  if (closed) return { tries: Number(closed[1]), reason: say`Its window closed before the work was finished.` };
+  if (closed) return { tries: Number(closed[1]), reason: "Its window closed before the work was finished." };
   return { tries: 0, reason: written.replace(/^stopped: /, "") };
 }
 

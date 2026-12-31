@@ -103,6 +103,8 @@ impl Words {
             })
             .collect();
         forms.sort_by(|left, right| (right.letters, &left.key).cmp(&(left.letters, &right.key)));
+        // One word could be a name that a person gave.
+        exact.retain(|key, _| key.contains(char::is_whitespace));
         exact.extend(sent);
         Self { exact, forms }
     }

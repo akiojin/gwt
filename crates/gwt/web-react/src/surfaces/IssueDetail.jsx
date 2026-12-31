@@ -402,7 +402,7 @@ function Body({ view, actions }) {
     {view.subtasks.editable && <SubtaskForm draft={view.subtasks.draft} number={view.number} actions={actions} />}
     {view.description && <Description description={view.description} number={view.number} actions={actions} />}
     {view.sections.map((section, index) => <details key={`${index}:${section.title}`} className="knowledge-section" open={section.open}>
-      <summary className="knowledge-section-title">{section.title}</summary>
+      <summary className="knowledge-section-title">{said(section.title)}</summary>
       <Content content={section.content} className="knowledge-section-body" />
     </details>)}
     {view.comments && <Comments comments={view.comments} number={view.number} actions={actions} />}

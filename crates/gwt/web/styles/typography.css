@@ -83,6 +83,9 @@
   --tracking-mono: 0.005em;
 }
 
+/* Japanese breaks between phrases where the engine can, and never before ー. */
+:root:lang(ja) { line-break: strict; word-break: auto-phrase; }
+
 @media (max-width: 860px) {
   :root {
     --type-base: 0.875rem;
