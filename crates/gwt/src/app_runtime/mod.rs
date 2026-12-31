@@ -905,6 +905,8 @@ pub struct WindowRuntime {
     pub(crate) detail: Option<String>,
     pub(crate) child_pid: Option<u32>,
     pub(crate) exit_confirmed: bool,
+    /// The owner said that this exact pane is gone.
+    pub(crate) closed: bool,
     pub(crate) exit_code: Option<u32>,
 }
 
@@ -999,6 +1001,7 @@ impl WindowRuntime {
             detail: None,
             child_pid: None,
             exit_confirmed: false,
+            closed: false,
             exit_code: None,
         }
     }
@@ -1265,6 +1268,8 @@ pub(crate) struct RemoteOwnerInventoryComplete {
     )>,
     pub(crate) continue_request: Option<(String, String, String)>,
     pub(crate) result: Result<Vec<(RemoteRuntimeSnapshot, Option<gwt_agent::Session>)>, String>,
+    /// What the owner said of the panes that ended lately.
+    pub(crate) ended: Vec<gwt::project_runtime::events::OwnerEndedPane>,
     pm_prefs: Option<Arc<gwt::pm_registry::PmPrefs>>,
 }
 impl std::fmt::Debug for RemoteOwnerInventoryComplete {
@@ -17847,6 +17852,7 @@ impl AppRuntime {
                 // A diagnostic row keeps its read-only screen for new clients;
                 // the owner has already retired the exact physical runtime.
                 let runtime = self.runtimes.get_mut(&id).expect("fenced remote runtime");
+                runtime.closed = true;
                 let final_snapshot = final_screen
                     .filter(|frame| frame.screen_seq >= runtime.screen_seq)
                     .map(|frame| {
@@ -19883,11 +19889,13 @@ impl AppRuntime {
                         struct OwnerPaneInventory {
                             #[serde(default)]
                             panes: Option<Vec<RemoteRuntimeSnapshot>>,
+                            #[serde(default)]
+                            ended: Vec<gwt::project_runtime::events::OwnerEndedPane>,
                         }
                         let inventory: OwnerPaneInventory = client
                             .command_as(gwt::project_runtime::events::OwnerCommand::ListPanes)
                             .await?;
-                        Ok(inventory
+                        let panes = inventory
                             .panes
                             .ok_or("owner pane inventory is unavailable")?
                             .into_iter()
@@ -19895,9 +19903,14 @@ impl AppRuntime {
                                 let session = read_owner_session(&snapshot, &sessions_dir);
                                 (snapshot, session)
                             })
-                            .collect::<Vec<_>>())
+                            .collect::<Vec<_>>();
+                        Ok((panes, inventory.ended))
                     })
                 });
+            let (result, ended) = match result {
+                Ok((panes, ended)) => (Ok(panes), ended),
+                Err(error) => (Err(error), Vec::new()),
+            };
             let pm_prefs = result
                 .as_ref()
                 .is_ok_and(|panes| panes.iter().any(|(snapshot, _)| snapshot.agent_id.is_some()))
@@ -19921,6 +19934,7 @@ impl AppRuntime {
                     status_revisions,
                     continue_request,
                     result,
+                    ended,
                     pm_prefs,
                 },
             )));
@@ -20089,6 +20103,7 @@ impl AppRuntime {
             status_revisions,
             continue_request,
             result,
+            ended,
             pm_prefs,
         } = completion;
         if !self.project_context_is_current(&context) {
@@ -20151,6 +20166,7 @@ impl AppRuntime {
                             status_revisions,
                             continue_request,
                             result: Ok(panes),
+                            ended,
                             pm_prefs,
                         },
                     )));
@@ -20316,8 +20332,40 @@ impl AppRuntime {
                 events.extend(self.focus_window_events(&window_id));
             }
         }
+        events.extend(self.take_up_missed_ends(&context, &identity, ended));
         events.extend(self.running_seats_are_known(&context));
         events.extend(self.finish_owner_inventory(&context, connection_id));
+        events
+    }
+
+    /// A pane that ends right after a start, before gwt is connected to its
+    /// owner, says so to nobody. The owner keeps what it said, so the window
+    /// does not look alive for good and a lost Project Manager is replaced.
+    fn take_up_missed_ends(
+        &mut self,
+        context: &ProjectContext,
+        identity: &gwt::daemon_subscriber::ProjectOwnerIdentity,
+        ended: Vec<gwt::project_runtime::events::OwnerEndedPane>,
+    ) -> Vec<OutboundEvent> {
+        let mut events = Vec::new();
+        for pane in ended {
+            let is_missed = self
+                .window_id_for_owner_pane(context, identity, &pane.id, pane.incarnation)
+                .is_some_and(|window| !self.runtimes[&window].closed);
+            let Some(connection) = self
+                .project_state(context)
+                .map(|state| state.project_owner_connection_id)
+                .filter(|_| is_missed)
+            else {
+                continue;
+            };
+            tracing::info!(project_key = %context.project_key, pane_id = %pane.id,
+                incarnation = pane.incarnation, "a pane ended while gwt was not connected to its owner");
+            for event in pane.events {
+                events
+                    .extend(self.handle_project_owner_event(context, connection, identity, event));
+            }
+        }
         events
     }
 }
