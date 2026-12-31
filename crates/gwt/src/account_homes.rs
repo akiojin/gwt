@@ -1530,6 +1530,24 @@ pub fn claude_owner_identity(credential_home: Option<&str>) -> Option<String> {
     gwt_core::usage::claude::read_profile_account_identity(&home)
 }
 
+/// Whose plan an account is signed in to, as an opaque fingerprint: the person
+/// and the workspace. Read from local files only.
+pub(crate) fn sign_in_owner(account: &crate::execution_environments::Account) -> Option<String> {
+    let home = account.credential_home.as_deref();
+    if account.uses_api_key() {
+        return None;
+    }
+    match resolve_agent_id(&account.tool)? {
+        AgentId::ClaudeCode => claude_owner_identity(home),
+        AgentId::Codex => gwt_core::usage::codex::read_auth_account_identity(
+            &home
+                .map(PathBuf::from)
+                .or_else(gwt_core::usage::codex::codex_home)?,
+        ),
+        _ => None,
+    }
+}
+
 /// Whether the account signed in now is the one that started the recorded
 /// Claude conversation. The default home is shared by every sign-in, so it
 /// requires a recorded owner; a managed home is checked when one was recorded.
@@ -1615,9 +1633,30 @@ fn trust_what_was_trusted_before(
     let Some(place) = place_claude_trusts(folder) else {
         return false;
     };
+    // The person trusts many places, and one may be on a disk that is away: only
+    // what can be this place is looked at.
     let is_the_place = |path: &str| {
-        Path::new(path).is_absolute() && dunce::canonicalize(path).is_ok_and(|path| path == place)
+        let path = Path::new(path);
+        path == place
+            || path.is_absolute()
+                && path.file_name().is_some_and(|name| {
+                    let own = place.file_name().unwrap_or_default();
+                    name.eq_ignore_ascii_case(own)
+                })
+                && dunce::canonicalize(path).is_ok_and(|path| path == place)
     };
+    let answered = |projects: &serde_json::Map<String, Value>| {
+        projects
+            .iter()
+            .any(|(path, answers)| answers.get(TRUSTED).is_some() && is_the_place(path))
+    };
+    if state
+        .get("projects")
+        .and_then(Value::as_object)
+        .is_some_and(answered)
+    {
+        return false;
+    }
     let Some(path) = usual["projects"].as_object().and_then(|projects| {
         projects
             .iter()
@@ -1632,12 +1671,6 @@ fn trust_what_was_trusted_before(
     let Some(projects) = projects.as_object_mut() else {
         return false;
     };
-    if projects
-        .iter()
-        .any(|(path, answers)| answers.get(TRUSTED).is_some() && is_the_place(path))
-    {
-        return false;
-    }
     let answers = projects
         .entry(path)
         .or_insert_with(|| Value::Object(serde_json::Map::new()));
@@ -2016,6 +2049,21 @@ mod tests {
             assert_eq!(added(folder), None, "{folder}");
         }
         assert_eq!(fs::read_to_string(&usual).unwrap(), said);
+
+        // The person may have opened it through a link to the folder above.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, root.join("link")).unwrap();
+            let linked = root.join("link/main").to_str().unwrap().to_string();
+            fs::write(
+                &usual,
+                serde_json::json!({"projects": {&linked: yes}}).to_string(),
+            )
+            .unwrap();
+            let only = serde_json::json!({"projects": {linked: yes}});
+            assert_eq!(added("tree"), Some(only));
+            fs::write(&usual, &said).unwrap();
+        }
 
         // What the added account has of its own stays, a no above all.
         for answers in [

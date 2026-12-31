@@ -1787,6 +1787,9 @@ pub enum FrontendEvent {
     },
     ResumeNextPoolAccount {
         id: String,
+        /// The account the person chose, of those the view names.
+        #[serde(default)]
+        account_id: Option<String>,
     },
     PoolAccountLoginInput {
         login_id: String,
@@ -2687,6 +2690,9 @@ pub struct SideTaskView {
     pub issue_number: Option<u64>,
     pub title: String,
     pub state: SideTaskState,
+    /// It is at work, or something happened to it in the last three days. The
+    /// pages show the others only where a person looks for them.
+    pub recent: bool,
     /// When its newest agent started, in milliseconds.
     pub started_at_ms: Option<u64>,
     /// The agent window that opens it, while there is one.
@@ -3875,9 +3881,9 @@ pub struct PoolAccountSessionView {
     pub is_pm: bool,
     pub execution_account: PoolExecutionAccountView,
     pub account_switches: Vec<gwt_agent::session::AccountSwitch>,
-    /// The account it goes on with when a person asks for another one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_account_id: Option<String>,
+    /// The accounts a person can have it go on with, in the order of use.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_account_ids: Vec<String>,
     /// The task it works on, and the project that has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue_number: Option<u64>,
@@ -4844,6 +4850,10 @@ pub enum BackendEvent {
     },
     PoolAccountLoginFinished {
         login_id: String,
+        /// The account of the list that this sign-in belongs to. The new one
+        /// was not kept.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        already_added: Option<String>,
     },
     /// What a look at a local model's server found, or why there is nothing.
     ModelServerLook {

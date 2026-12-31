@@ -82,7 +82,7 @@ const definitionsOf = (...environments) => ({
 const DEFAULT_DEFINITIONS = definitionsOf(definition("claude"), definition("codex"));
 
 async function mount(reported, {
-  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {}, consumption = null,
+  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {}, consumption = null, onMountLoginTerminal,
 } = {}) {
   const snapshot = { providers: PROVIDERS, ...reported };
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
@@ -108,7 +108,7 @@ async function mount(reported, {
       calls.rendered.push(`${provider}:${poolAccountId}`);
       return { account: { provider }, consumption, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
     },
-    onNavigate: navigate,
+    onNavigate: navigate, onMountLoginTerminal,
     onTool: (kind, id) => calls.tools.push([kind, id]),
     onCopy: text => calls.tools.push(["copy", text]),
     onVersions: id => calls.tools.push(["versions", id]),
@@ -132,7 +132,7 @@ async function mount(reported, {
     onRename: (id, name) => calls.pool.push(["rename", id, name]),
     onUseForPm: (id, used) => calls.pool.push(["pm", id, used]),
     onDeletePoolAccount: id => calls.pool.push(["delete", id]),
-    onResumeNextPoolAccount: id => calls.pool.push(["resume", id]),
+    onResumeNextPoolAccount: (id, account) => calls.pool.push(["resume", id, account]),
   })));
   const click = async element => { await act(async () => { element.click(); }); };
   const change = async (select, value) => {
@@ -357,6 +357,25 @@ test("adding starts with whose account it is, and a plan needs only its sign-in"
   assert.equal(document.querySelector('[aria-label="How to use it"]'), null, "there is only one way");
   await submit(document);
   assert.deepEqual(calls.pool, [["add", "claude"]]);
+});
+
+// The sign-in opens together with the list it returns to. The person types into
+// its terminal, so the heading of the list must not take the keyboard from it.
+test("the terminal of a sign-in keeps the keyboard when the view behind it changes", async () => {
+  const { document, model, click, button, focused } = await mount({ accounts: [claude()] }, {
+    onMountLoginTerminal: element => {
+      const input = element.ownerDocument.createElement("textarea");
+      input.className = "typed-into";
+      element.append(input);
+      input.focus();
+    },
+  });
+  await click(button("Add account"));
+  await act(async () => model.update(state => ({
+    ...state, view: { name: "environments", key: null }, login: { id: "l1", accountId: "claude", finished: false },
+  })));
+  assert.equal(focused.at(-1)?.className, "typed-into");
+  assert.ok(focused.includes(document.querySelector("h1")), "the list has the keyboard once the sign-in closes");
 });
 
 // tools-and-accounts FR-023: choosing the key is the person's choice, and that
@@ -633,14 +652,15 @@ test("a refused request is shown where it was made", async () => {
   assert.equal(document.querySelector('[role="alert"]').textContent, "This tool and account no longer exist here.");
 });
 
-test("a task can go on with the next account", async () => {
+test("a task can go on with each other account", async () => {
   const definitions = { ...withSecond(definition("claude")), active_sessions: [
-    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, next_account_id: "claude-2", account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
+    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, other_account_ids: ["claude-2", "claude-3"], account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
   ] };
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions });
   assert.match(document.querySelector("[data-account-session]").textContent, /Using Claude work@example\.test.*Claude Code 2 → Claude work@example\.test \(rate limit\)/s);
   await click(button("Go on with Claude Code 2"));
-  assert.deepEqual(calls.pool, [["resume", "w1"]]);
+  await click(button("Go on with claude-3"));
+  assert.deepEqual(calls.pool, [["resume", "w1", "claude-2"], ["resume", "w1", "claude-3"]]);
 });
 
 // SPEC #7347 AC-1 / AC-2: every provider with a label and its usage, or n/a

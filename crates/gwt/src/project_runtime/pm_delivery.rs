@@ -1191,12 +1191,12 @@ pub(crate) fn deliver_pm_wake(
         // Reuse the canonical paste/reservation/submit implementation and its
         // actual-commit current-generation fence; no GUI physical writer exists.
         // One that typed nothing goes out later, so that no notice is lost.
-        let began = std::cell::Cell::new(false);
+        let reached = std::cell::Cell::default();
         let written = super::agent_dispatch::write_current_pane_input_noting(
-            writers, id, entry, &prompt, None, &began,
+            writers, id, entry, &prompt, None, &reached,
         );
         match written {
-            Err(error) if !began.get() => {
+            Err(error) if reached.get() == super::agent_dispatch::Reached::Nothing => {
                 tracing::info!(%error, "PM wake waits for the input line");
                 return Ok(PmWakeWrite::Deferred);
             }

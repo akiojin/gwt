@@ -48,6 +48,7 @@ async function walk(options, body) {
     const refused = rig.lines("operations.jsonl").filter(row => !row.ok).map(row => `${row.operation}: ${String(row.output).slice(0, 600)}`);
     console.log([...passed, `STOPPED: ${error.message}`, `kept in ${rig.home}`, JSON.stringify(rig.latest("side_list")?.tasks), JSON.stringify(rig.latest("issue_monitor_inbox")?.items.map(({ issue, launch_plan, ...item }) => item)),
       JSON.stringify(open_notices(rig)), ...rig.lines("mistakes.jsonl").map(row => row.error), ...refused.slice(-5), ...standing(rig)].join("\n"));
+    rig.keepRecords("stopped");
     writeFileSync(rig.at("messages.jsonl"), rig.messages.map(said => JSON.stringify(said)).join("\n"));
     throw error;
   } finally { await rig.close(); }
@@ -330,6 +331,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.until("five agents", () => starts().length >= 5, 120_000);
       for (const name of [...OPEN, "private"]) assert.equal(of(name).length, 1, name);
     });
+    // launch-wizard FR-198: without an Issue, the request is what names it.
+    await step("each has the name of what the person asked for", () => rig.until("five names", () =>
+      Object.keys(rig.pages).every(page => JSON.stringify(rig.latest("workspace_state", page) ?? {}).includes('"purpose_title":"Look around"'))));
     await step("only what gwt made for the four is trusted, with its hooks", () => {
       const made = OPEN.map(name => of(name)[0].cwd);
       assert.deepEqual(levels(), { [rig.at("work/private")]: "untrusted", ...Object.fromEntries(made.map(folder => [folder, "trusted"])) });
@@ -342,7 +346,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const shown = name => rig.messages.filter(said => said.kind === "terminal_status" && said.page === keys[names.indexOf(name)] && said.id.endsWith("::agent-2"));
       await rig.until("the four rest", () => OPEN.every(name => shown(name).at(-1)?.status === "idle"));
       assert.deepEqual(names.filter(name => shown(name).some(said => said.status === "waiting")), ["private"]);
-      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Codex is waiting for your input."]);
+      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Look around is waiting for your input."]);
       rig.pages[keys.at(-1)].send(JSON.stringify({ kind: "terminal_input", id: shown("private")[0].id, data: "\r" }));
       await rig.until("the fifth goes on", () => shown("private").at(-1).status === "idle");
     });
@@ -417,7 +421,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     const question = await step("the agent starts and asks", () => rig.question());
     const { window_id: id } = rig.tasks().find(row => row.issue_number === NUMBER);
     await step("it goes on with the second account, and waits there", async () => {
-      rig.sendPage({ kind: "resume_next_pool_account", id });
+      rig.sendPage({ kind: "resume_next_pool_account", id, account_id: basename(second.home) });
       await rig.until("the agent starts on the second account", () => second.starts(isAgent).length === 1, 60_000);
       await sleep(3000);
       assert.equal(second.works(isAgent), 0, "nobody has told it anything");

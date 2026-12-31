@@ -10,7 +10,10 @@ use std::{collections::BTreeSet, io, path::Path};
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{MonitorInboxState, SchedulerAgentStatus, SchedulerInboxItem, SchedulerState};
+use crate::{
+    decision_premises::Premises, AutonomousPhase, MonitorInboxState, SchedulerAgentStatus,
+    SchedulerInboxItem, SchedulerState,
+};
 
 /// How long open work may stay the same before its PM looks at it. Each look
 /// that changes nothing doubles the wait, up to [`STILL_MAX_SECS`].
@@ -115,21 +118,31 @@ pub fn snapshot_fingerprint(status: &SchedulerAgentStatus) -> String {
 
 /// `inbox` holds the project's Issues as the last scan saw them.
 /// `standing_work` names the open questions of agents and the open concerns
-/// that wait for the PM, `gone` which Issues a waiting question lost.
+/// that wait for the PM, `premises` what became of the questions that wait for the user.
 fn observe(
     project_root: &Path,
     monitor: &SchedulerState,
     inbox: &[SchedulerInboxItem],
-    gone: &BTreeSet<u64>,
+    premises: &Premises,
     standing_work: BTreeSet<String>,
 ) -> Observation {
     // As it is saved, so that what only one process holds is no change.
-    let status = SchedulerState::with_prefs(Default::default(), monitor.prefs()).agent_status();
+    let prefs = monitor.prefs();
+    // The review of a change can end right after the PM looked, and the change
+    // then waits for it. Nothing else about its Issue changes.
+    let passed: BTreeSet<_> = prefs
+        .autonomous_records
+        .iter()
+        .filter(|record| record.phase == AutonomousPhase::Delivering)
+        .map(|record| (record.issue_number, record.reviewed_sha.clone()))
+        .collect();
+    let status = SchedulerState::with_prefs(Default::default(), prefs).agent_status();
     let mut lines = vec![
+        format!("{passed:?}"),
         snapshot_fingerprint(&status),
         // A second one is news although the first still waits.
         format!(
-            "{standing_work:?}:{}:{gone:?}",
+            "{standing_work:?}:{}:{premises:?}",
             status.update_drain.is_some()
         ),
     ];
@@ -215,7 +228,7 @@ impl Tick {
         project_root: &Path,
         monitor: &SchedulerState,
         cached: Option<Vec<SchedulerInboxItem>>,
-        gone: &BTreeSet<u64>,
+        premises: &Premises,
         now: &str,
         standing_work: impl FnOnce() -> BTreeSet<String>,
     ) -> Self {
@@ -224,7 +237,7 @@ impl Tick {
                 Some(cached) if monitor.inbox.is_empty() => cached,
                 _ => monitor.inbox_view_at(now),
             };
-            observe(project_root, monitor, &inbox, gone, standing_work())
+            observe(project_root, monitor, &inbox, premises, standing_work())
         };
         Self {
             observation: crate::overall_pm::enabled().then(observe),
@@ -423,6 +436,39 @@ mod tests {
             looks("c", false, &["06:02", "06:32", "23:00"]),
             [Some(Reason::Round), None, None]
         );
+    }
+
+    /// AC-020: a change that passed its review waits for the PM to merge it.
+    #[test]
+    fn a_review_that_passed_is_news_and_each_commit_is_news_once() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(root.path().join("home"));
+        let seen = |phase: &str, sha: &str| {
+            let record = serde_json::json!({
+                "issue_number": 2, "phase": phase, "reviewed_sha": sha
+            });
+            let monitor = SchedulerState::with_prefs(
+                Default::default(),
+                crate::SchedulerPrefs {
+                    autonomous_records: vec![serde_json::from_value(record).unwrap()],
+                    ..Default::default()
+                },
+            );
+            observe(
+                root.path(),
+                &monitor,
+                &[],
+                &Default::default(),
+                Default::default(),
+            )
+            .snapshot
+        };
+        let reviewing = seen("reviewing", "a");
+        assert_eq!(seen("implementing", "a"), reviewing);
+        let passed = seen("delivering", "a");
+        assert_ne!(passed, reviewing);
+        assert_eq!(seen("delivering", "a"), passed);
+        assert_ne!(seen("delivering", "b"), passed);
     }
 
     #[test]

@@ -4144,12 +4144,12 @@ function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
   ] });
 }
 const LOGIN_HELP = { agy: "Open the link it shows, sign in to Google and paste the code here. Then choose your plan by its number." };
-function AccountLogin({ login, row, error, onMount, onClose }) {
+function AccountLogin({ login, row, already, error, onMount, onClose }) {
   const terminal = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => onMount(terminal.current, login.id), [login.id, onMount]);
   let status = LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
   if (login.finished) {
-    status = error ? "The terminal has closed." : login.checking ? "Checking sign-in…" : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
+    status = error ? "The terminal has closed." : login.checking ? "Checking sign-in…" : already ? `You already have this account: ${already.title}. Nothing was added.` : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     AccountDialog,
@@ -4179,9 +4179,9 @@ function AccountSessions({ sessions, rows, saving, account = null, onResume }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__card-head", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: session.url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: session.url, children: session.title }) : session.title }) }),
       account ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__meta", children: `Using ${name(session.execution_account.account_id)}` }),
       session.account_switches?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__reasons", "aria-label": "Changes of sign-in", children: session.account_switches.map((change) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: `${name(change.from)} → ${name(change.to)} (${change.reason === "rate_limit" ? "rate limit" : "manual"})` }, `${change.at}:${change.from}:${change.to}`)) }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: session.next_account_id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => onResume(session.id), children: `Go on with ${name(session.next_account_id)}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "No other account of this tool is signed in." }) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: session.other_account_ids?.length ? session.other_account_ids.map((id) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => onResume(session.id, id), children: `Go on with ${name(id)}` }, id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "No other account of this tool is signed in." }) })
     ] }, session.id)) }),
-    usingAccounts.some((session) => session.next_account_id) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "It changes after the reply at work. The conversation goes on from where it was." }) : null
+    usingAccounts.some((session) => session.other_account_ids?.length) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "It changes after the reply at work. The conversation goes on from where it was." }) : null
   ] });
 }
 });
@@ -6821,7 +6821,7 @@ function ExecutionEnvironments({
   const agentTool = agentTools && import_AgentTools.AGENT_TOOLS.find(([id]) => id === view.name);
   const inTools = view.name === "tools" || view.name === "tool" || Boolean(agentTool);
   const viewKey = `${view.name}:${view.key || ""}`;
-  (0, import_react.useEffect)(() => {
+  (0, import_react.useLayoutEffect)(() => {
     if (shownRef.current !== null && shownRef.current !== viewKey) (0, import_focus.focusElement)(headingRef.current);
     shownRef.current = viewKey;
   }, [viewKey]);
@@ -6870,7 +6870,7 @@ function ExecutionEnvironments({
       onSignIn: (id) => signIn(rows.find((item) => item.id === id)),
       rows
     } }),
-    login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountLogin, { login, row: rows.find((item) => item.id === login.accountId), error: model.error, onMount: onMountLoginTerminal, onClose: onCloseLogin }) : target && dialog.kind === "copilot" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountLogin, { login, row: rows.find((item) => item.id === login.accountId), already: rows.find((item) => item.id === login.alreadyAdded), error: model.error, onMount: onMountLoginTerminal, onClose: onCloseLogin }) : target && dialog.kind === "copilot" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       import_AccountPool.CopilotSignIn,
       {
         row: target,
@@ -11496,6 +11496,7 @@ const COPY = {
   unrecordedHint: "The PM or the agent writes an answer into the task's Issue or the spec, so that later work finds it.",
   takenBack: "Taken back by the PM",
   deferred: "Decide later",
+  old: (days) => `Asked ${days} days ago. It may not matter any more.`,
   own: "Answer in your own words",
   ownLabel: "Your answer",
   send: "Send answer",
@@ -11601,6 +11602,7 @@ function Answer({ card, busy, onAsk, actions }) {
   };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "need-card__body", children: [
     card.deferred && !card.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "need-pill", children: COPY.deferred }) : null,
+    card.askedDaysAgo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", "data-need-old": true, children: COPY.old(card.askedDaysAgo) }) : null,
     card.rule ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RuleAsked, { rule: card.rule }) : null,
     card.lead ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", children: card.lead }) : null,
     card.changes?.times > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", children: COPY.times(card.changes.times) }) : null,

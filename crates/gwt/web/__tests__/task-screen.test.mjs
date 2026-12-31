@@ -555,6 +555,10 @@ test("the mark at the top says how the task stands, not how its last agent ended
   assert.deepEqual(says({ asked: "waiting" }), ["waiting", "Needs you"], "a registered question needs the person");
   says({ asked: null });
   assert.deepEqual(says({ inbox: row("agent_failed") }), ["error", "Error"]);
+  // project-per-browser-tab FR-051.
+  assert.deepEqual(says({ asked: "stopped" }), ["stopped", "Stopped"], "it failed days ago, and nothing goes on with it");
+  assert.deepEqual(says({ inbox: row("queued"), status: queue([5, 7]) }), ["queued", "Queued · 2"], "it is back in line");
+  says({ asked: null, status: queue([]) });
   assert.deepEqual(says({ inbox: row("awaiting_verification", { own_checks: 1 }) }), ["waiting", "Needs you"]);
   assert.equal(at.host.querySelector("[data-finished-at]"), null);
   assert.deepEqual(says({ inbox: row("merged") }), ["done", "Finished"]);
