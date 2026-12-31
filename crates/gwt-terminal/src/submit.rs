@@ -6,10 +6,13 @@
 //! else.
 
 /// What a tool marks its input line with, and the row of a menu it is on.
-pub(crate) const POINTERS: [char; 4] = ['❯', '›', '▸', '▶'];
+pub(crate) const POINTERS: [char; 5] = ['❯', '›', '»', '▸', '▶'];
 
 /// The same, with the `!` of a shell line in Claude Code.
-const INPUT_MARKS: [char; 5] = ['❯', '›', '▸', '▶', '!'];
+const INPUT_MARKS: [char; 6] = ['❯', '›', '»', '▸', '▶', '!'];
+
+/// The pointers of Codex. The second one is for its highest effort.
+const OF_CODEX: [char; 2] = ['›', '»'];
 
 /// How much of a text and of the screen are held against each other.
 const ENOUGH: usize = 60;
@@ -205,13 +208,15 @@ impl TypedText {
             let behind = at == pointers[0]
                 && !is_numbered(rows[at])
                 && lined.is_none()
-                && (closed || rows[at].starts_with('›'))
+                && (closed || rows[at].starts_with(OF_CODEX))
                 && inside.ends_with(&self.text)
                 // What stands below the cursor is no text in the input line.
                 && until_cursor
                     .is_none_or(|end| letters(&rows[at..end].concat()).ends_with(&self.text));
             // The last row of a menu can end with the text too, and so can a field
             // in it. So between two lines, and before the cursor, it counts alone.
+            // Codex shows its cursor there, and hides it in a menu.
+            let lined = lined.filter(|_| before.is_some());
             let is_all = lined.is_some_and(|end| self.is_shown_as(&input_from(&rows, at, end)));
             if at == pointers[0] && (cursor_end.is_some() || is_all) {
                 return true;
@@ -249,7 +254,9 @@ impl TypedText {
         // Codex draws its pointer alone, and keeps its input line at the bottom.
         self.closed = self.at.is_some_and(|nth| {
             let at = pointers[nth];
-            rows[at].starts_with('›') || is_input(&rows, at) || (nth == 0 && self.fills(&rows, at))
+            rows[at].starts_with(OF_CODEX)
+                || is_input(&rows, at)
+                || (nth == 0 && self.fills(&rows, at))
         });
         self.elsewhere = self.at != Some(0)
             && pointers
@@ -272,7 +279,7 @@ impl TypedText {
             || self.asks_for_enter(&rows, is_there.then(|| pointers[0]))
             || (self.at != Some(0) && pointers.first().is_some_and(|at| is_numbered(rows[*at])));
         self.has_words = pointers.first().is_some_and(|at| {
-            let is_open = rows[*at].starts_with('›') || end_of(*at).is_some();
+            let is_open = rows[*at].starts_with(OF_CODEX) || end_of(*at).is_some();
             is_open && !body(*at).trim().is_empty()
         });
         let is_input = is_there && !self.menu;
@@ -287,8 +294,14 @@ impl TypedText {
         self.in_full = self.alone && shown(&|all| all == drawn(&self.whole));
         self.is_end = !self.alone
             && shown(&|all| all.chars().count() >= TAIL && drawn(&self.whole).ends_with(all));
+        // What stands behind the cursor in an empty input line is the hint of Codex.
+        let is_empty = before.is_some_and(|before| {
+            let last = unboxed(before.rsplit('\n').next().unwrap_or_default());
+            last.starts_with(OF_CODEX) && last.trim_start_matches(OF_CODEX).is_empty()
+        });
         self.is_stuck = !self.menu
             && self.at.is_none()
+            && !is_empty
             && pointers
                 .first()
                 .is_some_and(|at| self.stands_unknown(&rows, *at, until_cursor));
@@ -324,17 +337,28 @@ impl TypedText {
     /// Whether Codex shows this text at `at` in an input line that gwt cannot make
     /// out, once or more, or behind other words. Nothing may be typed behind it.
     fn stands_unknown(&self, rows: &[&str], at: usize, end: Option<usize>) -> bool {
-        if self.text.is_empty() || !rows[at].starts_with('›') || is_numbered(rows[at]) {
+        if self.text.is_empty() || !rows[at].starts_with(OF_CODEX) || is_numbered(rows[at]) {
             return false;
         }
         let mine = drawn(&self.whole);
-        let is_last = |end: usize| input_from(rows, at, end).ends_with(&mine);
-        let is_repeated = |end: &usize| {
-            let shown = input_from(rows, at, *end);
-            !shown.is_empty() && shown.replace(&mine, "").is_empty()
-        };
         let end = end.or_else(|| lined_end(rows, at));
-        end.is_some_and(is_last) || (at + 1..=rows.len()).any(|end| is_repeated(&end))
+        if end.is_some_and(|end| input_from(rows, at, end).ends_with(&mine)) {
+            return true;
+        }
+        let mut wanted = mine.chars().cycle();
+        let mut shown = 0;
+        for at in at..rows.len() {
+            for sign in input_from(rows, at, at + 1).chars() {
+                if wanted.next() != Some(sign) {
+                    return false;
+                }
+                shown += sign.len_utf8();
+            }
+            if shown > 0 && shown % mine.len() == 0 {
+                return true;
+            }
+        }
+        false
     }
 
     /// The letters of `row`, or its signs where gwt typed nothing but signs.
@@ -353,6 +377,8 @@ impl TypedText {
             let end = rows[at + 1..].iter().position(|row| ends_the_input(row))?;
             Some(at + 1 + end)
         });
+        // Codex says it only of a question, whose answer it takes in a like line.
+        let is_codex = input.is_some_and(|at| rows[at].starts_with(OF_CODEX));
         let closing = rows[below.unwrap_or(0)..].iter().rev();
         let mut closing = closing.filter(|row| !row.is_empty()).take(3);
         closing.any(|row| {
@@ -362,7 +388,7 @@ impl TypedText {
             // A tool can say of its input line that Enter submits it.
             !self.text.contains(&row)
                 && (["confirm", "select", "continue"].iter().any(asks)
-                    || (below.is_none() && asks(&"submit")))
+                    || ((below.is_none() || is_codex) && asks(&"submit")))
         })
     }
 
@@ -490,10 +516,10 @@ fn is_input(rows: &[&str], at: usize) -> bool {
 
 /// Where the input line at `at` ends, empty lines in it included. Codex shows
 /// one or two rows about the model and its keys below it, which tell it from a
-/// menu. Earlier versions put an empty line between them, and later ones a line
-/// above the input line and one below it.
+/// menu. It puts an empty line between them, or one line above the input line
+/// and one below it, by what it knows of the colors of the terminal.
 fn end_of_input(rows: &[&str], at: usize) -> Option<usize> {
-    if !rows[at].starts_with('›') {
+    if !rows[at].starts_with(OF_CODEX) {
         return line_below(rows, at);
     }
     let end = lined_end(rows, at).or_else(|| {
@@ -510,13 +536,13 @@ fn end_of_input(rows: &[&str], at: usize) -> Option<usize> {
 fn end_at_cursor(rows: &[&str], at: usize, before: &str) -> Option<usize> {
     let cursor = before.split('\n').count() - 1;
     let last = unboxed(before.rsplit('\n').next()?);
-    let is_input = rows[at].starts_with('›') && !is_numbered(rows[at]) && cursor >= at;
+    let is_input = rows[at].starts_with(OF_CODEX) && !is_numbered(rows[at]) && cursor >= at;
     (is_input && *rows.get(cursor)? == last).then_some(cursor + 1)
 }
 
 /// The end that a line right below the input line draws, as most tools do.
 fn line_below(rows: &[&str], at: usize) -> Option<usize> {
-    let is_lined = !rows[at].starts_with('›');
+    let is_lined = !rows[at].starts_with(OF_CODEX);
     let end = rows[at..].iter().position(|row| ends_the_input(row))?;
     is_lined.then_some(at + end)
 }
@@ -526,13 +552,13 @@ fn line_below(rows: &[&str], at: usize) -> Option<usize> {
 fn one_row_below(rows: &[&str], at: usize) -> Option<usize> {
     let about = rows.iter().rposition(|row| !row.is_empty())?;
     let is_there = about > at + 1 && rows[about].contains(" · ") && rows[about - 1].is_empty();
-    (is_there && rows[at].starts_with('›')).then(|| about - 1)
+    (is_there && rows[at].starts_with(OF_CODEX)).then(|| about - 1)
 }
 
 /// The line below the input line of Codex at `at`, which has one above it too.
 /// The text can hold such a line, so it is the last one.
 fn lined_end(rows: &[&str], at: usize) -> Option<usize> {
-    let is_lined = rows[at].starts_with('›') && (at == 0 || ends_the_input(rows[at - 1]));
+    let is_lined = rows[at].starts_with(OF_CODEX) && (at == 0 || ends_the_input(rows[at - 1]));
     let end = rows.iter().rposition(|row| ends_the_input(row))?;
     (is_lined && end > at).then_some(end)
 }
@@ -613,7 +639,7 @@ mod tests {
     fn typed(text: &str, screens: &[&str]) -> TypedText {
         let mut typed = TypedText::new(format!("\x1b[200~{text}\x1b[201~").as_bytes());
         for screen in screens {
-            typed.look(screen, 80, None);
+            typed.look(screen, 80, Some(""));
         }
         typed
     }
@@ -949,6 +975,33 @@ mod tests {
                 }
             }
         }
+        // Codex asks a question, and takes a note in a line like its input line.
+        // Its Enter submits the row above, whatever that costs.
+        let line = "────";
+        for asks in [
+            "  › 1. Buy (Recommended)\n    2. Wait\n\n",
+            "  Your answer?\n\n",
+        ] {
+            for text in ["Go on", "Go on with all of it, and tell me."] {
+                let before = format!("{asks}{line}\n› {text}");
+                let screen = format!(
+                    "{before}\n{line}\n\n  tab or esc to clear notes | enter to submit answer"
+                );
+                let mut typed = TypedText::new(text.as_bytes());
+                typed.look(&screen, 80, Some(&before));
+                assert!(!typed.takes_enter(false, false), "{screen}");
+            }
+        }
+        // It hides its cursor in a menu, also in one with a single row.
+        let mut typed = TypedText::new(b"OK");
+        typed.look("────\n› OK\n────\n  gpt-7 · ~/a", 80, None);
+        assert!(!typed.takes_enter(false, false));
+        // It has another pointer at its highest effort.
+        for screen in codex("OK") {
+            let mut typed = TypedText::new(b"OK");
+            typed.look(&screen.replace('›', "»"), 80, Some(""));
+            assert!(typed.takes_enter(false, false), "{screen}");
+        }
         // A field in a menu takes the text, and its Enter would choose a row.
         for menu in ["› Buy\n  Wait\n\n  Search: ", "Search: "] {
             let mut typed = TypedText::new(b"No");
@@ -961,6 +1014,16 @@ mod tests {
         typed.look("› Explain this codebase\n\n  gpt-7", 80, Some("› "));
         assert!(!typed.takes_enter(false, false));
         assert_eq!(typed.left_behind(b"Ex", false, false), LeftBehind::Nothing);
+        let mut typed = TypedText::new(b"anything");
+        typed.look(
+            "────\n› Ask Codex to do anything\n────\n  gpt-7 · ~/a",
+            80,
+            Some("────\n› "),
+        );
+        assert_eq!(
+            typed.left_behind(b"next", false, false),
+            LeftBehind::Nothing
+        );
     }
 
     #[test]
