@@ -5943,7 +5943,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const readTaskSources = () => ({
         projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
         roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
-        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
+        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status, statusObserved: schedulerModel.read().statusObserved,
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
         askedOf: appChrome.taskAsked.of, town: appChrome.taskAsked.town(),

@@ -232,13 +232,14 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   // The lights are on in what was finished today, or a moment ago.
   const wasToday = at => !at || new Date(at).toDateString() === new Date().toDateString();
   function siteNow(task) {
-    const { status, showsSite = true } = read(), state = (stateOf(task) ?? task.sessions[0])?.state;
+    const { status, statusObserved = true, showsSite = true } = read(), state = (stateOf(task) ?? task.sessions[0])?.state;
     return showsSite && follows.follow(siteOf(task, { state, record: status?.autonomous_issues?.find(item => item?.issue_number === task.number),
-      issue: { labels: rowOf(task.number)?.issue?.labels ?? [] }, town: read().town ?? null, lit: wasToday(read().finishedTaskOf?.(task.number)?.landed_at) }));
+      issue: { labels: rowOf(task.number)?.issue?.labels ?? [] }, town: read().town ?? null, lit: wasToday(read().finishedTaskOf?.(task.number)?.landed_at) }), statusObserved);
   }
   const draw = () => {
     const { number, loneWindow, title, shown } = place.read();
-    if (!shown || (number ?? loneWindow) === null) return;
+    // What happens while nobody looks is not told afterwards.
+    if (!shown || (number ?? loneWindow) === null) { follows.follow(null); return; }
     const found = withTokens(taskFor(number, { title, loneWindow }), number !== null && used.number === number ? used : null);
     // What an agent without an issue said stays when its window is closed.
     if (loneWindow && !found.sessions.length && !found.failure) return;

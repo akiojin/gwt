@@ -1,7 +1,8 @@
+import { useId, useState } from "react";
 import { useInSight } from "../hosts/useInSight.js";
 import { TaskMark } from "./TaskMark.jsx";
 
-// The pictures of the building site (specs/gui/task-site.md). `site.css` holds every
+// The pictures of the building site (task-site). `site.css` holds every
 // motion; here is only who is there and what is told. They repeat what the words
 // beside them say, so a screen reader does not hear of them.
 // `does` is one of walk, work, wait, rest and trouble.
@@ -48,7 +49,9 @@ const TOLD = {
 };
 
 export function Site({ site }) {
-  const { state, trade, crew, house, height, event, from, turn } = site, ref = useInSight(), told = TOLD[event] ?? {};
+  const { state, trade, crew, house, height, from, turn } = site, now = `${site.key} ${turn}`, ref = useInSight(now);
+  // What happened before this picture was there is not told again.
+  const [before] = useState(now), event = before === now ? null : site.event, told = TOLD[event] ?? {};
   const rises = from && height > from.height && ["met", "finish", "commit"].includes(event);
   const running = ["running", "starting"].includes(state), scaffold = height >= 2 && height < 5 ? PLANS[house.row].scaffold[Math.floor(height)] : null;
   const deed = name => (told.joy ? "joy" : name === "foreman" && told.waves ? "waves" : from && !from.crew.includes(name) || told.arrives && name === trade ? "arrives" : undefined);
@@ -56,7 +59,7 @@ export function Site({ site }) {
   const does = name => (state === "limited" ? "rest" : state === "error" ? "trouble" : running || name === trade ? "work" : "wait");
   return (
     <section className="site" data-state={state} data-event={event ?? undefined} data-asks={state === "waiting" || undefined} data-size={site.size} aria-label="How the task stands">
-      <div className="site__ground" aria-hidden="true" ref={ref} key={`${site.key} ${turn}`}>
+      <div className="site__ground" aria-hidden="true" ref={ref} key={now}>
         {site.beside ? <span className="site__beside"><Built house={site.beside} /></span> : null}
         <div className="site__core" data-scaffold={scaffold ? "" : undefined} data-low={height < 2 || undefined} data-done={height === 5 || undefined} style={scaffold ? { "--sx": scaffold[0], "--sy": scaffold[1] } : undefined}>
           {running && height > 0 && trade !== "repairer" ? <Person trade="carrier" does="walk" {...(told.carries ? { "data-told": "carries" } : { "data-walks": "" })} /> : null}
@@ -83,10 +86,10 @@ export function Site({ site }) {
 // work, with the one who works on it, and beside them what was finished last. All
 // that came before is the far town behind the street, by its size alone.
 export function Town({ town: { count, members, built, total, today, size, url } }) {
-  const ref = useInSight();
+  const ref = useInSight(), heading = useId();
   return (
-    <section className="town" data-size={size} aria-label="At work now">
-      <h2>{count ? <>At work now{count > members.length ? <span>{members.length} of {count}</span> : null}</> : "Nobody is at work"}
+    <section className="town" data-size={size} aria-labelledby={heading}>
+      <h2 id={heading}>{count ? <>At work now{count > members.length ? <span>{members.length} of {count}</span> : null}</> : "Nobody is at work"}
         {total ? <span className="town__total">{url ? <a href={url}>{total.toLocaleString("en")} built</a> : `${total.toLocaleString("en")} built`}{today ? `, ${today} today` : ""}</span> : null}</h2>
       <div className="town__street" ref={ref}>
         {members.some(({ state }) => state === "running") ? <Person trade="carrier" does="walk" aria-hidden="true" /> : null}

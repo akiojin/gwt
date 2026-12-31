@@ -1438,6 +1438,7 @@ __export(Site_exports, {
 });
 module.exports = __toCommonJS(Site_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
 var import_useInSight = require("src/hosts/useInSight.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 const Person = ({ trade, does = "wait", ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told });
@@ -1486,7 +1487,8 @@ const TOLD = {
   returned: { arrives: true }
 };
 function Site({ site }) {
-  const { state, trade, crew, house, height, event, from, turn } = site, ref = (0, import_useInSight.useInSight)(), told = TOLD[event] ?? {};
+  const { state, trade, crew, house, height, from, turn } = site, now = `${site.key} ${turn}`, ref = (0, import_useInSight.useInSight)(now);
+  const [before] = (0, import_react.useState)(now), event = before === now ? null : site.event, told = TOLD[event] ?? {};
   const rises = from && height > from.height && ["met", "finish", "commit"].includes(event);
   const running = ["running", "starting"].includes(state), scaffold = height >= 2 && height < 5 ? PLANS[house.row].scaffold[Math.floor(height)] : null;
   const deed = (name) => told.joy ? "joy" : name === "foreman" && told.waves ? "waves" : from && !from.crew.includes(name) || told.arrives && name === trade ? "arrives" : void 0;
@@ -1513,7 +1515,7 @@ function Site({ site }) {
         told.mark ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-told": told.mark }) : null
       ] }),
       state === "limited" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "site__night", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-bit": "moon" }) }) : null
-    ] }, `${site.key} ${turn}`),
+    ] }, now),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "site__words", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: site.says }),
       site.conditions ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
@@ -1530,9 +1532,9 @@ function Site({ site }) {
   ] });
 }
 function Town({ town: { count, members, built, total, today, size, url } }) {
-  const ref = (0, import_useInSight.useInSight)();
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "town", "data-size": size, "aria-label": "At work now", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { children: [
+  const ref = (0, import_useInSight.useInSight)(), heading = (0, import_react.useId)();
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "town", "data-size": size, "aria-labelledby": heading, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { id: heading, children: [
       count ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         "At work now",
         count > members.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
@@ -3346,7 +3348,7 @@ function onOneBeat(element) {
     if (motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
   }
 }
-function useInSight() {
+function useInSight(which = "") {
   const ref = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => {
     const element = ref.current;
@@ -3356,15 +3358,18 @@ function useInSight() {
     observer ??= new IntersectionObserver((entries) => {
       for (const { target, isIntersecting } of entries) {
         target.toggleAttribute("data-out-of-sight", !isIntersecting);
-        if (!isIntersecting) for (const told of [target, ...target.querySelectorAll("[data-told]")]) told.removeAttribute("data-told");
-        else onOneBeat(target);
+        if (isIntersecting) onOneBeat(target);
+        else for (const told of target.querySelectorAll("[data-told]")) {
+          if (told.matches('.site-bit, [data-told="goes"]')) told.dataset.told = "over";
+          else told.removeAttribute("data-told");
+        }
       }
     });
     observer.observe(element);
     return () => observer.unobserve(element);
-  }, []);
+  }, [which]);
   (0, import_react.useEffect)(() => {
-    if (ref.current) onOneBeat(ref.current);
+    if (ref.current && !ref.current.ownerDocument.hidden) onOneBeat(ref.current);
   });
   return ref;
 }
@@ -20641,7 +20646,6 @@ function ViewsMenu({ capacity, reloaded, reloading, actions }) {
     ] }) : null
   ] });
 }
-const WORKS = /* @__PURE__ */ new Set(["running", "waiting", "checking", "error"]);
 const Row = (0, import_react.memo)(function Row2({ row, current, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "knowledge-row", role: "listitem", "data-issue-number": row.number, "data-group": row.group, "data-selected": current || void 0, children: [
     row.selectable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "task-pick", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(

@@ -12,7 +12,6 @@ import { createIssueTalk } from "./issue-talk.js";
 import { howItRuns, stopOf } from "./task-sessions.js";
 import { waitInWords } from "./time-format.js";
 import { TASK_GROUPS, isLooseAgent, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView, askedView } from "./tasks-view.js";
-import { knownToolName } from "./agent-avatar.js";
 import { workerOf } from "./site-work.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the

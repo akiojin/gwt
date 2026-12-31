@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { conditionsOf, createSite, heightOf, houseOf, HOUSE_ROWS, kindOf, siteOf, sizeOf, tradeOf, workerOf } from "../site-work.js";
 
@@ -54,6 +56,18 @@ test("each change is told once, and what was before the page is not told", () =>
   assert.deepEqual(follow(siteFor("running"), siteFor("waiting", {}, { limitTold: true, state: "waiting" }))[1], ["left", 1]);
   assert.deepEqual(follow(siteFor("running"), siteFor("running", {}, { tool: "Claude Code" }))[1], ["swap", 1]);
   assert.deepEqual(follow(siteFor("running"), siteFor("done"))[1], ["finish", 1]);
+});
+
+test("what was on record before anyone looked is not news", () => {
+  const { follow } = createSite(), back = siteFor("running", { review_failure: { reviewed_sha: "a" } });
+  assert.equal(follow(siteFor("running"), false).event, null);
+  assert.equal(follow(back, true).event, null, "the record is read for the first time");
+  assert.equal(follow(null), null);
+  assert.equal(follow(siteFor("done")).event, null, "it was finished while another screen stood here");
+});
+
+test("the motions are the ones their script writes", () => {
+  execFileSync(process.execPath, [fileURLToPath(new URL("../../../../scripts/site-motions.mjs", import.meta.url)), "check"]);
 });
 
 test("nothing is shown for a task that was not begun", () => {
