@@ -115,6 +115,10 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(town.locator(".town__built a").first()).toHaveAttribute("href", /issue=8000/);
       await fits(page);
       await photo(page, info, "town");
+      // NF-001: marks and people go on one beat, so the page is drawn once for all.
+      await expect.poll(() => page.evaluate(() => [...new Set(document.getAnimations()
+        .filter(motion => motion.playState === "running" && motion.effect?.getTiming().iterations === Infinity)
+        .map(motion => motion.startTime))])).toEqual([0]);
       // What does not fit beside the others is still there to be opened.
       await town.locator(".town__built a").last().scrollIntoViewIfNeeded();
       await expect(town.locator(".town__built a").last()).toBeInViewport();

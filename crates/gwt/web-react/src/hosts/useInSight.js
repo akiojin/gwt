@@ -1,18 +1,10 @@
 import { useEffect, useRef } from "react";
-import { watchWindow } from "./useTurningMark.js";
+import { onOneBeat, watchWindow } from "./useTurningMark.js";
 
 // Figures move by style alone. One out of sight stands still, and what it was
 // told is over when it comes back: nothing is played late. What was only there to
 // be told is gone then; a person or a wall stays as it is.
 let observer = null;
-
-// Everything that goes round does so on one beat, however late it began: the
-// page is drawn once for all figures, and rests in between.
-export function onOneBeat(element) {
-  for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
-    if (motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
-  }
-}
 
 // `which` names the picture: another one is another element to watch.
 export function useInSight(which = "") {

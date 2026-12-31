@@ -9136,8 +9136,8 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 .px-text__said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .task-mark .px-mark { width: 16px; height: 16px; fill: currentColor; stroke: none; }
 /* The hammer of a running task goes up and down: a quarter, so that a dot stays
-   a dot. */
-@media (prefers-reduced-motion: no-preference) { .task-mark .px-mark[data-turning="true"] { animation: task-mark-hits 1.6s step-end infinite; } }
+   a dot. It hits on the beat of the people at the site (site-motions.css). */
+@media (prefers-reduced-motion: no-preference) { .task-mark .px-mark[data-turning="true"] { animation: task-mark-hits calc(12 * var(--site-beat)) step-end infinite; } }
 @keyframes task-mark-hits { 0% { transform: none; } 50% { transform: rotate(90deg); } }
 
 /* A gauge is a wall that is built up: one brick for each of a few, or ten for a
