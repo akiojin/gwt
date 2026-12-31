@@ -722,6 +722,21 @@ impl NoticeList {
         }
     }
 
+    fn keep_change(&self) {
+        if self.sent.as_ref().map_or(0, |sent| sent.revision) != self.revision {
+            self.keep();
+        }
+    }
+
+    /// Writes at once what the file does not have yet. A gwt that closes does
+    /// this, or what came in its last second would be gone.
+    pub fn keep_now(&self) {
+        self.keep_change();
+        if let Some(saver) = &self.saver {
+            saver.unwritten.write();
+        }
+    }
+
     fn saved(&self) -> SavedNotices {
         SavedNotices {
             version: FILE_VERSION,
@@ -1378,9 +1393,7 @@ impl NoticeList {
                 return None;
             }
         }
-        if self.sent.as_ref().map_or(0, |sent| sent.revision) != self.revision {
-            self.keep();
-        }
+        self.keep_change();
         let rows = self.shown(&projects);
         let before = self.sent.replace(Sent {
             revision: self.revision,
@@ -1440,30 +1453,54 @@ fn save(path: &Path, notices: &SavedNotices) -> std::io::Result<()> {
     gwt_core::atomic_file::write_atomic_private(path, &serde_json::to_vec(notices)?)
 }
 
+/// The newest rows, until they are in the file.
+#[derive(Debug)]
+struct Unwritten {
+    path: PathBuf,
+    newest: Mutex<Option<SavedNotices>>,
+    /// Held for a whole write, so that no older rows end up over newer ones.
+    writing: Mutex<()>,
+}
+
+impl Unwritten {
+    fn write(&self) {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let newest = self
+            .newest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(notices) = newest else { return };
+        if let Err(error) = save(&self.path, &notices) {
+            tracing::warn!(%error, "the notices could not be kept");
+            // The next write takes them along, at the latest when gwt closes.
+            let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+            newest.get_or_insert(notices);
+        }
+    }
+}
+
 /// Writes the newest rows on a thread of its own, at most once a second.
 #[derive(Debug)]
 struct Saver {
-    newest: Arc<Mutex<Option<SavedNotices>>>,
+    unwritten: Arc<Unwritten>,
     wake: mpsc::SyncSender<()>,
 }
 
 impl Saver {
     fn spawn(path: PathBuf) -> Option<Self> {
-        let newest = Arc::new(Mutex::new(None::<SavedNotices>));
+        let unwritten = Arc::new(Unwritten {
+            path,
+            newest: Mutex::default(),
+            writing: Mutex::default(),
+        });
         let (wake, woken) = mpsc::sync_channel(1);
-        let waiting = newest.clone();
+        let waiting = unwritten.clone();
         let spawned = std::thread::Builder::new()
             .name("gwt-notices".into())
             .spawn(move || {
                 while woken.recv().is_ok() {
-                    let notices = waiting
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take();
-                    let Some(notices) = notices else { continue };
-                    if let Err(error) = save(&path, &notices) {
-                        tracing::warn!(%error, "the notices could not be kept");
-                    }
+                    waiting.write();
                     std::thread::sleep(SAVE_INTERVAL);
                 }
             });
@@ -1471,11 +1508,15 @@ impl Saver {
             tracing::warn!(%error, "the notices cannot be kept");
             return None;
         }
-        Some(Self { newest, wake })
+        Some(Self { unwritten, wake })
     }
 
     fn keep(&self, notices: SavedNotices) {
-        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(notices);
+        *self
+            .unwritten
+            .newest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(notices);
         // A full channel has a wake-up on its way already.
         let _ = self.wake.try_send(());
     }
