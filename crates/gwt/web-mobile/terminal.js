@@ -136,14 +136,14 @@ export class TerminalScreen {
       if (this.justCame()) return;
       endConversion(this.line);
       if (GONE.includes(this.pane()?.status)) {
-        this.problem.textContent = `This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`;
-        this.problem.hidden = false;
+        this.tellEnded();
         return;
       }
       // What did not go stays in the field.
       if (!this.type(`${this.line.value.replaceAll("\n", "\r")}\r`, this.line.value)) return;
       this.line.value = "";
       this.kept.lines.delete(this.shown);
+      this.problem.hidden = true;
     };
     const keys = KEYS.map(([label, data]) => {
       const key = element("button", { type: "button" }, label);
@@ -215,22 +215,31 @@ export class TerminalScreen {
     return true;
   }
 
+  tellEnded() {
+    this.problem.textContent = `This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`;
+    this.problem.hidden = false;
+  }
+
   /// The computer is there, or it is not. Then a line that was held goes back
-  /// to its field, and single keys are gone.
+  /// to its field, as one for a program that ended, and single keys are gone.
   known(isThere) {
+    const isGone = ({ id }) => GONE.includes(this.panes.find(pane => pane.id === id)?.status);
     const held = this.held.splice(0);
-    if (isThere) {
-      for (const { id, data } of held) this.connection.input(id, data);
-      if (this.waitsToFit || held.length) this.use();
-      return;
-    }
-    for (const { id, line } of held) {
+    const back = held.filter(one => !isThere || isGone(one));
+    for (const { id, data } of held.filter(one => !back.includes(one))) this.connection.input(id, data);
+    if (isThere && (this.waitsToFit || held.length > back.length)) this.use();
+    // It is asked for once the computer is there again.
+    if (!isThere && this.waitsToFit) this.kept.fits = true;
+    this.waitsToFit = false;
+    for (const { id, line } of back) {
       if (!line) continue;
       const words = [line, this.kept.lines.get(id)].filter(Boolean).join("\n");
       this.kept.lines.set(id, words);
-      if (id === this.shown) this.line.value = words;
+      if (id !== this.shown) continue;
+      this.line.value = words;
+      if (isThere) this.tellEnded();
     }
-    if (held.length) this.refused?.();
+    if (!isThere && held.length) this.refused?.(true);
   }
 
   /// Take what the person types into the terminal, with the copy keys of the
@@ -686,6 +695,8 @@ export class TerminalScreen {
   }
 
   dispose() {
+    this.refused = null;
+    this.known(false);
     this.halt();
     clearTimeout(this.settling);
     clearTimeout(this.looking);

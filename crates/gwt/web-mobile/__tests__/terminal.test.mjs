@@ -683,6 +683,18 @@ test("what is typed while the computer is asked for goes to it, or the line come
   write("more");
   learn(false);
   assert.deepEqual([sent.length, screen.line.value, told], [2, "and then\nmore", 1]);
+
+  // The program ended meanwhile, or the person went to another computer.
+  send();
+  const ended = project("a");
+  ended.workspace.tabs[0].workspace.windows[0].status = "stopped";
+  screen.receive(ended);
+  learn(true);
+  assert.deepEqual([sent.length, screen.line.value, screen.problem.hidden], [2, "and then\nmore", false]);
+  screen.receive(project("a"));
+  send();
+  screen.dispose();
+  assert.deepEqual([sent.length, screen.kept.lines.get("a"), told], [2, "and then\nmore", 1]);
 });
 
 test("a line for a program that ended stays, and the person is told", () => {
