@@ -975,7 +975,7 @@ impl FinalizedAgentCapabilityLaunch<'_> {
                 .into());
             }
             return Err(format!(
-                "Issues owner {} #{} already has an Active execution; inspect execution.status and continue the existing holder; if stale, use its recommended recovery before requeueing",
+                "Issues owner {} #{} already has an Active execution; inspect execution.status and continue the existing holder; if stale, use its recommended recovery before requeueing. An earlier agent of this task may still be running: close its window, then choose Try again",
                 owner.kind.as_str(),
                 owner.number,
             ).into());

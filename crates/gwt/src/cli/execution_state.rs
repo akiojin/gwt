@@ -1391,9 +1391,10 @@ fn classify_bound_pty_runtime(
         identity.session_id == session_id
             && identity.execution_binding.owner_kind == ledger.owner.kind.as_str()
             && identity.execution_binding.owner_number == ledger.owner.number
-            && dunce::canonicalize(&identity.worktree_path).is_ok_and(|path| {
-                worktree_binding_hash(&path) == generation.identity.worktree_binding_hash
-            })
+            && dunce::canonicalize(&identity.worktree_path).map_or_else(
+                |_| folder_is_gone(&identity.worktree_path),
+                |path| worktree_binding_hash(&path) == generation.identity.worktree_binding_hash,
+            )
             && execution_binding_authorizes_lifecycle_descendant(
                 ledger,
                 generation,
@@ -1401,6 +1402,13 @@ fn classify_bound_pty_runtime(
                 &identity.execution_binding.identity,
             )
     })
+}
+
+/// Nothing is at `path` any more. A folder that merely cannot be looked at is
+/// not gone.
+fn folder_is_gone(path: &Path) -> bool {
+    path.is_absolute()
+        && matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
 }
 
 /// Read a startup candidate's exact durable Session holder without scanning
@@ -2333,6 +2341,7 @@ pub fn reap_startup_defunct_active_generation(
         Some(expected_session),
         protected_exact_sessions,
         None,
+        None,
     )
 }
 
@@ -2342,6 +2351,7 @@ fn reap_active_generation(
     expected_session: Option<&gwt_agent::SessionExecutionIdentity>,
     protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
     snapshot: Option<&crate::SchedulerWindowSnapshot>,
+    asked_by_pm: Option<&str>,
 ) -> io::Result<StartupActiveGenerationReapOutcome> {
     validate_owner(candidate.owner)?;
     gwt_agent::validate_session_id_path_component(&candidate.session_id)
@@ -2518,9 +2528,14 @@ fn reap_active_generation(
                 else {
                     return Ok(StartupActiveGenerationReapOutcome::Unchanged);
                 };
+                // Issue #9883: a project that moved and was bound again leaves
+                // its Sessions naming the former folder. The identity above
+                // already ties this one to the generation, and nothing can be
+                // at work in a folder that is not there.
                 if Some(&exact_session) != expected_session
-                    || dunce::canonicalize(&session.worktree_path).ok().as_ref()
+                    || (dunce::canonicalize(&session.worktree_path).ok().as_ref()
                         != Some(&context.worktree)
+                        && !folder_is_gone(&session.worktree_path))
                 {
                     return Ok(StartupActiveGenerationReapOutcome::Unchanged);
                 }
@@ -2601,7 +2616,10 @@ fn reap_active_generation(
                     return Ok(StartupActiveGenerationReapOutcome::Unchanged);
                 }
 
-                reason.to_string()
+                match asked_by_pm {
+                    Some(asked) => format!("{reason}; the PM asked for it: {asked}"),
+                    None => reason.to_string(),
+                }
             };
 
             let current = owner_ledger.current_generation().cloned().ok_or_else(|| {
@@ -2720,7 +2738,7 @@ pub(crate) fn recover_missing_monitor_holder(
         execution_binding: execution_binding_for_generation(&ledger, current),
         replay_operation_id: None,
     };
-    match reap_active_generation(&candidate, sessions_dir, None, &[], Some(snapshot)) {
+    match reap_active_generation(&candidate, sessions_dir, None, &[], Some(snapshot), None) {
         Ok(
             StartupActiveGenerationReapOutcome::Reaped
             | StartupActiveGenerationReapOutcome::Replayed,
@@ -19123,6 +19141,51 @@ fn require_absent_pm_repair_target(session: &gwt_agent::Session) -> io::Result<(
     }
 }
 
+/// Issue #9883: a Session that names the former folder of a moved project has
+/// no worktree there to repair in. What it still holds is released, by the same
+/// proof as the scan uses. `None` when that is not this Session.
+fn release_repair_target_of_a_moved_project(
+    invocation_scope: &Path,
+    session_id: &str,
+    reason: &str,
+) -> Option<io::Result<StartupActiveGenerationReapOutcome>> {
+    gwt_agent::validate_session_id_path_component(session_id).ok()?;
+    let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let gwt_agent::SessionPathState::Present(session) =
+        gwt_agent::inspect_session_path(&sessions_dir.join(format!("{session_id}.toml")))
+    else {
+        return None;
+    };
+    if !folder_is_gone(&session.worktree_path) {
+        return None;
+    }
+    // Only this repository's own ledgers are read, so a Session of another one
+    // is never found here.
+    let worktrees = crate::worktree_inventory::worktree_paths(invocation_scope).ok()?;
+    let scan = inspect_startup_active_generation_ledgers(&worktrees);
+    let candidate = scan.candidates.iter().find(|candidate| {
+        candidate.session_id == session_id && candidate.replay_operation_id.is_none()
+    })?;
+    if crate::persistence::waits_at_a_limit(&candidate.worktree, session_id) {
+        return Some(Ok(StartupActiveGenerationReapOutcome::Protected));
+    }
+    Some(
+        startup_candidate_holder_identity(&sessions_dir, candidate).and_then(|holder| {
+            let Some(holder) = holder else {
+                return Ok(StartupActiveGenerationReapOutcome::Unchanged);
+            };
+            reap_active_generation(
+                candidate,
+                &sessions_dir,
+                Some(&holder),
+                &[],
+                None,
+                Some(reason),
+            )
+        }),
+    )
+}
+
 fn run_pm_session_repair(
     invocation_scope: &Path,
     session_id: &str,
@@ -19133,6 +19196,27 @@ fn run_pm_session_repair(
     if !crate::cli::pm::caller_is_registered_pm(invocation_scope) {
         out.push_str("execution: targeted repair refused — requires this repository's registered PM; inspect pm.status\n");
         return Ok(2);
+    }
+    match release_repair_target_of_a_moved_project(invocation_scope, session_id, reason) {
+        None => {}
+        Some(Ok(StartupActiveGenerationReapOutcome::Reaped)) => {
+            out.push_str(&format!(
+                "execution: repaired — the project moved and nothing runs Session {session_id}, so its Active generation was released with an audit entry; the Issue can be launched again\n"
+            ));
+            return Ok(0);
+        }
+        Some(Ok(_)) => {
+            out.push_str(&format!(
+                "execution: targeted repair refused — the project moved, but Session {session_id} may still be running, is waiting at a usage limit, or was stopped by a person; inspect execution.status for the owner Issue\n"
+            ));
+            return Ok(2);
+        }
+        Some(Err(error)) => {
+            out.push_str(&format!(
+                "execution: targeted repair refused — {error}; inspect execution.status for the owner Issue\n"
+            ));
+            return Ok(2);
+        }
     }
     let requester = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
         .expect("registered PM has an ambient Session");
@@ -25089,6 +25173,89 @@ mod tests {
                 Some(ExecutionControlStatus::Blocked)
             );
             assert!(!worktree.exists(), "the release writes no worktree file");
+        }
+    }
+
+    /// Issue #9883: a project that moved leaves its Sessions naming the former
+    /// folder. The scan, and the PM who asks for one, release a holder that
+    /// ended. Neither releases one that still runs.
+    #[test]
+    fn a_holder_that_names_the_former_folder_is_released_once_it_ended() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session_env = unset_live_session_env();
+        for (by_pm, running) in [(false, false), (false, true), (true, false), (true, true)] {
+            let label = format!("by the PM {by_pm}, running {running}");
+            let home = tempfile::tempdir().unwrap();
+            let _home = ScopedGwtHome::set(home.path());
+            let temp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(temp.path()).unwrap();
+            let (before, after) = (root.join("before"), root.join("after"));
+            fs::create_dir(&before).unwrap();
+            crate::cli::trusted_store::init_git_repo_with_origin(&before);
+            let owner = generation_owner();
+            let session_id = "holder-of-the-former-folder";
+            let (_, identity) = startup_reaper_active_fixture(&before, owner, session_id);
+            let sessions_dir = gwt_core::paths::gwt_sessions_dir();
+            if running {
+                let started = crate::process::host_process_start_time(std::process::id()).unwrap();
+                gwt_agent::SessionRuntimeState::for_execution_process(
+                    gwt_agent::AgentStatus::Running,
+                    &identity,
+                    1,
+                    started,
+                    std::process::id(),
+                    started,
+                )
+                .save(&gwt_agent::runtime_state_path(&sessions_dir, session_id))
+                .unwrap();
+            }
+            let session_path = sessions_dir.join(format!("{session_id}.toml"));
+            let session_bytes = fs::read(&session_path).unwrap();
+            fs::rename(&before, &after).unwrap();
+            relocation::rebind(&after, &before).unwrap();
+
+            let outcome = if by_pm {
+                release_repair_target_of_a_moved_project(&after, session_id, "stranded")
+                    .expect("the ledger still names this Session")
+            } else {
+                let scan = inspect_startup_active_generation_ledgers(std::slice::from_ref(&after));
+                assert_eq!(scan.candidates.len(), 1, "{label}: {:?}", scan.failures);
+                let holder = startup_candidate_holder_identity(&sessions_dir, &scan.candidates[0])
+                    .unwrap()
+                    .expect("the ledger names its holder");
+                reap_startup_defunct_active_generation(
+                    &scan.candidates[0],
+                    &sessions_dir,
+                    &holder,
+                    &[],
+                )
+            }
+            .unwrap();
+
+            let ledger = load_generation_ledger(&after, owner).unwrap().unwrap();
+            assert_eq!(
+                (outcome, ledger.current_effective_status().unwrap()),
+                if running {
+                    (
+                        StartupActiveGenerationReapOutcome::Unchanged,
+                        ExecutionControlStatus::Active,
+                    )
+                } else {
+                    (
+                        StartupActiveGenerationReapOutcome::Reaped,
+                        ExecutionControlStatus::Blocked,
+                    )
+                },
+                "{label}"
+            );
+            let told = ledger
+                .lifecycle_events
+                .iter()
+                .any(|event| event.reason.contains("the PM asked for it: stranded"));
+            assert_eq!(told, by_pm && !running, "{label}");
+            assert_eq!(fs::read(&session_path).unwrap(), session_bytes, "{label}");
         }
     }
 

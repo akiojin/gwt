@@ -10256,6 +10256,10 @@ pub fn record_autonomous_question_handoff(
     .map(|_| ())
 }
 
+/// How many Issues behind a full head are read only to see their hold end
+/// (Issue #9883). It bounds what a long queue asks of GitHub.
+const HELD_READ_AHEAD: usize = 4;
+
 impl SchedulerState {
     fn autonomous_handoff_delivery_target_is_live(
         &self,
@@ -21555,6 +21559,18 @@ impl SchedulerState {
         host: &str,
         absent: &BTreeSet<u64>,
     ) -> crate::issue_cache::MonitorWorkingSetTargets {
+        self.working_set_targets_with_holds_of(self, host, absent)
+    }
+
+    /// [`Self::monitor_working_set_targets`] with the holds that `saved` knows.
+    /// A commit names the head that the reader saw: a hold which this very scan
+    /// ended is no reason to refuse the starts it chose (Issue #9883).
+    pub(crate) fn working_set_targets_with_holds_of(
+        &self,
+        saved: &Self,
+        host: &str,
+        absent: &BTreeSet<u64>,
+    ) -> crate::issue_cache::MonitorWorkingSetTargets {
         let prefs = self.prefs();
         let queue: Vec<u64> = prefs
             .terminal_queues
@@ -21603,32 +21619,55 @@ impl SchedulerState {
             .filter(|number| !active.contains(number) && !absent.contains(number))
             .copied()
             .collect();
-        let shared = SharedPrefs::new();
-        let startable: BTreeSet<u64> = waiting
-            .iter()
-            .copied()
-            .filter(|number| {
-                self.agent_schedule_launch_exclusion_in(&shared, *number)
-                    .is_none()
-            })
-            .take(free + 1)
-            .collect();
-        let spare = (free + 1).saturating_sub(startable.len());
-        let fill: BTreeSet<u64> = waiting
-            .iter()
-            .copied()
-            .filter(|number| !startable.contains(number))
-            .take(spare)
-            .collect();
-        let head = waiting
-            .into_iter()
-            .filter(|number| startable.contains(number) || fill.contains(number))
-            .collect();
+        // Issue #9883: nor may one that is known not to start before a person,
+        // GitHub or the clock ends its hold.
+        let (shared, saved_prefs) = (SharedPrefs::new(), SharedPrefs::new());
+        let now = format_rfc3339_utc(gwt_core::timestamp::UtcTimestamp::now());
+        let (held, mut head): (Vec<u64>, Vec<u64>) = waiting.into_iter().partition(|number| {
+            self.agent_schedule_launch_exclusion_in(&shared, *number)
+                .is_some()
+                || saved.saved_start_hold(&saved_prefs, *number, &now)
+        });
+        head.truncate(free + 1);
+        // A hold that ends on GitHub is seen ending only by reading the Issue.
+        // The held ones come last: an unread row ends the choice of a scan.
+        let spare = (free + 1).saturating_sub(head.len());
+        let (fill, rest) = held.split_at(spare.min(held.len()));
+        head.extend(fill);
+        head.extend(
+            rest.iter()
+                .filter(|number| saved.hold_ends_on_github(**number))
+                .take(HELD_READ_AHEAD),
+        );
         crate::issue_cache::MonitorWorkingSetTargets {
             queue,
             head,
             active,
         }
+    }
+
+    /// Whether `number` is known not to start now. It reads saved facts only:
+    /// the background reader knows no others, and it has to name the same head
+    /// as the scan.
+    fn saved_start_hold(&self, prefs: &SharedPrefs, number: u64, now: &str) -> bool {
+        self.failed_issues.contains_key(&number)
+            || self
+                .autonomous_record(number)
+                .is_some_and(|record| record.phase == AutonomousPhase::NeedsHuman)
+            || self.hold_ends_on_github(number)
+            || self.incident_holding(number).is_some()
+            || !self.retry_ready_for_saved_profile_in(prefs, number, now)
+    }
+
+    /// Its open pull request, or a check that is due after the merge, keeps
+    /// `number` from starting.
+    fn hold_ends_on_github(&self, number: u64) -> bool {
+        self.open_pr_launch_held(number)
+            || (self.autonomous_mode
+                && self
+                    .merged_issue_settlements
+                    .get(&number)
+                    .is_some_and(|settled| recall::delivered_wait(&settled.action).is_some()))
     }
 
     fn occupied_slot_count(&self) -> usize {
@@ -34427,6 +34466,73 @@ mod tests {
     /// Issue #8651 (FR-8651-6): the working set keeps this terminal's whole
     /// queue, reads ahead only free slots + 1 of it, and always holds what
     /// is launched.
+    /// Issue #9883: the Issues that cannot start hold no place of the ones
+    /// behind them, and the reader and the scan agree on who comes next.
+    #[test]
+    fn issues_that_cannot_start_leave_their_places_to_the_ones_behind() {
+        let host = crate::process::current_hostname();
+        let now = "2026-12-01T00:00:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            SchedulerConfig::default(),
+            SchedulerPrefs {
+                autonomous_mode: true,
+                max_active_agents_mode: SchedulerMaxActiveMode::Manual,
+                max_active_agents: 1,
+                merged_issue_settlements: vec![MergedIssueSettlement {
+                    issue_number: 72,
+                    pr_number: 7,
+                    merge_sha: Some("aaa".into()),
+                    action: MergedIssueSettlementAction::AwaitVerification {
+                        unmet: vec!["AC-1".into()],
+                    },
+                    settled_at: now.into(),
+                    verification_declaration: None,
+                }]
+                .into(),
+                ..SchedulerPrefs::default()
+            },
+        );
+        monitor.terminal_queue_push(&[71, 72, 73, 74, 75], "owner", now);
+        for _ in 0..monitor.autonomous_tuning.max_attempts {
+            monitor.record_classified_autonomous_failure(
+                71,
+                "already has an Active execution",
+                SchedulerFailureClass::Infrastructure,
+                now,
+            );
+        }
+        assert_eq!(
+            monitor.autonomous_record(71).unwrap().phase,
+            AutonomousPhase::NeedsHuman
+        );
+
+        let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        let targets = reader.monitor_working_set_targets(&host, &BTreeSet::new());
+        assert_eq!(targets.queue, [71, 72, 73, 74, 75]);
+        // One free slot and one spare; 72 is read too, as its hold ends there.
+        assert_eq!(targets.head, [73, 74, 72]);
+        assert_eq!(
+            targets,
+            monitor.monitor_working_set_targets(&host, &BTreeSet::new())
+        );
+
+        // Put back by the PM, it leads again.
+        monitor.requeue_failed_issue(71, "repaired", now);
+        assert_eq!(
+            monitor
+                .working_set_targets_with_holds_of(&reader, &host, &BTreeSet::new())
+                .head,
+            [73, 74, 72],
+            "a hold that ended since the head was read does not refuse the starts chosen from it"
+        );
+        assert_eq!(
+            monitor
+                .monitor_working_set_targets(&host, &BTreeSet::new())
+                .head,
+            [71, 73, 72]
+        );
+    }
+
     #[test]
     fn issue_8651_working_set_targets_follow_free_slots_and_the_terminal_queue() {
         let host = "host-a";
