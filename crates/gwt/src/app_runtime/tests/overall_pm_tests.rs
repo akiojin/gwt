@@ -1080,6 +1080,14 @@ fn words_to_a_pm_on_its_way_to_another_account_are_kept() {
     }
 }
 
+/// The person accepted the notice of Claude Code there (agent-management
+/// FR-261).
+fn accept_the_notice_in_claude_code(home: &Path) {
+    let settings = r#"{"skipDangerousModePermissionPrompt":true}"#;
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(home.join(".claude/settings.json"), settings).unwrap();
+}
+
 /// AC-025. A PM that its limit stopped has no round of its own, and the
 /// overall PM never has one.
 #[test]
@@ -1087,6 +1095,7 @@ fn a_pm_its_limit_stopped_goes_on_with_another_contract() {
     for overall in [false, true] {
         let temp = tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
+        accept_the_notice_in_claude_code(temp.path());
         let (_, (first, second)) = gwt::execution_environments::mutate(|store| {
             let first = store.register_account("claude").unwrap().id.clone();
             Ok((first, store.add_pool_account("claude")?))
@@ -1212,6 +1221,7 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
+    accept_the_notice_in_claude_code(temp.path());
     let (_, (first, second)) = gwt::execution_environments::mutate(|store| {
         let first = store.register_account("claude").unwrap().id.clone();
         Ok((first, store.add_pool_account("claude")?))

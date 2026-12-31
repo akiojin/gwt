@@ -2639,6 +2639,7 @@ mod tests {
         use super::super::tests::unbound_fixture;
         let root = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(root.path());
+        crate::bypass_notice::accept_in_claude_code(root.path());
         let mut plans = Vec::new();
         crate::execution_environments::mutate(|store| {
             for _ in 0..2 {

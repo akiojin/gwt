@@ -390,6 +390,12 @@ fn prepare_public_ws_agent_route(
             r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#,
         )
         .unwrap();
+        // The person accepted its notice there, so gwt has nothing to ask.
+        std::fs::write(
+            claude.join("settings.json"),
+            r#"{"skipDangerousModePermissionPrompt":true}"#,
+        )
+        .unwrap();
         // The resumed conversation must belong to the signed-in owner (#8574).
         std::fs::write(
             home.join(".claude.json"),

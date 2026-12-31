@@ -1,4 +1,4 @@
-"""Cost of one Issue-index refresh, for one or two versions of the runner.
+"""Cost of one Issue-index refresh and one search, for one or two versions of the runner.
 
     mkdir -p /tmp/b
     git show origin/develop:crates/gwt-core/runtime/chroma_index_runner.py > /tmp/b/before.py
@@ -199,11 +199,13 @@ def worker(args):
                              got["ids"], got["documents"], got["metadatas"], got["embeddings"]))
     finally:
         runner._close_chroma_client(client)
-    rng, answers = random.Random(1), []
+    rng, answers, costs = random.Random(1), [], []
     queries = [text(rng, 40) for _ in range(20)] + [
         f"Changed title {n}" for n in range(3)] + [f"Issue {n}" for n in (1, 7, 100, 150)]
     for query in queries:
+        begin, cpu = time.perf_counter(), time.process_time()
         found = runner.action_search_multi_v2(REPO, None, str(home), query, 10, ["issues", "specs"], db_root=home / "index")
+        costs.append(((time.perf_counter() - begin) * 1000, (time.process_time() - cpu) * 1000))
         assert found.get("ok"), found
         answers.append([[item.get("number"), item.get("spec_id"), item.get("title"), item.get("labels"),
                          round(item["distance"], 5)] for key in ("issueResults", "specResults") for item in found[key]])
@@ -220,7 +222,7 @@ def worker(args):
             near += sum(1 for item in answer if (item[0] if kind == "number" else item[1]) is not None and item[4] <= limit + 1e-4)
     health = runner._issue_status_v2(REPO, db_root=home / "index")
     return {"exact_hits": near, "exact_of": len(queries) * 20, "records": hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest(),
-            "record_count": len(records), "answers": answers, "healthy": health["healthy"], "reason": health["reason"]}
+            "record_count": len(records), "search_costs": costs, "answers": answers, "healthy": health["healthy"], "reason": health["reason"]}
 
 
 def files(root):
@@ -300,6 +302,9 @@ def main():
             last = runs[-1]
             print("   ", json.dumps(last["phases"]))
             print("   ", json.dumps(last["changed_files"]))
+    for name, state in states.items():
+        wall, cpu = zip(*state["search_costs"])
+        print(f"one search of Issues and SPECs | {name} | wall_ms={middle(wall):,.0f} cpu_ms={middle(cpu):,.0f} max_wall={max(wall):,.0f}")
     print("records", {name: (state["record_count"], state["records"][:16], state["healthy"]) for name, state in states.items()})
     if len(states) > 1:
         print("of the exact nearest records, found:", {name: f"{state['exact_hits']}/{state['exact_of']}" for name, state in states.items()})
