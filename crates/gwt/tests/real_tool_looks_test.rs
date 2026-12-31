@@ -52,6 +52,10 @@ impl Look {
     }
 
     fn pane(&self, id: &str) -> Pane {
+        self.pane_of(id, self.rows)
+    }
+
+    fn pane_of(&self, id: &str, rows: u16) -> Pane {
         // It takes what is typed, and draws nothing itself.
         let (command, args) = match cfg!(windows) {
             true => ("cmd.exe", vec!["/D", "/C", "findstr x >nul"]),
@@ -59,16 +63,7 @@ impl Look {
         };
         let args = args.into_iter().map(String::from).collect();
         let env = HashMap::new();
-        Pane::new(
-            id.into(),
-            command.into(),
-            args,
-            self.cols,
-            self.rows,
-            env,
-            None,
-        )
-        .unwrap()
+        Pane::new(id.into(), command.into(), args, self.cols, rows, env, None).unwrap()
     }
 
     /// The tool shows only a time of the day, and gwt reads it by the clock here.
@@ -165,6 +160,49 @@ fn every_text_goes_to_the_real_tools() {
         );
     }
     assert!(stuck.is_empty(), "\n{}", stuck.join("\n"));
+}
+
+/// agent-interruption-lifecycle FR-094: what gwt reads of a tool ends anywhere,
+/// also in the middle of a letter or of the lines round an input line. Whatever
+/// the screen shows then, gwt reads on: once it stopped there for good, and that
+/// terminal took nothing any more. On a low screen everything meets the last row.
+#[test]
+fn a_screen_can_be_cut_anywhere() {
+    let looks = looks();
+    let runs = looks
+        .iter()
+        .flat_map(|look| look.runs.iter().map(move |run| (look, run)))
+        .filter(|(_, run)| run.name == "works");
+    let cuts = runs.flat_map(|(look, run)| [(look, run, look.rows), (look, run, 9)]);
+    std::thread::scope(|scope| {
+        for (look, run, rows) in cuts {
+            scope.spawn(move || cut_everywhere(look, run, rows));
+        }
+    });
+}
+
+fn cut_everywhere(look: &Look, run: &Run, rows: u16) {
+    // Codex draws much more, and most of it is the same.
+    let step = if look.tool == "claude" { 1 } else { 13 };
+    let end = *run.states.values().max().unwrap();
+    let mut pane = look.pane_of("real-tool-look", rows);
+    // A text on its way has gwt read all of the screen.
+    let pty = pane.shared_pty();
+    let reservation = pty.reserve_input_transaction().unwrap();
+    reservation.write_input(b"Go on").unwrap();
+    let drawn = &look.said[run.from..run.from + end];
+    for (nth, piece) in drawn.chunks(step).enumerate() {
+        let read = std::panic::AssertUnwindSafe(|| pane.process_bytes(piece));
+        assert!(
+            std::panic::catch_unwind(read).is_ok(),
+            "{} {} with {rows} rows, cut after {} bytes",
+            look.tool,
+            look.version,
+            (nth + 1) * step
+        );
+    }
+    drop(reservation);
+    let _ = pane.kill();
 }
 
 /// agent-seat-and-conversation, provider-usage: whether an agent asks something

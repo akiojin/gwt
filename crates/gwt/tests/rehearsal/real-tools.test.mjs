@@ -9,9 +9,10 @@
 // When Codex got a new input line, all of those passed, and no short message
 // reached its Project Manager any more.
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpus } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lines, open, sleep } from "./rig.mjs";
@@ -86,58 +87,70 @@ async function walk(name, tool, noColors, body) {
   rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
 }
 
+// What a person does with a PM on one day.
+const DAY = async (rig, step) => {
+  for (const [kind, words] of Object.entries(LOOK)) await step(`a text (${kind}) gets there, and its answer comes back`, async () => {
+    rig.model({ answers: [[words.slice(-30), `Read: ${kind}`]] });
+    await rig.says(words);
+    await rig.gets(words, `Read: ${kind}`);
+  });
+  await step("two short ones while it works get there too", async () => {
+    rig.model({ wait: 8 });
+    await rig.says("Look around");
+    await rig.until("the PM works", () => rig.asked("Look around").length);
+    // The next one works on, too, so that the last comes in between again.
+    rig.model({ wait: 5, answers: [["And this", "Read: the last"]] });
+    await rig.says("急ぎです");
+    assert.equal(rig.latest("terminal_status", rig.key).status, "running");
+    await rig.says("And this");
+    await rig.until("the PM reads both", () => {
+      const read = lines(rig.at("model.jsonl")).flatMap(row => row.fresh).join("\n");
+      return ["急ぎです", "And this"].every(words => read.includes(words));
+    }, 60_000);
+    await rig.until("the last is answered", async () => (await rig.chat()).some(row => row.role === "assistant" && row.text === "Read: the last"), 60_000, 500);
+    const chat = await rig.until("both are in the chat", async () => { const chat = await rig.chat(); return ["急ぎです", "And this"].every(words => chat.some(row => row.role === "user" && row.text.includes(words))) && chat; }, 30_000, 500);
+    for (const words of ["急ぎです", "And this"]) assert.equal(chat.filter(row => row.role === "user").map(row => row.text).join("\n").split(words).length - 1, 1, `${words} was typed once`);
+  });
+  // On a PC words can stand there that a person has not sent. Once nothing but
+  // these could be sent from a phone any more, whatever it was.
+  await step("a draft in the PM's terminal keeps nothing back once it is cleared", async () => {
+    const terminal = await rig.until("the PM rests", () => { const now = rig.latest("terminal_status", rig.key); return now.status === "idle" && now; }, 30_000);
+    const type = data => rig.sendPage({ kind: "terminal_input", id: terminal.id, data });
+    type("A draft"); await sleep(1000);
+    const sent = await rig.tell("Behind it");
+    assert.ok(!sent.ok && /holds text that was not sent|is not in the agent's input line/.test(JSON.stringify(sent)), `the person hears why it did not go: ${JSON.stringify(sent)}`);
+    await sleep(1000); assert.equal(rig.asked("Behind it").length, 0, "refused, so the PM must not get it");
+    // As the phone clears it.
+    type("\x7f".repeat(1000)); await sleep(1000);
+    rig.model({ answers: [["Next one", "Read: next"]] });
+    await rig.says("Next one");
+    await rig.gets("Next one", "Read: next");
+  });
+  await step("a link, a list, a table and code come back as what they are", async () => {
+    rig.model({ answers: [["Show me", RICH]] });
+    await rig.says("Show me");
+    const tree = JSON.stringify((await rig.gets("Show me", "It is ready")).text_tree);
+    for (const part of ['"https://example.com/settings"', '"list"', '"table"', '"code']) assert.ok(tree.includes(part), `${part} in ${tree}`);
+  });
+  await step("gwt starts again: the chat is there, and the PM still answers", async () => {
+    await rig.kill(); await sleep(500);
+    await rig.start(); await rig.openProject();
+    await rig.until("the chat is back", async () => (await rig.chat()).some(row => row.text.includes("It is ready")), 90_000, 1000);
+    rig.model({ answers: [["Still there?", "Yes, still here"]] });
+    await rig.until("gwt takes it", async () => (await rig.tell("Still there?")).ok, 60_000, 1000);
+    await rig.gets("Still there?", "Yes, still here");
+  });
+};
+
 describe("the person and the PM, with the real tools", { concurrency: 3, timeout: 450_000 }, () => {
-  for (const [name, tool, noColors] of WALKS) test(name, { skip: !TOOLS[tool] && "GWT_REAL_CLAUDE and GWT_REAL_CODEX name the tools" }, () => walk(name, tool, noColors, async (rig, step) => {
-    for (const [kind, words] of Object.entries(LOOK)) await step(`a text (${kind}) gets there, and its answer comes back`, async () => {
-      rig.model({ answers: [[words.slice(-30), `Read: ${kind}`]] });
-      await rig.says(words);
-      await rig.gets(words, `Read: ${kind}`);
-    });
-    await step("two short ones while it works get there too", async () => {
-      rig.model({ wait: 8 });
-      await rig.says("Look around");
-      await rig.until("the PM works", () => rig.asked("Look around").length);
-      // The next one works on, too, so that the last comes in between again.
-      rig.model({ wait: 5, answers: [["And this", "Read: the last"]] });
-      await rig.says("急ぎです");
-      assert.equal(rig.latest("terminal_status", rig.key).status, "running");
-      await rig.says("And this");
-      await rig.until("the PM reads both", () => {
-        const read = lines(rig.at("model.jsonl")).flatMap(row => row.fresh).join("\n");
-        return ["急ぎです", "And this"].every(words => read.includes(words));
-      }, 60_000);
-      await rig.until("the last is answered", async () => (await rig.chat()).some(row => row.role === "assistant" && row.text === "Read: the last"), 60_000, 500);
-      const chat = await rig.until("both are in the chat", async () => { const chat = await rig.chat(); return ["急ぎです", "And this"].every(words => chat.some(row => row.role === "user" && row.text.includes(words))) && chat; }, 30_000, 500);
-      for (const words of ["急ぎです", "And this"]) assert.equal(chat.filter(row => row.role === "user").map(row => row.text).join("\n").split(words).length - 1, 1, `${words} was typed once`);
-    });
-    // On a PC words can stand there that a person has not sent. Once nothing but
-    // these could be sent from a phone any more, whatever it was.
-    await step("a draft in the PM's terminal keeps nothing back once it is cleared", async () => {
-      const terminal = await rig.until("the PM rests", () => { const now = rig.latest("terminal_status", rig.key); return now.status === "idle" && now; }, 30_000);
-      const type = data => rig.sendPage({ kind: "terminal_input", id: terminal.id, data });
-      type("A draft"); await sleep(1000);
-      const sent = await rig.tell("Behind it");
-      assert.ok(!sent.ok && /holds text that was not sent|is not in the agent's input line/.test(JSON.stringify(sent)), `the person hears why it did not go: ${JSON.stringify(sent)}`);
-      await sleep(1000); assert.equal(rig.asked("Behind it").length, 0, "refused, so the PM must not get it");
-      // As the phone clears it.
-      type("\x7f".repeat(1000)); await sleep(1000);
-      rig.model({ answers: [["Next one", "Read: next"]] });
-      await rig.says("Next one");
-      await rig.gets("Next one", "Read: next");
-    });
-    await step("a link, a list, a table and code come back as what they are", async () => {
-      rig.model({ answers: [["Show me", RICH]] });
-      await rig.says("Show me");
-      const tree = JSON.stringify((await rig.gets("Show me", "It is ready")).text_tree);
-      for (const part of ['"https://example.com/settings"', '"list"', '"table"', '"code']) assert.ok(tree.includes(part), `${part} in ${tree}`);
-    });
-    await step("gwt starts again: the chat is there, and the PM still answers", async () => {
-      await rig.kill(); await sleep(500);
-      await rig.start(); await rig.openProject();
-      await rig.until("the chat is back", async () => (await rig.chat()).some(row => row.text.includes("It is ready")), 90_000, 1000);
-      rig.model({ answers: [["Still there?", "Yes, still here"]] });
-      await rig.until("gwt takes it", async () => (await rig.tell("Still there?")).ok, 60_000, 1000);
-      await rig.gets("Still there?", "Yes, still here");
-    });
-  }));
+  for (const [name, tool, noColors] of WALKS) test(name, { skip: !TOOLS[tool] && "GWT_REAL_CLAUDE and GWT_REAL_CODEX name the tools" }, () => walk(name, tool, noColors, DAY));
+});
+
+// What a tool draws comes in pieces, and they end anywhere on a PC with more to
+// do than it can. One such end once stopped the terminal of the PM for good.
+describe("three at once, on a busy PC", { concurrency: 3, timeout: 450_000 }, () => {
+  const loops = [];
+  before(() => { if (TOOLS.claude) for (const _ of cpus()) loops.push(spawn(process.execPath, ["-e", "for (const end = Date.now() + 450_000; Date.now() < end;);"])); });
+  after(() => loops.forEach(loop => loop.kill()));
+  for (const nth of ["first", "second", "third"]) test(`claude, the ${nth}`, { skip: !TOOLS.claude && "GWT_REAL_CLAUDE names the tool" }, () => walk(`claude, the ${nth}`, "claude", false, DAY));
 });

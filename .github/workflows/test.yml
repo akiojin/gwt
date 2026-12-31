@@ -627,7 +627,7 @@ jobs:
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
-    timeout-minutes: 90
+    timeout-minutes: 102
     steps:
       - uses: actions/checkout@v7
         with:
@@ -670,7 +670,7 @@ jobs:
           GWT_REAL_CLAUDE: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/claude
           GWT_REAL_CODEX: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/codex
         run: node --test crates/gwt/tests/rehearsal/real-tools.test.mjs
-        timeout-minutes: 8
+        timeout-minutes: 14
       - name: Install the newest tools
         working-directory: crates/gwt/tests/looks
         run: npm install --no-save --no-audit --no-fund @anthropic-ai/claude-code@latest @openai/codex@latest
@@ -680,7 +680,7 @@ jobs:
           GWT_REAL_CLAUDE: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/claude
           GWT_REAL_CODEX: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/codex
         run: node --test crates/gwt/tests/rehearsal/real-tools.test.mjs
-        timeout-minutes: 8
+        timeout-minutes: 14
       # It holds stand-ins and made-up accounts only.
       - name: Retain a stopped walk
         if: ${{ failure() }}
