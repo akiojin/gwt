@@ -8,6 +8,13 @@ use crate as gwt;
 
 pub const AGENT_ERROR_TAIL_MAX_CHARS: usize = 240;
 const EXACT_RESUME_FAILURE_SIGNATURE: &str = "No conversation found with session ID";
+const EXACT_RESUME_FAILED: &str = "Exact session restore failed. The agent no longer has this conversation; use Continue work to start a new conversation with handoff context.";
+
+/// Whether an agent ended because its tool does not have the conversation any
+/// more. Opening it again can only end the same way.
+pub(crate) fn conversation_is_gone(detail: Option<&str>) -> bool {
+    detail == Some(EXACT_RESUME_FAILED)
+}
 const PROVIDER_ERROR_PREFIX: &str = "Error: ";
 const RESUME_WRITER_CONFLICT_OUTER_PREFIX: &str = "Failed to resume session from ";
 const RESUME_WRITER_CONFLICT_PREFIX: &str = "thread/resume failed during TUI bootstrap:";
@@ -308,14 +315,7 @@ fn tagged_agent_error_detail(
         tail.to_string()
     };
     if tail.contains(EXACT_RESUME_FAILURE_SIGNATURE) {
-        return (
-            Some(
-                "Exact session restore failed. The agent no longer has this conversation; \
-             use Continue work to start a new conversation with handoff context."
-                    .to_string(),
-            ),
-            RecognizedActionable,
-        );
+        return (Some(EXACT_RESUME_FAILED.to_string()), RecognizedActionable);
     }
     let detail = match base {
         Some(base) if !base.is_empty() => Some(format!("{base} — last output: {tail}")),

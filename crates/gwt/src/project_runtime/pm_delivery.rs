@@ -72,12 +72,17 @@ pub struct PmLifecycleOutcome {
     pub session_id: String,
     pub deregistered: bool,
     pub respawn: bool,
+    /// Its tool does not have the conversation any more. The next Project
+    /// Manager starts a new one and reads what gwt keeps of this one.
+    #[serde(default)]
+    pub conversation_is_gone: bool,
     pub prefs: Box<pm_registry::PmPrefs>,
 }
 
 pub(crate) enum PmLifecycleCause {
     Deregister,
     Crash,
+    ConversationGone,
     Preserve,
 }
 
@@ -126,6 +131,8 @@ pub(crate) fn finish_pm_lifecycle(
                 let respawn = pm_registry::apply_pm_crash_backoff(&mut desired, &now);
                 (Some(desired), respawn)
             }
+            // Whoever starts the next one counts these starts.
+            PmLifecycleCause::ConversationGone => (None, true),
             PmLifecycleCause::Preserve => unreachable!(),
         };
         *completion = Some(PmLifecycleCommit::Pending {
@@ -144,6 +151,7 @@ pub(crate) fn finish_pm_lifecycle(
     };
     let deregistered = desired.is_none();
     let respawn = *respawn;
+    let conversation_is_gone = deregistered && respawn;
     let (mut prefs, matched) = pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
         if prefs.registration == *desired {
             return true;
@@ -159,7 +167,7 @@ pub(crate) fn finish_pm_lifecycle(
         *completion = Some(PmLifecycleCommit::Complete(None));
         return Ok(());
     }
-    if deregistered {
+    if deregistered && !respawn {
         // Preserve a replacement registration and every uncertain/local-work
         // case. The existing cleanup owns canonical-path, refresh and trust guards.
         match pm_registry::load_pm_prefs(&prefs_path) {
@@ -187,6 +195,7 @@ pub(crate) fn finish_pm_lifecycle(
         session_id: session_id.into(),
         deregistered,
         respawn,
+        conversation_is_gone,
         prefs: Box::new(prefs),
     })));
     Ok(())
@@ -1500,6 +1509,38 @@ pub fn pm_agent_options(configured: &str) -> Vec<PmAgentOption> {
 mod tests {
     use super::*;
     use crate::project_runtime::{events::OwnerCommand, test_support::ProjectOwnerHarness};
+
+    /// pm-agent AS-PM-RESTART-FAST-EXIT.
+    #[test]
+    fn a_lost_conversation_is_let_go_of_and_a_crash_is_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = pm_registry::pm_prefs_path_for_repo_path(&root);
+        for (cause, is_gone) in [
+            (PmLifecycleCause::Crash, false),
+            (PmLifecycleCause::ConversationGone, true),
+        ] {
+            let registration = PmRegistration {
+                session_id: "pm".into(),
+                agent_id: "claude".into(),
+                worktree_path: root.to_string_lossy().into_owned(),
+                created_at: None,
+                consecutive_crashes: 0,
+                next_not_before: None,
+            };
+            pm_registry::try_register_pm(&path, registration, |_| false).unwrap();
+            let mut completion = None;
+            finish_pm_lifecycle(&root, "pm", cause, &mut completion).unwrap();
+            let commit = completion.unwrap();
+            let outcome = commit.outcome().unwrap();
+            assert!(outcome.respawn);
+            assert_eq!(outcome.conversation_is_gone, is_gone);
+            let left = pm_registry::load_pm_prefs(&path).unwrap().registration;
+            assert_eq!(left.is_none(), is_gone);
+        }
+    }
 
     #[test]
     fn revoked_native_inputs_keep_worker_capacity_until_physical_completion() {
