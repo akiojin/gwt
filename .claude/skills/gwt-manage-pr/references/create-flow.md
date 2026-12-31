@@ -54,7 +54,7 @@
 - Treat the literal line `no current pull request` as the canonical no-PR sentinel.
 - Treat `merged_at` as the source of truth for "merged".
 - Treat `state == open && merged_at == null` as the source of truth for "existing active PR".
-- Treat open PR `mergeable: CONFLICTING`, `DIRTY`, and `BEHIND` as blocking states that must enter fix flow before any push-only path.
+- Treat open PR `mergeable: CONFLICTING` and `DIRTY` as blocking states that must enter fix flow before any push-only path. `BEHIND` alone is not one; see BRANCH-BEHIND in [fix-flow.md](fix-flow.md).
 
 ### Decision rules
 
@@ -62,7 +62,7 @@
 2. **In a repository with `develop`, `main` accepts `develop` or validated `release/vX.Y.Z` snapshots.** A same-repository snapshot must match its merge base's source tree on `develop`, as proven by required `check-source-branch`. Refuse other sources. Prepare Release owns snapshot creation; never create or advance release branches locally.
 3. **No PR exists** --> create a new PR.
 4. **Open unmerged PR exists and merge state is clean** --> push only (do not create a new PR). Only update title/body/labels if explicitly requested.
-5. **Open unmerged PR exists and mergeable is `CONFLICTING` / `DIRTY` / `BEHIND`** --> switch to fix mode before push-only.
+5. **Open unmerged PR exists and mergeable is `CONFLICTING` / `DIRTY`** --> switch to fix mode before push-only.
 6. **No open unmerged PR; at least one merged** --> treat `git rev-list --count "origin/$base..HEAD"` as the source of truth for new work.
 7. **Only closed unmerged PRs** --> create a new PR.
 
@@ -216,7 +216,7 @@ merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -
 
 if printf '%s\n' "$pr_summary" | grep -qx 'no current pull request'; then
   action=create
-elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY|BEHIND)$'; then
+elif printf '%s\n' "$merge_state" | grep -Eq '^(CONFLICTING|DIRTY)$'; then
   action=fix
 elif printf '%s\n' "$pr_summary" | grep -q '\[OPEN\]'; then
   action=push_only

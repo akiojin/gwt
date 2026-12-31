@@ -1846,3 +1846,57 @@ fn create_flow_keeps_verified_head_when_only_behind_base() {
         "SKILL.md decision rule 6 must merge only on conflict: {rule}"
     );
 }
+
+/// Issue #5170 (pr-lifecycle-monitoring FR-009): on a base that does not
+/// require up-to-date branches a `BEHIND` PR merges as it is. A base merge
+/// moves its HEAD and starts every required check again, so the guidance must
+/// not treat `BEHIND` like a conflict.
+#[test]
+fn a_behind_pr_is_synchronized_only_when_the_base_requires_it() {
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for host in [".claude", ".codex"] {
+        let skill_root = workspace_root.join(host).join("skills/gwt-manage-pr");
+        let skill = skill_contract_text(&skill_root);
+        for listed in [
+            "DIRTY|BEHIND",
+            "DIRTY/BEHIND",
+            "`DIRTY` / `BEHIND`",
+            "`DIRTY`, and `BEHIND`",
+            "`DIRTY`, or `BEHIND`",
+        ] {
+            assert!(
+                !skill.contains(listed),
+                "{host}: BEHIND is not a conflict: {listed}"
+            );
+        }
+        let fix_flow = fs::read_to_string(skill_root.join("references/fix-flow.md")).unwrap();
+        let strategy = markdown_block(&fix_flow, "#### BRANCH-BEHIND", Some("#### CONFLICT"));
+        for required in [
+            "required_status_checks_strict",
+            "leave:",
+            "pr.update_branch",
+        ] {
+            assert!(
+                strategy.contains(required),
+                "{host}: BRANCH-BEHIND must state {required:?}:\n{strategy}"
+            );
+        }
+        assert!(!strategy.contains("git merge"), "{host}:\n{strategy}");
+        for file in ["fix.md", "deliver.md", "deliver-flow.md"] {
+            let text = fs::read_to_string(skill_root.join("references").join(file)).unwrap();
+            assert!(
+                text.contains("required_status_checks_strict"),
+                "{host}: {file} names pr.update_branch without its condition"
+            );
+        }
+    }
+    let delivery = markdown_block(
+        gwt_skills::coordination_guidance::SKILL_BODY_EN,
+        "gwtd has no merge operation.",
+        Some("## Canonical verification admission"),
+    );
+    assert!(
+        delivery.contains("required_status_checks_strict"),
+        "{delivery}"
+    );
+}

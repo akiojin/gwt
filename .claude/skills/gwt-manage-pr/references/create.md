@@ -7,7 +7,7 @@ Detailed logic in [references/create-flow.md](create-flow.md).
 Create mode is entered from the Preflight 2×2 matrix when `N > 0`.
 
 1. **Do not create or switch branches.** Always use the current branch as head.
-2. **If open PR exists and is `CONFLICTING` / `DIRTY` / `BEHIND`** → enter Fix mode before any push-only path.
+2. **If open PR exists and is `CONFLICTING` / `DIRTY`** → enter Fix mode before any push-only path.
 3. **If the work fails the Ready PR Gate** → repair the failure before creating a PR. A Draft cannot bypass the gate.
 4. **If open PR exists and merge state is clean** → push only, return existing PR URL, enter Fix mode. A Ready/non-draft PR still requires the Ready PR Gate.
 5. **If no open PR** → create a Ready PR after the gate passes. Leave auto-merge to the repository.

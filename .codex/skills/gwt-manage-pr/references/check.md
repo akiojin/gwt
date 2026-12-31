@@ -47,7 +47,7 @@ Check mode simply reports it:
 
 - `N > 0` + no open PR → `>> CREATE PR -- <N> new commit(s) not in any PR.`
 - `N > 0` + open PR + clean merge state → `> PUSH ONLY -- Unmerged PR open.` + PR URL
-- open PR + `mergeable: CONFLICTING|DIRTY|BEHIND` → `~ FIX -- PR is blocked by merge state.`
+- open PR + `mergeable: CONFLICTING|DIRTY` → `~ FIX -- PR is blocked by merge state.`
 - `N = 0` + open PR → report CI / review / conflict status
 - `N = 0` + no open PR → `-- NO ACTION`
 

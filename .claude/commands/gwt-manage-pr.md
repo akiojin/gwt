@@ -43,7 +43,7 @@ Steps
    "$GWT_BIN" pr current
    ```
 3. Use the current branch and PR state to choose create, status, or unblock actions.
-4. If the PR is conflicting or behind, route directly into the fix flow.
+4. If the PR is conflicting, route directly into the fix flow.
 5. Keep PR work behind this visible entrypoint.
 
 Examples

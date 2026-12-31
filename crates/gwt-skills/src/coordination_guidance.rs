@@ -623,7 +623,9 @@ restriction.
 gwtd has no merge operation. A PR is merged by the repository's own merge
 automation (GitHub auto-merge, or a workflow that merges non-Draft PRs) or by
 a human. Keep auto-merge enabled across routine pushes; verify code changes
-before pushing. For a BEHIND PR use `pr.update_branch`, or hand synchronization
+before pushing. Leave a BEHIND PR as it is when its `pr.list` row has
+`required_status_checks_strict: false` or a `default_action` that starts with
+`leave:`; otherwise use `pr.update_branch`, or hand synchronization
 to the PM when assigned. Draft creation and demotion are unavailable; repair
 failed verification before creating a PR. Promote an inherited Draft with
 `pr.ready`. The registered PM can promote a verified existing Draft using its

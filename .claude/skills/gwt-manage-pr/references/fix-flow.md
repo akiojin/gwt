@@ -17,8 +17,8 @@
 
 - Check `mergeable` and `mergeStateStatus` fields.
 - If `CONFLICTING` or `DIRTY`, report conflict details.
-- If `BEHIND`, report that the base branch advanced and a base-branch merge is required.
-- Default resolution: `git fetch origin <base> && git merge origin/<base>`.
+- If `BEHIND`, follow BRANCH-BEHIND below; being behind is not a conflict.
+- Default resolution of a conflict: `git fetch origin <base> && git merge origin/<base>`.
 - Do not recommend rebase for gwt PR maintenance.
 
 ### Reviews Mode (`--mode reviews`)
@@ -77,7 +77,7 @@ Blocking items: <N>
 
 ### Classification rules
 
-- **BLOCKING:** CONFLICTING/DIRTY merge state, BEHIND, CI failure/cancelled/timed_out/action_required, CHANGES_REQUESTED, unresolved review threads
+- **BLOCKING:** CONFLICTING/DIRTY merge state, BEHIND only when the base requires up-to-date branches, CI failure/cancelled/timed_out/action_required, CHANGES_REQUESTED, unresolved review threads
 - **INFORMATIONAL:** Comments without change requests, pending CI, outdated review threads
 
 ### Category labels
@@ -106,9 +106,14 @@ Blocking items: <N>
 
 #### BRANCH-BEHIND
 
-- Default: `git fetch origin <base> && git merge origin/<base> && git push`
-- Automatic when merge is clean.
-- If conflicts arise, switch to CONFLICT handling.
+- Read the PR's `pr.list` row before changing anything. A base merge moves the
+  HEAD and starts every required check again.
+- `required_status_checks_strict: false`, or a `default_action` that starts with
+  `leave:` (this includes a merge queue): leave the PR `BEHIND`. It merges as it
+  is, and post-merge CI checks the combined base.
+- Otherwise (strict, or strict is unknown): run JSON operation
+  `pr.update_branch`, or hand it to the PM when the PM owns synchronization.
+- If the update reports a conflict, switch to CONFLICT handling.
 
 #### CONFLICT
 

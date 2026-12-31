@@ -1319,8 +1319,7 @@ mod tests {
                 "expected canonical no-PR sentinel guidance in {relative}"
             );
             assert!(
-                create_flow.contains("`CONFLICTING` / `DIRTY` / `BEHIND`")
-                    || create_flow.contains("CONFLICTING` / `DIRTY` / `BEHIND"),
+                create_flow.contains("`CONFLICTING` / `DIRTY`"),
                 "expected conflict-first routing guidance in {relative}"
             );
             assert!(
