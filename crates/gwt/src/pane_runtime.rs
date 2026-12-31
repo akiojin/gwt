@@ -7,7 +7,7 @@ use std::{
     io::Read,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -130,18 +130,37 @@ impl Drop for WaitingOutput {
 /// reported at once.
 const OUTPUT_REPORT_INTERVAL: Duration = Duration::from_millis(150);
 
-/// The same, after a report in which no more than one row read differently: a
-/// status line that counts or shimmers. That is most of what an agent at work
+/// The spacing of the moments at which panes report again after a report in
+/// which no more than one row read differently: a status line that counts or shimmers. That is most of what an agent at work
 /// prints, and every report costs the owner and the GUI a whole screen.
+///
+/// The panes of one owner share these moments. Each agent at work redraws all
+/// the time, and reports that come one by one woke the owner, the GUI and every
+/// page again for each of them (Issue #8121).
 const REDRAW_REPORT_INTERVAL: Duration = Duration::from_millis(300);
 
-/// The least time from the report of `screen` to the next one.
-fn report_interval(before: &str, screen: &str) -> Duration {
+/// The wait after a report at `at`: to the next shared moment, or
+/// [`OUTPUT_REPORT_INTERVAL`] where that comes too soon. The reports after such
+/// a one come to the shared moments.
+fn until_shared_moment(at: Instant) -> Duration {
+    static FIRST: OnceLock<Instant> = OnceLock::new();
+    until_moment(at, *FIRST.get_or_init(|| at))
+}
+
+/// [`until_shared_moment`], with the moments counted from `first`.
+fn until_moment(at: Instant, first: Instant) -> Duration {
+    let since = at.saturating_duration_since(first).as_nanos() % REDRAW_REPORT_INTERVAL.as_nanos();
+    let since = Duration::from_nanos(u64::try_from(since).unwrap_or_default());
+    (REDRAW_REPORT_INTERVAL - since).max(OUTPUT_REPORT_INTERVAL)
+}
+
+/// The least time from the report of `screen` at `at` to the next one.
+fn report_interval(before: &str, screen: &str, at: Instant) -> Duration {
     let (mut before, mut rows) = (before.lines(), screen.lines());
     let mut changed = 0;
     loop {
         match (before.next(), rows.next()) {
-            (None, None) => return REDRAW_REPORT_INTERVAL,
+            (None, None) => return until_shared_moment(at),
             // The text ends at the last row that is not blank.
             (before, row) => {
                 changed += usize::from(before.unwrap_or_default() != row.unwrap_or_default());
@@ -309,8 +328,9 @@ pub fn spawn_output_thread(
             let Some((parts, screen, screen_ansi)) = held else {
                 continue;
             };
-            reported = Some(Instant::now());
-            interval = report_interval(&shown, &screen);
+            let at = Instant::now();
+            reported = Some(at);
+            interval = report_interval(&shown, &screen, at);
             shown.clone_from(&screen);
             let screen_seq = parts.last().map_or(0, |(seq, _)| *seq);
             for (seq, data) in parts {
@@ -639,6 +659,7 @@ mod tests {
     /// Whatever else appears brings the shorter one back.
     #[test]
     fn a_report_that_changed_one_row_leaves_more_time_to_the_next() {
+        let at = Instant::now();
         let at_work = "first\nsecond\n\nWorking (12s)";
         for one_row in [
             at_work,
@@ -647,8 +668,8 @@ mod tests {
             "first\nsecond\n",
         ] {
             assert_eq!(
-                report_interval(at_work, one_row),
-                REDRAW_REPORT_INTERVAL,
+                report_interval(at_work, one_row, at),
+                until_shared_moment(at),
                 "{one_row}"
             );
         }
@@ -658,12 +679,38 @@ mod tests {
             "first\nsecond\n\nAllow this command?\n1. Yes",
         ] {
             assert_eq!(
-                report_interval(at_work, more),
+                report_interval(at_work, more, at),
                 OUTPUT_REPORT_INTERVAL,
                 "{more}"
             );
         }
         assert!(REDRAW_REPORT_INTERVAL > OUTPUT_REPORT_INTERVAL);
+    }
+
+    /// Issue #8121: panes that keep redrawing come to report at the same
+    /// moments, whenever each of them began, and none reports later for it.
+    #[test]
+    fn panes_that_keep_redrawing_report_at_the_same_moments() {
+        let started = Instant::now();
+        assert_eq!(until_moment(started, started), REDRAW_REPORT_INTERVAL);
+        let next = |at| {
+            let interval = until_moment(at, started);
+            assert!((OUTPUT_REPORT_INTERVAL..=REDRAW_REPORT_INTERVAL).contains(&interval));
+            at + interval
+        };
+        let moments: Vec<_> = (0..30)
+            .map(|pane| {
+                let first = started + Duration::from_millis(pane * 10);
+                let mut at = first;
+                while at < started + Duration::from_secs(3) {
+                    at = next(at);
+                }
+                // From then on there is one report for each interval.
+                assert_eq!(next(at) - at, REDRAW_REPORT_INTERVAL);
+                at
+            })
+            .collect();
+        assert!(moments.iter().all(|at| *at == moments[0]));
     }
 
     /// A spinner that redraws far more often than the interval is reported in
