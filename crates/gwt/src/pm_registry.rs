@@ -6555,7 +6555,7 @@ pub(super) fn write_repaired_pm_registration(
 /// the stored bytes.
 pub fn try_register_pm(
     path: &Path,
-    candidate: PmRegistration,
+    mut candidate: PmRegistration,
     is_live: impl Fn(&PmRegistration) -> bool,
 ) -> io::Result<(PmPrefs, PmRegisterOutcome)> {
     with_pm_state_writer(path, || {
@@ -6576,6 +6576,11 @@ pub fn try_register_pm(
             Some(stale) => PmRegisterOutcome::ReplacedStale { previous: stale },
             None => PmRegisterOutcome::Registered,
         };
+        if let PmRegisterOutcome::ReplacedStale { previous } = &outcome {
+            // It goes on for one that crashed. Its count starts over once it
+            // has run for a while, and not because it has another Session.
+            candidate.consecutive_crashes = previous.consecutive_crashes;
+        }
         prefs.registration = Some(candidate);
         prefs.title_activity = None;
         save_pm_prefs_unlocked(path, &prefs)?;
@@ -8233,6 +8238,29 @@ mod tests {
         assert_eq!(
             prefs.registration.map(|r| r.session_id),
             Some("session-b".to_string())
+        );
+    }
+
+    /// pm-agent AS-PM-RESTART-FAST-EXIT: each start has a new Session, and that
+    /// alone does not make a Project Manager that keeps ending a healthy one.
+    #[test]
+    fn a_new_session_goes_on_with_the_crash_count() {
+        let (_dir, path) = temp_prefs_path();
+        let mut waits = Vec::new();
+        for (session, minute) in [("a", 1), ("b", 2), ("c", 3), ("d", 20)] {
+            let mut started = registration(session);
+            started.created_at = Some("2026-12-31T01:00:00Z".into());
+            let (prefs, _) = try_register_pm(&path, started, |_| false).unwrap();
+            let mut crashed = prefs.registration.unwrap();
+            assert_eq!(crashed.next_not_before, None);
+            let now = format!("2026-12-31T01:{minute:02}:00Z");
+            waits.push(!apply_pm_crash_backoff(&mut crashed, &now));
+            mutate_pm_prefs(&path, |prefs| prefs.registration = Some(crashed)).unwrap();
+        }
+        assert_eq!(
+            waits,
+            [false, true, true, false],
+            "the last one ran for long"
         );
     }
 
