@@ -99,6 +99,13 @@ pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
      `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
      (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).";
 
+/// The same where gwt saw no change since the last round. The Stop hook starts
+/// no other round after it.
+pub const PM_AGAIN_WAKE_INSTRUCTION: &str =
+    "[gwt] One supervision round; gwt saw no change since the last: read a fresh \
+     `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
+     (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close), then stop.";
+
 /// For open work that stayed the same, while the overall PM is in use.
 pub const PM_STILL_WAKE_INSTRUCTION: &str =
     "[gwt] Open Issues have not moved for a while: read a fresh `issue.monitor.status` \
@@ -5663,6 +5670,9 @@ pub struct PmLoopState {
     /// it so queued prompts and Stop hooks cannot revive a pre-pause cycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_wake_id: Option<String>,
+    /// This turn is one round that gwt spaces out, and no other one follows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_one_round: bool,
 }
 
 /// `pm-loop.json` path derived from the PM worktree itself. The hook's cwd is
@@ -6796,6 +6806,9 @@ pub struct PmStatusReport {
     /// here — it is the input `pm.stop` needs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repository_registrations: Vec<PmRepositoryRegistrationView>,
+    /// Why gwt leaves the PM alone, and for how long, while nothing changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<crate::pm_quiet::Quiet>,
 }
 
 /// One row of [`PmStatusReport::repository_registrations`].
@@ -6932,6 +6945,7 @@ pub fn pm_status_report_for_caller(
         worktree_freshness: prefs.worktree_freshness.clone(),
         start_block: prefs.start_block.clone(),
         repository_registrations: Vec::new(),
+        quiet: None,
     }
 }
 

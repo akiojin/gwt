@@ -507,7 +507,7 @@ fn handle_user_prompt_submit(
                 event_deadline.map(gwt_core::operation_deadline::ScopedOperationDeadline::enter);
             let started = Instant::now();
             let result = if is_pm {
-                pm_loop_stop_check::handle_user_prompt_submit(worktree_root)
+                pm_loop_stop_check::handle_user_prompt_submit(worktree_root, input)
             } else {
                 Ok(None)
             };

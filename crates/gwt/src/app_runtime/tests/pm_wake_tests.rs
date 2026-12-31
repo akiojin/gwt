@@ -1551,12 +1551,21 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
         .write_snapshot(&super::sample_issue_snapshot(44, "New", &[], "", ""))
         .unwrap();
     assert!(woken(&monitor, "23:01"));
+    let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
+    let is_one_round = || {
+        let state = gwt::pm_registry::load_pm_loop_state(&loop_path);
+        state.expect("loop state").is_one_round
+    };
+    assert!(!is_one_round());
 
     gwt::overall_pm::set_enabled(false).unwrap();
     assert!(
         woken(&monitor, "23:05"),
-        "off, every interval wakes it again"
+        "off, it looks on its own after a while"
     );
+    assert!(is_one_round());
+    assert!(!woken(&monitor, "23:06"), "and less often after each look");
+    assert!(woken(&monitor, "23:07"));
 
     // A project whose daemon scans: the saved state holds no Issues, so what
     // the daemon published last counts.
@@ -1998,6 +2007,8 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         "{} bytes",
         periodic.prompt.len()
     );
+    let again = gwt::pm_registry::PM_AGAIN_WAKE_INSTRUCTION;
+    assert!(super::super::pm::supervision_prompt(again).len() < 1024);
 
     // Issue #3632 FR-4/AC-5: the cycle a silent PM just ran is still visible
     // outside the conversation, so "quiet" stays distinguishable from "dead"
@@ -2190,6 +2201,8 @@ fn daemon_status_runs_the_pm_wake_check_with_the_inbox_already_held() {
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     let inbox = vec![pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
     runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
+    // The overall PM is off here, and the check still sees what is held.
+    assert_eq!(runtime.inbox_for_pm_tick(&repo), Some(inbox.clone()));
     let context = runtime.test_context();
     let checked = |runtime: &AppRuntime| {
         runtime

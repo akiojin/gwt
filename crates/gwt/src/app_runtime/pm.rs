@@ -2704,6 +2704,7 @@ impl AppRuntime {
             &pm_registry::PmLoopState {
                 last_wake_at: Some(now.to_string()),
                 last_wake_id: wake_id.clone(),
+                is_one_round: reason == gwt::pm_quiet::Reason::Again,
                 ..pm_registry::PmLoopState::default()
             },
         ) {
