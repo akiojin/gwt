@@ -7,6 +7,7 @@
 //   node crates/gwt/tests/rehearsal/older-home.mjs <folder with gwt and gwtd> <version>
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { hostname, userInfo } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { open, sleep } from "./rig.mjs";
@@ -17,9 +18,12 @@ const git = (cwd, args, input) => execFileSync("git", args, { cwd, input, encodi
 // Locks, logs and caches, and the instructions that each gwt writes anew.
 const LEFT_OUT = /\.lock$|\.sock$|^\.gwt\/(bin|cache\/(?!issue)|locks|logs|run|runtime|tmp|hook-ledgers|github-budget)\/|\/logs\/|\/pm\/(runtime|worktree)\/|\/runtime\/daemon\/|\.ansi$/;
 
+const inUse = home => readdirSync("/proc").some(pid => { try { return /^\d+$/.test(pid) && readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`REHEARSAL_HOME=${home}`); } catch { return false; } });
+
 /** Puts down the home that `version` left, and names its folder. */
 export function layOlderHome(version) {
   const home = place(version), { files, repositories } = JSON.parse(readFileSync(join(here, `homes/${version}.json`), "utf8"));
+  if (inUse(home)) throw new Error(`another run works in ${home}`);
   rmSync(home, { recursive: true, force: true });
   for (const [name, said] of Object.entries(files)) {
     mkdirSync(dirname(join(home, name)), { recursive: true });
@@ -48,6 +52,9 @@ function kept(home, folder, files) {
 }
 
 async function make(bin, version) {
+  // The records name the machine and who is signed in to it.
+  if (hostname() !== "vm" || userInfo().username !== "root") throw new Error("record this in a container only, as root on a host named vm: unshare --uts sh -c 'hostname vm; …'");
+  if (inUse(place(version))) throw new Error(`another run works in ${place(version)}`);
   // The person answered Claude Code's questions before they come.
   rmSync(place(version), { recursive: true, force: true }); mkdirSync(place(version));
   const rig = await open({ bin, home: place(version), projects: PROJECTS, pace: 12, codex: () => 'model = "gpt-6-astra"\n', codexWorks: true, asks: () => true });

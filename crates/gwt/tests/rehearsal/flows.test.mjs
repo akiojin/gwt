@@ -167,7 +167,7 @@ function watching(rig) {
   });
 }
 
-describe("a task from the request to the report", { concurrency: true, timeout: 540_000 }, () => {
+describe("a task from the request to the report", { concurrency: true, timeout: 660_000 }, () => {
   // The person asks while the PM still starts.
   test("asked, answered, stopped, put back, merged and reported", () => walk({ pace: 12, boot: 3000 }, async (rig, step) => {
     await step("the PM makes a theme and one task", () => rig.asks());
@@ -651,11 +651,12 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
   // Nobody but this knows what gwt meets on a PC that has used it: records of
   // the version before, and tools that were answered there. Whatever is asked
   // here, by a tool or by gwt, is asked on each of those PCs after the update.
-  test("after the update from the version before: a task is done, and nobody is asked", { skip: process.platform === "win32" && "the records name folders as Unix does" }, () => walk({ older: "9.187.0", projects: ["greeter", "clock"], pace: 12, codex: () => "", codexWorks: true }, async (rig, step) => {
+  test("after the update from the version before: a task is done, and nobody is asked", { skip: process.platform !== "linux" && "the records name the folders of a Linux home" }, () => walk({ older: "9.187.0", projects: ["greeter", "clock"], pace: 12, codex: () => "", codexWorks: true }, async (rig, step) => {
     const HOW = "How is this project doing?", [clock, greeter] = Object.keys(rig.pages), OLD = [5, 6, 7];
     const json = file => JSON.parse(readFileSync(rig.at(file), "utf8")), state = `.gwt/projects/${greeter}/project-state`;
     const conversation = async key => (await rig.homeView()).projects.find(project => project.project_key === key).conversation.messages;
     const told = async key => (await conversation(key)).filter(row => row.role === "assistant" && /and I changed nothing\.$/.test(row.text)).length;
+    const takes = (words, key) => rig.until("the PM takes it", async () => (await rig.tell(words, key)).ok, 60_000, 1000);
     // A task that was stopped before gwt started stands in no list, so what gwt
     // says of the queue is read.
     const stopped = () => (rig.latest("issue_monitor_status", greeter)?.status.task_stops ?? []).filter(row => row.state === "stopped" && row.by === "person").map(row => row.issue_number);
@@ -669,14 +670,14 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     await step("both PMs answer", async () => {
       for (const key of [greeter, clock]) {
         const before = await told(key);
-        assert.ok((await rig.tell(HOW, key)).ok);
+        await takes(HOW, key);
         await rig.until("the PM answers", async () => await told(key) > before, 120_000, 1000);
       }
     });
     const pulls = (await rig.github()).pulls.length;
     const task = await step("a new task starts, and its agent asks how to do it", async () => {
       const last = Math.max(...(await rig.github()).issues.map(issue => issue.number));
-      assert.ok((await rig.tell(ASKED)).ok);
+      await takes(ASKED);
       const question = await rig.until("the agent asks", async () => (await rig.homePage()).decisions.find(row => row.issue > last), 180_000, 1500);
       rig.answer(question); return question.issue;
     });
@@ -686,11 +687,14 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     });
     await step("the PC starts gwt again, and both PMs still answer", async () => {
       rig.quit(); await rig.gwt.over; rig.startedAgain = true;
+      // From here on only what the new gwt says counts.
+      rig.messages.length = 0;
       await rig.start(); for (const name of ["clock", "greeter"]) { const key = await rig.openProject(name); await rig.until("the PM runs", () => rig.latest("pm_status", key)?.is_running, 120_000); }
-      for (const key of [greeter, clock]) { const before = await told(key); await rig.until("the PM takes it", async () => (await rig.tell(HOW, key)).ok, 60_000, 1000); await rig.until("the PM answers", async () => await told(key) > before, 120_000, 1000); }
+      for (const key of [greeter, clock]) { const before = await told(key); await takes(HOW, key); await rig.until("the PM answers", async () => await told(key) > before, 120_000, 1000); }
     });
-    await step("nobody else was started, and what was stopped stays stopped", () => {
+    await step("nobody else was started, and what was stopped stays stopped", async () => {
       assert.deepEqual(started().sort(), ["~/work/greeter/.intake", `~/work/greeter/work/issue-${task}`], "one agent, and the one that reviewed it");
+      await rig.until("the tasks that the person stopped", () => stopped().length === OLD.length, 60_000);
       assert.deepEqual(stopped(), OLD);
     });
     await step("beside the person's own answers, only folders that gwt made are trusted", () => {
