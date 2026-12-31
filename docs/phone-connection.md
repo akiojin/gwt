@@ -85,8 +85,10 @@ Back on the computer:
 The phone now shows the project. On Windows, the firewall may ask about gwt the first
 time a phone connects. Allow it; otherwise the phone may not get through.
 
-**The connection turns off whenever gwt restarts**, also after an update. Press **Turn
-on** again on the computer. Your phones stay allowed and need no new code.
+**The connection stays on until you turn it off.** After an update, after you quit gwt or
+after the computer restarts, it turns on again by itself as soon as gwt is open, with
+the same phones and the same fixed port. While gwt updates, the phone says so and connects again by itself. While gwt is closed, no phone connects. A phone
+you lose can therefore connect until you end its access, see **Stop using it**.
 
 ## Add another computer or project
 
@@ -109,7 +111,7 @@ else uses.
 
 | The phone shows | What to do |
 | --- | --- |
-| **… did not answer** / **Did not answer** | The computer is asleep or off, gwt is not running, or **Phone connection** is off. After a restart of gwt, press **Turn on**. Also check that both set their date and time automatically. |
+| **… did not answer** / **Did not answer** | The computer is asleep or off, gwt is not running, or **Phone connection** is off. If it could not turn on again after a restart of gwt, that page says why. Also check that both set their date and time automatically. |
 | **These networks do not allow a direct connection** / **No direct connection** | The computer answered, but the network between the two blocks them. Switch between Wi-Fi and mobile data, use the computer's own Wi-Fi, or turn off a VPN. |
 | **GitHub cannot be reached** | Open github.com on the phone, then try again in a few minutes. |
 | **This code has expired** | Press **New code** on the computer and scan it. |
@@ -141,7 +143,8 @@ change a router.
   same name. Each line says when you added it and when it was last connected, and the
   one in use says **Connected now**. To stop the phone, end all of them, on every
   computer it was added to.
-- **All phones for now:** press **Turn off** beside **Connect from your phone**.
+- **All phones for now:** press **Turn off** beside **Connect from your phone**. It then
+  stays off, also after gwt restarts.
 - **A lost phone:** press **End access** for it on every computer, then **Remove all
   keys** on one of them. Every phone then needs a new code on each computer.
   When **Remove all keys** is not there, gwt takes the keys back by itself.

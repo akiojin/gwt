@@ -165,6 +165,8 @@ impl MobileHostConfig {
             link: None,
             closing: std::sync::Weak::new(),
             stopped: None,
+            resuming: None,
+            unsaved_choice: None,
         };
         Ok((host, self.credential))
     }

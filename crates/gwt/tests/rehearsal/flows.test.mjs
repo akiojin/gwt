@@ -733,6 +733,34 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 1_0
     });
   }));
 
+  // mobile-remote-access FR-063 and FR-064. How a phone itself comes back is
+  // walked in mobile_link_test.rs and phone-page.spec.ts.
+  test("an update with nobody at the computer, and phone connections are on again", () => walk({ pace: 12, updates: true }, async (rig, step) => {
+    let port;
+    await step("phone connections are off until a person turns them on", async () => {
+      assert.equal((await rig.phones({ action: "status" })).enabled, false);
+      assert.equal((await rig.phones({ action: "enable" })).enabled, true);
+      port = (await rig.phones({ action: "fixed_port", on: true })).link.udp_port;
+      assert.ok(port);
+      rig.sendPage({ kind: "set_auto_apply_updates", enabled: true });
+      await rig.until("automatic updates are on", () => rig.latest("update_settings")?.status.auto_apply_updates_effective);
+    });
+    await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere());
+    await step("phone connections are on again, at the same port", async () => {
+      await rig.until("they are on", async () => (await rig.phones({ action: "status" })).enabled, 130_000);
+      const view = await rig.phones({ action: "status" });
+      assert.deepEqual([view.link.udp_port, view.link.udp_port_problem, view.resuming, view.unsaved_choice], [port, null, null, null]);
+    });
+    await step("what the person turns off stays off", async () => {
+      await rig.phones({ action: "disable" });
+      // The next one takes the storage as soon as this one is gone.
+      rig.quit(); await rig.until("gwt has ended", () => !rig.processes().some(({ args }) => /\/app\/gwt( |$)/.test(args)), 60_000);
+      await rig.start(); await sleep(3_000);
+      const view = await rig.phones({ action: "status" });
+      assert.deepEqual([view.enabled, view.resuming], [false, null]);
+    });
+  }));
+
   // Nobody but this knows what gwt meets on a PC that has used it: records of
   // the version before, and tools that were answered there. Whatever is asked
   // here, by a tool or by gwt, is asked on each of those PCs after the update.
