@@ -39,9 +39,13 @@ await writeFile(
     buffer = { active: { baseY: 0, viewportY: 0 } };
     onSelectionChange(done) { this.selected = done; }
     onScroll(done) { this.scrolled = done; }
+    scrollLines(lines) { const active = this.buffer.active; active.viewportY = Math.max(0, Math.min(active.baseY, active.viewportY + lines)); }
+    modes = { mouseTrackingMode: "none" };
     focus() { this.focused = true; }
   }`,
 );
+globalThis.requestAnimationFrame = () => 0;
+globalThis.cancelAnimationFrame = () => {};
 // What the page listens to from its start.
 const page = {};
 globalThis.addEventListener = (kind, take) => (page[kind] = take);
@@ -533,4 +537,180 @@ test("a line sent or put away in the middle of a conversion ends it first, whole
   screen.show("a");
   assert.equal(line.value, "日本語", "what was not sent is kept");
   assert.equal(ended.length, 0);
+});
+
+test("the PM's terminal is called so, stands first, and those that ended stand apart", () => {
+  const { screen } = open();
+  const list = project("task", "old", "pm", "done");
+  const named = { pm: ["Start Work", "running"], old: ["Start Work", "stopped"], task: ["Rename it", "running"], done: ["Write it", "stopped"] };
+  for (const pane of list.workspace.tabs[0].workspace.windows) [pane.purpose_title, pane.status] = named[pane.id];
+  screen.receive(list);
+  screen.pmOf = () => ({ now: "pm", earlier: ["old"] });
+  screen.rename();
+  assert.deepEqual([...screen.choose.children].map(node => node.label ?? node.textContent), ["PM", "Rename it", "Not running"]);
+  assert.deepEqual([...screen.choose.querySelectorAll("optgroup option")].map(node => node.textContent), ["Write it"]);
+});
+
+test("a phone draws the signs of a terminal as text, also one that comes in two parts", () => {
+  const { screen } = open();
+  screen.receive(project("a"));
+  const bytes = Buffer.from("⏺ ✔ #1 ● 日本");
+  screen.receive({ ...snapshot("a", ""), data_base64: bytes.subarray(0, 2).toString("base64") });
+  screen.receive({ ...output("a", ""), data_base64: bytes.subarray(2).toString("base64") });
+  assert.equal(screen.terminal.text, "● ✔\uFE0E #1 ● 日本");
+});
+
+test("lines that the person reads stay when a new screen comes, until they go back", async () => {
+  const { screen } = open();
+  screen.receive(project("a"));
+  screen.receive(snapshot("a", "first"));
+  screen.terminal.buffer.active = { baseY: 40, viewportY: 12 };
+  screen.receive(snapshot("a", "second"));
+  assert.equal(screen.terminal.text, "first");
+  screen.moved();
+  assert.equal(screen.latest.hidden, false);
+  screen.terminal.scrollToBottom = () => (screen.terminal.buffer.active.viewportY = 40);
+  screen.latest.onclick();
+  assert.equal(screen.terminal.text, "second");
+  assert.equal(screen.latest.hidden, true);
+});
+
+/// A terminal of 10 lines, each 20 pixels high, and what is higher than the view.
+function finger(screen, { preset = "agent", status = "running", active = {}, mouse = "none", higher = 0 } = {}) {
+  const list = project("a");
+  Object.assign(list.workspace.tabs[0].workspace.windows[0], { preset, status });
+  screen.receive(list);
+  screen.receive(snapshot("a", "lines"));
+  const drawn = Object.assign(document.createElement("div"), { className: "xterm-screen" });
+  Object.defineProperty(drawn, "clientHeight", { value: 200 });
+  screen.view.append(drawn);
+  let top = higher;
+  Object.defineProperty(screen.view, "scrollTop", { get: () => top, set: to => (top = Math.max(0, Math.min(higher, to))), configurable: true });
+  const { terminal } = screen;
+  Object.assign(terminal, { rows: 10, buffer: { active: { baseY: 0, viewportY: 0, type: "normal", ...active } }, modes: { mouseTrackingMode: mouse } });
+  const turns = [];
+  screen.turn = times => turns.push(times);
+  return { terminal, turns, move: (by, glides) => screen.scroll(by, { x: 0, y: 0 }, glides) };
+}
+
+test("a finger tells a program what the wheel at the computer tells it", () => {
+  const UP = "\x1b[5~", DOWN = "\x1b[6~";
+  const agent = open();
+  const pages = finger(agent.screen);
+  pages.move(-100);
+  assert.equal(pages.move(-200, true), false, "no page turns by itself afterwards");
+  pages.move(50);
+  assert.deepEqual([agent.sent, pages.turns], [[["a", UP + UP], ["a", DOWN]], []], "never the arrows, which choose");
+  agent.screen.isUnsure = () => true;
+  pages.move(-100);
+  assert.equal(agent.sent.length, 2, "not while the computer may be away");
+
+  const mouse = open();
+  const wheel = finger(mouse.screen, { mouse: "vt200" });
+  wheel.move(-80);
+  assert.deepEqual([mouse.sent, wheel.turns], [[], [-2]]);
+
+  // Lines that the terminal kept are its own, also those of such an agent.
+  const kept = open();
+  const own = finger(kept.screen, { mouse: "vt200", active: { baseY: 100, viewportY: 100 } });
+  own.move(-60);
+  assert.deepEqual([own.terminal.buffer.active.viewportY, kept.screen.latest.hidden, own.turns, kept.sent], [97, false, [], []]);
+
+  const ended = open();
+  const still = finger(ended.screen, { status: "stopped", mouse: "vt200" });
+  still.move(-100);
+  assert.deepEqual([still.turns, ended.sent], [[], []], "a program that ended hears nothing");
+});
+
+test("the last lines of a terminal that is higher than the screen come back with the finger", () => {
+  for (const mouse of ["vt200", "none"]) {
+    const { screen, sent } = open();
+    const { move, turns } = finger(screen, { mouse, higher: 280 });
+    move(-300);
+    assert.equal(screen.view.scrollTop, 0);
+    for (let step = 0; step < 100; step++) move(3);
+    assert.equal(screen.view.scrollTop, 280);
+    assert.deepEqual([turns, sent], [[], []], "first what is there already");
+  }
+});
+
+test("the terminal of a PM that ends stays while the person looks at it or wrote for it", () => {
+  const { screen, sent, write } = open();
+  const list = status => {
+    const all = project("task", "pm");
+    Object.assign(all.workspace.tabs[0].workspace.windows[1], { status });
+    return all;
+  };
+  screen.pmOf = () => ({ now: "pm", earlier: [] });
+  screen.receive(list("running"));
+  screen.show("pm");
+  write("yes, delete the old");
+  screen.pmOf = () => ({ now: null, earlier: ["pm"] });
+  screen.receive(list("stopped"));
+  assert.deepEqual([screen.shown, screen.line.value], ["pm", "yes, delete the old"]);
+  screen.show("task");
+  screen.receive(list("stopped"));
+  screen.show("pm");
+  assert.equal(screen.line.value, "yes, delete the old");
+  assert.deepEqual(sent, []);
+  screen.show("task");
+  screen.kept.lines.delete("pm");
+  screen.receive(list("stopped"));
+  assert.deepEqual([...screen.choose.querySelectorAll("option")].map(option => option.value), ["task"]);
+});
+
+test("what is typed while the computer is asked for goes to it, or the line comes back", () => {
+  const { screen, sent, sizes, write, send } = open();
+  let told = 0, unsure = true;
+  screen.receive(project("a"));
+  screen.receive(grid("a", 80, 24));
+  screen.refused = () => told++;
+  screen.isUnsure = () => unsure;
+  const learn = isThere => {
+    unsure = false;
+    screen.known(isThere);
+    unsure = true;
+  };
+  write("go on");
+  send();
+  screen.type("\x1b");
+  assert.deepEqual([sent, sizes, screen.line.value], [[], [], ""]);
+  learn(true);
+  assert.deepEqual([sent, sizes, told], [[["a", "go on\r"], ["a", "\x1b"]], [["a", 45, 30]], 0]);
+
+  for (const words of ["and", "then"]) {
+    write(words);
+    send();
+  }
+  write("more");
+  learn(false);
+  assert.deepEqual([sent.length, screen.line.value, told], [2, "and\nthen\nmore", 1]);
+
+  // The program ended meanwhile, or the person went to another computer.
+  send();
+  const ended = project("a");
+  ended.workspace.tabs[0].workspace.windows[0].status = "stopped";
+  screen.receive(ended);
+  learn(true);
+  assert.deepEqual([sent.length, screen.line.value, screen.problem.hidden], [2, "and\nthen\nmore", false]);
+  screen.receive(project("a"));
+  send();
+  screen.dispose();
+  assert.deepEqual([sent.length, screen.kept.lines.get("a"), told], [2, "and\nthen\nmore", 1]);
+});
+
+test("a line for a program that ended stays, and the person is told", () => {
+  const { screen, sent, write, send } = open();
+  const list = project("a");
+  screen.receive(list);
+  write("yes");
+  list.workspace.tabs[0].workspace.windows[0].status = "stopped";
+  screen.receive(list);
+  send();
+  assert.deepEqual([sent, screen.line.value, screen.problem.hidden], [[], "yes", false]);
+  // One that was only interrupted can go on.
+  list.workspace.tabs[0].workspace.windows[0].status = "interrupted";
+  screen.receive(list);
+  send();
+  assert.deepEqual([sent, screen.line.value], [[["a", "yes\r"]], ""]);
 });

@@ -1046,12 +1046,16 @@ export function runTerminalActivationSequence({
  * symptom is Claude-Code-only, deterministic, single-byte, and a real
  * stdin byte (Backspace removes it, Enter sends it). Mirror the
  * `deferredWrites` readiness contract: while `runtime.isReady === false`,
- * drop the input rather than forwarding it to PTY. Pre-ready bytes are
- * never produced by a real user keystroke (the terminal grid is not even
- * fitted yet) so dropping is safer than deferring (which would still
- * deliver the contaminant once the handshake completed).
+ * drop the input rather than forwarding it to PTY: deferring would still
+ * deliver the contaminant once the handshake completed.
+ *
+ * What a person types is no contaminant. On a page that was busy while it
+ * opened, a key can come before the first fit; it is `typed`, and held on the
+ * runtime itself (holdTypedEarly) until takeTypedEarly, so it ends with a
+ * terminal that never becomes ready and reaches no other.
  *
  * Returns `{ forward: true }` when the byte stream should be sent to PTY,
+ * `{ forward: false, hold: true, reason: <slug> }` when it is to be held, and
  * `{ forward: false, reason: <slug> }` when it should be dropped. The
  * reason is included so callers can emit a structured trace entry that
  * survives `gwt_input_trace` log filtering.
@@ -1060,12 +1064,45 @@ export function runTerminalActivationSequence({
  * runtime predates SPEC-2008 Phase 26.A (no `isReady` field), so non-PTY
  * terminal surfaces and legacy callers keep working unchanged.
  */
-export function gateTerminalInputForReadiness({ runtime, data: _data }) {
+export function gateTerminalInputForReadiness({ runtime, data: _data, typed = false }) {
   if (!runtime) return { forward: true };
   if (runtime.isReady === false) {
+    if (typed) return { forward: false, hold: true, reason: "typed-before-ready" };
     return { forward: false, reason: "runtime-not-ready" };
   }
   return { forward: true };
+}
+
+// A terminal has its size a few frames after it opens. When that took longer,
+// its program may ask something else by now, and what was typed is no answer.
+const TYPED_EARLY_MS = 2_000;
+
+/** Holds what a person typed into `runtime` before it was ready. */
+export function holdTypedEarly(runtime, data, now = performance.now()) {
+  runtime.typedEarly ??= { since: now, data: [] };
+  runtime.typedEarly.data.push(data);
+}
+
+/** The contaminant of #2924. Whatever else is dropped before the first fit is of a person. */
+// eslint-disable-next-line no-control-regex
+export const isOneAsciiByte = data => /^[\x00-\x7f]$/.test(data);
+
+/** A paste before the first fit is not held, so what is typed around it is only a part. */
+export function dropTypedEarly(runtime) {
+  runtime.typedEarly = { since: -Infinity, data: [] };
+}
+
+/**
+ * What was typed into `runtime` before it was ready, key by key and whole. It
+ * is nothing when it is old, and when it holds no text: Enter and the arrows
+ * alone would choose in a question that nobody has seen yet.
+ */
+export function takeTypedEarly(runtime, now = performance.now()) {
+  const typed = runtime.typedEarly;
+  runtime.typedEarly = null;
+  if (!typed || now - typed.since > TYPED_EARLY_MS) return [];
+  // eslint-disable-next-line no-control-regex
+  return typed.data.some(data => /^[^\x00-\x1f\x7f]/.test(data)) ? typed.data : [];
 }
 
 const SMALLEST_LETTERS = 5;

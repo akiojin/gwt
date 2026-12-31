@@ -285,6 +285,12 @@ impl AppRuntime {
         self.notices = notices;
     }
 
+    /// What gwt was told until it closes, also since the last paced refresh.
+    pub(crate) fn keep_last_notices(&mut self, clients: &ClientHub) {
+        self.observe_notices(clients.take_notice_signals());
+        self.notices.keep_now();
+    }
+
     fn listed_project_keys(&self) -> Vec<String> {
         self.listed_tabs()
             .filter_map(|tab| self.project_key_for_tab(&tab.id))

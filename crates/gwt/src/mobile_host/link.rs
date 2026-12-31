@@ -73,6 +73,9 @@ const PORTS: std::ops::Range<u16> = 20_000..32_000;
 /// a day without any phone.
 const PAIRING_WAIT: Duration = Duration::from_secs(2);
 const USUAL_WAIT: Duration = Duration::from_secs(5);
+/// So long a phone that was put away is awaited as closely as a new one: it
+/// comes back many times a day, and its person waits for it.
+const COMES_BACK: u64 = 10 * 60;
 const QUIET_WAIT: Duration = Duration::from_secs(15);
 const QUIET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// With little allowance left, gwt's own work goes first.
@@ -774,6 +777,17 @@ impl Link {
                 }
             }
         });
+    }
+
+    /// Whether a phone left a moment ago.
+    fn awaits_one_back(&self) -> bool {
+        let now = self.setup.github_waits.now();
+        locked(&self.presence).phones.values().any(|phone| {
+            phone.connected == 0
+                && (phone.last)
+                    .and_then(|last| now.checked_sub(last))
+                    .is_some_and(|away| away < COMES_BACK)
+        })
     }
 
     /// Phone connections are turned off, which cuts every phone off.
@@ -1827,7 +1841,7 @@ impl Runner {
         }
         let repository = locked(&self.link.stored).repository.clone();
         let [pairing_wait, usual_wait] = self.link.setup.waits;
-        let mut wait = if self.open.is_some() {
+        let mut wait = if self.open.is_some() || self.link.awaits_one_back() {
             pairing_wait
         } else if self.last_use.elapsed() >= QUIET_AFTER {
             QUIET_WAIT
@@ -2341,6 +2355,26 @@ mod tests {
             let kept: Stored = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(kept.withdrawn.len(), 2 * round, "the older one came last");
         }
+    }
+
+    #[test]
+    fn a_phone_that_was_just_put_away_is_awaited_for_a_while() {
+        let home = tempfile::tempdir().unwrap();
+        let link = link(home.path());
+        let now = 1_800_000_000;
+        locked(&link.stored).phones.push(Phone {
+            slot: new_key_slot(),
+            token: Token(Zeroizing::new("key".into())),
+            device_id: Some("one".into()),
+        });
+        assert!(!link.awaits_one_back(), "no phone was here");
+        link.joined("one", now);
+        assert!(!link.awaits_one_back());
+        link.left("one", now);
+        assert!(link.awaits_one_back());
+        link.joined("one", now);
+        link.left("one", now - COMES_BACK);
+        assert!(!link.awaits_one_back());
     }
 
     #[test]
