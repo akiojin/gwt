@@ -699,6 +699,7 @@ mod tests {
             "it is starting"
         );
 
+        monitor.pending_effects.clear();
         monitor
             .pending_effects
             .push(PendingSchedulerEffect::prepared(

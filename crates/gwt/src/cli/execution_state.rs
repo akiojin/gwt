@@ -2681,8 +2681,6 @@ fn reap_active_generation(
                     &exact_session,
                 ) {
                     Ok(None) => {}
-                    // A launch into the folder that is gone never goes on.
-                    Ok(Some(_)) | Err(_) if before_rebuild && left_behind => {}
                     Ok(Some(_)) | Err(_) => return Ok(kept("its agent is being started")),
                 }
                 // Processes of a Session from before the rebuild are told by its
@@ -2695,7 +2693,8 @@ fn reap_active_generation(
                 let (reason, exact_terminal) = match runtime {
                     // The first launch of a task is Active before its process is
                     // there, and says so by its receipt until it stands. One that
-                    // gwt itself died in is for the recovery of the next start.
+                    // gwt itself died in is for the recovery of the next start,
+                    // and one into a folder that is gone since never goes on.
                     ExactSessionRuntimeDisposition::Absent
                     | ExactSessionRuntimeDisposition::HostDead
                         if !(before_rebuild && left_behind)
@@ -4333,15 +4332,13 @@ fn diagnose_owner_with(
                 || holder.as_ref().zip(holder_identity.as_ref()).is_some_and(
                     |(session, identity)| {
                         let folder = &session.worktree_path;
-                        let same_folder = || {
-                            let known = dunce::canonicalize(folder).ok();
-                            known.is_some() && known == dunce::canonicalize(worktree).ok()
-                        };
+                        let same_folder =
+                            worktree_binding_hash(folder) == current.identity.worktree_binding_hash;
                         let absent =
                             matches!(runtime, Some(ExactSessionRuntimeDisposition::Absent));
                         session_was_bound_before_the_rebuild(&ledger, current, identity)
                             && (folder_is_gone(folder)
-                                || (same_folder() && (holder_permits || !absent)))
+                                || (same_folder && (holder_permits || !absent)))
                     },
                 );
             let worktree_is_gone =

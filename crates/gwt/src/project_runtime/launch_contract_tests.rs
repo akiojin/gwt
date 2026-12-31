@@ -418,6 +418,7 @@ mod agent_endpoint_env_tests {
                     binding_id: "ad3f6826-1025-44b4-aec5-23046e6320c6".into(),
                     ledger_head_hash: "757f074e".repeat(8),
                 };
+                binding.capability_generation += 1;
                 launch.session.set_execution_binding(Some(binding)).unwrap();
             }
             launch
