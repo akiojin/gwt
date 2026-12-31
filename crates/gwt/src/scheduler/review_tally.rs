@@ -33,12 +33,19 @@ pub struct ConditionsMet {
 
 impl AutonomousIssueRecord {
     /// A verdict on `reviewed_sha` arrived. Called before the record takes it.
+    /// A review of one slice of a specification judges none of the conditions.
     pub(super) fn count_review(&mut self, passed: bool, confirmed: Option<Vec<String>>) {
         let again = self.review_attempts.as_ref().is_some_and(|last| {
             last.verdict_failed && self.reviewed_sha.as_ref() == Some(&last.reviewed_sha)
         });
         self.review_tally.sent_back += u32::from(!passed && !again);
         self.review_tally.confirmed = confirmed;
+    }
+
+    /// Whether a review of `required` judges the conditions of the task.
+    pub(super) fn judges_conditions(&self, required: &[String]) -> bool {
+        let snapshot = self.acceptance_snapshot.as_ref();
+        snapshot.is_some_and(|snapshot| required.iter().any(|id| snapshot.ids.contains(id)))
     }
 
     /// Other conditions than the ones that the last review read.
@@ -48,8 +55,12 @@ impl AutonomousIssueRecord {
         }
     }
 
-    /// `None` while one of the two numbers is unknown.
+    /// `None` while one of the two numbers is unknown, also when the conditions
+    /// were changed under the work.
     pub(super) fn conditions_met(&self) -> Option<ConditionsMet> {
+        if self.criteria_change.is_some() {
+            return None;
+        }
         let ids = &self.acceptance_snapshot.as_ref()?.ids;
         let confirmed = self.review_tally.confirmed.as_ref()?;
         (!ids.is_empty()).then(|| ConditionsMet {
@@ -92,6 +103,14 @@ mod tests {
         ["conditions", "sent_back"].map(|field| task[field].clone())
     }
 
+    fn snapshot_with_one_more() -> Option<crate::scheduler_gate::CriteriaChange> {
+        let now = classify_acceptance_criteria(&format!("{CRITERIA}\n- [ ] AC-5: e"));
+        let before = classify_acceptance_criteria(CRITERIA).snapshot();
+        let change = before.change_to(&now, "2026-07-02T01:00:00Z");
+        assert!(change.is_some());
+        change
+    }
+
     #[test]
     fn only_a_review_meets_a_condition_and_a_commit_is_sent_back_once() {
         let mut monitor =
@@ -132,6 +151,15 @@ mod tests {
         let three = verdict(&passed);
         assert_eq!(monitor.apply_review_verdict(7, "three", &three), Some(true));
         assert_eq!(told(&monitor), [json!({"met": 3, "total": 4}), json!(2)]);
+
+        // The review of one slice says nothing about the conditions.
+        let record = monitor.autonomous_record_mut(7);
+        let of = |id: &str| [id.to_string()];
+        assert!(record.judges_conditions(&of("AC-2")) && !record.judges_conditions(&of("T-1")));
+        // Somebody edits the conditions while the agent works.
+        record.criteria_change = snapshot_with_one_more();
+        assert_eq!(told(&monitor), [Value::Null, json!(2)]);
+        monitor.autonomous_record_mut(7).criteria_change = None;
 
         let other = classify_acceptance_criteria("## Acceptance Criteria\n- [ ] AC-1: other");
         monitor.capture_acceptance_snapshot(7, other.snapshot());

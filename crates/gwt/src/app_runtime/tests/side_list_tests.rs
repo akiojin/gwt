@@ -987,6 +987,11 @@ fn a_task_at_work_brings_what_its_picture_shows() {
     reviewer.session_id = Some("reads".into());
     persisted.windows[0].linked_issue_number = Some(42);
     persisted.windows[0].session_id = Some("writes".into());
+    // An earlier try, whose branch still holds commits.
+    let mut earlier = persisted.windows[0].clone();
+    (earlier.id, earlier.session_id) = ("earlier".into(), Some("gave up".into()));
+    earlier.status = WindowProcessStatus::Stopped;
+    persisted.windows.push(earlier);
     persisted.windows.insert(0, reviewer);
     runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
     runtime
@@ -1037,13 +1042,16 @@ fn a_task_at_work_brings_what_its_picture_shows() {
             },
         )
     };
-    runtime.note_agent_roster_response(&context, &[roster(&[("writes", 0), ("reads", 9)])]);
+    runtime.note_agent_roster_response(
+        &context,
+        &[roster(&[("writes", 0), ("reads", 9), ("gave up", 4)])],
+    );
 
     let known = task(&mut runtime);
     assert_eq!(known["labels"], serde_json::json!(["auto-merge"]));
     assert_eq!(
         known["commits"], 0,
-        "none yet is known, and a reviewer has none"
+        "those of the agent at work, and a reviewer has none"
     );
     assert_eq!(
         known["record"],
@@ -1059,6 +1067,15 @@ fn a_task_at_work_brings_what_its_picture_shows() {
 
     runtime.note_agent_roster_response(&context, &[roster(&[("writes", 3)])]);
     assert_eq!(change(&mut runtime).unwrap()["tasks"][0]["commits"], 3);
+    // The change is in, and the scheduler has no more on record of the task.
+    let state = runtime.project_state(&context).unwrap();
+    (state.scheduler_status_cache.borrow_mut().as_mut().unwrap()).autonomous_issues = vec![];
+    let inbox = [42, 43].map(|number| pm_wake_inbox_item(number, gwt::MonitorInboxState::Merged));
+    runtime.replace_knowledge_monitor_snapshot(&context.project_root, &inbox);
+    assert_eq!(
+        task(&mut runtime)["record"],
+        serde_json::json!({"phase": "delivering"})
+    );
     runtime.forget_commits(&context.project_root);
     assert!(change(&mut runtime).unwrap()["tasks"][0]
         .get("commits")

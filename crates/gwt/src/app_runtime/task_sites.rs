@@ -28,6 +28,16 @@ impl TaskSites {
     }
 }
 
+/// A task whose change is in.
+pub(super) fn landed() -> SideTaskRecord {
+    SideTaskRecord {
+        phase: gwt::AutonomousPhase::Delivering,
+        conditions: None,
+        gate_hold: None,
+        review_failure: None,
+    }
+}
+
 /// The part of the scheduler's record that the pictures show.
 pub(super) fn record_of(issue: &gwt::scheduler::AutonomousIssueSummary) -> SideTaskRecord {
     SideTaskRecord {

@@ -53,8 +53,13 @@ struct Look {
     seen: Option<Seen>,
     /// Merged tasks whose Issue was open: they are finished once it is closed.
     open: Vec<u64>,
+    /// How often a house without a name is still looked up. The Issues may be
+    /// read only after the first look, and one may never come.
+    names_awaited: u8,
     town: Option<Arc<Town>>,
 }
+
+const NAME_LOOKS: u8 = 20;
 
 /// What `Look::town` was counted from.
 #[derive(Debug, PartialEq)]
@@ -81,6 +86,7 @@ impl TownLooks {
                 cache: PathBuf::new(),
                 seen: None,
                 open: Vec::new(),
+                names_awaited: 0,
                 town: None,
             });
             match look.again(root, day) {
@@ -102,20 +108,30 @@ impl TownLooks {
 }
 
 impl Look {
+    /// Whether one of the houses still has no name.
+    fn nameless(&self) -> bool {
+        let town = self.town.as_ref();
+        town.is_some_and(|town| town.latest.iter().any(|task| task.title.is_empty()))
+    }
+
     /// Whether the town is another one now.
     fn again(&mut self, project_root: &Path, day: Option<UtcTimestamp>) -> std::io::Result<bool> {
         let stamp =
             std::fs::metadata(&self.file).and_then(|file| Ok((file.len(), file.modified()?)));
         let file = stamp.ok();
         let seen = Some(Seen { file, day });
-        if self.seen == seen && self.open.is_empty() {
+        let settled = self.open.is_empty() && !(self.names_awaited > 0 && self.nameless());
+        if self.seen == seen && settled {
             return Ok(false);
         }
         if self.seen != seen {
             self.cache = issue_cache_root_for_repo_path_or_detached(project_root);
+            self.names_awaited = NAME_LOOKS;
         }
         let is_closed = closed_in(&self.cache);
-        if self.seen == seen && !self.open.iter().any(|number| is_closed(*number)) {
+        let unnamed = self.names_awaited > 0 && self.nameless();
+        self.names_awaited -= u8::from(unnamed);
+        if self.seen == seen && !unnamed && !self.open.iter().any(|number| is_closed(*number)) {
             return Ok(false);
         }
         let open = RefCell::new(Vec::new());
@@ -228,6 +244,15 @@ mod tests {
         assert_eq!(told[0]["labels"], json!(["bug"]));
         assert_eq!(told[1]["title"], "", "nobody knows it");
         assert_eq!(look(&looks, &root), None, "nothing else was finished");
+        // The Issues of the project are read only later.
+        cached(&root, listed[1], json!({"title": "feat: y"}));
+        let town = look(&looks, &root).unwrap().unwrap();
+        assert_eq!(town.latest[1].title, "feat: y");
+        for _ in 0..NAME_LOOKS {
+            assert_eq!(look(&looks, &root), None);
+        }
+        cached(&root, listed[2], json!({"title": "late"}));
+        assert_eq!(look(&looks, &root), None, "it does not look for ever");
     }
 
     #[test]

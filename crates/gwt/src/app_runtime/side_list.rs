@@ -164,6 +164,9 @@ struct RowFacts {
     held: bool,
     /// Something happened to it lately.
     recent: bool,
+    /// The agent whose commits count: one at work before one at rest, and of
+    /// two the later one.
+    counted: Option<(bool, Option<u64>)>,
 }
 
 impl SideList {
@@ -637,7 +640,10 @@ impl AppRuntime {
                         task.agent_id = window.agent_id.clone();
                     }
                     task.started_at_ms = task.started_at_ms.max(started);
-                    task.commits = task.commits.max(own_commits);
+                    let turn = Some((live, started));
+                    if own_commits.is_some() && turn > own.counted {
+                        (task.commits, own.counted) = (own_commits, turn);
+                    }
                     continue;
                 }
                 if let Some(number) = number {
@@ -647,6 +653,7 @@ impl AppRuntime {
                     live,
                     held: false,
                     recent,
+                    counted: own_commits.map(|_| (live, started)),
                 });
                 list.tasks.push(SideTaskView {
                     id: match number {
@@ -702,6 +709,7 @@ impl AppRuntime {
                     live: false,
                     held: state != SideTaskState::Stopped,
                     recent: ended_lately(item),
+                    counted: None,
                 });
                 rows.insert(item.issue.number, list.tasks.len());
                 list.tasks.push(SideTaskView {
@@ -760,6 +768,12 @@ impl AppRuntime {
                 let issue = task.issue_number.and_then(|number| issues.get(&number));
                 if let Some(item) = issue {
                     task.labels.clone_from(&item.issue.labels);
+                    // After the change is in, the scheduler keeps no more of the
+                    // task, while its agent still puts things in order.
+                    use MonitorInboxState::{Merged, Released};
+                    if matches!(item.state, Merged | Released) {
+                        task.record = Some(Box::new(task_sites::landed()));
+                    }
                 }
             }
             let status = state.map(|state| state.scheduler_status_cache.borrow());

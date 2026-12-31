@@ -20096,7 +20096,9 @@ impl SchedulerState {
                 // Use the existing reopen fence without resetting retry history.
                 let retry_record = self.autonomous_records.get(&issue_number).cloned();
                 if self.clear_completion_hold(issue_number) {
-                    if let Some(record) = retry_record {
+                    if let Some(mut record) = retry_record {
+                        // What the reviews said was about what landed.
+                        record.review_tally = Default::default();
                         self.autonomous_records.insert(issue_number, record);
                     }
                 }
@@ -23080,8 +23082,9 @@ impl SchedulerState {
         let findings_only =
             defer_external && outcome == crate::scheduler_review::ReviewGateOutcome::Findings;
         let confirmed = crate::scheduler_review::confirmed_criteria(verdict_raw, &required);
-        self.autonomous_record_mut(issue_number)
-            .count_review(passed, confirmed);
+        let record = self.autonomous_record_mut(issue_number);
+        let confirmed = confirmed.filter(|_| record.judges_conditions(&required));
+        record.count_review(passed, confirmed);
         self.record_review_verdict_with_failures(
             issue_number,
             passed,
