@@ -8,6 +8,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use gwt_core::repo_hash::{linked_worktree_roots, repository_common_dir};
@@ -50,9 +51,12 @@ pub(crate) fn place_of(folder: &Path) -> Option<PathBuf> {
 fn own_place(folder: &Path) -> Option<PathBuf> {
     let folder = dunce::canonicalize(folder).ok()?;
     // Another worktree may be on a disk that is away, so only one that has the
-    // name of this folder is looked at.
+    // name of this folder, or one that Git wrote from another place on, is
+    // looked at.
     let same = |known: &Path| {
-        known.file_name() == folder.file_name()
+        known
+            .file_name()
+            .is_none_or(|name| Some(name) == folder.file_name())
             && dunce::canonicalize(known).is_ok_and(|known| known == folder)
     };
     let common = repository_common_dir(&folder)?;
@@ -68,10 +72,10 @@ fn own_place(folder: &Path) -> Option<PathBuf> {
     // The place speaks for every worktree, so the home may be none of them.
     let holds_home = home.is_some_and(|home| {
         let above = |known: &Path| {
-            home.ancestors().any(|above| {
-                known.file_name() == above.file_name()
-                    && dunce::canonicalize(known).is_ok_and(|known| known == above)
-            })
+            known.file_name().is_none_or(|name| {
+                home.ancestors()
+                    .any(|above| above.file_name() == Some(name))
+            }) && dunce::canonicalize(known).is_ok_and(|known| home.starts_with(known))
         };
         above(&folder)
             || linked_worktree_roots(&common)
@@ -115,10 +119,28 @@ fn leave_mark(folder: &Path) -> io::Result<String> {
     Ok(mark)
 }
 
+/// How often the person said no since gwt started.
+static NOES: Mutex<u64> = Mutex::new(0);
+
+fn count_noes() -> MutexGuard<'static, u64> {
+    NOES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What [`answer`] is given with a yes, taken when the person presses Start.
+pub fn noes_so_far() -> u64 {
+    *count_noes()
+}
+
 /// Keep the person's answer for the repository in `project_root`. A no takes
-/// an earlier yes away.
-pub fn answer(project_root: &Path, trusted: bool) -> io::Result<()> {
+/// an earlier yes away, also one that is still on its way: a yes counts only
+/// while no other answer came after `noes`.
+pub fn answer(project_root: &Path, trusted: bool, noes: u64) -> io::Result<()> {
+    let mut count = count_noes();
+    if trusted && *count != noes {
+        return Err(io::Error::other("it was answered again. Answer once more"));
+    }
     if !trusted {
+        *count += 1;
         let Some(place) = place_of(project_root) else {
             return Ok(());
         };
@@ -199,7 +221,18 @@ pub fn asks(folder: &Path, user_home: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{answer as answer_after, *};
+
+    /// Other tests answer at the same time, so a yes that they overtook is
+    /// given again.
+    fn answer(project_root: &Path, trusted: bool) -> io::Result<()> {
+        loop {
+            match answer_after(project_root, trusted, noes_so_far()) {
+                Err(error) if error.to_string().contains("answered again") => {}
+                done => return done,
+            }
+        }
+    }
 
     fn git(args: &[&str], cwd: &Path) {
         let done = gwt_core::process::hidden_command("git")
@@ -320,6 +353,22 @@ mod tests {
         assert!(answer(&dotfiles, true).is_err());
         fs::write(entry.join("gitdir"), "../../../../else/.git\n").unwrap();
         answer(&dotfiles, true).unwrap();
+        answer(&dotfiles, false).unwrap();
+        let inside = home.join("dotfiles");
+        fs::rename(&dotfiles, &inside).unwrap();
+        fs::write(
+            inside.join(".git/worktrees/home/gitdir"),
+            "../../../../.git\n",
+        )
+        .unwrap();
+        assert!(answer(&inside, true).is_err());
+        // A yes that is overtaken by a no is not kept.
+        fs::remove_dir_all(inside.join(".git/worktrees")).unwrap();
+        let early = noes_so_far();
+        answer(&inside, false).unwrap();
+        assert!(answer_after(&inside, true, early).is_err());
+        assert!(!is_trusted(&inside).unwrap());
+        answer(&inside, true).unwrap();
     }
 
     /// first-run-setup FR-052: a person whose tools all have a yes is not asked.

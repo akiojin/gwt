@@ -2508,7 +2508,7 @@ fn a_tool_is_told_what_the_person_trusted_in_gwt() {
 
     forget();
     nothing_said(&works[0]);
-    gwt::project_trust::answer(&project, true).unwrap();
+    gwt::project_trust::answer(&project, true, gwt::project_trust::noes_so_far()).unwrap();
     for folder in [other.as_path(), &works[1], temp.path()] {
         nothing_said(folder);
     }

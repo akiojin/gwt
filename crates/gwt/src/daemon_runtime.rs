@@ -24,6 +24,8 @@ use crate::cli::hook::{
 };
 
 mod hook_delivery;
+#[cfg(unix)]
+pub(crate) use hook_delivery::move_untold_state;
 pub(crate) use hook_delivery::tell_untold_state;
 pub use hook_delivery::{hook_live_delivery_health, HookLiveDeliveryHealth};
 
