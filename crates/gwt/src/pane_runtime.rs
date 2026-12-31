@@ -136,7 +136,7 @@ const REDRAW_LOOK_INTERVAL: Duration = Duration::from_millis(300);
 /// The least time between two reports while still only that row moves: a status
 /// line that counts or shimmers. That is most of what an agent at work prints,
 /// and every report costs the owner and the GUI a whole screen (Issue #8121).
-/// Anything else is reported as soon as [`REDRAW_LOOK_INTERVAL`] is over.
+/// What else changed by the end of [`REDRAW_LOOK_INTERVAL`] is reported then.
 const REDRAW_REPORT_INTERVAL: Duration = Duration::from_millis(500);
 
 /// The rows that read differently between two screens.
@@ -721,11 +721,10 @@ mod tests {
         assert!(REDRAW_LOOK_INTERVAL < REDRAW_REPORT_INTERVAL);
     }
 
-    /// A status line that keeps moving is reported at the longer interval, and
-    /// a line of text beside it doesn't wait for that.
+    /// A status line that keeps moving is reported at the longer interval.
     #[cfg(unix)]
     #[test]
-    fn text_beside_a_moving_status_line_does_not_wait_for_it() {
+    fn a_moving_status_line_is_reported_less_often_and_loses_no_text() {
         let script = "tick() { i=0; while [ $i -lt 300 ]; do printf \"\\r%s\" $i; sleep 0.01; \
                       i=$((i+1)); done; }; tick; printf '\\n\\ntext\\033[2A'; tick";
         let pane = Arc::new(Mutex::new(
