@@ -2,7 +2,7 @@
 id: work-stall-elimination
 title: 作業停滞の撲滅 — GUI 負荷とバックエンドの待ち・timeout を性能問題として扱う
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -69,7 +69,7 @@ tick 内共有と反復コストの削減:
 - **FR-016**: 複数 root でも、同一 sessions directory の global sidecar 走査・OS snapshot は Monitor tick ごとに一度だけ取得する。root ごとの repo hash／project root scope、live／uncertain／orphan-child 判定、duplicate-stop 直前の fresh authority 再検証は保持する（子 Issue #5489。PR #5507／#5552 で配送）。
 - **FR-017**: 同じ mtime と size の prefs は process 内の parse 結果を再利用し、変更・削除・破損を検知する。ロック下の mutation は最新世代を使い、atomic save、破損復旧、authority fence を維持する。runtime census の counts/windows が同じなら observed_at だけを永続化しない。terminal convergence は 1 回の tick で同一 prefs path を 1 回だけ読み、失敗も tick 内で共有する（子 Issue #5499。PR #5508 で配送）。
 - **FR-018**: capacity sampler は 5 秒 tick 内の open project 群をまとめ、machine sample・target 走査予算・snapshot 書込を 1 回にする。sidecar 全読取後の 1 回の全 PID snapshot を CPU/exe 計測・parent PID 証拠・Session inventory で共有する。capacity 実値と Manual/Auto 実効 limit が同じなら Monitor status を broadcast しない（子 Issue #5500）。
-- **FR-019**: PTY 生 bytes と stream seq は即時転送し、preview・approval/trust/quota/API error の画面検出と daemon output は 150ms 単位で集約する。publish worker は tokio runtime と project ごとの認証済み connection/endpoint を再利用し、失敗時は破棄して次回既存の authority resolver で再接続する（子 Issue #5501）。
+- **FR-019**: PTY 生 bytes と stream seq は即時転送し、preview・approval/trust/quota/API error の画面検出と daemon output は 150ms 単位で集約する。gwtd が持つ席の preview は、どの画面も描かないので、3 秒に 1 回までにする。publish worker は tokio runtime と project ごとの認証済み connection/endpoint を再利用し、失敗時は破棄して次回既存の authority resolver で再接続する（子 Issue #5501）。
 - **FR-020**: 表示中 PM Reports の unchanged poll では observe_sessions と report/prefs/escalation の全量再読込を省く。入力変更・peer 期限・status stale・PR cache 鮮度・Session 終了を無効化要因として維持し、新しい client/session へは初回値を返す。同じ表示内容は再送しない（子 Issue #5502。PR #5520 で配送）。
 - **FR-021**: usage の収集全体を blocking pool 上で実行し、async worker を同期 I/O／JSON 解析で占有しない。Codex rollout／Claude transcript は size・offset・更新時刻・identity と集計結果を poll 間で保持し、追記部分だけを読む。未変更は本文読取ゼロ、切詰め・置換・同サイズ書換・削除は再集計または欠損を返す（子 Issue #5503）。
 - **FR-022**: 時計は表示中だけ秒境界 timer で更新し、pane 終了は event 駆動で検知する。入力／kill／output drain／exit receipt を保持する（子 Issue #5504。PR #5519 で配送確定）。
@@ -150,3 +150,4 @@ GUI 応答性:
 
 - v1 r1（2026-12-04）: 初版。Issue #5390（コメント格納型 SPEC、3部構成）から転記。原典 FR-5542-1／2・FR-5597・FR-7331-1 を FR-036／FR-038／FR-027 へ対応づけ、FR 番号のなかった各子の規範内容に FR-001〜FR-052 の残りを付番した。原典 AC-1〜AC-3 を AC-001〜AC-003 へ、pr.list slice の AC-PRLIST-1〜6 を AC-004〜AC-009 へ対応づけた。
 - v2 r1（2026-12-27、#8918）：意味変更。50ms 以下の handler の回数と累積時間を、1 分に 1 行でまとめて残すことを足した（FR-053・AC-010）。FR-031 は変えていない。
+- v3 r1（2026-12-31、#8121）：意味変更。gwtd が持つ席の preview を、150ms ごとから 3 秒に 1 回までにした（FR-019）。どの画面も描かないのに、出力のたびに GUI と画面を起こしていたため。
