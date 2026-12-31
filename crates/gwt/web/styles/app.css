@@ -2970,6 +2970,11 @@ a.wizard-button:not([hidden]) {
   background: var(--color-surface-elevated);
 }
 
+.settings-inline-form > ul {
+  flex-basis: 100%;
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
 :is(.settings-inline-form, .settings-value, .settings-row-control > *)[hidden] {
   display: none;
 }

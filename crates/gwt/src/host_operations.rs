@@ -665,6 +665,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SaveStartNote",
         "Write the note on the task's screen in gwt, under Note for the agent. What the PM wants the agent to know goes into the Issue.",
     ),
+    (
+        "ProjectOnGithub",
+        "Put a project that is only on this computer on GitHub in the project's settings, under Place. The user sees what is sent first.",
+    ),
     ("SignInPoolAccount", SIGN_IN),
     (
         "StandingInstructions",

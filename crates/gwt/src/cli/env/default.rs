@@ -784,13 +784,13 @@ impl CliEnv for DefaultCliEnv {
     }
 
     fn github_repository(&self) -> io::Result<(String, String)> {
-        let identity = gwt_core::repo_hash::detect_repo_identity(&self.repo_path)
+        let origin = gwt_core::repo_hash::origin_hash(&self.repo_path)
             .ok_or_else(|| io::Error::other("project repository identity is unavailable"))?;
         let expected = gwt_core::repo_hash::compute_repo_hash(&format!(
             "https://github.com/{}/{}",
             self.owner, self.repo
         ));
-        if identity.hash != expected {
+        if origin != expected {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied,"PM settings operations require the project's canonical GitHub repository; repository overrides cannot select another target"));
         }
         Ok((self.owner.clone(), self.repo.clone()))

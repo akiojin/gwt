@@ -357,6 +357,70 @@ impl AppRuntime {
         }
     }
 
+    /// Where the project is kept, what would go to GitHub, and putting it there
+    /// (workspace-initialization FR-074 and FR-075). Git and GitHub answer
+    /// beside the event loop.
+    pub(super) fn project_on_github_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        look: bool,
+        send: Option<gwt::first_record::SendProject>,
+    ) -> Vec<OutboundEvent> {
+        use gwt::{first_record, setup_checks};
+
+        /// A project can be large, and its first way out slow.
+        const SENDING: std::time::Duration = std::time::Duration::from_secs(600);
+        let config = self.profile_config_path();
+        let (root, client) = (context.project_root.clone(), client_id.clone());
+        let proxy = self.proxy.for_project(context.clone());
+        let key = context.project_key.clone();
+        let started = self.blocking_tasks.try_spawn(move || {
+            let sent = send.is_some();
+            let answer = || {
+                if !look && send.is_none() {
+                    return Ok(None);
+                }
+                let home = gwt_config::home::user_home()
+                    .ok_or("Could not find your home folder. Check the HOME setting.")?;
+                let probe = setup_checks::host_probe_within(&config?, &home, SENDING)?;
+                match send {
+                    Some(send) => first_record::put_project_on_github(&root, &send, probe.as_ref())
+                        .map(|()| None),
+                    None => first_record::look_at_project(&root, probe.as_ref()).map(Some),
+                }
+            };
+            let (record, error) = match answer() {
+                Ok(record) => (record, None),
+                Err(error) => (None, Some(error)),
+            };
+            let event = BackendEvent::ProjectOnGithub {
+                address: first_record::address(&root),
+                unsent: first_record::is_unsent(&root),
+                sending: first_record::is_being_sent(&root),
+                record,
+                error,
+            };
+            proxy.send(UserEvent::Dispatch(vec![match sent {
+                true => OutboundEvent::project(key, event),
+                false => OutboundEvent::reply(client, event),
+            }]));
+        });
+        match started {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::ProjectOnGithub {
+                    address: None,
+                    unsent: false,
+                    sending: false,
+                    record: None,
+                    error: Some(error.to_string()),
+                },
+            )],
+        }
+    }
+
     fn save_project_mark(
         &mut self,
         key: &str,

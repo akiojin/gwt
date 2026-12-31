@@ -352,3 +352,246 @@ fn a_project_only_on_this_computer_takes_the_layout_of_gwt() {
     );
     assert_eq!(said(&work, &["status", "--porcelain"]), "");
 }
+
+fn sent(look: &ProjectRecord, name: &str) -> SendProject {
+    SendProject {
+        name: name.to_owned(),
+        commit: look.commit.clone(),
+        branch: look.branch.clone(),
+    }
+}
+
+/// workspace-initialization FR-074 and FR-075: the project goes to GitHub with
+/// its records, and what gwt remembers of it stays at the same key.
+#[test]
+fn a_project_only_on_this_computer_goes_to_github_later_and_keeps_its_key() {
+    let root = tempfile::tempdir().unwrap();
+    let place = dunce::canonicalize(root.path()).unwrap();
+    let github = place.join("github.git");
+    said(&place, &["init", "-q", "--bare", "github.git"]);
+    let private = r#"{"full_name":"person/notes","private":true}"#;
+    let (probe, asked) = computer(Ok(private), Some(github.clone()));
+    let folder = place.join("notes");
+    put(&folder, "notes.md", "hello");
+    let token = format!("token = \"ghp{}\"", "_0123456789abcdefghijABCDEFGHIJ012345");
+    put(&folder, "config.toml", &token);
+    start(&folder, None, probe.as_ref()).unwrap();
+    // Work after the first record took in what it had left out, and more.
+    let commit = |message: &str| {
+        run(
+            probe.as_ref(),
+            "git",
+            &["-C", folder.to_str().unwrap(), "commit", "-qam", message],
+        )
+        .unwrap();
+    };
+    put(&folder, "keys/id_rsa", "gone since");
+    said(&folder, &["add", "-f", "config.toml", "keys/id_rsa"]);
+    commit("take them in");
+    said(&folder, &["rm", "-q", "keys/id_rsa"]);
+    commit("take one out");
+    let key = gwt_core::paths::project_scope_hash(&folder);
+    assert_eq!(address(&folder), None);
+
+    let look = look_at_project(&folder, probe.as_ref()).unwrap();
+    let doubtful: Vec<_> = look
+        .doubtful
+        .iter()
+        .map(|file| (file.path.as_str(), file.why))
+        .collect();
+    assert_eq!((look.files, &look.refused), (2, &None));
+    assert_eq!(
+        doubtful,
+        [
+            ("config.toml", LeftOutReason::Secret),
+            ("keys/id_rsa", LeftOutReason::Secret)
+        ]
+    );
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "looking asks GitHub nothing"
+    );
+    assert_eq!(address(&folder), None);
+
+    // Work goes on after the look: what was not seen does not go.
+    run(
+        probe.as_ref(),
+        "git",
+        &[
+            "-C",
+            folder.to_str().unwrap(),
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "not seen",
+        ],
+    )
+    .unwrap();
+    let put = |look: &ProjectRecord, name: &str| {
+        put_project_on_github(&folder, &sent(look, name), probe.as_ref())
+    };
+    let unseen = ProjectRecord::default();
+    assert!(put(&unseen, "notes").is_err());
+    assert!(asked.lock().unwrap().is_empty());
+
+    // GitHub cannot be reached for the files at first.
+    let away = place.join("away.git");
+    fs::rename(&github, &away).unwrap();
+    let error = put(&look, "notes").unwrap_err();
+    assert!(error.contains("could not be sent"), "{error}");
+    let origin = "https://github.com/person/notes.git";
+    assert_eq!(address(&folder).as_deref(), Some(origin));
+    assert!(is_unsent(&folder));
+    assert_eq!(gwt_core::paths::project_scope_hash(&folder), key);
+
+    // One at a time. Another try sends them and makes no second repository,
+    // and nothing else goes whatever Git is set to do.
+    fs::rename(&away, &github).unwrap();
+    sending().push(folder.clone());
+    assert!(put(&look, "").is_err());
+    sending().retain(|sent| sent != &folder);
+    let tag = ["tag", "-a", "mine", "-m", "mine", look.commit.as_str()];
+    run(
+        probe.as_ref(),
+        "git",
+        &[&["-C", folder.to_str().unwrap()], &tag[..]].concat(),
+    )
+    .unwrap();
+    said(&folder, &["config", "push.followTags", "true"]);
+    put(&look, "").unwrap();
+    assert_eq!(said(&github, &["tag"]), "");
+    assert!(!is_unsent(&folder));
+    assert_eq!(address(&folder).as_deref(), Some(origin));
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.iter().filter(|line| line.contains("POST")).count(), 1);
+    drop(asked);
+    assert_eq!(said(&github, &["rev-parse", &look.branch]), look.commit);
+    assert_ne!(said(&folder, &["rev-parse", "HEAD"]), look.commit);
+    assert_eq!(
+        gwt_core::repo_hash::origin_hash(&folder),
+        Some(gwt_core::repo_hash::compute_repo_hash(origin))
+    );
+    let task = place.join("a-task");
+    let add = [
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "work/1",
+        task.to_str().unwrap(),
+    ];
+    said(&folder, &add);
+    assert_eq!(
+        gwt_core::paths::project_scope_hash(&task),
+        key,
+        "its tasks too"
+    );
+    let again = put(&look, "notes").unwrap_err();
+    assert!(again.contains("already has a repository"), "{again}");
+}
+
+/// The layout gwt works in: a bare repository in the project's folder.
+#[test]
+fn a_project_in_the_layout_of_gwt_keeps_its_key_too() {
+    let root = tempfile::tempdir().unwrap();
+    let place = dunce::canonicalize(root.path()).unwrap();
+    let github = place.join("github.git");
+    said(&place, &["init", "-q", "--bare", "github.git"]);
+    let private = r#"{"full_name":"person/notes","private":true}"#;
+    let (probe, _) = computer(Ok(private), Some(github.clone()));
+    let folder = place.join("notes");
+    put(&folder, "notes.md", "hello");
+    start(&folder, None, probe.as_ref()).unwrap();
+    crate::migration::execute_migration(&folder, Default::default(), |_, _| {}).unwrap();
+    let key = gwt_core::paths::project_scope_hash(&folder);
+    let bare = repository_of(&folder).unwrap();
+    // A tag with the name of the branch does not change where that goes.
+    let branch = said(&bare, &["symbolic-ref", "--short", "HEAD"]);
+    said(&bare, &["tag", &branch]);
+    let look = look_at_project(&folder, probe.as_ref()).unwrap();
+    assert_eq!((look.files, &look.branch), (1, &branch));
+    let to = format!("refs/heads/{branch}");
+    put_project_on_github(&folder, &sent(&look, "notes"), probe.as_ref()).unwrap();
+    assert_eq!(said(&github, &["rev-parse", &to]), look.commit);
+    assert_eq!(gwt_core::paths::project_scope_hash(&folder), key);
+
+    // Neither do other repositories beside it.
+    let there = address(&folder);
+    said(&folder, &["init", "-q", "--bare", "a-new-one.git"]);
+    let from = bare.to_str().unwrap();
+    said(&folder, &["clone", "-q", "--bare", from, "a-copy.git"]);
+    said(
+        &folder.join("a-copy.git"),
+        &["remote", "set-url", "origin", there.as_deref().unwrap()],
+    );
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(gwt_core::paths::project_scope_hash(&folder), key);
+    assert_eq!((address(&folder), is_unsent(&folder)), (there, false));
+}
+
+/// What GitHub would refuse is told before anything is made there, and a name
+/// that is taken leaves the project as it was.
+#[test]
+fn a_project_that_github_cannot_take_stays_only_on_this_computer() {
+    let root = tempfile::tempdir().unwrap();
+    let place = dunce::canonicalize(root.path()).unwrap();
+    let folder = place.join("notes");
+    put(&folder, "notes.md", "hello");
+    let (probe, _) = computer(Err("name already exists on this account"), None);
+    start(&folder, None, probe.as_ref()).unwrap();
+    let look = look_at_project(&folder, probe.as_ref()).unwrap();
+    let taken = put_project_on_github(&folder, &sent(&look, "notes"), probe.as_ref()).unwrap_err();
+    assert!(taken.contains("Choose another name"), "{taken}");
+    assert!(address(&folder).is_none() && !is_unsent(&folder) && !is_being_sent(&folder));
+
+    let commit = |message: &str| {
+        said(&folder, &["add", "-A"]);
+        run(
+            probe.as_ref(),
+            "git",
+            &["-C", folder.to_str().unwrap(), "commit", "-qm", message],
+        )
+        .unwrap();
+    };
+    put(
+        &folder,
+        ".gitattributes",
+        "*.psd filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    commit("large files elsewhere");
+    let refused = look_at_project(&folder, probe.as_ref()).unwrap().refused;
+    assert!(refused.unwrap().contains("Git LFS"));
+
+    // Git LFS counts when only an earlier record used it, and the size first.
+    fs::remove_file(folder.join(".gitattributes")).unwrap();
+    commit("no large files elsewhere");
+    let refused = look_at_project(&folder, probe.as_ref()).unwrap().refused;
+    assert!(refused.unwrap().contains("Git LFS"));
+    let film = fs::File::create(folder.join("映画 1.mov")).unwrap();
+    film.set_len(104_857_601).unwrap();
+    commit("a film");
+    fs::remove_file(folder.join("映画 1.mov")).unwrap();
+    commit("no film");
+    let refused = look_at_project(&folder, probe.as_ref()).unwrap().refused;
+    assert!(
+        refused
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("映画 1.mov is over 100 MB"),
+        "{refused:?}"
+    );
+
+    let part = place.join("part");
+    let whole = format!("file://{}", folder.display());
+    said(&place, &["clone", "-q", "--depth", "1", &whole, "part"]);
+    let refused = look_at_project(&part, probe.as_ref()).unwrap().refused;
+    assert!(refused.unwrap().contains("Only the newest part"));
+
+    said(&folder, &["checkout", "-q", "--detach"]);
+    let nowhere = look_at_project(&folder, probe.as_ref()).unwrap_err();
+    assert!(nowhere.contains("not on a branch"), "{nowhere}");
+    said(&folder, &["checkout", "-q", "--orphan", "empty"]);
+    let nothing = look_at_project(&folder, probe.as_ref()).unwrap_err();
+    assert!(nothing.contains("on the branch empty yet"), "{nothing}");
+}

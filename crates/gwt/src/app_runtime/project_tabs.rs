@@ -242,14 +242,22 @@ impl ProjectsHere {
     }
 }
 
+/// Marks the repositories that are projects here. A project can be kept under a
+/// key from before it had an address, so its origin counts too.
 fn with_projects_here(
     mut repositories: Vec<gwt::GitHubRepositorySearchResultView>,
     projects: ProjectsHere,
 ) -> Vec<gwt::GitHubRepositorySearchResultView> {
-    let here = projects.all().collect::<Vec<_>>();
+    let here = projects
+        .all()
+        .map(|(path, key, open)| (gwt_core::repo_hash::origin_hash(&path), key, open))
+        .collect::<Vec<_>>();
     for repository in &mut repositories {
-        let key = gwt_core::repo_hash::compute_repo_hash(&repository.url);
-        if let Some((.., open)) = here.iter().find(|(_, project, _)| *project == key) {
+        let wanted = gwt_core::repo_hash::compute_repo_hash(&repository.url);
+        if let Some((_, key, open)) = here
+            .iter()
+            .find(|(origin, key, _)| *key == wanted || origin.as_ref() == Some(&wanted))
+        {
             repository.project_key = Some(key.to_string());
             repository.open = *open;
         }
@@ -697,8 +705,11 @@ impl AppRuntime {
             // before clone creates directories or starts Git, off the tao thread.
             let existing_project_key = projects
                 .all()
-                .map(|(_, key, _)| key)
-                .find(|key| key == &project_key);
+                .find(|(path, key, _)| {
+                    *key == project_key
+                        || gwt_core::repo_hash::origin_hash(path).as_ref() == Some(&project_key)
+                })
+                .map(|(_, key, _)| key);
             if let Some(existing_project_key) = existing_project_key {
                 proxy.send(UserEvent::CloneProjectError {
                     client_id: worker_client_id,
@@ -716,8 +727,8 @@ impl AppRuntime {
                 let Ok(there) = gwt_git::derive_github_project_clone_target(&url, &parent) else {
                     return;
                 };
-                let same = gwt_core::repo_hash::detect_repo_identity(&there.workspace_home)
-                    .is_some_and(|found| found.hash == gwt_core::repo_hash::compute_repo_hash(&url));
+                let same = gwt_core::repo_hash::origin_hash(&there.workspace_home)
+                    == Some(gwt_core::repo_hash::compute_repo_hash(&url));
                 if same {
                     if let Err(error) = choices.save_trust(&there.workspace_home, false, noes) {
                         tracing::warn!(%error, "an earlier answer could not be taken back");
@@ -1853,5 +1864,28 @@ mod first_order_tests {
             .map(|repository| (repository.project_key.is_some(), repository.open))
             .collect::<Vec<_>>();
         assert_eq!(marks, [(true, true), (true, false), (false, false)]);
+
+        // A project that got its address later is found by it too.
+        let kept = tempfile::tempdir().unwrap();
+        let git = |arguments: &[&str]| {
+            assert!(gwt_core::process::hidden_command("git")
+                .arg("-C")
+                .arg(kept.path())
+                .args(arguments)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://github.com/me/other"]);
+        let own = gwt_core::repo_hash::compute_repo_hash("its own");
+        let found = with_projects_here(
+            parse_github_repository_search_results(list).unwrap(),
+            ProjectsHere {
+                open: vec![(kept.path().to_path_buf(), own.clone())],
+                recent: Vec::new(),
+            },
+        );
+        assert_eq!(found[2].project_key, Some(own.to_string()));
     }
 }

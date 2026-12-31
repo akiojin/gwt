@@ -466,6 +466,58 @@ test("the branch changes are merged into can be chosen, and a refusal keeps what
   assert.deepEqual(sent.at(-1), { kind: "set_project_base_branch", branch: null });
 });
 
+// workspace-initialization FR-074 and FR-075.
+test("a project that is only on this computer shows what goes to GitHub before it is sent", async () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  openTab(body, "issues");
+  const asked = () => sent.filter(message => message.kind === "project_on_github");
+  const row = () => body.querySelector("[data-project-github]"), button = () => row().querySelector("[data-project-github-look]"), form = () => row().querySelector("form");
+  const answer = async event => { surface.applyProjectOnGithub(event); await settle(); };
+  assert.deepEqual(asked(), [{ kind: "project_on_github" }]);
+  assert.equal(row(), null, "nothing is offered before the answer");
+  await answer({});
+  assert.match(row().textContent, /only on this computer/);
+  assert.equal(form(), null);
+  button().click(); await settle();
+  assert.deepEqual(asked().at(-1), { kind: "project_on_github", look: true });
+  assert.equal(button().disabled, true);
+  await answer({ record: { commit: "c1", branch: "main", files: 2, refused: "film.mov is over 100 MB." } });
+  assert.equal(form(), null, "nothing is made for what GitHub refuses");
+  assert.match(row().textContent, /film\.mov is over 100 MB/);
+  const record = { commit: "c2", branch: "main", files: 2, doubtful: [{ path: "config.toml", why: "secret" }], more_doubtful: 1 };
+  await answer({ record });
+  assert.match(row().textContent, /2 files go there from the branch main/);
+  assert.deepEqual([...row().querySelectorAll("li")].map(item => item.textContent), ["config.toml · It may hold a password or a key", "1 more file"]);
+  assert.equal(form().querySelector("input").value, "A", "the folder's name");
+  const submit = async () => {
+    form().dispatchEvent(new (body.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+    await settle();
+  };
+  assert.equal(form().querySelector("button").textContent, "Create and send them too");
+  await submit();
+  const send = { name: "A", commit: "c2", branch: "main" };
+  assert.deepEqual(asked().at(-1), { kind: "project_on_github", send });
+  const count = asked().length;
+  await submit();
+  assert.equal(asked().length, count, "one press sends once");
+  await answer({ error: "GitHub already has a repository of yours named A. Choose another name." });
+  assert.match(row().querySelector("[role=status]").textContent, /Choose another name/);
+  assert.equal(form().querySelector("input").value, "A", "the name can be put right");
+  const address = "https://github.com/person/gwt.git";
+  await answer({ address, unsent: true, error: "The files could not be sent." });
+  assert.equal(row().dataset.projectGithub, "unsent");
+  assert.equal(form().querySelector("input"), null, "it has its name");
+  assert.equal(row().querySelector("code").textContent, "person/gwt", "and where it goes shows");
+  await submit();
+  assert.deepEqual(asked().at(-1), { kind: "project_on_github", send });
+  await answer({ address, unsent: true, sending: true });
+  assert.equal(button().textContent, "Sending…", "a page that opens meanwhile waits too");
+  await answer({ address });
+  assert.equal(row().querySelector("code").textContent, "person/gwt");
+  assert.match(row().textContent, /open it again/);
+});
+
 test("a project's mark can be chosen, may not be another project's, and can go back to automatic", async () => {
   const mine = { key: "a", name: "gwt", icon: "GW", wideIcon: true, ownIcon: false, current: true };
   const sideStore = createUiStateStore({ projects: [mine, { key: "b", name: "game", icon: "GA", wideIcon: true, ownIcon: false, current: false }] });

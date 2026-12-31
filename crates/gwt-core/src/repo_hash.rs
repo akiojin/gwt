@@ -245,7 +245,7 @@ pub struct RepoIdentityMemo {
     resolutions: RefCell<HashMap<PathBuf, RepoIdentityResolution>>,
     stamps: RefCell<HashMap<PathBuf, io::Result<IdentityStamp>>>,
     canonical_paths: RefCell<HashMap<PathBuf, PathBuf>>,
-    origins: RefCell<HashMap<ConfigFile, Option<String>>>,
+    origins: RefCell<HashMap<ConfigFile, Option<Origin>>>,
     environment: [Option<OsString>; 4],
 }
 
@@ -455,6 +455,11 @@ fn resolve_repo_identity_uncached(repo_root: &Path) -> RepoIdentityResolution {
         .iter()
         .all(|candidate| candidate.normalized_origin == first.normalized_origin)
     {
+        // A copy beside it does not know the key that the project kept.
+        let own = compute_repo_hash(&first.normalized_origin);
+        let first = (candidates.iter())
+            .find(|candidate| candidate.hash != own)
+            .unwrap_or(first);
         let identity = RepoIdentity {
             hash: first.hash.clone(),
             source: RepoIdentitySource::NestedBareRepository(first.path.clone()),
@@ -640,17 +645,14 @@ thread_local! {
 fn repository_identity_candidate_uncached(repo_root: &Path) -> Option<RepoIdentityCandidate> {
     #[cfg(test)]
     CANDIDATE_RESOLUTIONS.with(|count| count.set(count.get() + 1));
-    let origin = origin_url_from_git_config(repo_root)?;
-    if origin.is_empty() {
-        return None;
-    }
-    let normalized_origin = normalize_origin_url(&origin);
+    let origin = origin_from_git_config(repo_root)?;
+    let normalized_origin = normalize_origin_url(&origin.url);
     if normalized_origin.is_empty() {
         return None;
     }
     Some(RepoIdentityCandidate {
         path: repo_root.to_path_buf(),
-        hash: compute_repo_hash(&normalized_origin),
+        hash: (origin.kept_key).unwrap_or_else(|| compute_repo_hash(&normalized_origin)),
         normalized_origin,
     })
 }
@@ -826,7 +828,7 @@ pub fn configured_origin_url(repo_root: &Path) -> Option<String> {
         .map(|config| count_origin_urls_in_git_config(config))
         .sum::<usize>();
     (declared == 1)
-        .then(|| origin_url_from_git_config(repo_root))
+        .then(|| origin_from_git_config(repo_root).map(|origin| origin.url))
         .flatten()
 }
 
@@ -874,7 +876,35 @@ fn count_origin_urls_in_git_config(config: &str) -> usize {
     count
 }
 
-fn origin_url_from_git_config(repo_root: &Path) -> Option<String> {
+/// Git's setting that keeps the key a project had before it got an `origin`
+/// (project-data-directory FR-034), as [`kept_key`] writes it.
+pub const KEPT_KEY_SETTING: &str = "gwt.projectKey";
+
+/// `key` for a project whose `origin` becomes `origin`. It counts for that
+/// origin only: a copy of the folder that goes elsewhere is another project.
+pub fn kept_key(key: &ProjectKey, origin: &str) -> String {
+    format!("{key} {}", compute_repo_hash(origin))
+}
+
+/// Which repository this is for every computer: the key that its `origin`
+/// gives. The [`ProjectKey`] of a project can be another one, kept from before
+/// it had an origin, and is only for this computer.
+pub fn origin_hash(repo_root: &Path) -> Option<RepoHash> {
+    let origin = match detect_repo_identity(repo_root)?.source {
+        RepoIdentitySource::Origin => origin_from_git_config(repo_root),
+        RepoIdentitySource::NestedBareRepository(bare) => origin_from_git_config(&bare),
+    };
+    origin.map(|origin| compute_repo_hash(&origin.url))
+}
+
+/// What the Git configuration of a repository says about where it came from.
+#[derive(Clone)]
+struct Origin {
+    url: String,
+    kept_key: Option<RepoHash>,
+}
+
+fn origin_from_git_config(repo_root: &Path) -> Option<Origin> {
     let git_dir = resolve_git_dir(repo_root)?;
     let config = resolve_common_git_dir(&git_dir).join("config");
     let Some(memo) = IDENTITY_MEMO.with_borrow(Clone::clone) else {
@@ -898,7 +928,7 @@ fn origin_url_from_git_config(repo_root: &Path) -> Option<String> {
 /// The origin, and whether every worktree that shares `config` has the same.
 /// Issue #8631: gwt asks for hundreds of them at a time, and each branch that is
 /// made changes the file.
-fn read_origin_url(config: &Path, repo_root: &Path, git_dir: &Path) -> (Option<String>, bool) {
+fn read_origin_url(config: &Path, repo_root: &Path, git_dir: &Path) -> (Option<Origin>, bool) {
     #[cfg(test)]
     CONFIG_READS.with(|count| count.set(count.get() + 1));
     let local_configs = read_git_config_chain(config, repo_root, git_dir, &mut HashSet::new(), 0);
@@ -907,8 +937,20 @@ fn read_origin_url(config: &Path, repo_root: &Path, git_dir: &Path) -> (Option<S
     let origin = parse_origin_url_from_git_configs(&local_configs).map(|url| {
         let mut rewrite_configs = read_user_git_config_contents(repo_root, git_dir);
         for_all &= !has_section(&rewrite_configs, "includeif");
+        let kept = (local_configs.iter().rev())
+            .find_map(|config| git_config_value(config, "gwt", "projectkey"));
         rewrite_configs.extend(local_configs);
-        apply_url_instead_of_rewrite(&url, &url_rewrite_rules_from_configs(&rewrite_configs))
+        // A person can have Git reach the same address in another way.
+        let plain = compute_repo_hash(&url);
+        let url =
+            apply_url_instead_of_rewrite(&url, &url_rewrite_rules_from_configs(&rewrite_configs));
+        let kept_key = kept.and_then(|kept| {
+            let (key, origin) = kept.split_once(' ')?;
+            (origin == plain.as_str() || origin == compute_repo_hash(&url).as_str())
+                .then_some(())?;
+            ProjectKey::parse(key).ok()
+        });
+        Origin { url, kept_key }
     });
     (origin, for_all)
 }
@@ -927,6 +969,16 @@ fn has_section(configs: &[String], begins: &str) -> bool {
 pub fn repository_local_origin(repo_root: &Path) -> Option<String> {
     let common = repository_common_dir(repo_root)?;
     parse_origin_url_from_git_config(&fs::read_to_string(common.join("config")).ok()?)
+}
+
+/// What gwt keeps under `[gwt]` in a repository's own Git configuration.
+pub fn repository_setting(repo_root: &Path, name: &str) -> Option<String> {
+    let common = repository_common_dir(repo_root)?;
+    git_config_value(
+        &fs::read_to_string(common.join("config")).ok()?,
+        "gwt",
+        name,
+    )
 }
 
 /// Git directory of a worktree or bare repository, read from the filesystem
@@ -1160,6 +1212,22 @@ fn parse_origin_url_from_git_configs(configs: &[String]) -> Option<String> {
         .iter()
         .filter_map(|config| parse_origin_url_from_git_config(config))
         .next_back()
+}
+
+/// The last value of `name` in a section without a name of its own.
+fn git_config_value(config: &str, section: &str, name: &str) -> Option<String> {
+    let mut in_section = false;
+    let mut found = None;
+    for line in config.lines().map(str::trim) {
+        if let Some(begins) = git_config_section(line) {
+            in_section = begins.trim().eq_ignore_ascii_case(section);
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| in_section) {
+            if key.trim().eq_ignore_ascii_case(name) {
+                found = Some(clean_git_config_value(value).to_owned());
+            }
+        }
+    }
+    found
 }
 
 fn parse_origin_url_from_git_config(config: &str) -> Option<String> {
@@ -1642,6 +1710,44 @@ mod tests {
             actual.as_str(),
             compute_repo_hash("https://github.com/example/project.git").as_str()
         );
+    }
+
+    /// project-data-directory FR-034 (AC-022).
+    #[test]
+    fn a_key_kept_from_before_the_origin_goes_on_and_a_broken_one_does_not_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        init_git_repo(&repo);
+        let set = |args: &[&str]| {
+            let run = crate::process::hidden_command("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap();
+            assert!(run.success());
+        };
+        let before = compute_path_hash(&repo);
+        let origin = "https://github.com/example/kept.git";
+        let keep = |value: &str| set(&["config", KEPT_KEY_SETTING, value]);
+        keep(&kept_key(&before, origin));
+        assert_eq!(detect_repo_hash(&repo), None, "only an origin asks for it");
+        add_origin(&repo, origin);
+        assert_eq!(detect_repo_hash(&repo), Some(before.clone()));
+        assert_eq!(configured_origin_url(&repo).as_deref(), Some(origin));
+        assert_eq!(origin_hash(&repo), Some(compute_repo_hash(origin)));
+
+        let alias = "url.git@github.com-mine:.insteadOf";
+        set(&["config", alias, "https://github.com/"]);
+        assert_eq!(detect_repo_hash(&repo), Some(before));
+        set(&["config", "--unset", alias]);
+
+        // A copy that goes to another place is another project.
+        let other = "https://github.com/example/other.git";
+        set(&["remote", "set-url", "origin", other]);
+        assert_eq!(detect_repo_hash(&repo), Some(compute_repo_hash(other)));
+        set(&["remote", "set-url", "origin", origin]);
+        keep(&format!("../../elsewhere {}", compute_repo_hash(origin)));
+        assert_eq!(detect_repo_hash(&repo), Some(compute_repo_hash(origin)));
     }
 
     #[test]

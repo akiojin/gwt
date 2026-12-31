@@ -285,7 +285,12 @@ fn project_dir(project_root: &Path) -> PathBuf {
     gwt_core::pm_peer::project_dir(project_root)
 }
 
+/// The name of the project in what the computers tell each other. Each of them
+/// can keep it under a key of its own, so its origin names it.
 fn project_key(project_root: &Path) -> String {
+    if let Some(origin) = gwt_core::repo_hash::origin_hash(project_root) {
+        return origin.to_string();
+    }
     project_dir(project_root)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())

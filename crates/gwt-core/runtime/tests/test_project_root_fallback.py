@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -75,6 +76,26 @@ class DeriveHashesFromProjectRootTests(unittest.TestCase):
                 str(root.resolve()).encode("utf-8")
             ).hexdigest()[:16]
             self.assertEqual(derived["worktree_hash"], expected_wt)
+
+    def test_keeps_the_key_from_before_the_origin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*arguments):
+                subprocess.run(["git", "-C", tmp, *arguments], check=True)
+
+            git("init", "-q")
+            url = "https://github.com/person/memo"
+            git("remote", "add", "origin", url)
+            own = runner.compute_repo_hash(url)
+            git("config", "gwt.projectKey", f"{'a' * 16} {own}")
+            derived = runner._derive_hashes_from_project_root(tmp)
+            self.assertEqual(derived["repo_hash"], "a" * 16)
+            # With another origin it is another project.
+            other = "https://github.com/person/other"
+            git("remote", "set-url", "origin", other)
+            derived = runner._derive_hashes_from_project_root(tmp)
+            self.assertEqual(
+                derived["repo_hash"], runner.compute_repo_hash(other)
+            )
 
     def test_returns_none_when_no_origin(self):
         with tempfile.TemporaryDirectory() as tmp:

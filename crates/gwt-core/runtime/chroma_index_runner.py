@@ -1014,6 +1014,35 @@ def _git_origin_url(project_root: str) -> Optional[str]:
     return url or None
 
 
+def _project_repo_hash(project_root: str, url: str) -> str:
+    """The project's key on this computer, as the Rust side resolves it.
+
+    A project that got its origin later keeps the key from before it, in
+    `gwt.projectKey` as "<key> <hash of that origin>" (project-data-directory
+    FR-034). It counts for that origin only.
+    """
+    repo_hash = compute_repo_hash(url)
+
+    def configured(name: str) -> str:
+        try:
+            result = subprocess.run(
+                ["git", "config", "--get", name],
+                cwd=str(project_root),
+                capture_output=True,
+                encoding="utf-8",
+                check=True,
+            )
+        except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+            return ""
+        return result.stdout.strip()
+
+    kept = re.fullmatch(r"([0-9a-f]{16}) ([0-9a-f]{16})", configured("gwt.projectKey"))
+    if not kept:
+        return repo_hash
+    plain = compute_repo_hash(configured("remote.origin.url") or url)
+    return kept.group(1) if kept.group(2) in (repo_hash, plain) else repo_hash
+
+
 def _derive_hashes_from_project_root(project_root: str) -> Optional[Dict[str, str]]:
     """Derive (repo_hash, worktree_hash) from a worktree path.
 
@@ -1034,7 +1063,7 @@ def _derive_hashes_from_project_root(project_root: str) -> Optional[Dict[str, st
     except OSError:
         return None
     return {
-        "repo_hash": compute_repo_hash(url),
+        "repo_hash": _project_repo_hash(project_root, url),
         "worktree_hash": worktree_hash,
     }
 
@@ -1060,7 +1089,7 @@ def _legacy_to_v2_args(db_path: str) -> Optional[Dict[str, str]]:
     if not url:
         return None
     return {
-        "repo_hash": compute_repo_hash(url),
+        "repo_hash": _project_repo_hash(str(worktree), url),
         "worktree_hash": hashlib.sha256(
             str(worktree).encode("utf-8")
         ).hexdigest()[:16],

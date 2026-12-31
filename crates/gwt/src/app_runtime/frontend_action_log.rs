@@ -988,6 +988,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 },
             )
         }
+        FrontendEvent::ProjectOnGithub { send: Some(_), .. } => {
+            FrontendUserActionLog::new("put_project_on_github", "project")
+        }
         FrontendEvent::SetProjectMark { mark, picture } => {
             FrontendUserActionLog::new("set_project_mark", "project").mode(if picture.is_some() {
                 "picture"
@@ -1146,6 +1149,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::GetProjectEnvironmentSet
         | FrontendEvent::ListProjectPictures
         | FrontendEvent::GetProjectBaseBranch
+        | FrontendEvent::ProjectOnGithub { .. }
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::GetSetupChecks
