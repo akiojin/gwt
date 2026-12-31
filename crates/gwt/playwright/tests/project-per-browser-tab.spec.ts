@@ -13,7 +13,8 @@
  * Requires the browser-check isolated checkout server seeded with at least
  * two Projects (GWT_PLAYWRIGHT_BASE_URL). Runs in both Operator themes.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -27,6 +28,7 @@ import {
   withLiveGwtBackendLock,
 } from "./_helpers/live-gwt";
 import { openTasks } from "./_helpers/agent-entry";
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 
 useManagedBrowserSource(test);
 
@@ -72,6 +74,33 @@ async function createLiveShell(page: Page): Promise<string> {
   const id = (await created())[0];
   await showShell(page, id);
   return id;
+}
+
+// Opens one more project. A linked worktree, as a plain clone is first asked
+// about its layout. Neither its PM nor work of its own starts.
+async function openAnotherProject(page: Page, base: string, home: string) {
+  const fixture = await mkdtemp(join(home, "in-place-"));
+  const source = join(fixture, "source"), root = join(fixture, "another-project");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GWT_")));
+  Object.assign(env, { HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: "1" });
+  execFileSync("git", ["init", "-q", source], { env });
+  execFileSync("git", ["-C", source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit", "--allow-empty", "-qm", "Another project"], { env });
+  execFileSync("git", ["-C", source, "worktree", "add", "--detach", "-q", root], { env });
+  const gwtd = join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT!, "target/debug", process.platform === "win32" ? "gwtd.exe" : "gwtd");
+  const status = JSON.parse(execFileSync(gwtd, { cwd: root, env, encoding: "utf8",
+    input: JSON.stringify({ schema_version: 1, operation: "issue.monitor.status", params: {} }) + "\n" }));
+  const key: string = status.project_store?.hash;
+  expect(key).toMatch(/^[a-f0-9]{16}$/);
+  const state = join(home, ".gwt/projects", key, "project-state");
+  await mkdir(state, { recursive: true });
+  seedFixturePm(state);
+  await writeFile(join(state, "issue-monitor.json"), '{"enabled":false,"max_active_agents":1,"priority_order":[]}');
+  const catalog = await readLiveHubCatalog(page, base, {
+    send: { kind: "reopen_recent_project", path: root },
+    until: (catalog, expected) => catalog.projects.some((entry) => entry.project_key === expected), arg: key,
+  });
+  return catalog.projects.find((entry) => entry.project_key === key)!;
 }
 
 async function expectTheme(page: Page, theme: string) {
@@ -206,11 +235,13 @@ test.describe("Project-per-Browser-Tab (live)", () => {
 
   test("another project opens in place, and Back returns to the one before it", async ({ page }, testInfo) => {
     const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
-    test.skip(!base, "requires browser-check isolated checkout server with two projects");
+    const home = process.env.GWT_PLAYWRIGHT_CHECK_HOME;
+    test.skip(!base || !home || !process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT, "requires browser-check isolated checkout server and HOME");
+    test.setTimeout(120_000);
     const theme = testInfo.project.name.includes("light") ? "light" : "dark";
     await withLiveGwtBackendLock(base!, testInfo, async () => {
-      const catalog = await readLiveHubCatalog(page, base!);
-      const [projectA, projectB] = catalog.projects;
+      const { projects: [projectA] } = await readLiveHubCatalog(page, base!);
+      const projectB = await openAnotherProject(page, base!, home!);
       const errors = collectBrowserErrors(page);
       const sent: Array<{ scope: string | null; text: string }> = [];
       page.on("websocket", socket => {
@@ -220,8 +251,8 @@ test.describe("Project-per-Browser-Tab (live)", () => {
       await gotoLiveGwt(page, base!, { enableTestBridge: true, projectKey: projectA.project_key });
       const row = (key: string) => page.locator(`a[data-side-project="${key}"]`);
       const name = page.locator(".app-head__project-name:visible");
-      const nameA = await name.textContent();
       const shell = await createLiveShell(page);
+      const nameA = await name.textContent();
       try {
         await row(projectB.project_key).evaluate(node => { (window as any).__kept = node; });
         const leftAt = sent.length;
@@ -241,8 +272,8 @@ test.describe("Project-per-Browser-Tab (live)", () => {
         await page.goBack();
         await expect(page).toHaveURL(new RegExp(`/p/${projectA.project_key}`));
         await expect(name).toHaveText(nameA!);
-        await showShell(page, shell);
-        await expect(page.locator(`.workspace-window[data-id="${shell}"]`)).toBeVisible();
+        // The screen that was left, with nothing loaded again.
+        await expect(page.locator(`.split-pane .workspace-window[data-id="${shell}"]`)).toBeVisible();
         expect(await page.evaluate(() => (window as any).__kept?.isConnected)).toBe(true);
         await page.goForward();
         await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}`));
@@ -264,6 +295,10 @@ test.describe("Project-per-Browser-Tab (live)", () => {
       } finally {
         await gotoLiveGwt(page, base!, { enableTestBridge: true, projectKey: projectA.project_key });
         await sendLiveGwtEvent(page, { kind: "close_window", id: shell }).catch(() => {});
+        await readLiveHubCatalog(page, base!, {
+          send: { kind: "preview_close_project", project_key: projectB.project_key, project_wide: true },
+          until: (catalog, key) => catalog.projects.some((entry) => entry.project_key === key && entry.execution?.effective_state === "stopped"), arg: projectB.project_key,
+        }).catch(() => {});
       }
       expect(errors).toEqual([]);
     });

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
-import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { focusLiveWindow, gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 
 test.describe("Project tabs", () => {
   const browserErrors = new WeakMap<Page, string[]>();
@@ -142,6 +142,8 @@ test.describe("Project tabs", () => {
     const id = newIds()[0]!;
     const shell = page.locator(`${shellSelector}[data-id="${id}"]`);
     try {
+      // A window that somebody else opens does not take the screen a person is on.
+      await focusLiveWindow(page, id);
       await expect(shell).toBeVisible();
       await expect.poll(() => page.evaluate((id) =>
         window.__gwtTerminalTestApi.metrics(id).isReady, id)).toBe(true);

@@ -491,8 +491,7 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
           lastSentAt: null, lastReceivedAt: null } as typeof socketTraffic[number];
         socketTraffic.push(traffic);
         socket.on("framesent", ({ payload }) => {
-          if (typeof payload !== "string") return;
-          const event = JSON.parse(payload);
+          const event = JSON.parse(String(payload));
           sent.set(event.kind, (sent.get(event.kind) ?? 0) + 1);
           traffic.sent[event.kind] = (traffic.sent[event.kind] ?? 0) + 1;
           traffic.lastSentAt = Date.now();
@@ -500,8 +499,7 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
         socket.on("close", () => socketEvents.push(`closed: ${socket.url()}`));
         socket.on("socketerror", error => socketEvents.push(`error: ${socket.url()}: ${error}`));
         socket.on("framereceived", ({ payload }) => {
-          if (typeof payload !== "string") return;
-          const event = JSON.parse(payload);
+          const event = JSON.parse(String(payload));
           received.set(event.kind, (received.get(event.kind) ?? 0) + 1);
           traffic.received[event.kind] = (traffic.received[event.kind] ?? 0) + 1;
           traffic.lastReceivedAt = Date.now();
