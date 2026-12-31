@@ -2089,6 +2089,11 @@ impl AppRuntime {
                     .push(pending_session);
                 continue;
             }
+            if self
+                .pm_restore_is_left_to_its_start(&pending_session.tab_id, &pending_session.session)
+            {
+                continue;
+            }
             let session_id = pending_session.session.id.clone();
             let seat = self.refused_issue_seat(
                 &pending_session.tab_id,
@@ -2621,6 +2626,9 @@ impl AppRuntime {
                                 workspace_resume_context,
                             },
                         );
+                        continue;
+                    }
+                    if self.pm_restore_is_left_to_its_start(tab_id, &session) {
                         continue;
                     }
                     let session_id = session.id.clone();
