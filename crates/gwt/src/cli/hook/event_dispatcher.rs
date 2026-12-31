@@ -3809,6 +3809,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        // SPEC #4740: what arrives is under test, not how long the record may take.
+        let _record_time = ScopedEnvOverride::set("GWT_TEST_BUDGET_PM_TURN_RECORD_MS", "30000");
         let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
         let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
         let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
@@ -3920,6 +3922,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
+        // SPEC #4740: what arrives is under test, not how long the record may take.
+        let _record_time = ScopedEnvOverride::set("GWT_TEST_BUDGET_PM_TURN_RECORD_MS", "30000");
         let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "peer-recipient");
         let a = home.path().join("a");
         let b = home.path().join("b");
