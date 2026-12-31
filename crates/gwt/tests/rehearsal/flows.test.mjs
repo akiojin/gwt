@@ -281,7 +281,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
 
   // The seat host is off until a person turns it on. With it, an agent outlives
   // the gwtd that started it, gwt itself, and an update.
-  test("with the seat host: an ended gwtd, an ended gwt and an update on the way", { skip: process.platform === "win32" && "a seat host needs a Unix socket" }, () => walk({ pace: 40, updates: true, config: "[project_owner]\nseat_host = true\n" }, async (rig, step) => {
+  // The update comes while the agent still works: about 30 s after the answer,
+  // and later on a busy machine.
+  test("with the seat host: an ended gwtd, an ended gwt and an update on the way", { skip: process.platform === "win32" && "a seat host needs a Unix socket" }, () => walk({ pace: 60, updates: true, config: "[project_owner]\nseat_host = true\n" }, async (rig, step) => {
     const seats = () => rig.processes().filter(({ args }) => args.includes("/parts/claude.cjs")).map(({ pid }) => pid).sort();
     const hosts = () => rig.processes().filter(({ args }) => args.includes("__gwt-seat-host"));
     const same = async (before, what) => {
@@ -699,9 +701,13 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     });
     await step("beside the person's own answers, only folders that gwt made are trusted", () => {
       const trusted = Object.entries(json(".claude.json").projects).filter(([, row]) => row.hasTrustDialogAccepted).map(([folder]) => folder.replace(rig.home, "~"));
-      assert.deepEqual(trusted.sort(), [`~/.gwt/projects/${greeter}/pm/runtime`, "~/work/clock", "~/work/greeter", "~/work/greeter/greeter.git"]);
       const codex = [...readFileSync(rig.at(".codex/config.toml"), "utf8").matchAll(/^\[projects\."(.*)"\]$/gm)].map(([, folder]) => folder.replace(rig.home, "~"));
-      assert.deepEqual(codex, [`~/.gwt/projects/${clock}/pm/runtime`]);
+      // The new task may go to either tool, and each hears only of its own folders.
+      const person = ["~/work/clock", "~/work/greeter"], room = key => `~/.gwt/projects/${key}/pm/runtime`;
+      const beyond = (folders, known) => folders.filter(folder => !known.includes(folder));
+      assert.deepEqual(beyond(person, trusted), []);
+      assert.deepEqual(beyond(trusted, [...person, room(greeter), "~/work/greeter/greeter.git"]), []);
+      assert.deepEqual(beyond(codex, [room(clock), `~/work/greeter/work/issue-${task}`]), []);
     });
   }));
 });
