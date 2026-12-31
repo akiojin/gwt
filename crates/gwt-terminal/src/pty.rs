@@ -1429,9 +1429,13 @@ impl PtyHandle {
         self.awaits_typed_text.load(Ordering::Acquire)
     }
 
-    pub(crate) fn look_for_typed_text(&self, screen: &str, cols: u16) {
+    pub(crate) fn look_for_typed_text(&self, screen: &vt100::Screen) {
         if let Ok(mut typed) = self.typed_text.lock() {
-            typed.look(screen, cols);
+            let before = (!screen.hide_cursor()).then(|| {
+                let (row, col) = screen.cursor_position();
+                screen.contents_between(0, 0, row, col)
+            });
+            typed.look(&screen.contents(), screen.size().1, before.as_deref());
             if typed.is_over() {
                 self.awaits_typed_text.store(false, Ordering::Release);
             }

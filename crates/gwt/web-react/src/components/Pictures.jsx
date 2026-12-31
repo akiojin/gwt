@@ -49,13 +49,14 @@ function Viewer({ pictures, index, onShow, onClose, document }) {
   );
 }
 
-export function Pictures({ pictures }) {
+// `onGone` hears of one that cannot be shown.
+export function Pictures({ pictures, onGone }) {
   const [shown, setShown] = useState(null);
   const list = useRef(null);
   return <>
     <ul className="gwt-pictures" aria-label="Pictures" data-one={pictures.length === 1 || undefined} ref={list}>
-      {pictures.map(({ id, name, preview }, index) => <li key={id}>
-        <button type="button" data-picture={name} aria-label={COPY.open(name)} title={name} onClick={() => setShown(index)}><img src={preview} alt={name} /></button>
+      {pictures.map(({ id, name, preview }, index, all) => <li key={id}>
+        <button type="button" data-picture={name} aria-label={COPY.open(name)} title={name} onClick={() => setShown(index)}><img src={preview} alt={name} onError={() => onGone?.(all[index])} /></button>
       </li>)}
     </ul>
     {shown !== null && pictures[shown] ? <Viewer pictures={pictures} index={shown} onShow={setShown} onClose={() => setShown(null)} document={list.current.ownerDocument} /> : null}
