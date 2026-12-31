@@ -38,6 +38,7 @@ async function walk(options, body) {
     }));
     await body(watching(rig), step);
     await step("nothing waits for the person at the end", () => assert.deepEqual(open_notices(rig).filter(row => row.category === "decision"), []));
+    await step("no tool asked for an answer that only a person can give", () => assert.deepEqual(rig.lines("questions.jsonl").filter(row => !options.asks?.(row.cwd)), []));
     await step("nothing stopped a stand-in part", () => {
       assert.deepEqual(rig.lines("mistakes.jsonl"), []);
       // Only while gwt starts again may a note of an agent not get there.
@@ -326,6 +327,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
   const OPEN = ["greeter", "clock", "poem", "tally"];
   test("four Codex agents started by hand at once, and one in a project that is not trusted", () => walk({
     projects: [...OPEN, "private"], codex: folder => `model = "gpt-6-astra"\n\n[projects."${folder("private")}"]\ntrust_level = "untrusted"\n`,
+    asks: cwd => cwd.includes("/work/private/"),
   }, async (rig, step) => {
     const starts = () => rig.lines("codex-starts.jsonl"), of = name => starts().filter(row => row.cwd.startsWith(rig.at(`work/${name}/work/`)));
     const settings = () => readFileSync(rig.at(".codex/config.toml"), "utf8").split(/^(?=\[)/m);
@@ -544,14 +546,11 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       assert.ok(told);
     });
     const HOW = "How is this project doing?";
-    // gwt trusts the worktrees it makes, and leaves this folder to the person.
-    await step("the PM goes to Codex too, which asks about its folder once", async () => {
-      const sent = await rig.tell(HOW);
-      const asks = await rig.until("Codex asks", () => rig.messages.findLast(said => said.kind === "terminal_status" && /Codex asks something/.test(said.detail)), 120_000);
-      rig.sendPage({ kind: "terminal_input", id: asks.id, data: "\r" });
-      // Asked while Codex shows its question, the person is told that nothing
-      // was sent, and asks again.
-      if (!sent.ok) await rig.until("the question is sent", async () => (await rig.tell(HOW)).ok, 60_000, 1000);
+    // Its folder is gwt's own, so Codex begins there without a question.
+    await step("the PM goes to Codex too, and nobody is asked", async () => {
+      // gwt keeps what is said to it on its way there.
+      await rig.takes(HOW);
+      await rig.until("Codex starts", () => codex(isPm).length === 1, 120_000);
     });
     await step("the PM answers the question it was asked before", async () => {
       await rig.until("the answer", rig.answers, 120_000, 1000);
