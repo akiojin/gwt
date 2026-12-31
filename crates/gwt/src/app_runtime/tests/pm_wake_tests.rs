@@ -1555,8 +1555,10 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     gwt::overall_pm::set_enabled(false).unwrap();
     assert!(
         woken(&monitor, "23:05"),
-        "off, every interval wakes it again"
+        "off, it looks on its own after a while"
     );
+    assert!(!woken(&monitor, "23:06"), "and less often after each look");
+    assert!(woken(&monitor, "23:07"));
 
     // A project whose daemon scans: the saved state holds no Issues, so what
     // the daemon published last counts.
@@ -1998,6 +2000,8 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         "{} bytes",
         periodic.prompt.len()
     );
+    let again = gwt::pm_registry::PM_AGAIN_WAKE_INSTRUCTION;
+    assert!(super::super::pm::supervision_prompt(again).len() < 1024);
 
     // Issue #3632 FR-4/AC-5: the cycle a silent PM just ran is still visible
     // outside the conversation, so "quiet" stays distinguishable from "dead"

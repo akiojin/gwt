@@ -1428,7 +1428,9 @@ pub(super) fn run<E: CliEnv>(
                 },
                 caller_session.as_deref(),
             );
-            report.quiet = crate::pm_quiet::quiet(&repo_path);
+            report.quiet = (report.registered && !report.paused)
+                .then(|| crate::pm_quiet::quiet(&repo_path))
+                .flatten();
             report.repository_registrations =
                 pm_registry::pm_repository_registration_views(&repo_path);
             let status_path = crate::pm_current::status_path(&repo_path);

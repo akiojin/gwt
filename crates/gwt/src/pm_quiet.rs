@@ -86,7 +86,7 @@ struct Seen {
 pub enum Reason {
     /// One round of supervision: the interval has passed, or something changed.
     Round,
-    /// The same as [`Self::Round`], and nothing changed since the last one.
+    /// A round although nothing changed since the last one.
     Again,
     Still,
     /// Planned work whose day has come, by name.
@@ -96,7 +96,8 @@ pub enum Reason {
 impl Reason {
     pub fn instruction(&self) -> String {
         match self {
-            Self::Round | Self::Again => crate::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION.into(),
+            Self::Round => crate::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION.into(),
+            Self::Again => crate::pm_registry::PM_AGAIN_WAKE_INSTRUCTION.into(),
             Self::Still => crate::pm_registry::PM_STILL_WAKE_INSTRUCTION.into(),
             Self::Due(names) => format!(
                 "{}{}{}",
