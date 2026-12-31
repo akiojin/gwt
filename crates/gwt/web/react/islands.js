@@ -18694,7 +18694,7 @@ function SaveStatus({ store }) {
   const { statusMessage, statusKind } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status settings-save-status", "data-role": "system-settings-status", role: "status", "data-kind": statusKind || void 0, children: statusMessage || "" });
 }
-function Heading({ screen, project, phone, actions }) {
+function Heading({ screen, project, phone, system, actions }) {
   const other = (text) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-settings-switch": "", onClick: () => actions.openScreen(screen === "project" ? "machine" : "project"), children: text });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "settings-toolbar", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "settings-heading", children: screen === "project" ? "Project settings" : "gwt settings" }),
@@ -18706,7 +18706,8 @@ function Heading({ screen, project, phone, actions }) {
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-scope", children: [
       "These apply to every project on this computer. ",
       project.root ? other("Project settings") : null
-    ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaveStatus, { store: system })
   ] });
 }
 function SettingsWindow({ windowId, project, machineOnly, phone, surfaceOwner, section: sections, stores, actions, ...shared }) {
@@ -18722,7 +18723,7 @@ function SettingsWindow({ windowId, project, machineOnly, phone, surfaceOwner, s
   }, [focus]);
   const tabId = (id) => `settings-${windowId}-tab-${id}`, panelId = (id) => `settings-${windowId}-panel-${id}`;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { ref: root, className: "settings-root", "data-settings-section": target, "data-settings-screen": screen, onMouseDown: actions.pressed, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Heading, { screen, project, phone, actions }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Heading, { screen, project, phone, system: stores.system, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-layout", children: [
       phone ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", { className: "settings-tabs", role: "tablist", "aria-label": "Settings sections", ref: tabs, children: groups.map(({ scope, screen: place, sections: entries }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-tab-group", role: "presentation", "data-settings-scope": scope, hidden: place !== screen, children: entries.map(([id, text]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "button",
@@ -18743,22 +18744,19 @@ function SettingsWindow({ windowId, project, machineOnly, phone, surfaceOwner, s
         },
         id
       )) }, scope)) }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { ref: scroller, className: "settings-body", "data-system-settings-content": "", children: [
-        groups.flatMap(({ sections: entries }) => entries).map(([id, , Section]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          "section",
-          {
-            ref: id === target ? panel : void 0,
-            id: panelId(id),
-            role: "tabpanel",
-            "aria-labelledby": tabId(id),
-            "data-settings-panel": id,
-            className: `settings-panel${id === "issues" ? " settings-issues-panel" : ""}${id === target ? "" : " hidden"}`,
-            children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: `${panelId(id)}-content`, windowId, active: id === target, project, phone, stores, actions, ...shared })
-          },
-          id
-        )),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaveStatus, { store: stores.system })
-      ] })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: scroller, className: "settings-body", "data-system-settings-content": "", children: groups.flatMap(({ sections: entries }) => entries).map(([id, , Section]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "section",
+        {
+          ref: id === target ? panel : void 0,
+          id: panelId(id),
+          role: "tabpanel",
+          "aria-labelledby": tabId(id),
+          "data-settings-panel": id,
+          className: `settings-panel${id === "issues" ? " settings-issues-panel" : ""}${id === target ? "" : " hidden"}`,
+          children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: `${panelId(id)}-content`, windowId, active: id === target, project, phone, stores, actions, ...shared })
+        },
+        id
+      )) })
     ] })
   ] });
 }

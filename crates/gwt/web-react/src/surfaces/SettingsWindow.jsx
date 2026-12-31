@@ -48,13 +48,14 @@ function SaveStatus({ store }) {
 }
 
 // FR-038: what the screen applies to, and the way to the other one.
-function Heading({ screen, project, phone, actions }) {
+function Heading({ screen, project, phone, system, actions }) {
   const other = text => <button type="button" className="text-button" data-settings-switch="" onClick={() => actions.openScreen(screen === "project" ? "machine" : "project")}>{text}</button>;
   return <header className="settings-toolbar">
     <h2 className="settings-heading">{screen === "project" ? "Project settings" : "gwt settings"}</h2>
     {screen === "project"
       ? <p className="settings-scope">These apply only to <b>{project.name}</b>. {phone ? "The rest is set on the computer." : other("gwt settings")}</p>
       : <p className="settings-scope">These apply to every project on this computer. {project.root ? other("Project settings") : null}</p>}
+    <SaveStatus store={system} />
   </header>;
 }
 
@@ -72,7 +73,7 @@ export function SettingsWindow({ windowId, project, machineOnly, phone, surfaceO
   const tabId = id => `settings-${windowId}-tab-${id}`, panelId = id => `settings-${windowId}-panel-${id}`;
   return (
     <div ref={root} className="settings-root" data-settings-section={target} data-settings-screen={screen} onMouseDown={actions.pressed}>
-      <Heading screen={screen} project={project} phone={phone} actions={actions} />
+      <Heading screen={screen} project={project} phone={phone} system={stores.system} actions={actions} />
       <div className="settings-layout">
         {phone ? null : <nav className="settings-tabs" role="tablist" aria-label="Settings sections" ref={tabs}>
           {groups.map(({ scope, screen: place, sections: entries }) => (
@@ -92,7 +93,6 @@ export function SettingsWindow({ windowId, project, machineOnly, phone, surfaceO
               <Section id={`${panelId(id)}-content`} windowId={windowId} active={id === target} project={project} phone={phone} stores={stores} actions={actions} {...shared} />
             </section>
           ))}
-          <SaveStatus store={stores.system} />
         </div>
       </div>
     </div>
