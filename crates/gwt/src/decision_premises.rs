@@ -3,9 +3,12 @@
 //! gwt only says so: whether the question still stands is the PM's to judge,
 //! and only the PM takes it back (decision-queue FR-020, FR-025).
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
-use gwt_core::decision_queue::{self as queue, DecisionItem, GonePremise};
+use gwt_core::{
+    decision_queue::{self as queue, DecisionItem, GonePremise},
+    timestamp::UtcTimestamp,
+};
 
 use crate::{MonitorInboxState, SchedulerInboxItem};
 
@@ -18,17 +21,63 @@ pub struct GoneQuestion {
     pub why: String,
 }
 
+/// What a wake tells the PM about the questions that wait for the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Premises {
+    /// Issues that are over while a question about them still waits.
+    pub gone_issues: BTreeSet<u64>,
+    /// Questions that nobody answered for days, see [`DecisionItem::got_old`].
+    pub old: BTreeSet<String>,
+}
+
+impl Premises {
+    /// Reads the queue and the Issue cache, so it stays off the event loop.
+    pub fn read(project_root: &Path, inbox: &[SchedulerInboxItem], now: UtcTimestamp) -> Self {
+        let waiting = waiting(project_root);
+        Self {
+            old: waiting
+                .iter()
+                .filter_map(|item| item.got_old(now))
+                .collect(),
+            gone_issues: gone_of(project_root, inbox, waiting)
+                .into_iter()
+                .map(|question| question.issue)
+                .collect(),
+        }
+    }
+
+    pub fn signals(&self) -> impl Iterator<Item = String> + '_ {
+        let gone = self
+            .gone_issues
+            .iter()
+            .map(|issue| format!("question_gone:{issue}"));
+        gone.chain(
+            self.old
+                .iter()
+                .map(|question| format!("question_old:{question}")),
+        )
+    }
+}
+
+fn waiting(project_root: &Path) -> Vec<DecisionItem> {
+    queue::list(project_root, None, false).unwrap_or_else(|error| {
+        tracing::warn!(%error, "waiting questions could not be checked against their Issues");
+        Vec::new()
+    })
+}
+
 /// Every waiting question whose Issue is over.
 ///
 /// Reads the queue and the Issue cache, so it stays off the event loop.
 pub fn gone(project_root: &Path, inbox: &[SchedulerInboxItem]) -> Vec<GoneQuestion> {
-    let waiting = match queue::list(project_root, None, false) {
-        Ok(waiting) => waiting,
-        Err(error) => {
-            tracing::warn!(%error, "waiting questions could not be checked against their Issues");
-            return Vec::new();
-        }
-    };
+    gone_of(project_root, inbox, waiting(project_root))
+}
+
+fn gone_of(
+    project_root: &Path,
+    inbox: &[SchedulerInboxItem],
+    waiting: Vec<DecisionItem>,
+) -> Vec<GoneQuestion> {
     let mut cache_root = None;
     waiting
         .into_iter()
@@ -114,6 +163,31 @@ mod tests {
             format!(r#"{{"number":{issue},"state":"{state}"}}"#),
         )
         .unwrap();
+    }
+
+    /// decision-queue FR-036.
+    #[test]
+    fn a_question_that_got_old_is_named_beside_the_ones_whose_issue_is_over() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let (one, two) = (question(&repo, 41), question(&repo, 42));
+        cache(&repo, 42, "closed");
+        let now = UtcTimestamp::now();
+        let today = Premises::read(&repo, &[], now);
+        assert_eq!(today.signals().collect::<Vec<_>>(), ["question_gone:42"]);
+        let later = UtcTimestamp::from_unix_seconds(now.timestamp() + 4 * 24 * 60 * 60).unwrap();
+        let signals: BTreeSet<_> = Premises::read(&repo, &[], later).signals().collect();
+        assert_eq!(
+            signals,
+            [
+                "question_gone:42".to_string(),
+                format!("question_old:{one}:1"),
+                format!("question_old:{two}:1"),
+            ]
+            .into()
+        );
     }
 
     #[test]
