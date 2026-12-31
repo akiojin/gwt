@@ -58,6 +58,8 @@ mod migration_e2e_test;
 mod migration_single_branch_test;
 #[path = "../mobile_link_test.rs"]
 mod mobile_link_test;
+#[path = "../phone_chat_test.rs"]
+mod phone_chat_test;
 #[path = "../perf_regression_test.rs"]
 mod perf_regression_test;
 #[path = "../pm_planning_state_test.rs"]
