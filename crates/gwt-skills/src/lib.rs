@@ -1689,6 +1689,30 @@ mod tests {
         }
     }
 
+    /// work-session-continuation AC-W-BIN-2: execution guidance keeps Work
+    /// mutations with the installed binary and verification with the checkout.
+    #[test]
+    fn execute_guidance_routes_work_records_and_verification_to_different_gwtd_binaries() {
+        let materialized = tempfile::tempdir().unwrap();
+        distribute_to_worktree(materialized.path()).unwrap();
+        for provider in [".claude", ".codex"] {
+            let guidance = read_asset_contract(
+                materialized
+                    .path()
+                    .join(format!("{provider}/skills/gwt-execute/SKILL.md")),
+            )
+            .unwrap();
+            let guidance = guidance.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                guidance.contains(
+                    "`execution.*`, `workspace.*`, and `build.*` stay with that installed gwtd \
+                     after the checkout is built; only `verify.*` moves to the checkout binary"
+                ),
+                "{provider}: gwt-execute must route Work records to the installed gwtd and verify.* to the checkout"
+            );
+        }
+    }
+
     /// Issue #4352 AC-1 / AC-3: gwt-verify, gwt-search, and AGENTS.md carry
     /// the same bootstrap order as the canonical coordination guidance.
     #[test]
