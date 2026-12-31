@@ -3285,11 +3285,14 @@ fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
                 cancel_ack,
                 restore_refusal: None,
                 restore_feedback: None,
-                result: Err(error.into()),
+                result: Ok(
+                    super::super::RemoteOwnerLaunchOutcome::MonitorFailureClosed {
+                        detail: error.into(),
+                    },
+                ),
             });
-        assert_eq!(
+        assert!(
             !runtime.window_lookup.contains_key(&window_id),
-            goes_back,
             "{is_review} {error}: the window goes with the refused start"
         );
         // No daemon listens here, so what was sent to it shows as an error.

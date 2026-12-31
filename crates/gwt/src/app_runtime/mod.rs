@@ -18908,8 +18908,7 @@ impl AppRuntime {
                         .get(&window_id)
                         .and_then(|feedback| feedback.pending_review_dispatch.as_deref())
                         .filter(|_| {
-                            detail == gwt::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE
-                                || gwt::machine_agent_admission::is_capacity_hold(&detail)
+                            gwt::project_runtime::installation::review_start_waits(&detail)
                         });
                     let mut events = if let Some(dispatch) = deferred_review {
                         self.defer_scheduler_review_dispatch_events(
@@ -19106,25 +19105,6 @@ impl AppRuntime {
                     self.install_remote_owner_projection(
                         &context, &window_id, client, *snapshot, session,
                     )
-                }
-                // The records changed while the review was prepared. By now its
-                // window is closed at the owner, so the Scheduler asks for the
-                // same review again after a while (#9836).
-                Err(error) if self.review_start_was_stale(&window_id, &error) => {
-                    let events = self
-                        .pending_launch_feedback_contexts
-                        .get(&window_id)
-                        .and_then(|feedback| feedback.pending_review_dispatch.as_deref())
-                        .map(|dispatch| {
-                            self.defer_scheduler_review_dispatch_events(
-                                &context,
-                                dispatch,
-                                Some(&error),
-                            )
-                        });
-                    let mut events = events.unwrap_or_default();
-                    events.extend(self.apply_owner_window_removed_projection(&context, &window_id));
-                    events
                 }
                 Err(error) => {
                     // A refusal receipt is complete only after its readback and
@@ -19430,14 +19410,6 @@ impl AppRuntime {
                 retry.next_retry = None;
             }
         }
-    }
-
-    fn review_start_was_stale(&self, window_id: &str, error: &str) -> bool {
-        error == gwt::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE
-            && self
-                .pending_launch_feedback_contexts
-                .get(window_id)
-                .is_some_and(|feedback| feedback.pending_review_dispatch.is_some())
     }
 
     /// The pending immutable feedback is consumed once, whether the owner
