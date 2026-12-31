@@ -248,8 +248,8 @@ fn take_in_worktrees(
         .collect::<HashMap<_, _>>();
     let lookup = std::cell::Cell::new(Some(VerifiedGroupLookup::Intake(&folded)));
     let mut vanished = folded.keys().cloned().collect::<HashSet<_>>();
-    // Before anything is read: what moves from here on is for the next pass.
     let mut doubts = BTreeMap::<_, usize>::new();
+    // Before anything is read: what moves from here on is for the next pass.
     let position = watch.and_then(|watch| {
         watch.look_again();
         watch.position()
