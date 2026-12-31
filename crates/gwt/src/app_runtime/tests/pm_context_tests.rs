@@ -1241,6 +1241,18 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
             "resume={resumed}"
         );
         assert_eq!(completion.4, worktree);
+        let known: toml::Value =
+            toml::from_str(&fs::read_to_string(codex_home.join("config.toml")).unwrap()).unwrap();
+        let room = dunce::canonicalize(&runtime_dir).unwrap();
+        assert_eq!(
+            known["projects"]
+                .as_table()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            [room.to_str().unwrap()],
+            "Codex starts knowing the Project Manager's folder, and no other"
+        );
         assert_eq!(
             completion.0.env.get("GWT_PROJECT_ROOT"),
             Some(&worktree.display().to_string())

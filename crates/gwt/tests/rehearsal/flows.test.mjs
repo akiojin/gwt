@@ -302,9 +302,13 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await same(before, "the agent works after the restart");
     });
     await step("an update restarts gwt, and the agent goes on", async () => {
-      const impact = await rig.update();
-      // Every agent at work goes on. The PM that rests between two requests is
-      // not at work, so the dialog counts it on neither side.
+      // The PM ends its turn while no gwt is there to hear it. The rest of the
+      // walk needs a PM that is woken again.
+      rig.weather({ held: "Stop", in: "pm/runtime" });
+      await rig.takes("How is this project doing?");
+      await rig.until("the PM is about to end its turn", () => rig.lines("held.jsonl").length);
+      const impact = await rig.update(() => rig.weather({}));
+      // Every agent at work goes on, and nothing else is counted.
       const working = impact.blocking.filter(({ kind }) => kind === "active_pane").length;
       assert.ok(working > 0, JSON.stringify(impact));
       assert.equal(impact.continuing_agents, working, JSON.stringify(impact));
@@ -333,6 +337,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.until("five agents", () => starts().length >= 5, 120_000);
       for (const name of [...OPEN, "private"]) assert.equal(of(name).length, 1, name);
     });
+    // launch-wizard FR-198: without an Issue, the request is what names it.
+    await step("each has the name of what the person asked for", () => rig.until("five names", () =>
+      Object.keys(rig.pages).every(page => JSON.stringify(rig.latest("workspace_state", page) ?? {}).includes('"purpose_title":"Look around"'))));
     await step("only what gwt made for the four is trusted, with its hooks", () => {
       const made = OPEN.map(name => of(name)[0].cwd);
       assert.deepEqual(levels(), { [rig.at("work/private")]: "untrusted", ...Object.fromEntries(made.map(folder => [folder, "trusted"])) });
@@ -345,7 +352,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const shown = name => rig.messages.filter(said => said.kind === "terminal_status" && said.page === keys[names.indexOf(name)] && said.id.endsWith("::agent-2"));
       await rig.until("the four rest", () => OPEN.every(name => shown(name).at(-1)?.status === "idle"));
       assert.deepEqual(names.filter(name => shown(name).some(said => said.status === "waiting")), ["private"]);
-      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Codex is waiting for your input."]);
+      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Look around is waiting for your input."]);
       rig.pages[keys.at(-1)].send(JSON.stringify({ kind: "terminal_input", id: shown("private")[0].id, data: "\r" }));
       await rig.until("the fifth goes on", () => shown("private").at(-1).status === "idle");
     });

@@ -35,6 +35,20 @@ fn register_pm(runtime: &mut AppRuntime, root: &std::path::Path) {
         .insert(root.to_path_buf(), "resident-pm".into());
 }
 
+/// The status of the first project's queue, as the page reads it.
+fn starts_tasks(
+    runtime: &AppRuntime,
+    enabled: bool,
+    queue: &[gwt::scheduler::SchedulerTerminalQueueEntry],
+) {
+    let mut status = test_monitor(gwt::SchedulerConfig::default()).status_view();
+    status.enabled = enabled;
+    status.terminal_queue = queue.to_vec();
+    let context = runtime.project_context("a").unwrap();
+    let state = runtime.project_state(&context).unwrap();
+    state.scheduler_status_cache.replace(Some(status));
+}
+
 #[test]
 fn every_page_gets_the_whole_list_once_and_then_only_what_changed() {
     let temp = tempdir().unwrap();
@@ -146,6 +160,7 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     // issue-completion-settlement FR-034: only the person can check it.
     inbox[4].own_checks = 1;
     runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
+    starts_tasks(&runtime, true, &[]);
 
     let list = change(&mut runtime).unwrap();
     let key = list["projects"][0]["project_key"].as_str().unwrap();
@@ -370,20 +385,11 @@ fn a_project_that_starts_tasks_by_itself_names_the_first_ones_in_line() {
         let other = temp.path().join(format!("other-{index}"));
         runtime.replace_knowledge_terminal_queue(&other, &[]);
     }
-    let starts_tasks = |runtime: &AppRuntime, enabled| {
-        let mut status = test_monitor(gwt::SchedulerConfig::default()).status_view();
-        status.enabled = enabled;
-        status.terminal_queue.clone_from(&queue);
-        let context = runtime.project_context("a").unwrap();
-        let state = runtime.project_state(&context).unwrap();
-        state.scheduler_status_cache.replace(Some(status));
-    };
-
-    starts_tasks(&runtime, false);
+    starts_tasks(&runtime, false, &queue);
     let list = change(&mut runtime).unwrap();
     assert_eq!(list["projects"][0]["next"], serde_json::json!([]));
 
-    starts_tasks(&runtime, true);
+    starts_tasks(&runtime, true, &queue);
     let list = change(&mut runtime).expect("the line shows");
     assert_eq!(list["full"], false);
     assert_eq!(list["projects"].as_array().unwrap().len(), 1);
@@ -421,6 +427,7 @@ fn a_task_that_gwt_gave_up_is_stuck_although_its_agent_is_still_open() {
         runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
         let given_up = pm_wake_inbox_item(42, gwt::MonitorInboxState::NeedsHuman);
         runtime.replace_knowledge_monitor_snapshot(&root, &[given_up]);
+        starts_tasks(&runtime, true, &[]);
         let list = change(&mut runtime).unwrap();
         assert_eq!(list["tasks"][0]["state"], expected, "{list}");
     }
@@ -506,6 +513,7 @@ fn a_pm_that_failed_is_told_apart_from_a_failed_task() {
     let mut persisted = tab.workspace.persisted().clone();
     let mut pm = sample_window("pm", WindowPreset::Agent, WindowProcessStatus::Error);
     pm.session_id = Some("resident-pm".into());
+    pm.dynamic_title_detail = Some(gwt::pm_registry::PM_WORKTREE_BRANCH.into());
     persisted.windows.push(pm);
     tab.workspace = WindowRegistry::from_persisted(persisted);
     let root = tab.project_root.clone();
@@ -683,4 +691,125 @@ fn a_project_manager_that_could_not_start_is_no_task() {
     let list = change(&mut runtime).unwrap();
     assert_eq!(list["projects"][0]["pm_error"], true);
     assert!(!list["tasks"].to_string().contains("::pm\""));
+}
+
+/// FR-051: a project that was closed for weeks listed a hundred red tasks. A
+/// stop ends its agent, which then read as a failure, and every old failure
+/// stayed one for good.
+#[test]
+fn what_was_stopped_or_failed_long_ago_is_no_error_now() {
+    use gwt::MonitorInboxState::{AgentFailed, LaunchFailed, Merged, NeedsHuman, Queued};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let root = runtime.tabs[0].project_root.clone();
+    let now = u64::try_from(gwt_core::timestamp::UtcTimestamp::now().timestamp_millis()).unwrap();
+    let old = now - 15 * 24 * 60 * 60 * 1000;
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    persisted.windows = [
+        ("stopped", 41, old),
+        ("failed", 42, old),
+        ("new", 43, now - 60_000),
+        ("landed", 44, now - 60_000),
+        ("alone", 0, old),
+        ("held", 46, old),
+        ("again", 47, old),
+    ]
+    .map(|(id, number, started)| {
+        let mut window = sample_window(id, WindowPreset::Agent, WindowProcessStatus::Error);
+        window.linked_issue_number = (number > 0).then_some(number);
+        window.runtime_started_at_ms = Some(started);
+        window
+    })
+    .into();
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    let mut inbox = [
+        (41, NeedsHuman),
+        (42, AgentFailed),
+        (43, AgentFailed),
+        (44, Merged),
+        (45, LaunchFailed),
+        (46, NeedsHuman),
+        (47, Queued),
+        (48, LaunchFailed),
+    ]
+    .map(|(number, state)| pm_wake_inbox_item(number, state));
+    inbox[0].error_message = Some("stopped: not now".into());
+    inbox[7].error_message = Some("stopped: twice".into());
+    runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
+    let told = |runtime: &mut AppRuntime, enabled| {
+        starts_tasks(runtime, enabled, &[]);
+        runtime.sent_side_list = None;
+        let list = change(runtime).expect("the whole list");
+        let key = list["projects"][0]["project_key"].clone();
+        let tasks = list["tasks"].as_array().unwrap().iter();
+        let own = tasks.filter(|task| task["project_key"] == key);
+        let mut rows: Vec<_> = own
+            .map(|task| {
+                let state = task["state"].as_str().unwrap().to_string();
+                let recent = task["recent"].as_bool().unwrap();
+                (task["issue_number"].as_u64().unwrap_or(0), state, recent)
+            })
+            .collect();
+        rows.sort();
+        (rows, list["projects"][0]["error"].as_bool().unwrap())
+    };
+    let row = |number, state: &str, recent| (number, state.to_string(), recent);
+
+    // Nothing goes on by itself: only what failed lately is told as a failure.
+    let (rows, error) = told(&mut runtime, false);
+    assert_eq!(
+        rows,
+        [
+            row(0, "stopped", false),
+            row(41, "stopped", false),
+            row(42, "stopped", false),
+            row(43, "error", true),
+            row(45, "stopped", false),
+            row(46, "stopped", false),
+            row(47, "stopped", false),
+            row(48, "stopped", false),
+        ]
+    );
+    assert!(error, "the new one");
+
+    // gwt and its Project Manager go on with what failed.
+    let (rows, _) = told(&mut runtime, true);
+    assert_eq!(
+        rows,
+        [
+            row(0, "stopped", false),
+            row(41, "stopped", false),
+            row(42, "error", true),
+            row(43, "error", true),
+            row(45, "error", true),
+            row(46, "paused", true),
+            row(47, "stopped", false),
+            row(48, "stopped", false),
+        ]
+    );
+}
+
+/// FR-051: an agent can work for days before it fails.
+#[test]
+fn a_failure_counts_from_when_the_agent_ended() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let state = |list: &serde_json::Value| {
+        let tasks = list["tasks"].as_array().unwrap();
+        let task = tasks.iter().find(|task| task["id"] == "b::agent").unwrap();
+        (task["state"].clone(), task["recent"].clone())
+    };
+    let list = change(&mut runtime).unwrap();
+    assert_eq!(state(&list), ("running".into(), true.into()));
+    runtime.apply_owner_status_projection("b::agent", WindowProcessStatus::Error, None);
+    let list = change(&mut runtime).unwrap();
+    assert_eq!(state(&list), ("error".into(), true.into()));
+    let three_days = 3 * 24 * 60 * 60 * 1000;
+    let rest = runtime.agent_rests.get_mut("b::agent").unwrap();
+    rest.since_ms = rest.since_ms.map(|at| at - three_days);
+    let list = change(&mut runtime).expect("it is no news any more");
+    assert_eq!(state(&list), ("stopped".into(), false.into()));
+    assert_eq!(list["projects"][0]["error"], false);
 }

@@ -17,6 +17,7 @@ const log = (name, value) => fs.appendFileSync(path.join(HOME, name), `${JSON.st
 // {"limits": {".claude": {"limit": "3:05pm", "until": <ms>}}}: the same for one account, by the folder of its sign-in.
 // With "in": ".intake" it meets only the agents in that folder.
 // {"unheard": "Stop"}: what this hook tells does not reach gwt, as on a machine that is too busy.
+// {"held": "Stop"}: this hook starts only once the weather has changed.
 // {"crowded": "UserPromptSubmit"}: another gwt has the PMs' record for the first second of this hook.
 const account = path.relative(HOME, config);
 const weather = () => {
@@ -150,6 +151,7 @@ function hooksFor(event, subject) {
 }
 async function hook(event, more = {}, subject) {
   const input = JSON.stringify({ session_id: session, transcript_path: file, cwd, permission_mode: "bypassPermissions", hook_event_name: event, ...more });
+  for (let first = true; weather().held === event; first = false) { if (first) log("held.jsonl", { at: new Date().toISOString(), session, event }); await api.sleep(20); }
   const outcome = { context: [], block: null }, now = weather(), unheard = now.unheard === event, crowded = now.crowded === event;
   if (crowded) await holdTheRecord();
   const began = Date.now();

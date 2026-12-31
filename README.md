@@ -481,34 +481,26 @@ Your phone connects directly to gwt on your PC, also from outside your home
 ([SPEC #6476](https://github.com/akiojin/gwt/issues/6476)). You run no server,
 and gwt runs none for you:
 
-- The two find each other through one empty private repository in your own
-  GitHub account. It carries only signed connection requests, never code,
-  conversations or terminal text.
-- Everything else goes directly between them, encrypted (WebRTC). gwt never
-  relays it, so some networks cannot connect; the phone then says why.
-- The first time, the PC shows a QR code, the phone reads it, and you allow
-  the phone on the PC. The phone never signs in to GitHub. Later connections
-  need neither.
-- With several PCs or projects, the phone reads one QR code for each, once. After
-  that you switch between them in its list, **Your computers**. The questions that
-  wait for you on any of them are below that list, and you can answer them
-  there. gwt on the PC has to be new enough; the list says which ones it did not check.
-- A browser on another PC can open the same page. There you paste the code instead
-  of scanning it. Only add a PC to a browser that nobody else uses.
-- The phone shows the one project it is connected to: the talk with its PM, the
-  questions that need you, the tasks and the terminals. **Tasks** is the PC's own
-  screen: you add, start and stop tasks there and write to their agents, also with
-  photos and files. **More** shows the specs, the branches with their files, the
-  agent history and the project's settings, where you also add rules that hold AI
-  back. Questions that let gwt act or publish something are answered on the PC.
-  Sign-ins, updates, gwt's own settings and what lets AI do more stay there too.
+1. Open a project on the PC, then **gwt settings → Phone & system → Phone connection**,
+   and press **Turn on** and **Show QR code**.
+2. Open the address shown there on the phone, scan the code, and allow the phone on the
+   PC. You do this once for each PC and project.
+3. After that, you only open gwt on the phone; with more than one, choose under **Your
+   computers**. When gwt restarts, the connection is off until you press **Turn on** again.
 
-It is turned off by default. Turn it on in **gwt settings → Phone & system → Phone
-connection**, then press **Add a phone**. It has **not been verified on physical
-phones yet**. On Windows, the first connection may bring up a question from the
-Windows firewall.
-`--bind` changes the listening address; it does not enable these protections.
-Keep the existing browser server on loopback or a trusted network.
+The steps in full, what to do when it does not connect, how to end a phone's access and
+where the keys are: [docs/phone-connection.md](docs/phone-connection.md).
+
+- The two find each other through one private repository in your own GitHub account. It
+  carries only signed connection requests, never code, conversations or terminal text.
+- Everything else goes directly between them, encrypted (WebRTC). gwt never relays it,
+  so some networks cannot connect; the phone then says why.
+- Allowing a phone, sign-ins, updates, gwt's own settings, and questions that let gwt
+  act or publish something stay on the PC.
+
+It has **not been verified on physical phones yet**. `--bind` changes the listening
+address; it does not enable these protections. Keep the existing browser server on
+loopback or a trusted network.
 
 To disable mobile access in the running GUI, run this on the same PC.
 The command requires a loopback HTTP address and reports success only after

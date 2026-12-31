@@ -2690,6 +2690,9 @@ pub struct SideTaskView {
     pub issue_number: Option<u64>,
     pub title: String,
     pub state: SideTaskState,
+    /// It is at work, or something happened to it in the last three days. The
+    /// pages show the others only where a person looks for them.
+    pub recent: bool,
     /// When its newest agent started, in milliseconds.
     pub started_at_ms: Option<u64>,
     /// The agent window that opens it, while there is one.
