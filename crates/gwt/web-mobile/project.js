@@ -152,6 +152,8 @@ export class ProjectScreen {
     // The messages as they were drawn last, by their ids.
     this.once = new Map();
     this.busy = new Set();
+    // The messages for which the PM's input line is being cleared.
+    this.clears = new Set();
     this.composing = false;
     this.missed = false;
     this.seen = [];
@@ -542,7 +544,7 @@ export class ProjectScreen {
     const { outbox } = this.kept;
     const words = [sure ? "Not sent." : outbox.once || why ? "Not confirmed." : UNSURE, why].filter(Boolean).join(" ");
     // Only a computer that knows its name gives one to the PM once.
-    const again = sure || outbox.once ? [this.sendAgain(why, () => outbox.resend(name))] : [];
+    const again = sure || outbox.once ? [this.sendAgain(name, why, () => outbox.resend(name))] : [];
     const edit = sure || !outbox.once ? [["Edit", () => this.edit(item)]] : [];
     node.append(this.trouble(words, [...again, ...edit, ["Dismiss", () => this.dismiss(name)]]));
     return node;
@@ -562,22 +564,24 @@ export class ProjectScreen {
       this.toEnd();
     };
     // What was cut for this phone is not all of it.
-    return [this.trouble(words, [...(text.endsWith("…") ? [] : [this.sendAgain(why, again)]), ["Dismiss", () => this.dismiss(name)]])];
+    return [this.trouble(words, [...(text.endsWith("…") ? [] : [this.sendAgain(name, why, again)]), ["Dismiss", () => this.dismiss(name)]])];
   }
 
   /// Words that wait in the PM's terminal go away first, as the person says so
   /// here. Where nothing waits any more, the keys do nothing.
-  sendAgain(why, send) {
+  sendAgain(name, why, send) {
     if (!isHeldBack(why) || !this.typeInto) return ["Send again", send];
-    let isPressed = false;
     return ["Clear them and send", () => {
-      if (isPressed) return;
-      isPressed = true;
+      if (this.clears.has(name)) return;
+      this.clears.add(name);
       // The PM can run in another terminal by now.
       const { now } = this.pmWindows();
       if (now) this.typeInto(now, BACKSPACE.repeat(CLEARS));
       // The keys take a way of their own, and have to be there first.
-      this.soon(send);
+      this.soon(() => {
+        this.clears.delete(name);
+        send();
+      });
     }];
   }
 

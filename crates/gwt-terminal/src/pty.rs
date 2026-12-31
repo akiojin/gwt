@@ -1601,8 +1601,12 @@ impl PtyHandle {
                 details: details.into(),
             })
         };
-        let length = match left_behind() {
-            LeftBehind::Nothing => return self.wait_for_an_empty_line(next),
+        let left = match left_behind() {
+            LeftBehind::Nothing => self.wait_for_an_empty_line(next),
+            left => left,
+        };
+        let length = match left {
+            LeftBehind::Nothing => return Ok(false),
             LeftBehind::Same => return Ok(true),
             LeftBehind::Mixed => return waits(WORDS_WAIT),
             LeftBehind::Wake => {
@@ -1647,27 +1651,25 @@ impl PtyHandle {
 
     /// Words that gwt knows nothing of can stand there too: somebody typed them
     /// before this gwt opened, or types right now. They stay where they are, and
-    /// go out with nothing of gwt. What was sent just now leaves in a moment.
-    /// Returns whether `next` stands there already.
-    fn wait_for_an_empty_line(&self, next: &[u8]) -> Result<bool, TerminalError> {
+    /// go out with nothing of gwt. What was sent just now leaves in a moment. If
+    /// it does not, its Enter was lost, and it goes first with another.
+    fn wait_for_an_empty_line(&self, next: &[u8]) -> LeftBehind {
         let until = std::time::Instant::now() + LEFT_TEXT_GOES_WITHIN;
         loop {
             let words = {
                 let shown = self.words_before_cursor.lock();
                 let Some(shown) = shown.ok().filter(|shown| shown.may_stand_there()) else {
-                    return Ok(false);
+                    return LeftBehind::Nothing;
                 };
                 shown.words.clone()
             };
             if std::time::Instant::now() >= until {
-                // The Enter of gwt did not take it along. The next one does.
                 let typed = self.typed_text.lock().ok();
                 let left = typed.filter(|typed| !typed.is_over() && typed.is_shown_by(&words));
                 return match left {
-                    Some(typed) => Ok(typed.is_same(next)),
-                    None => Err(TerminalError::PtyIoError {
-                        details: WORDS_WAIT.into(),
-                    }),
+                    Some(typed) if typed.is_same(next) => LeftBehind::Same,
+                    Some(_) => LeftBehind::Wake,
+                    None => LeftBehind::Mixed,
                 };
             }
             std::thread::sleep(Duration::from_millis(20));

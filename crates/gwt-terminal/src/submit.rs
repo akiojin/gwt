@@ -67,7 +67,8 @@ pub(crate) enum LeftBehind {
     /// It goes first, with this many keys.
     Other(usize),
     /// A wake of gwt that has more lines than its room, so gwt does not take it
-    /// away. It is for the agent, and goes first with Enter.
+    /// away, or a text whose Enter was lost. It is for the agent, and goes first
+    /// with Enter.
     Wake,
     /// Something else stands there with it.
     Mixed,
@@ -139,9 +140,12 @@ impl TypedText {
         !self.text.is_empty() && self.text == shape(words)
     }
 
-    /// The same, or the mark of it as a long paste.
+    /// The same, or the mark of it as a long paste, or the end of a long text.
     pub(crate) fn is_shown_by(&self, words: &str) -> bool {
-        !self.text.is_empty() && self.is_shown_as(&drawn(words))
+        let words = drawn(words);
+        let is_end =
+            || words.chars().count() >= TAIL && drawn(&self.whole).ends_with(words.as_str());
+        !self.text.is_empty() && (self.is_shown_as(&words) || is_end())
     }
 
     pub(crate) fn is_same(&self, next: &[u8]) -> bool {
@@ -501,13 +505,10 @@ pub(crate) fn words_before_cursor(screen: &vt100::Screen) -> Option<String> {
     let is_word = |cell: &vt100::Cell| !is_faint(cell) && !unboxed(cell.contents()).is_empty();
     // Most often the line is empty, and every output of every agent comes here.
     let here = screen.row_contents(row).unwrap_or_default();
-    if unboxed(&here).starts_with(INPUT_MARKS) {
+    if unboxed(&here).starts_with(POINTERS) {
         let cells = (0..col.min(width)).filter_map(|col| screen.cell(row, col));
-        let is_mark = |cell: &vt100::Cell| cell.contents().starts_with(INPUT_MARKS);
-        if !cells
-            .into_iter()
-            .any(|cell| is_word(cell) && !is_mark(cell))
-        {
+        // The first one is the pointer.
+        if cells.filter(|cell| is_word(cell)).nth(1).is_none() {
             return Some(String::new());
         }
     }
@@ -519,6 +520,7 @@ pub(crate) fn words_before_cursor(screen: &vt100::Screen) -> Option<String> {
     // what was said before with the same pointer. A row of the words can start
     // like an input line too. Claude Code shows no cursor while the person is in
     // another window, and still leaves it there, between its two lines.
+    let opens_a_box = |rows: &[&str]| rows.iter().any(|row| row.starts_with('╭'));
     let is_inside = |at: usize| {
         let is_lined = line_below(&rows, at).is_some() && at > 0 && ends_the_input(rows[at - 1]);
         if !has_cursor && (!is_lined || is_numbered(rows[at])) {
@@ -526,6 +528,9 @@ pub(crate) fn words_before_cursor(screen: &vt100::Screen) -> Option<String> {
         }
         let rows = &rows[at..];
         let cursor = usize::from(row) - at;
+        if opens_a_box(&rows[..=cursor]) {
+            return false;
+        }
         let end = end_of_input(rows, 0).or_else(|| one_row_below(rows, 0));
         end.map_or_else(
             || rows[0].starts_with(OF_CODEX) && rows[..cursor].iter().all(|row| !row.is_empty()),
@@ -538,7 +543,8 @@ pub(crate) fn words_before_cursor(screen: &vt100::Screen) -> Option<String> {
         let at = usize::from(row);
         let top = 1 + rows[..=at].iter().rposition(|row| ends_the_input(row))?;
         let end = line_below(&rows[top..], 0)?;
-        (screen.hide_cursor() && has_cursor && end >= 3).then_some(top)
+        let is_there = screen.hide_cursor() && has_cursor && end >= 3;
+        (is_there && !opens_a_box(&rows[top..=at])).then_some(top)
     };
     let top = (0..=usize::from(row))
         .rev()
@@ -553,12 +559,13 @@ pub(crate) fn words_before_cursor(screen: &vt100::Screen) -> Option<String> {
         .filter(|cell| is_word(cell))
         .map(vt100::Cell::contents)
         .collect();
-    let words = words.strip_prefix(INPUT_MARKS).unwrap_or(&words);
+    // With `!` in its place the tool runs what comes next as a command.
+    let words = words.strip_prefix(POINTERS).unwrap_or(&words);
     Some(without_pictures(words))
 }
 
 /// A picture is no words. gwt can put it there, and its text goes behind it.
-fn without_pictures(words: &str) -> String {
+pub(crate) fn without_pictures(words: &str) -> String {
     let mut parts = words.split("[Image#");
     let mut left = parts.next().unwrap_or_default().to_string();
     for part in parts {
@@ -1159,7 +1166,15 @@ mod tests {
                 "───\n❯ \x1b[7mT\x1b[mry this\n───\x1b[A\x1b[3G\x1b[?25l",
                 Some(""),
             ),
-            ("───\n! ls\n───\x1b[A\x1b[5G", Some("ls")),
+            ("───\n! ls\n───\x1b[A\x1b[5G", Some("!ls")),
+            ("───\n! \n───\x1b[A\x1b[3G", Some("!")),
+            ("› !", Some("!")),
+            // The box of another tool, with a pointer that gwt does not read.
+            ("❯ npm test\n\n╭───╮\n│ > \n╰───╯\x1b[A\x1b[5G", None),
+            (
+                "───\n  Well.\n╭───╮\n│ > \n╰───╯\x1b[A\x1b[5G\x1b[7m \x1b[m\x1b[D\x1b[?25l",
+                None,
+            ),
             // It shows none while the person is in another window.
             ("───\n❯ Go on\n───\x1b[A\x1b[8G\x1b[?25l", Some("Goon")),
             // The first rows of long words are out of sight.

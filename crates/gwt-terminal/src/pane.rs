@@ -794,7 +794,8 @@ impl Pane {
             .set_input_line_shown_empty(is_untouched || is_blank);
         let typed_here = words
             .clone()
-            .filter(|_| self.pty.may_hold_a_draft() && !is_blank);
+            .filter(|_| self.pty.may_hold_a_draft() && !is_blank)
+            .map(|words| crate::submit::without_pictures(&words));
         let may_have_cleared = self.pty.may_have_cleared();
         // Stopped, a tool can put back what gwt typed. gwt takes that away itself.
         let is_of_gwt = may_have_cleared
@@ -1969,8 +1970,17 @@ mod tests {
             });
             pane.process_bytes(line("next").as_bytes());
             assert_eq!(send("\r"), Ok(()), "{nth}");
-            // The Enter did not take it along, so it goes with the next one.
-            assert_eq!(send("last"), Ok(()), "{nth}");
+            // Its Enter was lost, so it goes first with another. A tool that
+            // takes it only then shows an empty line.
+            std::thread::scope(|scope| {
+                let last = scope.spawn(|| send("last"));
+                // test-hygiene: allow-short-duration longer than gwt waits for the first Enter
+                std::thread::sleep(std::time::Duration::from_millis(1300));
+                pane.process_bytes(line("").as_bytes());
+                assert_eq!(last.join().unwrap(), Ok(()), "{nth}");
+            });
+            pane.process_bytes(line("last").as_bytes());
+            assert_eq!(send("\r"), Ok(()), "{nth}");
             pane.process_bytes(line("").as_bytes());
             // A person types into the terminal at the same time.
             pty.write_input(b"mine").unwrap();

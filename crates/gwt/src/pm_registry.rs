@@ -1323,7 +1323,9 @@ pub(crate) fn without_pm_deliveries(text: &str) -> std::borrow::Cow<'_, str> {
     while let Some(mark) = rest[from..].find(MARK).map(|at| from + at) {
         let end = rest[mark..].find(']').map(|at| mark + at + 1);
         let Some(end) = end else { break };
-        let starts = rest[..mark].match_indices("[gwt").map(|(at, _)| at);
+        let starts = rest[from..mark]
+            .match_indices("[gwt")
+            .map(|(at, _)| from + at);
         let start = { starts }
             .find(|start| parse_protected_pm_delivery_prompt(&rest[*start..end]).is_some());
         if let Some(start) = start {
