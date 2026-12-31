@@ -536,6 +536,8 @@ struct InputLine {
     /// gwt found the line on the screen at least once. Until then no screen can
     /// tell that it is empty, and the keys are all there is.
     was_seen: AtomicBool,
+    /// A key was pressed since somebody was told what the screen shows of it.
+    is_untold: AtomicBool,
 }
 
 /// Only bracketed-paste framing is retained; this is not a composer model.
@@ -1471,6 +1473,24 @@ impl PtyHandle {
         self.may_have_deleted() && self.input_line.is_empty.load(Ordering::Acquire)
     }
 
+    /// Whether that is news, also when the same was told before the last key:
+    /// the answer to that key said again that something can stand there.
+    pub fn shows_deleted_anew(&self) -> bool {
+        self.shows_deleted() && self.input_line.is_untold.swap(false, Ordering::AcqRel)
+    }
+
+    /// Whether a tool put back just what gwt typed last. That is no draft.
+    pub(crate) fn typed_all_of(&self, words: &str) -> bool {
+        self.typed_text
+            .lock()
+            .is_ok_and(|typed| typed.is_all_of(words))
+    }
+
+    /// Whether what stands in the input line can have come back with a key.
+    fn may_have_come_back(&self) -> bool {
+        self.may_have_recalled() || self.may_have_cleared()
+    }
+
     /// Whether a person pressed a key that can bring earlier words back.
     pub(crate) fn may_have_recalled(&self) -> bool {
         self.may_have_recalled.load(Ordering::Acquire)
@@ -1513,7 +1533,7 @@ impl PtyHandle {
         let rests = self.grok_prompt_readiness.load(Ordering::Acquire)
             != GrokPromptReadiness::Unknown as u8;
         // A tool can put them back after gwt found the input line empty.
-        if self.may_have_recalled() && typed.is_behind_words() {
+        if self.may_have_come_back() && typed.is_behind_words() {
             return Err(refused(WORDS_WAIT));
         }
         let choice_is_open = choice_is_open || self.points_at_a_choice.load(Ordering::Acquire);
@@ -1532,7 +1552,7 @@ impl PtyHandle {
         let left_behind = || {
             let keys = self.input_state.lock();
             let wrote = keys.map_or(true, |state| state.has_unsent_input());
-            let recalled = self.may_have_recalled() && self.recalled_words.load(Ordering::Acquire);
+            let recalled = self.may_have_come_back() && self.recalled_words.load(Ordering::Acquire);
             self.typed_text.lock().map_or(LeftBehind::Nothing, |typed| {
                 typed.left_behind(next, wrote, recalled)
             })
@@ -2716,6 +2736,7 @@ impl PtyInputState {
             self.input_line
                 .is_empty
                 .store(is_believed, Ordering::Release);
+            self.input_line.is_untold.store(true, Ordering::Release);
             self.input_line
                 .is_watched
                 .store(is_deleted(draft), Ordering::Release);
@@ -2726,6 +2747,12 @@ impl PtyInputState {
     fn next_draft(&self, keys: &[u8]) -> Draft {
         if keys.is_empty() || is_terminal_report(keys) {
             return self.draft;
+        }
+        // A key that types nothing and sends nothing leaves it to the screen.
+        let types_nothing =
+            !next_unsent_user_input(false, keys) && next_unsent_user_input(true, keys);
+        if self.draft == Draft::Cleared && types_nothing && self.has_unsent_input() {
+            return Draft::Cleared;
         }
         let was_empty = !self.may_have_recalled.load(Ordering::Acquire);
         let (mut letters, mut exactly) = match self.draft {
@@ -2808,7 +2835,10 @@ impl PtyInputState {
         });
         let draft = if cleared {
             Draft::Cleared
-        } else if typed > 0 || framing.paste || framing.prefix > 0 {
+        } else if typed > 0
+            || framing.paste
+            || (framing.prefix > 0 && self.draft != Draft::Cleared)
+        {
             Draft::Unknown
         } else {
             self.next_draft(last)

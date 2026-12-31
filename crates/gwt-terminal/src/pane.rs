@@ -784,25 +784,37 @@ impl Pane {
             self.pty.note_input_line_seen();
         }
         let is_empty = words.as_ref().is_some_and(String::is_empty);
+        let may_have_cleared = self.pty.may_have_cleared();
+        // Stopped, a tool can put back what gwt typed. gwt takes that away itself.
+        let is_of_gwt = may_have_cleared
+            && words
+                .as_ref()
+                .is_some_and(|words| self.pty.typed_all_of(words));
         if may_have_deleted {
             // A key that clears the line is believed where the screen shows no
             // line, or only the hint of the tool.
-            let is_cleared = self.pty.may_have_cleared()
+            let is_cleared = may_have_cleared
                 && words.as_ref().is_none_or(|words| *words == self.own_hint);
-            self.pty.set_input_line_is_empty(is_empty || is_cleared);
+            self.pty
+                .set_input_line_is_empty(is_empty || is_cleared || is_of_gwt);
         }
         let recalled = if self.may_have_recalled {
-            if is_empty && !self.pty.may_have_cleared() {
+            if is_empty && !may_have_cleared {
                 self.own_hint.clear();
             }
             words.is_some_and(|words| !words.is_empty() && words != self.own_hint)
         } else {
             // Every output of every agent comes here, and a hint stays.
             const OFTEN_ENOUGH: std::time::Duration = std::time::Duration::from_millis(200);
-            if !self.had_draft && self.hint_read.is_none_or(|at| at.elapsed() >= OFTEN_ENOUGH) {
+            // What comes back after a key that clears the line is no hint, also
+            // when the screen showed the line empty in between.
+            if !self.had_draft
+                && !may_have_cleared
+                && self.hint_read.is_none_or(|at| at.elapsed() >= OFTEN_ENOUGH)
+            {
                 self.read_hint();
             }
-            false
+            is_of_gwt
         };
         self.pty.set_recalled_words(recalled);
         // Only while gwt has text on its way, or a person brought words back, as
@@ -1937,6 +1949,118 @@ mod tests {
         assert!(!pty.has_unsent_user_input());
         pane.process_bytes(line("How is it going?").as_bytes());
         assert!(pty.has_unsent_user_input());
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-091: a tool draws its screen again and
+    /// again. Words that come back are no hint of its own, however long they stay
+    /// and whatever the screen showed in between.
+    #[test]
+    fn words_that_come_back_after_ctrl_c_never_pass_for_a_hint() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        // As long as a hint is not read again.
+        let a_moment = || std::thread::sleep(std::time::Duration::from_millis(250));
+        for between in [line(""), "\x1b[2J\x1b[H".to_string()] {
+            for sent in [false, true] {
+                let mut pane = test_pane("test-no-hint", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(line("").as_bytes());
+                pty.write_input(b"do not send").unwrap();
+                pane.process_bytes(line("do not send").as_bytes());
+                if sent {
+                    pty.write_input(b"\r").unwrap();
+                    pane.process_bytes(line("").as_bytes());
+                }
+                a_moment();
+                pty.write_input(b"\x03").unwrap();
+                pane.process_bytes(between.as_bytes());
+                for _ in 0..3 {
+                    a_moment();
+                    pane.process_bytes(line("do not send").as_bytes());
+                    assert!(pty.has_unsent_user_input(), "{sent} {between:?}");
+                }
+                let _ = pane.kill();
+            }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-091: a key that types nothing right after
+    /// Ctrl+C, before the tool drew anything, leaves the answer to the screen.
+    #[test]
+    fn a_key_that_types_nothing_after_ctrl_c_holds_nothing_back() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        for draft in ["", "abc"] {
+            for key in ["\x03", "\x1b", "\x1b[A", "\x1b[<64;10;4M", "\x1b[<0;10;4M"] {
+                let mut pane = test_pane("test-key-after-ctrl-c", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(line("").as_bytes());
+                if !draft.is_empty() {
+                    pty.write_input(draft.as_bytes()).unwrap();
+                    pane.process_bytes(line(draft).as_bytes());
+                }
+                pty.write_input(b"\x03").unwrap();
+                pty.write_input(key.as_bytes()).unwrap();
+                assert!(pty.has_unsent_user_input(), "{draft:?} {key:?}");
+                pane.process_bytes(line("").as_bytes());
+                assert!(!pty.has_unsent_user_input(), "{draft:?} {key:?}");
+                // An arrow can bring earlier words back.
+                pane.process_bytes(line("earlier").as_bytes());
+                assert!(pty.has_unsent_user_input(), "{draft:?} {key:?}");
+                let _ = pane.kill();
+            }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-091: the answer to every Ctrl+C says that
+    /// something can stand there, so each one is told anew that nothing does.
+    #[test]
+    fn each_ctrl_c_on_an_empty_line_is_told_to_be_empty() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-told-anew", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let empty = draw(&input_line("\x1b[7m \x1b[m"));
+        pane.process_bytes(empty.as_bytes());
+        assert!(!pty.shows_deleted_anew());
+        for _ in 0..2 {
+            pty.write_input(b"\x03").unwrap();
+            assert!(pty.has_unsent_user_input());
+            pane.process_bytes(empty.as_bytes());
+            assert!(pty.shows_deleted_anew());
+            pane.process_bytes(empty.as_bytes());
+            assert!(!pty.shows_deleted_anew(), "once");
+        }
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-085, FR-091: what gwt typed itself is no
+    /// draft when Ctrl+C brings it back, and it goes away before the next text.
+    #[test]
+    fn a_text_of_gwt_that_ctrl_c_brings_back_is_no_draft() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-own-text-back", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let wake = "[gwt] Look around. [gwt-delivery:1:2]";
+        pane.process_bytes(line("").as_bytes());
+        {
+            let gwt = pty.reserve_input_transaction().unwrap();
+            gwt.write_input(wake.as_bytes()).unwrap();
+            pane.process_bytes(line(wake).as_bytes());
+            gwt.write_input(b"\r").unwrap();
+        }
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"\x03").unwrap();
+        pane.process_bytes(line(wake).as_bytes());
+        assert!(!pty.has_unsent_user_input());
+        // Nothing takes the keys here, so the text stays, and nothing goes out
+        // behind it.
+        let gwt = pty.reserve_input_transaction().unwrap();
+        assert!(gwt.write_input(b"Something else").is_err());
+        drop(gwt);
+        pane.process_bytes(line(&format!("{wake} and more")).as_bytes());
+        assert!(pty.has_unsent_user_input(), "a person wrote on");
         let _ = pane.kill();
     }
 
