@@ -257,9 +257,8 @@ pub(super) const NO_RECENT_POSTS_LINE: &str = "- (no recent posts from other Age
 /// SPEC-1933 FR-010 / SC-003.
 pub(super) fn format_language_directive(lang: &str) -> String {
     format!(
-        "\n**Use language: {}** for all you write to the person (replies, questions and their options, \
-reports) until they ask for another one, and for narrative outputs (Board post bodies and Work summaries; \
-gwtd subcommands, flags, and code examples stay English).\n",
+        "\n**Use language: {}** for replies, questions and reports to the person (unless they ask for \
+another) and narrative outputs (Board posts, Work summaries); gwtd commands and code stay English.\n",
         narrative_language_tag(lang)
     )
 }
