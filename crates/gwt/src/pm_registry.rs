@@ -6784,6 +6784,9 @@ pub struct PmStatusReport {
     /// here — it is the input `pm.stop` needs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repository_registrations: Vec<PmRepositoryRegistrationView>,
+    /// Why gwt leaves the PM alone, and for how long, while nothing changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<crate::pm_quiet::Quiet>,
 }
 
 /// One row of [`PmStatusReport::repository_registrations`].
@@ -6920,6 +6923,7 @@ pub fn pm_status_report_for_caller(
         worktree_freshness: prefs.worktree_freshness.clone(),
         start_block: prefs.start_block.clone(),
         repository_registrations: Vec::new(),
+        quiet: None,
     }
 }
 
