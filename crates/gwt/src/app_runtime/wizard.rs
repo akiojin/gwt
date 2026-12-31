@@ -9689,6 +9689,14 @@ mod execution_environment_choice_tests {
             gwt::scheduler_prefs_path_for_repo_path(&self.root())
         }
 
+        /// The one local model of this computer.
+        fn save_model_server(&self, server: serde_json::Value) {
+            let file = gwt_core::paths::gwt_home().join("machine-state/model-servers.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let saved = serde_json::json!({"schema_version": 1, "servers": [server]});
+            std::fs::write(file, saved.to_string()).unwrap();
+        }
+
         fn list(&self, entries: &[(&str, &str)]) {
             gwt::mutate_scheduler_prefs(&self.prefs_path(), |prefs| {
                 prefs.execution_environments = entries
@@ -9815,10 +9823,7 @@ mod execution_environment_choice_tests {
             for (key, value) in more.as_object().unwrap() {
                 server[key] = value.clone();
             }
-            let file = gwt_core::paths::gwt_home().join("machine-state/model-servers.json");
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            let saved = serde_json::json!({"schema_version": 1, "servers": [server]});
-            std::fs::write(file, saved.to_string()).unwrap();
+            project.save_model_server(server);
         };
         let ask = |strategy| super::super::DeferredSchedulerLaunch {
             project_root: project.root(),

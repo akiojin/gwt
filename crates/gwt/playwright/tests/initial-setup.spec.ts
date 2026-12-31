@@ -285,7 +285,7 @@ test.describe("Opening a project", () => {
 
     // tools-and-accounts FR-032: which accounts it uses, before it opens.
     const accounts = open.locator('[data-open-row="accounts"]');
-    await expect(accounts).toContainText("Same as this computer · 2 accounts");
+    await expect(accounts).toContainText("Same as this computer · 3 accounts");
     await accounts.getByRole("button", { name: "Change: Accounts" }).click();
     await accounts.getByRole("radio", { name: /^Choose for this project/ }).check();
     await accounts.getByRole("checkbox", { name: /Night work/ }).uncheck();
@@ -303,7 +303,7 @@ test.describe("Opening a project", () => {
     await expect(open.locator('[data-open-steps] [aria-current="step"]')).toContainText("Copy the repository to this computer");
     await picture(page, info, "open-starting");
     const started = await page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "clone_project_start"));
-    expect(started.accounts).toEqual(["claude", "claude-2"]);
+    expect(started.accounts).toEqual(["claude", "claude-2", "local:1"]);
     expect(started.base_branch).toBe("release/next");
   });
 
