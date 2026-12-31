@@ -302,13 +302,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await same(before, "the agent works after the restart");
     });
     await step("an update restarts gwt, and the agent goes on", async () => {
-      // The PM ends its turn while no gwt is there to hear it. The rest of the
-      // walk needs a PM that is woken again.
-      rig.weather({ held: "Stop", in: "pm/runtime" });
-      await rig.takes("How is this project doing?");
-      await rig.until("the PM is about to end its turn", () => rig.lines("held.jsonl").length);
-      const impact = await rig.update(() => rig.weather({}));
-      // Every agent at work goes on, and nothing else is counted.
+      const impact = await rig.update();
+      // Every agent at work goes on. The PM that rests between two requests is
+      // not at work, so the dialog counts it on neither side.
       const working = impact.blocking.filter(({ kind }) => kind === "active_pane").length;
       assert.ok(working > 0, JSON.stringify(impact));
       assert.equal(impact.continuing_agents, working, JSON.stringify(impact));
@@ -548,8 +544,8 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     const HOW = "How is this project doing?";
     // Its folder is gwt's own, so Codex begins there without a question.
     await step("the PM goes to Codex too, and nobody is asked", async () => {
-      // On its way there it may take no words, and the person asks again.
-      await rig.until("the question is sent", async () => (await rig.tell(HOW)).ok, 120_000, 1000);
+      // gwt keeps what is said to it on its way there.
+      await rig.takes(HOW);
       await rig.until("Codex starts", () => codex(isPm).length === 1, 120_000);
     });
     await step("the PM answers the question it was asked before", async () => {
