@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::worktree_gc;
 
-/// Append-only history under the project data directory. While Git still has
-/// the commit, a row is enough to bring a copy back.
+/// Append-only history under the project data directory. A row is written right
+/// before the copy goes. It brings a copy back only while Git still has the
+/// commit, which for an old one may end with the next `git gc`.
 pub const RECORD_FILE_NAME: &str = "saved-work-cleared.jsonl";
 const LOCK_FILE_NAME: &str = "saved-work-cleared.lock";
 /// How often the copies past their time are looked at.
@@ -113,7 +114,7 @@ pub fn clear_picked(project_root: &Path, commits: &[String]) -> Result<Cleared, 
         .into_iter()
         .filter(|copy| commits.contains(&copy.commit))
         .collect::<Vec<_>>();
-    let mut done = clear(project_root, &git_root, picked, By::Person);
+    let mut done = clear(project_root, &git_root, picked, None)?;
     for commit in commits {
         if !done.commits.contains(commit) && !done.kept.iter().any(|kept| kept.commit == *commit) {
             done.kept.push(CopyThatStays {
@@ -131,7 +132,13 @@ fn git_root(project_root: &Path) -> PathBuf {
     )
 }
 
-fn clear(project_root: &Path, git_root: &Path, copies: Vec<SavedWork>, by: By) -> Cleared {
+/// `days` is given when time, and not a person, picked the copies.
+fn clear(
+    project_root: &Path,
+    git_root: &Path,
+    copies: Vec<SavedWork>,
+    days: Option<u32>,
+) -> Result<Cleared, String> {
     let base = gwt_git::known_integration_base_branch(git_root);
     let mut done = Cleared::default();
     for copy in copies {
@@ -139,12 +146,22 @@ fn clear(project_root: &Path, git_root: &Path, copies: Vec<SavedWork>, by: By) -
         if done.commits.contains(&copy.commit) {
             continue;
         }
+        // Switching it off, or choosing another time, stops what is under way.
+        let now = clearing()?;
+        if !now.allowed || days.is_some_and(|days| now.saved_work_days != days) {
+            break;
+        }
+        let _one_at_a_time = lock(project_root).map_err(|error| error.to_string())?;
         let kept = match &base {
             None => Some("No base branch on origin to compare with".to_string()),
             Some(base) => gwt_git::saved_work::clear_copy(
                 git_root,
                 &copy.commit,
                 &format!("refs/remotes/origin/{base}"),
+                || {
+                    let by = if days.is_some() { By::Time } else { By::Person };
+                    write_down(project_root, &copy, by)
+                },
             )
             .unwrap_or_else(|error| Some(error.to_string())),
         };
@@ -153,36 +170,39 @@ fn clear(project_root: &Path, git_root: &Path, copies: Vec<SavedWork>, by: By) -
                 commit: copy.commit,
                 reason,
             }),
-            None => {
-                record(project_root, &copy, by);
-                done.commits.push(copy.commit);
-            }
+            None => done.commits.push(copy.commit),
         }
     }
-    done
+    Ok(done)
 }
 
-fn record(project_root: &Path, copy: &SavedWork, by: By) {
-    let row = Record {
+fn write_down(project_root: &Path, copy: &SavedWork, by: By) -> std::io::Result<()> {
+    let row = serde_json::to_string(&Record {
         at: UtcTimestamp::now().to_rfc3339_seconds(),
         by,
         branch: copy.branch.clone(),
         commit: copy.commit.clone(),
         saved_at: copy.saved_at.clone(),
         file_count: copy.file_count,
-    };
-    let written = serde_json::to_string(&row)
-        .map_err(std::io::Error::other)
-        .and_then(|line| {
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(project_file(project_root, RECORD_FILE_NAME)?)?;
-            writeln!(file, "{line}")
-        });
-    if let Err(error) = written {
-        tracing::warn!(%error, commit = copy.commit, "a cleared copy could not be recorded");
-    }
+    })?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(project_file(project_root, RECORD_FILE_NAME)?)?;
+    writeln!(file, "{row}")?;
+    file.sync_all()
+}
+
+/// Held for one copy: a person and the daily look, also those of another gwt,
+/// take turns.
+fn lock(project_root: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(project_file(project_root, LOCK_FILE_NAME)?)?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    Ok(file)
 }
 
 fn project_file(project_root: &Path, name: &str) -> std::io::Result<PathBuf> {
@@ -228,32 +248,20 @@ pub(super) fn maybe_spawn(project_root: &Path, config: &WorktreeCleanupConfig) {
 /// Clear what was set aside more than `days` ago. A copy whose name does not
 /// tell when it was set aside stays.
 fn clear_expired(project_root: &Path, days: u32, now: UtcTimestamp) -> Result<Cleared, String> {
-    use fs2::FileExt as _;
-
-    let lock = project_file(project_root, LOCK_FILE_NAME)
-        .and_then(|path| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(path)
-        })
-        .map_err(|error| error.to_string())?;
-    if lock.try_lock_exclusive().is_err() {
-        // Another gwt process on this host is already at it.
+    // Longer than there is a calendar for: nothing is that old.
+    let Some(oldest_kept) = now.checked_add(time::Duration::days(-i64::from(days))) else {
         return Ok(Cleared::default());
-    }
+    };
     let git_root = git_root(project_root);
     let (copies, _) = gwt_git::saved_work::list_saved_work(&git_root, None, usize::MAX)
         .map_err(|error| error.to_string())?;
-    let oldest_kept = now - time::Duration::days(i64::from(days));
     let expired = copies
         .into_iter()
         .filter(|copy| {
             UtcTimestamp::parse_from_rfc3339(&copy.saved_at).is_ok_and(|at| at < oldest_kept)
         })
         .collect();
-    let done = clear(project_root, &git_root, expired, By::Time);
+    let done = clear(project_root, &git_root, expired, Some(days))?;
     tracing::info!(
         cleared = done.commits.len(),
         kept = done.kept.len(),
@@ -373,14 +381,25 @@ mod tests {
             saved.worktree_cleanup.mode,
             gwt_config::WorktreeCleanupMode::Propose
         );
-        let done = clear_picked(&fixture.repo(), &picked).expect("cleared");
+        // gwt works from a worktree next to the repository.
+        let worktree = fixture.tmp.path().join("worktree");
+        git(
+            &fixture.repo(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &worktree.to_string_lossy(),
+            ],
+        );
+        let done = clear_picked(&worktree, &picked).expect("cleared");
         assert_eq!(done.commits, [copy.clone()]);
         assert_eq!(done.kept.len(), 1, "a copy that is not there is reported");
         assert!(fixture.left().is_empty());
-        let history = std::fs::read_to_string(
-            project_file(&fixture.repo(), RECORD_FILE_NAME).expect("folder"),
-        )
-        .expect("history");
+        let history =
+            std::fs::read_to_string(project_file(&worktree, RECORD_FILE_NAME).expect("folder"))
+                .expect("history");
         assert!(history.contains(&copy) && history.contains("\"by\":\"person\""));
 
         std::fs::write(&config, "not a setting").expect("write");
@@ -400,7 +419,15 @@ mod tests {
         }
         fixture.land();
         let now = UtcTimestamp::parse_from_rfc3339("2026-07-01T00:00:00Z").expect("time");
-        let done = clear_expired(&fixture.repo(), 90, now).expect("looked");
+        let look = |days| clear_expired(&fixture.repo(), days, now).expect("looked");
+        for (allowed, days) in [(false, 90), (true, 0), (true, 180)] {
+            set_clearing(Some(allowed), Some(days)).expect("saved");
+            assert_eq!(look(90), Cleared::default(), "{allowed} {days}");
+        }
+        set_clearing(Some(true), Some(90)).expect("saved");
+        assert_eq!(look(u32::MAX), Cleared::default());
+        assert_eq!(fixture.left().len(), 4);
+        let done = look(90);
         assert_eq!(done.commits, [old]);
         assert_eq!(done.kept.len(), 1);
         let mut left = fixture.left();

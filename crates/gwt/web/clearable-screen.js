@@ -21,12 +21,12 @@ const CLEARING_COPY = Object.freeze({
     { title: "Let this screen clear things?", action: "Allow", danger: false },
   ],
   keepFor: days => [
-    `Once a day, gwt deletes the saved changes older than ${days} days in every project on this computer.\nOnly those with every file already in the base branch go. The others stay, however old they are.`,
+    `Once a day, gwt deletes the saved changes older than ${days} days in every project it runs tasks for on this computer.\nOnly those with everything already in the base branch go. The others stay, however old they are.`,
     { title: "Delete old saved changes by themselves?", action: "Turn on" },
   ],
   saved: {
     ask: (count, base) => [
-      `Everything in ${count === 1 ? "it" : "them"} is in origin/${base}.\ngwt checks once more, and keeps any that holds something else.`,
+      `Everything in ${count === 1 ? "it" : "them"} is in ${base ? `origin/${base}` : "the base branch"}.\ngwt checks once more, and keeps any that holds something else.`,
       { title: `Delete ${plural(count, "saved change")}?`, action: "Delete" },
     ],
     done: (gone, kept) => `${plural(gone, "saved change")} deleted.${kept ? ` ${kept} ${kept === 1 ? "stays" : "stay"}, and the list says why.` : ""}`,
@@ -44,6 +44,8 @@ const CLEARING_COPY = Object.freeze({
 const FIRST_REQUEST = 1_000_000_000;
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
 const CONNECTION_LOST = "The connection was lost before everything was checked. It starts again once gwt is back.";
+
+const CONNECTION_LOST_WHILE_CHANGING = "The connection was lost before gwt answered. The list shows what is left once gwt is back.";
 
 // `rows` is null until the list was read. A row is waiting, checking, clear or
 // stays; `reason` says why it stays.
@@ -74,10 +76,12 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     [section]: { ...state[section], rows: state[section].rows.map(row => (row.key === key ? { ...row, ...changes } : row)) },
   }));
 
-  function request(message, onReply, onFail) {
+  // `change`: the request changes something, so its answer still counts after the
+  // screen was left or read again.
+  function request(message, onReply, onFail, change = false) {
     lastRequest += 1;
     const requestId = lastRequest;
-    waiting.set(requestId, { onReply, onFail });
+    waiting.set(requestId, { onReply, onFail, change });
     if (send({ kind: "repository", request_id: requestId, ...message }) === "unavailable") {
       waiting.delete(requestId);
       onFail(NOT_CONNECTED);
@@ -95,6 +99,10 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     if (reply.reply === "refused") entry.onFail(reply.message);
     else entry.onReply(reply);
   });
+
+  const forgetReads = () => {
+    for (const [id, { change }] of waiting) if (!change) waiting.delete(id);
+  };
 
   // One question at a time: each reads folders or the history of the project.
   function next() {
@@ -136,7 +144,8 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
   // Rows that went leave the list, and one that stays after all says why.
   function settleRows(section, gone, stayed) {
     model.update(state => {
-      const rows = state[section].rows ?? [];
+      const { rows } = state[section];
+      if (!rows) return state;
       const left = rows.filter(row => !gone(row));
       return {
         ...state,
@@ -159,7 +168,7 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     patch({ setting: { saving: true, error: null } });
     request({ action: "set_clearing", ...changes },
       ({ clearing }) => patch({ clearing, setting: INITIAL.setting, picked: INITIAL.picked, everyProject: false }),
-      error => patch({ setting: { saving: false, error } }));
+      error => patch({ setting: { saving: false, error } }), true);
   }
 
   function deleteSaved() {
@@ -171,7 +180,7 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
       const reasons = new Map(kept.map(({ commit, reason }) => [commit, reason]));
       settleRows("saved", row => gone.includes(row.commit), row => reasons.get(row.commit));
       say("saved", CLEARING_COPY.saved.done(gone.length, kept.length));
-    }, error => { patch({ acting: null }); say("saved", error, true); });
+    }, error => { patch({ acting: null }); say("saved", error, true); }, true);
   }
 
   function moveProjects() {
@@ -181,8 +190,12 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
       ({ moved, folder }) => {
         patch({ acting: null });
         say("projects", CLEARING_COPY.projects.done(moved, folder));
-        readProjects();
-      }, error => { patch({ acting: null }); say("projects", error, true); });
+        if (shown) readProjects();
+      }, error => {
+        patch({ acting: null });
+        say("projects", error, true);
+        if (shown) readProjects();
+      }, true);
   }
 
   function readProjects() {
@@ -194,10 +207,11 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
   }
 
   function reload() {
-    waiting.clear();
+    forgetReads();
     queue = [];
     interrupted = false;
-    model.update(({ showAll }) => ({ ...INITIAL, showAll }));
+    // What the last change came to stays: it says where things went.
+    model.update(({ showAll, setting, acting, done }) => ({ ...INITIAL, showAll, setting, acting, done }));
     request({ action: "load" }, ({ view }) => {
       const rows = view.worktrees.map(row => {
         const reason = row.kept || (row.branch ? null : "No branch is checked out");
@@ -218,7 +232,7 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
   }
 
   const actions = {
-    reload,
+    reload: () => { patch({ done: INITIAL.done, setting: INITIAL.setting }); reload(); },
     back: () => onBack(),
     showAll: list => model.update(state => ({ ...state, showAll: { ...state.showAll, [list]: true } })),
     // What stays can be large too: its size tells what is worth finishing.
@@ -259,9 +273,9 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
 
   function stop() {
     const cut = waiting.size > 0;
-    waiting.clear();
+    forgetReads();
     queue = [];
-    patch({ checking: false, acting: null });
+    patch({ checking: false });
     return cut;
   }
   return Object.freeze({
@@ -273,7 +287,11 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     },
     updateConnection(connected) {
       if (!connected) {
-        if (stop()) {
+        const cut = stop();
+        // No answer comes anymore, and what is left is read on the next connection.
+        for (const { onFail } of waiting.values()) onFail(CONNECTION_LOST_WHILE_CHANGING);
+        waiting.clear();
+        if (cut) {
           interrupted = true;
           patch({ interrupted: CONNECTION_LOST });
         }

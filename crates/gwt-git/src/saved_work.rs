@@ -64,7 +64,8 @@ pub fn list_saved_work(
     found.sort_by(|left, right| right.cmp(left));
     let total = found.len();
     found.truncate(limit);
-    let changed = changed_files(repo_path, found.iter().map(|(_, _, commit, _)| *commit))?;
+    let commits = found.iter().map(|found| found.2).collect::<Vec<_>>();
+    let changed = changed_files(repo_path, &commits)?;
     let saved = found
         .into_iter()
         .map(|(label, branch, commit, based_on)| {
@@ -87,8 +88,9 @@ pub fn list_saved_work(
     Ok((saved, total))
 }
 
-/// Paths given to one `git log`: many of them would not fit one command line.
-const PATHS_PER_READ: usize = 200;
+/// Paths or commits given to one `git log`: many of them would not fit one
+/// command line.
+const NAMES_PER_READ: usize = 100;
 
 /// Why the copy `commit` has to stay, or `None` when nothing in it is only
 /// there: the commit it stands on is in `base`, and the history of `base` holds
@@ -102,22 +104,20 @@ pub fn why_copy_stays(repo_path: &Path, commit: &str, base: &str) -> Result<Opti
         repo_path,
         &[
             "for-each-ref",
-            "--format=%(objectname) %(parent)",
+            "--format=%(objectname) %(objecttype) %(parent)",
             SAVED_WORK_REFS,
         ],
     )?;
-    let Some(parents) = named.lines().find_map(|line| {
-        let (id, parents) = line.split_once(' ')?;
-        (id == commit).then(|| {
-            parents
-                .split(' ')
-                .filter(|id| !id.is_empty())
-                .collect::<Vec<_>>()
-        })
+    let Some((kind, parents)) = named.lines().find_map(|line| {
+        let (id, rest) = line.split_once(' ')?;
+        (id == commit).then(|| rest.split_once(' ')).flatten()
     }) else {
         return Ok(Some("It is no longer there".to_string()));
     };
-    for parent in &parents {
+    if kind != "commit" {
+        return Ok(Some("gwt did not save this and can't judge it".to_string()));
+    }
+    for parent in parents.split(' ').filter(|id| !id.is_empty()) {
         if !is_ancestor(repo_path, parent, base)? {
             return Ok(Some(format!(
                 "Holds commits that are not in {}",
@@ -144,15 +144,22 @@ pub fn why_copy_stays(repo_path: &Path, commit: &str, base: &str) -> Result<Opti
             "-O/dev/null",
             commit,
         ],
-    )?);
+    )?)?;
+    if changed.is_empty() {
+        return Ok(Some(
+            "No changed file is in it, so gwt can't tell what was there".to_string(),
+        ));
+    }
     let mut only_here = Vec::new();
-    for part in changed.chunks(PATHS_PER_READ) {
+    for part in changed.chunks(NAMES_PER_READ) {
         let mut args = vec![
             "--literal-pathspecs",
             "-c",
             "core.quotePath=false",
             "-c",
             "log.showRoot=true",
+            "-c",
+            "log.follow=false",
             "log",
             "--no-show-signature",
             "--format=",
@@ -167,7 +174,7 @@ pub fn why_copy_stays(repo_path: &Path, commit: &str, base: &str) -> Result<Opti
             "--",
         ];
         args.extend(part.iter().map(|change| change.path.as_str()));
-        let merged: HashSet<Change> = raw_changes(&git(repo_path, &args)?).into_iter().collect();
+        let merged: HashSet<Change> = raw_changes(&git(repo_path, &args)?)?.into_iter().collect();
         only_here.extend(part.iter().filter(|change| !merged.contains(change)));
     }
     if only_here.is_empty() {
@@ -197,10 +204,18 @@ pub fn why_copy_stays(repo_path: &Path, commit: &str, base: &str) -> Result<Opti
 
 /// Let go of the copy `commit`, or say why it stays. It is judged here once
 /// more, whatever was found earlier, and only a reference that still names this
-/// commit goes. Git keeps the commit itself until it tidies up.
-pub fn clear_copy(repo_path: &Path, commit: &str, base: &str) -> Result<Option<String>> {
+/// commit goes. `write_down` runs before that, and the copy stays if it fails.
+pub fn clear_copy(
+    repo_path: &Path,
+    commit: &str,
+    base: &str,
+    write_down: impl FnOnce() -> std::io::Result<()>,
+) -> Result<Option<String>> {
     if let Some(reason) = why_copy_stays(repo_path, commit, base)? {
         return Ok(Some(reason));
+    }
+    if let Err(error) = write_down() {
+        return Ok(Some(format!("It could not be written down first: {error}")));
     }
     let named = git(
         repo_path,
@@ -229,29 +244,44 @@ struct Change {
 }
 
 /// `:<old mode> <mode> <old id> <id> <status>` and the path, each ended by NUL.
-fn raw_changes(output: &str) -> Vec<Change> {
+/// Fails on anything else: a change that was not understood must not be missed.
+fn raw_changes(output: &str) -> Result<Vec<Change>> {
     let mut fields = output.split('\0');
     let mut changes = Vec::new();
     while let Some(field) = fields.next() {
         // An empty commit message leaves a line end before the next entry.
-        let Some(entry) = field.trim_start_matches('\n').strip_prefix(':') else {
+        let entry = field.trim_start_matches('\n');
+        if entry.is_empty() {
             continue;
-        };
-        let entry = entry.split(' ').collect::<Vec<_>>();
-        if let (&[_, mode, _, content, _], Some(path)) = (entry.as_slice(), fields.next()) {
-            changes.push(Change {
-                mode: mode.to_string(),
-                content: content.to_string(),
-                path: path.to_string(),
-            });
+        }
+        let parts = entry.split(' ').collect::<Vec<_>>();
+        match (parts.as_slice(), fields.next()) {
+            (&[first, mode, _, content, _], Some(path)) if first.starts_with(':') => {
+                changes.push(Change {
+                    mode: mode.to_string(),
+                    content: content.to_string(),
+                    path: path.to_string(),
+                });
+            }
+            _ => {
+                return Err(GwtError::Git(format!(
+                    "saved work: Git answered something else than a change: {entry}"
+                )))
+            }
         }
     }
-    changes
+    Ok(changes)
 }
 
 fn is_ancestor(repo_path: &Path, commit: &str, base: &str) -> Result<bool> {
     let output = gwt_core::process::run_git_logged(
-        &["merge-base", "--is-ancestor", commit, base],
+        &[
+            "--no-replace-objects",
+            "merge-base",
+            "--is-ancestor",
+            commit,
+            base,
+        ],
         Some(repo_path),
     )
     .map_err(|error| GwtError::Git(format!("saved work: {error}")))?;
@@ -265,12 +295,17 @@ fn is_ancestor(repo_path: &Path, commit: &str, base: &str) -> Result<bool> {
     }
 }
 
-/// The files each commit changed, one a line, from one Git call. What the
+/// The files each commit changed, one a line, from few Git calls. What the
 /// person set for their own `git log` changes nothing here.
-fn changed_files<'a>(
-    repo_path: &Path,
-    commits: impl Iterator<Item = &'a str>,
-) -> Result<HashMap<String, String>> {
+fn changed_files(repo_path: &Path, commits: &[&str]) -> Result<HashMap<String, String>> {
+    let mut changed = HashMap::new();
+    for part in commits.chunks(NAMES_PER_READ) {
+        changed.extend(changed_files_of(repo_path, part)?);
+    }
+    Ok(changed)
+}
+
+fn changed_files_of(repo_path: &Path, commits: &[&str]) -> Result<Vec<(String, String)>> {
     let mut args = vec![
         "-c",
         "core.quotePath=false",
@@ -286,12 +321,7 @@ fn changed_files<'a>(
         "--name-only",
         "--format=%x00%H",
     ];
-    let options = args.len();
     args.extend(commits);
-    // Without a commit, Git would read the current one.
-    if args.len() == options {
-        return Ok(HashMap::new());
-    }
     args.push("--");
     Ok(git(repo_path, &args)?
         .split('\0')
@@ -339,8 +369,10 @@ fn restored_branch(branch: &str, label: &str) -> String {
     format!("recovered/{plain}")
 }
 
+/// Git as the objects are, whatever `git replace` was told to show instead.
 fn git(repo_path: &Path, args: &[&str]) -> Result<String> {
-    let output = gwt_core::process::run_git_logged(args, Some(repo_path))
+    let args = [&["--no-replace-objects"], args].concat();
+    let output = gwt_core::process::run_git_logged(&args, Some(repo_path))
         .map_err(|error| GwtError::Git(format!("saved work: {error}")))?;
     if !output.status.success() {
         return Err(GwtError::Git(format!(
@@ -541,22 +573,77 @@ mod tests {
         land(repo, &[("a.txt", Some("1\n"))]);
         let merged = copy_of(repo, &[("a.txt", Some("2\n"))]);
         let only_here = copy_of(repo, &[("b.txt", Some("mine\n"))]);
-        assert!(clear_copy(repo, &merged, BASE).unwrap().is_some());
+        let written = std::cell::Cell::new(false);
+        let write = || {
+            written.set(true);
+            Ok(())
+        };
+        assert!(clear_copy(repo, &merged, BASE, write).unwrap().is_some());
+        assert!(!written.get(), "what stays is not written down as gone");
         assert_eq!(list_saved_work(repo, None, 10).unwrap().1, 2);
 
         land(repo, &[("a.txt", Some("2\n"))]);
         let head = run(repo, &["rev-parse", "HEAD"]);
         run(repo, &["branch", "other", &merged]);
-        assert_eq!(clear_copy(repo, &merged, BASE).unwrap(), None);
-        assert!(clear_copy(repo, &only_here, BASE).unwrap().is_some());
+        let full = || Err(std::io::Error::other("the disk is full"));
+        let reason = clear_copy(repo, &merged, BASE, full).unwrap().unwrap();
+        assert!(reason.contains("the disk is full"), "{reason}");
+        assert_eq!(list_saved_work(repo, None, 10).unwrap().1, 2);
+        assert_eq!(clear_copy(repo, &merged, BASE, || Ok(())).unwrap(), None);
+        assert!(clear_copy(repo, &only_here, BASE, || Ok(()))
+            .unwrap()
+            .is_some());
         let (left, total) = list_saved_work(repo, None, 10).unwrap();
         assert_eq!((left[0].commit.as_str(), total), (only_here.as_str(), 1));
         assert_eq!(run(repo, &["rev-parse", "HEAD"]), head);
         assert_eq!(run(repo, &["rev-parse", "other"]), merged);
         assert_eq!(
-            clear_copy(repo, &merged, BASE).unwrap().unwrap(),
+            clear_copy(repo, &merged, BASE, || Ok(())).unwrap().unwrap(),
             "It is no longer there"
         );
+    }
+
+    /// worktree-cleanup FR-026: what cannot be judged stays.
+    #[test]
+    fn what_gwt_did_not_save_or_cannot_read_stays() {
+        const BASE: &str = "refs/remotes/origin/develop";
+        let dir = repository();
+        let repo = dir.path();
+        land(repo, &[("a.txt", Some("1\n")), ("b.txt", Some("1\n"))]);
+        let landed = run(repo, &["rev-parse", "HEAD"]);
+        let tree = run(repo, &["rev-parse", "HEAD^{tree}"]);
+        run(repo, &["tag", "-a", "-m", "by hand", "mine", "HEAD"]);
+        let tag = run(repo, &["rev-parse", "refs/tags/mine"]);
+        for (label, id) in [("tree", &tree), ("tag", &tag)] {
+            run(
+                repo,
+                &[
+                    "update-ref",
+                    &format!("{SAVED_WORK_REFS}by-hand/{label}"),
+                    id,
+                ],
+            );
+            let reason = why_copy_stays(repo, id, BASE).unwrap().unwrap();
+            assert!(reason.contains("can't judge"), "{label}: {reason}");
+        }
+        let empty = copy_of(repo, &[]);
+        let reason = why_copy_stays(repo, &empty, BASE).unwrap().unwrap();
+        assert!(reason.contains("No changed file"), "{reason}");
+
+        // Neither a stand-in for a merged commit nor a taste in logs counts.
+        let only_here = copy_of(repo, &[("a.txt", Some("mine\n"))]);
+        run(repo, &["config", "log.follow", "true"]);
+        run(repo, &["replace", &landed, &only_here]);
+        assert!(why_copy_stays(repo, &only_here, BASE).unwrap().is_some());
+        run(repo, &["replace", "-d", &landed]);
+        land(repo, &[("a.txt", None), ("c.txt", Some("1\n"))]);
+        land(repo, &[("c.txt", Some("2\n"))]);
+        let merged = copy_of(repo, &[("c.txt", Some("3\n"))]);
+        land(repo, &[("c.txt", Some("3\n"))]);
+        assert_eq!(why_copy_stays(repo, &merged, BASE).unwrap(), None);
+
+        assert!(raw_changes(":100644 100644 a b M").is_err());
+        assert!(raw_changes("something else\0a.txt\0").is_err());
     }
 
     #[test]

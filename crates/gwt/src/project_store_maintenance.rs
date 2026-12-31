@@ -575,7 +575,9 @@ fn references_existing_root(value: &Value) -> bool {
                 if let Some(root) = value.as_str().filter(|root| !root.is_empty()) {
                     match fs::metadata(root) {
                         Ok(_) => return true,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error)
+                            if error.kind() == io::ErrorKind::NotFound
+                                && !is_on_a_missing_drive(Path::new(root)) => {}
                         Err(_) => return true,
                     }
                 }
@@ -585,6 +587,30 @@ fn references_existing_root(value: &Value) -> bool {
         Value::Array(values) => values.iter().any(references_existing_root),
         _ => false,
     }
+}
+
+/// Whether `path` is on a drive that is not connected now. Its folder is not
+/// gone, only out of reach.
+fn is_on_a_missing_drive(path: &Path) -> bool {
+    // Where a system shows other drives, and how many names one takes there.
+    const PLACES: [(&str, usize); 4] = [
+        ("/Volumes", 1),
+        ("/mnt", 1),
+        ("/media", 2),
+        ("/run/media", 2),
+    ];
+    if let Some((place, names, rest)) = PLACES
+        .into_iter()
+        .find_map(|(place, names)| Some((place, names, path.strip_prefix(place).ok()?)))
+    {
+        let drive = Path::new(place).join(rest.iter().take(names).collect::<PathBuf>());
+        // A place that waits for its drive is an empty folder.
+        return !fs::read_dir(drive).is_ok_and(|mut entries| entries.next().is_some());
+    }
+    // `D:\` on Windows. Everywhere else this is `/`.
+    path.ancestors()
+        .last()
+        .is_some_and(|top| path.is_absolute() && !top.exists())
 }
 
 #[cfg(test)]
@@ -838,6 +864,50 @@ mod tests {
             set_aside(&projects, &manifest, &[], false).is_err(),
             "an empty choice is not all of them"
         );
+    }
+
+    /// project-data-directory AC-022, repository-browser-window AC-061: only
+    /// what was seen and picked moves, and all of it is still there after.
+    #[test]
+    #[cfg(unix)]
+    fn picked_stores_move_aside_whole() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let projects = gwt_core::paths::gwt_projects_dir();
+        fs::create_dir_all(&projects).unwrap();
+        fs::create_dir_all(gwt_core::paths::gwt_sessions_dir()).unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(200 * 86_400);
+        for id in ["0000000000000001", "0000000000000002", "0000000000000003"] {
+            let store = workspace(&projects, id);
+            for path in [store.join("workspace.json"), store] {
+                fs::File::open(path).unwrap().set_modified(old).unwrap();
+            }
+        }
+        let here = home.path().join("here");
+        let seen = unused_projects(&here).unwrap();
+        assert_eq!(seen.total, 3);
+        let one = ["0000000000000002".to_string()];
+        let (moved, folder) = set_aside(&here, &seen.manifest, &one, false).unwrap();
+        let folder = folder.unwrap();
+        assert_eq!(moved, 1);
+        assert!(folder.join("0000000000000002/workspace.json").is_file());
+        assert!(!projects.join("0000000000000002").exists());
+
+        assert!(set_aside(&here, &seen.manifest, &[], true).is_err());
+        let left = unused_projects(&here).unwrap();
+        assert_eq!(left.total, 2, "a listing that is out of date moves nothing");
+        assert_eq!(set_aside(&here, &left.manifest, &[], true).unwrap().0, 2);
+        assert_eq!(unused_projects(&here).unwrap().total, 0);
+    }
+
+    /// project-data-directory FR-023: a drive that is not connected takes no
+    /// project with it.
+    #[test]
+    fn a_project_on_a_missing_drive_is_not_gone() {
+        let root = |path: &str| references_existing_root(&serde_json::json!({"cwd": path}));
+        assert!(root("/Volumes/gwt-no-such-drive/shop"));
+        assert!(root("/media/someone/gwt-no-such-drive/shop"));
+        assert!(!root("/gwt-no-such-folder/shop"));
     }
 
     #[test]

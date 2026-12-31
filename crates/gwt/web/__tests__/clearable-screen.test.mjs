@@ -213,6 +213,13 @@ test("what was picked goes after a question, and what stays says why", async () 
   await act("projects");
   assert.equal(page.asked.at(-1).title, "Move the records of 300 projects aside?", "all of them, also those not listed");
   assert.deepEqual([page.sent.at(-1).manifest, page.sent.at(-1).projects, page.sent.at(-1).all], ["seen", [], true]);
+  assert.equal(page.document.querySelector("[data-clearable-refresh]").disabled, true, "not while something is under way");
+  page.screen.setShown(false);
+  page.screen.setShown(true);
+  await page.answer("load", { reply: "refused", message: "Git could not be started." });
+  await page.push({ kind: "branch_cleanup_result", id: "repository-screen", results: [] });
+  assert.doesNotMatch(page.text('[data-clearable-section="folders"]'), /No folder/, "a list that was not read is not empty");
+  await page.answer("clearing", clearing(true));
   await page.answer("set_projects_aside", { reply: "projects_set_aside", moved: 300, folder: "~/.gwt/project-quarantine/x" });
   assert.match(page.text('[data-clearable-section="projects"]'), /300 projects are now in ~\/\.gwt\/project-quarantine\/x\. Nothing was deleted/);
   assert.equal(page.sent.at(-1).action, "unused_projects", "the list is read again");
@@ -222,4 +229,5 @@ test("what was picked goes after a question, and what stays says why", async () 
   assert.deepEqual([page.sent.at(-1).projects, page.sent.at(-1).all], [["0000000000000001"], false]);
   await page.answer("set_projects_aside", { reply: "refused", message: "The records changed since they were listed" });
   assert.match(page.text('[data-clearable-section="projects"] [role="alert"]'), /changed since/);
+  assert.equal(page.sent.at(-1).action, "unused_projects", "what is left is read after a failure too");
 });

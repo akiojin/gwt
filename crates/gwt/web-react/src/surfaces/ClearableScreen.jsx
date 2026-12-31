@@ -53,11 +53,11 @@ const COPY = {
   },
   saved: {
     title: "Changes saved before a cleanup",
-    lead: base => `Changes that were not committed when gwt removed their folder. A saved change can be cleared once every file in it is in ${base ? `origin/${base}` : "the base branch"} with the same content.`,
+    lead: base => `Changes that were not committed when gwt removed their folder. A saved change can be cleared once the commit it stands on and every file in it are in ${base ? `origin/${base}` : "the base branch"}, with the same content.`,
     empty: "No saved change can be cleared.",
     clear: count => `Delete ${plural(count, "saved change")}…`,
     retention: "Delete old ones by themselves",
-    retentionLead: "Only those with every file already in the base branch, in every project on this computer. The others stay, however old they are.",
+    retentionLead: "Only those with everything already in the base branch, in every project gwt runs tasks for on this computer. The others stay, however old they are.",
     days: { 0: "Never", 90: "After 90 days", 180: "After 180 days", 365: "After a year" },
     otherDays: days => `After ${plural(days, "day")}`,
     at: (time, files) => `Saved ${time} · ${plural(files, "file")}`,
@@ -66,7 +66,7 @@ const COPY = {
   },
   projects: {
     title: "Projects not used for 180 days",
-    lead: "What gwt itself kept about projects whose folder is gone, on the whole computer. Your own files are not in it.",
+    lead: "What gwt itself kept about projects whose folder it can't find anymore, on the whole computer. Your own files are not in it.",
     empty: "gwt keeps no records of unused projects.",
     clear: count => `Move the records of ${plural(count, "project")} aside…`,
     unknown: "A project whose folder is not known",
@@ -227,7 +227,7 @@ export function ClearableScreen({ store, actions }) {
           <h1>{COPY.title}</h1>
           <p className="repo-screen__lead">{COPY.lead}</p>
         </div>
-        <button type="button" data-clearable-refresh disabled={view.checking} onClick={actions.reload}>{COPY.refresh}</button>
+        <button type="button" data-clearable-refresh disabled={view.checking || view.acting !== null || view.setting.saving} onClick={actions.reload}>{COPY.refresh}</button>
       </header>
       <p className="repo-screen__summary" role="status" data-clearable-summary>{summaryOf(view)}</p>
       <Allow view={view} actions={actions} />

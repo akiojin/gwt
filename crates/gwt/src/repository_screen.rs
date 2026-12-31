@@ -624,7 +624,7 @@ pub fn set_projects_aside(
         .map(|(moved, folder)| (moved, folder.map(|folder| crate::home_path::shown(&folder))))
         .map_err(|error| {
             tracing::warn!(%error, "the records of unused projects were not moved");
-            "The records changed since they were listed, or some of them could not be moved. Check again to see what is left.".to_string()
+            "The records changed since they were listed, or some of them could not be moved. Nothing was deleted: what was moved is in ~/.gwt/project-quarantine. The list was read again.".to_string()
         })
 }
 
