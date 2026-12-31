@@ -1041,6 +1041,7 @@ mod window_snapshot_publish_tests {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         };
 

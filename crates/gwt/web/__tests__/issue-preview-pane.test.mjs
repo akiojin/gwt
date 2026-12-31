@@ -11,6 +11,7 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
+import { withStandings } from "./task-standings.mjs";
 import { createAgentActivityModel } from "../agent-activity-model.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -75,7 +76,7 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
   activity.applyAgentActivitySnapshot({ project_key: "fixture", host_id: "host", observed_at: new Date().toISOString(),
     agents: workspaceWindows.map(target => ({ window_id: target.id, session_id: target.session_id ?? `session-${target.id}`,
       runtime_incarnation: 1, issue_number: target.placement?.issue_number, is_pm: false })) });
-  const surface = mod.createKnowledgeKanbanSurface({
+  const surface = withStandings(mod.createKnowledgeKanbanSurface({
     agentActivityModel: activity.model,
     scheduleFrame: run => { run(); return () => {}; },
     send: (message) => sent.push(message),
@@ -106,7 +107,8 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
     // the moment the runtime state was last observed to change.
     windowActivityDetail: (windowData) => windowData?.dynamic_title_detail || "",
     windowRuntimeStateSince: (id) => stateSince.get(id) ?? null,
-  });
+  }), number => ({ agents: (activity.model.read().byIssue[number] ?? [])
+    .map(agent => workspaceWindows.find(item => item.id === agent.window_id)?.status ?? "running") }), [activity.model]);
   surface.mountKnowledgeWindow(issueWindow, body);
   const load = sent.find((message) => message.kind === "load_knowledge_bridge");
   assert.ok(load, "Issue surface requests its cache-backed rows");

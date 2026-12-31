@@ -6501,6 +6501,7 @@ pub(crate) mod tests {
                 hold_reason: None,
                 last_output_at: Some(old),
                 session_id: Some(session.id.clone()),
+                task_agent: None,
             }],
         });
         (session, monitor, now)
@@ -6569,6 +6570,7 @@ pub(crate) mod tests {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: Some(session.id.clone()),
+                task_agent: None,
             }],
         };
         let expected = BTreeMap::from([("tab-1::agent-87".to_string(), 4783)]);
@@ -6669,6 +6671,7 @@ pub(crate) mod tests {
                     hold_reason: None,
                     last_output_at: None,
                     session_id: Some("missing".into()),
+                    task_agent: None,
                 }],
             });
 
@@ -6700,6 +6703,7 @@ pub(crate) mod tests {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             });
             bound.record_window_snapshot(snapshot);
             let outcome =
@@ -9318,6 +9322,7 @@ pub(crate) mod tests {
             hold_reason: None,
             last_output_at: None,
             session_id: Some(session_id.clone()),
+            task_agent: None,
         };
         let snapshot = crate::SchedulerWindowSnapshot {
             project_tab_id: "tab-1".into(),
@@ -9597,6 +9602,7 @@ pub(crate) mod tests {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         };
         monitor.record_window_snapshot_from_host(

@@ -1271,6 +1271,16 @@ impl OwnerState {
             hold_reason: Some(detail.clone()),
             last_output_at: None,
             session_id: Some(agent.snapshot.id.clone()),
+            // Its process ends, and the task goes on with the next account.
+            task_agent: Some(
+                crate::task_state::TaskAgent::new(
+                    WindowProcessStatus::Waiting,
+                    true,
+                    true,
+                    Some(&detail),
+                )
+                .into_owned(),
+            ),
         });
         self.publish_status(
             id.into(),
@@ -3692,6 +3702,7 @@ mod tests {
             hold_reason: None,
             last_output_at: None,
             session_id: None,
+            task_agent: None,
         });
         state.remember_account_input("pane", 1, b"one?\r", InputBy::Text, Instant::now());
         assert_eq!(

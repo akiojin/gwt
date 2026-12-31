@@ -3779,6 +3779,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applySchedulerStatus: applyKnowledgeSchedulerStatus,
         applyRepositoryLabels,
         applySchedulerInbox: applyKnowledgeSchedulerInbox,
+        applyTaskStandings,
+        standingOfTask,
         applyPmDecisions,
         applyPmReviewAttention,
         scheduleSchedulerProjectionRefresh,
@@ -5251,6 +5253,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             applyKnowledgeSchedulerInbox(event.items);
             scheduleSchedulerProjectionRefresh();
             break;
+          case "task_standings":
+            applyTaskStandings(event);
+            break;
           case "issue_monitor_launch_failed":
             scheduleSchedulerProjectionRefresh();
             break;
@@ -5942,7 +5947,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
-        askedOf: appChrome.taskAsked.of,
+        standingOf: standingOfTask,
         finishedTaskOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number),
         toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
       });

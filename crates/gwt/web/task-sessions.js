@@ -2,6 +2,7 @@ import { knownToolName, reasoningName } from "./agent-avatar.js";
 import { clockTime, givenUp, issueRecord, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
+import { standingView } from "./task-standing.js";
 import { waitInWords } from "./time-format.js";
 
 // One task as its screen needs it, from what the page already holds: the
@@ -305,7 +306,7 @@ export const OUT_OF_QUEUE = { place: { title: "Not in the queue", position: 0, l
 
 // An agent that was started by hand belongs to no issue; `loneWindow` names its
 // window, and that agent is the whole task.
-export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, finishedTaskOf = () => null, askedOf = () => null, toolName, status }) {
+export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, finishedTaskOf = () => null, standingOf = () => standingView(null), toolName, status }) {
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
@@ -382,13 +383,13 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   let waits = unclosed && !atWork ? startWaitsOf(item).map(wait => ({ text: startWaitLabel(wait), help: startWaitHelp(wait) })) : [];
   if (place && status.drain) waits = [DRAINS, ...waits];
   if (place && !waits.length) waits = position === 1 ? NEXT : IN_LINE;
-  const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
-  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, together: [], theme: null, question: null, notes: [] };
+  const busy = sessions.some(session => BUSY.has(session.state));
+  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: busy || failure ? null : agentStuck(sessions, works), together: [], theme: null, question: null, notes: [] };
   const finished = ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number);
   // A stop, a failure and a task that was given up say so themselves.
-  const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (atWork ? null : stuckView(item?.stuck)) ?? said;
+  const standing = standingOf(number), stuck = standing.group !== "stopped" || standing.halted || standing.paused || failure || held || stop ? null : stuckView(standing);
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
-    theme: themeOf(number) ?? null, finished, over: finished && !busy, finishedAt: finished ? clockTime(finishedTaskOf(number)?.landed_at) : "", result: finished && !busy ? resultOf(number, sessions, works, item, finishedTaskOf(number)) : null, position, place, ownChecks: item?.own_checks > 0, stop, asked: number === null ? null : askedOf(number),
+    theme: themeOf(number) ?? null, finished, over: finished && !busy, finishedAt: finished ? clockTime(finishedTaskOf(number)?.landed_at) : "", result: finished && !busy ? resultOf(number, sessions, works, item, finishedTaskOf(number)) : null, position, place, ownChecks: item?.own_checks > 0, stop, standing,
     question: null, notes: [] };
 }
 

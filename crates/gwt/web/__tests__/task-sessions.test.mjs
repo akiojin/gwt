@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { notesOf, taskOf, withTokens } from "../task-sessions.js";
+import { standingView } from "../task-standing.js";
 
 const window = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
 function sources({ windows = [], launches = [], agents, members = [], inbox = {}, status, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
@@ -145,18 +146,13 @@ test("a queued task names everything it waits for, until an agent is at work", (
   assert.deepEqual(waits([window("a")]), []);
 });
 
-test("a stuck task says what it waits for, unless an agent works or something else already says it", () => {
-  const item = { state: "blocked_by_dependency", issue: { state: "open" }, stuck: { kind: "dependency", reason: "Waits until #5 is done." } };
-  const said = [{ agents: [{ session_id: "s-a", stuck: { kind: "decision", reason: "Which format?" } }] }];
-  const stuck = ({ windows = [], works = [], inbox = { 7: item }, status } = {}) => taskOf(7, { ...sources({ windows, inbox }), works, status }).stuck;
+test("a stuck task says what it waits for, unless something else already says it", () => {
+  const item = { state: "blocked_by_dependency", issue: { state: "open" } }, waits = { state: "stuck", kind: "dependency", reason: "Waits until #5 is done.", next: "gwt" };
+  const stuck = ({ standing = waits, inbox = { 7: item }, status } = {}) => taskOf(7, { ...sources({ inbox, status }), standingOf: () => standingView(standing) }).stuck;
   assert.deepEqual(stuck(), { kind: "dependency", label: "Waits for another task", reason: "Waits until #5 is done." });
-  const agent = state => stuck({ windows: [window("a", { status: state })], works: said });
-  assert.deepEqual(["running", "idle"].map(state => agent(state)?.label ?? null), [null, "Waits for a decision"], "an agent that works again waits for nothing");
-  assert.equal(stuck({ windows: [window("a", { status: "stopped" })], works: said, inbox: {} }).reason, "Which format?");
+  for (const standing of [{ state: "running" }, { state: "queued" }, { state: "finished" }, { ...waits, pause: "waits" }]) assert.equal(stuck({ standing }), null);
   assert.equal(stuck({ status: { task_stops: [{ issue_number: 7, state: "stopped", by: "person" }] } }), null, "the stop says so itself");
   assert.equal(stuck({ inbox: { 7: { ...item, state: "needs_human", error_message: "x" } } }), null, "a task that was given up has its own way back");
-  assert.equal(stuck({ inbox: { 7: { ...item, issue: { state: "closed" } } } }), null);
-  assert.equal(stuck({ inbox: { 7: { state: "queued", issue: { state: "open" } } } }), null);
 });
 
 test("a task that was started again after a stop says nothing more of the stop", () => {

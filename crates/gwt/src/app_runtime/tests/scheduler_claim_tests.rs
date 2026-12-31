@@ -571,6 +571,7 @@ fn issue_3809_scheduled_scan_preserves_child_activity_after_disk_rebase() {
             hold_reason: None,
             last_output_at: Some(old),
             session_id: Some(session_id.into()),
+            task_agent: None,
         }],
     };
     let live_windows = std::collections::BTreeSet::from([window_id.to_string()]);

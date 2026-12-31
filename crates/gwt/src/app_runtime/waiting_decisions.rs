@@ -2,7 +2,7 @@
 //! check, and agents that ask in their terminal (decision-queue FR-019). The menu bar counts it (tray-only-browser-front-door
 //! FR-017), and the navigation marks its tasks. No page has to be open.
 
-use gwt::cli::tray::menu::WaitingDecisions;
+use gwt::{cli::tray::menu::WaitingDecisions, task_state::TaskNotes};
 
 use super::*;
 
@@ -12,8 +12,8 @@ pub(crate) struct WaitingDecisionsState {
     asked: u64,
     answered: u64,
     pub(super) now: WaitingDecisions,
-    /// The tasks a decision waits about, by the folder of their project.
-    pub(super) tasks: BTreeMap<PathBuf, std::collections::BTreeSet<u64>>,
+    /// What is written about the tasks, by the folder of their project.
+    pub(super) tasks: BTreeMap<PathBuf, TaskNotes>,
 }
 
 impl AppRuntime {
@@ -48,11 +48,7 @@ impl AppRuntime {
             for (root, (checks, asking)) in roots {
                 let queue = gwt::pm_current::waiting_queue(&root);
                 waiting.partial |= queue.is_none();
-                // What could not be read now is what it was.
-                let named = match &queue {
-                    Some(queue) => queue.issues.clone(),
-                    None => before.get(&root).cloned().unwrap_or_default(),
-                };
+                let named = gwt::pm_current::task_notes(&root, before.get(&root));
                 let queue = queue.unwrap_or_default();
                 waiting.count += queue.count + checks + queue.without_its_own(asking).len();
                 tasks.insert(root, named);
@@ -71,7 +67,7 @@ impl AppRuntime {
         &mut self,
         scan: u64,
         waiting: WaitingDecisions,
-        tasks: BTreeMap<PathBuf, std::collections::BTreeSet<u64>>,
+        tasks: BTreeMap<PathBuf, TaskNotes>,
     ) -> Vec<OutboundEvent> {
         if scan <= self.waiting_decisions.answered {
             return Vec::new();
@@ -82,6 +78,6 @@ impl AppRuntime {
             return Vec::new();
         }
         self.waiting_decisions.tasks = tasks;
-        self.side_list_change().into_iter().collect()
+        self.side_list_change()
     }
 }

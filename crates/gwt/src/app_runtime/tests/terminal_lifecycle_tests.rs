@@ -4747,6 +4747,7 @@ fn scheduler_delivery_claim_reads_back_committed_claim_after_lost_ack() {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         }),
         snapshot_tabs: BTreeSet::from(["tab-1".into()]),

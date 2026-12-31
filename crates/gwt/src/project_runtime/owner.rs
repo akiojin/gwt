@@ -162,6 +162,8 @@ pub(crate) struct WindowRuntime {
     rollback_monitor_failure: Option<(super::monitor::MonitorLaunch, String)>,
     member_cleanup: Option<(gwt_agent::Session, String)>,
     detail: Option<String>,
+    /// What the window says now. `detail` keeps the last words it had.
+    told: Option<String>,
     ordinary_error_detail: Option<super::runtime_events::OrdinaryAgentErrorDetail>,
     last_output_at: Option<String>,
     last_published_output_seq: u64,
@@ -3422,6 +3424,7 @@ impl OwnerState {
                 child_started_at,
                 current,
                 detail: None,
+                told: None,
                 ordinary_error_detail: None,
                 last_output_at: None,
                 last_published_output_seq: 0,
@@ -9138,7 +9141,9 @@ impl OwnerState {
     }
 
     fn owner_monitor_window_snapshot(&self, excluded_id: &str) -> crate::SchedulerWindowSnapshot {
-        let observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let observed_at = now.to_rfc3339();
+        let now_ms = u64::try_from(now.timestamp_millis()).unwrap_or(0);
         let windows = self
             .runtimes
             .iter()
@@ -9155,6 +9160,15 @@ impl OwnerState {
                     hold_reason: None,
                     last_output_at: None,
                     session_id: Some(agent.active.session_id.clone()),
+                    task_agent: Some(
+                        crate::task_state::TaskAgent::new(
+                            Self::runtime_status(runtime),
+                            runtime.pending_exit.is_none() && !runtime.pty.tree_exit_confirmed(),
+                            crate::task_state::is_recent(Some(runtime.started_at_ms), now_ms),
+                            runtime.told.as_deref(),
+                        )
+                        .into_owned(),
+                    ),
                 })
             })
             .chain(
@@ -9211,6 +9225,12 @@ impl OwnerState {
                             hold_reason: None,
                             last_output_at: None,
                             session_id: operation.session_id.clone(),
+                            task_agent: Some(crate::task_state::TaskAgent::new(
+                                crate::WindowProcessStatus::Starting,
+                                true,
+                                true,
+                                None,
+                            )),
                         }
                     }),
             )
@@ -13572,6 +13592,7 @@ impl OwnerState {
             if detail.is_some() {
                 runtime.detail = detail.clone();
             }
+            runtime.told.clone_from(&detail);
         }
         let expected_session = self
             .runtimes
@@ -19351,6 +19372,7 @@ mod tests {
             child_started_at: None,
             current: Arc::new(AtomicBool::new(true)),
             detail: None,
+            told: None,
             ordinary_error_detail: None,
             last_output_at: None,
             last_published_output_seq: 0,
@@ -21362,6 +21384,7 @@ mod drop_tests {
             rollback_monitor_failure: None,
             member_cleanup: None,
             detail: None,
+            told: None,
             ordinary_error_detail: None,
             last_output_at: None,
             last_published_output_seq: 0,

@@ -2105,6 +2105,7 @@ fn sample_runtime_with_events(
         project_states: super::initial_project_states(&project_tab_incarnations),
         project_aggregates: HashMap::new(),
         sent_side_list: None,
+        sent_standings: HashMap::new(),
         agent_rests: HashMap::new(),
         notices: Default::default(),
         board_copies_looked_at: Default::default(),
