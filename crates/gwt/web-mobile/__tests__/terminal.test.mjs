@@ -590,14 +590,15 @@ function finger(screen, { preset = "agent", status = "running", active = {}, mou
   Object.assign(terminal, { rows: 10, buffer: { active: { baseY: 0, viewportY: 0, type: "normal", ...active } }, modes: { mouseTrackingMode: mouse } });
   const turns = [];
   screen.turn = times => turns.push(times);
-  return { terminal, turns, move: by => screen.scroll(by, { x: 0, y: 0 }) };
+  return { terminal, turns, move: (by, glides) => screen.scroll(by, { x: 0, y: 0 }, glides) };
 }
 
 test("a finger tells a program what the wheel at the computer tells it", () => {
   const UP = "\x1b[5~", DOWN = "\x1b[6~";
   const agent = open();
   const pages = finger(agent.screen);
-  assert.equal(pages.move(-100), false, "no page turns by itself afterwards");
+  pages.move(-100);
+  assert.equal(pages.move(-200, true), false, "no page turns by itself afterwards");
   pages.move(50);
   assert.deepEqual([agent.sent, pages.turns], [[["a", UP + UP], ["a", DOWN]], []], "never the arrows, which choose");
   agent.screen.isUnsure = () => true;
@@ -658,16 +659,44 @@ test("the terminal of a PM that ends stays while the person looks at it or wrote
   assert.deepEqual([...screen.choose.querySelectorAll("option")].map(option => option.value), ["task"]);
 });
 
-test("a line stays while it is not known whether the computer is there", () => {
-  const { screen, sent, write, send } = open();
-  let told = 0;
+test("what is typed while the computer is asked for goes to it, or the line comes back", () => {
+  const { screen, sent, sizes, write, send } = open();
+  let told = 0, unsure = true;
   screen.receive(project("a"));
+  screen.receive(grid("a", 80, 24));
   screen.refused = () => told++;
-  screen.isUnsure = () => true;
+  screen.isUnsure = () => unsure;
+  const learn = isThere => {
+    unsure = false;
+    screen.known(isThere);
+    unsure = true;
+  };
   write("go on");
   send();
-  assert.deepEqual([sent, screen.line.value, told], [[], "go on", 1]);
-  screen.isUnsure = () => false;
+  screen.type("\x1b");
+  assert.deepEqual([sent, sizes, screen.line.value], [[], [], ""]);
+  learn(true);
+  assert.deepEqual([sent, sizes, told], [[["a", "go on\r"], ["a", "\x1b"]], [["a", 45, 30]], 0]);
+
+  write("and then");
   send();
-  assert.deepEqual([sent, screen.line.value], [[["a", "go on\r"]], ""]);
+  write("more");
+  learn(false);
+  assert.deepEqual([sent.length, screen.line.value, told], [2, "and then\nmore", 1]);
+});
+
+test("a line for a program that ended stays, and the person is told", () => {
+  const { screen, sent, write, send } = open();
+  const list = project("a");
+  screen.receive(list);
+  write("yes");
+  list.workspace.tabs[0].workspace.windows[0].status = "stopped";
+  screen.receive(list);
+  send();
+  assert.deepEqual([sent, screen.line.value, screen.problem.hidden], [[], "yes", false]);
+  // One that was only interrupted can go on.
+  list.workspace.tabs[0].workspace.windows[0].status = "interrupted";
+  screen.receive(list);
+  send();
+  assert.deepEqual([sent, screen.line.value], [[["a", "yes\r"]], ""]);
 });

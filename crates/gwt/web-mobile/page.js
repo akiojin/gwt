@@ -133,12 +133,20 @@ async function ask(link, connection) {
   const isThere = await connection.isThere().catch(() => true);
   // The person put the page away again, and the next look asks anew.
   if (link.asked !== asked || link.connection !== connection) return;
-  link.asked = null;
+  learnt(link, isThere);
   if (isThere) return link.away || tell(link, false);
   if (document.visibilityState !== "visible") return;
   // One that is made anew from the list need not wait for its minute.
   if (link !== shown) link.connectedAt = 0;
   connection.close();
+}
+
+/// It is known now whether the computer is there, and what was typed meanwhile
+/// goes to it or stays here.
+function learnt(link, isThere) {
+  if (!link.asked) return;
+  link.asked = null;
+  link.view?.known(isThere);
 }
 
 /// The keyboard goes away with the field it was open for. iOS otherwise leaves
@@ -202,6 +210,7 @@ function leave(link) {
 function end(link) {
   const { connection } = link;
   if (!connection) return;
+  learnt(link, false);
   link.connection = null;
   connection.onEnd = connection.onEvent = connection.onAway = () => {};
   connection.close();
@@ -1041,7 +1050,6 @@ function follow(link, connection, quiet = false) {
   const { project } = link;
   link.connection = connection;
   link.connectedAt = Date.now();
-  link.asked = null;
   link.asks = new Asks(frame => connection.send(frame));
   link.view?.follows(connection);
   // What is seen is old until all of it came again.
@@ -1107,6 +1115,7 @@ function follow(link, connection, quiet = false) {
     if (link.connection !== connection) return;
     link.connection = null;
     away(true, link);
+    learnt(link, false);
     link.asks.end();
     link.screens?.ended();
     if (link !== shown) return together.lost(link);

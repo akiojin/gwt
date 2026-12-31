@@ -58,6 +58,10 @@ const isBlank = bytes =>
 const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.agent_name || pane.title;
 /// A window whose program ended still has its last screen.
 const ENDED = ["stopped", "error", "interrupted"];
+/// Of these nobody reads what is typed. An interrupted one can go on.
+const GONE = ["stopped", "error"];
+/// As in gwt's own screen: lines of these move, and nothing is told.
+const STILL = ["stopped", "interrupted"];
 /// A program with the mouse takes this many lines at a turn of the wheel.
 const WHEEL_LINES = 2;
 /// The finger goes this far for a page, as in gwt's own screen.
@@ -115,11 +119,15 @@ export class TerminalScreen {
       readOnly: true,
     });
     this.cameAt = -Infinity;
+    // Typed while it is being asked whether the computer is there.
+    this.held = [];
+    this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
     // They are about to write to the one they see.
     this.line.onfocus = () => this.shown && !this.justCame() && this.keep();
     this.line.oninput = () => {
       this.keep();
       this.kept.lines.set(this.shown, this.line.value);
+      this.problem.hidden = true;
     };
     const send = element("button", { className: "primary", type: "submit" }, "Send");
     const form = element("form", { className: "typing" }, this.line, send);
@@ -127,8 +135,13 @@ export class TerminalScreen {
       event.preventDefault();
       if (this.justCame()) return;
       endConversion(this.line);
+      if (GONE.includes(this.pane()?.status)) {
+        this.problem.textContent = `This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`;
+        this.problem.hidden = false;
+        return;
+      }
       // What did not go stays in the field.
-      if (!this.type(`${this.line.value.replaceAll("\n", "\r")}\r`)) return;
+      if (!this.type(`${this.line.value.replaceAll("\n", "\r")}\r`, this.line.value)) return;
       this.line.value = "";
       this.kept.lines.delete(this.shown);
     };
@@ -139,7 +152,7 @@ export class TerminalScreen {
     });
     root.replaceChildren(
       this.view,
-      element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), form),
+      element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), this.problem, form),
     );
     this.latest = element("button", { type: "button", className: "latest", hidden: true }, "↓ Latest");
     this.latest.onclick = () => {
@@ -149,7 +162,8 @@ export class TerminalScreen {
       this.moved();
     };
     this.view.after(this.latest);
-    this.halt = touchScroll(this.view, (by, at) => this.scroll(by, at));
+    this.halt = touchScroll(this.view, (by, at, glides) => this.scroll(by, at, glides));
+    this.view.addEventListener("touchstart", () => (this.part = 0), { passive: true });
     this.fit = () => this.resize();
     globalThis.addEventListener("resize", this.fit);
   }
@@ -185,8 +199,12 @@ export class TerminalScreen {
     return Boolean(this.shown) && !this.away && !this.isUnsure?.() && !this.justCame();
   }
 
-  /// Answers whether it went.
-  type(data) {
+  /// Answers whether it is on its way. `line` is what it was in the field.
+  type(data, line = "") {
+    if (this.shown && !this.away && !this.justCame() && this.isUnsure?.()) {
+      this.held.push({ id: this.shown, data, line });
+      return true;
+    }
     if (!this.takesKeys()) {
       if (!this.shown || !this.justCame()) this.refused?.();
       return false;
@@ -195,6 +213,24 @@ export class TerminalScreen {
     this.use();
     this.connection.input(this.shown, data);
     return true;
+  }
+
+  /// The computer is there, or it is not. Then a line that was held goes back
+  /// to its field, and single keys are gone.
+  known(isThere) {
+    const held = this.held.splice(0);
+    if (isThere) {
+      for (const { id, data } of held) this.connection.input(id, data);
+      if (this.waitsToFit || held.length) this.use();
+      return;
+    }
+    for (const { id, line } of held) {
+      if (!line) continue;
+      const words = [line, this.kept.lines.get(id)].filter(Boolean).join("\n");
+      this.kept.lines.set(id, words);
+      if (id === this.shown) this.line.value = words;
+    }
+    if (held.length) this.refused?.();
   }
 
   /// Take what the person types into the terminal, with the copy keys of the
@@ -236,7 +272,9 @@ export class TerminalScreen {
   /// A person uses the shown terminal on this phone: from now on it has this
   /// screen's size, until it is used on the computer.
   use() {
-    if (this.away) return;
+    // A size that a dead connection was asked for would not be asked for again.
+    this.waitsToFit = Boolean(this.isUnsure?.());
+    if (this.away || this.waitsToFit) return;
     this.kept.fits = true;
     clearTimeout(this.settling);
     this.askToFit();
@@ -390,6 +428,11 @@ export class TerminalScreen {
     if (!latest) this.note(`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
   }
 
+  /// The window that is shown, as the computer told of it last.
+  pane() {
+    return this.panes.find(({ id }) => id === this.shown);
+  }
+
   nameOf(pane) {
     return pane.id === this.pmOf?.().now ? "PM" : titleOf(pane);
   }
@@ -428,7 +471,7 @@ export class TerminalScreen {
         this.cameAt = performance.now();
         return this.show(other.id);
       }
-      const pane = this.panes.find(({ id }) => id === this.shown);
+      const pane = this.pane();
       this.note(`${pane ? this.nameOf(pane) : "This terminal"} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
     }, EMPTY_MS);
   }
@@ -455,6 +498,7 @@ export class TerminalScreen {
       this.line.value = words;
     }
     this.line.readOnly = !id;
+    this.problem.hidden = true;
     this.draw();
   }
 
@@ -484,7 +528,7 @@ export class TerminalScreen {
 
   /// Move what is shown by some pixels, as `touchScroll` asks. The part of a
   /// terminal that is higher than this screen comes before the lines above it.
-  scroll(by, at) {
+  scroll(by, at, glides = false) {
     const { terminal, view } = this;
     const height = view.querySelector(".xterm-screen")?.clientHeight;
     if (!terminal || !height) return false;
@@ -494,13 +538,12 @@ export class TerminalScreen {
       by -= view.scrollTop - before;
       return view.scrollTop !== before;
     };
-    const isEnded = ENDED.includes(this.panes.find(({ id }) => id === this.shown)?.status);
-    const isOwn = isEnded || hasNormalScrollback(terminal);
+    const isOwn = STILL.includes(this.pane()?.status) || hasNormalScrollback(terminal);
     // Below the last lines there is only the rest of a terminal that is higher.
     if ((by < 0 || !isOwn || !this.isAbove()) && outside()) return true;
     const cell = height / terminal.rows;
     this.part = Math.sign(by) === Math.sign(this.part) ? this.part + by : by;
-    if (!isOwn) return this.scrollProgram(cell, at);
+    if (!isOwn) return this.scrollProgram(cell, at, glides);
     const lines = Math.trunc(this.part / cell);
     this.part -= lines * cell;
     if (!lines) return true;
@@ -513,10 +556,11 @@ export class TerminalScreen {
   /// A program that keeps its lines to itself is told, as by the wheel at the
   /// computer: an agent that knows no mouse turns its pages, and none of them
   /// takes the arrows for its own lines or for another choice.
-  scrollProgram(cell, at) {
+  scrollProgram(cell, at, glides) {
     const { terminal } = this;
-    const isAgent = this.panes.find(({ id }) => id === this.shown)?.preset !== "shell";
-    const page = applicationScrollInputForWheel({ deltaY: this.part }, { terminal, enabled: isAgent });
+    const page = applicationScrollInputForWheel({ deltaY: this.part }, { terminal, enabled: this.pane()?.preset !== "shell" });
+    // A page is much, so none turns once the finger is gone.
+    if (page && glides) return false;
     const step = page ? PAGE_PX : cell * (isTerminalMouseTrackingActive(terminal) ? WHEEL_LINES : 1);
     const turns = Math.trunc(this.part / step);
     this.part -= turns * step;
@@ -524,8 +568,7 @@ export class TerminalScreen {
       if (page) this.connection.input(this.shown, page.repeat(Math.abs(turns)));
       else this.turn(turns, at);
     }
-    // A page is much, so none turns once the finger is gone.
-    return !page;
+    return true;
   }
 
   /// Turn the wheel of a mouse over a program that draws its own lines. The

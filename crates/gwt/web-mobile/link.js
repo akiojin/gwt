@@ -630,17 +630,22 @@ export class Connection {
     if (!this.peer.getStats) return true;
     // Of each pair of addresses, as the browser forgets those it gave up.
     const received = async () => {
-      const pairs = [...(await this.peer.getStats()).values()].filter(({ type }) => type === "candidate-pair");
+      const stats = await Promise.race([this.peer.getStats(), pause(3 * LEFT_MS)]);
+      const pairs = [...(stats?.values() ?? [])].filter(({ type }) => type === "candidate-pair");
       return new Map(pairs.map(({ id, bytesReceived = 0 }) => [id, bytesReceived]));
     };
     // What had arrived before the page was stopped is no answer.
     await pause(LEFT_MS);
     const before = await received();
     this.send({ type: "project_open" });
-    // Counted in turns: a page that is stopped once more has not waited.
-    for (let waited = 0; waited < ms && !this.ended; waited += LEFT_MS) {
+    let last = performance.now();
+    for (let waited = 0; waited < ms && !this.ended; ) {
       await pause(LEFT_MS);
       for (const [id, bytes] of await received()) if (bytes > (before.get(id) ?? 0)) return true;
+      // A page that is stopped once more has not waited all that time.
+      const now = performance.now();
+      waited += Math.min(now - last, 4 * LEFT_MS);
+      last = now;
     }
     return false;
   }

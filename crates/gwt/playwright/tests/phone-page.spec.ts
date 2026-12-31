@@ -562,7 +562,7 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked)).toEqual([{ ask: "choose", question: "name", option: 0 }]);
 
   await tabs.getByRole("button", { name: "Tasks" }).click();
-  await expect(page.locator(".tasks > li > .task")).toHaveCount(2);
+  await expect(page.locator(".pane > .tasks > li > .task")).toHaveCount(2);
   await expect(page.getByText("Problem · #398")).toBeHidden();
   await shoot("tasks");
   await page.getByText("Not running: 3").click();
