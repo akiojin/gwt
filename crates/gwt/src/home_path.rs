@@ -73,6 +73,12 @@ pub fn names() -> Vec<PlaceName> {
     }
 }
 
+/// The next look reads the links again.
+#[cfg(test)]
+pub(crate) fn forget_names() {
+    *locked(&KNOWN) = None;
+}
+
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()

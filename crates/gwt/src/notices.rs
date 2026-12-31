@@ -147,6 +147,9 @@ pub enum NoticeSignal {
         asking: Vec<u64>,
         /// The tasks that are neither done nor taken away.
         open: Vec<u64>,
+        /// Whether a waiting one could not start because every terminal of
+        /// this computer is in use. Not known while one is being started.
+        no_terminal: Option<bool>,
     },
     Window {
         project_key: String,
@@ -219,6 +222,20 @@ impl NoticeSignal {
             }),
             BackendEvent::SchedulerInbox { items } => Some(Self::Checks {
                 project_key: project_key?,
+                no_terminal: {
+                    // A task that gwt gave up on keeps its old reason, so only
+                    // one that is tried again says what is so now.
+                    let short = items.iter().any(|item| {
+                        item.state == MonitorInboxState::Queued
+                            && item.error_message.as_deref().is_some_and(|why| {
+                                why.contains(gwt_terminal::pty::NO_TERMINAL_LEFT)
+                            })
+                    });
+                    let starting = items
+                        .iter()
+                        .any(|item| item.state == MonitorInboxState::Launching);
+                    (short || !starting).then_some(short)
+                },
                 tasks: (!items.is_empty()).then(|| {
                     items
                         .iter()
@@ -355,6 +372,9 @@ pub struct NoticeList {
     tasks: HashMap<String, (Vec<u64>, Vec<u64>)>,
     /// The projects whose tasks were read since gwt started.
     checks_read: HashSet<String>,
+    /// Whether a project has a task that no terminal was left for, once its
+    /// tasks were read.
+    no_terminal: HashMap<String, bool>,
     sent: Option<Sent>,
     saver: Option<Saver>,
 }
@@ -594,6 +614,13 @@ fn sign_in_reason(text: &str) -> Option<&str> {
     Some(text[start..].trim())
 }
 
+/// What is said while no agent runs though tasks are ready.
+const NO_AGENT: &str = "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.";
+/// The same while this computer has no terminal to start one in.
+const NO_TERMINAL: &str = "No agent can start, because every terminal of this computer is in use. Close terminals you do not use, in gwt or in another app. gwt then tries the waiting tasks again. Start a task that stopped for this again in Tasks.";
+/// How the scheduler says that the accounts are what stops every start.
+const PROVIDERS_HELD: &str = "every launch candidate provider is held";
+
 /// gwt's record of a project was changed outside of it. The text names inner
 /// values and a command for agents; a person only opens the project.
 const RECORD_CONFLICT: &str = "gwt found that its record of this project was changed outside of gwt, so nothing starts in it. Open the project to put it right.";
@@ -779,9 +806,13 @@ impl NoticeList {
                 tasks,
                 asking,
                 open,
+                no_terminal,
             } => {
                 // An empty list is also what a project says before it was read.
                 if tasks.is_some() {
+                    if let Some(no_terminal) = no_terminal {
+                        self.observe_terminals(&project_key, no_terminal);
+                    }
                     self.end_asked(&project_key, asking, open, now);
                 }
                 self.observe_checks(&project_key, tasks.as_deref(), now)
@@ -995,6 +1026,42 @@ impl NoticeList {
         self.record(row);
     }
 
+    /// Why no agent runs is known from the tasks, which are reported apart from
+    /// the state of the project: the row says the reason known now (FR-049).
+    fn observe_terminals(&mut self, project_key: &str, no_terminal: bool) {
+        self.no_terminal.insert(project_key.to_owned(), no_terminal);
+        self.tell_why_no_agent_runs(project_key);
+    }
+
+    /// `None` while the tasks, which know it, were not read.
+    fn why_no_agent_runs(&self, project_key: &str, blackout: &str) -> Option<&'static str> {
+        if blackout.contains(PROVIDERS_HELD) {
+            return Some(NO_AGENT);
+        }
+        self.no_terminal.get(project_key).map(|full| match full {
+            true => NO_TERMINAL,
+            false => NO_AGENT,
+        })
+    }
+
+    fn tell_why_no_agent_runs(&mut self, project_key: &str) {
+        let blackout = (self.standing.get(project_key)).and_then(|now| now.blackout.as_deref());
+        let Some(why) = blackout.and_then(|text| self.why_no_agent_runs(project_key, text)) else {
+            return;
+        };
+        let id = row_id(Some(project_key), &["issues-blackout"]);
+        self.update(|row| {
+            let other = row.id == id
+                && !row.resolved
+                && row.message != why
+                && [NO_AGENT, NO_TERMINAL].contains(&row.message.as_str());
+            if other {
+                row.message = why.to_owned();
+            }
+            other
+        });
+    }
+
     /// A state that lasts: it makes one row when it begins, and reads it when
     /// it ends. Status arrives often and mostly says the same.
     fn observe_standing(
@@ -1046,7 +1113,9 @@ impl NoticeList {
                         if plain {
                             text.clone()
                         } else {
-                            "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.".to_owned()
+                            self.why_no_agent_runs(&project_key, text)
+                                .unwrap_or(NO_AGENT)
+                                .to_owned()
                         },
                         now,
                     );
@@ -1118,7 +1187,8 @@ impl NoticeList {
             }
             standing.last_error = last_error;
         }
-        self.standing.insert(project_key, standing);
+        self.standing.insert(project_key.clone(), standing);
+        self.tell_why_no_agent_runs(&project_key);
     }
 
     /// The id of the agent's row for `state`. A row it has already moves to

@@ -216,6 +216,77 @@ fn pm_request_task_browser_detail_uses_opaque_key_and_preserves_legacy_reads() {
     assert!(!error.to_string().contains("PRIVATE-DECODE-SENTINEL"));
 }
 
+/// Issue #9173 AC-5: what was cancelled comes back unfinished, and the PM has to
+/// look at it again.
+#[test]
+fn a_cancelled_pm_request_task_reopens_unfinished_and_waits_for_the_pm() {
+    use gwt_core::pm_request_tasks::{Action, Actor, ActorKind, Request, TaskStatus};
+
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let store = completed_pm_request_task_fixture(&repo);
+    let apply = |revision, kind, action| {
+        let request = Request {
+            operation_id: format!("fixture-{revision}"),
+            expected_revision: revision,
+            reason: "Seed a cancelled task".into(),
+            action,
+        };
+        let id = "synthetic-fixture-actor".into();
+        store.apply(&Actor { kind, id }, &request)
+    };
+    let task_id = || "synthetic-task".to_string();
+    apply(3, ActorKind::Pm, Action::Cancel { task_id: task_id() }).unwrap();
+    let cancelled = store.read().unwrap().unwrap();
+    assert_eq!(
+        cancelled.tasks["synthetic-task"].status,
+        TaskStatus::Cancelled
+    );
+
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Stopped,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let applied = pm_request_task_browser_reply(
+        &mut runtime,
+        &context,
+        &tasks,
+        &recorded,
+        "browser-a",
+        serde_json::json!({"kind":"reopen_pm_request_task", "id":"tab-1::agent-1", "request_id":1,
+            "request":{"operation_id":"user-reopen", "expected_revision":cancelled.revision,
+                "reason":"It is needed after all", "task_id":"synthetic-task"}}),
+    );
+    assert_eq!(applied["state"], "ready", "{applied}");
+    assert_eq!(applied["task"]["status"], "pending");
+    assert_eq!(applied["task"]["review_required"], true);
+    assert_eq!(applied["receipt"]["actor"]["kind"], "user");
+
+    // Finishing it takes a new look by the PM first.
+    let task = store.read().unwrap().unwrap().tasks["synthetic-task"].clone();
+    assert!(task.completion.is_none());
+    let finish = Action::Complete {
+        task_id: task_id(),
+        condition_revision: task.condition_revision,
+        review_generation: task.review_generation,
+        evidence: vec!["synthetic:after-reopen".into()],
+    };
+    assert!(apply(cancelled.revision + 1, ActorKind::Pm, finish).is_err());
+}
+
 #[test]
 fn pm_request_task_browser_reopen_resolves_user_and_reconciles_receipts() {
     let _env_lock = env_test_lock()
