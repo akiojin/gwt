@@ -1438,7 +1438,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         const nativeHost = await openAgent(target, currentWindow.id);
         await chooseInNavigation(target, '.project-screens [data-surface="agents"]');
         await target.locator(`.roster-row[data-member-id="${memberId}"] h3`).click();
-        await expect(target.locator(".roster-detail")).toContainText(`Recorded name: ${memberName}`);
+        await expect(target.locator(".roster-detail h3")).toHaveText(memberName);
         await attachScreenshot(target, testInfo, `agents-real-${stage}-${theme}`);
         if (member.assignment?.session_id) {
           expect(member.assignment.session_id).toBe(sessionId);

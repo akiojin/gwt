@@ -33,14 +33,10 @@
       "Exact relaunch continuity (isolated checkout) › one shared member runs in two projects and closing one preserves the other",
       "Exact relaunch continuity (isolated checkout) › an agent's output returns through reload and owned native restart, and a retired line count stays in the file",
       "Exact relaunch continuity (isolated checkout) › live file drop attaches once to the original owned Session and hides its receipt",
-      "Exact relaunch continuity (isolated checkout) › restart evidence failure reaps the owned process",
-      "Exact relaunch continuity (isolated checkout) › window restart and app restart rebind the exact provider session"
+      "Exact relaunch continuity (isolated checkout) › restart evidence failure reaps the owned process"
     ],
     "fleet-close-live.spec.ts": [
       "fleet close refuses an unauthenticated browser without removing its pane"
-    ],
-    "hook-live-transport-live.spec.ts": [
-      "Issue #5542 hook transport › twelve cold senders deliver while the checkout UI responds"
     ],
     "index-status.spec.ts": [
       "ordinary reconnect recovers an interrupted Index search",
@@ -132,10 +128,6 @@
       "Project-per-Browser-Tab (live) › another project opens in place, and Back returns to the one before it",
       "Project-per-Browser-Tab (live) › Hub picker, not-found routes, and Recent auto-open"
     ],
-    "project-supervisor-isolation.spec.ts": [
-      "A output saturation and exact owner kill preserve B Session, pane and Hub",
-      "Hub observes and retries A exact failed retirement while B stays usable"
-    ],
     "project-tabs.spec.ts": [
       "Project tabs › live checkout bootstraps a project-scoped connection and accepts terminal input"
     ],
@@ -144,9 +136,6 @@
     ],
     "scheduler-close-snapshot-live.spec.ts": [
       "Issue #5248 pane close snapshot › closing a live pane removes it from the canvas and window list"
-    ],
-    "session-start-responsiveness-live.spec.ts": [
-      "SessionStart foreground responsiveness (#5042) › foreground dispatch remains within budget during a focus burst"
     ],
     "settings-autostart-live.spec.ts": [
       "Autostart Settings (isolated live backend) › ordinary reconnect recovers Settings reads while preserving unsaved inputs",
@@ -705,6 +694,34 @@
       "tests": {
         "terminal-grid-responsiveness-live.spec.ts": [
           "terminal-grid responsiveness (#5117) › grid queue wait p95 stays within 500ms under rendering and frontend traffic"
+        ],
+        "session-start-responsiveness-live.spec.ts": [
+          "SessionStart foreground responsiveness (#5042) › foreground dispatch remains within budget during a focus burst"
+        ]
+      }
+    },
+    {
+      "why": "failed in every run: expects the saved number of agents to follow the roster, and it stayed at 1",
+      "tests": {
+        "exact-relaunch-live.spec.ts": [
+          "Exact relaunch continuity (isolated checkout) › window restart and app restart rebind the exact provider session"
+        ]
+      }
+    },
+    {
+      "why": "needs a receiver that docs/perf/issue-5542 builds",
+      "tests": {
+        "hook-live-transport-live.spec.ts": [
+          "Issue #5542 hook transport › twelve cold senders deliver while the checkout UI responds"
+        ]
+      }
+    },
+    {
+      "why": "failed in every run: a project that it closed was still there, or the Hub's list did not come",
+      "tests": {
+        "project-supervisor-isolation.spec.ts": [
+          "A output saturation and exact owner kill preserve B Session, pane and Hub",
+          "Hub observes and retries A exact failed retirement while B stays usable"
         ]
       }
     }

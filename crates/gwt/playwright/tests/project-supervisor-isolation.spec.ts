@@ -343,11 +343,7 @@ async function closeProject(page: Page, project: Pick<Project, "key">) {
   try {
   await expect.poll(async () => {
     const confirm = page.locator('[data-role="close-project-confirm"]');
-    if (await confirm.isVisible()) {
-      // The agents of this fixture end with it. Left alone, they keep working.
-      await page.locator('[data-role="close-project-stop"]').click();
-      await confirm.click();
-    }
+    if (await confirm.isVisible()) await confirm.click();
     return close.count();
   }, { timeout: 30_000 }).toBe(0);
   } catch (error) {
@@ -530,10 +526,7 @@ test("Hub observes and retries A exact failed retirement while B stays usable", 
         || await f.pages[0].locator('[data-role="close-project-confirm"]').isVisible(),
       { timeout: 15_000 }).toBe(true);
       const confirmClose = f.pages[0].locator('[data-role="close-project-confirm"]');
-      if (await confirmClose.isVisible()) {
-        await f.pages[0].locator('[data-role="close-project-stop"]').click();
-        await confirmClose.click();
-      }
+      if (await confirmClose.isVisible()) await confirmClose.click();
       await expect.poll(async () => {
         const health = await command(f.a, { type: "health" });
         expect(health).toMatchObject({ pid: f.a.endpoint.pid, project_key: f.a.key,

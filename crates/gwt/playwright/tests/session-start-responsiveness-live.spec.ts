@@ -18,8 +18,7 @@ test.describe("SessionStart foreground responsiveness (#5042)", () => {
       let targetId: string | undefined;
       let lastFocusOrder: number | undefined;
       page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
-        if (typeof payload !== "string") return;
-        const event = JSON.parse(payload);
+        const event = JSON.parse(String(payload));
         if (event.kind === "workspace_state") {
           windows = (event.workspace.tabs ?? []).flatMap((tab: any) => tab.workspace?.windows ?? []);
           lastFocusOrder = windows.find(window => window.id === targetId)?.z_index;
