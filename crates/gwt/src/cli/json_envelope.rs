@@ -3749,6 +3749,7 @@ fn decision_operation(
                 unknowns: optional_string(params, "unknowns")?,
                 session_id: None,
                 from_pm: false,
+                ask_for_the_whole: false,
             }))
         }
         "decision.list" => {

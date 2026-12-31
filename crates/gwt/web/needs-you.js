@@ -86,7 +86,7 @@ export function cardOf({ id, issue, item, project, projectKey, status, error }) 
   const happened = !changes && item.result && item.result !== item.question ? item.result : null;
   const lead = rule ? "" : changes ? changes.lead : item.detailText || (changed ? happened : (item.recommendation && item.reason) || happened) || "";
   return {
-    id, issue, project, projectKey, rule, question: rule ? rule.asks : item.question, createdAt: item.createdAt, deferred: item.deferred, status, error, lead,
+    id, issue, project, projectKey, rule, question: rule ? rule.asks : item.question, createdAt: item.createdAt, deferred: item.deferred, askedDaysAgo: item.askedDaysAgo, status, error, lead,
     kind: changed ? "Changed first" : item.confirms ? "Approval" : rule ? "Rule" : "Decision",
     changed, changes,
     balance: facts(balanceOf(item)),

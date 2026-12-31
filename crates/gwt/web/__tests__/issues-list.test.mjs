@@ -71,6 +71,16 @@ test("AC-039: every issue is listed once, in the order a person looks", async t 
     [5, "Queued · 1"], [6, "Not queued"]]);
 });
 
+// project-per-browser-tab FR-051: the list, the navigation and the numbers say the same.
+test("a failure that nothing goes on with any more is stopped, not an error", async t => {
+  const page = await mount({ windows: [agent("broken", 9, { status: "error" })],
+    surface: { taskAsked: { of: number => ({ 2: "stopped", 3: "error", 9: "stopped" })[number] ?? null, subscribe: null } } });
+  t.after(page.close);
+  page.show([issue(2, "launch_failed", { error_message: "no such tool" }), issue(3, "agent_failed", { error_message: "it ended" }), issue(9, "agent_failed", { error_message: "it broke" })]);
+  assert.deepEqual(page.rows(), [[3, "Error"], [9, "Stopped"], [2, "Stopped"]]);
+  assert.match(page.body.querySelector('.knowledge-row[data-issue-number="2"]').textContent, /Launch failed/);
+});
+
 // FR-061, decision-queue FR-019: the navigation knows whom a waiting agent waits for.
 test("only what the person answers needs them, and a task says who stopped it", async t => {
   const asked = { 3: "paused", 4: "waiting", 5: "running", 6: "waiting" };
