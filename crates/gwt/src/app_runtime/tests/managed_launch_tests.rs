@@ -3204,6 +3204,120 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
     pane_control_tests::control_close(&owner, &caller);
 }
 
+/// #9836: only the Scheduler can ask for the review again, so it has to hear
+/// that this start was refused. Any other launch keeps its failed window.
+#[test]
+fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let stale = gwt::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE;
+    for (is_review, error, goes_back) in [
+        (true, stale, true),
+        (false, stale, false),
+        (true, "the tool is not installed", false),
+    ] {
+        let tab = sample_project_tab_with_window(
+            "tab-1",
+            "review",
+            WindowPreset::Agent,
+            WindowProcessStatus::Starting,
+        );
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        let context = runtime.test_context();
+        let window_id = combined_window_id("tab-1", "review");
+        let generation = runtime.window_lifecycle_generations.lock().unwrap()[&window_id];
+        let client_cell = Arc::new(Mutex::new(None));
+        let cancel_ack = Arc::new(tokio::sync::Mutex::new(
+            super::super::RemoteLaunchCancellation::default(),
+        ));
+        runtime.pending_launch_completions.insert(
+            window_id.clone(),
+            super::super::launch::PendingLaunchCompletion {
+                generation,
+                context: Some(context.clone()),
+                current: Arc::new(AtomicBool::new(true)),
+                launch_in_flight: true,
+                operation_id: "review-start".into(),
+                owner_pane_id: "review".into(),
+                client_cell: client_cell.clone(),
+                cancel_ack: cancel_ack.clone(),
+                pm_restart_resume: false,
+                manual_request: None,
+                manual_wizard: None,
+            },
+        );
+        let dispatch = gwt::AutonomousReviewDispatch {
+            issue_number: 42,
+            pr_number: 99,
+            reviewed_sha: "abc123".into(),
+            required_criteria: vec!["AC-1".into()],
+            criterion_texts: Vec::new(),
+            diff: "diff --git a/x b/x".into(),
+            merged_evidence: None,
+            linked_issue_kind: gwt::LinkedIssueKind::Issue,
+            slice: None,
+            design: None,
+            bundle: Vec::new(),
+        };
+        runtime.pending_launch_feedback_contexts.insert(
+            window_id.clone(),
+            gwt::project_runtime::launch_payload::LaunchFeedbackContext {
+                client_id: "__issue_monitor__".into(),
+                title: "Issues".into(),
+                scheduler_issue_number: Some(42),
+                scheduler_delivery_id: None,
+                scheduler_project_root: Some(context.project_root.clone()),
+                scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: false,
+                scheduler_review_dispatch: is_review,
+                pending_review_dispatch: is_review.then(|| Arc::new(dispatch)),
+            },
+        );
+        let events =
+            runtime.handle_remote_owner_launch_complete(super::super::RemoteOwnerLaunchComplete {
+                context,
+                window_id: window_id.clone(),
+                generation,
+                owner_pane_id: "review".into(),
+                operation_id: "review-start".into(),
+                client_cell,
+                cancel_ack,
+                restore_refusal: None,
+                restore_feedback: None,
+                result: Err(error.into()),
+            });
+        assert_eq!(
+            !runtime.window_lookup.contains_key(&window_id),
+            goes_back,
+            "{is_review} {error}: the window goes with the refused start"
+        );
+        // No daemon listens here, so what was sent to it shows as an error.
+        assert_eq!(
+            events.iter().any(|event| matches!(
+                &event.event,
+                BackendEvent::SchedulerToast { message, issue_number: Some(42), .. }
+                    if message != error
+            )),
+            goes_back,
+            "{is_review} {error}: the Scheduler is asked"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(event.event, BackendEvent::LaunchWizardOpenError { .. })),
+            !goes_back,
+            "{is_review} {error}: a start that is tried again did not fail"
+        );
+        assert!(
+            !runtime
+                .pending_launch_feedback_contexts
+                .contains_key(&window_id),
+            "{is_review} {error}: this start is answered once"
+        );
+    }
+}
+
 #[test]
 fn stale_runtime_events_cannot_mutate_same_session_window_successor() {
     let temp = tempdir().expect("tempdir");
