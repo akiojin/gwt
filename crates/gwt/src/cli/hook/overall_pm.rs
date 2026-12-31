@@ -95,16 +95,22 @@ pub(super) fn handle_stop(input: &str, worktree: &Path, session: Option<&str>) {
             return Ok(());
         };
         let input: Value = serde_json::from_str(input).unwrap_or_default();
-        let answer = match input.get("last_assistant_message").and_then(Value::as_str) {
-            Some(answer) => answer.to_owned(),
-            None => last_answer(&session)?,
-        };
+        let answer = answer_of(&input, &session)?;
         conversation::end_turn(&role, &session, &answer, |text, handed| {
             is_in_conversation(&session, text, handed)
         })
     };
     if let Err(error) = carry() {
         tracing::warn!(%error, "a PM's answer was not carried on");
+    }
+}
+
+/// What the PM said last: the hook's own words, or the transcript for a
+/// provider that hands over none.
+pub(super) fn answer_of(input: &Value, session: &str) -> io::Result<String> {
+    match input.get("last_assistant_message").and_then(Value::as_str) {
+        Some(answer) => Ok(answer.to_owned()),
+        None => last_answer(session),
     }
 }
 

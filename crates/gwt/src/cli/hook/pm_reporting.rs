@@ -33,6 +33,8 @@ struct TurnReceipt {
     theme_recorded: bool,
     #[serde(default)]
     theme_reminder_sent: bool,
+    #[serde(default)]
+    choice_reminder_sent: bool,
     /// What the user wrote before this prompt and the PM has not decided on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     themes_to_decide: Vec<ThemeToDecide>,
@@ -569,6 +571,7 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
             stop_reminder_sent: recorded_answer,
             theme_recorded: false,
             theme_reminder_sent: recorded_answer,
+            choice_reminder_sent: false,
             prompt_sha256,
             themes_to_decide,
         };
@@ -611,6 +614,7 @@ pub(crate) fn capture_qa_turn(repo: &Path) -> io::Result<Option<QaTurn>> {
                         unverified_intake_candidate_id: None,
                         theme_recorded: false,
                         theme_reminder_sent: false,
+                        choice_reminder_sent: false,
                         themes_to_decide: Vec::new(),
                     };
                     write_receipt(repo, &receipt)?;
@@ -775,6 +779,41 @@ pub(crate) fn handle_stop(worktree: &Path, session: Option<&str>) -> HookOutput 
     result.unwrap_or_else(|error| {
         tracing::warn!(%error, "PM reporting Stop reminder failed open");
         HookOutput::Silent
+    })
+}
+
+/// Whether a choice in the PM's text is still to be registered in this turn.
+/// True once per turn, and never when the PM has it on a card.
+pub(super) fn first_unregistered_choice(
+    worktree: &Path,
+    session: &str,
+    question: &str,
+) -> io::Result<bool> {
+    use gwt_core::{decision_queue, timestamp::UtcTimestamp};
+    // A wake that joins a turn starts a new receipt, so the turn may be older.
+    let lately = UtcTimestamp::now() - time::Duration::minutes(10);
+    let is_on_a_card = decision_queue::list(worktree, None, true)
+        .map_err(io::Error::other)?
+        .iter()
+        .filter(|item| item.is_the_pms_own())
+        .any(|item| {
+            item.created_at >= lately
+                || (item.status == decision_queue::DecisionStatus::Open
+                    && item.question.contains(question))
+        });
+    if is_on_a_card {
+        return Ok(false);
+    }
+    with_receipt_lock(worktree, session, || {
+        let Some(mut receipt) = read_receipt(worktree, session)? else {
+            return Ok(false);
+        };
+        if receipt.identity.session_id != session || receipt.choice_reminder_sent {
+            return Ok(false);
+        }
+        receipt.choice_reminder_sent = true;
+        write_receipt(worktree, &receipt)?;
+        Ok(true)
     })
 }
 
@@ -1730,6 +1769,71 @@ mod tests {
             );
             assert!(reporting_diagnostic(&worktree, "pm-session")["qa_report_id"].is_null());
         }
+    }
+
+    #[test]
+    fn a_choice_written_as_text_is_held_once_per_turn() {
+        use super::super::pm_question_guard;
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        let worktree = fixture(home.path());
+        let stop = |session: &str, said: &str| {
+            let input = serde_json::json!({"last_assistant_message": said}).to_string();
+            pm_question_guard::handle_stop(&input, &worktree, Some(session))
+        };
+        let choice = "どちらにしますか？\n\n1. 今日出す：夜に届く\n2. 待つ";
+        assert_eq!(stop("pm-session", choice), HookOutput::Silent, "no turn");
+
+        let turn = || handle_user_prompt_submit(&worktree, r#"{"prompt":"状況は？"}"#).unwrap();
+        turn();
+        assert_eq!(stop("other-session", choice), HookOutput::Silent);
+        assert_eq!(
+            stop("pm-session", "名前は何にしますか？"),
+            HookOutput::Silent
+        );
+        let HookOutput::StopBlock { reason } = stop("pm-session", choice) else {
+            panic!("the choice is held");
+        };
+        let call = reason.split("gwtd <<'JSON'\n").nth(1).unwrap();
+        let call: serde_json::Value =
+            serde_json::from_str(call.split("\nJSON").next().unwrap()).unwrap();
+        assert_eq!(call["operation"], "decision.register");
+        assert_eq!(call["params"]["question"], "どちらにしますか？");
+        assert_eq!(
+            call["params"]["options"],
+            serde_json::json!(["今日出す", "待つ"])
+        );
+        assert_eq!(call["params"]["option_effects"][0], "夜に届く");
+        assert_eq!(stop("pm-session", choice), HookOutput::Silent, "once");
+
+        turn();
+        gwt_core::decision_queue::register(
+            &worktree,
+            &gwt_core::decision_queue::Registration {
+                kind: Some("product".into()),
+                target: Some("release".into()),
+                question: Some("Today or later?".into()),
+                materials: Some("Both checks passed.".into()),
+                options: vec!["Today".into(), "Later".into()],
+                option_effects: vec!["Users get it.".into(), "It waits.".into()],
+                recommendation: Some("Today".into()),
+                reason: Some("It is ready.".into()),
+                against: Some("Nothing found.".into()),
+                unknowns: Some("Nothing open.".into()),
+                session_id: Some("pm-session".into()),
+                from_pm: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stop("pm-session", choice), HookOutput::Silent, "on a card");
     }
 
     #[test]

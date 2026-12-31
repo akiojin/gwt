@@ -948,7 +948,7 @@ fn handle_stop(
     });
     // Every check runs once and one response names everything that holds this
     // Stop, so settling one reason never uncovers the next one.
-    let stop_checks: [(&str, StopCheck<'_>); 12] = [
+    let stop_checks: [(&str, StopCheck<'_>); 13] = [
         (
             "pm-reporting-stop-check",
             Box::new(|| super::pm_reporting::handle_stop(worktree_root, current_session)),
@@ -961,6 +961,13 @@ fn handle_stop(
         (
             "board-read-stop-check",
             Box::new(|| crate::board_read_receipts::pm_stop_check(worktree_root, current_session)),
+        ),
+        // decision-queue FR-039: a choice for the user goes onto a card.
+        (
+            "pm-prose-question-stop-check",
+            Box::new(|| {
+                super::pm_question_guard::handle_stop(input, worktree_root, current_session)
+            }),
         ),
         // SPEC-3431 FR-012: after the reporting obligation, the PM loop runs — for the
         // PM every other stop gate is either exempt (FR-029) or fail-open, and
