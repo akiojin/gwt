@@ -44,6 +44,10 @@ pub struct DeviceSummary {
     pub device_id: String,
     pub name: String,
     pub project: String,
+    /// When it was allowed. Two phones can have one name. An earlier gwt says
+    /// nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<u64>,
     pub expires_at: u64,
     pub revoked: bool,
 }
@@ -56,6 +60,7 @@ fn summaries(authority: &MobileAuthorization) -> Vec<DeviceSummary> {
             device_id: device.id().to_owned(),
             name: device.name().to_owned(),
             project: device.project().to_owned(),
+            added_at: Some(device.issued_at()),
             expires_at: device.expires_at(),
             revoked: device.is_revoked(),
         })

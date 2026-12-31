@@ -829,9 +829,7 @@ impl Pane {
         // Only while gwt has text on its way, or a person brought words back, as
         // the whole screen is read.
         if recalled || self.pty.awaits_typed_text() {
-            let screen = self.parser.screen();
-            self.pty
-                .look_for_typed_text(&screen.contents(), screen.size().1);
+            self.pty.look_for_typed_text(self.parser.screen());
         }
         self.output_seq = NEXT_OUTPUT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         self.incomplete_output_tail = if self.incomplete_output_tail.is_empty() {
@@ -1620,6 +1618,11 @@ mod tests {
         format!("                    ◐ medium · /effort\n{0}\n❯ {text}\n{0}\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents", "─".repeat(80))
     }
 
+    /// The end of a busy Codex, as it was seen on 2026-12-31.
+    fn lined_codex(text: &str) -> String {
+        format!("• Working (2m 18s • esc to interrupt)\n\n{0}\n› {text}\n{0}\n  GPT-6.3 Astra high fast · ~/pm/runtime · Run gwt-pm\n  tab to queue message", "─".repeat(80))
+    }
+
     /// agent-interruption-lifecycle FR-083: a menu that was there before gwt
     /// typed counts too, whatever it looks like. Its screen may never change.
     #[test]
@@ -1699,6 +1702,22 @@ mod tests {
                 ),
             ),
             ("Go on", codex("Go on")),
+            // Another look, with the cursor behind the text.
+            (
+                "Go on",
+                (
+                    "▁▁▁▁\n› \n▔▔▔▔\n  gpt-7\x1b[2;3H".into(),
+                    "▁▁▁▁\n› Go on\n▔▔▔▔\n  gpt-7\x1b[2;8H".into(),
+                ),
+            ),
+            ("OK", (lined_codex(""), lined_codex("OK"))),
+            (
+                "ってか、把握してるか確認したい",
+                (
+                    lined_codex(""),
+                    lined_codex("ってか、把握してるか確認したい"),
+                ),
+            ),
             ("Do it\n- a\n- b", codex("Do it\n  - a\n  - b")),
         ] {
             let mut pane = test_pane("test-enter-goes-to-the-text", sleep_command("60"));
@@ -1762,7 +1781,11 @@ mod tests {
         wanted += "前の文";
         until(&wanted);
 
-        // The same one is there already.
+        // The same one is there already, whichever tool shows it.
+        pane.process_bytes(draw(&lined_codex("前の文")).as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input("前の文".as_bytes()).unwrap();
+        drop(reservation);
         let reservation = pty.reserve_input_transaction().unwrap();
         reservation.write_input("前の文".as_bytes()).unwrap();
         pane.process_bytes(menu.as_bytes());
@@ -2358,6 +2381,7 @@ mod tests {
         for tool in [
             "────────────\n❯ {}\n────────────\n  ? for shortcuts",
             "› {}\n\n  gpt-6 · 82% left",
+            "────────────\n› {}\n────────────\n  gpt-6 · ~/a\n  tab to queue message",
             "────────────\n> {}\n────────────\n  hints",
             "╭────────────╮\n│ > {} │\n╰────────────╯\n  hints",
         ] {

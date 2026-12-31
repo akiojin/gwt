@@ -107,15 +107,14 @@ impl AppRuntime {
         let _ = request
             .reply
             .try_send(self.project_tab_view(tab, WorktreeFormProjection::Resolve));
-        if !request.screens {
-            return Vec::new();
-        }
         let panes: Vec<_> = tab
             .workspace
             .persisted()
             .windows
             .iter()
+            .filter(|window| !gwt::mobile_transport::is_over(window.status))
             .map(|window| combined_window_id(&tab.id, &window.id))
+            .filter(|pane| request.screens.has(pane))
             .collect();
         self.client_pane_snapshot_repair_events(&request.client_id, &panes)
     }

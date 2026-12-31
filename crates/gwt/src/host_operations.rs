@@ -9,10 +9,14 @@
 //! [`Access::Confirm`] rows change nothing until the user approved that exact
 //! run on its Decide card. [`OWNER_ONLY`] lists what the PM is never offered.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use gwt_core::pm_authorization::{
     self as authority, Authorization, ConfirmationText, ConfirmedAuthorization, OperationIntent,
+    OperationScope,
 };
 use gwt_core::pm_change::ChangeRow;
 use serde::{Deserialize, Serialize};
@@ -1256,6 +1260,33 @@ fn reply_failure(reply: &Value) -> Option<String> {
         );
     }
     message("error")
+}
+
+/// Whether the person is asked for a change of how much runs at once and of
+/// nothing else, as only a card for exactly that says it: the name of what is
+/// allowed holds a digest of every value.
+pub fn asks_for_tasks_at_once(scope: &OperationScope) -> bool {
+    static ASKS: LazyLock<Vec<OperationScope>> = LazyLock::new(|| {
+        let counts =
+            std::iter::once(None).chain((1..=crate::machine_settings::MAX_WORKERS).map(Some));
+        counts
+            .flat_map(|count| [None, Some(true), Some(false)].map(|lower| (count, lower)))
+            .filter(|asked| *asked != (None, None))
+            .filter_map(|(worker_count, lower_when_busy)| {
+                let change = crate::machine_settings::MachineSettingsChange {
+                    worker_count,
+                    lower_when_busy,
+                    ..Default::default()
+                };
+                let intent = OperationIntent {
+                    operation: "settings.machine.set".into(),
+                    params: serde_json::to_value(change).ok()?,
+                };
+                intent.scope().ok()
+            })
+            .collect()
+    });
+    ASKS.contains(scope)
 }
 
 /// Whether the screen offers Restart for this window: an agent that stopped or

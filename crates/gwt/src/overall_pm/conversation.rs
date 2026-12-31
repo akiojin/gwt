@@ -649,7 +649,7 @@ pub(super) fn normalized(text: &str) -> String {
 }
 
 /// `text` with every paste wrapper replaced by what was pasted.
-pub(super) fn unwrapped(text: &str) -> String {
+pub(crate) fn unwrapped(text: &str) -> String {
     let mut plain = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("<pasted_content id=\"") {

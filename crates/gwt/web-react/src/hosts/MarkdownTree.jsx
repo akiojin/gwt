@@ -2,16 +2,12 @@
 // The node mapping lives in markdown-tree.js and is shared with the DOM
 // renderer, so both paths allow the same nodes and links.
 import { Fragment, createElement } from "react";
-import { renderMarkdownTree } from "./markdown-tree.js";
+import { TASK_NUMBER, renderMarkdownTree } from "./markdown-tree.js";
 
 // Children are passed as arguments, not as an array, so React needs no keys.
 function reactElement(tag, attrs, ...children) {
   return createElement(tag, attrs, ...children);
 }
-
-// "#42" in the words of a PM is that task. A pull request has a number of the
-// same kind, and "#1a2b3c" is none.
-const TASK_NUMBER = /(?<!(?:PRs?|pull requests?) )(?<![\w#/&])#([1-9]\d*)(?![\w-])/i;
 
 // The words with each task number as a button. `openTask` says which it is.
 function withTaskNumbers(words, openTask, label) {

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::session_inventory::{MachineSessionInventory, MachineSessionRole};
@@ -25,6 +25,29 @@ const SCAN_TIME_PER_REFRESH: Duration = Duration::from_millis(20);
 /// projects', so those walks take this part of a refresh (Issue #8121).
 const QUIET_SCAN_PART: u32 = 4;
 pub const CAPACITY_TICK_INTERVAL: Duration = Duration::from_secs(5);
+/// Whether the person changed how much runs at once since the last look.
+static CHANGED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Look again now, so that every open screen shows the new number at once.
+pub(crate) fn look_now() {
+    let (changed, told) = &CHANGED;
+    *changed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    told.notify_all();
+}
+
+/// Wait until it is time to look again.
+pub fn wait_for_next_look() {
+    let (changed, told) = &CHANGED;
+    let changed = changed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut changed, _) = told
+        .wait_timeout_while(changed, CAPACITY_TICK_INTERVAL, |changed| !*changed)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *changed = false;
+}
 const MACHINE_REFRESH_SECS: u64 = 10;
 const MAX_REASON_CHARS: usize = 512;
 

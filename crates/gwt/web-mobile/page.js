@@ -10,6 +10,7 @@ import { readPicture, scan } from "./camera.js";
 import { endConversion } from "./conversion.js";
 import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstalled } from "./device.js";
 import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
+import { Pictures, forgetPictures } from "./pictures.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
 import { Uploads } from "./uploads.js";
@@ -22,6 +23,11 @@ const RETRY_MS = [2_000, 5_000];
 const HOLD_MS = 15_000;
 /// Most connections are back before this, and nothing is said of them.
 const GRACE_MS = 3_000;
+/// How often a connection is looked after, from when on it is quiet, and how
+/// long the computer may take to answer then.
+const LOOK_MS = 2_000;
+const QUIET_MS = 3_000;
+const LATE_MS = 2_500;
 
 let attempt = null;
 // The connection of the computer that is shown.
@@ -143,6 +149,47 @@ async function ask(link, connection) {
   // One that is made anew from the list need not wait for its minute.
   if (link !== shown) link.connectedAt = 0;
   connection.close();
+}
+
+/// A connection can be dead for a long time before the browser says so, as when
+/// a phone goes from Wi-Fi to mobile data. Whoever looks at the page is told
+/// within seconds, and it connects anew.
+async function lookAfter() {
+  if (!session || session.isAsked || document.visibilityState !== "visible") return;
+  const now = session;
+  const { connection } = now;
+  const isQuiet = () => performance.now() - connection.heardAt >= QUIET_MS;
+  if (!isQuiet() || now.link.asked) return;
+  now.isAsked = true;
+  let isAway = false;
+  try {
+    if (await connection.isThere(LATE_MS)) return;
+    // A slow network gets one more chance, and the person knows meanwhile.
+    if (session !== now || document.visibilityState !== "visible" || !isQuiet()) return;
+    isAway = true;
+    connection.onAway(true);
+    tell(now.link, true);
+    if ((await connection.isThere(LATE_MS)) || !isQuiet()) return;
+    if (session === now && document.visibilityState === "visible") connection.close();
+  } catch {
+    // One whose state the browser does not tell ends by itself.
+  } finally {
+    now.isAsked = false;
+    if (isAway && !connection.ended) connection.onAway(connection.peer.connectionState === "disconnected");
+  }
+}
+setInterval(lookAfter, LOOK_MS).unref?.();
+
+/// Let the computer send what is in the terminal on the screen, and nothing of
+/// the others: with many of them a slow network never gets through it all.
+function watch(link) {
+  const { connection, project, view } = link;
+  // One that is only asked what waits on the person sends no terminal at all.
+  if (!connection || link.isQuiet) return;
+  const window = view && project.node.dataset.screen === "terminal" ? view.shown : null;
+  if (link.watched === window) return;
+  link.watched = window;
+  connection.watch(window);
 }
 
 /// It is known now whether the computer is there, and what was typed meanwhile
@@ -567,6 +614,7 @@ function askToRemove(computer) {
         }
         together.drop(placeOf(computer));
         forgetFiles(placeOf(computer));
+        forgetPictures(placeOf(computer));
         computers = computers.filter(other => !samePlace(other, computer));
         kept.delete(placeOf(computer));
         troubles.delete(placeOf(computer));
@@ -955,6 +1003,7 @@ function present(link, connection, TerminalScreen) {
     };
     link.view.isUnsure = () => Boolean(link.asked);
     link.view.pmOf = () => project.pmWindows();
+    link.view.onShow = () => watch(link);
     project.head.append(link.view.choose);
     shown = link;
     if (project.view) project.open(words.tab);
@@ -962,7 +1011,11 @@ function present(link, connection, TerminalScreen) {
   session = { connection, link };
   attempt = null;
   remember(link, { lastUsedAt: Date.now() });
-  if (link.connection === connection) connection.send({ type: "terminals", on: true });
+  if (link.connection === connection) {
+    link.isQuiet = false;
+    watch(link);
+    connection.send({ type: "terminals", on: true });
+  }
   else follow(link, connection);
 }
 
@@ -984,14 +1037,23 @@ function linkTo(computer) {
         link.view.resize();
         return link.view.focus();
       }
-      link.view.pick(window);
+      if (!link.view.pick(window)) return;
       link.view.use();
       link.view.focus();
+    },
+    openTask: issue => {
+      if (!link.pcScreens) return;
+      link.project.show("tasks");
+      link.screens?.openTask(issue);
+    },
+    screenIs: () => {
+      watch(link);
     },
     openTasks: again => showScreens(link, again || link.project.others.has(link.shows) ? "issues" : null),
     openScreen: screen => showScreens(link, screen),
     leaveTasks: () => link.screens?.away(),
     leave: showComputers,
+    pictures: (words.pictures ??= new Pictures(place)),
     kept: words,
     atDesk,
   });
@@ -1012,8 +1074,7 @@ function showScreens(link, screen) {
     uploads: link.uploads,
     openTerminal: window => {
       link.project.show("terminal");
-      link.view?.pick(window);
-      link.view?.use();
+      if (link.view?.pick(window)) link.view.use();
     },
     openQuestions: () => link.project.show("questions"),
     started: () => link.project.showScreens(),
@@ -1062,6 +1123,9 @@ function follow(link, connection, quiet = false) {
   const { project } = link;
   link.connection = connection;
   link.connectedAt = Date.now();
+  if (link.asks) project.follows(false);
+  link.asks?.end();
+  project.follows(true);
   link.asks = new Asks(frame => connection.send(frame));
   link.sends = frame => connection.send(frame);
   link.uploads.follows(link.sends);
@@ -1073,7 +1137,8 @@ function follow(link, connection, quiet = false) {
   const judge = () => {
     if (link.connection !== connection) return;
     const { view } = link;
-    if ((!view || (came.has("workspace") && (!view.shown || came.has(view.shown)))) && (!project.view || came.has("project"))) old = false;
+    // Of a terminal that is not on the screen, or that ended, nothing comes.
+    if ((!view || (came.has("workspace") && (!view.isAwaited(link.watched) || came.has(link.watched)))) && (!project.view || came.has("project"))) old = false;
     away(silent || old, link);
     showStates();
   };
@@ -1109,7 +1174,8 @@ function follow(link, connection, quiet = false) {
       // An earlier gwt, also one that was put back, cannot be asked for less.
       const quiet = event.quiet === true || undefined;
       link.pcScreens = Array.isArray(event.screens) ? event.screens.filter(({ id, name }) => typeof id === "string" && ["string", "undefined"].includes(typeof name)) : null;
-      project.offer(link.pcScreens?.filter(({ name }) => name) ?? [], event.pm_files === true);
+      project.offer(link.pcScreens?.filter(({ name }) => name) ?? [], event.pm_files === true, event.pm_once === true);
+      project.numbers(Boolean(link.pcScreens));
       link.uploads.takes(event.pm_files === true);
       if (!project.panes.tasks.hidden) showScreens(link, null);
       if (hostName && (hostName !== computer.hostName || os !== computer.os || quiet !== computer.quiet)) remember(link, { hostName, os, quiet });
@@ -1132,6 +1198,7 @@ function follow(link, connection, quiet = false) {
     link.connection = null;
     away(true, link);
     learnt(link, false);
+    project.follows(false);
     link.asks.end();
     link.uploads.ended(link.sends);
     link.screens?.ended();
@@ -1142,6 +1209,10 @@ function follow(link, connection, quiet = false) {
     if (document.visibilityState === "visible") resume(link.connectedAt < lookedAt ? 0 : losses.pauseAfter(link.place, Date.now() - link.connectedAt));
   };
   connection.start();
+  // Before the project is opened, which would bring all of them.
+  link.watched = undefined;
+  link.isQuiet = quiet;
+  watch(link);
   if (quiet) {
     project.briefly(true);
     connection.send({ type: "terminals", on: false });

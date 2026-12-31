@@ -12,12 +12,14 @@ const root = path.resolve(here, "../../..");
 // At the address that never changes; `index.html` names the folder of the rest.
 const FIXED = { "manifest.webmanifest": path.join(here, "manifest.webmanifest") };
 for (const name of ["icon.png", "icon-maskable.png", "apple-touch-icon.png"]) FIXED[name] = path.join(root, "assets/icons", name);
-const OWN = ["page.css", "page.js", "link.js", "store.js", "together.js", "camera.js", "device.js", "conversion.js", "terminal.js", "touch-scroll.js", "project.js", "project.css", "screen-frame.js", "uploads.js"];
+const OWN = ["page.css", "page.js", "link.js", "store.js", "together.js", "camera.js", "device.js", "conversion.js", "terminal.js", "touch-scroll.js", "project.js", "plain-words.js", "pictures.js", "project.css", "screen-frame.js", "uploads.js"];
 const SHARED = {
   "vendor/jsQR.js": path.join(here, "vendor/jsQR.js"),
   "vendor/jsQR-LICENSE.txt": path.join(here, "vendor/jsQR-LICENSE.txt"),
   "vendor/xterm.mjs": path.join(here, "../web/vendor/xterm/xterm.mjs"),
+  "outbox.js": path.join(here, "../web/outbox.js"),
   "composer-files.js": path.join(here, "../web/composer-files.js"),
+  "markdown-tree.js": path.join(here, "../web-react/src/hosts/markdown-tree.js"),
   "terminal-output-buffer.js": path.join(here, "../web/terminal-output-buffer.js"),
   "terminal-copy-shortcut.js": path.join(here, "../web/terminal-copy-shortcut.js"),
   "terminal-input-commit.js": path.join(here, "../web/terminal-input-commit.js"),
