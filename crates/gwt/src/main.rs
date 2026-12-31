@@ -2762,6 +2762,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
         event,
         FrontendEvent::RefreshOrphanDaemons
             | FrontendEvent::ReapOrphanDaemon { .. }
+            | FrontendEvent::SetClosedProjectListed { .. }
             | FrontendEvent::LoadHomeConversation { .. }
             | FrontendEvent::HomePmSend { .. }
             | FrontendEvent::HomeMessageMove { .. }
@@ -3404,6 +3405,8 @@ enum UserEvent {
         current_error: Option<String>,
         decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
     },
+    /// The person answered Claude Code's notice for an account.
+    BypassNoticeAnswered,
     /// The overall PM's switch and what waits for any PM (#8152).
     OverallPmObserved(app_runtime::overall_pm::OverallPmObservation),
     /// The decisions that wait for the person, for the menu bar.
@@ -3412,8 +3415,9 @@ enum UserEvent {
         waiting: gwt::cli::tray::menu::WaitingDecisions,
         tasks: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<u64>>,
     },
-    /// When agents at rest worked last, by their combined window ids.
-    AgentRestsRead(HashMap<String, u64>),
+    /// When agents at rest worked last: the Session and the time, by their
+    /// combined window ids.
+    AgentRestsRead(HashMap<String, (String, u64)>),
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
@@ -6601,6 +6605,7 @@ mod tests {
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
             pm_tabs_without_a_tool: Vec::new(),
+            pms_without_an_answer: Default::default(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -7957,6 +7962,7 @@ mod tests {
                 kind: ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             })
             .collect();
         assert!(runtime.open_project_path_events(repo.clone()).is_empty());
@@ -10176,6 +10182,7 @@ mod tests {
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
@@ -10183,6 +10190,7 @@ mod tests {
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
         ];
 
@@ -13960,6 +13968,7 @@ fn main() -> std::io::Result<()> {
                     decisions,
                 }));
             }
+            Event::UserEvent(UserEvent::BypassNoticeAnswered) => clients.dispatch(app.bypass_notice_answered()),
             Event::UserEvent(UserEvent::OverallPmObserved(observed)) => {
                 clients.dispatch(app.overall_pm_observed(observed));
             }

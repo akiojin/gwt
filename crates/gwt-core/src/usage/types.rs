@@ -269,6 +269,10 @@ pub struct LimitObservation {
     /// `None` when the notice named no reset instant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<UtcTimestamp>,
+    /// The model series it holds back, such as `fable`, where the others of the
+    /// account can go on. `None`: all of them, as far as the notice says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
 }
 
 /// Account-level usage for one account of a provider's pool.
@@ -588,6 +592,7 @@ mod tests {
         pooled.last_limit = Some(LimitObservation {
             detected_at: "2026-11-24T01:00:00Z".parse().unwrap(),
             resets_at: Some("2026-11-24T06:00:00Z".parse().unwrap()),
+            series: None,
         });
         let json = serde_json::to_value(&pooled).unwrap();
         assert_eq!(json["pool_account_id"], "grok-2");

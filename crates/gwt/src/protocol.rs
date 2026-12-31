@@ -524,6 +524,12 @@ pub enum FrontendEvent {
     ReapOrphanDaemon {
         observation_token: String,
     },
+    /// project-list-screen FR-018: take a closed project off the list, or put
+    /// it back. Nothing of the project is deleted.
+    SetClosedProjectListed {
+        project_key: String,
+        listed: bool,
+    },
     FrontendReady,
     /// frontend-protocol FR-089: the screens of these terminals, and nothing
     /// else of the project. Replies with [`BackendEvent::TerminalSnapshot`].
@@ -5663,6 +5669,11 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// The account whose Claude Code notice waits for the person's answer, or
+    /// none any more (agent-management FR-261).
+    BypassNotice {
+        question: Option<crate::bypass_notice::BypassQuestion>,
+    },
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
     MachineSettings {
@@ -5700,6 +5711,9 @@ pub enum BackendEvent {
         /// Say once what the overall Project Manager changes.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         overall_pm_notice: bool,
+        /// The account whose Claude Code notice waits for the person's answer.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bypass_question: Option<crate::bypass_notice::BypassQuestion>,
         /// How agents registered earlier were told to work. New work does not
         /// get it; the person can copy it.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -5958,6 +5972,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "projects_folder_look",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "bypass_notice",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -7014,6 +7033,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::BypassNotice { .. } => "bypass_notice",
             BackendEvent::ProjectsFolderLook { .. } => "projects_folder_look",
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",

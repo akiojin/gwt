@@ -84,6 +84,7 @@ pub fn record_account_limit(path: &Path, mut limit: AccountLimit) -> io::Result<
     if limit.observation.resets_at.is_none() {
         limit.observation.resets_at = recorded
             .as_ref()
+            .filter(|(_, recorded)| recorded.observation.series == limit.observation.series)
             .and_then(|(_, recorded)| recorded.observation.resets_at)
             .filter(|reset| *reset > limit.observation.detected_at);
     }
@@ -122,6 +123,7 @@ mod tests {
             observation: LimitObservation {
                 detected_at: detected.parse().unwrap(),
                 resets_at: Some("2026-11-24T06:00:00Z".parse().unwrap()),
+                series: None,
             },
         }
     }

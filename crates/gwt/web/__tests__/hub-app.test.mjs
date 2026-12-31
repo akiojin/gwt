@@ -125,6 +125,44 @@ test("a closed project says when it was opened last, and that its folder is gone
   assert.equal(chosen(document), "folder");
 });
 
+// project-list-screen FR-018.
+test("a closed project leaves the list, says so in its place, and comes back with Undo", async () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  const beta = { path: "/Users/me/work/beta", title: "Beta", kind: "git", project_key: projectB.project_key };
+  const old = { path: "/Users/me/work/old", title: "Old", kind: "git", project_key: "00000000000000aa" };
+  sockets[0].deliver(hubState([projectA], [{ ...projectA, path: "/a" }, beta, old]));
+  const lines = () => [...document.querySelectorAll('[data-hub-list="recent"] > li')].map(line => line.textContent);
+  const press = name => document.querySelector(`[data-hub-list="recent"] ${name}`).click();
+  sockets[0].sent.length = 0;
+  press(`[data-project-row="${old.project_key}"] [data-take-off-list]`);
+  await settle();
+  assert.deepEqual(sockets[0].sent, [{ kind: "set_closed_project_listed", project_key: old.project_key, listed: false }]);
+  assert.match(lines()[1], /^Old/, "it stays until gwt says that it left");
+  sockets[0].deliver(hubState([projectA], [beta]));
+  await settle();
+  assert.equal(lines().length, 2);
+  assert.match(lines()[1], /^Old is off this list\. Its files and records stay\./);
+  press("[data-put-back]");
+  assert.deepEqual(sockets[0].sent.at(-1), { kind: "set_closed_project_listed", project_key: old.project_key, listed: true });
+  sockets[0].deliver(hubState([projectA], [beta, old]));
+  await settle();
+  assert.match(lines()[1], /^OldTake off the list/);
+
+  // The last one, and another screen: nothing is left to say.
+  press(`[data-project-row="${beta.project_key}"] [data-take-off-list]`);
+  sockets[0].deliver(hubState([projectA], []));
+  await settle();
+  const section = document.querySelector('[data-hub-list="recent"]').closest("section");
+  assert.equal(section.hidden, false, "the way back is in the list");
+  app.showView("home");
+  app.showView("projects");
+  sockets[0].deliver(hubState([projectA], []));
+  await settle();
+  assert.equal(section.hidden, true);
+});
+
 test("Projects are found by name, and closed ones by their path without showing it", () => {
   const { document, sockets } = fixture();
   sockets[0].open();
