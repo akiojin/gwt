@@ -3526,7 +3526,6 @@ mod tests {
             state.mark_turn_completed(Instant::now());
             assert_eq!(state.input.submitted.as_deref(), Some("one?\n\ntwo?"));
             state.tool_ended();
-            the_clock_moves_on();
             state.record_input(1, b"three?\r", InputBy::Text, Instant::now());
             assert_eq!(state.input.submitted.as_deref(), Some("three?"));
         }
