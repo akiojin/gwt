@@ -2360,11 +2360,16 @@ fn validate_current_execution_binding_authority(
 /// Blocked recovery requires can never run. A Blocked caller still cannot open
 /// Work settlement (`status_category: done`); that stays behind
 /// `execution.reopen`.
+///
+/// Issue #9846: `admits_completed` also lets the Session of a Completed
+/// generation mark its own Work done on this computer. The tracked Work events
+/// stay as they were delivered.
 fn validate_projection_execution_binding_authority(
     authenticated_project_root: &Path,
     authenticated_session_id: &str,
     authenticated_binding: &SessionExecutionBinding,
     opens_settlement: bool,
+    admits_completed: bool,
 ) -> std::result::Result<SessionExecutionBinding, AgentWorkspaceUpdateError> {
     let (validated, worktree, owner) = validate_execution_binding_authority_structure(
         authenticated_project_root,
@@ -2388,6 +2393,17 @@ fn validate_projection_execution_binding_authority(
                 AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch,
                 "a Blocked execution cannot mark its Work done; run verify.plan, verify.run, then execution.reopen",
             ))
+        }
+        _ if admits_completed
+            && crate::cli::execution_state::completed_projection_execution_binding_matches(
+                &worktree,
+                owner,
+                authenticated_session_id,
+                &validated.identity,
+            )
+            .map_err(|_| execution_binding_error("active_execution_state_unreadable"))? =>
+        {
+            Ok(validated)
         }
         _ => Err(execution_binding_error(
             "active_execution_binding_not_current",
@@ -2882,6 +2898,7 @@ where
             authenticated_session_id,
             binding,
             is_done,
+            is_done,
         )?;
     }
 
@@ -3005,7 +3022,14 @@ where
             );
         }
     }
-    if is_done {
+    // Issue #9846: a No Action is Completed too, and nothing of it landed.
+    let landed = is_done
+        && crate::cli::delivered_owner::trusted_no_action_for_session(
+            &target.work_event_root,
+            &target.session_id,
+        )
+        .is_none();
+    if landed {
         if let Err(error) = crate::scheduler::record_work_done_landing(&target) {
             tracing::warn!(?error, "Work done persisted; its result could not be saved");
         }
@@ -3083,6 +3107,10 @@ fn persist_authenticated_workspace_update(
                     transaction.authenticated_session_id,
                     binding,
                     transaction.requests_done,
+                    // An execution that completed since then has delivered its
+                    // events, and another one would be left behind.
+                    transaction.requests_done
+                        && transaction.tracked_event_policy == TrackedWorkEventPolicy::SkipTracked,
                 )
                 .map_err(|error| {
                     revalidation_error_code = Some(error.code);
@@ -4847,6 +4875,7 @@ fn validated_workspace_recovery_session_with_terminal_kind(
                 &identity.project_state_root,
                 session_id,
                 binding,
+                false,
                 false,
             )
         },
@@ -9107,6 +9136,55 @@ mod tests {
                 assert!(error.message.contains("execution.reopen"), "{error:?}");
             },
         );
+    }
+
+    /// Issue #9846: the Session that completed its execution can still mark its
+    /// Work done. Only the record on this computer changes, and nobody else can.
+    #[test]
+    fn completed_execution_binding_still_marks_its_own_work_done() {
+        use crate::cli::execution_state as execution;
+        with_strict_target_fixture(|repo, session| {
+            let (session, binding) = bind_session_to_current_execution(repo, session);
+            seed_work_mutation_surfaces(repo, repo);
+            seed_unique_mutation_target(repo, repo, &session, "work-done-after-completion");
+            let settled =
+                execution::settle(repo, &session.id, execution::ExecutionSettlement::Completed)
+                    .expect("complete the execution");
+            assert!(matches!(settled, execution::SettleResult::Settled(_)));
+            let events_path = gwt_core::paths::gwt_repo_local_work_events_path(repo);
+            let events_before = std::fs::read(&events_path).expect("tracked Work events");
+            let done = || {
+                let mut request = bound_workspace_update_request(&session);
+                request.intent.status_category =
+                    Some(gwt_core::workspace_projection::WorkspaceStatusCategory::Done);
+                request
+            };
+
+            let mut other = binding.clone();
+            other.identity.binding_id = "another-binding".to_string();
+            apply_bound_authenticated_workspace_update(repo, &session.id, &other, done())
+                .expect_err("another binding of the completed execution stays refused");
+            apply_bound_authenticated_workspace_update(
+                repo,
+                &session.id,
+                &binding,
+                bound_workspace_update_request(&session),
+            )
+            .expect_err("finished work takes no other update");
+
+            apply_bound_authenticated_workspace_update(repo, &session.id, &binding, done())
+                .expect("the next step after execution.complete is accepted");
+            assert_eq!(
+                std::fs::read(&events_path).expect("tracked Work events after the update"),
+                events_before,
+                "nothing is left to commit"
+            );
+            assert!(
+                crate::cli::verification_record::load_work_event_settlement_record(repo)
+                    .expect("load settlement record")
+                    .is_none()
+            );
+        });
     }
 
     /// Issue #4363 (AC-3): a trusted worktree keeps the identity gate even

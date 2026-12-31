@@ -6110,6 +6110,9 @@ enum CurrentExecutionBindingAuthority {
     /// identity gate, or the verification its recovery requires is
     /// unreachable.
     ProjectionUpdate,
+    /// Issue #9846: the record of the Work on this computer, after its own
+    /// Session completed the generation.
+    CompletedProjectionUpdate,
 }
 
 impl CurrentExecutionBindingAuthority {
@@ -6126,6 +6129,7 @@ impl CurrentExecutionBindingAuthority {
                 status,
                 ExecutionControlStatus::Active | ExecutionControlStatus::Blocked
             ),
+            Self::CompletedProjectionUpdate => status == ExecutionControlStatus::Completed,
             Self::BlockedBuildAbort => status == ExecutionControlStatus::Blocked,
             Self::PrMutation => matches!(
                 status,
@@ -6188,6 +6192,68 @@ pub(crate) fn current_projection_execution_binding_status(
     expected_session_id: &str,
     expected_identity: &gwt_agent::ExecutionBindingIdentity,
 ) -> io::Result<Option<ExecutionControlStatus>> {
+    projection_execution_binding_status(
+        worktree,
+        owner,
+        expected_session_id,
+        expected_identity,
+        CurrentExecutionBindingAuthority::ProjectionUpdate,
+    )
+}
+
+/// Whether the Host accepts the Work of this Session as done now. A Session
+/// without a binding is not asked for one.
+fn own_work_can_still_be_done(
+    worktree: &Path,
+    session_id: &str,
+    record: &ExecutionControlRecord,
+) -> bool {
+    let session = gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
+    );
+    let Ok(session) = session else {
+        return false;
+    };
+    let owner = ExecutionOwnerKey {
+        kind: record.owner_kind,
+        number: record.owner_number,
+    };
+    session.execution_binding.is_none_or(|binding| {
+        completed_projection_execution_binding_matches(
+            worktree,
+            owner,
+            session_id,
+            &binding.identity,
+        )
+        .unwrap_or(false)
+    })
+}
+
+/// Issue #9846: the caller holds the exact binding of the current generation,
+/// and that generation is Completed.
+pub(crate) fn completed_projection_execution_binding_matches(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    expected_session_id: &str,
+    expected_identity: &gwt_agent::ExecutionBindingIdentity,
+) -> io::Result<bool> {
+    projection_execution_binding_status(
+        worktree,
+        owner,
+        expected_session_id,
+        expected_identity,
+        CurrentExecutionBindingAuthority::CompletedProjectionUpdate,
+    )
+    .map(|status| status.is_some())
+}
+
+fn projection_execution_binding_status(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    expected_session_id: &str,
+    expected_identity: &gwt_agent::ExecutionBindingIdentity,
+    authority: CurrentExecutionBindingAuthority,
+) -> io::Result<Option<ExecutionControlStatus>> {
     let context = match GenerationTransactionContext::resolve(worktree, owner) {
         Ok(context) => context,
         Err(error) if error.kind() == ErrorKind::InvalidInput => return Ok(None),
@@ -6197,7 +6263,7 @@ pub(crate) fn current_projection_execution_binding_status(
         &context,
         expected_session_id,
         expected_identity,
-        CurrentExecutionBindingAuthority::ProjectionUpdate,
+        authority,
     )
 }
 
@@ -7663,7 +7729,8 @@ fn with_current_session_execution_identity_held_global_lease<T>(
                 CurrentExecutionBindingAuthority::PrMutation
                 | CurrentExecutionBindingAuthority::CiPrCreation
                 | CurrentExecutionBindingAuthority::RuntimeCleanup
-                | CurrentExecutionBindingAuthority::ProjectionUpdate => false,
+                | CurrentExecutionBindingAuthority::ProjectionUpdate
+                | CurrentExecutionBindingAuthority::CompletedProjectionUpdate => false,
             };
             if gwt_agent::SessionExecutionIdentity::from_session(session)
                 .ok()
@@ -7757,7 +7824,8 @@ fn with_current_session_execution_identity_global_lease<T>(
                         CurrentExecutionBindingAuthority::PrMutation
                         | CurrentExecutionBindingAuthority::CiPrCreation
                         | CurrentExecutionBindingAuthority::RuntimeCleanup
-                        | CurrentExecutionBindingAuthority::ProjectionUpdate => false,
+                        | CurrentExecutionBindingAuthority::ProjectionUpdate
+                        | CurrentExecutionBindingAuthority::CompletedProjectionUpdate => false,
                     };
                     if gwt_agent::SessionExecutionIdentity::from_session(session)
                         .ok()
@@ -16464,8 +16532,9 @@ fn workspace_close_proof_repair_recovery_probe(
 }
 
 /// The Host permits identity updates only for the exact current Active or
-/// Blocked binding. Prepared, Inspection and superseded authorities remain
-/// refused by `validate_projection_execution_binding_authority`.
+/// Blocked binding, and an update of the record of a Completed one, which is
+/// no recovery and is not advertised here. Prepared, Inspection and superseded
+/// authorities remain refused by `validate_projection_execution_binding_authority`.
 /// Both answer `ExecutionBindingMismatch`, which the bridge reports as
 /// `authority_mismatch` at HTTP 409 with no local fallback.
 ///
@@ -20279,6 +20348,13 @@ fn run_impl<E: CliEnv>(
                 number = record.owner_number,
                 session = record.primary_session_id,
             ));
+            // Issue #9846: the final Work update belongs before this. One that
+            // was left out still passes, and opens nothing to deliver.
+            if record.status == ExecutionControlStatus::Completed
+                && own_work_can_still_be_done(&worktree, &session_id, &record)
+            {
+                out.push_str("execution: if the Work is not done yet, run workspace.update with status done. It is accepted after completion and changes only the record on this computer: there is nothing to commit.\n");
+            }
             if record.status == ExecutionControlStatus::Blocked
                 && diagnose(&invocation_scope, Some(&session_id))
                     .available_recoveries
