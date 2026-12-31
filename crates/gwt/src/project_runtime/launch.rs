@@ -2243,6 +2243,10 @@ pub fn tell_tool_what_is_trusted(
         .then(|| gwt::pm_registry::ensure_pm_runtime_dir_for_pm_worktree(worktree))
         .transpose()
         .map_err(|error| error.to_string())?;
+    // From reading the person's answer until what is written for it is noted.
+    let answers = (room.is_none().then(|| crate::project_trust::hold(worktree)))
+        .transpose()
+        .map_err(|error| error.to_string())?;
     // Such a yes is not the person's, so no other place takes it over.
     if room.is_none() && crate::project_trust::is_left_in_a_tool(worktree) {
         return Ok(false);
@@ -2254,7 +2258,6 @@ pub fn tell_tool_what_is_trusted(
                 None => worktree_of_trusted_project(worktree)?
                     .and_then(|worktree| crate::project_trust::place_of(worktree.path())),
             };
-            let is_room = room.is_some();
             let folder = room.unwrap_or_else(|| worktree.to_path_buf());
             let state = claude_state_path(&folder, &config.env_vars, os_user_home)?;
             let failed = |error: std::io::Error| format!("{}: {error}", state.display());
@@ -2264,15 +2267,12 @@ pub fn tell_tool_what_is_trusted(
                 known.as_deref(),
             )
             .map_err(failed)?;
-            let Some(place) = known.filter(|_| !is_room) else {
-                return Ok(wrote);
-            };
-            if wrote {
+            if let (true, Some(place), Some(answers)) = (wrote, known, &answers) {
                 let told = crate::project_trust::Told::Claude {
                     state: state.clone(),
                     place,
                 };
-                return crate::project_trust::passed_on(worktree, told).map_err(failed);
+                return answers.passed_on(worktree, told).map_err(failed);
             }
             Ok(wrote)
         }
@@ -2310,16 +2310,17 @@ pub fn tell_tool_what_is_trusted(
                 config,
                 None,
             )?;
-            match report {
-                Some(report) if by_the_person && report.changed => {
+            match (report, &answers) {
+                (Some(report), Some(answers)) if by_the_person && report.changed => {
                     let told = crate::project_trust::Told::Codex {
                         config: report.config_path,
                         folder: report.project_path,
                     };
-                    crate::project_trust::passed_on(worktree, told)
+                    answers
+                        .passed_on(worktree, told)
                         .map_err(|error| error.to_string())
                 }
-                report => Ok(report.is_some()),
+                (report, _) => Ok(report.is_some()),
             }
         }
         _ => Ok(false),

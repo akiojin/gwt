@@ -1586,37 +1586,41 @@ pub(crate) fn prepare_claude_home(home: &Path, folder: &Path) -> io::Result<()> 
 fn take_over_given_answers(user_home: &Path, home: &Path, folder: &Path) -> io::Result<()> {
     let path = home.join(".claude.json");
     let usual_path = user_home.join(".claude.json");
-    // Looked up on both sides of reading it: gwt can write its yes there, or
-    // take it out, at any time.
-    let gwt_wrote_it = || crate::project_trust::told_claude(folder, &usual_path);
-    let before = gwt_wrote_it();
+    // Nobody answers, and no other start passes an answer on, until this one
+    // is kept. Without that only the welcome is taken over.
+    let answers = crate::project_trust::hold(folder)
+        .inspect_err(|error| tracing::warn!(%error, "an added account may ask again"))
+        .ok()
+        .filter(|_| !crate::project_trust::is_left_in_a_tool(folder));
+    let gwt_wrote_it = crate::project_trust::told_claude(folder, &usual_path);
     let Some(usual) = read_json(&usual_path) else {
         return Ok(());
     };
-    let gwt_wrote_it = before || gwt_wrote_it();
     let trusts = std::cell::Cell::new(false);
     let take_over = |state: &mut serde_json::Map<String, Value>| {
         let welcome = skip_the_welcome_seen_before(&usual, state);
-        trusts.set(trust_what_was_trusted_before(&usual, state, folder));
+        trusts.set(answers.is_some() && trust_what_was_trusted_before(&usual, state, folder));
         trusts.get() || welcome
     };
     // A yes from gwt goes from here as well when it is taken back
     // (agent-management FR-263).
     let note = || -> io::Result<()> {
-        match place_claude_trusts(folder).filter(|_| gwt_wrote_it && trusts.get()) {
-            Some(place) => {
-                let state = path.clone();
-                let told = crate::project_trust::Told::Claude { state, place };
-                crate::project_trust::passed_on(folder, told).map(|_| ())
-            }
-            None => Ok(()),
+        let place = place_claude_trusts(folder).filter(|_| gwt_wrote_it && trusts.get());
+        if let (Some(place), Some(answers)) = (place, &answers) {
+            let state = path.clone();
+            let told = crate::project_trust::Told::Claude { state, place };
+            answers.passed_on(folder, told)?;
         }
+        Ok(())
+    };
+    let may_ask_again = |error: io::Error| {
+        tracing::warn!(path = %path.display(), %error, "an added account may ask again");
     };
     if path.exists() {
         // Claude Code asks in the terminal what it is not told here. A file
         // that it can't read either is left to it.
         if let Err(error) = change_claude_state(&path, take_over).and_then(|_| note()) {
-            tracing::warn!(path = %path.display(), %error, "an added account may ask again");
+            may_ask_again(error);
         }
         return Ok(());
     }
@@ -1626,7 +1630,10 @@ fn take_over_given_answers(user_home: &Path, home: &Path, folder: &Path) -> io::
     }
     let body = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
     gwt_core::atomic_file::write_atomic_private(&path, &body)?;
-    note()
+    if let Err(error) = note() {
+        may_ask_again(error);
+    }
+    Ok(())
 }
 
 /// The welcome and the choice of a text style wait for a key.
@@ -2166,7 +2173,8 @@ mod tests {
     /// the usual home, and that goes with it. What the person said there stays.
     #[test]
     fn a_yes_that_gwt_wrote_goes_from_the_added_accounts_that_took_it_over() {
-        use crate::project_trust::{answer, noes_so_far, passed_on, take_back, Told};
+        use crate::project_trust::{answer, hold, noes_so_far, take_back, Told};
+        let passed_on = |folder: &Path, told| hold(folder).unwrap().passed_on(folder, told);
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("gwt"));
         let user = dunce::canonicalize(temp.path()).unwrap();
