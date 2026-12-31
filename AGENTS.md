@@ -92,7 +92,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - 完了前にセルフチェックする: 対象 SPEC が最新か / 全テスト通過・lint と型チェック成功か / 未実装・TODO が残っていないか / コミット＆プッシュ済みか / diff は最小で余計なファイルやデバッグ残骸が無いか。
 - カバレッジの gate は 2 本: `gwt-core` と `gwt` は行カバレッジ 90% 以上（`node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope "crates/(gwt-core|gwt)/"`）、残りの domain crates は 80% 以上（`--scope-exclude`）。PR の着地には必須チェック `coverage / Rust Coverage` の成功が必要で、ローカルで workspace 全体 90% を証明する義務はない。**未測定・集計失敗は「未測定（理由）」「集計失敗（理由）」と報告し、「未達」と報告しない。** 報告には対象 SHA・スコープ・除外の有無・covered / total lines・割合・適用閾値を併記する。除外対象の一覧と workflow の仕組みは docs/agent-operations.md を参照。
 - 体感経路の所要時間や外部 API 消費量を減らす改善は、`docs/perf/README.md` の完了条件（改善前後の実測値・バジェット達成・回帰テスト）を満たすまで完了としない。
-- **GUI / フロントエンドに影響する変更では、必ず Headed ブラウザ（実 Chromium）による E2E テストを実施する。** Operator Design System（`crates/gwt/web/styles/tokens.css`）を使い、新規 UI CSS に raw hex / rgb / rgba を直書きしない。Modal 等は共有 primitive と WAI-ARIA dialog 契約を使う。UI のユーザー向け表示は英語のみとする。
+- **GUI / フロントエンドに影響する変更では、必ず Headed ブラウザ（実 Chromium）による E2E テストを実施する。** Operator Design System（`crates/gwt/web/styles/tokens.css`）を使い、新規 UI CSS に raw hex / rgb / rgba を直書きしない。Modal 等は共有 primitive と WAI-ARIA dialog 契約を使う。UI のユーザー向け表示は英語の文を元にし、日本語は `crates/gwt/web/words/ja.js` に置く（[画面の言語](specs/gui/screen-languages.md)）。
 
 ## Ready PR Gate
 
@@ -115,7 +115,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 ## ドキュメントとコミュニケーション
 
 - 利用者向けドキュメントは README.md / README.ja.md に集約し、両言語の内容を同等レベルに保つ。設計判断の正本は `specs/` の仕様ファイルであり、README には設計を書かずリンクする。運用ルールは README に入れない。
-- 回答は必ず日本語。TUI のユーザー向け表示は英語のみ（日本語の文言を表示しない）。スキルを新規作成・更新する場合、SKILL.md 等のスキル本体は英語で記述する。
+- 回答は必ず日本語。CLI（gwtctl／gwtd）の表示は英語のみ。スキルを新規作成・更新する場合、SKILL.md 等のスキル本体は英語で記述する。
 - ログ（`~/.gwt/logs/` 等）はこの環境から直接読み取って調査する。
 - Rust の整形と Markdown の書式は検査しない。整形だけの変更を作らず、`cargo fmt` で変更していないファイルを書き換えない。設計ドキュメントにはソースコードを書かない。
 
