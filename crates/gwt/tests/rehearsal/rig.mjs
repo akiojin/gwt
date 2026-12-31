@@ -57,7 +57,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   if (!existsSync(at("parts"))) symlinkSync(here, at("parts"));
   for (const [name, script] of [["gh", "github.cjs' --gh"], ["claude", "claude.cjs'"]]) writeFileSync(at(`bin/${name}`), `#!/bin/sh\nREHEARSAL_HOME='${home}' exec '${process.execPath}' '${at(`parts/${script}`)} "$@"\n`, { mode: 0o755 });
   if (codex) {
-    mkdirSync(at(".codex"), { recursive: true }); writeFileSync(at(".codex/config.toml"), codex(folder));
+    mkdirSync(at(".codex"), { recursive: true }); if (!existsSync(at(".codex/config.toml"))) writeFileSync(at(".codex/config.toml"), codex(folder));
     writeFileSync(at("bin/codex"), `#!/bin/sh\nREHEARSAL_HOME='${home}' exec '${process.execPath}' '${at("parts/codex.cjs")}' "$@"\n`, { mode: 0o755 });
   }
   writeFileSync(at("bin/gwtd"), `#!/bin/sh\nexec '${join(bin, "gwtd")}' "$@"\n`, { mode: 0o755 });
@@ -73,7 +73,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   signIn();
   // The person has worked with Claude Code in their own projects, and has agreed
   // once that it asks for nothing. About a folder that gwt made nobody was asked.
-  writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" }, projects: Object.fromEntries(projects.map(name => [folder(name), { hasTrustDialogAccepted: true }])) }));
+  if (!existsSync(at(".claude.json"))) writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" }, projects: Object.fromEntries(projects.map(name => [folder(name), { hasTrustDialogAccepted: true }])) }));
   if (!existsSync(at(".claude/settings.json"))) writeFileSync(at(".claude/settings.json"), JSON.stringify({ skipDangerousModePermissionPrompt: true }));
   for (const name of projects.filter(name => !existsSync(origin(name)))) {
     const from = `seed-${name}`;
