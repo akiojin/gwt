@@ -45,7 +45,7 @@ const FIRST_REQUEST = 1_000_000_000;
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
 const CONNECTION_LOST = "The connection was lost before everything was checked. It starts again once gwt is back.";
 
-const CONNECTION_LOST_WHILE_CHANGING = "The connection was lost before gwt answered. The list shows what is left once gwt is back.";
+const CONNECTION_LOST_WHILE_CHANGING = "The connection was lost before gwt answered, so this may or may not have happened. It is read again once gwt is back.";
 
 // `rows` is null until the list was read. A row is waiting, checking, clear or
 // stays; `reason` says why it stays.
@@ -171,11 +171,9 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
       error => patch({ setting: { saving: false, error } }), true);
   }
 
-  function deleteSaved() {
-    const { picked, saved } = model.read();
-    const commits = saved.rows.filter(row => picked.saved.includes(row.key)).map(row => row.commit);
+  function deleteSaved(commits) {
     patch({ acting: "saved" });
-    request({ action: "clear_saved_work", commits: [...new Set(commits)] }, ({ cleared: { commits: gone, kept } }) => {
+    request({ action: "clear_saved_work", commits }, ({ cleared: { commits: gone, kept } }) => {
       patch({ acting: null });
       const reasons = new Map(kept.map(({ commit, reason }) => [commit, reason]));
       settleRows("saved", row => gone.includes(row.commit), row => reasons.get(row.commit));
@@ -183,10 +181,9 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     }, error => { patch({ acting: null }); say("saved", error, true); }, true);
   }
 
-  function moveProjects() {
-    const { picked, everyProject, projects } = model.read();
+  function moveProjects(choice) {
     patch({ acting: "projects" });
-    request({ action: "set_projects_aside", manifest: projects.manifest, projects: everyProject ? [] : picked.projects, all: everyProject },
+    request({ action: "set_projects_aside", ...choice },
       ({ moved, folder }) => {
         patch({ acting: null });
         say("projects", CLEARING_COPY.projects.done(moved, folder));
@@ -257,15 +254,17 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     pickAll: section => pick(section, model.read()[section].rows.filter(row => row.state === "clear").map(row => row.key), true),
     pickNone: section => pick(section, []),
     clear: async section => {
-      const { picked, everyProject, folders, projects, base } = model.read();
+      // As the person saw it: the lists may be read again behind the question.
+      const { picked, everyProject, folders, saved, projects, base } = model.read();
       if (section === "folders") {
         onCleanUp({ base, kept: [], ready: folders.rows.filter(row => picked.folders.includes(row.key)).map(({ branch, pushed }) => ({ branch, pushed })) });
         return;
       }
+      const commits = [...new Set((saved.rows ?? []).filter(row => picked.saved.includes(row.key)).map(row => row.commit))];
       const count = section === "projects" && everyProject ? projects.total : picked[section].length;
       if (!await confirm(...CLEARING_COPY[section].ask(count, base))) return;
-      if (section === "saved") deleteSaved();
-      else moveProjects();
+      if (section === "saved") deleteSaved(commits);
+      else moveProjects({ manifest: projects.manifest, projects: everyProject ? [] : picked.projects, all: everyProject });
     },
   };
   const container = createDetachedIslandContainer(document);
@@ -283,7 +282,12 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     setShown(show) {
       shown = show;
       if (show) reload();
-      else { stop(); interrupted = false; }
+      else {
+        stop();
+        interrupted = false;
+        // It was seen. What comes in from now on waits for the next visit.
+        patch({ done: INITIAL.done });
+      }
     },
     updateConnection(connected) {
       if (!connected) {

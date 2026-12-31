@@ -201,8 +201,15 @@ test("what was picked goes after a question, and what stays says why", async () 
   page.answers.confirm = false;
   await act("saved");
   assert.equal(page.actions().includes("clear_saved_work"), false);
-  page.answers.confirm = true;
+  let decide;
+  page.answers.confirm = new Promise(resolve => { decide = resolve; });
   await act("saved");
+  // The connection came and went behind the question.
+  page.screen.updateConnection(false);
+  page.screen.updateConnection(true);
+  decide(true);
+  await settle();
+  page.answers.confirm = true;
   assert.equal(page.asked.at(-1).title, "Delete 2 saved changes?");
   assert.deepEqual(page.sent.at(-1).commits, ["aaa", "bbb"]);
   await page.answer("clear_saved_work", { reply: "saved_work_cleared", cleared: { commits: ["aaa"], kept: [{ commit: "bbb", reason: "1 change is only here: notes.txt" }] } });

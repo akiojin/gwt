@@ -27,6 +27,8 @@ pub const RECORD_FILE_NAME: &str = "saved-work-cleared.jsonl";
 const LOCK_FILE_NAME: &str = "saved-work-cleared.lock";
 /// How often the copies past their time are looked at.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long one copy waits for another gwt that is at one.
+const WAIT_FOR_A_TURN: Duration = Duration::from_secs(20);
 /// The most copies one look reads.
 const LOOKED_AT: usize = 1000;
 /// What a person can choose, in days. 0 keeps the copies.
@@ -114,7 +116,7 @@ pub fn clear_picked(project_root: &Path, commits: &[String]) -> Result<Cleared, 
         .into_iter()
         .filter(|copy| commits.contains(&copy.commit))
         .collect::<Vec<_>>();
-    let mut done = clear(project_root, &git_root, picked, None)?;
+    let mut done = clear(project_root, &git_root, picked, None);
     for commit in commits {
         if !done.commits.contains(commit) && !done.kept.iter().any(|kept| kept.commit == *commit) {
             done.kept.push(CopyThatStays {
@@ -138,23 +140,26 @@ fn clear(
     git_root: &Path,
     copies: Vec<SavedWork>,
     days: Option<u32>,
-) -> Result<Cleared, String> {
+) -> Cleared {
     let base = gwt_git::known_integration_base_branch(git_root);
     let mut done = Cleared::default();
+    let mut stopped = None;
     for copy in copies {
         // Two branches can share one copy; it is cleared once.
         if done.commits.contains(&copy.commit) {
             continue;
         }
-        // Switching it off, or choosing another time, stops what is under way.
-        let now = clearing()?;
-        if !now.allowed || days.is_some_and(|days| now.saved_work_days != days) {
-            break;
-        }
-        let _one_at_a_time = lock(project_root).map_err(|error| error.to_string())?;
-        let kept = match &base {
-            None => Some("No base branch on origin to compare with".to_string()),
-            Some(base) => gwt_git::saved_work::clear_copy(
+        let turn = match &stopped {
+            Some(reason) => Err(String::clone(reason)),
+            None => take_turn(project_root, days),
+        };
+        let kept = match (&base, &turn) {
+            (_, Err(reason)) => {
+                stopped = Some(reason.clone());
+                Some(reason.clone())
+            }
+            (None, _) => Some("No base branch on origin to compare with".to_string()),
+            (Some(base), Ok(_)) => gwt_git::saved_work::clear_copy(
                 git_root,
                 &copy.commit,
                 &format!("refs/remotes/origin/{base}"),
@@ -173,7 +178,19 @@ fn clear(
             None => done.commits.push(copy.commit),
         }
     }
-    Ok(done)
+    done
+}
+
+/// The lock for one copy, or why nothing goes anymore: a person and the daily
+/// look, also those of another gwt, take turns, and switching clearing off or
+/// choosing another time stops what is under way.
+fn take_turn(project_root: &Path, days: Option<u32>) -> Result<std::fs::File, String> {
+    let turn = lock(project_root).map_err(|error| format!("It could not be cleared: {error}"))?;
+    allowed()?;
+    if days.is_some() && days != Some(clearing()?.saved_work_days) {
+        return Err("Another time was chosen meanwhile".to_string());
+    }
+    Ok(turn)
 }
 
 fn write_down(project_root: &Path, copy: &SavedWork, by: By) -> std::io::Result<()> {
@@ -193,16 +210,22 @@ fn write_down(project_root: &Path, copy: &SavedWork, by: By) -> std::io::Result<
     file.sync_all()
 }
 
-/// Held for one copy: a person and the daily look, also those of another gwt,
-/// take turns.
 fn lock(project_root: &Path) -> std::io::Result<std::fs::File> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(project_file(project_root, LOCK_FILE_NAME)?)?;
-    fs2::FileExt::lock_exclusive(&file)?;
-    Ok(file)
+    let since = Instant::now();
+    loop {
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => return Ok(file),
+            Err(_) if since.elapsed() < WAIT_FOR_A_TURN => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => return Err(std::io::Error::other("another gwt is clearing right now")),
+        }
+    }
 }
 
 fn project_file(project_root: &Path, name: &str) -> std::io::Result<PathBuf> {
@@ -229,15 +252,21 @@ pub(super) fn maybe_spawn(project_root: &Path, config: &WorktreeCleanupConfig) {
     {
         return;
     }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::Release);
+        }
+    }
     looked.insert(project_root.to_path_buf(), Instant::now());
     let root = project_root.to_path_buf();
     let spawned = std::thread::Builder::new()
         .name("saved-work-retention".to_string())
         .spawn(move || {
+            let _done = Done;
             if let Err(error) = clear_expired(&root, days, UtcTimestamp::now()) {
                 tracing::warn!(%error, "saved work: the copies past their time were not looked at");
             }
-            RUNNING.store(false, Ordering::Release);
         });
     if let Err(error) = spawned {
         RUNNING.store(false, Ordering::Release);
@@ -261,7 +290,7 @@ fn clear_expired(project_root: &Path, days: u32, now: UtcTimestamp) -> Result<Cl
             UtcTimestamp::parse_from_rfc3339(&copy.saved_at).is_ok_and(|at| at < oldest_kept)
         })
         .collect();
-    let done = clear(project_root, &git_root, expired, Some(days))?;
+    let done = clear(project_root, &git_root, expired, Some(days));
     tracing::info!(
         cleared = done.commits.len(),
         kept = done.kept.len(),
@@ -422,7 +451,9 @@ mod tests {
         let look = |days| clear_expired(&fixture.repo(), days, now).expect("looked");
         for (allowed, days) in [(false, 90), (true, 0), (true, 180)] {
             set_clearing(Some(allowed), Some(days)).expect("saved");
-            assert_eq!(look(90), Cleared::default(), "{allowed} {days}");
+            let done = look(90);
+            assert!(done.commits.is_empty(), "{allowed} {days}");
+            assert_eq!(done.kept.len(), 2, "each says why it stays");
         }
         set_clearing(Some(true), Some(90)).expect("saved");
         assert_eq!(look(u32::MAX), Cleared::default());

@@ -599,13 +599,19 @@ fn is_on_a_missing_drive(path: &Path) -> bool {
         ("/media", 2),
         ("/run/media", 2),
     ];
-    if let Some((place, names, rest)) = PLACES
+    if let Some((place, names)) = PLACES
         .into_iter()
-        .find_map(|(place, names)| Some((place, names, path.strip_prefix(place).ok()?)))
+        .find(|(place, _)| path.starts_with(place))
     {
-        let drive = Path::new(place).join(rest.iter().take(names).collect::<PathBuf>());
+        let Some(nearest) = path.ancestors().find(|folder| folder.is_dir()) else {
+            return true;
+        };
+        let depth = nearest
+            .strip_prefix(place)
+            .map_or(0, |inside| inside.components().count());
         // A place that waits for its drive is an empty folder.
-        return !fs::read_dir(drive).is_ok_and(|mut entries| entries.next().is_some());
+        return depth < names
+            || !fs::read_dir(nearest).is_ok_and(|mut entries| entries.next().is_some());
     }
     // `D:\` on Windows. Everywhere else this is `/`.
     path.ancestors()
