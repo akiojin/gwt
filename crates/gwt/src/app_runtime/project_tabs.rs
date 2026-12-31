@@ -1869,6 +1869,7 @@ mod first_order_tests {
 
         // A project that got its address later is found by it too.
         let kept = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(kept.path());
         let git = |arguments: &[&str]| {
             assert!(gwt_core::process::hidden_command("git")
                 .arg("-C")
