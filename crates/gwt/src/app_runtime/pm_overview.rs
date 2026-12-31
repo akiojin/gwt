@@ -127,6 +127,9 @@ impl AppRuntime {
             }
         } else if self.pm_start_in_flight(&state.context) {
             row.state = PmCondition::Starting;
+        } else if let Some(limit) = self.pm_start_waits(root) {
+            row.state = PmCondition::Limit;
+            row.returns_at = limit.returns_at;
         }
         Some((row, root.clone()))
     }

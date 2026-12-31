@@ -88,10 +88,14 @@ impl AppRuntime {
             .filter_map(|tab| {
                 let pm_session = self.pm_session_for_root(&tab.project_root);
                 let pm_available = pm_session.is_some();
-                let pm_window = pm_session.and_then(|session| self.live_pm_window_id(session));
-                let pm_limit = pm_window
-                    .as_deref()
-                    .and_then(|window| self.window_quota_wait(window));
+                let pm_window = pm_session.and_then(|session| {
+                    self.live_pm_window_id(session)
+                        .or_else(|| self.pm_window_between_accounts(tab, session))
+                });
+                let pm_limit = match &pm_window {
+                    Some(window) => self.window_quota_wait(window),
+                    None => self.pm_start_waits(&tab.project_root),
+                };
                 let pm_hold = if pm_limit.is_some() {
                     None
                 } else {
@@ -334,6 +338,13 @@ impl AppRuntime {
         }
     }
 
+    /// The window of a PM on its way to another account. It has its next session
+    /// already, and the agent of that session is not known yet.
+    fn pm_window_between_accounts(&self, tab: &ProjectTabRuntime, session: &str) -> Option<String> {
+        let window = self.project_window_of_session(self.project_key_for_tab(&tab.id)?, session)?;
+        self.pm_waits_to_resume(&window).then_some(window)
+    }
+
     /// Whether gwt goes on with this PM by itself, so that what is said
     /// meanwhile has to be kept: no terminal takes it. On the way to another
     /// account the terminal of the one before is gone already.
@@ -487,24 +498,27 @@ impl AppRuntime {
         let Some((key, session_id)) = self.home_pm_target(project_key) else {
             return home_send_refusal(&client_id, request_id, NOT_OPEN);
         };
-        let Some(session_id) = session_id else {
+        let root = self.tabs.iter().find_map(|tab| {
+            (self.project_key_for_tab(&tab.id) == Some(&key)).then_some(&tab.project_root)
+        });
+        let start_waits = root.is_some_and(|root| self.pm_start_waits(root).is_some());
+        if session_id.is_none() && !start_waits {
             return home_send_refusal(&client_id, request_id, NO_PM);
-        };
+        }
         // On the way to another account the window has its next session already,
         // and the agent of that session is not known yet.
-        let window = self
-            .live_pm_window_id(&session_id)
-            .or_else(|| self.project_window_of_session(&key, &session_id));
+        let window = session_id.as_deref().and_then(|session_id| {
+            self.live_pm_window_id(session_id)
+                .or_else(|| self.project_window_of_session(&key, session_id))
+        });
         // What waits already goes first, so that it all comes in its order.
         if self.keeps_words_for(key.as_str())
+            || start_waits
             || window.is_some_and(|window| {
                 self.window_status(&window) == Some(WindowProcessStatus::Starting)
                     || self.pm_waits_to_resume(&window)
             })
         {
-            let root = self.tabs.iter().find_map(|tab| {
-                (self.project_key_for_tab(&tab.id) == Some(&key)).then_some(&tab.project_root)
-            });
             if let Some(root) = root {
                 return self.hold_channel_message(
                     client_id,
@@ -519,6 +533,9 @@ impl AppRuntime {
                 );
             }
         }
+        let Some(session_id) = session_id else {
+            return home_send_refusal(&client_id, request_id, NO_PM);
+        };
         if attachments.is_empty() {
             return self.pane_send_input_for_project_events(
                 client_id,

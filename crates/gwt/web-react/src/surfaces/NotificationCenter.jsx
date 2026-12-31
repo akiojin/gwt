@@ -158,11 +158,10 @@ const ROWS = ".notification-center__day-title, .notification-center__item, .noti
 
 export function NotificationCenter({
   rows, categories, categoryCounts, categoryLabels, filter, dropped, unread, now,
-  setFilter, clear, markAllRead, bindFooter, lead = COPY.lead, openSettings, ...actions
+  setFilter, earlier: open, setEarlier, clear, markAllRead, bindFooter, lead = COPY.lead, openSettings, ...actions
 }) {
   const shown = filter === "all" ? rows : rows.filter(row => row.category === filter);
   // What is more than three days old opens when a person looks for it (FR-048).
-  const [open, setOpen] = useState(false);
   const recent = shown.filter(row => !isPastNotice(row, now)), earlier = shown.length - recent.length;
   const drawn = open ? shown : recent;
   const tabs = useSlidingMark('[aria-pressed="true"]', "::after");
@@ -182,7 +181,7 @@ export function NotificationCenter({
         </div>
         <div className="notification-center__actions">
           <button type="button" className="notification-center__mark-read" disabled={!unread} onClick={markAllRead}>{COPY.markRead(unread)}</button>
-          <button type="button" className="notification-center__clear" disabled={!drawn.length} onClick={() => clear({ earlier: open })}>
+          <button type="button" className="notification-center__clear" disabled={!drawn.length} onClick={clear}>
             {filter === "all" ? COPY.clearAll : COPY.clearCategory(categoryLabels[filter])}
           </button>
         </div>
@@ -201,7 +200,7 @@ export function NotificationCenter({
           </section>
         ))}
       </div>
-      {earlier ? <button type="button" className="text-button notification-center__earlier" data-notices-earlier aria-expanded={open} onClick={() => setOpen(!open)}>{open ? COPY.hideEarlier : COPY.earlier(earlier)}</button> : null}
+      {earlier ? <button type="button" className="text-button notification-center__earlier" data-notices-earlier aria-expanded={open} onClick={() => setEarlier(!open)}>{open ? COPY.hideEarlier : COPY.earlier(earlier)}</button> : null}
       {dropped ? <p className="notification-center__dropped">{COPY.dropped(dropped)}</p> : null}
       <footer className="notification-center__footer" ref={bindFooter}>
         {openSettings ? (

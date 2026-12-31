@@ -431,19 +431,111 @@ pub fn project_manager_next_place(
     Some((next.into(), one_more_reply))
 }
 
+/// Whether gwt starts a Project Manager now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectManagerStart {
+    /// Where its conversation is, or where a new one goes.
+    Now,
+    /// The place of its conversation is used up, and another one is not.
+    Elsewhere,
+    /// Every place it can use is used up, until then at least.
+    WaitsUntil(gwt_core::timestamp::UtcTimestamp),
+}
+
+/// Ask before a start, so that no Project Manager is started only to be
+/// refused (launch-resolver FR-039). A place that does not say what is left, or
+/// when it is back, counts as one to try.
+pub fn project_manager_start(
+    project_root: &Path,
+    saved: &str,
+    conversation: Option<&ProjectManagerRuns>,
+) -> ProjectManagerStart {
+    // The queue holds a whole tool. Only what an account says of itself keeps a
+    // Project Manager from being tried there.
+    let Some((_, places)) = places_of_project(project_root, saved, conversation, false) else {
+        return ProjectManagerStart::Now;
+    };
+    start_among(&places, conversation)
+}
+
+fn start_among(
+    places: &[ProjectManagerPlace],
+    conversation: Option<&ProjectManagerRuns>,
+) -> ProjectManagerStart {
+    let used_up_until = |place: &ProjectManagerPlace| {
+        let room = place.room.filter(|room| room.left <= 0.0)?;
+        room.resets_at
+    };
+    let every: Option<Vec<_>> = places.iter().map(used_up_until).collect();
+    if let Some(first) = every.and_then(|resets| resets.into_iter().min()) {
+        return ProjectManagerStart::WaitsUntil(first);
+    }
+    let its_own = |place: &&ProjectManagerPlace| {
+        conversation.is_some_and(|conversation| conversation.is_on(place))
+    };
+    let mut own = places.iter().filter(its_own).peekable();
+    if own.peek().is_some() && own.all(|place| used_up_until(place).is_some()) {
+        ProjectManagerStart::Elsewhere
+    } else {
+        ProjectManagerStart::Now
+    }
+}
+
+/// The places the Project Manager of a project can start on, and the accounts
+/// they are of.
+fn places_of_project(
+    project_root: &Path,
+    saved: &str,
+    running: Option<&ProjectManagerRuns>,
+    with_holds: bool,
+) -> Option<(
+    crate::execution_environments::Store,
+    Vec<ProjectManagerPlace>,
+)> {
+    let store = crate::execution_environments::load().ok()?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
+            .unwrap_or_default();
+    let holds = if with_holds {
+        prefs.holds_by_account(&store)
+    } else {
+        Default::default()
+    };
+    let store = store.used_by(&prefs);
+    let mut places = project_manager_places(&store, saved, &holds);
+    leave_out_missing_tools(&mut places, running, tool_is_here);
+    if !holds.is_empty() {
+        let mut as_read = project_manager_places(&store, saved, &Default::default());
+        leave_out_missing_tools(&mut as_read, running, tool_is_here);
+        places = beside_the_holds(places, as_read);
+    }
+    Some((store, places))
+}
+
+/// The queue holds a whole tool, also for an account of it that says it has
+/// room. Where nothing else is left, the Project Manager goes there.
+fn beside_the_holds(
+    held: Vec<ProjectManagerPlace>,
+    as_read: Vec<ProjectManagerPlace>,
+) -> Vec<ProjectManagerPlace> {
+    let left = |place: &ProjectManagerPlace| place.room.map(|room| room.left);
+    let is_used_up = |place| left(place).is_some_and(|left| left <= 0.0);
+    let has_room = |place| {
+        left(place).is_some_and(|left| left > crate::environment_choice::PROJECT_MANAGER_MOVES_AT)
+    };
+    if held.iter().all(is_used_up) && as_read.iter().any(has_room) {
+        as_read
+    } else {
+        held
+    }
+}
+
 fn project_manager_choice(
     project_root: &Path,
     saved: &str,
     running: Option<&ProjectManagerRuns>,
 ) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
-    let store = crate::execution_environments::load().ok()?;
-    let prefs =
-        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
-            .unwrap_or_default();
-    let holds = prefs.holds_by_account(&store);
-    let store = store.used_by(&prefs);
-    let mut places = project_manager_places(&store, saved, &holds);
-    leave_out_missing_tools(&mut places, running, tool_is_here);
+    let (store, mut places) = places_of_project(project_root, saved, running, true)?;
     // A new start leaves out a sign-in its maker refused (scheduler FR-103), but
     // only for one that is there: alone it says best what is wrong.
     let mut refused: Option<ProjectManagerPlace> = None;
@@ -6902,6 +6994,66 @@ mod tests {
     /// account it was started with. A PM Session that never recorded that
     /// account cannot be resumed, so Restart must not offer its handle — the
     /// owner would refuse the launch and leave the PM down.
+    /// launch-resolver FR-039.
+    #[test]
+    fn a_start_waits_only_where_every_place_is_known_to_be_used_up() {
+        use crate::environment_choice::Room;
+        use ProjectManagerStart::{Elsewhere, Now, WaitsUntil};
+        let at = |time: &str| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(time).unwrap();
+        let (soon, late) = (at("2026-12-31T01:00:00Z"), at("2026-12-31T05:00:00Z"));
+        let place = |account: &str, room: Option<(f32, Option<_>)>| ProjectManagerPlace {
+            tool: "claude".into(),
+            account: Some(account.into()),
+            room: room.map(|(left, resets_at)| Room { left, resets_at }),
+            billed: false,
+        };
+        let on_a = ProjectManagerRuns {
+            tool: "claude".into(),
+            account: Some("a".into()),
+            lowered: false,
+        };
+        let (full, back) = (Some((0.0, Some(late))), Some((0.0, Some(soon))));
+        for (a, b, new, resumed) in [
+            (Some((1.0, Some(late))), full, Now, Now),
+            (full, Some((40.0, Some(soon))), Now, Elsewhere),
+            (full, None, Now, Elsewhere),
+            (full, Some((0.0, None)), Now, Elsewhere),
+            (None, full, Now, Now),
+            (full, back, WaitsUntil(soon), WaitsUntil(soon)),
+        ] {
+            let places = [place("a", a), place("b", b)];
+            assert_eq!(start_among(&places, None), new, "{places:?}");
+            assert_eq!(start_among(&places, Some(&on_a)), resumed, "{places:?}");
+        }
+        assert_eq!(start_among(&[], Some(&on_a)), Now);
+    }
+
+    /// launch-resolver FR-039: what the queue holds is the last way out.
+    #[test]
+    fn a_hold_of_the_queue_does_not_keep_the_project_manager_at_its_limit() {
+        use crate::environment_choice::Room;
+        let place = |tool: &str, left: Option<f32>| ProjectManagerPlace {
+            tool: tool.into(),
+            account: Some(tool.into()),
+            room: left.map(|left| Room {
+                left,
+                resets_at: None,
+            }),
+            billed: false,
+        };
+        let at = |claude, codex| vec![place("claude", claude), place("codex", codex)];
+        let (none, some) = (Some(0.0), Some(60.0));
+        for (held, as_read, is_as_read) in [
+            (at(none, none), at(none, some), true),
+            (at(some, none), at(some, some), false),
+            (at(none, none), at(none, None), false),
+            (at(none, none), at(none, Some(2.0)), false),
+        ] {
+            let places = beside_the_holds(held.clone(), as_read.clone());
+            assert_eq!(places, if is_as_read { as_read } else { held });
+        }
+    }
+
     /// launch-resolver FR-026: a sign-in whose tool is not on this computer is
     /// no place to move to.
     #[test]

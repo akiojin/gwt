@@ -1,8 +1,9 @@
 //! What is left of the usage limits, read where work is about to start
 //! (Issue #9052, the launch-resolver specification, FR-020).
 //!
-//! The usage poller publishes one file for the host. It is parsed again only
-//! after it changed, so asking for every waiting Issue costs one stat.
+//! The usage poller publishes one file for the host, and an agent that is
+//! refused leaves the limit of its account in another. They are parsed again
+//! only after one changed, so asking for every waiting Issue costs two stats.
 
 use std::fs::Metadata;
 use std::path::PathBuf;
@@ -10,29 +11,61 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::usage::account_limits::{account_limits_path, read_account_limits, AccountLimit};
 use gwt_core::usage::{snapshot_store, ProviderUsage, UsageState};
 
 use crate::environment_choice::{room, Room};
 use crate::execution_environments::Store;
 
 type Stamp = (PathBuf, Option<SystemTime>, u64);
+type Stamps = [Option<Stamp>; 2];
 
-static CACHE: Mutex<Option<(Stamp, Arc<Vec<ProviderUsage>>)>> = Mutex::new(None);
+static CACHE: Mutex<Option<(Stamps, Arc<Vec<ProviderUsage>>)>> = Mutex::new(None);
 
-/// The rows of the last poll, one per account. Empty when there is none.
+/// The rows of the last poll, one per account, with every limit an agent met
+/// since. Empty when there is neither.
 pub(crate) fn accounts() -> Arc<Vec<ProviderUsage>> {
-    let path = snapshot_store::provider_usage_snapshot_path();
-    let stamp = |metadata: Metadata| (path.clone(), metadata.modified().ok(), metadata.len());
-    let Ok(stamp) = std::fs::metadata(&path).map(stamp) else {
-        return Arc::default();
+    let stamp = |path: &PathBuf| {
+        let stamp = |metadata: Metadata| (path.clone(), metadata.modified().ok(), metadata.len());
+        std::fs::metadata(path).ok().map(stamp)
     };
+    let (usage, limits) = (
+        snapshot_store::provider_usage_snapshot_path(),
+        account_limits_path(),
+    );
+    let stamps = [stamp(&usage), stamp(&limits)];
+    if stamps == [None, None] {
+        return Arc::default();
+    }
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, rows)) = cache.as_ref().filter(|(known, _)| *known == stamp) {
+    if let Some((_, rows)) = cache.as_ref().filter(|(known, _)| *known == stamps) {
         return rows.clone();
     }
-    let rows = Arc::new(snapshot_store::read_provider_usage_accounts(&path));
-    *cache = Some((stamp, rows.clone()));
+    let mut rows = match stamps[0] {
+        Some(_) => snapshot_store::read_provider_usage_accounts(&usage),
+        None => Vec::new(),
+    };
+    add_limits(&mut rows, read_account_limits(&limits));
+    let rows = Arc::new(rows);
+    *cache = Some((stamps, rows.clone()));
     rows
+}
+
+/// An account that was refused a moment ago is in no poll yet.
+fn add_limits(rows: &mut Vec<ProviderUsage>, limits: Vec<AccountLimit>) {
+    for limit in limits {
+        let known = rows
+            .iter_mut()
+            .find(|row| row.provider == limit.provider && row.pool_account() == limit.account_id);
+        match known {
+            Some(row) => row.last_limit = Some(limit.observation),
+            None => rows.push(ProviderUsage {
+                pool_account_id: Some(limit.account_id),
+                last_limit: Some(limit.observation),
+                ..ProviderUsage::degraded(limit.provider, UsageState::NoData)
+            }),
+        }
+    }
 }
 
 /// The account of a tool that new work starts with.
@@ -167,13 +200,28 @@ fn room_of_account(row: &ProviderUsage, model: &str, now: UtcTimestamp) -> Optio
     // Tools that publish no numbers still say on their screen when a limit is
     // hit and when it ends.
     let hit = || {
-        let resets_at = row.last_limit.as_ref()?.resets_at?;
+        let limit = row.last_limit.as_ref()?;
+        let is_of_another = limit
+            .series
+            .as_ref()
+            .is_some_and(|series| !model.to_ascii_lowercase().contains(series));
+        let resets_at = limit.resets_at.filter(|_| !is_of_another)?;
         (resets_at.signed_duration_since(now).whole_seconds() > 0).then_some(Room {
             left: 0.0,
             resets_at: Some(resets_at),
         })
     };
-    reported.or_else(hit)
+    // Numbers that were read before the refusal say nothing about it.
+    let is_newer = row
+        .last_limit
+        .as_ref()
+        .zip(row.fetched_at)
+        .is_some_and(|(limit, read_at)| limit.detected_at > read_at);
+    if is_newer {
+        hit().or(reported)
+    } else {
+        reported.or_else(hit)
+    }
 }
 
 #[cfg(test)]
@@ -187,6 +235,54 @@ mod tests {
 
     fn now() -> UtcTimestamp {
         at("2026-12-25T00:00:00Z")
+    }
+
+    #[test]
+    fn a_limit_that_no_poll_saw_yet_counts() {
+        let limit = |account: &str| AccountLimit {
+            provider: UsageProvider::Codex,
+            account_id: account.into(),
+            observation: LimitObservation {
+                detected_at: now(),
+                resets_at: Some(at("2026-12-25T02:00:00Z")),
+                series: None,
+            },
+        };
+        let mut rows = vec![ProviderUsage {
+            pool_account_id: Some("seen".into()),
+            ..ProviderUsage::degraded(UsageProvider::Codex, UsageState::Disabled)
+        }];
+        rows.push(row("open", 10.0));
+        add_limits(&mut rows, vec![limit("seen"), limit("new"), limit("open")]);
+        let left = |account: &str| {
+            let room = room_of(&rows, "codex", account, "gpt-6-astra", now());
+            room.map(|room| room.left)
+        };
+        assert_eq!([left("seen"), left("new")], [Some(0.0); 2]);
+        assert_eq!(left("open"), Some(90.0), "its numbers say more");
+        assert_eq!(left("other"), None);
+        // Numbers from before the refusal say nothing about it.
+        for (read_at, expected) in [
+            ("2026-12-24T23:50:00Z", 0.0),
+            ("2026-12-25T00:00:00Z", 90.0),
+        ] {
+            let mut read = row("read", 10.0);
+            read.fetched_at = Some(at(read_at));
+            let mut rows = vec![read];
+            add_limits(&mut rows, vec![limit("read")]);
+            let room = room_of(&rows, "codex", "read", "gpt-6-astra", now()).unwrap();
+            assert_eq!(room.left, expected, "{read_at}");
+        }
+
+        // Fable is used up, and the other series of the account go on.
+        let mut of_fable = limit("claude");
+        of_fable.provider = UsageProvider::ClaudeCode;
+        of_fable.observation.series = Some("fable".into());
+        let mut rows = Vec::new();
+        add_limits(&mut rows, vec![of_fable]);
+        let left = |model| room_of(&rows, "claude", "claude", model, now()).map(|room| room.left);
+        assert_eq!(left("claude-fable-5-2"), Some(0.0));
+        assert_eq!(left("claude-opus-5-6"), None);
     }
 
     fn row(account: &str, used: f32) -> ProviderUsage {
@@ -251,6 +347,7 @@ mod tests {
             row.last_limit = Some(LimitObservation {
                 detected_at: now(),
                 resets_at: Some(at(reset)),
+                series: None,
             });
             room_of_account(&row, "any", now()).map(|room| room.left)
         };
