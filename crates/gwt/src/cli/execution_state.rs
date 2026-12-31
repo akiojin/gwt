@@ -2657,10 +2657,6 @@ fn reap_active_generation(
                 {
                     return Ok(protected("its agent is being restored"));
                 }
-                if crate::persistence::waits_at_a_limit(&candidate.worktree, &candidate.session_id)
-                {
-                    return Ok(protected("its agent waits at a usage limit"));
-                }
                 // An operator stop revokes its runtime, not the recoverable owner.
                 // Keep that authority while the exact stop's operator hold remains,
                 // including the interval before the host finishes tree teardown.

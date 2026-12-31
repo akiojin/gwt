@@ -671,6 +671,9 @@ mod agent_endpoint_env_tests {
             "stopped-holder",
             "interrupted-reaper",
             "absent-runtime",
+            // Issue #9883: the work goes on with another account, and the
+            // window it goes on in still stands at the limit of the first.
+            "at-its-limit",
         ] {
             let home = tempfile::tempdir().expect("home tempdir");
             let _home = ScopedGwtHome::set(home.path());
@@ -679,11 +682,12 @@ mod agent_endpoint_env_tests {
                 .sessions_dir
                 .join(format!("{}.toml", launch.session.id));
             let mut holder = gwt_agent::Session::load(&holder_path).expect("reload holder");
-            let holder_status = if matches!(recovery, "exited-child" | "absent-runtime") {
-                gwt_agent::AgentStatus::Running
-            } else {
-                gwt_agent::AgentStatus::Stopped
-            };
+            let holder_status =
+                if matches!(recovery, "exited-child" | "absent-runtime" | "at-its-limit") {
+                    gwt_agent::AgentStatus::Running
+                } else {
+                    gwt_agent::AgentStatus::Stopped
+                };
             holder.update_status(holder_status);
             holder
                 .save(&launch.sessions_dir)
@@ -718,12 +722,26 @@ mod agent_endpoint_env_tests {
                 ))
                 .expect("persist exited child under a live Host");
             }
+            if recovery == "at-its-limit" {
+                let mut saved = crate::persistence::default_workspace_state();
+                saved.windows[1].at_limit = true;
+                saved.windows[1].session_id = Some(holder.id.clone());
+                crate::persistence::save_workspace_state(
+                    &crate::persistence::workspace_state_path(&launch.project),
+                    &saved,
+                )
+                .expect("save the window at its limit");
+                assert!(crate::persistence::waits_at_a_limit(
+                    &launch.project,
+                    &holder.id
+                ));
+            }
             let runtime = crate::cli::execution_state::classify_exact_session_runtime(
                 &launch.sessions_dir,
                 &identity,
             )
             .expect("classify holder");
-            assert!(if recovery == "exited-child" {
+            assert!(if matches!(recovery, "exited-child" | "at-its-limit") {
                 runtime == crate::cli::execution_state::ExactSessionRuntimeDisposition::ChildExited
             } else if recovery == "absent-runtime" {
                 runtime == crate::cli::execution_state::ExactSessionRuntimeDisposition::Absent
