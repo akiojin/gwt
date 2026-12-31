@@ -7,7 +7,7 @@
 // GWT_REHEARSAL_BIN names the folder of another build.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { layOlderHome } from "./older-home.mjs";
@@ -170,7 +170,7 @@ function watching(rig) {
   });
 }
 
-describe("a task from the request to the report", { concurrency: 8, timeout: 660_000 }, () => {
+describe("a task from the request to the report", { concurrency: 8, timeout: 1_020_000 }, () => {
   // The person asks while the PM still starts.
   test("asked, answered, stopped, put back, merged and reported", () => walk({ pace: 12, boot: 3000 }, async (rig, step) => {
     await step("the PM makes a theme and one task", () => rig.asks());
@@ -297,6 +297,41 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       assert.equal(agents().length, before + 1, "nothing else started for the task");
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());
+  }));
+
+  // What a project that was used for long looks like when gwt starts: the PC went
+  // down while agents worked, the folder of one is gone, and the record of another
+  // names an execution that its task's ledger does not know. On a PC like that no
+  // task started any more, and nothing said why.
+  for (const [how, options, goes] of [
+    ["the PC goes down", {}, async (rig, mess) => { await rig.powerCut(); mess(); await rig.start(); }],
+    ["an update", { updates: true }, (rig, mess) => rig.update(mess)],
+  ]) test(`${how} while three agents work, and two of their records do not fit any more`, () => walk({ pace: 12, ...options }, async (rig, step) => {
+    const MANY = [2, 3, 4], [UNFIT, GONE] = MANY, folder = number => `work/rehearsal/work/issue-${number}`;
+    rig.sendPage({ kind: "set_issue_monitor_max_active_agents", max_active_agents: 3 });
+    await step("the PM makes three tasks", async () => {
+      await rig.tell("Please make it say goodbye in three ways.");
+      await rig.until("the tasks are on GitHub", async () => (await rig.github()).issues.length === 4, 60_000, 1000);
+    });
+    const questions = await step("three agents ask", () => rig.until("three questions", async () => { const { decisions } = await rig.homePage(); return decisions.length === 3 && decisions; }, 240_000, 1500));
+    await step("they work, and gwt ends and starts again", async () => {
+      for (const question of questions) rig.answer(question);
+      await rig.until("all three work", () => MANY.every(number => rig.lines("operations.jsonl").some(row => row.cwd.endsWith(`issue-${number}`) && row.operation === "decision.record")));
+      await goes(rig, () => {
+        const records = readdirSync(rig.at(".gwt/sessions")).filter(name => name.endsWith(".toml")).map(name => rig.at(`.gwt/sessions/${name}`));
+        const file = records.find(file => readFileSync(file, "utf8").includes(`\nlinked_issue_number = ${UNFIT}\n`)), before = readFileSync(file, "utf8");
+        const other = { generation_id: "gen-0123456789abcdef01234567", binding_id: "00000000-0000-4000-8000-000000000002", ledger_head_hash: "01".repeat(32) };
+        const after = Object.entries(other).reduce((text, [name, value]) => text.replace(new RegExp(`^${name} = ".*"$`, "m"), `${name} = "${value}"`), before);
+        for (const value of Object.values(other)) assert.ok(after.includes(value), "the record has another shape");
+        writeFileSync(file, after);
+        renameSync(rig.at(folder(GONE)), rig.at("gone"));
+      });
+      await rig.openProject();
+    });
+    await step("all three are done, and nobody is asked", async () => {
+      await rig.until("every task is closed", async () => (await rig.github()).issues.every(issue => issue.state === "CLOSED"), 420_000, 2000);
+      assert.equal((await rig.github()).pulls.filter(pull => pull.state === "MERGED" || pull.merged).length, 3, "each is merged once");
+    });
   }));
 
   // The seat host is off until a person turns it on. With it, an agent outlives

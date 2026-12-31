@@ -1,0 +1,73 @@
+name: Newest tools
+
+# Records what the newest Codex and Claude Code draw, and lets gwt read it. Run
+# it by hand when the walk with the newest tools stops in test.yml: that one
+# holds the candidate, and this one shows the new look. Then raise the versions in
+# crates/gwt/tests/looks/package.json, put the files of the artifact
+# `newest-tool-looks` into that folder, and put gwt right.
+#
+# Nobody signs in, and the model is a stand-in. No secret is given to it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  newest:
+    name: Newest Codex and Claude Code
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      GWT_REAL_CLAUDE: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/claude
+      GWT_REAL_CODEX: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/codex
+      GWT_TOOL_LOOKS: ${{ github.workspace }}/target/newest-tool-looks
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+        timeout-minutes: 5
+      - name: Install the newest tools
+        working-directory: crates/gwt/tests/looks
+        run: npm install --no-save --no-audit --no-fund @anthropic-ai/claude-code@latest @openai/codex@latest
+        timeout-minutes: 10
+      - name: Record their screens
+        # One after the other: both work in the same folder.
+        run: |
+          mkdir -p "$GWT_TOOL_LOOKS"
+          python3 crates/gwt/tests/looks/record.py codex "$GWT_REAL_CODEX" "$GWT_TOOL_LOOKS"
+          python3 crates/gwt/tests/looks/record.py claude "$GWT_REAL_CLAUDE" "$GWT_TOOL_LOOKS"
+        timeout-minutes: 10
+      - name: Retain the recordings
+        uses: actions/upload-artifact@v7
+        with:
+          name: newest-tool-looks
+          path: target/newest-tool-looks/
+          retention-days: 30
+      - name: Cache Linux GTK dependency packages
+        # Restored only: a run by hand must not add an archive of its own.
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/gwt-apt-archives
+          key: gwt-apt-gtk-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
+          restore-keys: |
+            gwt-apt-gtk-${{ runner.os }}-
+        timeout-minutes: 5
+      - name: Install tray + GTK dependencies
+        run: |
+          mkdir -p "$HOME/.cache"
+          sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
+        timeout-minutes: 18
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Read their screens
+        run: cargo test --locked -p gwt --test runtime_tests real_tool_looks_test
+        timeout-minutes: 60

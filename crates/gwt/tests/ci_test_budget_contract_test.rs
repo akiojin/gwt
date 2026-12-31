@@ -811,12 +811,58 @@ fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
     assert!(position("Build checkout binaries for the live Issues regression").unwrap() < walk);
     let step = &steps[walk];
     assert!(step["if"].is_null() && step["continue-on-error"].is_null());
-    assert_eq!(step["timeout-minutes"].as_u64(), Some(12));
+    assert_eq!(step["timeout-minutes"].as_u64(), Some(18));
     let file = "crates/gwt/tests/rehearsal/flows.test.mjs";
     assert_eq!(step["run"], format!("node --test {file}"));
     let flows = read(file);
     assert_eq!(flows.matches("  test(\"").count(), 12);
     assert!(!flows.contains(".skip") && !flows.contains(".only"));
+}
+
+/// Every test stood on screens that somebody had written by hand, and a new input
+/// line of Codex kept short messages from its Project Manager.
+#[test]
+fn a_required_job_talks_to_the_real_tools() {
+    let workflow: serde_yaml::Value = serde_yaml::from_str(&read(TEST_WORKFLOW)).unwrap();
+    let (jobs, id) = (&workflow["jobs"], "test-linux-real-tools");
+    let job = &jobs[id];
+    assert_eq!(job["if"], jobs[LIVE_JOB]["if"]);
+    assert!(job["continue-on-error"].is_null());
+    let gate = &jobs["test-rust-required"];
+    let needs = gate["needs"].as_sequence().unwrap();
+    assert!(needs.iter().any(|need| need == id));
+    let result = gate["steps"][0]["run"].as_str().unwrap();
+    assert!(result.contains("test \"$REAL_TOOLS_RESULT\" = success"));
+    // Whatever a new version of a tool does, it can write nothing.
+    let rights = job["permissions"].as_mapping().unwrap();
+    assert!(rights.len() == 1 && job["permissions"]["contents"] == "read");
+    let steps = job["steps"].as_sequence().unwrap();
+    assert_eq!(steps[0]["with"]["persist-credentials"], false);
+    let position = |name: &str| steps.iter().position(|step| step["name"] == name).unwrap();
+    let file = "crates/gwt/tests/rehearsal/real-tools.test.mjs";
+    let mut before = position("Build the checkout binaries");
+    for (tools, install) in [("pinned", "npm ci "), ("newest", "npm install --no-save ")] {
+        let [installed, walk] = [
+            position(&format!("Install the {tools} tools")),
+            position(&format!(
+                "Talk to the Project Manager with the {tools} tools"
+            )),
+        ];
+        assert!(before < installed && installed < walk);
+        before = walk;
+        let run = steps[installed]["run"].as_str().unwrap();
+        assert!(run.starts_with(install), "{run}");
+        let step = &steps[walk];
+        assert!(step["if"].is_null() && step["continue-on-error"].is_null());
+        assert_eq!(step["run"], format!("node --test {file}"));
+        // Without them the walk is left out, and passes.
+        for tool in ["GWT_REAL_CLAUDE", "GWT_REAL_CODEX"] {
+            assert!(step["env"][tool]
+                .as_str()
+                .unwrap()
+                .contains("looks/node_modules/.bin/"));
+        }
+    }
 }
 
 /// SPEC #3820 AC-4: the real-model search route (inventory P08) is held to its
@@ -1058,7 +1104,7 @@ node() {
     let required = job_body(&workflow, "  test-rust-required:");
     assert!(required.contains("name: Test (Rust)\n"));
     assert!(
-        required.contains("needs: [test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, source-sync]")
+        required.contains("needs: [test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, test-linux-real-tools, source-sync]")
     );
     assert!(required.contains(
         "if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}"

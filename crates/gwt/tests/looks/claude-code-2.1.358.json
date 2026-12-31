@@ -1,0 +1,61 @@
+{
+ "tool": "claude",
+ "version": "2.1.358",
+ "rows": 40,
+ "cols": 120,
+ "clock": "2026-12-31T09:29:40",
+ "texts": {
+  "short": "Go on",
+  "japanese": "緑の箱を、棚に三つ並べて下さい",
+  "lines": "Please do it:\n- the first\n- the second",
+  "wrapped": "This one is longer than the terminal is wide, so that the tool has to break it, and the rest of it stands in the line below the first one.",
+  "long": "Line 1 of a long text that nobody would type by hand.\nLine 2 of a long text that nobody would type by hand.\nLine 3 of a long text that nobody would type by hand.\nLine 4 of a long text that nobody would type by hand.\nLine 5 of a long text that nobody would type by hand.\nLine 6 of a long text that nobody would type by hand.\nLine 7 of a long text that nobody would type by hand.\nLine 8 of a long text that nobody would type by hand.\nLine 9 of a long text that nobody would type by hand.\nLine 10 of a long text that nobody would type by hand.\nLine 11 of a long text that nobody would type by hand.\nLine 12 of a long text that nobody would type by hand.\nLine 13 of a long text that nobody would type by hand.\nLine 14 of a long text that nobody would type by hand.\nLine 15 of a long text that nobody would type by hand.\nLine 16 of a long text that nobody would type by hand.\nLine 17 of a long text that nobody would type by hand.\nLine 18 of a long text that nobody would type by hand.\nLine 19 of a long text that nobody would type by hand.\nLine 20 of a long text that nobody would type by hand.\nLine 21 of a long text that nobody would type by hand.\nLine 22 of a long text that nobody would type by hand.\nLine 23 of a long text that nobody would type by hand.\nLine 24 of a long text that nobody would type by hand.\nLine 25 of a long text that nobody would type by hand.\nLine 26 of a long text that nobody would type by hand.\nLine 27 of a long text that nobody would type by hand.\nLine 28 of a long text that nobody would type by hand.\nLine 29 of a long text that nobody would type by hand.\nLine 30 of a long text that nobody would type by hand."
+ },
+ "runs": [
+  {
+   "name": "works",
+   "from": 0,
+   "states": {
+    "idle": 3613,
+    "short": 3671,
+    "short answered": 4323,
+    "japanese": 4419,
+    "japanese answered": 5134,
+    "lines": 5701,
+    "lines answered": 7249,
+    "wrapped": 7903,
+    "wrapped answered": 9381,
+    "long": 9518,
+    "long answered": 13929,
+    "busy": 16057,
+    "short while busy": 16639,
+    "cleared while busy": 17120,
+    "japanese while busy": 17481,
+    "queued while busy": 18891,
+    "queued answered": 22525,
+    "limit": 26080
+   }
+  },
+  {
+   "name": "asks about the folder",
+   "from": 26080,
+   "states": {
+    "question": 1021
+   }
+  },
+  {
+   "name": "asks before a command",
+   "from": 27101,
+   "states": {
+    "question": 5531
+   }
+  },
+  {
+   "name": "lets the person choose",
+   "from": 32632,
+   "states": {
+    "question": 4035
+   }
+  }
+ ]
+}

@@ -432,7 +432,7 @@ jobs:
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
-    timeout-minutes: 107
+    timeout-minutes: 113
     steps:
       - uses: actions/checkout@v7
       - name: Snapshot real HOME project stores
@@ -504,7 +504,7 @@ jobs:
       # stops between two parts shows in no test of one part.
       - name: Walk a task from the request to the report
         run: node --test crates/gwt/tests/rehearsal/flows.test.mjs
-        timeout-minutes: 12
+        timeout-minutes: 18
       # A walk that stopped keeps its home, and only that shows which part
       # waited for which. It holds stand-ins and made-up accounts only.
       - name: Retain a stopped walk
@@ -610,6 +610,91 @@ jobs:
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
 
+  # pr-ci-throughput FR-034: the real gwt talks to the real Codex and Claude
+  # Code, first in the versions that crates/gwt/tests/looks pins, then in the
+  # newest ones, as they update themselves on a person's computer. When only the
+  # second walk stops, a tool has a new look: newest-tools.yml records it.
+  test-linux-real-tools:
+    name: Test (Real Codex and Claude Code)
+    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}
+    needs: source-sync
+    # The newest tools are code that nobody here has looked at. They get nothing
+    # to write with, and what they leave behind goes into no cache.
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-linux-real-tools
+      cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
+    runs-on: ubuntu-latest
+    # The step budgets below are the operative limits; this cap covers their sum.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Cache Linux GTK dependency packages
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/gwt-apt-archives
+          key: gwt-apt-gtk-xvfb-dbus-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
+          restore-keys: |
+            gwt-apt-gtk-xvfb-dbus-${{ runner.os }}-
+            gwt-apt-gtk-${{ runner.os }}-
+        timeout-minutes: 5
+      - name: Install tray + GTK dependencies (Linux)
+        run: |
+          mkdir -p "$HOME/.cache"
+          sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps xvfb dbus
+        timeout-minutes: 18
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: 'false'
+          shared-key: linux-workspace
+        continue-on-error: true
+      - name: Build the checkout binaries
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo build -p gwt --bin gwt --bin gwtd
+        timeout-minutes: 15
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+        timeout-minutes: 5
+      - name: Install the pinned tools
+        working-directory: crates/gwt/tests/looks
+        run: npm ci --no-audit --no-fund
+        timeout-minutes: 10
+      - name: Talk to the Project Manager with the pinned tools
+        env:
+          GWT_REAL_CLAUDE: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/claude
+          GWT_REAL_CODEX: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/codex
+        run: node --test crates/gwt/tests/rehearsal/real-tools.test.mjs
+        timeout-minutes: 8
+      - name: Install the newest tools
+        working-directory: crates/gwt/tests/looks
+        run: npm install --no-save --no-audit --no-fund @anthropic-ai/claude-code@latest @openai/codex@latest
+        timeout-minutes: 10
+      - name: Talk to the Project Manager with the newest tools
+        env:
+          GWT_REAL_CLAUDE: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/claude
+          GWT_REAL_CODEX: ${{ github.workspace }}/crates/gwt/tests/looks/node_modules/.bin/codex
+        run: node --test crates/gwt/tests/rehearsal/real-tools.test.mjs
+        timeout-minutes: 8
+      # It holds stand-ins and made-up accounts only.
+      - name: Retain a stopped walk
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: stopped-walk-with-the-real-tools
+          path: |
+            /var/tmp/gwt-rehearsal-*/*.jsonl
+            /var/tmp/gwt-rehearsal-*/*.log
+            /var/tmp/gwt-rehearsal-*/.gwt/logs/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
   # Keep the existing protected check while the workloads run in parallel.
   # always() makes failure, cancellation and skipped dependencies fail closed.
   test-rust-required:
@@ -619,7 +704,7 @@ jobs:
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     # Result and inventory aggregation needs only Bash, Git and Python.
     runs-on: ubuntu-slim
-    needs: [test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, source-sync]
+    needs: [test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, test-linux-real-tools, source-sync]
     if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}
     steps:
       - name: Require Rust verification
@@ -628,12 +713,14 @@ jobs:
           INFRA_RESULT: ${{ needs.test-linux-infrastructure.result }}
           LIVE_RESULT: ${{ needs.test-linux-live.result }}
           LIVE_GWT_RESULT: ${{ needs.test-linux-live-gwt.result }}
+          REAL_TOOLS_RESULT: ${{ needs.test-linux-real-tools.result }}
         run: |
           echo "Rust workspace: $RUST_RESULT; Linux infrastructure: $INFRA_RESULT; Linux live browser checks: $LIVE_RESULT; browser tests with the real gwt: $LIVE_GWT_RESULT"
           test "$RUST_RESULT" = success
           test "$INFRA_RESULT" = success
           test "$LIVE_RESULT" = success
           test "$LIVE_GWT_RESULT" = success
+          test "$REAL_TOOLS_RESULT" = success
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
@@ -1798,7 +1885,7 @@ jobs:
           exit 1
 
   report-post-merge-failure:
-    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, test-rust-required, test-python-runner, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
+    needs: [source-sync, test, test-linux-infrastructure, test-linux-live, test-linux-live-gwt, test-linux-real-tools, test-rust-required, test-python-runner, test-windows-core-build, test-windows-core-stability, test-windows-index-stability, test-windows-index-e2e, test-windows-rust, test-windows-rust-lib, test-windows-warm, test-windows-required, test-windows-agent-launch-e2e, test-frontend, webview-review]
     if: ${{ github.event_name == 'push' && failure() }}
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-report-post-merge-failure

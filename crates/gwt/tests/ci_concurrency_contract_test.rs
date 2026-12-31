@@ -1226,6 +1226,7 @@ const SPECS_SKIPPED_JOBS: &[(&str, &str, &[&str])] = &[
             "test-linux-infrastructure",
             "test-linux-live",
             "test-linux-live-gwt",
+            "test-linux-real-tools",
             "test-rust-required",
             "test-python-runner",
             "test-windows-core-build",

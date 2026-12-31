@@ -70,6 +70,8 @@ mod project_runtime_owner_test;
 mod project_runtime_ownership_test;
 #[path = "../pty_start_gate_console_test.rs"]
 mod pty_start_gate_console_test;
+#[path = "../real_tool_looks_test.rs"]
+mod real_tool_looks_test;
 #[path = "../release_notes_protocol_test.rs"]
 mod release_notes_protocol_test;
 #[path = "../seat_host_test.rs"]
