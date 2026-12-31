@@ -690,7 +690,7 @@
       }
     },
     {
-      "why": "failed in every run: it reads the time that short events took, which gwt writes to its log only when RUST_LOG asks for debug",
+      "why": "failed in every run: it reads the time that short events took, which gwt writes to its log only at the debug level; it also reads every frame as JSON, and some are binary",
       "tests": {
         "terminal-grid-responsiveness-live.spec.ts": [
           "terminal-grid responsiveness (#5117) › grid queue wait p95 stays within 500ms under rendering and frontend traffic"
@@ -701,7 +701,7 @@
       }
     },
     {
-      "why": "failed in every run: expects the saved number of agents to follow the roster, and it stayed at 1",
+      "why": "failed in every run: expects the saved number of agents to follow the roster, but the two are independent (agent-windows-tabs-split AC-027)",
       "tests": {
         "exact-relaunch-live.spec.ts": [
           "Exact relaunch continuity (isolated checkout) › window restart and app restart rebind the exact provider session"

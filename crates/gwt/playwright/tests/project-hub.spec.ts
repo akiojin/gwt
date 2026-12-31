@@ -20,7 +20,8 @@ test("live Hub recovers an unanswered repository search after reconnect", async 
     WebSocket.prototype.send = function (data) {
       const message = typeof data === 'string' ? JSON.parse(data) : null;
       if (message?.kind === 'github_repository_search') {
-        (window as any).__searchReads.push(message);
+        // An empty search is the page asking for the person's own repositories.
+        if (message.query) (window as any).__searchReads.push(message);
         return; // never send test searches to GitHub
       }
       return send.call(this, data);

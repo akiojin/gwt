@@ -42,7 +42,8 @@ test("live wizard state and open errors keep the open field and recover locally"
   await model.focus();
   await model.evaluate(element => { (window as any).__wizardModel = element; });
   // The newest state shows at once, and the field in use stays the same one
-  // (launch-wizard FR-088).
+  // (launch-wizard FR-187), also while its list is open.
+  await model.dispatchEvent("pointerdown");
   await page.evaluate(wizard => {
     for (const title of ["Superseded state", "Updated Agent"]) {
       const update = { ...wizard, title };
