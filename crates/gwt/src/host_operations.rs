@@ -715,6 +715,11 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
 /// the event, the value, and what the PM tells the user to do.
 pub const OWNER_ONLY_VALUES: &[(&str, &str, &str)] = &[
     (
+        "CloneProjectStart",
+        "trusts_files",
+        "Only the person says whether they trust the files of a new project, under Open a project. Without an answer there, Claude Code, Codex and Antigravity CLI ask in their own terminal.",
+    ),
+    (
         "RetryBoardSharing",
         "allow_public",
         "Press Share them with everybody in gwt's Settings, under Notifications & messages. Everybody on the internet can then read this project's messages.",

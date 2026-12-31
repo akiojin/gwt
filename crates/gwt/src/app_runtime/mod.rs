@@ -12975,6 +12975,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -12983,6 +12984,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -12991,6 +12993,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.open_project_path_with_request_events(
                 gwt::home_path::read(&path),
                 request_id,
@@ -12998,6 +13001,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
@@ -13776,6 +13780,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -13784,6 +13789,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -13792,6 +13798,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.open_project_path_with_request_events(
                 gwt::home_path::read(&path),
                 request_id,
@@ -13799,6 +13806,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::PreviewCloseProject { .. }
@@ -15496,27 +15504,22 @@ impl AppRuntime {
         &self,
     ) -> gwt::cli::tray::menu::TraySnapshot {
         use gwt::cli::tray::menu::{TrayProjectEntry, TraySnapshot};
+        let counts = self.side_list_counts();
         let open = self
             .project_contexts()
             .into_iter()
             .filter_map(|context| {
                 let tab = self.tab(&context.tab_id)?;
-                // The notification pass refreshed this generation earlier in the same
-                // event-loop turn. A different incarnation needs its own counts.
-                let aggregate = self
-                    .project_aggregates
-                    .get(&context.project_key)
-                    .filter(|state| state.generation == context.generation)
-                    .map(|state| state.aggregate.clone())
-                    .unwrap_or_else(|| {
-                        Self::aggregate_counts(&self.project_agent_statuses(&context))
-                    });
+                let (running_count, error_count) = counts
+                    .get(context.project_key.as_str())
+                    .copied()
+                    .unwrap_or_default();
                 Some(TrayProjectEntry {
                     project_key: context.project_key,
                     title: tab.title.clone(),
                     open: true,
-                    running_count: aggregate.running_count,
-                    error_count: aggregate.error_count,
+                    running_count,
+                    error_count,
                 })
             })
             .collect();

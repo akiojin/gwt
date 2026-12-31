@@ -13,7 +13,9 @@ use gwt::overall_pm::{
 };
 
 use super::{
-    home_conversation::{home_send_refusal, stage_home_attachments, store_home_attachments},
+    home_conversation::{
+        home_send_refusal, stage_home_attachments, store_home_attachments, StagedMessage,
+    },
     *,
 };
 use crate::app_runtime::pm::PmEnsureTrigger;
@@ -563,12 +565,15 @@ impl AppRuntime {
         let reply_to = client_id.clone();
         let spawned = self.blocking_tasks.try_spawn(move || {
             let words = if attachments.is_empty() {
-                Ok(text)
+                Ok(StagedMessage::words(text))
             } else {
                 stage_home_attachments(&worktree, &uploads, &text, &attachments)
             };
-            let held = words.and_then(|text| {
-                delivery::hold(&key, &text, from.as_ref()).map_err(|error| error.to_string())
+            let held = words.and_then(|staged| {
+                delivery::hold(&key, &staged.prompt, from.as_ref()).map_err(|error| {
+                    staged.discard();
+                    error.to_string()
+                })
             });
             proxy.send(UserEvent::Dispatch(match held {
                 Ok(held) => vec![OutboundEvent::reply(

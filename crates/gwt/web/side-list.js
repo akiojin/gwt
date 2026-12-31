@@ -180,6 +180,16 @@ export function createSideList({ currentKey: firstKey = null } = {}) {
     stateOf(projectKey, issue) {
       return list.tasks.find(task => task.issue_number === issue && task.project_key === projectKey)?.state ?? null;
     },
+    // It stopped or rested days ago (project-per-browser-tab FR-052).
+    isPast(projectKey, issue) {
+      return isOld(list.tasks.find(task => task.issue_number === issue && task.project_key === projectKey) ?? {});
+    },
+    // The same for an agent without a task. The list leaves out an earlier
+    // Project Manager of the project, which is a record.
+    isPastAgent(windowId) {
+      const task = list.tasks.find(task => task.window_id === windowId);
+      return list.loaded && (!task || isOld(task));
+    },
     taskInWindow(windowId) {
       const { tasks, more, old } = store.read();
       return [...tasks, ...more, ...old].find(task => task.windowId === windowId) ?? null;

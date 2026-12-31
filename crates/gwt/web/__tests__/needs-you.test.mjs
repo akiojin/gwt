@@ -108,6 +108,7 @@ test("what speaks against the recommendation and what is unknown stand on the ca
   const said = [["Speaks against it", both.against], ["Still unknown", both.unknowns]];
   assert.deepEqual(rows(card("list")), said, "without opening the details");
   assert.deepEqual(rows(card("older")), [], "a card from before says nothing it was not told");
+  await press(find("[data-need-show-taken-back]"));
   const back = find('[data-need-taken-back="gone"]');
   await press(back.querySelector("button"));
   assert.deepEqual(rows(back).slice(-2), said);
@@ -208,6 +209,7 @@ test("a rule waits for its yes with its words, what it takes the place of and wh
 test("a change that was taken back is told in words too", async () => {
   const { find, press } = await page({ decisions: [], withdrawn: [settingsCard({ withdrawal: { gone: "expired", subject: "today", reason: "Over.", withdrawn_at: at(3) },
     changed: { place: "gwt on this computer", changes: [change("run-1", 9, "Off", "On")] } })] });
+  await press(find("[data-need-show-taken-back]"));
   const back = find('[data-need-taken-back="settings"]');
   await press(back.querySelector("button"));
   assert.deepEqual(rowsIn(back).find(([label]) => label === "What was asked"), ["What was asked", "Update gwt by itself: Off → On"]);
@@ -219,6 +221,9 @@ test("what was answered and what the PM took back stay readable", async () => {
   const { find, press } = await page({ decisions: [], answered, withdrawn });
   assert.match(find("[data-needs-empty]").textContent, /Nothing needs you/);
   assert.match(find('[data-needs="answered"]').textContent, /Which storage\?.*Answer: Keep JSON · #7/);
+  assert.equal(find('[data-need-taken-back="gone"]'), null, "the PM's record waits until it is wanted");
+  assert.match(find('[data-needs="taken-back"] h2').textContent, /Taken back by the PM1/);
+  await press(find("[data-need-show-taken-back]"));
   const back = find('[data-need-taken-back="gone"]');
   assert.match(back.textContent, /It went in as it was\./);
   assert.ok(!back.querySelector(".need-facts"));
@@ -269,6 +274,7 @@ test("an answer is taken back, and what the PM took back is decided after all", 
   await press(card("old").querySelector("[data-need-details]"));
   assert.match(card("old").querySelector(".need-facts").textContent, /Answer you took backKeep JSON/);
 
+  await press(find("[data-need-show-taken-back]"));
   for (const id of ["gone", "replaced"]) await press(find(`[data-need-taken-back="${id}"] .need-head`));
   assert.equal(button('[data-need-taken-back="replaced"]'), null, "a newer question asks it");
   assert.equal(button('[data-need-taken-back="gone"]').textContent, "Decide this myself");
@@ -475,6 +481,20 @@ test("earlier answers are found by their words, and older ones are shown on requ
   assert.ok(find(".need-find"), "the words can still be changed");
   await type(find(".need-find"), "");
   assert.equal(asked(), undefined);
+});
+
+// SPEC project-per-browser-tab FR-052.
+test("an answer from days ago waits until a person asks for it, and then no page is read", async () => {
+  const old = answered("old", { answer: { text: "1. Keep JSON", by: "user", answered_at: at(5000) } });
+  const { find, press, last } = await page({ decisions: [], answered: [answered("new"), old] });
+  assert.ok(find('[data-need-answered="new"]'));
+  assert.equal(find('[data-need-answered="old"]'), null);
+  assert.equal(find('[data-needs="answered"] h2 span').textContent, "2", "it is counted, not lost");
+  const before = last("load_home_conversation");
+  await press(find("[data-need-more]"));
+  assert.ok(find('[data-need-answered="old"]'));
+  assert.equal(find("[data-need-more]"), null);
+  assert.equal(last("load_home_conversation"), before);
 });
 
 // SPEC decision-queue FR-031: gwt's own cards recommend nothing, and what a yes

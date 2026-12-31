@@ -699,14 +699,33 @@ fn project_aggregate_counts_hidden_agents_and_scopes_changes() {
     );
     assert!(aggregate.unread);
     assert!(runtime.refresh_project_aggregates().is_empty());
-    let tray = runtime.tray_snapshot_after_aggregate_refresh();
+}
+
+/// tray-only-browser-front-door FR-021.
+#[test]
+fn the_tray_counts_the_tasks_that_the_navigation_counts() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let b = runtime.project_context("b").unwrap().project_key;
+    let tray = |runtime: &mut AppRuntime| {
+        runtime.side_list_change();
+        let tray = runtime.tray_snapshot_after_aggregate_refresh();
+        let entry = tray.projects.iter().find(|entry| entry.project_key == b);
+        let entry = entry.unwrap();
+        (entry.running_count, entry.error_count, tray.has_error())
+    };
+    assert_eq!(tray(&mut runtime), (1, 0, false));
+    runtime
+        .window_pty_statuses
+        .insert("b::agent".into(), WindowProcessStatus::Error);
+    assert_eq!(tray(&mut runtime), (0, 1, true));
+    let rest = runtime.agent_rests.get_mut("b::agent").unwrap();
+    rest.since_ms = rest.since_ms.map(|at| at - 3 * 24 * 60 * 60 * 1000);
     assert_eq!(
-        tray.projects
-            .iter()
-            .find(|entry| entry.project_key == b.project_key)
-            .unwrap()
-            .error_count,
-        1
+        tray(&mut runtime),
+        (0, 0, false),
+        "it failed days ago, and nothing goes on with it"
     );
 }
 
