@@ -1,4 +1,4 @@
-// The building site (specs/gui/task-site.md): one task is one building. This file
+// The building site (task-site): one task is one building. This file
 // turns what gwt recorded into what is seen, and says no more than the record.
 
 const whole = value => (Number.isSafeInteger(value) && value >= 0 ? value : null);

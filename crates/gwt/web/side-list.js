@@ -137,7 +137,7 @@ function sideView({ list, waiting, currentKey, open }) {
       return {
         id: task.id, projectKey: task.project_key, project: project?.name ?? "", icon: project?.icon ?? "", wideIcon: project?.wideIcon ?? false, picture: project?.picture ?? null,
         issue: task.issue_number ?? null, windowId: task.window_id ?? null, title, name: task.title, tool: knownToolName(task.agent_id),
-        // Its building and who works on it (specs/gui/task-site.md).
+        // Its building and who works on it (task-site).
         worker: workerOf(task.state, { record: task.record, commits: task.commits ?? null }),
         house: houseOf({ number: task.issue_number, title: task.title, labels: task.labels ?? [] }, heightOf({ state: task.state, conditions: conditionsOf(task.record), commits: task.commits ?? null, phase: task.record?.phase })),
         // Its mark is the one of a task that is stuck.

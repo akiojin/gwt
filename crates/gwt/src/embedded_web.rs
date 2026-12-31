@@ -475,7 +475,7 @@ pub const STATIC_ASSETS: &[StaticAsset] = &[
         cache_control: Some(MUTABLE_CACHE_CONTROL),
         body: AssetBody::Text(include_str!("../web/styles/app.css")),
     },
-    // The pictures of the building site (specs/gui/task-site.md).
+    // The pictures of the building site (task-site).
     site_picture!("backdrop"),
     site_picture!("backdrop-day"),
     site_picture!("bits"),
