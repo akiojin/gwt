@@ -916,3 +916,21 @@ test("the history of a project is kept when another project takes over the page,
   page.dispatchEvent(Object.assign(new Event("storage"), { key: [...store.keys()][0], newValue: "[]" }));
   assert.equal([...store.values()][0], saved);
 });
+
+// FR-048.
+test("a notice that grew old leaves the count, and opening it by its key brings it into view", () => {
+  let clock = new Date(2026, 11, 20, 12);
+  const { document, center } = setup({ now: () => clock });
+  const told = [];
+  center.onUnreadChange(count => told.push(count));
+  center.recordError({ key: "scan", message: "It failed" });
+  assert.deepEqual([center.unreadCount(), told.at(-1)], [1, 1]);
+  clock = new Date(2026, 11, 25, 12);
+  assert.equal(center.unreadCount(), 0);
+  center.setHost(document.body);
+  assert.equal(told.at(-1), 0, "the bell says the same as the screen");
+  assert.equal(items(document).length, 0);
+  assert.equal(center.open("scan"), true);
+  assert.equal(items(document).length, 1);
+  assert.equal(center.read().rows[0].count, 1, "nothing failed again");
+});

@@ -23,29 +23,26 @@ pub(super) const RECENT_MS: u64 = 3 * 24 * 60 * 60 * 1000;
 pub(crate) struct AgentRest {
     works: bool,
     pub(crate) since_ms: Option<u64>,
-    /// The agent rested before this gwt saw it work, so the record of this
-    /// Session says when. `None` once somebody went to read it.
-    ask_record: Option<String>,
+    /// The Session it was of. Another one in the same window has its own time.
+    session_id: Option<String>,
+    /// The agent rested before this gwt saw it work, so the record of its
+    /// Session says when. False once somebody went to read it.
+    ask_record: bool,
 }
 
 impl AgentRest {
     fn after(before: Option<&Self>, works: bool, session_id: Option<&str>, now_ms: u64) -> Self {
-        let rests_since = |since_ms| Self {
-            works: false,
-            since_ms,
-            ask_record: None,
+        let since_ms = match before {
+            _ if works => None,
+            Some(before) if before.works => Some(now_ms),
+            Some(before) if before.session_id.as_deref() == session_id => return before.clone(),
+            _ => None,
         };
-        match before {
-            _ if works => Self {
-                works,
-                ..rests_since(None)
-            },
-            Some(before) if before.works => rests_since(Some(now_ms)),
-            Some(before) => before.clone(),
-            None => Self {
-                ask_record: session_id.map(str::to_string),
-                ..rests_since(None)
-            },
+        Self {
+            works,
+            since_ms,
+            session_id: session_id.map(str::to_string),
+            ask_record: !works && since_ms.is_none() && session_id.is_some(),
         }
     }
 }
@@ -410,7 +407,8 @@ impl AppRuntime {
     /// worked last: what failed an hour before a restart is still new.
     fn ask_records_for_rests(&mut self) {
         let asked = (self.agent_rests.iter_mut())
-            .filter_map(|(id, rest)| Some((id.clone(), rest.ask_record.take()?)))
+            .filter(|(_, rest)| std::mem::take(&mut rest.ask_record))
+            .filter_map(|(id, rest)| Some((id.clone(), rest.session_id.clone()?)))
             .collect::<Vec<_>>();
         if asked.is_empty() {
             return;
@@ -419,7 +417,10 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let _ = self.blocking_tasks.try_spawn_reading(move || {
             let since = (asked.into_iter())
-                .filter_map(|(id, session)| Some((id, worked_last(&sessions_dir, &session)?)))
+                .filter_map(|(id, session)| {
+                    let at = worked_last(&sessions_dir, &session)?;
+                    Some((id, (session, at)))
+                })
                 .collect::<HashMap<_, _>>();
             if !since.is_empty() {
                 proxy.send(UserEvent::AgentRestsRead(since));
@@ -427,11 +428,18 @@ impl AppRuntime {
         });
     }
 
-    /// The records answered. An agent that worked meanwhile has its own time.
-    pub(crate) fn agent_rests_read(&mut self, since: HashMap<String, u64>) -> Vec<OutboundEvent> {
-        for (id, at) in since {
+    /// The records answered. An agent that worked meanwhile has its own time,
+    /// and so has another Session.
+    pub(crate) fn agent_rests_read(
+        &mut self,
+        since: HashMap<String, (String, u64)>,
+    ) -> Vec<OutboundEvent> {
+        for (id, (session, at)) in since {
             if let Some(rest) = self.agent_rests.get_mut(&id) {
-                if !rest.works && rest.since_ms.is_none() {
+                if !rest.works
+                    && rest.since_ms.is_none()
+                    && rest.session_id.as_ref() == Some(&session)
+                {
                     rest.since_ms = Some(at);
                 }
             }
