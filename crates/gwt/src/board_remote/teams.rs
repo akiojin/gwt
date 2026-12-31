@@ -501,12 +501,13 @@ impl BoardProvider for TeamsProvider {
         // (SPEC-2963). Replies cannot carry a Graph subject, so both live in the
         // body; the title would otherwise be dropped (Slack shows it as a header).
         let meta = mapping::board_entry_meta_line(&entry);
+        let title = entry.title.as_deref().map(crate::process::public_text);
         let entry_id = self.post_graph_message(
             &team,
             &chan,
             Some(&meta),
-            entry.title.as_deref(),
-            &entry.body,
+            title.as_deref(),
+            &crate::process::public_text(&entry.body),
             Some(&root_id),
         )?;
         self.cache.invalidate();

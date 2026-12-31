@@ -2121,3 +2121,77 @@ fn running_work_is_not_taken_and_an_offered_issue_leaves_the_queue() {
         QueuePlaceOutcome::NotNeeded
     );
 }
+
+/// How gwt up to v9.188.0 told whether two owners are one machine. The rest of
+/// what it does with a claim is the code here.
+fn earlier_version_says_same(left: &str, right: &str) -> bool {
+    fn host_user(owner: &str) -> Option<&str> {
+        let (prefix, pid) = owner.rsplit_once(':')?;
+        (prefix.contains(':') && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(prefix)
+    }
+    left == right || matches!((host_user(left), host_user(right)), (Some(a), Some(b)) if a == b)
+}
+
+/// Machines with this version and with an earlier one on the same Issue: only
+/// one of them has it, whoever came first.
+#[test]
+fn machines_with_different_versions_keep_out_of_each_others_way() {
+    use gwt_core::public_identity::{marker, owner};
+    let id = |text: &str| marker(&text.to_string().try_into().unwrap());
+    let (tower, other) = (id("tower"), id("other"));
+    let (now, restarted, foreign) = (owner(&tower, 1), owner(&tower, 2), owner(&other, 1));
+
+    assert!(earlier_version_says_same(&now, &restarted));
+    assert!(!earlier_version_says_same(&now, &foreign));
+    assert!(!earlier_version_says_same(&now, LAPTOP));
+
+    for (first, second) in [
+        (now.as_str(), LAPTOP),
+        (LAPTOP, now.as_str()),
+        (&now, &foreign),
+    ] {
+        let client = FakeIssueClient::new();
+        client.seed(snapshot(Vec::new()));
+        keep(&client, first, AT, KEPT_UNTIL);
+        assert!(matches!(
+            keep(&client, second, AT, KEPT_UNTIL),
+            QueuePlaceOutcome::HeldByOther(_)
+        ));
+        assert!(matches!(
+            start_at(&client, second, AT),
+            ClaimAcquireOutcome::Blocked(_)
+        ));
+        assert!(matches!(
+            start_at(&client, first, AT),
+            ClaimAcquireOutcome::Acquired(_)
+        ));
+        assert_eq!(holder(&client, second, AT).as_deref(), Some(first));
+    }
+}
+
+/// After the update a machine goes on with the place it took before, and its
+/// name leaves the comment with the first renewal.
+#[test]
+fn a_place_taken_before_the_update_stays_and_loses_the_name() {
+    use gwt_core::public_identity::{marker, owner, remember_former_name};
+    let marker = marker(&"studio".to_string().try_into().unwrap());
+    remember_former_name("studio:hana".into(), &marker);
+    let client = FakeIssueClient::new();
+    client.seed(snapshot(Vec::new()));
+    let place = |owner: &str, now, until| {
+        keep_queue_place(&client, IssueNumber(42), owner, "random", now, until).unwrap()
+    };
+    place("studio:hana:10", AT, KEPT_UNTIL);
+
+    let now = owner(&marker, 11);
+    assert_eq!(holder(&client, &now, AT), None);
+    assert!(matches!(
+        place(&now, LATER, KEPT_LONGER),
+        QueuePlaceOutcome::Kept(_)
+    ));
+    let comments = client.comments(IssueNumber(42));
+    assert_eq!(comments.len(), 1);
+    assert!(!comments[0].body.contains("studio") && !comments[0].body.contains("hana"));
+    assert_eq!(holder(&client, LAPTOP, LATER), Some(now));
+}

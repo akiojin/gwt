@@ -955,6 +955,7 @@ fn write_spec_section<E: CliEnv>(
     content: String,
     expected_sha256: Option<&str>,
 ) -> Result<i32, SpecOpsError> {
+    let content = crate::process::public_text(&content);
     let cache = Cache::new(env.cache_root());
     let ops = SpecOps::new(
         ClientRef {
@@ -1030,7 +1031,7 @@ fn write_structured_spec_section<E: CliEnv>(
         },
         cache,
     );
-    let structured = parse_structured_spec_json(raw_json)?;
+    let structured = parse_structured_spec_json(&crate::process::public_text(raw_json))?;
     let receipt = ops.rewrite_section(
         IssueNumber(number),
         &SectionName(section.clone()),
@@ -1099,6 +1100,7 @@ fn create_spec_from_markdown<E: CliEnv>(
     labels: Vec<String>,
     theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
+    let raw = &crate::process::public_text(raw);
     let parsed = gwt_github::extract_sections(raw)
         .map_err(|err| SpecOpsError::from(gwt_github::body::ParseError::Section(err)))?;
     let mut sections: BTreeMap<SectionName, String> = parsed
@@ -1185,7 +1187,7 @@ fn create_spec_from_structured_json<E: CliEnv>(
     labels: Vec<String>,
     theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
-    let structured = parse_structured_spec_json(raw_json)?;
+    let structured = parse_structured_spec_json(&crate::process::public_text(raw_json))?;
     let spec = render_structured_spec(&normalize_spec_heading_from_title(&title), &structured);
     spec_validate::refuse_incomplete_spec(&spec, &title, &spec_validate::structured_rules())
         .map_err(SpecOpsError::Validation)?;

@@ -1037,16 +1037,18 @@ pub(super) fn run<E: CliEnv>(
                 return emit_workspace_error(out, &error);
             }
             let legacy_repo_path = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
+            // The history of the Work is a tracked file of the repository.
+            let public = |text: Option<String>| text.map(|text| crate::process::public_text(&text));
             let intent = crate::AgentWorkspaceUpdateIntent {
-                title,
+                title: public(title),
                 status_category,
-                status_text,
-                summary,
-                progress_summary,
-                next_action,
+                status_text: public(status_text),
+                summary: public(summary),
+                progress_summary: public(progress_summary),
+                next_action: public(next_action),
                 owner,
-                current_focus,
-                title_summary,
+                current_focus: public(current_focus),
+                title_summary: public(title_summary),
             };
             if let Some(target) =
                 crate::daemon_runtime::HookForwardTarget::from_env_strict().map_err(string_error)?

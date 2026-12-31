@@ -552,3 +552,24 @@ fn held(draft: &TaskDraft) -> Task {
         ..task
     }
 }
+
+/// A claim on a public Issue shows a marker. The other computers of the same
+/// person still go by their name on the screen, and only there.
+#[test]
+fn another_own_computer_has_its_name_on_the_screen() {
+    let fixture = Fixture::new();
+    let claim = |machine| {
+        fixture.on(machine, |_| {
+            gwt_core::public_identity::owner(&marker(&this_machine().unwrap()), 7)
+        })
+    };
+    let laptop = claim("laptop");
+    let seen = |machine| fixture.on(machine, |_| crate::process::claim_computer_name(&laptop));
+    assert!(seen("desk").starts_with("Computer "));
+
+    fixture.track("laptop", "report");
+    fixture.sync("laptop");
+    fixture.sync("desk");
+    assert_eq!(seen("desk"), crate::process::current_hostname());
+    assert!(!laptop.contains(&crate::process::current_hostname()));
+}

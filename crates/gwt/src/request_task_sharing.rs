@@ -41,6 +41,7 @@ use gwt_core::{
         self, Action, ActorKind, Request, Snapshot, Task, TaskDraft, TaskError, TaskStatus,
         TaskStore,
     },
+    public_identity::marker,
     sharing::{
         document::{ChangeOutcome, Line, SCHEMA_VERSION},
         git_mailbox::{self, GitMailbox},
@@ -279,6 +280,47 @@ pub struct View {
 
 fn root() -> PathBuf {
     gwt_core::paths::gwt_home().join("task-sharing")
+}
+
+/// The random id this computer made for itself.
+pub(crate) fn this_machine() -> io::Result<MachineId> {
+    git_mailbox::machine_id(&root())
+}
+
+fn names_path() -> PathBuf {
+    root().join("computer-names.json")
+}
+
+/// Keep what the person's other computers are called. A claim on an Issue
+/// shows a marker only, and just this file leads from it to a name.
+fn note_names(others: &[Document]) -> io::Result<()> {
+    let known = computer_names();
+    let mut names = known.clone();
+    // Another project can have met other computers, so none is taken out.
+    names.extend(
+        others
+            .iter()
+            .map(|document| (marker(&document.machine), document.machine_name.clone())),
+    );
+    if names == known {
+        return Ok(());
+    }
+    let text = serde_json::to_string(&names).map_err(io::Error::other)?;
+    gwt_config::atomic::write_atomic(&names_path(), &text).map_err(io::Error::other)
+}
+
+fn computer_names() -> BTreeMap<String, String> {
+    std::fs::read_to_string(names_path())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// The name of another computer of this person, by its public marker.
+pub(crate) fn own_computer_name(marker: &str) -> Option<String> {
+    computer_names()
+        .remove(marker)
+        .filter(|name| !name.trim().is_empty())
 }
 
 fn project_dir(project_root: &Path) -> PathBuf {
@@ -728,6 +770,9 @@ fn run(
         Ok(()) => {
             state.last_success = Some(now);
             state.last_error = None;
+            if let Err(error) = note_names(&state.others) {
+                tracing::warn!(%error, "the names of the other computers were not kept");
+            }
         }
         Err(error) => state.last_error = Some(error.to_string()),
     }

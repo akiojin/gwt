@@ -265,7 +265,7 @@ pub fn record_theme(
             }
             let issue = client.create_issue(
                 title,
-                &recorded_theme_body(summary, &done_when, source),
+                &crate::process::public_text(&recorded_theme_body(summary, &done_when, source)),
                 &[THEME_LABEL.to_string()],
             )?;
             Ok(Some(issue.number.0))
@@ -281,7 +281,8 @@ pub fn record_theme(
                     "Issue #{number} is not a theme of this project, so nothing was recorded on it."
                 )));
             }
-            client.create_comment(IssueNumber(*number), &recorded_note(note, source))?;
+            let note = crate::process::public_text(&recorded_note(note, source));
+            client.create_comment(IssueNumber(*number), &note)?;
             Ok(Some(*number))
         }
         ThemeDecision::None { .. } | ThemeDecision::Declined { .. } => Ok(None),

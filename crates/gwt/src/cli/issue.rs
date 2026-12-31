@@ -8128,7 +8128,10 @@ fn run_issue_set_state<E: CliEnv>(
         .map(str::trim)
         .filter(|body| !body.is_empty())
     {
-        Some(body) => Some(env.client().create_comment(issue, body)?.id.0),
+        Some(body) => {
+            let body = crate::process::public_text(body);
+            Some(env.client().create_comment(issue, &body)?.id.0)
+        }
         None => None,
     };
     let completed = matches!(settlement, IssueSettlement::Completed(_));
@@ -8301,7 +8304,7 @@ fn run_issue_settle<E: CliEnv>(
                 out,
                 number,
                 &format!(
-                    "criterion {} is proven by a measurement, and nobody is named who took it. Have it measured, then repeat with measured_by (the session, machine or role that measured, no personal name: the record goes to the Issue) and what was measured in evidence.",
+                    "criterion {} is proven by a measurement, and nobody is named who took it. Have it measured, then repeat with measured_by (the session, the kind of machine or the role that measured, no name of a person or a computer: the record goes to the Issue) and what was measured in evidence.",
                     judgment.id
                 ),
             ));

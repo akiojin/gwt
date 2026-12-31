@@ -380,7 +380,8 @@ struct NamedIssueRecord {
 pub struct GithubWriter {
     /// Only a body from the time when agents had names has one.
     pub name: String,
-    /// The tool of an agent, or the computer of a PM.
+    /// The tool of an agent. A PM has `gwt` here: which computer it runs on is
+    /// nothing for a public text.
     pub detail: String,
     pub role: GithubWriterRole,
     pub session_id: String,
@@ -397,6 +398,9 @@ pub enum GithubWriterRole {
     Pm,
     Issues,
 }
+
+/// What a writer without a tool of its own is called.
+const NO_TOOL: &str = "gwt";
 
 /// Enough of a session ID to find the session.
 pub(crate) fn short_session(id: &str) -> String {
@@ -426,7 +430,7 @@ impl GithubWriter {
                 ),
                 None => format!("— {} · session {session}", self.detail),
             },
-            GithubWriterRole::Pm => format!("— {pm} ({}) · session {session}", self.detail),
+            GithubWriterRole::Pm => format!("— {pm} · session {session}"),
         }
     }
 
@@ -461,14 +465,14 @@ pub fn github_writer_for_session(repo: &Path, session: &gwt_agent::Session) -> G
         .flatten()
         .map(|(_, name)| name);
     let detail = if is_pm {
-        crate::process::current_hostname()
+        String::new()
     } else {
         session.display_name.trim().to_string()
     };
     GithubWriter {
         name: String::new(),
         detail: if detail.is_empty() {
-            "gwt".to_string()
+            NO_TOOL.to_string()
         } else {
             detail
         },
@@ -528,7 +532,11 @@ fn registered_pm_session(repo: &Path) -> Option<String> {
 
 /// Append one writer signature. The same writer is not added twice, and of
 /// several later writers only the last one stays beside the first.
+///
+/// Every text on its way to an Issue or a PR passes here, so here it loses the
+/// person's folders and the names of the computer.
 pub fn stamp_github_body(body: &str, writer: Option<&GithubWriter>) -> String {
+    let body = &crate::process::public_text(&without_computer_names(body));
     let Some(writer) = writer else {
         return body.to_string();
     };
@@ -559,6 +567,48 @@ pub fn stamp_github_body(body: &str, writer: Option<&GithubWriter>) -> String {
     } else {
         format!("{trimmed}\n\n{NAMED_ACTIVITY_PREFIX}{metadata} -->\n{visible}\n")
     }
+}
+
+/// `body` with the PM signatures of earlier versions, which named the computer,
+/// as they are written now.
+fn without_computer_names(body: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut signed: Option<(String, String)> = None;
+    let mut changed = false;
+    for line in body.lines() {
+        if let Some((_, now)) = signed.take().filter(|(old, _)| line.trim() == old) {
+            lines.push(now);
+            continue;
+        }
+        let record = named_record_in(line).filter(|record| {
+            record.role.as_deref() == Some("pm")
+                && record.name.is_empty()
+                && record.provider != NO_TOOL
+        });
+        let Some(mut record) = record else {
+            lines.push(line.to_string());
+            continue;
+        };
+        changed = true;
+        let session = short_session(&record.session_id);
+        let pm = match &record.project {
+            Some(project) => format!("PM of {project}"),
+            None => "PM".to_string(),
+        };
+        let old = format!("— {pm} ({}) · session {session}", record.provider);
+        record.provider = NO_TOOL.to_string();
+        signed = Some((old, writer_from_record(&record).visible_line()));
+        let metadata = serde_json::to_string(&record).expect("named metadata serializes");
+        lines.push(format!("{NAMED_ACTIVITY_PREFIX}{metadata} -->"));
+    }
+    if !changed {
+        return body.to_string();
+    }
+    let mut text = lines.join("\n");
+    if body.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 /// `body` without the signature of its latest editor. The first writer's
@@ -773,7 +823,11 @@ pub fn preserve_named_pr_author(body: &str, previous: &str) -> String {
     else {
         return body.to_string();
     };
-    stamp_github_body(body, Some(&writer_from_record(&record)))
+    let mut writer = writer_from_record(&record);
+    if writer.role == GithubWriterRole::Pm && writer.name.is_empty() {
+        writer.detail = NO_TOOL.to_string();
+    }
+    stamp_github_body(body, Some(&writer))
 }
 
 pub fn initialize_launch_session(
@@ -1157,10 +1211,34 @@ mod tests {
     }
 
     #[test]
-    fn github_body_signature_uses_the_pm_host_and_issues_writer() {
-        const PM: &str = "— PM of tool (ccs-win-125) · session 5f0c1a2b";
+    fn github_body_loses_the_computer_an_earlier_version_signed_with() {
+        let old = "text\n\n<!-- gwt-agent-work {\"provider\":\"desk-9\",\"session_id\":\"5f0c1a2b-pm\",\"phase\":\"pr_author\",\"role\":\"pm\",\"project\":\"tool\"} -->\n— PM of tool (desk-9) · session 5f0c1a2b\n";
+        for body in [
+            stamp_github_body(old, None),
+            stamp_github_body(old, Some(&agent_writer("1a2b3c4d-agent"))),
+            preserve_named_pr_author("rewritten", old),
+        ] {
+            assert!(!body.contains("desk-9"), "{body}");
+            assert_eq!(lines(&body, "— PM of tool · session 5f0c1a2b"), 1);
+            assert!(named_records_in(&body)
+                .iter()
+                .any(|record| record.session_id == "5f0c1a2b-pm"));
+        }
+    }
+
+    #[test]
+    fn github_body_loses_the_folders_of_a_person() {
+        assert_eq!(
+            stamp_github_body("It failed in /Users/hanako/work/a.rs.", None),
+            "It failed in ~/work/a.rs."
+        );
+    }
+
+    #[test]
+    fn github_body_signature_tells_the_pm_and_issues_writer_apart() {
+        const PM: &str = "— PM of tool · session 5f0c1a2b";
         let pm = GithubWriter {
-            detail: "ccs-win-125".to_string(),
+            detail: "gwt".to_string(),
             role: GithubWriterRole::Pm,
             pm_session_id: None,
             ..agent_writer("5f0c1a2b-pm")
@@ -1249,8 +1327,9 @@ mod tests {
         let pm = current_github_writer(&repo).expect("pm session");
         assert_eq!(pm.role, GithubWriterRole::Pm);
         assert_eq!(pm.project.as_deref(), Some("tool"));
-        assert_eq!(pm.detail, crate::process::current_hostname());
-        assert!(!pm.detail.is_empty());
+        assert_eq!(pm.detail, "gwt");
+        let signed = stamp_github_body("text", Some(&pm));
+        assert!(!signed.contains(&crate::process::current_hostname()));
     }
 
     #[test]

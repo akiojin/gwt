@@ -1,5 +1,6 @@
 //! Machine-readable GitHub Issue comment claims for the auto-improve monitor.
 
+use gwt_core::public_identity::same_computer as same_queue_owner;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -1014,15 +1015,6 @@ enum ClaimResolution {
     Blocked(ClaimComment),
     Lost(ClaimComment),
     NoWinner,
-}
-
-fn same_queue_owner(left: &str, right: &str) -> bool {
-    fn host_user(owner: &str) -> Option<&str> {
-        let (prefix, pid) = owner.rsplit_once(':')?;
-        (prefix.contains(':') && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
-            .then_some(prefix)
-    }
-    left == right || matches!((host_user(left), host_user(right)), (Some(a), Some(b)) if a == b)
 }
 
 fn classify_claim_resolution(

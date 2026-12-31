@@ -799,8 +799,9 @@ pub fn render_certification_comment(criteria: &[CertifiedCriterion]) -> String {
             body.push_str(&format!("\n  - {}: #{target}", said("主担当", "Handed to")));
         }
     }
-    body
+    crate::process::public_text(&body)
 }
+
 /// Proof that a settlement may complete an Issue. Only
 /// [`certify_completion`] creates it.
 #[derive(Debug)]
@@ -1252,9 +1253,10 @@ pub fn render_issue_delivery_warning(
         format!("警告: Issue #{issue_number} の{when}で、{detail}"),
         format!("Warning: at the check {when} of Issue #{issue_number}, {detail}"),
     );
-    Some(format!(
+    // What git says about a failure names folders.
+    Some(crate::process::public_text(&format!(
         "<!-- gwt-issue-close-delivery-warning v1 -->\n\n{warning}"
-    ))
+    )))
 }
 
 /// Run one settlement against GitHub. Idempotent per delivery: a retry that

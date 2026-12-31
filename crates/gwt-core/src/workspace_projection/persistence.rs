@@ -12387,7 +12387,8 @@ pub fn workspace_work_event_from_board_entry(
         .clone()
         .or_else(|| Some(projection.title.clone()));
     event.intent = entry.title_summary.clone();
-    event.summary = Some(entry.body.clone());
+    // The history is a tracked file of the repository.
+    event.summary = Some(crate::public_identity::hide_private_places(&entry.body));
     event.status_category = Some(match entry.kind {
         BoardEntryKind::Blocked => WorkspaceStatusCategory::Blocked,
         BoardEntryKind::Next
@@ -12486,7 +12487,9 @@ pub fn resolve_workspace_work_event_from_board_entry(
     );
     event.title = non_empty_clone(entry.title_summary.as_deref());
     event.intent = non_empty_clone(entry.title_summary.as_deref());
-    event.summary = non_empty_clone(Some(entry.body.as_str()));
+    event.summary = non_empty_clone(Some(
+        crate::public_identity::hide_private_places(&entry.body).as_str(),
+    ));
     event.status_category = Some(match entry.kind {
         BoardEntryKind::Blocked => WorkspaceStatusCategory::Blocked,
         BoardEntryKind::Next

@@ -547,11 +547,12 @@ impl BoardProvider for SlackProvider {
         // The reply carries a "who · kind · origin" meta line so a Slack reader
         // can tell who posted and the entry type (SPEC-2963).
         let meta = mapping::board_entry_meta_line(&entry);
+        let title = entry.title.as_deref().map(crate::process::public_text);
         let entry_id = self.post_message(
             &channel,
             Some(&meta),
-            entry.title.as_deref(),
-            &entry.body,
+            title.as_deref(),
+            &crate::process::public_text(&entry.body),
             Some(&root_ts),
         )?;
         // The post invalidates the read cache so the next load reflects it.

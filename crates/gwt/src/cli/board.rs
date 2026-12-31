@@ -968,7 +968,7 @@ fn report_escalation<E: CliEnv>(env: &mut E, entry: &BoardEntry, out: &mut Strin
     let Some(escalation) = escalation.open().next().cloned() else {
         return;
     };
-    let comment_body = render_escalation_issue_comment(&escalation);
+    let comment_body = crate::process::public_text(&render_escalation_issue_comment(&escalation));
     for number in owners {
         match env
             .client()
@@ -1696,7 +1696,7 @@ mod tests {
             s("--kind"),
             s("blocked"),
             s("--body"),
-            escalation_body(),
+            format!("{}\nIt stopped in /Users/hanako/app.", escalation_body()),
             s("--owner"),
             s("2338"),
         ])
@@ -1718,6 +1718,7 @@ mod tests {
 
         let comments = env.client.comments(gwt_github::IssueNumber(2338));
         assert_eq!(comments.len(), 1, "AC-6: the escalation lands on the Issue");
+        assert!(comments[0].body.contains("It stopped in ~/app."));
         assert!(comments[0].body.contains("fresh launch"), "{comments:?}");
     }
 

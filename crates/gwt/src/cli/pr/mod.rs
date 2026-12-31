@@ -1171,6 +1171,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             0
         }
         PrCommand::Close { number, comment } => {
+            let comment = comment.map(|comment| crate::process::public_text(&comment));
             let pr = env
                 .close_pr(number, comment.as_deref())
                 .map_err(super::io_as_api_error)?;
@@ -1380,6 +1381,7 @@ pub(super) fn run_with_data<E: CliEnv>(
         }
         PrCommand::ReviewThreadsReplyAndResolve { number, file } => {
             let body = env.read_file(&file).map_err(super::io_as_api_error)?;
+            let body = crate::process::public_text(&body);
             let resolved = env
                 .reply_and_resolve_pr_review_threads(number, &body, None)
                 .map_err(super::io_as_api_error)?;
@@ -1393,6 +1395,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             body,
             thread_id,
         } => {
+            let body = crate::process::public_text(&body);
             let resolved = env
                 .reply_and_resolve_pr_review_threads(number, &body, thread_id.as_deref())
                 .map_err(super::io_as_api_error)?;
