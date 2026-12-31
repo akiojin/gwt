@@ -1145,8 +1145,9 @@ More on some screens:
   The update check follows the channel of the running build: a release
   candidate (`vX.Y.Z-rc.N`) is offered the next release candidate and the
   formal release promoted from it; a formal release is offered formal releases
-  only. Set `update_channel = "rc"` or `update_channel = "stable"` at the top
-  of `~/.gwt/config.toml` to choose the channel yourself.
+  only. To choose yourself, open **Settings > General** and set
+  **Versions to get**. Choosing `Finished versions` also drops a release
+  candidate that is already downloaded.
   A downloaded update is applied at startup only when gwt is started from the
   executable that downloaded it. Starting another gwt executable runs that
   executable unchanged.

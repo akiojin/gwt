@@ -805,6 +805,17 @@ impl Settings {
         .map(|_| ())
     }
 
+    /// Merge only the releases the update check follows.
+    pub fn persist_update_channel(path: &Path, channel: &str) -> Result<()> {
+        Self::persist_top_level(path, "update_channel", |settings| {
+            Ok((
+                channel.to_string(),
+                settings.update_channel.as_deref() == Some(channel),
+            ))
+        })
+        .map(|_| ())
+    }
+
     /// Writes one top-level key under the settings writer lock and leaves the
     /// rest of the file as it is. `decide` answers the value, and whether the
     /// file already holds it.

@@ -2452,6 +2452,129 @@ fn manual_update_check_replaces_staged_release_and_releases_its_drain() {
     assert!(runtime.update_download_in_flight.is_none());
 }
 
+/// installer-and-update FR-RC8 (AC-127).
+#[test]
+fn choosing_finished_versions_drops_the_downloaded_candidate() {
+    use gwt_core::update::UpdateChannel;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let candidate = "99.1.0-rc.2";
+    gwt::save_scheduler_prefs(
+        &prefs_path,
+        &gwt::SchedulerPrefs {
+            update_drain: Some(gwt::SchedulerUpdateDrain {
+                version: candidate.into(),
+                since: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                reason: gwt::SchedulerUpdateDrainReason::Auto,
+                automatic: None,
+                blocking: Vec::new(),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, checks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let directory = gwt_core::paths::gwt_updates_dir().join(format!("v{candidate}"));
+    fs::create_dir_all(&directory).unwrap();
+    let payload = directory.join("gwt");
+    fs::write(&payload, "payload").unwrap();
+    gwt_core::update::persist_pending_update_manifest(&gwt_core::update::PendingUpdateManifest {
+        version: candidate.into(),
+        asset_url: "https://example.invalid/gwt.tar.gz".into(),
+        payload: gwt_core::update::PreparedPayload::PortableBinary { path: payload },
+        downloaded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        origin: gwt_core::update::PendingUpdateOrigin::ManualLater,
+        auto_apply_deferred: false,
+        target_exe: std::env::current_exe().ok(),
+    })
+    .unwrap();
+    let checked_at = gwt_core::timestamp::UtcTimestamp::now();
+    let found = |latest: &str| gwt_core::update::UpdateState::Available {
+        current: "99.0.0".into(),
+        latest: latest.into(),
+        release_url: "https://example.invalid/release".into(),
+        asset_url: Some("https://example.invalid/gwt.tar.gz".into()),
+        checked_at,
+    };
+    let choose = |runtime: &mut AppRuntime, channel| {
+        runtime.handle_frontend_event(
+            "client".to_string(),
+            FrontendEvent::SetUpdateChannel { channel },
+        )
+    };
+    let shown = |events: &[OutboundEvent], channel| {
+        events.iter().any(|event| {
+            matches!(&event.event, BackendEvent::UpdateSettings { status, .. }
+                if status.update_channel == channel)
+        })
+    };
+    runtime.pending_update = Some(found(candidate));
+
+    let events = choose(&mut runtime, UpdateChannel::Rc);
+    assert!(shown(&events, UpdateChannel::Rc));
+    assert_eq!(runtime.pending_update, Some(found(candidate)));
+    assert!(gwt_core::update::load_pending_update_manifest().is_some());
+
+    let events = choose(&mut runtime, UpdateChannel::Stable);
+    assert!(shown(&events, UpdateChannel::Stable));
+    assert_eq!(runtime.pending_update, None);
+    assert!(gwt_core::update::load_pending_update_manifest().is_none());
+    assert!(!directory.exists());
+    assert!(gwt::load_scheduler_prefs(&prefs_path)
+        .unwrap()
+        .update_drain
+        .is_none());
+    assert!(events.iter().any(|event| matches!(
+        event.event,
+        BackendEvent::UpdateCheckResult { checking: true, .. }
+    )));
+    assert!(
+        events.iter().any(|event| matches!(
+            event.event,
+            BackendEvent::UpdateState(gwt_core::update::UpdateState::UpToDate { .. })
+        )),
+        "the notice about it goes from every page"
+    );
+
+    // The check that began under the earlier choice answers now, and does not
+    // count: neither what it found, nor that it found nothing.
+    let checking = |events: &[OutboundEvent]| {
+        events.iter().all(|event| {
+            matches!(
+                event.event,
+                BackendEvent::UpdateCheckResult { checking: true, .. }
+            )
+        })
+    };
+    assert_eq!(checks.lock().unwrap().len(), 1);
+    let late = runtime.complete_manual_update_check(found("99.1.0-rc.3"), None);
+    assert_eq!(runtime.pending_update, None);
+    assert!(checking(&late));
+    assert_eq!(checks.lock().unwrap().len(), 2, "it looks again");
+    choose(&mut runtime, UpdateChannel::Rc);
+    let nothing = gwt_core::update::UpdateState::UpToDate { checked_at: None };
+    assert!(checking(
+        &runtime.complete_manual_update_check(nothing, None)
+    ));
+    assert_eq!(checks.lock().unwrap().len(), 3);
+    runtime.complete_manual_update_check(found("99.1.0-rc.3"), None);
+    assert_eq!(runtime.pending_update, Some(found("99.1.0-rc.3")));
+
+    // The files of an update that is being applied are left alone.
+    runtime.agent_maintenance.app_update_committing = true;
+    let refused = choose(&mut runtime, UpdateChannel::Stable);
+    assert!(refused
+        .iter()
+        .any(|event| matches!(event.event, BackendEvent::SystemSettingsError { .. })));
+    assert_eq!(UpdateChannel::current(), UpdateChannel::Rc);
+}
+
 #[test]
 fn manual_update_check_preserves_pending_release_when_cleanup_fails() {
     let temp = tempdir().expect("tempdir");

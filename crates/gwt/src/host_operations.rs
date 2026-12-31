@@ -665,6 +665,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SaveStartNote",
         "Write the note on the task's screen in gwt, under Note for the agent. What the PM wants the agent to know goes into the Issue.",
     ),
+    (
+        "SetUpdateChannel",
+        "Choose which versions this computer gets in gwt's settings, under General.",
+    ),
     ("SignInPoolAccount", SIGN_IN),
     (
         "StandingInstructions",

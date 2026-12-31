@@ -14,6 +14,7 @@ const LANGUAGES = [["auto", "Auto (OS locale)"], ["en", "English"], ["ja", "æ—¥æ
 const THEMES = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]];
 const OPEN_SCREENS = [["home", "Home"], ["last", "The last screen"]];
 const UPDATE_HOURS = [["any", "Any time"], ["night", "At night only"]];
+const UPDATE_CHANNELS = [["stable", "Finished versions"], ["rc", "Release candidates too"]];
 const themeButton = choice => ({ "data-theme-choice": choice });
 
 // The same preference as the navigation's toggle, which owns the page-wide ids,
@@ -56,6 +57,14 @@ function UpdateHours({ store, onChoose }) {
   if (!loaded || !(draft ?? effective)) return null;
   return <SettingsRow title="When to update" help="At night only means from 23:00 to 6:00. Until then an update waits, and tasks start as usual. You can still update by hand at any time.">
     <SettingsSelect data-update-hours aria-label="When to update" choices={UPDATE_HOURS} value={hoursDraft ?? hours ?? "any"} onChoose={onChoose} />
+  </SettingsRow>;
+}
+
+// installer-and-update FR-RC8: it also decides what a check by hand finds.
+function UpdateChannel({ store, onChoose }) {
+  const { loaded, update_channel: channel, channelDraft } = useStoreSelector(store, selectState);
+  return <SettingsRow title="Versions to get" help="Release candidates come earlier and more often, and are still being tried out. Going back to finished versions keeps the version you have until a newer finished one is out.">
+    <SettingsSelect data-update-channel aria-label="Versions to get" disabled={!loaded} choices={UPDATE_CHANNELS} value={channelDraft ?? channel ?? "stable"} onChoose={onChoose} />
   </SettingsRow>;
 }
 
@@ -194,6 +203,7 @@ export function SettingsGeneral({ id, active, project, theme, setupUrl, stores, 
         <AutoApplyUpdates store={stores.update} onSwitch={actions.setAutoApplyUpdates} />
       </SettingsRow>
       <UpdateHours store={stores.update} onChoose={actions.setUpdateHours} />
+      <UpdateChannel store={stores.update} onChoose={actions.setUpdateChannel} />
       <SettingsRow title="Keyboard shortcuts" help="Every key you can use in gwt." data-settings-keyboard="">
         <SettingsButton data-action="open-shortcuts" onClick={actions.openShortcuts}>View shortcuts</SettingsButton>
       </SettingsRow>

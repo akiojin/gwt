@@ -1637,6 +1637,11 @@ pub enum FrontendEvent {
     SetUpdateHours {
         hours: crate::update_settings::UpdateHours,
     },
+    /// Which releases gwt updates to. Answered like the preference above, and
+    /// followed by a check.
+    SetUpdateChannel {
+        channel: gwt_core::update::UpdateChannel,
+    },
     /// The mark of this project in the navigation: letters, or a picture as a
     /// PNG in Base64. Neither goes back to the one from its name. Answered by
     /// [`BackendEvent::ProjectMark`].

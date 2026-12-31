@@ -503,6 +503,10 @@ fn record_update_available(
         // offered or downloaded either (installer-and-update FR-108).
         return Vec::new();
     }
+    if !app_runtime::offered_by(gwt_core::update::UpdateChannel::current(), &state) {
+        // Found before the choice of releases changed; a new check runs.
+        return Vec::new();
+    }
     if app.update_download_in_flight.is_some() {
         let known = app
             .deferred_update_discovery
@@ -2776,6 +2780,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetUpdateSettings
             | FrontendEvent::SetAutoApplyUpdates { .. }
             | FrontendEvent::SetUpdateHours { .. }
+            | FrontendEvent::SetUpdateChannel { .. }
             | FrontendEvent::GetUpdateRestartImpact { .. }
             | FrontendEvent::ApplyUpdateWhenIdle
             | FrontendEvent::OpenReleaseNotes { .. }
@@ -6695,6 +6700,8 @@ mod tests {
             issue_client_factory: crate::app_runtime::default_issue_client_factory(),
             pending_update: None,
             update_check_in_flight: false,
+            update_check_channel: None,
+            update_channel_just_chosen: false,
             update_download_in_flight: None,
             update_download_cancel: None,
             update_download_retry: None,

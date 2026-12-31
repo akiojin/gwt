@@ -1505,6 +1505,7 @@ pub(crate) use project_tabs::initial_project_tab_incarnations;
 #[cfg(test)]
 use project_tabs::parse_github_repository_search_results;
 use project_tabs::recovery_state_label;
+pub(crate) use settings_update::offered_by;
 #[cfg(test)]
 use settings_update::{os_url_open_command, validate_server_url, validate_update_log_path};
 use ui_trace::save_ui_trace_to_log_dir;
@@ -3027,6 +3028,10 @@ pub struct AppRuntime {
     /// Cached update state so late-connecting WebView clients get the toast.
     pub(crate) pending_update: Option<gwt_core::update::UpdateState>,
     pub(crate) update_check_in_flight: bool,
+    /// The releases the running check looks among.
+    pub(crate) update_check_channel: Option<gwt_core::update::UpdateChannel>,
+    /// The person chose other releases, and no check has answered since.
+    pub(crate) update_channel_just_chosen: bool,
     /// Initiator of the shared download, or None when its worker is idle.
     pub(crate) update_download_in_flight: Option<ClientId>,
     pub(crate) update_download_cancel: Option<tokio::sync::watch::Sender<bool>>,
@@ -6103,6 +6108,8 @@ impl AppRuntime {
             issue_client_factory: default_issue_client_factory(),
             pending_update: None,
             update_check_in_flight: false,
+            update_check_channel: None,
+            update_channel_just_chosen: false,
             update_download_in_flight: None,
             update_download_cancel: None,
             update_download_retry: None,
@@ -13032,6 +13039,9 @@ impl AppRuntime {
             FrontendEvent::SetUpdateHours { hours } => {
                 self.set_update_hours_events(&client_id, hours)
             }
+            FrontendEvent::SetUpdateChannel { channel } => {
+                self.set_update_channel_events(&client_id, channel)
+            }
             FrontendEvent::OpenUpdateLog { log_path } => {
                 self.open_update_log_events(&client_id, log_path)
             }
@@ -14586,6 +14596,9 @@ impl AppRuntime {
             }
             FrontendEvent::SetUpdateHours { hours } => {
                 self.set_update_hours_events(&client_id, hours)
+            }
+            FrontendEvent::SetUpdateChannel { channel } => {
+                self.set_update_channel_events(&client_id, channel)
             }
             FrontendEvent::SetProjectMark { mark, picture } => self.set_project_mark_events(
                 context,

@@ -979,6 +979,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 gwt::update_settings::UpdateHours::Night => "night",
             })
         }
+        FrontendEvent::SetUpdateChannel { channel } => {
+            FrontendUserActionLog::new("set_update_channel", "update").mode(channel.as_setting())
+        }
         FrontendEvent::SetProjectBaseBranch { branch } => {
             FrontendUserActionLog::new("set_project_base_branch", "project").mode(
                 if branch.is_some() {

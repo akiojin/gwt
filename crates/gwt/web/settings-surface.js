@@ -384,9 +384,13 @@ export function createSettingsSurface({
     globalUpdateModel.update(state => ({ ...state, hoursDraft: hours }));
     send({ kind: "set_update_hours", hours });
   }
+  function setUpdateChannel(channel) {
+    globalUpdateModel.update(state => ({ ...state, channelDraft: channel }));
+    send({ kind: "set_update_channel", channel });
+  }
   // An answer without a status is a refusal: what is saved shows again.
   function applyGlobalUpdateSettings({ status, project_root: root }) {
-    globalUpdateModel.update(state => ({ ...state, draft: null, hoursDraft: null, ...(status && { ...status, loaded: true,
+    globalUpdateModel.update(state => ({ ...state, draft: null, hoursDraft: null, channelDraft: null, ...(status && { ...status, loaded: true,
       drains: { ...state.drains, [root || ""]: status.update_drain } }) }));
   }
   function applyUpdateApplyFailure(failure) {
@@ -551,7 +555,7 @@ export function createSettingsSurface({
       manageTools: () => onOpenTools("tools"),
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
-      setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
+      setAutoApplyUpdates, setUpdateHours, setUpdateChannel, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => saveSystem({ language }, { language }),
       setCodexTrust: trust => saveSystem({ codexTrustManagedHooks: trust }, { codex_trust_managed_hooks: trust }),
       setCpuLimit: text => setAgentNumber("cpuLimitPercent", text, 100, "CPU limit must be a whole number between 1 and 100, or empty for automatic."),
