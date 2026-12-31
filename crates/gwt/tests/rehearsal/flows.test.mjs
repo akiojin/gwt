@@ -272,7 +272,8 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       rig.weather({ limits: { [FIRST]: limitFor(LONG) } });
       await rig.takes("How is this project doing?");
       await rig.until("Codex starts", () => starts().length === 1, 120_000);
-      await rig.until("the first answer", rig.answers, 120_000, 1000);
+      // Its own answer, so that gwt knows which conversation it is.
+      await ask("the first answer");
     });
     await step("a new conversation takes its place", async () => {
       await rig.powerCut();

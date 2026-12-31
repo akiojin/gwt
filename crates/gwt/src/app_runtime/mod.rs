@@ -20176,14 +20176,18 @@ impl AppRuntime {
             let captured = status_revisions.iter().any(|(id, incarnation, _, owner)| {
                 id == &snapshot.id && *incarnation == snapshot.incarnation && owner == &identity
             });
-            if captured
-                && !self.runtimes.values().any(|runtime| {
+            let is_closed = self
+                .runtimes
+                .values()
+                .find(|runtime| {
                     runtime.owner_pane_id == snapshot.id
                         && runtime.incarnation == snapshot.incarnation
                         && runtime.owner_identity == identity
                 })
-            {
-                // This exact owner projection was removed after the inventory request began.
+                .map(|runtime| runtime.closed);
+            if is_closed.unwrap_or(captured) {
+                // This exact owner projection was removed, or its pane ended,
+                // after the inventory request began.
                 continue;
             }
             if snapshot.agent_id.is_some()

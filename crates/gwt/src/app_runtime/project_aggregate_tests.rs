@@ -623,6 +623,7 @@ fn a_pane_that_ended_while_nobody_listened_does_not_stay_running() {
     runtime.handle_remote_owner_inventory_complete(running);
     assert!(!runtime.runtimes[&id].exit_confirmed);
 
+    let before = queued_owner_inventory(&mut runtime, &context);
     let owner = project_owner_fixture(&mut runtime, &id);
     owner_fixture_block_on(
         owner.command(gwt::project_runtime::events::OwnerCommand::Close {
@@ -631,6 +632,16 @@ fn a_pane_that_ended_while_nobody_listened_does_not_stay_running() {
         }),
     )
     .unwrap();
+
+    // What was read before it ended does not bring back a pane that is gone.
+    let window = runtime.runtimes.get_mut(&id).unwrap();
+    window.closed = true;
+    runtime.active_agent_sessions.remove(&id);
+    assert!(runtime
+        .handle_remote_owner_inventory_complete(before)
+        .is_empty());
+    assert!(!runtime.active_agent_sessions.contains_key(&id));
+    runtime.runtimes.get_mut(&id).unwrap().closed = false;
 
     let ended = queued_owner_inventory(&mut runtime, &context);
     assert_eq!(ended.ended.len(), 1);
