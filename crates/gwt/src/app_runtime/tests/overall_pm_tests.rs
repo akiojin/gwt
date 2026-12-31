@@ -1268,7 +1268,7 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     let (row, _) = runtime.pm_row(runtime.listed_tabs().next().unwrap()).unwrap();
     assert_eq!(row.state, gwt::protocol::PmCondition::Limit);
     // What is said meanwhile waits with it.
-    let said = serde_json::json!({"kind": "home_pm_send", "project_key": context.project_key,
+    let said = serde_json::json!({"kind": "home_pm_send", "project_key": context.project_key.to_string(),
         "text": "Are you there?", "request_id": 5});
     assert_eq!(hub(&mut runtime, said).remove(0)["ok"], true);
     assert_eq!(shown(&mut runtime)["held"][0]["text"], "Are you there?");
