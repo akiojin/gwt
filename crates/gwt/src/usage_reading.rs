@@ -211,7 +211,17 @@ fn room_of_account(row: &ProviderUsage, model: &str, now: UtcTimestamp) -> Optio
             resets_at: Some(resets_at),
         })
     };
-    reported.or_else(hit)
+    // Numbers that were read before the refusal say nothing about it.
+    let is_newer = row
+        .last_limit
+        .as_ref()
+        .zip(row.fetched_at)
+        .is_some_and(|(limit, read_at)| limit.detected_at > read_at);
+    if is_newer {
+        hit().or(reported)
+    } else {
+        reported.or_else(hit)
+    }
 }
 
 #[cfg(test)]
@@ -251,6 +261,18 @@ mod tests {
         assert_eq!([left("seen"), left("new")], [Some(0.0); 2]);
         assert_eq!(left("open"), Some(90.0), "its numbers say more");
         assert_eq!(left("other"), None);
+        // Numbers from before the refusal say nothing about it.
+        for (read_at, expected) in [
+            ("2026-12-24T23:50:00Z", 0.0),
+            ("2026-12-25T00:00:00Z", 90.0),
+        ] {
+            let mut read = row("read", 10.0);
+            read.fetched_at = Some(at(read_at));
+            let mut rows = vec![read];
+            add_limits(&mut rows, vec![limit("read")]);
+            let room = room_of(&rows, "codex", "read", "gpt-6-astra", now()).unwrap();
+            assert_eq!(room.left, expected, "{read_at}");
+        }
 
         // Fable is used up, and the other series of the account go on.
         let mut of_fable = limit("claude");
