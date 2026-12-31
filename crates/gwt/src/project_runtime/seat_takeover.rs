@@ -251,6 +251,11 @@ fn prepare(
             .map_err(|error| format!("its Session is unavailable: {error}"))?;
     let host_started_at = crate::process::host_process_start_time(std::process::id())
         .ok_or("this owner's start time is unavailable")?;
+    // Read before the move, which changes where it points.
+    let started_at =
+        gwt_agent::runtime_state_path_for_pid(&sessions_dir, note.launched_by, &session.id);
+    let left_at =
+        gwt_agent::runtime_takeover::moved_runtime_state_path(&started_at).unwrap_or(started_at);
     gwt_agent::runtime_takeover::take_over_runtime_state(
         &sessions_dir,
         &session.id,
@@ -264,6 +269,11 @@ fn prepare(
         host_started_at,
     )
     .map_err(|error| format!("its runtime state cannot be moved: {error}"))?;
+    let kept_at = gwt_agent::runtime_state_path(&sessions_dir, &session.id);
+    if let Err(error) = crate::daemon_runtime::move_untold_state(&left_at, &kept_at) {
+        tracing::warn!(target: "gwt.owner.recovery", session_id = %session.id, %error,
+            "what nobody heard of a running agent could not be taken along");
+    }
     issuer.readmit(
         root,
         &session.id,
