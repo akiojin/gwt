@@ -81,7 +81,7 @@ pub(super) enum SourceStamp {
 /// projects. What only that moves (a last activity, a seat that has just
 /// started) is read again at most this often: one reading looks at every
 /// Session sidecar and every process of the machine (Issue #8121).
-const SESSION_ACTIVITY_INTERVAL: time::Duration = time::Duration::seconds(15);
+const SESSION_ACTIVITY_INTERVAL: time::Duration = time::Duration::seconds(30);
 
 /// Whether nothing but the Session and Issue trees changed.
 fn only_trees_moved(before: &[SourceStamp], after: &[SourceStamp]) -> bool {
@@ -1099,7 +1099,7 @@ mod tests {
 
     /// Issue #8121: agents at work move the Session tree at every step.
     #[test]
-    fn session_activity_alone_is_read_again_every_fifteen_seconds() {
+    fn session_activity_alone_is_read_again_every_thirty_seconds() {
         let now = UtcTimestamp::now();
         let loads = std::cell::Cell::new(0);
         let mut reader = PmReportsReader::default();
@@ -1124,17 +1124,17 @@ mod tests {
         };
         assert_eq!(poll(0, 1, "a", false), 1);
         assert_eq!(poll(5, 2, "a", false), 1);
-        assert_eq!(poll(10, 3, "a", false), 1);
-        assert_eq!(poll(15, 3, "a", false), 2, "what moved is not forgotten");
-        assert_eq!(poll(30, 3, "a", false), 2, "nothing moved since");
+        assert_eq!(poll(20, 3, "a", false), 1);
+        assert_eq!(poll(30, 3, "a", false), 2, "what moved is not forgotten");
+        assert_eq!(poll(60, 3, "a", false), 2, "nothing moved since");
         assert_eq!(
-            poll(31, 4, "a", false),
+            poll(61, 4, "a", false),
             3,
             "a change after a rest is read at once"
         );
-        assert_eq!(poll(32, 4, "b", true), 4, "any other input is read at once");
-        assert_eq!(poll(37, 4, "b", true), 4);
-        assert_eq!(poll(47, 4, "b", true), 5, "unclear evidence is tried again");
+        assert_eq!(poll(62, 4, "b", true), 4, "any other input is read at once");
+        assert_eq!(poll(80, 4, "b", true), 4);
+        assert_eq!(poll(92, 4, "b", true), 5, "unclear evidence is tried again");
     }
 
     #[test]
