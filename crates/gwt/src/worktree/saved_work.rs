@@ -392,7 +392,7 @@ mod tests {
         assert!(clear_picked(&fixture.repo(), &picked)
             .unwrap_err()
             .contains("switched off"));
-        assert_eq!(fixture.left(), [copy.clone()]);
+        assert_eq!(fixture.left(), [copy.as_str()]);
 
         let config = gwt_core::paths::gwt_config_path();
         std::fs::create_dir_all(config.parent().expect("folder")).expect("folder");
@@ -423,7 +423,7 @@ mod tests {
             ],
         );
         let done = clear_picked(&worktree, &picked).expect("cleared");
-        assert_eq!(done.commits, [copy.clone()]);
+        assert_eq!(done.commits, [copy.as_str()]);
         assert_eq!(done.kept.len(), 1, "a copy that is not there is reported");
         assert!(fixture.left().is_empty());
         let history =
