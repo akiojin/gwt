@@ -912,6 +912,12 @@ impl AppRuntime {
                 state.pm_place_looks = Default::default();
             }
         }
+        // This start takes the place of the one that waits. Left there, it
+        // would bring back a Project Manager that is closed meanwhile.
+        if trigger != PmEnsureTrigger::Automatic {
+            self.pending_pm_launch_retry_tabs
+                .retain(|tab| tab != tab_id);
+        }
         self.pms_without_an_answer.tabs.remove(tab_id);
         Self::clear_pm_start_block(&project_root);
         let mut events = Vec::new();
@@ -1093,6 +1099,8 @@ impl AppRuntime {
             state.pm_place_looks = Default::default();
             state.pm_to_bring_back = None;
             self.pending_pm_launch_retry_tabs
+                .retain(|tab| *tab != context.tab_id);
+            self.pending_startup_pm_tabs
                 .retain(|tab| *tab != context.tab_id);
         }
     }
@@ -1985,6 +1993,9 @@ impl AppRuntime {
         if let Err(error) = pm_registry::set_pm_auto_start(&project_root, enabled) {
             tracing::warn!(%error, "failed to persist the PM auto-start setting");
             return Vec::new();
+        }
+        if let Some(state) = self.project_state_mut(context).filter(|_| !enabled) {
+            state.pm_to_bring_back = None;
         }
         self.pm_status_broadcast_events(context)
     }
