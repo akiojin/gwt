@@ -95,13 +95,13 @@ const DAY = async (rig, step) => {
     await rig.gets(words, `Read: ${kind}`);
   });
   await step("two short ones while it works get there too", async () => {
-    rig.model({ wait: 8 });
+    rig.model({ wait: 12 });
     await rig.says("Look around");
-    await rig.until("the PM works", () => rig.asked("Look around").length);
+    // Its model has it before gwt hears of it, on a busy PC by seconds.
+    await rig.until("the PM works", () => rig.asked("Look around").length && rig.latest("terminal_status", rig.key).status === "running", 60_000);
     // The next one works on, too, so that the last comes in between again.
     rig.model({ wait: 5, answers: [["And this", "Read: the last"]] });
     await rig.says("急ぎです");
-    assert.equal(rig.latest("terminal_status", rig.key).status, "running");
     await rig.says("And this");
     await rig.until("the PM reads both", () => {
       const read = lines(rig.at("model.jsonl")).flatMap(row => row.fresh).join("\n");
