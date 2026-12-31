@@ -126,7 +126,16 @@ let lookedAt = 0;
 /// The page was put away, and the computer may have given up on it meanwhile.
 /// Then a new connection starts at once.
 async function ask(link, connection) {
-  if (await connection.isThere() || link.connection !== connection) return;
+  const asked = lookedAt;
+  // Until then a key for a terminal could be lost without a word.
+  link.asked = asked;
+  // One whose state the browser does not tell ends by itself.
+  const isThere = await connection.isThere().catch(() => true);
+  // The person put the page away again, and the next look asks anew.
+  if (link.asked !== asked || link.connection !== connection) return;
+  link.asked = null;
+  if (isThere) return link.away || tell(link, false);
+  if (document.visibilityState !== "visible") return;
   // One that is made anew from the list need not wait for its minute.
   if (link !== shown) link.connectedAt = 0;
   connection.close();
@@ -924,7 +933,8 @@ function present(link, connection, TerminalScreen) {
     root.replaceChildren(project.node);
     link.view = new TerminalScreen(project.terminal, connection, element, words, atDesk);
     link.view.away = link.away;
-    link.view.refused = () => refuses(link);
+    link.view.refused = () => (link.away || link.asked) && tell(link, true);
+    link.view.isUnsure = () => Boolean(link.asked);
     link.view.pmOf = () => project.pmWindows();
     project.head.append(link.view.choose);
     shown = link;
@@ -965,7 +975,7 @@ function linkTo(computer) {
     kept: words,
     atDesk,
   });
-  guard(link.project.node, () => refuses(link), ".tabs, .back");
+  guard(link.project.node, () => refuses(link), ".tabs, .back, .latest");
   link.project.node.append(link.notice);
   name(link);
   return link;
@@ -1031,6 +1041,7 @@ function follow(link, connection, quiet = false) {
   const { project } = link;
   link.connection = connection;
   link.connectedAt = Date.now();
+  link.asked = null;
   link.asks = new Asks(frame => connection.send(frame));
   link.view?.follows(connection);
   // What is seen is old until all of it came again.

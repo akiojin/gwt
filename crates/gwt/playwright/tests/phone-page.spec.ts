@@ -13,6 +13,7 @@ const SHARED: Record<string, string> = {
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
+  "terminal-wheel-scroll.js": "web/terminal-wheel-scroll.js",
 };
 const TYPES: Record<string, string> = { ".mjs": "text/javascript", ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
 

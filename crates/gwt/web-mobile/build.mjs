@@ -20,6 +20,7 @@ const SHARED = {
   "terminal-output-buffer.js": path.join(here, "../web/terminal-output-buffer.js"),
   "terminal-copy-shortcut.js": path.join(here, "../web/terminal-copy-shortcut.js"),
   "terminal-input-commit.js": path.join(here, "../web/terminal-input-commit.js"),
+  "terminal-wheel-scroll.js": path.join(here, "../web/terminal-wheel-scroll.js"),
   "vendor/xterm.css": path.join(here, "../web/vendor/xterm/xterm.css"),
   "vendor/tokens.css": path.join(here, "../web/styles/tokens.css"),
 };
