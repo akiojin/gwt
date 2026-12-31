@@ -562,7 +562,8 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let text = text.to_owned();
         match self.blocking_tasks.try_spawn(move || {
-            match stage_home_attachments(&worktree, &uploads, &text, &attachments) {
+            let staged = stage_home_attachments(&worktree, &uploads, &text, &attachments);
+            match staged.and_then(|prompt| still_from(from.as_ref(), prompt)) {
                 Ok(prompt) => proxy.send(UserEvent::HomeAttachmentsReady {
                     operation: Box::new(operation),
                     request_id,
@@ -622,6 +623,18 @@ pub(super) fn home_send_refusal(
             message_id: None,
         },
     )]
+}
+
+/// A phone's access can end while its files are copied, and then the PM gets
+/// nothing of it any more.
+fn still_from(
+    from: Option<&gwt::overall_pm::delivery::FromPhone>,
+    prompt: String,
+) -> Result<String, String> {
+    match from {
+        Some(phone) if !(phone.still_allowed)() => Err("This phone may not send any more.".into()),
+        _ => Ok(prompt),
+    }
 }
 
 pub(super) fn stage_home_attachments(
@@ -696,6 +709,17 @@ pub(super) fn store_uploaded_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_whose_access_ended_sends_no_files_to_the_pm() {
+        let from = |allowed: bool| gwt::overall_pm::delivery::FromPhone {
+            device_id: "phone".into(),
+            still_allowed: Box::new(move || allowed),
+        };
+        assert!(still_from(Some(&from(true)), "Look".into()).is_ok());
+        assert!(still_from(None, "Look".into()).is_ok(), "the computer");
+        assert!(still_from(Some(&from(false)), "Look".into()).is_err());
+    }
 
     /// The PM works in `pm/runtime`, so what it is told must open from there.
     #[test]

@@ -12,6 +12,7 @@ import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstall
 import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
+import { Uploads } from "./uploads.js";
 
 const root = document.getElementById("page");
 /// The pauses before the second and the third try. Then the person is asked.
@@ -197,6 +198,7 @@ function end(link) {
   connection.onEnd = connection.onEvent = connection.onAway = () => {};
   connection.close();
   link.asks.end();
+  link.uploads.ended(link.sends);
   link.screens?.ended();
 }
 
@@ -943,11 +945,12 @@ function present(link, connection, TerminalScreen) {
 function linkTo(computer) {
   const place = placeOf(computer);
   const words = wordsFor(kept, place);
-  const link = { computer, place, words, connection: null, asks: null, view: null, away: false, since: 0 };
+  const link = { computer, place, words, connection: null, asks: null, uploads: (words.uploads ??= new Uploads()), view: null, away: false, since: 0 };
   link.notice = element("p", { className: "notice", role: "status", hidden: true },
     element("i", { ariaHidden: "true" }), "Reconnecting. This may be old.");
   link.project = new ProjectScreen(element, {
     ask: ask => link.asks.ask(ask),
+    upload: (file, signal) => link.uploads.forMessage(file, signal),
     openTerminal: window => {
       if (!link.view) return;
       if (!window) {
@@ -979,6 +982,7 @@ function showScreens(link, screen) {
     place: link.place,
     project: link.computer.project,
     screens: link.pcScreens.map(({ id }) => id),
+    uploads: link.uploads,
     openTerminal: window => {
       link.project.show("terminal");
       link.view?.pick(window);
@@ -1032,6 +1036,8 @@ function follow(link, connection, quiet = false) {
   link.connection = connection;
   link.connectedAt = Date.now();
   link.asks = new Asks(frame => connection.send(frame));
+  link.sends = frame => connection.send(frame);
+  link.uploads.follows(link.sends);
   link.view?.follows(connection);
   // What is seen is old until all of it came again.
   const came = new Set();
@@ -1061,6 +1067,7 @@ function follow(link, connection, quiet = false) {
     judge();
   };
   connection.onEvent = event => {
+    if (event.type === "screen_upload" || event.type === "screen_uploaded") return link.uploads.receive(event);
     if (event.type?.startsWith("screen_")) return link.screens?.receive(event);
     if (event.kind === "mobile_project") {
       project.receive(event);
@@ -1075,7 +1082,8 @@ function follow(link, connection, quiet = false) {
       // An earlier gwt, also one that was put back, cannot be asked for less.
       const quiet = event.quiet === true || undefined;
       link.pcScreens = Array.isArray(event.screens) ? event.screens.filter(({ id, name }) => typeof id === "string" && ["string", "undefined"].includes(typeof name)) : null;
-      project.offer(link.pcScreens?.filter(({ name }) => name) ?? []);
+      project.offer(link.pcScreens?.filter(({ name }) => name) ?? [], event.pm_files === true);
+      link.uploads.takes(event.pm_files === true);
       if (!project.panes.tasks.hidden) showScreens(link, null);
       if (hostName && (hostName !== computer.hostName || os !== computer.os || quiet !== computer.quiet)) remember(link, { hostName, os, quiet });
       return;
@@ -1097,6 +1105,7 @@ function follow(link, connection, quiet = false) {
     link.connection = null;
     away(true, link);
     link.asks.end();
+    link.uploads.ended(link.sends);
     link.screens?.ended();
     if (link !== shown) return together.lost(link);
     session = null;

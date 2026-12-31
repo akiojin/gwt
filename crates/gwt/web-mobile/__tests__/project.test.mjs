@@ -479,6 +479,59 @@ test("what an earlier gwt cannot do is said", () => {
   screen.offer([]);
   assert.equal(screen.older.hidden, false);
   assert.match(screen.older.textContent, /need a newer gwt on your computer/);
-  screen.offer([{ id: "specs", name: "Specs" }]);
+  screen.offer([{ id: "specs", name: "Specs" }], true);
   assert.equal(screen.older.hidden, true);
+});
+
+test("files go with a message to the PM once the computer has them, and come back when it did not go", async () => {
+  const uploads = [];
+  const { screen, asked, press, settle } = open({
+    upload: (file, signal) => new Promise((resolve, reject) => uploads.push({ file, signal, resolve, reject })),
+  });
+  const names = () => [...screen.files.querySelectorAll("li")].map(row => [...row.querySelectorAll("b, small")].map(part => part.textContent).join(" "));
+  screen.offer([{ id: "specs", name: "Specs" }]);
+  assert.equal(screen.attach.hidden, true);
+  assert.match(screen.older.textContent, /^Photos and files for the PM need a newer gwt/);
+  screen.offer([{ id: "specs", name: "Specs" }], true);
+  assert.deepEqual([screen.attach.hidden, screen.older.hidden], [false, true]);
+
+  const choose = (...files) => {
+    Object.defineProperty(screen.picker, "files", { value: files, configurable: true });
+    screen.picker.onchange();
+  };
+  choose({ name: "a.png", type: "image/png" }, { name: "b.txt", type: "" });
+  assert.deepEqual(names(), ["a.png Adding…", "b.txt Adding…"]);
+  assert.equal(screen.send.disabled, true, "nothing goes before the files are there");
+  [...screen.files.querySelectorAll("button")].find(button => button.ariaLabel === "Remove b.txt").onclick();
+  assert.equal(uploads[1].signal.aborted, true);
+  const uploaded = { upload_id: "u1", filename: "a.png", size: 5 };
+  uploads[0].resolve(uploaded);
+  await settle();
+  assert.deepEqual([names(), screen.send.disabled], [["a.png"], false]);
+
+  screen.tell();
+  assert.deepEqual(asked[0].ask, { ask: "tell", text: "", files: [uploaded] });
+  asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+  await settle();
+  assert.deepEqual([names(), screen.problem.textContent, uploads.length], [["a.png Adding…"], "The PM is away.", 3]);
+  uploads[2].reject(new Error("lost"));
+  await settle();
+  assert.deepEqual(names(), ["a.png This file could not be added."]);
+  press("Try again", screen.files);
+  uploads[3].resolve({ ...uploaded, upload_id: "u2" });
+  await settle();
+  screen.tell();
+  assert.equal(asked[1].ask.files[0].upload_id, "u2");
+  asked[1].resolve();
+  await settle();
+  assert.deepEqual([names(), screen.files.hidden], [[], true]);
+});
+
+test("a message shows the names of its files, not where they are", () => {
+  const { screen } = open();
+  const file = `/home/me/.gwt/drop-files/${"0".repeat(32)}-shot.png`;
+  screen.receive(view({ messages: [{ id: "m1", pm: false, text: `Look\n\nFile: ${JSON.stringify(file)}`, at: at(9) }] }));
+  const words = screen.log.querySelector(".words");
+  assert.equal(words.textContent, "You: Lookshot.png");
+  assert.equal(words.querySelector(".file").textContent, "shot.png");
 });

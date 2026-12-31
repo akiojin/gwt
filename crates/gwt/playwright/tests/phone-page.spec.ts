@@ -10,6 +10,7 @@ const SHARED: Record<string, string> = {
   "vendor/tokens.css": "web/styles/tokens.css",
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
+  "composer-files.js": "web/composer-files.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
