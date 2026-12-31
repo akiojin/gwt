@@ -513,8 +513,9 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
     await page.evaluate(title => (window as any).__queueTitle(1, title), title);
     const cardTitle = row(page, 1).locator(".knowledge-row-title");
     await expect(cardTitle).toHaveText(title);
-    const cardMetrics = await titleMetrics(cardTitle);
-    expect(cardMetrics.height, "a long title is cut on its one line").toBeLessThanOrEqual(cardMetrics.lineHeight * 2 + 1);
+    // The line with the number, the title and the marks, as it is seen.
+    const cardMetrics = await titleMetrics(row(page, 1).locator(".task-row__title"));
+    expect(cardMetrics.height, "a long title is cut on its second line").toBeLessThanOrEqual(cardMetrics.lineHeight * 2 + 1);
     await openTaskIssue(page.locator(".surface-knowledge"), 1);
     await expect(root).toHaveAttribute("data-preview-hidden", "false");
     await expect(detail).toBeVisible();
