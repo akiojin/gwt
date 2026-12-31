@@ -3727,6 +3727,13 @@ mod tests {
             destroyed.find("proxy.close()").unwrap()
                 < destroyed.find("app.stop_all_runtimes()").unwrap()
         );
+        for close in [accepted_quit, destroyed] {
+            assert!(
+                close.find("app.keep_last_notices(&clients)").unwrap()
+                    < close.find("app.stop_all_runtimes()").unwrap(),
+                "what gwt was told last is in the file however slow the agents stop"
+            );
+        }
     }
 
     /// Issue #7087 AC-1: restore admission flips materializer readiness on the
@@ -13106,6 +13113,7 @@ fn main() -> std::io::Result<()> {
                     reason,
                     spawn_gui_exit_backstop,
                     || {
+                        app.keep_last_notices(&clients);
                         app.stop_all_runtimes();
                         board_projection_watchers.shutdown();
                         workspace_projection_watchers.shutdown();
@@ -14464,6 +14472,7 @@ fn main() -> std::io::Result<()> {
                     GuiShutdownReason::LoopDestroyed,
                     |_, _| {},
                     || {
+                        app.keep_last_notices(&clients);
                         // Belt-and-suspenders: if the event loop is torn down via a
                         // path other than CloseRequested, still release PTY children.
                         app.stop_all_runtimes();

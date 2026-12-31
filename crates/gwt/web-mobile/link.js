@@ -9,11 +9,16 @@
 const API = "https://api.github.com";
 const STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
 const GATHER_MS = 4_000;
+/// For the other addresses once one that is seen from outside is known.
+const REST_MS = 600;
 // A PC that has not been used for a day looks every 15 seconds.
 const ANSWER_MS = 75_000;
 const DIRECT_MS = 25_000;
 const REPLY_MS = 20_000;
 const SILENCE_MS = 5_000;
+/// How long a computer has to answer a phone that is looked at again.
+const THERE_MS = 1_500;
+const LEFT_MS = 100;
 /// How long the PC lets a phone in; it ends the access itself.
 const DEVICE_MS = 90 * 24 * 60 * 60 * 1_000;
 const MAX_FRAME = 16 * 1024;
@@ -346,8 +351,14 @@ function gathered(peer, signal) {
       if (peer.iceGatheringState === "complete") resolve();
     });
   });
-  // One silent STUN server must not hold up the addresses already found.
-  return Promise.race([done, pause(GATHER_MS, signal)]);
+  // One silent STUN server must not hold up the addresses already found, least
+  // of all once another one said how this phone is seen from outside.
+  const seen = new Promise(resolve => {
+    peer.addEventListener("icecandidate", ({ candidate }) => {
+      if (candidate?.type === "srflx") resolve();
+    });
+  });
+  return Promise.race([done, seen.then(() => pause(REST_MS, signal)), pause(GATHER_MS, signal)]);
 }
 
 function opened(peer, channel, signal) {
@@ -385,6 +396,10 @@ export async function connect(computer, options = {}) {
   const peer = new PeerConnection({ iceServers: stun.length ? [{ urls: stun }] : [] });
   try {
     signal?.throwIfAborted();
+    // Learn the current answer first: GitHub then sends only a new one. It
+    // comes while this phone finds its own addresses.
+    const before = box.readAnswer(signal);
+    before.catch(() => {});
     const channel = peer.createDataChannel(CHANNEL_LABEL);
     const frames = new Frames(channel);
     await peer.setLocalDescription(await peer.createOffer());
@@ -409,8 +424,7 @@ export async function connect(computer, options = {}) {
       ? await signWith(key.privateKey, message)
       : await sealWith(computer.secret, message);
     const mine = { hostFingerprint, hostId, origin, issue: mailbox.issue };
-    // Learn the current answer first: GitHub then sends only a new one.
-    await throwIfEnded(await box.readAnswer(signal), mine);
+    await throwIfEnded(await before, mine);
     await box.writeOffer(
       { v: 1, type: "offer", connection_id: connectionId, at, device_id: deviceId, sdp: offer, sig },
       signal,
@@ -606,6 +620,37 @@ export class Connection {
         silence = setTimeout(() => this.close(), SILENCE_MS);
       }
     });
+  }
+
+  /// Whether the computer still answers. A phone stops a page that nobody looks
+  /// at, and afterwards the browser needs many seconds to see that the other
+  /// side has given up. Any word is acknowledged at once, below what this page
+  /// sees of it; an open project is not opened twice.
+  async isThere(ms = THERE_MS) {
+    if (!this.peer.getStats) return true;
+    // Of each pair of addresses, as the browser forgets those it gave up.
+    const received = async longest => {
+      const stats = await Promise.race([this.peer.getStats(), pause(longest)]);
+      if (!stats) return null;
+      const pairs = [...stats.values()].filter(({ type }) => type === "candidate-pair");
+      return new Map(pairs.map(({ id, bytesReceived = 0 }) => [id, bytesReceived]));
+    };
+    // What had arrived before the page was stopped is no answer.
+    await pause(LEFT_MS);
+    const before = await received(ms);
+    // A browser that does not even tell this says nothing about the computer.
+    if (!before) return true;
+    this.send({ type: "project_open" });
+    let last = performance.now();
+    for (let waited = 0; waited < ms && !this.ended; ) {
+      await pause(LEFT_MS);
+      for (const [id, bytes] of (await received(3 * LEFT_MS)) ?? []) if (bytes > (before.get(id) ?? 0)) return true;
+      // A page that is stopped once more has not waited all that time.
+      const now = performance.now();
+      waited += Math.min(now - last, 4 * LEFT_MS);
+      last = now;
+    }
+    return false;
   }
 
   start() {

@@ -381,7 +381,7 @@ const LIBRARY_FILTERS: &str =
     "home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: \
     launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: \
     pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: \
-    persistence:: account_homes:: account_switch:: project_runtime:: \
+    persistence:: notices:: account_homes:: account_switch:: project_runtime:: \
     project_work_events:: execution_environments:: environment_choice:: index_worker:: \
     pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: \
     cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: \

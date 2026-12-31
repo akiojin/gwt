@@ -10,7 +10,7 @@
 use std::sync::{Arc, RwLock};
 
 use gwt_core::{
-    decision_queue::{DecisionItem, FEEDBACK_TARGET_PREFIX},
+    decision_queue::{AnsweredBy, AnsweredDecision, DecisionItem, FEEDBACK_TARGET_PREFIX},
     repo_hash::ProjectKey,
     timestamp::UtcTimestamp,
 };
@@ -21,6 +21,7 @@ use crate::{
     mobile_connection::{MobileAuthorization, MobileConnection, PeerBinding},
     mobile_screen::{MobileScreenRequest, ScreenFiles, ScreenUpload},
     pm_conversation::{PmConversationMessage, PmConversationRole},
+    pm_hold::PmHold,
     HomeProjectConversationView, SideTaskState, SideTaskView,
 };
 
@@ -39,6 +40,19 @@ pub struct MobileProjectView {
     /// Why the questions could not be read; then the list may be incomplete.
     pub problem: Option<String>,
     pub tasks: Vec<MobileTask>,
+    /// The PM's own terminal, while it runs. Always sent, as `pm_asks`.
+    pub pm_window: Option<String>,
+    /// The PM waits for an answer in its terminal, and reads nothing before.
+    /// Always sent: without it the page has to guess, as with an earlier gwt.
+    pub pm_asks: Option<MobilePmAsks>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MobilePmAsks {
+    /// The terminal to open.
+    pub window: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -58,6 +72,9 @@ pub struct MobileMessage {
     /// The PM wrote it, not the person.
     pub pm: bool,
     pub text: String,
+    /// The question that `text` answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     pub at: Option<String>,
     /// The PM cannot read it yet; gwt keeps it for the PM.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -219,9 +236,53 @@ fn message(message: &PmConversationMessage) -> MobileMessage {
         id: message.id.clone(),
         pm: message.role == PmConversationRole::Assistant,
         text: shortened(&message.text),
+        about: None,
         at: message.timestamp.clone(),
         waits: false,
     }
+}
+
+/// An answer of the person, for the talk. An option was sent with its number.
+fn answer(given: &AnsweredDecision) -> MobileMessage {
+    let text = given.answer.text.as_str();
+    let words = match text.split_once(". ") {
+        Some((number, words)) if number.bytes().all(|byte| byte.is_ascii_digit()) => words,
+        _ => text,
+    };
+    MobileMessage {
+        id: format!("answer:{}", given.id),
+        pm: false,
+        text: shortened(words),
+        about: Some(shortened(&given.question)),
+        at: Some(given.answer.answered_at.to_rfc3339_seconds()),
+        waits: false,
+    }
+}
+
+/// What was said with the answers in between, as the chat on the computer has
+/// it: a PM that starts anew has no messages, and the answers stay.
+fn talk(view: &HomeProjectConversationView) -> Vec<MobileMessage> {
+    let mut talk: Vec<_> = view
+        .conversation
+        .iter()
+        .flat_map(|page| page.older_messages.iter().chain(&page.latest.messages))
+        .map(message)
+        .collect();
+    let mut answers: Vec<_> = view
+        .answered
+        .iter()
+        .filter(|given| given.answer.by == AnsweredBy::User)
+        .collect();
+    answers.sort_by_key(|given| given.answer.answered_at);
+    for given in answers {
+        // A message without a time stays with the one before it.
+        let place = talk.iter().position(|said| {
+            let at = said.at.as_deref().and_then(|at| at.parse().ok());
+            at.is_some_and(|at: UtcTimestamp| at > given.answer.answered_at)
+        });
+        talk.insert(place.unwrap_or(talk.len()), answer(given));
+    }
+    talk.split_off(talk.len().saturating_sub(MESSAGES))
 }
 
 /// gwt's own cards carry the effect in the option: "Keep — ratify it".
@@ -288,11 +349,6 @@ impl MobileProjectView {
         if view.project_key != project.as_str() {
             return None;
         }
-        let messages: Vec<_> = view
-            .conversation
-            .iter()
-            .flat_map(|page| page.older_messages.iter().chain(&page.latest.messages))
-            .collect();
         Some(Self {
             pm: match &view.pm_limit {
                 Some(limit) => MobilePm::Limit {
@@ -301,9 +357,8 @@ impl MobileProjectView {
                 None if view.pm_window_id.is_some() => MobilePm::Ready,
                 None => MobilePm::Stopped,
             },
-            messages: messages[messages.len().saturating_sub(MESSAGES)..]
-                .iter()
-                .map(|said| message(said))
+            messages: talk(view)
+                .into_iter()
                 .chain(
                     view.held
                         .iter()
@@ -312,6 +367,7 @@ impl MobileProjectView {
                             id: held.id.clone(),
                             pm: false,
                             text: shortened(&held.text),
+                            about: None,
                             at: Some(held.at.clone()),
                             waits: true,
                         }),
@@ -329,6 +385,14 @@ impl MobileProjectView {
                     window: task.window_id.clone(),
                 })
                 .collect(),
+            pm_window: view.pm_window_id.clone(),
+            pm_asks: match (&view.pm_hold, &view.pm_window_id) {
+                (Some(PmHold::Asking { detail }), Some(window)) => Some(MobilePmAsks {
+                    window: window.clone(),
+                    detail: detail.as_deref().map(shortened),
+                }),
+                _ => None,
+            },
         })
     }
 }
@@ -469,6 +533,45 @@ mod tests {
         let ids: Vec<_> = seen.messages.iter().map(|said| said.id.as_str()).collect();
         assert_eq!(ids, ["h1"], "what is not sent waits for nobody");
         assert!(seen.messages[0].waits && !seen.messages[0].pm);
+    }
+
+    #[test]
+    fn a_pm_that_asks_in_its_terminal_says_where_and_the_answers_stay() {
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let mut view = view(Vec::new());
+        assert_eq!(
+            MobileProjectView::new(&project, &view, &[])
+                .unwrap()
+                .pm_asks,
+            None
+        );
+        view.pm_window_id = Some("a::pm".into());
+        view.pm_hold = Some(PmHold::Asking {
+            detail: Some("Approval needed".into()),
+        });
+        let given = |id: &str, by: &str, at: &str| {
+            json!({"id": id, "question": "Which name?", "issue": 19,
+                "answer": {"text": "2. Rename", "by": by, "answered_at": at}})
+        };
+        view.answered = serde_json::from_value(json!([
+            given("late", "user", "2026-12-26T09:00:00Z"),
+            given("pm", "pm", "2026-12-26T08:30:00Z"),
+            given("early", "user", "2026-12-26T08:00:00Z"),
+        ]))
+        .unwrap();
+        let seen =
+            serde_json::to_value(MobileProjectView::new(&project, &view, &[]).unwrap()).unwrap();
+        assert_eq!(
+            seen["pm_asks"],
+            json!({"window": "a::pm", "detail": "Approval needed"})
+        );
+        assert_eq!(
+            seen["messages"],
+            json!([
+                {"id": "answer:early", "pm": false, "text": "Rename", "about": "Which name?", "at": "2026-12-26T08:00:00Z"},
+                {"id": "answer:late", "pm": false, "text": "Rename", "about": "Which name?", "at": "2026-12-26T09:00:00Z"},
+            ])
+        );
     }
 
     #[test]
