@@ -560,8 +560,9 @@ mod tests {
     use gwt_terminal::Pane;
 
     use super::{
-        report_interval, spawn_output_thread, spawn_status_thread, OutputHandoff, OutputWaiting,
-        PaneRuntimeEvent, OUTPUT_REPORT_INTERVAL, REDRAW_REPORT_INTERVAL,
+        report_interval, spawn_output_thread, spawn_status_thread, until_moment,
+        until_shared_moment, OutputHandoff, OutputWaiting, PaneRuntimeEvent,
+        OUTPUT_REPORT_INTERVAL, REDRAW_REPORT_INTERVAL,
     };
 
     #[test]
