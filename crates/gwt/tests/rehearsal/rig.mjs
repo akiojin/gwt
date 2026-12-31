@@ -155,7 +155,8 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     },
     // Update to this very build under the next version number, as the person
     // does it on the screen. Answers what gwt said a restart would interrupt.
-    async update() {
+    // `gone` runs once the old gwt has ended, and before the new one is there.
+    async update(gone = () => {}) {
       rig.startedAgain = true;
       const version = updates.offer();
       const found = await rig.ask({ kind: "check_for_updates" }, "update_check_result", 60_000);
@@ -166,6 +167,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
       rmSync(at("url"), { force: true });
       rig.send({ kind: "apply_update_restart_now" });
       await Promise.race([rig.gwt.over, sleep(60_000).then(() => { throw new Error("gwt did not leave for the update"); })]);
+      gone();
       await rig.arrives(() => false);
       return impact;
     },

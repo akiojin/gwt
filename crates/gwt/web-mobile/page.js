@@ -135,7 +135,10 @@ async function ask(link, connection) {
   // The person put the page away again, and the next look asks anew.
   if (link.asked !== asked || link.connection !== connection) return;
   learnt(link, isThere);
-  if (isThere) return link.away || tell(link, false);
+  if (isThere) {
+    link.tried = false;
+    return link.away || tell(link, false);
+  }
   if (document.visibilityState !== "visible") return;
   // One that is made anew from the list need not wait for its minute.
   if (link !== shown) link.connectedAt = 0;
@@ -234,8 +237,10 @@ function away(is, link = shown) {
 function since(link) {
   link.since = Date.now();
   clearTimeout(link.telling);
-  tell(link, false);
-  if (link.away) link.telling = setTimeout(() => tell(link, true), GRACE_MS);
+  // Who just tried to send something knows already.
+  tell(link, Boolean(link.away && link.tried));
+  link.tried = false;
+  if (link.away && !link.told) link.telling = setTimeout(() => tell(link, true), GRACE_MS);
 }
 
 function tell(link, isAway) {
@@ -944,7 +949,10 @@ function present(link, connection, TerminalScreen) {
     root.replaceChildren(project.node);
     link.view = new TerminalScreen(project.terminal, connection, element, words, atDesk);
     link.view.away = link.away;
-    link.view.refused = () => (link.away || link.asked) && tell(link, true);
+    link.view.refused = isLost => {
+      link.tried ||= Boolean(isLost);
+      if (isLost || link.away || link.asked) tell(link, true);
+    };
     link.view.isUnsure = () => Boolean(link.asked);
     link.view.pmOf = () => project.pmWindows();
     project.head.append(link.view.choose);
@@ -1263,7 +1271,11 @@ applyTheme();
 // Never inside another site's page, where a tap could be steered.
 if (window.top === window.self) {
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") return together.rest();
+    if (document.visibilityState !== "visible") {
+      // What is typed now must not arrive when they look the next time.
+      if (shown) learnt(shown, false);
+      return together.rest();
+    }
     lookedAt = Date.now();
     // Its last screens stay as long as after any other loss, from now on.
     if (shown?.away) since(shown);
