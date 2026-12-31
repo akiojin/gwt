@@ -524,6 +524,12 @@ pub enum FrontendEvent {
     ReapOrphanDaemon {
         observation_token: String,
     },
+    /// project-list-screen FR-018: take a closed project off the list, or put
+    /// it back. Nothing of the project is deleted.
+    SetClosedProjectListed {
+        project_key: String,
+        listed: bool,
+    },
     FrontendReady,
     /// frontend-protocol FR-089: the screens of these terminals, and nothing
     /// else of the project. Replies with [`BackendEvent::TerminalSnapshot`].

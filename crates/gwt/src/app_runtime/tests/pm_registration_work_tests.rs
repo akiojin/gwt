@@ -3328,4 +3328,16 @@ fn assert_pm_cold_restore_cache(ensure_before_queue: bool, supersede_before_comp
         !supersede_before_completion,
         "the completion broadcast must already identify the restored PM"
     );
+    // The page heard before that no PM runs, and nothing else tells it that one does.
+    assert_eq!(
+        events.iter().any(|event| matches!(
+            &event.event,
+            BackendEvent::PmStatus {
+                is_running: true,
+                ..
+            }
+        )),
+        !supersede_before_completion,
+        "the page hears that the restored PM runs"
+    );
 }
