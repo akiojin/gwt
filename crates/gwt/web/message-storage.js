@@ -3,8 +3,9 @@
 // on GitHub Discussions, where others can read it.
 import { mountIsland } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
-const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
+const NOT_CONNECTED = say`Not connected to gwt. Try again once the connection is back.`;
 const NOT_SHARED = { enabled: false, category: "General", unsent: 0, refused: 0, elsewhere: 0 };
 
 // - send(message): forward a frontend event over the WebSocket bridge.

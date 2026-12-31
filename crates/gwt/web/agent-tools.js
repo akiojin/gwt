@@ -3,6 +3,7 @@
 // Codex (Agent Backends). Both are to be retired (custom-agents-removal and
 // agent-backends-removal), so all this page knows of them is here.
 import { createUiStateStore } from "./ui-state-store.js";
+import { say, said } from "./say.js";
 
 // Their views on that screen.
 export const AGENT_TOOL_VIEWS = ["custom-agents", "agent-backends"];
@@ -37,14 +38,14 @@ export function createAgentTools({ send, confirm, scheduleFrame }) {
     const current = customAgentsModel.read().catalog.agents.find(agent => agent.id === draft.id);
     editCustomAgent(null);
     if (!current) {
-      setSettingsStatus("Custom agent is no longer available.", "error");
+      setSettingsStatus(say`Custom agent is no longer available.`, "error");
       return;
     }
-    setSettingsStatus("Saving custom agent…", "info");
+    setSettingsStatus(say`Saving custom agent…`, "info");
     send({ kind: "update_custom_agent", agent: { ...current, env: draft.env } });
   }
   async function deleteCustomAgent(id) {
-    if (await confirm(`Delete "${id}"?\nThe tool itself stays on this computer.`, { title: "Delete this agent", action: "Delete" })) send({ kind: "delete_custom_agent", agent_id: id });
+    if (await confirm(say`Delete "${id}"?\nThe tool itself stays on this computer.`, { title: say`Delete this agent`, action: say`Delete` })) send({ kind: "delete_custom_agent", agent_id: id });
   }
 
   function applyAgentBackendsReceiveEvent(event) {
@@ -61,14 +62,14 @@ export function createAgentTools({ send, confirm, scheduleFrame }) {
         else profiles.push(event.profile);
         return { ...state, backends: { ...state.backends, [key]: profiles } };
       });
-      setSettingsStatus(`Saved backend "${event.profile.id}" for ${key}.`, "success");
+      setSettingsStatus(say`Saved backend "${event.profile.id}" for ${key}.`, "success");
     } else if (event.kind === "agent_backend_deleted" && key && event.id) {
       agentBackendsModel.update(state => ({ ...state, backends: { ...state.backends,
         [key]: (state.backends[key] || []).filter(profile => profile.id !== event.id),
       } }));
-      setSettingsStatus(`Deleted backend "${event.id}" for ${key}.`, "success");
+      setSettingsStatus(say`Deleted backend "${event.id}" for ${key}.`, "success");
     } else if (event.kind === "agent_backend_error") {
-      setSettingsStatus(event.message || "Agent backend error.", "error");
+      setSettingsStatus(said(event.message) || say`Agent backend error.`, "error");
     }
   }
 
@@ -86,17 +87,17 @@ export function createAgentTools({ send, confirm, scheduleFrame }) {
             else agents.push(event.agent);
           }
           return { ...state, catalog: { ...state.catalog, agents, loading: false },
-            statusMessage: `Saved custom agent "${event.agent ? event.agent.id : "?"}".`, statusKind: "success" };
+            statusMessage: say`Saved custom agent "${event.agent ? event.agent.id : "?"}".`, statusKind: "success" };
         }
         case "custom_agent_deleted":
           return { ...state, catalog: { ...state.catalog,
               agents: state.catalog.agents.filter(agent => agent.id !== event.agent_id) },
-            statusMessage: `Deleted custom agent "${event.agent_id}".`, statusKind: "success" };
+            statusMessage: say`Deleted custom agent "${event.agent_id}".`, statusKind: "success" };
         case "custom_agent_error":
           return { ...state, catalog: { ...state.catalog, loading: false, loaded: true },
-            statusMessage: `Error [${event.code}]: ${event.message}`, statusKind: "error" };
+            statusMessage: say`Error [${event.code}]: ${said(event.message)}`, statusKind: "error" };
         case "backend_connection_result":
-          return { ...state, statusMessage: `/v1/models returned ${event.models.length} model(s).`, statusKind: "success" };
+          return { ...state, statusMessage: say`/v1/models returned ${event.models.length} model(s).`, statusKind: "success" };
         default: return state;
       }
     });

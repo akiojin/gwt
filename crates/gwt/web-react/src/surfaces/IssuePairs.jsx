@@ -2,6 +2,7 @@ import { IssueAction, IssueMenu } from "../components/IssueActions.jsx";
 import { explainedProps } from "../components/explained.js";
 import { BorrowedTerminal } from "../hosts/TerminalHost.jsx";
 import { StopTask } from "./IssueDetail.jsx";
+import { say } from "../../../web/say.js";
 
 // "Terminals side by side": every agent at work, with an Issue or without one, as its header over
 // the terminal that takes input. The window decides which issues are shown and
@@ -9,22 +10,24 @@ import { StopTask } from "./IssueDetail.jsx";
 function Pair({ pair, current, actions }) {
   const { number, windowId, role, badge, elapsed, output, terminal } = pair;
   const run = action => actions.run(number, action);
-  const of = number === null ? pair.title : `task #${number}`;
-  const size = pair.expanded ? "Shrink" : "Expand";
+  const size = pair.expanded ? say`Shrink` : say`Expand`;
+  const sizeOf = number === null
+    ? pair.expanded ? say`Shrink the agent pane for ${pair.title}` : say`Expand the agent pane for ${pair.title}`
+    : pair.expanded ? say`Shrink the agent pane for task #${number}` : say`Expand the agent pane for task #${number}`;
   return (
     <div className={`issue-split-pair${current ? " selected" : ""}${terminal ? "" : " is-in-agents"}`} role="listitem"
       data-issue-number={number} data-window-id={windowId} data-size={pair.expanded ? "expanded" : "normal"} aria-current={current ? "true" : undefined}>
       <div className="issue-split-header" onClick={event => { if (!event.target.closest(".knowledge-row-actions")) actions.open(number, windowId); }}>
         <div className="issue-split-title-wrap">
           <div className="issue-split-title">{pair.title}</div>
-          <div className="issue-split-number">{[number === null ? "One-off task" : `#${number}`, role].filter(Boolean).join(" · ")}</div>
+          <div className="issue-split-number">{[number === null ? say`One-off task` : `#${number}`, role].filter(Boolean).join(" · ")}</div>
         </div>
         <span className="knowledge-row-badge" data-tone={badge.tone} data-state-key={badge.key} {...explainedProps(badge.explained, { focusable: true })}>{badge.label}</span>
-        <span className="issue-split-elapsed" title={elapsed ? `${badge.label} for ${elapsed}` : ""}>{elapsed}</span>
-        <div className="knowledge-row-actions" role="group" aria-label={number === null ? `Actions of ${of}` : `Task #${number} actions`}>
+        <span className="issue-split-elapsed" title={elapsed ? say`${badge.label} for ${elapsed}` : ""}>{elapsed}</span>
+        <div className="knowledge-row-actions" role="group" aria-label={number === null ? say`Actions of ${pair.title}` : say`Task #${number} actions`}>
           {pair.actions.map(action => <IssueAction key={action.id} action={action} onRun={run} />)}
           <button type="button" className="wizard-button is-compact knowledge-row-action" data-action="toggle-pair-size" aria-expanded={pair.expanded}
-            aria-label={`${size} the agent pane for ${of}`} onClick={() => actions.resize(windowId, !pair.expanded)}>{size}</button>
+            aria-label={sizeOf} onClick={() => actions.resize(windowId, !pair.expanded)}>{size}</button>
           {pair.overflow.length ? <IssueMenu number={number} actions={pair.overflow} onRun={run} /> : null}
         </div>
       </div>
@@ -33,7 +36,7 @@ function Pair({ pair, current, actions }) {
       {/* One place takes input. An agent with a window of its own shows only its state here. */}
       {terminal
         ? <div className="issue-split-terminal"><BorrowedTerminal key={terminal.key} id={windowId} open={actions.openTerminal} /></div>
-        : <div className="issue-split-placeholder">Shown in its own window. Input goes there.</div>}
+        : <div className="issue-split-placeholder">{say`Shown in its own window. Input goes there.`}</div>}
     </div>
   );
 }
@@ -41,10 +44,10 @@ function Pair({ pair, current, actions }) {
 // Which terminals stand side by side: every one there is, the shown ones pressed.
 function Choices({ choices, actions }) {
   return (
-    <div className="issue-split-choices" role="group" aria-label="Terminals to show, up to 4">
+    <div className="issue-split-choices" role="group" aria-label={say`Terminals to show, up to 4`}>
       {choices.map(({ id, number, title, role, on }) => (
         <button key={id} type="button" className="issue-split-choice" data-pair-choice={id} aria-pressed={on} title={title} onClick={() => actions.choose(id)}>
-          <b>{number === null ? "One-off" : `#${number}`}</b> <span>{number === null || !role ? title : `${role} · ${title}`}</span>
+          <b>{number === null ? say`One-off` : `#${number}`}</b> <span>{number === null || !role ? title : `${role} · ${title}`}</span>
         </button>
       ))}
     </div>
@@ -52,7 +55,7 @@ function Choices({ choices, actions }) {
 }
 
 export function IssuePairs({ pairs, choices, selected, actions }) {
-  if (!pairs.length) return <div className="knowledge-empty">No running agents to show side by side</div>;
+  if (!pairs.length) return <div className="knowledge-empty">{say`No running agents to show side by side`}</div>;
   const list = pairs.map(pair => <Pair key={pair.windowId} pair={pair} current={pair.number !== null && pair.number === selected} actions={actions} />);
   return <>{choices?.length ? <Choices choices={choices} actions={actions} /> : null}{list}</>;
 }

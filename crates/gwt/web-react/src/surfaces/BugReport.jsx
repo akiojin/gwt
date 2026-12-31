@@ -4,6 +4,7 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
+import { say, said } from "../../../web/say.js";
 
 // The "Report a gwt bug" sheet (SPEC bug-report-sheet). The host decides what can
 // be sent; this only draws the public text it was given.
@@ -11,55 +12,55 @@ const selectState = state => state;
 
 // Every string this sheet shows.
 const COPY = {
-  title: "Report a gwt bug",
-  tabs: { new: "New report", history: "History" },
-  what: "What happened",
-  placeholder: "What you did, and what happened",
-  goesTo: "What gets sent",
-  destination: "It goes to the developers of gwt as an issue on GitHub (akiojin/gwt). Anyone can read it there.",
-  empty: "Nothing yet. What you write above appears here exactly as it will be sent.",
-  headline: "Title",
-  error: "Error",
-  about: "About gwt",
+  title: say`Report a gwt bug`,
+  tabs: { new: say`New report`, history: say`History` },
+  what: say`What happened`,
+  placeholder: say`What you did, and what happened`,
+  goesTo: say`What gets sent`,
+  destination: say`It goes to the developers of gwt as an issue on GitHub (akiojin/gwt). Anyone can read it there.`,
+  empty: say`Nothing yet. What you write above appears here exactly as it will be sent.`,
+  headline: say`Title`,
+  error: say`Error`,
+  about: say`About gwt`,
   environment: preview => `gwt ${preview.gwt_version}, ${preview.os}`,
-  includeError: "Include the last error gwt recorded",
-  removed: items => `Hidden before sending: ${items.join(", ")}.`,
-  unreadable: percent => `${percent}% of the text is hidden. The developers may not be able to read it.`,
-  names: "gwt hides the name of this project. It cannot recognize other names, so check that no other project or person is named above.",
-  exact: "Show the exact text",
-  only: "Only the text above is sent, with a random report number so that gwt can find it again. Conversations, files and logs are not. If someone has already reported the same thing, yours is added to that issue as a comment.",
-  changed: "The text changed since you read it, so nothing was sent. Check it again.",
-  cancel: "Cancel",
-  close: "Close",
-  send: "Send this report",
-  sending: "Sending…",
-  automaticTitle: "Automatic reports",
-  automaticState: on => (on == null ? "gwt could not read whether \"Work without asking\" is on in this project." : on ? "\"Work without asking\" is on in this project now." : "\"Work without asking\" is off in this project now."),
-  loading: "Loading reports…",
-  none: "No reports yet.",
-  author: { user: "You", agent: "Agent", automatic: "Automatic" },
+  includeError: say`Include the last error gwt recorded`,
+  removed: items => say`Hidden before sending: ${items.map(said).reduce((all, item) => say`${all}, ${item}`)}.`,
+  unreadable: percent => say`${percent}% of the text is hidden. The developers may not be able to read it.`,
+  names: say`gwt hides the name of this project. It cannot recognize other names, so check that no other project or person is named above.`,
+  exact: say`Show the exact text`,
+  only: say`Only the text above is sent, with a random report number so that gwt can find it again. Conversations, files and logs are not. If someone has already reported the same thing, yours is added to that issue as a comment.`,
+  changed: say`The text changed since you read it, so nothing was sent. Check it again.`,
+  cancel: say`Cancel`,
+  close: say`Close`,
+  send: say`Send this report`,
+  sending: say`Sending…`,
+  automaticTitle: say`Automatic reports`,
+  automaticState: on => (on == null ? say`gwt could not read whether "Work without asking" is on in this project.` : on ? say`"Work without asking" is on in this project now.` : say`"Work without asking" is off in this project now.`),
+  loading: say`Loading reports…`,
+  none: say`No reports yet.`,
+  author: { user: say`You`, agent: say`Agent`, automatic: say`Automatic` },
   authorTitle: {
-    user: "You wrote and sent this report here.",
-    agent: "An agent wrote this report. It is sent only after you approve it.",
-    automatic: "This report was sent without asking you.",
+    user: say`You wrote and sent this report here.`,
+    agent: say`An agent wrote this report. It is sent only after you approve it.`,
+    automatic: say`This report was sent without asking you.`,
   },
-  state: { sent: "Sent", sending: "Sending", not_sent: "Not sent", kept: "Kept here", waiting: "Waits for your answer", uncertain: "Arrival unknown" },
-  why: { kept: "You chose not to send it.", waiting: "Answer it in Needs you." },
-  issue: number => `Open #${number}`,
-  check: "Check whether it arrived",
-  checking: "Checking…",
-  follow: "See what became of it",
-  followAgain: "Check again",
+  state: { sent: say`Sent`, sending: say`Sending`, not_sent: say`Not sent`, kept: say`Kept here`, waiting: say`Waits for your answer`, uncertain: say`Arrival unknown` },
+  why: { kept: say`You chose not to send it.`, waiting: say`Answer it in Needs you.` },
+  issue: number => say`Open #${number}`,
+  check: say`Check whether it arrived`,
+  checking: say`Checking…`,
+  follow: say`See what became of it`,
+  followAgain: say`Check again`,
   outcome: {
-    open: () => "It is open on GitHub. The developers have not taken it up yet.",
-    working: ({ owner }) => `The developers work on it in #${owner}.`,
-    finished: ({ owner }) => `The work in #${owner} is done and waits for a release.`,
-    released: ({ version, installed }) => `gwt ${version} has a change for it. ${installed ? "You already have that version." : "Update gwt to get it."}`,
-    closed: () => "It was closed on GitHub, and no release is recorded for it.",
+    open: () => say`It is open on GitHub. The developers have not taken it up yet.`,
+    working: ({ owner }) => say`The developers work on it in #${owner}.`,
+    finished: ({ owner }) => say`The work in #${owner} is done and waits for a release.`,
+    released: ({ version, installed }) => `${say`gwt ${version} has a change for it.`} ${installed ? say`You already have that version.` : say`Update gwt to get it.`}`,
+    closed: () => say`It was closed on GitHub, and no release is recorded for it.`,
   },
-  checkedAt: time => `Checked ${time}`,
-  sendAgain: "Send again",
-  reading: "Reading the report…",
+  checkedAt: time => say`Checked ${time}`,
+  sendAgain: say`Send again`,
+  reading: say`Reading the report…`,
 };
 
 const ICONS = {
@@ -78,7 +79,7 @@ function Icon({ name }) {
 
 // The whole Issue, character for character: its title, then its body.
 function ExactText({ text }) {
-  return <pre className="bug-report__exact" tabIndex={0} aria-label="Exact text on GitHub">{`${text.title}\n\n${text.body}`}</pre>;
+  return <pre className="bug-report__exact" tabIndex={0} aria-label={say`Exact text on GitHub`}>{`${text.title}\n\n${text.body}`}</pre>;
 }
 
 // What gwt took out reads as a mark in the text, not as the person's words.
@@ -108,7 +109,7 @@ function NewReport({ state, actions, what }) {
   return (
     <>
       {context ? (
-        <div className="bug-report__notice" data-tone="error"><Icon name="not_sent" /><span>{context.title ? <strong>{context.title}</strong> : null}{context.message}</span></div>
+        <div className="bug-report__notice" data-tone="error"><Icon name="not_sent" /><span>{context.title ? <strong>{context.title}</strong> : null}{said(context.message)}</span></div>
       ) : null}
       <label className="bug-report__field">
         <span>{COPY.what}</span>
@@ -152,7 +153,7 @@ function Outcome({ report, busy, actions }) {
 
 function Report({ report, detail, busy, actions }) {
   const open = detail?.id === report.id;
-  const reason = report.reason || COPY.why[report.state];
+  const reason = said(report.reason) || COPY.why[report.state];
   const id = `bug-report-${report.id}`;
   return (
     <li className="bug-report__row" data-report={report.id} data-state={report.state}>
@@ -188,7 +189,7 @@ function History({ state, actions }) {
     <>
       <section className="bug-report__automatic" aria-labelledby="bug-report-automatic">
         <h3 id="bug-report-automatic">{COPY.automaticTitle}</h3>
-        <p className="bug-report__meta"><strong>Work without asking.</strong> {state.note}</p>
+        <p className="bug-report__meta"><strong>{say`Work without asking.`}</strong> {state.note}</p>
         <p className="bug-report__meta" data-bug-automatic>{COPY.automaticState(state.automatic)}</p>
       </section>
       {!reports ? <p className="bug-report__meta" role="status">{COPY.loading}</p>
@@ -219,7 +220,7 @@ export function BugReport({ store, actions }) {
         <div className="modal-shell bug-report" role="dialog" aria-modal="true" aria-labelledby="bug-report-title" tabIndex={-1} ref={dialog}>
           <header className="bug-report__head">
             <h2 id="bug-report-title">{COPY.title}</h2>
-            <div className="settings-segment bug-report__tabs" role="group" aria-label="View" ref={tabs}>
+            <div className="settings-segment bug-report__tabs" role="group" aria-label={say`View##which list is shown`} ref={tabs}>
               <button type="button" aria-pressed={isNew} onClick={actions.showNew}>{COPY.tabs.new}</button>
               <button type="button" aria-pressed={!isNew} onClick={actions.showHistory}>{COPY.tabs.history}{state.reports?.length ? <span className="bug-report__count">{state.reports.length}</span> : null}</button>
             </div>

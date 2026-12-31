@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
+import { say } from "./say.js";
 
 const unknownActivity = () => ({ snapshot: null, agents: [], byIssue: {}, count: null, issueCount: 0, pmCount: 0 });
 
@@ -106,7 +107,7 @@ export function createAgentSwitchModel(projectKey) {
       const acknowledged = receipt && (state.pending.kind === "request" || switchTerminal(receipt.stage) || ["stopping_current", "launching_next", "returned", "resuming"].includes(receipt.stage));
       return { snapshot, intents, pending: acknowledged || absent ? null : state.pending, error: null,
         disconnected: !absent && state.pending && !acknowledged ? state.disconnected : false,
-        notice: absent ? { member_id: absentMember, message: "No saved request was observed. Request again to recheck the current member." } : state.notice };
+        notice: absent ? { member_id: absentMember, message: say`No saved request was observed. Request again to recheck the current member.` } : state.notice };
     });
   }
   function applyAgentSwitchError(event) {
@@ -224,8 +225,8 @@ export function selectWorksTelemetry({ sessions = [], projectRoot, agents = [], 
     const current = work?.works?.find(ownsSession) ?? work;
     const recorded = current?.agents?.find(member => member.session_id === agent.session_id);
     const diagnosis = current?.execution_diagnosis;
-    const verification = { passed: "Passed", failed: "Failed", missing: "Not run", running: "Running",
-      waiting: "Waiting", admission_waiting: "Waiting", stale_fingerprint: "Stale evidence", wrong_session: "Unavailable" }[diagnosis?.verification_state] ?? null;
+    const verification = { passed: say`Passed`, failed: say`Failed`, missing: say`Not run`, running: say`Running`,
+      waiting: say`Waiting`, admission_waiting: say`Waiting`, stale_fingerprint: say`Stale evidence`, wrong_session: say`Unavailable` }[diagnosis?.verification_state] ?? null;
     by_window[agent.window_id] = {
       input_tokens: usage?.input_tokens ?? null,
       cache_tokens: usage ? cache(usage.provider, usage.cache_read_tokens, usage.cache_creation_tokens) : null,

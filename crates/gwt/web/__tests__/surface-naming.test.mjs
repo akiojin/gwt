@@ -34,7 +34,7 @@ function presetRoleLabels() {
   const close = appSource.indexOf("};", open);
   const body = appSource.slice(open + 1, close);
   const labels = {};
-  for (const match of body.matchAll(/([a-z_]+):\s*"([^"]*)"/g)) {
+  for (const match of body.matchAll(/([a-z_]+):\s*(?:"|say`)([^"`]*)["`]/g)) {
     labels[match[1]] = match[2];
   }
   return labels;

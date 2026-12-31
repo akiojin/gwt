@@ -41,9 +41,10 @@ function javascriptCopy(source, path) {
   return violations;
 }
 
+// Another language is only in words/, which say.js looks up by the English one.
 test('GUI JavaScript and HTML fixed copy stays English', () => {
   const violations = [];
-  for (const file of filesUnder(webRoot).filter(path => /\.(js|html)$/.test(path))) {
+  for (const file of filesUnder(webRoot).filter(path => /\.(js|html)$/.test(path) && !relative(webRoot, path).startsWith('words/'))) {
     const path = relative(webRoot, file);
     const source = readFileSync(file, 'utf8');
     if (file.endsWith('.js')) violations.push(...javascriptCopy(source, path));
@@ -64,7 +65,7 @@ test('GUI JavaScript and HTML fixed copy stays English', () => {
       visit(document);
     }
   }
-  assert.deepEqual(violations, [], 'Fixed GUI copy must be English; PM/Issue/Board content remains authored data.');
+  assert.deepEqual(violations, [], 'Fixed GUI copy must be English, and its translation in web/words/; PM/Issue/Board content remains authored data.');
 });
 
 function rustCopy(source, path) {

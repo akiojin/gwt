@@ -3,6 +3,7 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 import { createUiStateStore } from "./ui-state-store.js";
 import { dateAndClock, dateOf } from "./time-format.js";
 import { shownPath } from "./home-path.js";
+import { say, said } from "./say.js";
 
 // Work that belongs to no Issue, under the Issue list: which work there is, and
 // what is said about it. React draws it (`IssueOther.jsx`).
@@ -34,8 +35,8 @@ export function createActiveWorkProjectionModel() {
           .map(item => ({ id: item.id, label: compactText(item.work_summary || item.title || item.branch, item.id),
             reason: item.attention.reason })) : null;
       return { projection: { ...derived, attentionSummary: { count: items?.length ?? null, items: items || [],
-        summary: items ? [`Work needing attention ${items.length}`,
-          ...items.map(item => `${item.label}: ${item.reason}`)].join("\n") : "" } } };
+        summary: items ? [say`Work needing attention ${items.length}`,
+          ...items.map(item => `${item.label}: ${said(item.reason)}`)].join("\n") : "" } } };
     });
   }
   return { model, applyActiveWorkProjectionReceiveEvent };
@@ -52,15 +53,15 @@ function compactText(value, fallback = "") {
 export function formatLifecycleStateLabel(state) {
   switch (String(state || "active").toLowerCase()) {
     case "active":
-      return "Active";
+      return say`Active`;
     case "paused":
-      return "Paused";
+      return say`Paused`;
     case "done":
-      return "Done";
+      return say`Done`;
     case "discarded":
-      return "Discarded";
+      return say`Discarded`;
     default:
-      return "Active";
+      return say`Active`;
   }
 }
 
@@ -72,10 +73,10 @@ function explicitAttentionReason(item) {
   const blocked = compactText(item?.blocked_reason);
   if (blocked) return blocked;
   if (String(item?.status_category || "").toLowerCase() === "blocked") {
-    return compactText(item?.next_action || item?.status_text, "Resolve blocker");
+    return compactText(item?.next_action || item?.status_text, say`Resolve blocker`);
   }
   if (Number(item?.blocked_agents) > 0) {
-    return compactText(item?.next_action || item?.status_text, "Resolve blocker");
+    return compactText(item?.next_action || item?.status_text, say`Resolve blocker`);
   }
   // The status text is often the title of the work ("Fix login error"), so its
   // words say nothing about whether the work waits for a person.
@@ -111,16 +112,16 @@ function deriveWorkspaceAttention(item) {
   ) {
     return {
       lane: "closed",
-      label: "Closed",
-      reason: item?.done_equivalent ? "Merged with no updates" : formatLifecycleStateLabel(lifecycle),
+      label: say`Closed`,
+      reason: item?.done_equivalent ? say`Merged with no updates` : formatLifecycleStateLabel(lifecycle),
     };
   }
   if (item?.remote_only) {
-    return { lane: "remote", label: "Remote", reason: "" };
+    return { lane: "remote", label: say`Remote`, reason: "" };
   }
   const reason = explicitAttentionReason(item);
   if (reason) {
-    return { lane: "needs_attention", label: "Needs Attention", reason };
+    return { lane: "needs_attention", label: say`Needs Attention`, reason };
   }
   if (
     Number(item?.active_agents) > 0 ||
@@ -128,11 +129,11 @@ function deriveWorkspaceAttention(item) {
     status === "running" ||
     lifecycle === "active"
   ) {
-    return { lane: "running", label: "Running", reason: compactText(item?.status_text) };
+    return { lane: "running", label: say`Running`, reason: compactText(item?.status_text) };
   }
   return {
     lane: "paused",
-    label: "Paused",
+    label: say`Paused`,
     reason: compactText(item?.next_action),
   };
 }
@@ -207,54 +208,54 @@ const EVENTS_SHOWN = 5;
 
 function statusLabel(value) {
   const raw = String(value || "idle").toLowerCase();
-  if (raw === "blocked") return "Blocked";
-  if (raw === "active" || raw === "running") return "Active";
-  if (raw === "done" || raw === "completed" || raw === "closed") return "Done";
-  if (raw === "archived") return "Archived";
-  return "Idle";
+  if (raw === "blocked") return say`Blocked`;
+  if (raw === "active" || raw === "running") return say`Active`;
+  if (raw === "done" || raw === "completed" || raw === "closed") return say`Done`;
+  if (raw === "archived") return say`Archived`;
+  return say`Idle`;
 }
 
 function cleanupCandidateLabel(candidate) {
   return candidate?.reason === "no_changes"
-    ? "No changes — safe to delete"
-    : "Merged — safe to delete";
+    ? say`No changes — safe to delete`
+    : say`Merged — safe to delete`;
 }
 
 function cleanupBlockedLabel(workspace) {
   if (workspace?.cleanup_candidate?.reason === "no_changes") {
-    return "No changes — cleanup unavailable";
+    return say`No changes — cleanup unavailable`;
   }
   return workspace?.merged_into_base
-    ? "Merged — cleanup unavailable"
-    : "Cleanup unavailable";
+    ? say`Merged — cleanup unavailable`
+    : say`Cleanup unavailable`;
 }
 
 // Why a piece of work cannot be closed now, from gwt's code for it.
 export function closeBlockedText(reason) {
   return reason === "remote_environment_unknown"
-    ? "gwt cannot tell whether an agent on another computer still works on it."
-    : "An agent still works on it. Stop the agent first.";
+    ? say`gwt cannot tell whether an agent on another computer still works on it.`
+    : say`An agent still works on it. Stop the agent first.`;
 }
 
 export function cleanupBlockedTitle(reason) {
   return reason === "live_process"
-    ? "Clean Up unavailable while a process is still using this worktree."
-    : "Clean Up unavailable while an agent is still using this worktree.";
+    ? say`Clean Up unavailable while a process is still using this worktree.`
+    : say`Clean Up unavailable while an agent is still using this worktree.`;
 }
 
 function formatLifecycleStageLabel(stage) {
   const normalized = String(stage || "").toLowerCase();
   switch (normalized) {
     case "planning":
-      return "Planning";
+      return say`Planning`;
     case "active":
-      return "Active";
+      return say`Active`;
     case "in_review":
-      return "In Review";
+      return say`In Review`;
     case "done":
-      return "Done";
+      return say`Done`;
     case "archived":
-      return "Archived";
+      return say`Archived`;
     default:
       return normalized
         ? normalized
@@ -275,13 +276,13 @@ function compactPath(value) {
   return `${parts[parts.length - 3]}/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
-function workspaceTitle(entry) {
+function workspaceTitle(entry, unnamed = say`Work`) {
   // SPEC-3075 FR-001: the row label is the Work *purpose* (identity), sourced
   // from the recorded title and then the owner. `intent` (current focus) and
   // `summary` (the demoted Board-body status snapshot) are *status*, never the
   // label — otherwise the list reads as status reports ("Deployed PR #3007")
   // instead of "what is this Work about".
-  return compactText(entry?.title || entry?.owner, "Work");
+  return compactText(entry?.title || entry?.owner, unnamed);
 }
 
 function isIdentifierLikeTitle(text) {
@@ -322,7 +323,7 @@ function eventTitle(event) {
     const title = compactText(candidate);
     if (title && title !== boardEntryId) return title;
   }
-  return "Work event";
+  return say`Work event`;
 }
 
 function containersFor(entry) {
@@ -407,7 +408,7 @@ function normalizeWorkspaceItem(item, fallback = {}) {
     item?.id ||
     item?.workspace_id ||
     fallback.id ||
-    `workspace-${workspaceTitle(item).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+    `workspace-${workspaceTitle(item, "work").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
   return {
     id,
     title: workspaceTitle(item),
@@ -606,7 +607,7 @@ function remoteStartWorkItems(branches, existingWorkspaces) {
 
 function executionDiagnosisLabel(value) {
   const text = compactText(value).replaceAll("_", " ");
-  return text ? `${text[0].toUpperCase()}${text.slice(1)}` : "";
+  return text ? said(`${text[0].toUpperCase()}${text.slice(1)}`) : "";
 }
 
 function boardDiagnosticRefs(workspace) {
@@ -624,19 +625,19 @@ function hookHealthStatus(health) {
 function hookHealthStatusLabel(value) {
   switch (hookHealthStatus({ status: value })) {
     case "ready":
-      return "Ready";
+      return say`Ready`;
     case "needs_attention":
-      return "Needs attention";
+      return say`Needs attention`;
     case "self_healed":
-      return "Self healed";
+      return say`Self healed`;
     case "degraded":
-      return "Degraded";
+      return say`Degraded`;
     case "inactive":
-      return "Inactive";
+      return say`Inactive`;
     case "waiting_for_first_hook_event":
-      return "Waiting for first hook event";
+      return say`Waiting for first hook event`;
     default:
-      return value ? compactText(value).replace(/_/g, " ") : "Unknown";
+      return value ? compactText(value).replace(/_/g, " ") : say`Unknown`;
   }
 }
 
@@ -726,7 +727,7 @@ function displayedWorkspaceWorks(workspace) {
   // Legacy payloads carried launch/session summaries directly in `agents`.
   // Preserve Resume/display compatibility without inventing close targets.
   return (Array.isArray(workspace?.agents) ? workspace.agents : []).map((agent) => ({
-    title: agent.display_name || "Work",
+    title: agent.display_name || say`Work`,
     lifecycle_state: workspace?.lifecycle_state || "active",
     agents: [agent],
     manual_close_allowed: false,
@@ -758,32 +759,35 @@ function formatRelativeTime(iso) {
     return dateAndClock(ms);
   }
   if (diff < 1000) {
-    return "just now";
+    return say`just now`;
   }
   const sec = Math.floor(diff / 1000);
   if (sec < 60) {
-    return `${sec}s ago`;
+    return say`${sec}s ago`;
   }
   const min = Math.floor(sec / 60);
   if (min < 60) {
-    return `${min}m ago`;
+    return say`${min}m ago`;
   }
   const hr = Math.floor(min / 60);
   if (hr < 24) {
-    return `${hr}h ago`;
+    return say`${hr}h ago`;
   }
   const days = Math.floor(hr / 24);
   if (days < 7) {
-    return `${days}d ago`;
+    return say`${days}d ago`;
   }
   return dateOf(ms);
 }
 
 // ---- What the list and the detail show, as data ----
 
-const said = (...values) => values.filter(Boolean).map(String);
+const shown = (...values) => values.filter(Boolean).map(String);
 const rowsOf = rows => rows.filter(([, value]) => value).map(([label, value]) => ({ label, value: String(value) }));
-const prOf = item => item.pr_number ? { number: item.pr_number, url: item.pr_url || "", state: item.pr_state || "" } : null;
+// GitHub's states of a pull request, in the letters in which gwt received them.
+const PR_STATES = { OPEN: say`OPEN##pr`, CLOSED: say`CLOSED##pr`, MERGED: say`MERGED##pr`, open: say`open##pr`, closed: say`closed##pr`, merged: say`merged##pr` };
+export const prStateText = state => PR_STATES[state] ?? state;
+const prOf = item => item.pr_number ? { number: item.pr_number, url: item.pr_url || "", state: prStateText(item.pr_state || "") } : null;
 const lifecycleOf = state => ({ state: String(state || "active").toLowerCase(), label: formatLifecycleStateLabel(state) });
 
 function rowView(item, selectedId) {
@@ -794,63 +798,65 @@ function rowView(item, selectedId) {
     status: { key: String(item.status_category || "idle").toLowerCase(), label: statusLabel(item.status_category) },
     purpose, branch: item.branch || "", place: branch,
     // A branch without any work yet has no state but that it is remote.
-    lifecycle: item.remote_only ? null : item.done_equivalent ? { state: "done", label: "Done", derived: true } : lifecycleOf(item.lifecycle_state),
+    lifecycle: item.remote_only ? null : item.done_equivalent ? { state: "done", label: say`Done`, derived: true } : lifecycleOf(item.lifecycle_state),
     merged: item.merged_into_base, remote: item.remote_only,
     // Only a hook that is broken is worth a mark on the row. The detail tells the rest.
-    hookError: hook === "degraded" ? { status: hook, title: `Managed Hooks: ${hookHealthStatusLabel(hook)}` } : null,
+    hookError: hook === "degraded" ? { status: hook, title: say`Managed Hooks: ${hookHealthStatusLabel(hook)}` } : null,
     age: item.updated_at ? { text: formatRelativeTime(item.updated_at), title: item.updated_at } : null,
-    meta: purpose ? said(branch, item.owner !== purpose && item.owner) : said(item.owner), pr: prOf(item),
-    reason: attention.lane === "needs_attention" ? attention.reason : "",
-    next: item.next_action !== attention.reason && attention.lane !== "paused" ? item.next_action : "",
+    meta: purpose ? shown(branch, item.owner !== purpose && item.owner) : shown(item.owner), pr: prOf(item),
+    reason: attention.lane === "needs_attention" ? said(attention.reason) : "",
+    next: item.next_action !== attention.reason && attention.lane !== "paused" ? said(item.next_action) : "",
   };
 }
 
 function hooksView(health) {
   if (!health || typeof health !== "object") return null;
   const status = hookHealthStatus(health), discussion = health.pending_discussion, goal = health.pending_goal;
-  const issues = Array.isArray(health.issues) ? health.issues.filter(Boolean).map(issue => compactText(issue)) : [];
+  const issues = Array.isArray(health.issues) ? health.issues.filter(Boolean).map(issue => said(compactText(issue))) : [];
   return {
     status: status || "unknown",
-    rows: rowsOf([["Status", hookHealthStatusLabel(status)], ["Last event", health.last_event], ["Last event at", health.last_event_at],
-      ["Discussion", discussion?.proposal_label || discussion?.proposal_title], ["Goal", goal?.condition || goal?.proposal_title]]),
+    rows: rowsOf([[say`Status`, hookHealthStatusLabel(status)], [say`Last event`, health.last_event], [say`Last event at`, health.last_event_at],
+      [say`Discussion`, discussion?.proposal_label || discussion?.proposal_title], [say`Goal`, goal?.condition || goal?.proposal_title]]),
     question: discussion?.next_question || "",
     slow: (Array.isArray(health.slow_handlers) ? health.slow_handlers : []).slice(0, 3).map(handler => ({
-      name: compactText(handler?.handler, "handler"), meta: said(handler?.event, formatHookDurationMs(handler?.duration_ms)) })),
+      name: compactText(handler?.handler, "handler"), meta: shown(handler?.event, formatHookDurationMs(handler?.duration_ms)) })),
     issues: issues.slice(0, 4), moreIssues: Math.max(0, issues.length - 4),
   };
 }
+
+const SEVERITY = { clear: say`Clear##severity`, warning: say`Warning`, blocked: say`Blocked`, unknown: say`Unknown` };
 
 function executionView(diagnosis) {
   if (!diagnosis) return null;
   const severity = ["clear", "warning", "blocked"].includes(diagnosis.settlement_severity) ? diagnosis.settlement_severity : "unknown";
   const label = executionDiagnosisLabel, either = (value, yes, no) => value === null ? "" : value ? yes : no;
   return {
-    severity, label: label(severity),
+    severity, label: SEVERITY[severity],
     rows: rowsOf([
       ["ECR", label(diagnosis.ecr_status)],
-      ["Binding", label(diagnosis.binding_state)],
-      ["Binding cause", label(diagnosis.binding_cause)],
-      ["Verification", label(diagnosis.verification_state)],
-      ["Trivial reason", label(diagnosis.trivial_reason)],
-      ["Settlement", label(severity)],
-      ["Generation", diagnosis.generation_id],
-      ["Capability generation", diagnosis.capability_generation],
-      ["Continuation", label(diagnosis.continuation?.outcome || diagnosis.continuation?.status)],
-      ["Work update", either(diagnosis.workspace_update_applicable, "Applicable", "Not applicable")],
-      ["Applicability reason", label(diagnosis.workspace_update_applicability_reason)],
-      ["Obligation revival", label(diagnosis.obligation_revival?.outcome)],
-      ["Binding repair outcome", label(diagnosis.binding_repair?.status)],
-      ["Binding repair cause", label(diagnosis.binding_repair?.failure_cause)],
-      ["Binding repair generation", diagnosis.binding_repair?.generation_id],
-      ["Repair outcome", label(diagnosis.repair?.outcome)],
-      ["Repair", diagnosis.repair?.repair_id],
-      ["Work receipt generation", diagnosis.work_event_receipt_generation_id],
-      ["Work receipt binding", either(diagnosis.work_event_receipt_matches_current_generation, "Current", "Stale")],
+      [say`Binding`, label(diagnosis.binding_state)],
+      [say`Binding cause`, label(diagnosis.binding_cause)],
+      [say`Verification`, label(diagnosis.verification_state)],
+      [say`Trivial reason`, label(diagnosis.trivial_reason)],
+      [say`Settlement`, SEVERITY[severity]],
+      [say`Generation`, diagnosis.generation_id],
+      [say`Capability generation`, diagnosis.capability_generation],
+      [say`Continuation`, label(diagnosis.continuation?.outcome || diagnosis.continuation?.status)],
+      [say`Work update`, either(diagnosis.workspace_update_applicable, say`Applicable`, say`Not applicable`)],
+      [say`Applicability reason`, label(diagnosis.workspace_update_applicability_reason)],
+      [say`Obligation revival`, label(diagnosis.obligation_revival?.outcome)],
+      [say`Binding repair outcome`, label(diagnosis.binding_repair?.status)],
+      [say`Binding repair cause`, label(diagnosis.binding_repair?.failure_cause)],
+      [say`Binding repair generation`, diagnosis.binding_repair?.generation_id],
+      [say`Repair outcome`, label(diagnosis.repair?.outcome)],
+      [say`Repair`, diagnosis.repair?.repair_id],
+      [say`Work receipt generation`, diagnosis.work_event_receipt_generation_id],
+      [say`Work receipt binding`, either(diagnosis.work_event_receipt_matches_current_generation, say`Current`, say`Stale`)],
     ]),
-    blocked: diagnosis.blocked_reason,
-    warnings: [...diagnosis.missing_verification ? [`Missing verification: ${diagnosis.missing_verification}`] : [], ...diagnosis.warnings],
-    lists: [["obligation", "Open obligations", diagnosis.open_obligations], ["recovery", "Recovery actions", diagnosis.available_recoveries],
-      ["generated-output", "Generated outputs", diagnosis.generated_outputs], ["repair-source", "Repaired authority", diagnosis.repair_source_kinds]]
+    blocked: said(diagnosis.blocked_reason),
+    warnings: [...diagnosis.missing_verification ? [say`Missing verification: ${said(diagnosis.missing_verification)}`] : [], ...diagnosis.warnings.map(said)],
+    lists: [["obligation", say`Open obligations`, diagnosis.open_obligations], ["recovery", say`Recovery actions`, diagnosis.available_recoveries],
+      ["generated-output", say`Generated outputs`, diagnosis.generated_outputs], ["repair-source", say`Repaired authority`, diagnosis.repair_source_kinds]]
       .filter(([, , values]) => values.length).map(([kind, title, values]) => ({ kind, title, values })),
   };
 }
@@ -871,7 +877,7 @@ function workView(work, remoteOnly, isPending) {
   const id = String(work.id || "").trim(), lifecycle = String(work.lifecycle_state || "active").toLowerCase();
   const over = ["done", "discarded"].includes(lifecycle);
   return {
-    id, color: shown[0].agent_color || "gray", title: work.work_summary || work.title || shown[0].display_name || "Work",
+    id, color: shown[0].agent_color || "gray", title: work.work_summary || work.title || shown[0].display_name || say`Work`,
     lifecycle: remoteOnly ? null : lifecycleOf(work.lifecycle_state),
     proceed: id && work.discarded !== true && lifecycle !== "discarded" ? { pending: isPending(`continue:${id}`) } : null,
     close: id && !over && (work.manual_close_allowed || work.close_blocked_reason)
@@ -879,7 +885,7 @@ function workView(work, remoteOnly, isPending) {
     // Of each agent only the newest conversation.
     agents: shown.map(agent => {
       const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
-      return { name: agent.agent_name ? `${agent.agent_name} (${agent.display_name || "Agent"})` : "",
+      return { name: agent.agent_name ? `${agent.agent_name} (${agent.display_name || say`Agent`})` : "",
         session: sessions.length ? sessionView(agent, sessions.find(session => session?.is_active) || sessions.at(-1), isPending) : null };
     }),
     counted: agents.length,
@@ -892,19 +898,19 @@ function detailView(item, isPending) {
   const counted = works.reduce((sum, work) => sum + work.counted, 0), refs = boardDiagnosticRefs(item), pr = prOf(item);
   return {
     id: item.id, purpose, place: branch, branch: item.branch,
-    subtitle: said(purpose && branch, item.cleanup_candidate ? cleanupCandidateLabel(item.cleanup_candidate)
-      : item.cleanup_blocked_reason ? cleanupBlockedLabel(item) : item.merged_into_base && "Merged",
+    subtitle: shown(purpose && branch, item.cleanup_candidate ? cleanupCandidateLabel(item.cleanup_candidate)
+      : item.cleanup_blocked_reason ? cleanupBlockedLabel(item) : item.merged_into_base && say`Merged`,
     statusLabel(item.status_category), item.owner, formatLifecycleStageLabel(item.lifecycle_stage)),
     progress: item.progress_summary, hooks: hooksView(item.managed_hook_health),
-    state: { rows: rowsOf([["Now", item.intent], ["Next", item.next_action]]), latest: latest !== item.intent && latest !== purpose ? latest : "", blocked: item.blocked_reason },
+    state: { rows: rowsOf([[say`Now`, item.intent], [say`Next`, said(item.next_action)]]), latest: latest !== item.intent && latest !== purpose ? said(latest) : "", blocked: item.blocked_reason },
     execution: executionView(item.execution_diagnosis),
     worktree: item.worktree_path || item.cleanup_candidate || item.cleanup_blocked_reason ? { path: compactPath(item.worktree_path),
       cleanup: item.cleanup_candidate ? { blocked: "" } : item.cleanup_blocked_reason ? { blocked: cleanupBlockedTitle(item.cleanup_blocked_reason) } : null } : null,
     works, moreSessions: Math.max(0, item.session_agent_total - counted),
-    linked: { owner: item.owner, pr, prState: pr ? "" : item.pr_state, refs },
-    lifecycle: rowsOf([["Stage", formatLifecycleStageLabel(item.lifecycle_stage)], ["Status", statusLabel(item.status_category)], ["Updated", item.updated_at]]),
+    linked: { owner: item.owner, pr, prState: pr ? "" : prStateText(item.pr_state), refs },
+    lifecycle: rowsOf([[say`Stage`, formatLifecycleStageLabel(item.lifecycle_stage)], [say`Status`, statusLabel(item.status_category)], [say`Updated`, item.updated_at]]),
     recordsNeedLook: ["blocked", "warning"].includes(item.execution_diagnosis?.settlement_severity) || hookHealthStatus(item.managed_hook_health) === "degraded",
-    events: item.events.map(event => ({ title: eventTitle(event), meta: said(event.kind, event.updated_at),
+    events: item.events.map(event => ({ title: eventTitle(event), meta: shown(event.kind, event.updated_at),
       summary: event.summary && event.summary !== event.title && event.summary !== event.board_entry_id ? event.summary : "" })),
     eventsShown: EVENTS_SHOWN,
   };
@@ -912,8 +918,8 @@ function detailView(item, isPending) {
 
 function agentView(agent, agentStatusLabel) {
   return { status: String(agent.status_category || "idle").toLowerCase(),
-    name: agent.title_summary || agent.current_focus || agent.branch || agent.display_name || "Agent",
-    meta: said(agent.display_name, agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
+    name: agent.title_summary || agent.current_focus || agent.branch || agent.display_name || say`Agent`,
+    meta: shown(agent.display_name, agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
 }
 
 // The folders gwt makes for the Project Manager and for agents that only read,
@@ -967,14 +973,14 @@ export function createIssueOtherSurface({ confirm, activeWorkspace, projectRoot 
       async close(workId, closeKind) {
         if (isPending(workClosePendingKey(workId))) return;
         // Discarded work cannot be continued, so a stray press must not decide it.
-        if (closeKind === "discarded" && !await confirm("Discard this work? It cannot be continued afterwards.", { title: "Discard this work", action: "Discard" })) return;
+        if (closeKind === "discarded" && !await confirm(say`Discard this work? It cannot be continued afterwards.`, { title: say`Discard this work`, action: say`Discard` })) return;
         // The answer settles it: the work leaves the list, or a notice says why not.
-        launchPending?.begin(workClosePendingKey(workId), "Close work");
+        launchPending?.begin(workClosePendingKey(workId), say`Close work`);
         send({ kind: "close_work", work_id: workId, close_kind: closeKind });
       },
       resume(sessionId, conversation) {
         const operationId = createLaunchOperationId("resume");
-        if (launchPending && !launchPending.begin(`session:${sessionId}`, "Open session", operationId)) return;
+        if (launchPending && !launchPending.begin(`session:${sessionId}`, say`Open session`, operationId)) return;
         if (send({ kind: "resume_workspace_agent", operation_id: operationId, session_id: sessionId, agent_session_id: conversation || null }) === "unavailable") {
           launchPending?.release(`session:${sessionId}`);
         }

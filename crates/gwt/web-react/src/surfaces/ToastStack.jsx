@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { StateIcon } from "../components/StateIcon.jsx";
+import { say } from "../../../web/say.js";
 
 // The transient cards in the corner (notification-toast-center FR-027). The
 // last line says which project and task it is about.
@@ -18,7 +19,7 @@ const ToastRow = memo(function ToastRow({ row, className, activate, dismiss, fin
       onTransitionEnd={row.leaving ? () => finish(row.id) : undefined}>
       <div className={className + "__title"}>{row.title}</div>
       {row.dismissible !== false && (
-        <button type="button" className={className + "__dismiss"} aria-label="Dismiss notification"
+        <button type="button" className={className + "__dismiss"} aria-label={say`Dismiss notification`}
           onClick={event => { event.stopPropagation(); dismiss(row.id); }}><StateIcon name="close" /></button>
       )}
       {row.message != null && <div className={className + "__message"}>{row.message}</div>}

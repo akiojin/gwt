@@ -4,24 +4,25 @@ import { focusElement } from "../hosts/focus.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 const selectState = state => state;
 
 // Every string this dialog shows.
 const COPY = {
-  title: "Add a task",
-  pm: "Tell the Project Manager what you want, and it writes the tasks for you. Add one here when you already know it.",
-  askPm: "Talk to the PM",
-  name: "Title",
-  similar: "There is already a similar task.",
-  body: "What is wanted",
-  bodyHint: "What should change, and when is it done?",
-  theme: "Theme",
-  noTheme: "None",
-  queue: "Put it in the queue, and start it when a place opens",
-  cancel: "Cancel",
-  add: "Add",
-  adding: "Adding…",
+  title: say`Add a task`,
+  pm: say`Tell the Project Manager what you want, and it writes the tasks for you. Add one here when you already know it.`,
+  askPm: say`Talk to the PM`,
+  name: say`Title`,
+  similar: say`There is already a similar task.`,
+  body: say`What is wanted`,
+  bodyHint: say`What should change, and when is it done?`,
+  theme: say`Theme`,
+  noTheme: say`None`,
+  queue: say`Put it in the queue, and start it when a place opens`,
+  cancel: say`Cancel`,
+  add: say`Add`,
+  adding: say`Adding…`,
 };
 
 // A task that a person already knows (theme-management FR-025). The store keeps

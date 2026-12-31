@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { say, said } from "./say.js";
 
 // Specs host (SPEC specs-screen). Rendered by the React surface `ProjectSpecs`
 // (crates/gwt/web-react). The backend reads the project's spec files from Git
@@ -9,7 +10,7 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // spec is opened, once for the first Issue detail and, for the rules an Issue
 // takes care of, each time one is opened; never on a timer.
 
-const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
+const NOT_CONNECTED = say`Not connected to gwt. Try again once the connection is back.`;
 
 function specRow(spec) {
   return {
@@ -125,14 +126,14 @@ export function createProjectSpecs({
         },
       }));
     } else if (half === "list") {
-      model.update(state => ({ ...state, loading: false, error: reply.message }));
+      model.update(state => ({ ...state, loading: false, error: said(reply.message) }));
     } else if (reply.missing) {
       // The spec left the branch since the list was read.
       model.update(state => ({
-        ...state, selected: null, showing: false, detail: null, detailLoading: false, notice: reply.message,
+        ...state, selected: null, showing: false, detail: null, detailLoading: false, notice: said(reply.message),
       }));
     } else {
-      model.update(state => ({ ...state, detailLoading: false, detailError: reply.message }));
+      model.update(state => ({ ...state, detailLoading: false, detailError: said(reply.message) }));
     }
   }
   const release = repliesModel.subscribe(state => state.reply, applyReply);

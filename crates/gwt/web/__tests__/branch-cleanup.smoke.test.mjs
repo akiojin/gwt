@@ -31,6 +31,10 @@ async function loadBranchesCleanupSurfaceForTest() {
     .replace(
       'from "/ui-state-store.js"',
       `from ${JSON.stringify(pathToFileURL(resolve(here, "../ui-state-store.js")).href)}`,
+    )
+    .replace(
+      'from "/say.js"',
+      `from ${JSON.stringify(pathToFileURL(resolve(here, "../say.js")).href)}`,
     );
   writeFileSync(modulePath, source);
   try {

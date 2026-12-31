@@ -10,6 +10,7 @@ import { classifyTerminalCopyKeyEvent } from "/terminal-copy-shortcut.js";
 import { createTerminalContextMenuController } from "/terminal-context-menu.js";
 import { createUiStateStore } from "/ui-state-store.js";
 import { copyThroughSelection, createIslandContainer, focusTerminal, mountIsland } from "/react/islands.js";
+import { say, said } from "/say.js";
 
 // deps:
 // - send(message): forward a frontend event over the WebSocket bridge.
@@ -41,10 +42,9 @@ export function createTerminalAttachments({
         "image/webp",
       ]);
       const MAX_FILE_DROP_COUNT = 16;
-      const FILE_DROP_AGENT_TARGET_MESSAGE = "Drop files on a conversation, or on the terminal of a running agent.";
-      const FILE_DROP_COUNT_MESSAGE = `Drop up to ${MAX_FILE_DROP_COUNT} files at once.`;
-      const FILE_DROP_UPLOAD_FAILURE_MESSAGE = "Could not upload dropped file.";
-      const IMAGE_PASTE_UPLOAD_FAILURE_MESSAGE = "Could not upload pasted image.";
+      const FILE_DROP_AGENT_TARGET_MESSAGE = say`Drop files on a conversation, or on the terminal of a running agent.`;
+      const FILE_DROP_COUNT_MESSAGE = say`Drop up to ${MAX_FILE_DROP_COUNT} files at once.`;
+      const FILE_DROP_UPLOAD_FAILURE_MESSAGE = say`Could not upload dropped file.`;
 
       function findClipboardImagePasteItem(items) {
         for (const item of Array.from(items || [])) {
@@ -110,7 +110,7 @@ export function createTerminalAttachments({
       }
 
       function attachmentFileCountLabel(count) {
-        return `${count} ${count === 1 ? "file" : "files"}`;
+        return count === 1 ? say`1 file` : say`${count} files`;
       }
 
       function createAttachmentOperationId() {
@@ -167,7 +167,7 @@ export function createTerminalAttachments({
       }
 
       function attachmentPhaseLabel(phase) {
-        return { queued: "Queued", staging: "Staging", injecting: "Injecting" }[phase] || "Queued";
+        return { staging: say`Staging`, injecting: say`Injecting` }[phase] || say`Queued`;
       }
 
       function createAttachmentProgressController(windowId, files, intent) {
@@ -181,7 +181,7 @@ export function createTerminalAttachments({
               || connectionEpoch !== current?.connection_epoch) {
             // A stale pending clipboard intent owns no replacement slot or DOM.
             reportAttachmentNotice?.({ windowId, operationId, message: expectedTarget
-              ? "Attachment target changed. File not sent." : "Attachment target unavailable. File not sent." });
+              ? say`Attachment target changed. File not sent.` : say`Attachment target unavailable. File not sent.` });
             return { operationId, canUpload: () => false };
           }
         }
@@ -192,7 +192,7 @@ export function createTerminalAttachments({
         const fileCount = files.length;
         let host = null, successTimerHost = null;
         const state = {
-          phase: "Uploading", filename: fileCount === 1 ? displayAttachmentBasename(files[0]?.name) : "",
+          phase: say`Uploading`, filename: fileCount === 1 ? displayAttachmentBasename(files[0]?.name) : "",
           totalBytes: totalFileBytes(files), loadedBytes: 0,
           submission: "not_attempted", terminal: null, visible: true, retired: false, superseded: false,
         };
@@ -247,15 +247,15 @@ export function createTerminalAttachments({
           render();
         }
         function fail(message) { settle("failed", message); }
-        function unknown(message = "Outcome unknown. Check the original terminal before attaching again.") {
+        function unknown(message = say`Outcome unknown. Check the original terminal before attaching again.`) {
           settle("outcome_unknown", message);
         }
         function retire(report = true) {
           if (state.retired) return;
           if (!state.terminal) {
             state.terminal = state.submission === "not_attempted" ? "failed" : "outcome_unknown";
-            state.phase = state.terminal === "failed" ? "Attachment target changed. File not sent."
-              : "Outcome unknown. Check the original terminal before attaching again.";
+            state.phase = state.terminal === "failed" ? say`Attachment target changed. File not sent.`
+              : say`Outcome unknown. Check the original terminal before attaching again.`;
           }
           // Retiring owns only the old surface: never render into a replacement.
           state.retired = true;
@@ -275,8 +275,8 @@ export function createTerminalAttachments({
           if (!["attached", "failed", "outcome_unknown"].includes(event.phase)) return;
           attachmentProgressControllers.delete(operationId);
           if (event.phase === "attached") return;
-          const outcome = event.phase === "failed" ? "Could not attach" : "Outcome unknown";
-          const message = [outcome, state.filename, event.message].filter(Boolean).join(". ");
+          const outcome = event.phase === "failed" ? say`Could not attach` : say`Outcome unknown`;
+          const message = [outcome, state.filename, said(event.message)].filter(Boolean).reduce((all, part) => say`${all}. ${part}`);
           reportAttachmentNotice?.({ windowId, operationId, message });
         }
         function reconcile() {
@@ -291,25 +291,25 @@ export function createTerminalAttachments({
           let result;
           try { result = send({ ...message, operation_id: operationId, expected_target: expectedTarget }); }
           catch { result = "outcome_unknown"; }
-          if (result === "unavailable") { fail("Attachment not sent. Reconnect and try again."); return; }
+          if (result === "unavailable") { fail(say`Attachment not sent. Reconnect and try again.`); return; }
           state.submission = result === "sent" ? "sent" : "send_attempt_unknown";
           if (result !== "sent") { unknown(); return; }
-          state.phase = "Queued";
+          state.phase = say`Queued`;
           render();
         }
         function applyBackendProgress(event) {
           if (state.superseded) { applySupersededProgress(event); return; }
           if (!isCurrent() || state.retired || state.terminal || event.id !== windowId || state.submission === "not_attempted") return;
           if (!targetIsCurrent()) { retire(); return; }
-          if (!event.expected_target) { unknown("Outcome unknown. Refresh the application before attaching again."); return; }
+          if (!event.expected_target) { unknown(say`Outcome unknown. Refresh the application before attaching again.`); return; }
           if (!sameAttachmentTarget(expectedTarget, event.expected_target)) return;
           if (!["queued", "staging", "injecting", "attached", "failed", "outcome_unknown"].includes(event.phase)) return;
           if (event.filename) state.filename = displayAttachmentBasename(event.filename);
           if (Number.isFinite(event.bytes_total)) state.totalBytes = event.bytes_total;
           if (Number.isFinite(event.bytes_done)) state.loadedBytes = event.bytes_done;
-          if (event.phase === "attached") settle("attached", "Attached");
-          else if (event.phase === "failed") fail(event.message || "Could not attach");
-          else if (event.phase === "outcome_unknown") unknown(event.message ? `Outcome unknown. ${event.message}` : undefined);
+          if (event.phase === "attached") settle("attached", say`Attached`);
+          else if (event.phase === "failed") fail(said(event.message) || say`Could not attach`);
+          else if (event.phase === "outcome_unknown") unknown(event.message ? `${say`Outcome unknown.`} ${said(event.message)}` : undefined);
           else { state.phase = attachmentPhaseLabel(event.phase); render(); }
         }
         const controller = {
@@ -326,7 +326,7 @@ export function createTerminalAttachments({
               applySupersededProgress({ expected_target: expectedTarget, phase: "outcome_unknown" });
               return;
             }
-            if (state.submission === "not_attempted") fail("Attachment not sent. Reconnect and try again.");
+            if (state.submission === "not_attempted") fail(say`Attachment not sent. Reconnect and try again.`);
             else unknown();
             abortController.abort();
           },
@@ -335,7 +335,7 @@ export function createTerminalAttachments({
         attachmentProgressControllers.set(operationId, controller);
         render();
         if (!expectedTarget) {
-          fail("Attachment target unavailable. File not sent.");
+          fail(say`Attachment target unavailable. File not sent.`);
           if (!host) retire();
         }
         return controller;
@@ -434,10 +434,11 @@ export function createTerminalAttachments({
           });
         } catch (error) {
           if (!progress.canUpload()) return;
-          const message = `${IMAGE_PASTE_UPLOAD_FAILURE_MESSAGE} ${error?.message || String(error)}`;
-          progress.fail(message);
+          const reason = error?.message || String(error);
+          progress.fail(`${say`Could not upload pasted image.`} ${said(reason)}`);
+          // gwt's log takes the English words.
           send({ kind: "attachment_upload_failed", id: windowId,
-            operation_id: progress.operationId, message });
+            operation_id: progress.operationId, message: `Could not upload pasted image. ${reason}` });
         }
       }
 

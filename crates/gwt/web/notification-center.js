@@ -29,6 +29,7 @@ import { createIslandContainer, mountIsland, placeIslandContainer, revealNotific
 import { shownNotice } from "./notice-list.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { isPastNotice } from "./recent.js";
+import { say } from "./say.js";
 
 const DEFAULT_MAX_RETAINED = 100;
 const HISTORY_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
@@ -40,9 +41,9 @@ const HISTORY_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
 // value and never infers one. A notice without a category is information.
 export const NOTIFICATION_CATEGORIES = Object.freeze(["decision", "report", "info"]);
 export const CATEGORY_LABEL = Object.freeze({
-  decision: "Needs you",
-  report: "Finished",
-  info: "Info",
+  decision: say`Needs you`,
+  report: say`Finished`,
+  info: say`Info`,
 });
 
 /** What the bell and the category tabs count. The bell tells nothing of days ago (FR-048). */
@@ -121,7 +122,7 @@ export function createNotificationHistory({
     if (!notice) return null;
     const state = store.read();
     const level = HISTORY_LEVELS.includes(notice.level) ? notice.level : "info";
-    const title = notice.title || "Notification";
+    const title = notice.title || say`Notification`;
     const message = notice.message == null ? null : String(notice.message);
     const key = surface && notice.key != null ? String(notice.key) : "";
     const projectRoot = notice.projectRoot || null;

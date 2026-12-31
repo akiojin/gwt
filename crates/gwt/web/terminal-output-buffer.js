@@ -16,6 +16,7 @@
 // ordering, fairness, and the snapshot barrier are unchanged; small live
 // bursts never reach the threshold and keep the exact per-frame behaviour.
 
+
 export const DEFAULT_MAX_CHARS_PER_FLUSH = 65536;
 export const DEFAULT_MAX_WINDOWS_PER_FLUSH = 8;
 export const DEFAULT_MAX_TOTAL_CHARS_PER_FLUSH = DEFAULT_MAX_CHARS_PER_FLUSH;

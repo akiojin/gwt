@@ -7,6 +7,7 @@
 
 import { createIslandContainer, mountIsland } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
 const LATER_KEY = "gwt:notifications:ask-later";
 
@@ -73,7 +74,7 @@ export function createNotificationSettings({ window: windowRef, send, onPermissi
       if (!settings) return;
       const next = { ...settings, ...change, quiet_hours: { ...settings.quiet_hours, ...change.quiet_hours } };
       if (send({ kind: "update_notification_settings", settings: next }) === "unavailable") {
-        update({ error: "Not connected to gwt. Try again once the connection is back." });
+        update({ error: say`Not connected to gwt. Try again once the connection is back.` });
         return;
       }
       unanswered += 1;

@@ -1,4 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
+import { say, said } from "./say.js";
 
 // The notices gwt keeps for every open project and this machine
 // (notification-toast-center FR-033 to FR-036), as one page has them. gwt
@@ -31,7 +32,7 @@ export function createNoticeList({ send }) {
 export function shownNotice(row, project) {
   return {
     id: row.id, level: row.level, category: row.category, kind: row.window_id ? "attention" : "issue-monitor",
-    surface: false, key: "", title: row.title ?? "Scheduler", genericTitle: !row.title, message: row.message,
+    surface: false, key: "", title: row.title ?? say`Scheduler`, genericTitle: !row.title, message: row.message,
     project, issueNumber: row.issue_number, count: row.count, occurrences: row.times.map(at => ({ at })),
     latestAt: row.latest_at, details: row.details, hadDetails: row.had_details, unread: row.unread,
     resolved: row.resolved, state: row.state ?? null, activatable: true,
@@ -64,8 +65,8 @@ export function createNoticeCards({ list, includes, show, dismiss }) {
     const lasts = rows.some(failed), count = agents(rows);
     together = rows.map(row => row.id);
     show({
-      id: TOGETHER, level: lasts ? "error" : "warn", title: `${count} agents ${lasts ? "need a look" : "need you"}`,
-      message: "Open Notifications to see them one by one.", dismissible: true, timeoutMs: lasts ? 0 : SHOWN_MS.decision,
+      id: TOGETHER, level: lasts ? "error" : "warn", title: lasts ? say`${count} agents need a look` : say`${count} agents need you`,
+      message: say`Open Notifications to see them one by one.`, dismissible: true, timeoutMs: lasts ? 0 : SHOWN_MS.decision,
     }, rows);
   };
   list.subscribe(rows => {
@@ -85,9 +86,9 @@ export function createNoticeCards({ list, includes, show, dismiss }) {
       && (known ? known.get(row.id)?.latest_at !== row.latest_at : row.window_id));
     if (!known && agents(fresh) > 1) return showTogether(fresh);
     for (const row of fresh) {
-      const message = row.window_id && row.details ? `${row.message.replace(/\.$/, "")}: ${row.details}` : row.message;
+      const news = said(row.message), message = row.window_id && row.details ? say`${news.replace(/[.。]$/, "")}: ${said(row.details)}` : news;
       show({
-        id: cardId(row), level: row.level, title: row.title ?? message, message: row.title ? message : null,
+        id: cardId(row), level: row.level, title: said(row.title) ?? message, message: row.title ? message : null,
         dismissible: true, timeoutMs: failed(row) ? 0 : SHOWN_MS[row.category],
       }, [row]);
     }

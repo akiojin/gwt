@@ -1,4 +1,5 @@
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // Issue #7728: host of the one project stop/start. The status, the Start /
 // Stop action and the stop confirmation are drawn by the React surface
@@ -9,7 +10,7 @@ export function projectAutonomyOperation({ send, onForceStopResult }) {
   return (running, forceStop, automatic, now) => {
     const result = send(running, forceStop, automatic, now);
     if (forceStop) onForceStopResult?.(result === "unavailable"
-      ? "Force stop was not sent. Reconnect and confirm Force stop again." : "");
+      ? say`Force stop was not sent. Reconnect and confirm Force stop again.` : "");
     return result;
   };
 }

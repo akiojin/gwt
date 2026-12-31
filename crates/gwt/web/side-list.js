@@ -1,7 +1,8 @@
 import { formatClockTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
-import { projectDisplayName } from "./project-page-metadata.js";
+import { needYou, projectDisplayName } from "./project-page-metadata.js";
 import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
+import { say } from "./say.js";
 
 // The projects and tasks in the navigation on the left of every page
 // (gui-full-refresh FR-009). The server sends the whole list once and then
@@ -11,7 +12,7 @@ import { HUB_DECISIONS_URL_PATH, projectSessionUrlPath, projectUrlPath } from ".
 // The most pressing first. `waiting` is only what the person answers or does;
 // gwt goes on with a `paused` one by itself, or the PM looks at it. The states after it are folded.
 const STATES = Object.freeze({
-  waiting: "Needs you", error: "Error", running: "Running", paused: "Stuck", stopped: "Stopped", idle: "Idle",
+  waiting: say`Needs you`, error: say`Error`, running: say`Running`, paused: say`Stuck`, stopped: say`Stopped`, idle: say`Idle`,
 });
 const ORDER = Object.keys(STATES);
 const FOLDED_FROM = ORDER.indexOf("stopped");
@@ -21,8 +22,6 @@ const isOld = task => task.recent === false && ORDER.indexOf(task.state) >= FOLD
 const TASKS_SHOWN = 8;
 // The first tasks in line of all projects together (project-list-screen FR-009).
 const NEXT_SHOWN = 3;
-
-const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 function withChange(list, { full, projects = [], tasks = [], removed = [], pm = null }) {
   if (full) return { loaded: true, projects, tasks, pm };
@@ -82,10 +81,10 @@ function projectMarks(projects) {
 function projectRow(project, waiting, current, icon, errors) {
   const name = projectDisplayName(project);
   const needs = Number.isSafeInteger(waiting) && waiting > 0 && !project.disconnected ? waiting : 0;
-  const [mark, note] = project.disconnected ? ["error", "Not connected"]
-    : project.pm_error ? ["error", "The PM stopped with an error"]
-      : project.error ? ["error", "A task has an error"]
-        : project.running ? ["running", `${plural(project.running, "task")} running`] : ["", ""];
+  const [mark, note] = project.disconnected ? ["error", say`Not connected`]
+    : project.pm_error ? ["error", say`The PM stopped with an error`]
+      : project.error ? ["error", say`A task has an error`]
+        : project.running ? ["running", project.running === 1 ? say`1 task running` : say`${project.running} tasks running`] : ["", ""];
   return {
     pm: project.pm_error && project.pm === "stopped" ? "error" : project.pm ?? null,
     key: project.project_key, name, icon, wideIcon: letters(icon).length > 1, picture: project.picture ?? null, ownIcon: Boolean(project.mark || project.picture),
@@ -93,8 +92,9 @@ function projectRow(project, waiting, current, icon, errors) {
     // What keeps the project itself from working, and its tasks with an error,
     // for the list of projects (project-list-screen FR-012).
     trouble: project.disconnected || project.pm_error ? note : "", errors: project.disconnected ? 0 : errors,
-    limit: project.limit && !project.disconnected ? `At the usage limit.${project.limit.returns_at ? ` It goes on ${formatClockTime(project.limit.returns_at).text}.` : ""}` : "",
-    mark, note, running: project.running, places: project.places || 0, needs, needsLabel: needs ? `${needs} ${needs === 1 ? "needs" : "need"} you` : "",
+    limit: project.limit && !project.disconnected
+      ? [say`At the usage limit.`, project.limit.returns_at && say`It goes on ${formatClockTime(project.limit.returns_at).text}.`].filter(Boolean).join(" ") : "",
+    mark, note, running: project.running, places: project.places || 0, needs, needsLabel: needs ? needYou(needs) : "",
     current: project.project_key === current,
   };
 }
@@ -152,7 +152,8 @@ function sideView({ list, waiting, currentKey, open }) {
   // The numbers in the bar at the foot of a page without a project. They lead
   // to the tasks of the project whose task presses most, or to the questions.
   const counts = list.loaded ? { running, waiting: asking, error, url: !inTasks ? HUB_DECISIONS_URL_PATH : rows.length ? `${projectUrlPath(rows[0].projectKey)}?view=issues` : null,
-    label: `Open ${inTasks ? "Tasks" : "Needs you"}. In all projects: ${running} running, ${asking} ${asking === 1 ? "needs" : "need"} you, ${plural(error, "error")}` } : null;
+    label: say`${inTasks ? say`Open Tasks` : say`Open Needs you`}. ${
+      say`In all projects: ${running} running, ${needYou(asking)}, ${error === 1 ? say`1 error` : say`${error} errors`}`}` } : null;
   // The same for the project of this page, for its own bar.
   const ownIn = state => list.tasks.reduce((count, task) => count + (task.project_key === currentKey && task.state === state), 0);
   const own = list.loaded && currentKey ? { ...Object.fromEntries(ORDER.map(state => [state, ownIn(state)])),

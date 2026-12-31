@@ -5,18 +5,18 @@
 
 import { WINDOW_RUNTIME_STATES } from "./protocol-enums.js";
 import { surfaceForWindow } from "./surface-rail.js";
+import { say } from "./say.js";
 
-function capitalizeRuntimeState(state) {
-  return state.charAt(0).toUpperCase() + state.slice(1);
-}
+const LABELS = {
+  running: say`Running`, starting: say`Starting`, idle: say`Idle`, waiting: say`Waiting`, stopped: say`Stopped`, error: say`Error`, interrupted: say`Interrupted`,
+};
 
-// Display labels derived from the generated wire states (running →
-// "Running", ...). Deriving instead of hand-writing guarantees every wire
-// state has a label; `windowRuntimeLabel` falls back to the `running` label
-// for anything unknown.
+// One label for each generated wire state. A state that is new there shows by
+// its own name until it has words here; `windowRuntimeLabel` falls back to the
+// `running` label for anything unknown.
 export const WINDOW_RUNTIME_STATE_LABELS = Object.freeze(
   Object.fromEntries(
-    WINDOW_RUNTIME_STATES.map((state) => [state, capitalizeRuntimeState(state)]),
+    WINDOW_RUNTIME_STATES.map((state) => [state, LABELS[state] ?? state.charAt(0).toUpperCase() + state.slice(1)]),
   ),
 );
 
@@ -129,11 +129,11 @@ export function windowRuntimeDescription(status, preset) {
   }
   switch (status) {
     case "idle":
-      return "Turn ended; ready for input";
+      return say`Turn ended; ready for input`;
     case "running":
-      return "Turn in progress, including waiting for a model response";
+      return say`Turn in progress, including waiting for a model response`;
     case "waiting":
-      return "Waiting for approval or an external condition";
+      return say`Waiting for approval or an external condition`;
     default:
       return windowRuntimeLabel(status);
   }

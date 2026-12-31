@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 import { scrollToNearest } from "../hosts/scroll.js";
+import { say } from "../../../web/say.js";
 
 // Work that belongs to no Issue, folded under the Issue list: the list on top,
 // the selected work below it. What is shown comes ready from
@@ -22,7 +23,7 @@ function BranchName({ name }) {
 
 const Lifecycle = ({ lifecycle }) => lifecycle ? (
   <span className="workspace-overview-lifecycle" data-lifecycle={lifecycle.state} data-derived={lifecycle.derived ? "true" : undefined}
-    title={lifecycle.derived ? "Merged with no updates since — derived Done (no close recorded)" : undefined}>{lifecycle.label}</span>
+    title={lifecycle.derived ? say`Merged with no updates since — derived Done (no close recorded)` : undefined}>{lifecycle.label}</span>
 ) : null;
 
 const PullRequest = ({ pr }) => (
@@ -46,9 +47,9 @@ function Row({ row, actions }) {
         <span className="workspace-overview-row-title-row">
           <span className="workspace-overview-row-title">{row.purpose || <BranchName name={row.place} />}</span>
           <Lifecycle lifecycle={row.lifecycle} />
-          {row.merged ? <span className="workspace-overview-merged">Merged</span> : null}
-          {row.remote ? <span className="workspace-overview-remote">Remote</span> : null}
-          {row.hookError ? <span className="workspace-overview-hook-health" data-status={row.hookError.status} title={row.hookError.title}>Hook error</span> : null}
+          {row.merged ? <span className="workspace-overview-merged">{say`Merged`}</span> : null}
+          {row.remote ? <span className="workspace-overview-remote">{say`Remote`}</span> : null}
+          {row.hookError ? <span className="workspace-overview-hook-health" data-status={row.hookError.status} title={row.hookError.title}>{say`Hook error`}</span> : null}
           {row.age ? <span className="workspace-overview-row-time" title={row.age.title}>{row.age.text}</span> : null}
         </span>
         <span className="workspace-overview-row-meta"><Meta values={row.meta} />{row.pr ? <PullRequest pr={row.pr} /> : null}</span>
@@ -56,30 +57,30 @@ function Row({ row, actions }) {
         {row.next ? <span className="workspace-attention-next">{row.next}</span> : null}
       </span>
       <span className="workspace-overview-row-actions">{row.branch ? (
-        <button type="button" className="icon-button workspace-overview-row-action" data-action="launch-workspace-row" title="Start an agent"
-          aria-label={`Start an agent on ${row.branch}`} onClick={event => { event.stopPropagation(); actions.launch(row.branch); }}>▶</button>
+        <button type="button" className="icon-button workspace-overview-row-action" data-action="launch-workspace-row" title={say`Start an agent`}
+          aria-label={say`Start an agent on ${row.branch}`} onClick={event => { event.stopPropagation(); actions.launch(row.branch); }}>▶</button>
       ) : null}</span>
     </div>
   );
 }
 
 function List({ view, actions }) {
-  if (!view.total) return <Empty>No work without a task</Empty>;
-  const none = view.ready ? undefined : "Nothing here can be cleaned up now";
+  if (!view.total) return <Empty>{say`No work without a task`}</Empty>;
+  const none = view.ready ? undefined : say`Nothing here can be cleaned up now`;
   return <>
     <div className="workspace-overview-bulk-cleanup">
       <button type="button" className="wizard-button is-compact" data-action="cleanup-merged-workspaces" disabled={!view.ready} title={none} aria-label={none}
-        onClick={actions.cleanUpReady}>{`Clean up what is finished (${view.ready})`}</button>
+        onClick={actions.cleanUpReady}>{say`Clean up what is finished (${view.ready})`}</button>
     </div>
-    <div className="workspace-overview-list" role="listbox" aria-label="Work without a task">
-      {view.rows.length ? view.rows.map(row => <Row key={row.id} row={row} actions={actions} />) : <Empty>Nothing in this filter</Empty>}
+    <div className="workspace-overview-list" role="listbox" aria-label={say`Work without a task`}>
+      {view.rows.length ? view.rows.map(row => <Row key={row.id} row={row} actions={actions} />) : <Empty>{say`Nothing in this filter`}</Empty>}
     </div>
   </>;
 }
 
 const UnassignedAgents = ({ agents }) => (
   <section className="workspace-agent-queue" data-role="unassigned-agents">
-    <div className="workspace-overview-section-label">Agents without a task or branch</div>
+    <div className="workspace-overview-section-label">{say`Agents without a task or branch`}</div>
     {agents.length ? (
       <div className="workspace-overview-agent-list">{agents.map((agent, index) => (
         <article key={index} className="workspace-overview-agent-row" data-status={agent.status}>
@@ -87,7 +88,7 @@ const UnassignedAgents = ({ agents }) => (
           <div className="workspace-overview-agent-meta"><Meta values={agent.meta} /></div>
         </article>
       ))}</div>
-    ) : <Empty>None</Empty>}
+    ) : <Empty>{say`None`}</Empty>}
   </section>
 );
 
@@ -106,7 +107,7 @@ const Facts = ({ rows, children }) => rows.length || children ? (
 ) : null;
 
 const Hooks = ({ hooks }) => (
-  <Section title="Managed Hooks" name="managed-hooks" data-status={hooks.status}>
+  <Section title={say`Managed Hooks`} name="managed-hooks" data-status={hooks.status}>
     <Facts rows={hooks.rows} />
     <Text>{hooks.question}</Text>
     {hooks.slow.length ? <div className="workspace-hook-slow-list">{hooks.slow.map((handler, index) => (
@@ -114,15 +115,17 @@ const Hooks = ({ hooks }) => (
     ))}</div> : null}
     {hooks.issues.length ? <div className="workspace-hook-issue-list">
       {hooks.issues.map((issue, index) => <div key={index} className="workspace-hook-issue">{issue}</div>)}
-      {hooks.moreIssues ? <Empty>{`+${hooks.moreIssues} more issues`}</Empty> : null}
+      {hooks.moreIssues ? <Empty>{say`+${hooks.moreIssues} more issues`}</Empty> : null}
     </div> : null}
   </Section>
 );
 
+const SEVERITY = { clear: say`clear##severity`, warning: say`warning##severity`, blocked: say`blocked##severity`, unknown: say`unknown##severity` };
+
 const Execution = ({ execution }) => (
-  <Section title="Execution" name="execution-diagnosis" className={` workspace-execution-diagnosis is-${execution.severity}`} data-severity={execution.severity}
-    aria-label="Execution diagnosis">
-    <span className="workspace-execution-severity" aria-label={`Settlement severity: ${execution.severity}`}>{execution.label}</span>
+  <Section title={say`Execution`} name="execution-diagnosis" className={` workspace-execution-diagnosis is-${execution.severity}`} data-severity={execution.severity}
+    aria-label={say`Execution diagnosis`}>
+    <span className="workspace-execution-severity" aria-label={say`Settlement severity: ${SEVERITY[execution.severity] ?? execution.severity}`}>{execution.label}</span>
     <Facts rows={execution.rows} />
     <Text className=" workspace-execution-alert is-blocked">{execution.blocked}</Text>
     {execution.warnings.map((warning, index) => <Text key={index} className=" workspace-execution-alert is-warning">{warning}</Text>)}
@@ -136,21 +139,21 @@ const Execution = ({ execution }) => (
 );
 
 function Session({ session, actions }) {
-  const { conversation, current, resume } = session, state = current ? "Current" : "Past";
+  const { conversation, current, resume } = session, state = current ? say`Current` : say`Past`;
   return (
     <article className="workspace-detail-session" data-active={current}
-      aria-label={[`Session ${conversation}`.trim(), state, resume ? "resumable" : "not resumable", session.age && `started ${session.age}`].filter(Boolean).join(", ")}>
+      aria-label={[conversation ? say`Session ${conversation}` : say`Session`, state, resume ? say`resumable` : say`not resumable`, session.age && say`started ${session.age}`].filter(Boolean).join(", ")}>
       <div className="workspace-detail-session-main">
         <div className="workspace-detail-session-name">
-          <span className="workspace-detail-session-badge" data-session-state={state.toLowerCase()}>{state}</span>
-          <span className="workspace-detail-session-id" title={conversation || undefined}>{conversation ? `Session ${session.short}` : "Session"}</span>
+          <span className="workspace-detail-session-badge" data-session-state={current ? "current" : "past"}>{state}</span>
+          <span className="workspace-detail-session-id" title={conversation || undefined}>{conversation ? say`Session ${session.short}` : say`Session`}</span>
         </div>
         <div className="workspace-detail-session-meta">{session.age ? <span title={session.startedAt}>{session.age}</span> : null}</div>
       </div>
       {resume ? (
         <button type="button" className={`wizard-button is-compact${resume.pending ? " is-pending" : ""}`} data-action="resume-session" data-session-id={resume.sessionId}
-          data-agent-session-id={conversation || undefined} aria-label={conversation ? `Open conversation ${conversation}` : "Open this conversation"} disabled={resume.pending}
-          onClick={() => actions.resume(resume.sessionId, conversation)}>{resume.pending ? "Opening..." : "Open session"}</button>
+          data-agent-session-id={conversation || undefined} aria-label={conversation ? say`Open conversation ${conversation}` : say`Open this conversation`} disabled={resume.pending}
+          onClick={() => actions.resume(resume.sessionId, conversation)}>{resume.pending ? say`Opening...` : say`Open session`}</button>
       ) : null}
     </article>
   );
@@ -170,13 +173,13 @@ function Work({ work, actions }) {
           {work.proceed ? (
             <button type="button" className={`wizard-button primary is-compact workspace-detail-work-primary-action${work.proceed.pending ? " is-pending" : ""}`}
               data-action="continue-work" data-work-id={work.id} aria-disabled={work.proceed.pending || undefined} aria-busy={work.proceed.pending || undefined}
-              onClick={() => actions.proceed(work.id)}>{work.proceed.pending ? "Continuing..." : "Continue work"}</button>
+              onClick={() => actions.proceed(work.id)}>{work.proceed.pending ? say`Continuing...` : say`Continue work`}</button>
           ) : null}
           {work.close ? (
-            <div className="workspace-detail-work-actions">{[["done", "Done", "close-work-done", ""], ["discarded", "Discard", "close-work-discard", " destructive"]].map(([kind, label, action, tone]) => (
+            <div className="workspace-detail-work-actions">{[["done", say`Done`, "close-work-done", ""], ["discarded", say`Discard`, "close-work-discard", " destructive"]].map(([kind, label, action, tone]) => (
               <button key={kind} type="button" className={`wizard-button is-compact${tone}${work.close.pending ? " is-pending" : ""}`} data-action={action} disabled={Boolean(work.close.blocked)}
                 aria-disabled={work.close.pending || undefined} aria-busy={work.close.pending || undefined}
-                title={work.close.blocked || undefined} aria-label={work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : undefined}
+                title={work.close.blocked || undefined} aria-label={!work.close.blocked ? undefined : kind === "done" ? say`Done unavailable: ${work.close.blocked}` : say`Discard unavailable: ${work.close.blocked}`}
                 onClick={() => actions.close(work.id, kind)}>{label}</button>
             ))}</div>
           ) : null}
@@ -186,22 +189,22 @@ function Work({ work, actions }) {
         agent.name ? <div key={`${index}:name`} className="workspace-detail-work-heading">{agent.name}</div> : null,
         agent.session ? <Session key={index} session={agent.session} actions={actions} /> : null,
       ])}
-      {sessions ? null : <Empty className=" workspace-detail-session-guidance">No previous session to open. "Continue work" starts a new one.</Empty>}
+      {sessions ? null : <Empty className=" workspace-detail-session-guidance">{say`No previous session to open. "Continue work" starts a new one.`}</Empty>}
     </div>
   );
 }
 
 function Works({ works, more, actions }) {
-  if (!works.length) return <Empty>No agent has worked here yet</Empty>;
+  if (!works.length) return <Empty>{say`No agent has worked here yet`}</Empty>;
   return <>
     <div className="workspace-detail-work-list">{works.map((work, index) => <Work key={work.id || index} work={work} actions={actions} />)}</div>
-    {more ? <div className="workspace-detail-more-sessions workspace-overview-empty">{`+${more} more sessions`}</div> : null}
+    {more ? <div className="workspace-detail-more-sessions workspace-overview-empty">{say`+${more} more sessions`}</div> : null}
   </>;
 }
 
 const BoardRefs = ({ refs, focus }) => (
   <details className="workspace-linked-diagnostics" data-section="board-diagnostics">
-    <summary className="workspace-linked-diagnostics-summary">{`Diagnostics (${refs.length})`}</summary>
+    <summary className="workspace-linked-diagnostics-summary">{say`Diagnostics (${refs.length})`}</summary>
     <div className="workspace-board-ref-list">{refs.map(ref => focus
       ? <button key={ref} type="button" className="workspace-board-ref" data-action="focus-board-entry" data-board-entry-id={ref} onClick={() => focus(ref)}>{ref}</button>
       : <span key={ref} className="workspace-board-ref">{ref}</span>)}</div>
@@ -210,7 +213,7 @@ const BoardRefs = ({ refs, focus }) => (
 
 function Events({ events, limit }) {
   const [all, setAll] = useState(false);
-  if (!events.length) return <Empty>No lifecycle events</Empty>;
+  if (!events.length) return <Empty>{say`No lifecycle events`}</Empty>;
   return <>
     <ol className="workspace-detail-event-list">{(all ? events : events.slice(0, limit)).map((event, index) => (
       <li key={index} className="workspace-detail-event">
@@ -220,7 +223,7 @@ function Events({ events, limit }) {
       </li>
     ))}</ol>
     {all || events.length <= limit ? null
-      : <button type="button" className="workspace-detail-more" onClick={() => setAll(true)}>{`${events.length - limit} more events`}</button>}
+      : <button type="button" className="workspace-detail-more" onClick={() => setAll(true)}>{say`${events.length - limit} more events`}</button>}
   </>;
 }
 
@@ -233,44 +236,44 @@ function Detail({ detail, actions }) {
         <div className="workspace-detail-subtitle"><Meta values={detail.subtitle} /></div>
       </div>
     </header>
-    <Section title="Work"><Works works={detail.works} more={detail.moreSessions} actions={actions} /></Section>
-    <Section title="Where it stands">
+    <Section title={say`Work`}><Works works={detail.works} more={detail.moreSessions} actions={actions} /></Section>
+    <Section title={say`Where it stands`}>
       <Facts rows={state.rows} />
       <Text>{detail.progress}</Text>
       <Text>{state.latest}</Text>
       <Text className=" is-warning">{state.blocked}</Text>
-      {state.rows.length || detail.progress || state.latest || state.blocked ? null : <Empty>Nothing is told about it yet</Empty>}
+      {state.rows.length || detail.progress || state.latest || state.blocked ? null : <Empty>{say`Nothing is told about it yet`}</Empty>}
     </Section>
-    <Section title="Branch" name="branch-context">
+    <Section title={say`Branch`} name="branch-context">
       {detail.branch ? <>
-        <Facts rows={[{ label: "Branch", value: detail.branch }]} />
-        <button type="button" className="wizard-button" data-action="launch-workspace" onClick={() => actions.launch(detail.branch)}>Start an agent</button>
+        <Facts rows={[{ label: say`Branch`, value: detail.branch }]} />
+        <button type="button" className="wizard-button" data-action="launch-workspace" onClick={() => actions.launch(detail.branch)}>{say`Start an agent`}</button>
       </> : null}
     </Section>
     {worktree ? (
-      <Section title="Folder" name="worktree-context">
-        <Facts rows={worktree.path ? [{ label: "Path", value: worktree.path }] : []} />
+      <Section title={say`Folder`} name="worktree-context">
+        <Facts rows={worktree.path ? [{ label: say`Path`, value: worktree.path }] : []} />
         {worktree.cleanup ? (
           <button type="button" className="wizard-button" data-action={worktree.cleanup.blocked ? "cleanup-blocked-workspace" : "cleanup-merged-workspace"}
             disabled={Boolean(worktree.cleanup.blocked)} title={worktree.cleanup.blocked || undefined} aria-label={worktree.cleanup.blocked || undefined}
-            onClick={() => actions.cleanUp(detail.id)}>Clean up</button>
+            onClick={() => actions.cleanUp(detail.id)}>{say`Clean up`}</button>
         ) : null}
       </Section>
     ) : null}
     {linked.owner || linked.pr || linked.prState ? (
-      <Section title="Linked to">
-        <Facts rows={linked.owner ? [{ label: "Owner", value: linked.owner }] : []}>
+      <Section title={say`Linked to`}>
+        <Facts rows={linked.owner ? [{ label: say`Owner`, value: linked.owner }] : []}>
           {linked.pr ? <><dt>PR</dt><dd><PullRequest pr={linked.pr} /></dd></> : null}
-          {linked.prState ? <><dt>PR state</dt><dd>{linked.prState}</dd></> : null}
+          {linked.prState ? <><dt>{say`PR state`}</dt><dd>{linked.prState}</dd></> : null}
         </Facts>
       </Section>
     ) : null}
     {/* gwt's own records: for finding a fault, never needed to go on, finish or discard. */}
     <details className="workspace-linked-diagnostics" data-section="records">
-      <summary className="workspace-linked-diagnostics-summary">{detail.recordsNeedLook ? "gwt's records of this work · something needs a look" : "gwt's records of this work"}</summary>
+      <summary className="workspace-linked-diagnostics-summary">{detail.recordsNeedLook ? say`gwt's records of this work · something needs a look` : say`gwt's records of this work`}</summary>
       {detail.execution ? <Execution execution={detail.execution} /> : null}
       {detail.hooks ? <Hooks hooks={detail.hooks} /> : null}
-      <Section title="History"><Facts rows={detail.lifecycle} /><Events events={detail.events} limit={detail.eventsShown} /></Section>
+      <Section title={say`History`}><Facts rows={detail.lifecycle} /><Events events={detail.events} limit={detail.eventsShown} /></Section>
       {linked.refs.length ? <BoardRefs refs={linked.refs} focus={actions.focusLogMessage} /> : null}
     </details>
   </>;
@@ -293,14 +296,14 @@ export function IssueOther({ store, actions }) {
   };
   return (
     <details className="issue-other-group workspace-overview-root" onKeyDown={onKeyDown}>
-      <summary className="issue-other-summary">{`Work without a task (${view.rows.length})`}</summary>
+      <summary className="issue-other-summary">{say`Work without a task (${view.rows.length})`}</summary>
       <div className="workspace-overview-shell">
-        <section ref={list} className="workspace-overview-list-pane" aria-label="List of work without a task">
+        <section ref={list} className="workspace-overview-list-pane" aria-label={say`List of work without a task`}>
           <List view={view} actions={actions} />
           <UnassignedAgents agents={view.agents} />
         </section>
-        <section className="workspace-overview-detail-pane" aria-label="The selected work">
-          {view.detail ? <Detail key={view.detail.id} detail={view.detail} actions={actions} /> : <Empty>{view.rows.length ? "Select a piece of work" : "Nothing is worked on without a task"}</Empty>}
+        <section className="workspace-overview-detail-pane" aria-label={say`The selected work`}>
+          {view.detail ? <Detail key={view.detail.id} detail={view.detail} actions={actions} /> : <Empty>{view.rows.length ? say`Select a piece of work` : say`Nothing is worked on without a task`}</Empty>}
         </section>
       </div>
     </details>

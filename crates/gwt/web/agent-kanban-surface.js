@@ -1,13 +1,14 @@
 import { mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 const AGENT_WINDOW_PRESETS = new Set(["agent", "claude", "codex"]);
 const AGENT_KANBAN_DRAG_TYPE = "application/x-gwt-agent-window-id";
 
 export const AGENT_KANBAN_LANES = Object.freeze([
-  Object.freeze({ id: "plan", title: "Plan" }),
-  Object.freeze({ id: "active", title: "Active" }),
-  Object.freeze({ id: "blocked", title: "Blocked" }),
-  Object.freeze({ id: "done", title: "Done" }),
+  Object.freeze({ id: "plan", title: say`Plan` }),
+  Object.freeze({ id: "active", title: say`Active` }),
+  Object.freeze({ id: "blocked", title: say`Blocked` }),
+  Object.freeze({ id: "done", title: say`Done` }),
 ]);
 
 export function isAgentKanbanPlacement(windowData) {
@@ -221,10 +222,10 @@ export function createAgentKanbanSurface({
     const { id } = windowData;
     const collapsed = Boolean(windowData.placement?.collapsed);
     const title = windowData.is_pm
-      ? windowDisplayTitle?.(windowData) || "Project Manager"
+      ? windowDisplayTitle?.(windowData) || say`Project Manager`
       : String(windowData.agent_name || "").trim() || windowDisplayTitle?.(windowData)
-        || windowData.title || windowData.branch || windowData.agent_id || "Agent";
-    const provider = windowRoleBadgeLabel?.(windowData) || windowData.agent_id || "Agent";
+        || windowData.title || windowData.branch || windowData.agent_id || say`Agent`;
+    const provider = windowRoleBadgeLabel?.(windowData) || windowData.agent_id || say`Agent`;
     const purpose = windowData.dynamic_title || windowData.purpose_title || windowData.title || "";
     const issueNumber = Number(windowData.linked_issue_number);
     const existingIssueWindow = () => Number.isInteger(issueNumber) && issueNumber > 0

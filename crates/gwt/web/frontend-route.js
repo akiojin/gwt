@@ -4,6 +4,7 @@
 
 import { createAppChrome } from "./app-chrome.js";
 import { createDetachedIslandContainer, mountIsland, replacePage } from "./react/islands.js";
+import { say } from "./say.js";
 
 const PROJECT_KEY_PATTERN = /^[0-9a-f]{16}$/;
 
@@ -96,7 +97,7 @@ export function routeWebSocketUrl(locationHref, projectKey) {
 // server's `/p/<invalid>` response. A project gwt knows, whose `folder` it
 // could not open, says why and what to do.
 export function renderRouteNotFound(doc, folder = null) {
-  doc.title = folder ? `gwt — ${folder.title} did not open` : "gwt — Project not found";
+  doc.title = folder ? say`gwt — ${folder.title} did not open` : say`gwt — Project not found`;
   const content = createDetachedIslandContainer(doc);
   mountIsland("route-not-found", content, { homeHref: HUB_URL_PATH, folder, projectsHref: HUB_PROJECTS_URL_PATH, openHref: HUB_OPEN_FOLDER_URL_PATH, chooseHref: HUB_OPEN_URL_PATH,
     onRetry: () => doc.defaultView.location.reload() });

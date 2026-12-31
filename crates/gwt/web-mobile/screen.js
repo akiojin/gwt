@@ -196,6 +196,13 @@
       },
     });
 
+    // The words of the language that computer shows. An older one has none.
+    if (files["/words.js"]) {
+      const words = document.createElement("script");
+      Object.assign(words, { nonce: "modules", textContent: files["/words.js"] });
+      document.head.append(words);
+    }
+
     const page = new DOMParser().parseFromString(files["/"], "text/html");
     const root = document.documentElement;
     for (const { name, value } of page.documentElement.attributes) root.setAttribute(name, value);

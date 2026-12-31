@@ -22,7 +22,7 @@ test("INDEX_SEARCH_SCOPES offers a togglable Work scope", () => {
     surfaceSource.indexOf("const INDEX_SEARCH_DEFAULT_SCOPES"),
   );
   assert.match(scopesBlock, /id:\s*"works"/);
-  assert.match(scopesBlock, /label:\s*"Work"/);
+  assert.match(scopesBlock, /label:\s*say`Work`/);
 });
 
 test("works is part of the default selected search scopes", () => {

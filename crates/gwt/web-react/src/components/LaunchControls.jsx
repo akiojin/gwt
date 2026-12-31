@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState } from "re
 import { focusElement } from "../hosts/focus.js";
 import { useNativeChange } from "../hosts/useNativeChange.js";
 import { chooseLaunchControlKind, reasoningSliderModel } from "./launch-controls.js";
+import { say } from "../../../web/say.js";
 
 // The controls of the launch settings. gwt owns every value and answers each
 // change with the whole wizard, so a control shows what was just chosen until
@@ -26,10 +27,10 @@ export function LaunchField({ label, wide = false, className = "", labelRow, chi
   );
 }
 
-const Unavailable = ({ value }) => <option value={value} disabled>{`${value} · unavailable`}</option>;
+const Unavailable = ({ value }) => <option value={value} disabled>{say`${value} · unavailable`}</option>;
 
 // A saved value that is no longer offered stays visible as what it is.
-export function LaunchSelect({ label, options = [], value, onChange, wide, emptyLabel = "Unavailable", children }) {
+export function LaunchSelect({ label, options = [], value, onChange, wide, emptyLabel = say`Unavailable`, children }) {
   const [shown, choose] = useChosen(value);
   const known = options.some(option => option.value === shown);
   return (
@@ -134,8 +135,8 @@ export function LaunchReasoning({ label, options, value, onChange }) {
   return (
     <LaunchField label={label} wide labelRow={hasAuto ? (
       <label className="launch-toggle launch-toggle--auto" data-reasoning-auto="true">
-        <span className="launch-toggle__copy">Auto</span>
-        <Switch checked={isAuto} label="Auto reasoning effort" onChange={on => { const next = on ? autoOption.value : stops[index]?.value; if (next != null) settle(next); }} />
+        <span className="launch-toggle__copy">{say`Auto`}</span>
+        <Switch checked={isAuto} label={say`Auto reasoning effort`} onChange={on => { const next = on ? autoOption.value : stops[index]?.value; if (next != null) settle(next); }} />
       </label>) : null}>
       <div className="launch-range" data-suspended={isAuto ? "true" : undefined}>
         <input ref={range} type="range" className="launch-range__input" min="0" max={Math.max(0, stops.length - 1)} step="1" aria-label={label}

@@ -2,6 +2,7 @@
 // computer, with a key of its own. A key is stored as an object whose private
 // half the browser never gives out, so it cannot be copied.
 
+
 const NAME = "gwt-mobile";
 const STORE = "computers";
 /// The computer used last. Pages before 2026-12-28 know only this one, so it is

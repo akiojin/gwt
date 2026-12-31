@@ -4,6 +4,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
+import { say, said } from "../../../web/say.js";
 
 // Specs: the screen that reads a project's spec files (SPEC specs-screen). The
 // list on the left, the open spec on the right; in a narrow pane one replaces
@@ -15,76 +16,79 @@ const inTask = view => view.fromIssue != null;
 
 // Every string this surface shows.
 const COPY = {
-  title: "Specs",
-  source: ({ branch, commit }) => `${branch ? `${branch} as last fetched` : "Local HEAD"} · ${commit.slice(0, 8)}`,
-  refresh: "Refresh",
-  loading: "Loading specs…",
-  retry: "Try again",
-  search: "Find a spec",
-  searchPlaceholder: "Title, ID or purpose",
-  areas: "Filter specs by area",
-  all: "All",
-  retired: "Retired",
-  current: "Current",
-  counts: (requirements, acceptance) => `FR ${requirements} · AC ${acceptance}`,
-  countsTitle: (requirements, acceptance) => `${requirements} requirements, ${acceptance} acceptance criteria`,
-  emptyTitle: "No specs yet",
-  emptyBody: "This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.json. To start one, talk to this project's PM.",
-  noneTitle: "No matching specs",
-  noneSearch: query => `No spec contains “${query}”.`,
-  noneSearchArea: (query, area) => `No spec in ${area} contains “${query}”.`,
-  clear: "Clear the search and filter",
-  unreadable: count => `${count} file${count === 1 ? "" : "s"} could not be read as a spec`,
-  chooseTitle: "Choose a spec",
-  chooseBody: "Its purpose, requirements and acceptance criteria open here.",
-  back: "Back to specs",
-  version: (version, revision) => `Version ${version} (r${revision})`,
-  issues: "Tasks",
-  openIssue: number => `Open task #${number}`,
-  ask: "Tell the PM what to change",
-  github: "Open on GitHub",
-  detailLoading: "Loading this spec…",
-  dependencies: "Depends on",
-  dependencyMissing: "Not among this project's specs",
-  noText: "This section is empty.",
+  title: say`Specs`,
+  source: ({ branch, commit }) => `${branch ? say`${branch} as last fetched` : say`Local HEAD`} · ${commit.slice(0, 8)}`,
+  refresh: say`Refresh`,
+  loading: say`Loading specs…`,
+  retry: say`Try again`,
+  search: say`Find a spec`,
+  searchPlaceholder: say`Title, ID or purpose`,
+  areas: say`Filter specs by area`,
+  all: say`All`,
+  retired: say`Retired`,
+  current: say`Current##spec`,
+  counts: (requirements, acceptance) => say`FR ${requirements} · AC ${acceptance}`,
+  countsTitle: (requirements, acceptance) => say`${requirements} requirements, ${acceptance} acceptance criteria`,
+  emptyTitle: say`No specs yet`,
+  emptyBody: say`This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.json. To start one, talk to this project's PM.`,
+  noneTitle: say`No matching specs`,
+  noneSearch: query => say`No spec contains “${query}”.`,
+  noneSearchArea: (query, area) => say`No spec in ${area} contains “${query}”.`,
+  clear: say`Clear the search and filter`,
+  unreadable: count => (count === 1 ? say`1 file could not be read as a spec` : say`${count} files could not be read as a spec`),
+  chooseTitle: say`Choose a spec`,
+  chooseBody: say`Its purpose, requirements and acceptance criteria open here.`,
+  back: say`Back to specs`,
+  version: (version, revision) => say`Version ${version} (r${revision})`,
+  issues: say`Tasks`,
+  openIssue: number => say`Open task #${number}`,
+  ask: say`Tell the PM what to change`,
+  github: say`Open on GitHub`,
+  detailLoading: say`Loading this spec…`,
+  dependencies: say`Depends on`,
+  dependencyMissing: say`Not among this project's specs`,
+  noText: say`This section is empty.`,
   sections: {
-    purpose: "Purpose and scope",
-    requirements: "Requirements",
-    acceptance: "Acceptance criteria",
-    non_functional: "Non-functional requirements",
+    purpose: say`Purpose and scope`,
+    requirements: say`Requirements`,
+    acceptance: say`Acceptance criteria`,
+    non_functional: say`Non-functional requirements`,
   },
   headings: {
-    対象外: "Out of scope",
-    用語: "Terms",
-    振る舞い: "Behavior",
-    設計: "Design",
-    依存仕様: "Related specs",
-    変更履歴: "Change history",
-    未決事項: "Open questions",
+    対象外: say`Out of scope`,
+    用語: say`Terms##glossary`,
+    振る舞い: say`Behavior`,
+    設計: say`Design`,
+    依存仕様: say`Related specs`,
+    変更履歴: say`Change history`,
+    未決事項: say`Open questions`,
   },
-  notes: "Notes",
-  rest: "The rest of this spec",
-  progress: "Progress of the criteria",
-  noProgress: "No task takes on this spec's criteria yet.",
+  notes: say`Notes`,
+  rest: say`The rest of this spec`,
+  progress: say`Progress of the criteria`,
+  noProgress: say`No task takes on this spec's criteria yet.`,
   states: {
-    met: "Met",
-    not_met: "Not met",
-    open: "In progress",
-    closed_without_evidence: "Closed, not certified",
-    unassigned: "No task",
-    conflict: "More than one task",
-    ambiguous: "Number used twice",
+    met: say`Met`,
+    not_met: say`Not met`,
+    open: say`In progress`,
+    closed_without_evidence: say`Closed, not certified`,
+    unassigned: say`No task`,
+    conflict: say`More than one task`,
+    ambiguous: say`Number used twice`,
   },
-  evidence: "Evidence",
-  certified: "Certified",
-  completed: "The task was completed with every criterion certified.",
+  evidence: say`Evidence`,
+  certified: when => say`Certified ${when}`,
+  completed: say`The task was completed with every criterion certified.`,
 };
 
 // Best first, so the line above the sections reads as how far the spec is.
 const STATE_ORDER = ["met", "open", "not_met", "closed_without_evidence", "conflict", "ambiguous", "unassigned"];
 
 const AREA_ORDER = ["core", "gui", "pm", "monitor", "workspace", "terminal", "git", "search", "usage", "release", "ci", "skills"];
-const AREA_LABELS = { ci: "CI", gui: "GUI", pm: "PM" };
+const AREA_LABELS = {
+  core: say`Core`, gui: "GUI", pm: "PM", monitor: say`Monitor`, workspace: say`Workspace`, terminal: say`Terminal`,
+  git: "Git", search: say`Search`, usage: say`Usage`, release: say`Release`, ci: "CI", skills: say`Skills`,
+};
 const areaLabel = area => AREA_LABELS[area] || area.charAt(0).toUpperCase() + area.slice(1);
 const areaRank = area => (AREA_ORDER.includes(area) ? AREA_ORDER.indexOf(area) : AREA_ORDER.length);
 
@@ -186,7 +190,7 @@ function SpecList({ view, actions }) {
         <details className="project-specs__unreadable" data-specs-unreadable>
           <summary>{COPY.unreadable(view.unreadable.length)}</summary>
           <ul>
-            {view.unreadable.map(file => <li key={file.path}><span className="project-specs__mono">{file.path}</span> {file.reason}</li>)}
+            {view.unreadable.map(file => <li key={file.path}><span className="project-specs__mono">{file.path}</span> {said(file.reason)}</li>)}
           </ul>
         </details>
       ) : null}
@@ -217,14 +221,14 @@ function CriterionProgress({ progress, onOpenIssue, fromIssue }) {
   return (
     <div className="project-specs__criterion">
       <span className="project-specs__state" data-state={state}>{COPY.states[state] || state}</span>
-      {issues.map(issue => issue.number === fromIssue ? <span key={issue.number} className="project-specs__own">This task</span> : (
+      {issues.map(issue => issue.number === fromIssue ? <span key={issue.number} className="project-specs__own">{say`This task`}</span> : (
         <button type="button" key={issue.number} className="project-specs__link" title={issue.title} aria-label={`${COPY.openIssue(issue.number)}: ${issue.title}`} data-criterion-issue={issue.number} onClick={() => onOpenIssue(issue.number)}>{`#${issue.number}`}</button>
       ))}
       {evidence ? (
         <details>
           <summary>{COPY.evidence}</summary>
           <p>{evidence.text || COPY.completed}</p>
-          <p>{COPY.certified} <time dateTime={evidence.certified_at} title={localTimeLabel(evidence.certified_at)}>{relativeTimeLabel(evidence.certified_at)}</time></p>
+          <p>{COPY.certified(<time key="when" dateTime={evidence.certified_at} title={localTimeLabel(evidence.certified_at)}>{relativeTimeLabel(evidence.certified_at)}</time>)}</p>
         </details>
       ) : null}
     </div>
@@ -302,7 +306,7 @@ function SpecDetail({ view, spec, actions, headingRef }) {
   ) : null;
   return (
     <>
-      {inTask(view) ? <span className="theme-kind">Spec</span>
+      {inTask(view) ? <span className="theme-kind">{say`Spec`}</span>
         : <button type="button" className="project-specs__back" data-specs-back onClick={actions.showList}>{`← ${COPY.back}`}</button>}
       <h2 tabIndex={-1} ref={headingRef}>{shown.title}</h2>
       <div className="project-specs__meta">
@@ -363,7 +367,7 @@ export function ProjectSpecs({ store, actions }) {
     <section className="project-specs" aria-label={COPY.title} ref={rootRef} data-specs-view={inTask(view) ? "task" : showing ? "detail" : "list"}>
       <div className="project-specs__layout">
         <SpecList view={view} actions={actions} />
-        {inTask(view) ? <button type="button" className="project-specs__task text-button" data-spec-back-issue onClick={actions.backToIssue}>{`‹ ${view.fromTitle || `Task #${view.fromIssue}`}`}</button> : null}
+        {inTask(view) ? <button type="button" className="project-specs__task text-button" data-spec-back-issue onClick={actions.backToIssue}>{`‹ ${view.fromTitle || say`Task #${view.fromIssue}`}`}</button> : null}
         {/* A new key puts each spec at its top. */}
         <div className="project-specs__detail" key={view.selected ?? ""} data-specs-detail>
           {spec ? <SpecDetail view={view} spec={spec} actions={actions} headingRef={headingRef} /> : view.selected ? (

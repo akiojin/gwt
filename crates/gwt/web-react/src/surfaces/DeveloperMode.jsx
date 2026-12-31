@@ -3,51 +3,58 @@ import { useEffect, useState } from "react";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { clockOf } from "../../../web/time-format.js";
+import { say, said } from "../../../web/say.js";
 
 const COPY = {
-  mode: ["Developer Mode", "Adds detailed records to gwt's log: what ran, how long it took and how much was sent to the screen. It changes only what is recorded, not how gwt works. Prompts, terminal text, Issue text, paths and keys are never recorded. It stays on until you turn it off."],
-  capture: ["Record for a while", "Keeps the same records in memory, also while Developer Mode is off. You can read them before you save a file."],
-  contents: ["Recorded data", "This is all that the file will hold. gwt sends it nowhere."],
-  next: ["Record the next start", "Records the first 2 minutes of the next start, once."],
-  loading: "Loading…",
+  mode: [say`Developer Mode`, say`Adds detailed records to gwt's log: what ran, how long it took and how much was sent to the screen. It changes only what is recorded, not how gwt works. Prompts, terminal text, Issue text, paths and keys are never recorded. It stays on until you turn it off.`],
+  capture: [say`Record for a while`, say`Keeps the same records in memory, also while Developer Mode is off. You can read them before you save a file.`],
+  contents: [say`Recorded data`, say`This is all that the file will hold. gwt sends it nowhere.`],
+  next: [say`Record the next start`, say`Records the first 2 minutes of the next start, once.`],
+  loading: say`Loading…`,
 };
 const SCOPES = [
-  ["all", "Everything"],
-  ["event_loop", "Screen events"],
-  ["operations", "gwtd operations"],
-  ["routes", "Measured actions"],
-  ["sent", "What was sent to the screen"],
+  ["all", say`Everything`],
+  ["event_loop", say`Screen events`],
+  ["operations", say`gwtd operations`],
+  ["routes", say`Measured actions`],
+  ["sent", say`What was sent to the screen`],
 ];
-const DURATIONS = [["60", "1 minute"], ["300", "5 minutes"], ["600", "10 minutes"]];
+const DURATIONS = [["60", say`1 minute`], ["300", say`${5} minutes`], ["600", say`${10} minutes`]];
 const ENDINGS = {
-  time: "The time was up.",
-  stopped: "You stopped it.",
-  full: "It was full, so it ended early.",
+  time: say`The time was up.`,
+  stopped: say`You stopped it.`,
+  full: say`It was full, so it ended early.`,
 };
 
 const selectState = state => state;
 const number = count => count.toLocaleString("en-US");
-const plural = (count, name) => `${number(count)} ${name}${count === 1 ? "" : "s"}`;
 
 // What is missing from the records. Missing is never shown as "none" when gwt
 // cannot know it.
 export function developerModeNotes({ kept_one_in: keptOneIn, cpu_percent_limit: limit, losses: { thinned, busy, log } }) {
   const notes = [];
-  if (keptOneIn > 1) notes.push(`Keeping 1 of ${keptOneIn} records: recording passed its limit of ${limit}% of one CPU core.`);
+  if (keptOneIn > 1) notes.push(say`Keeping 1 of ${keptOneIn} records: recording passed its limit of ${limit}% of one CPU core.`);
   if (thinned + busy > 0) {
-    notes.push(`${plural(thinned + busy, "record")} left out since gwt started (${number(thinned)} over the limit, ${number(busy)} while busy).`);
+    notes.push(thinned + busy === 1 ? say`1 record left out since gwt started (${number(thinned)} over the limit, ${number(busy)} while busy).`
+      : say`${number(thinned + busy)} records left out since gwt started (${number(thinned)} over the limit, ${number(busy)} while busy).`);
   }
-  if (!log) notes.push("gwt cannot tell whether its log lost records, because it has no log now.");
+  if (!log) notes.push(say`gwt cannot tell whether its log lost records, because it has no log now.`);
   else if (log.overflowed + log.write_failed > 0) {
-    notes.push(`The log lost ${plural(log.overflowed + log.write_failed, "line")} since gwt started (${number(log.overflowed)} too fast, ${number(log.write_failed)} not written to disk).`);
+    const lost = log.overflowed + log.write_failed, fast = number(log.overflowed), unwritten = number(log.write_failed);
+    notes.push(lost === 1 ? say`The log lost 1 line since gwt started (${fast} too fast, ${unwritten} not written to disk).`
+      : say`The log lost ${number(lost)} lines since gwt started (${fast} too fast, ${unwritten} not written to disk).`);
   }
   return notes;
 }
 
 export function captureText(capture) {
-  if (capture.ended) return `${plural(capture.entries, "record")} kept in memory. ${ENDINGS[capture.ended]} Quitting gwt discards them.`;
+  if (capture.ended) {
+    const kept = capture.entries === 1 ? say`1 record kept in memory.` : say`${number(capture.entries)} records kept in memory.`;
+    return `${kept} ${ENDINGS[capture.ended]} ${say`Quitting gwt discards them.`}`;
+  }
   const end = new Date(Date.parse(capture.started_at) + capture.seconds * 1000);
-  return `${capture.trigger === "startup" ? "Recording this start" : "Recording"} until ${clockOf(end)}. Nothing is written to a file.`;
+  return capture.trigger === "startup" ? say`Recording this start until ${clockOf(end)}. Nothing is written to a file.`
+    : say`Recording until ${clockOf(end)}. Nothing is written to a file.`;
 }
 
 function Switch({ label, checked, disabled, onChange }) {
@@ -68,15 +75,15 @@ function Capture({ capture, locked, actions }) {
   const [seconds, setSeconds] = useState(DURATIONS[0][0]);
   if (!capture) {
     return <>
-      <Choice label="What to record" choices={SCOPES} value={scope} disabled={locked} onChange={setScope} />
-      <Choice label="How long to record" choices={DURATIONS} value={seconds} disabled={locked} onChange={setSeconds} />
-      <Press disabled={locked} onClick={() => actions.start(scope, Number(seconds))}>Record</Press>
+      <Choice label={say`What to record`} choices={SCOPES} value={scope} disabled={locked} onChange={setScope} />
+      <Choice label={say`How long to record`} choices={DURATIONS} value={seconds} disabled={locked} onChange={setSeconds} />
+      <Press disabled={locked} onClick={() => actions.start(scope, Number(seconds))}>{say`Record`}</Press>
     </>;
   }
-  if (!capture.ended) return <Press disabled={locked} onClick={actions.stop}>Stop</Press>;
+  if (!capture.ended) return <Press disabled={locked} onClick={actions.stop}>{say`Stop`}</Press>;
   return <>
-    <Press disabled={locked} onClick={actions.review}>Review</Press>
-    <Press disabled={locked} onClick={actions.discard}>Discard</Press>
+    <Press disabled={locked} onClick={actions.review}>{say`Review##recording`}</Press>
+    <Press disabled={locked} onClick={actions.discard}>{say`Discard`}</Press>
   </>;
 }
 
@@ -91,7 +98,7 @@ function Contents({ text, startedAt }) {
   const file = `gwt-developer-mode-${startedAt.slice(0, 19).replaceAll(":", "-")}.jsonl`;
   return <SettingsRow title={COPY.contents[0]} help={COPY.contents[1]} stacked
     details={<pre className="developer-mode-contents" tabIndex={0} aria-label={COPY.contents[0]}>{text}</pre>}>
-    <a className="wizard-button" href={href} download={file}>Save file</a>
+    <a className="wizard-button" href={href} download={file}>{say`Save file`}</a>
   </SettingsRow>;
 }
 
@@ -103,7 +110,7 @@ export function DeveloperMode({ store, actions }) {
   return <>
     <SettingsRow title={COPY.mode[0]} help={COPY.mode[1]} details={<>
       {notes ? <Help data-developer-mode="notes">{notes}</Help> : null}
-      {error ? <Help className="settings-help settings-row-attention" role="alert">{error}</Help> : null}
+      {error ? <Help className="settings-help settings-row-attention" role="alert">{said(error)}</Help> : null}
     </>}>
       <Switch label={COPY.mode[0]} checked={Boolean(status?.enabled)} disabled={locked} onChange={actions.setEnabled} />
     </SettingsRow>

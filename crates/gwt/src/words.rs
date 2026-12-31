@@ -229,4 +229,12 @@ mod tests {
             assert_eq!(words.look(text), japanese, "{text}");
         }
     }
+
+    #[test]
+    fn the_whole_table_is_read() {
+        let words = japanese();
+        assert!(words.exact.len() > 5_000, "{}", words.exact.len());
+        assert!(words.forms.len() > 500, "{}", words.forms.len());
+        assert_eq!(words.look("Needs you (2)"), "対応待ち（2）");
+    }
 }

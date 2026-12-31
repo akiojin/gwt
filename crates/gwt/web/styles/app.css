@@ -4371,7 +4371,7 @@ summary.profile-group-title:focus-visible {
 }
 
 .logs-scope { gap: 2px; padding: 2px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); background: var(--color-surface-elevated); }
-.logs-scope button { flex: 1; border: 0; white-space: nowrap; }
+.logs-scope button { flex: 1 0 auto; border: 0; white-space: nowrap; }
 .logs-choice button:hover { color: var(--color-text); }
 .logs-choice button[aria-pressed="true"] { color: var(--color-text-strong); }
 .logs-choice button[aria-pressed="true"]::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--color-thumb); box-shadow: var(--shadow-1); }

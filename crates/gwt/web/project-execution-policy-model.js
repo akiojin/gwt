@@ -1,5 +1,6 @@
 import { createUiStateStore } from './ui-state-store.js';
 import { formatObservedTime } from './time-format.js';
+import { say } from "./say.js";
 
 // LAN HTTP origins expose getRandomValues even when randomUUID is unavailable.
 export function createProjectOperationId() {
@@ -42,24 +43,24 @@ export function createProjectExecutionPolicyModel(projectKey) {
     connectionLost() { model.update(state => ({ ...state, disconnected: true })); } };
 }
 
-const labels = { running: 'Running', waiting: 'Waiting', stopped: 'Stopped', stopping: 'Stopping',
-  selection_pending: 'Not chosen yet', unknown: 'Unknown' };
+const labels = { running: say`Running`, waiting: say`Waiting`, stopped: say`Stopped`, stopping: say`Stopping`,
+  selection_pending: say`Not chosen yet`, unknown: say`Unknown` };
 
 // Hub, Agents and the shared PM editor consume this same project-owned snapshot.
 // Issue #8515: the reason a project is in its state, as a sentence.
 const START_REASONS = {
-  user_continue: 'Continued by you', user_stop: 'Stopped by you', authorized_resume: 'Resumed after a restart',
-  drain_pending: 'Stopping after current work finishes', drain_unconfirmed: 'Stop not yet confirmed',
-  window_open: 'It is open in a window', view_disconnected: 'The project view disconnected',
-  actual_view_required: 'Open the project to choose', shutdown_requested: 'Shutdown requested',
-  gui_quit: 'The app was closed', gui_presence_expired: 'The app stopped responding',
-  policy_unreadable: 'The saved choice could not be read', runtime_observation_unavailable: 'Not observed yet',
-  runtime_observation_unreadable: 'The runtime state could not be read', runtime_observation_revoked: 'Observation ended',
-  runtime_status_unavailable: 'The runtime status is unavailable', private: 'Not shared',
+  user_continue: say`Continued by you`, user_stop: say`Stopped by you`, authorized_resume: say`Resumed after a restart`,
+  drain_pending: say`Stopping after current work finishes`, drain_unconfirmed: say`Stop not yet confirmed`,
+  window_open: say`It is open in a window`, view_disconnected: say`The project view disconnected`,
+  actual_view_required: say`Open the project to choose`, shutdown_requested: say`Shutdown requested`,
+  gui_quit: say`The app was closed`, gui_presence_expired: say`The app stopped responding`,
+  policy_unreadable: say`The saved choice could not be read`, runtime_observation_unavailable: say`Not observed yet`,
+  runtime_observation_unreadable: say`The runtime state could not be read`, runtime_observation_revoked: say`Observation ended`,
+  runtime_status_unavailable: say`The runtime status is unavailable`, private: say`Not shared`,
 };
 function startReasonText(reason) {
-  if (!reason) return 'Not known yet';
-  return START_REASONS[reason] || (reason.startsWith('runtime_unavailable') ? 'The runtime is unavailable' : '');
+  if (!reason) return say`Not known yet`;
+  return START_REASONS[reason] || (reason.startsWith('runtime_unavailable') ? say`The runtime is unavailable` : '');
 }
 
 function executionStatusView(state, title) {
@@ -68,21 +69,20 @@ function executionStatusView(state, title) {
   const observed = formatObservedTime(snapshot?.observed_at);
   const known = unknown ? state.lastKnown : null;
   const last = known && known.observed_at !== snapshot?.observed_at ? formatObservedTime(known.observed_at) : null;
-  let current = unknown ? 'Unknown' : labels[snapshot.effective_state] || 'Unknown';
-  if (known) current += ` · Last known: ${labels[known.effective_state] || 'Unknown'}`;
-  if (last) current += ` · ${last.text}`;
+  const current = [unknown ? say`Unknown` : labels[snapshot.effective_state] || say`Unknown`,
+    known ? say`Last known: ${labels[known.effective_state] || say`Unknown`}` : '', last?.text].filter(Boolean).join(' · ');
   // No choice of the person is the usual case, and says nothing.
   const said = ['user_continue', 'user_stop'].includes(snapshot?.start_reason);
-  const choice = said ? '' : snapshot?.choice === 'continue' ? 'You chose to continue' : snapshot?.choice === 'stop' ? 'You chose to stop' : '';
-  const problem = state.disconnected ? 'Connection lost.' : snapshot && unknown ? 'Project activity could not be verified.' : '';
+  const choice = said ? '' : snapshot?.choice === 'continue' ? say`You chose to continue` : snapshot?.choice === 'stop' ? say`You chose to stop` : '';
+  const problem = state.disconnected ? say`Connection lost.` : snapshot && unknown ? say`Project activity could not be verified.` : '';
   return {
     tone: unknown ? 'unknown' : snapshot.effective_state,
     title: last?.title
-      ? `Last known: ${last.title}` + (observed.title ? `\nObserved: ${observed.title}` : '')
+      ? [say`Last known: ${last.title}`, observed.title && say`Observed: ${observed.title}`].filter(Boolean).join('\n')
       : observed.title,
-    text: [`${title || 'This project'}: ${current}`, choice, startReasonText(snapshot?.start_reason),
-      snapshot?.observed_at ? `Checked ${observed.text}` : ''].filter(Boolean).join(' · ')
-      + (problem ? ` · ${problem} The status may be out of date. Reload the project to check it.` : ''),
+    text: [say`${title || say`This project`}: ${current}`, choice, startReasonText(snapshot?.start_reason),
+      snapshot?.observed_at ? say`Checked ${observed.text}` : ''].filter(Boolean).join(' · ')
+      + (problem ? ` · ${problem} ${say`The status may be out of date. Reload the project to check it.`}` : ''),
   };
 }
 
