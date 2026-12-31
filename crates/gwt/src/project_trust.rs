@@ -455,10 +455,9 @@ pub fn asks(folder: &Path, user_home: &Path) -> bool {
     let Some(place) = own_place(folder) else {
         return false;
     };
-    match record_of(folder) {
-        // They wanted to be asked again, whatever a tool still says.
-        Ok(Some(kept)) => return kept.taken_back_at.is_some(),
-        Ok(None) | Err(_) => {}
+    if let Ok(Some(kept)) = record_of(folder) {
+        // Taken back, they want to be asked again, whatever a tool still says.
+        return kept.taken_back_at.is_some();
     }
     let codex = user_home.join(".codex/config.toml");
     let answers = [
