@@ -68,6 +68,8 @@ test("a task is finished once its issue is closed or its change is in", () => {
   const finished = (item, extra) => taskOf(7, { ...sources({ inbox: { 7: item } }), ...extra }).finished;
   assert.deepEqual([finished({ state: "merged" }), finished({ state: "launched", issue: { state: "closed" } }), finished({ state: "launched", issue: { state: "open" } })], [true, true, false]);
   assert.equal(finished(undefined, { finishedOf: number => number === 7 }), true, "the lists know it when the queue does not");
+  const known = closed => taskOf(7, { ...sources({ inbox: {} }), finishedOf: () => closed, standingOf: (number, closed) => standingView(undefined, { closed }) }).standing.group;
+  assert.deepEqual([known(true), known(false)], ["done", "backlog"]);
 });
 
 test("agents that disagree are named as such, and as stuck once they repeat themselves", () => {

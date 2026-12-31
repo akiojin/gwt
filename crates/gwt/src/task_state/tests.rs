@@ -250,6 +250,110 @@ fn a_reason_is_the_one_that_was_given() {
     );
 }
 
+/// A post that nobody answered holds a task while its agent is there, or while
+/// it is new. After that the task only waits for somebody to start it.
+#[test]
+fn an_old_blocked_post_holds_no_task_that_nobody_works_on() {
+    let post = |at_ms| {
+        let stuck = StuckReason::from_blocked_body("Cause: no access");
+        TaskNotes {
+            blocked: [(7, BlockedPost { stuck, at_ms })].into(),
+            ..Default::default()
+        }
+    };
+    let now = 10 * RECENT_MS;
+    let state = |notes: &TaskNotes, agents: &[TaskAgent]| {
+        let row = Some(row(Row::Launched));
+        let queue = QueueFacts::default();
+        TaskStanding::of(&queue.of(7, row, agents, Some(notes), now)).state
+    };
+    let (new, old) = (post(now - 1), post(now - 2 * RECENT_MS));
+    assert_eq!(state(&new, &[]), TaskState::Stuck);
+    assert_eq!(state(&old, &[]), TaskState::NotQueued);
+    let idle = [agent(WindowProcessStatus::Idle, true)];
+    assert_eq!(state(&old, &idle), TaskState::Stuck);
+}
+
+/// `scheduler.status` while the windows are seen, while nobody sees them, and
+/// after a restart, when the ended ones are only saved.
+#[test]
+fn the_commands_say_nothing_they_cannot_know() {
+    let sessions = tempfile::tempdir().unwrap();
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let now_ms = u64::try_from(now.timestamp_millis()).unwrap();
+    let mut monitor = crate::SchedulerState::with_prefs(Default::default(), Default::default());
+    monitor.inbox = (1..=3)
+        .map(|number| {
+            serde_json::from_value(serde_json::json!({
+                "issue": { "number": number, "title": "A task", "labels": [], "state": "open" },
+                "state": "launched",
+            }))
+            .unwrap()
+        })
+        .collect::<Vec<SchedulerInboxItem>>();
+    let notes = TaskNotes::default();
+    let unseen = monitor.agent_status_at(&now.to_rfc3339());
+    assert!(unseen.task_agents.is_none());
+    assert!(of_status(&unseen, &notes, now_ms).is_empty());
+
+    let window = |number, task_agent| crate::SchedulerWindowObservation {
+        monitor_owned: true,
+        window_id: format!("a::{number}"),
+        issue_number: Some(number),
+        status: WindowProcessStatus::Running,
+        review_dispatch: false,
+        hold_reason: None,
+        last_output_at: None,
+        session_id: None,
+        task_agent,
+    };
+    let seen = |task_agent| crate::SchedulerWindowSnapshot {
+        project_tab_id: "a".into(),
+        observed_at: now.to_rfc3339(),
+        windows: vec![window(1, task_agent)],
+    };
+    monitor.record_window_snapshot(seen(None));
+    let by_an_older_gwt = monitor.agent_status_at(&now.to_rfc3339());
+    assert!(of_status(&by_an_older_gwt, &notes, now_ms).is_empty());
+
+    let runs = agent(WindowProcessStatus::Running, true).into_owned();
+    monitor.record_window_snapshot(seen(Some(runs)));
+    let mut status = monitor.agent_status_at(&now.to_rfc3339());
+    let saved = [1, 2, 3].map(|number: u64| {
+        let mut session =
+            gwt_agent::Session::new(sessions.path(), "work", gwt_agent::AgentId::Codex);
+        session.id = format!("s{number}");
+        session.last_activity_at = now - time::Duration::days(if number == 3 { 9 } else { 0 });
+        session.save(sessions.path()).unwrap();
+        serde_json::from_value(serde_json::json!({
+            "id": session.id, "title": "Agent", "preset": "agent", "z_index": 0,
+            "status": "error", "session_id": session.id, "linked_issue_number": number,
+        }))
+        .unwrap()
+    });
+    with_ended_agents(&mut status, saved.into(), sessions.path(), now_ms);
+    let states: Vec<_> = of_status(&status, &notes, now_ms)
+        .into_iter()
+        .map(|(number, standing)| (number, standing.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (1, TaskState::Running),
+            (2, TaskState::Error),
+            (3, TaskState::NotQueued)
+        ]
+    );
+}
+
+/// What the person has to do stands there in words, not as the window has it.
+#[test]
+fn a_question_for_the_person_is_told_in_words() {
+    let words = "Codex reauthentication required; sign in to the provider CLI";
+    let asks = TaskAgent::new(WindowProcessStatus::Waiting, true, true, Some(words));
+    assert_eq!(asks.detail.as_deref(), Some("Sign in to Codex again"));
+}
+
 /// project-per-browser-tab FR-051.
 #[test]
 fn a_failure_that_nothing_goes_on_with_only_stands_still() {

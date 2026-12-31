@@ -193,17 +193,26 @@ impl<'a> TaskAgent<'a> {
             status,
             WindowProcessStatus::Waiting | WindowProcessStatus::Error
         );
-        let asks = live
-            && status == WindowProcessStatus::Waiting
-            && crate::pm_hold::asked_of_the_person(detail).is_some();
+        let asked = (live && status == WindowProcessStatus::Waiting)
+            .then(|| crate::pm_hold::asked_of_the_person(detail))
+            .flatten();
+        let asks = asked.is_some();
+        // In words for the person, where it is them who have to do something.
+        let detail = match asked {
+            Some(words) => words.map(Cow::Owned),
+            None => detail.filter(|_| tells).map(Cow::Borrowed),
+        };
         let detail = detail
-            .filter(|_| tells)
-            .map(str::trim)
-            .filter(|detail| !detail.is_empty())
-            .map(|detail| match detail.char_indices().nth(DETAIL_CHARS) {
-                Some((end, _)) => Cow::Owned(format!("{}\u{2026}", &detail[..end])),
-                None => Cow::Borrowed(detail),
-            });
+            .filter(|detail| !detail.trim().is_empty())
+            .map(
+                |detail| match detail.trim().char_indices().nth(DETAIL_CHARS) {
+                    Some((end, _)) => Cow::Owned(format!("{}\u{2026}", &detail.trim()[..end])),
+                    None if detail.trim().len() < detail.len() => {
+                        Cow::Owned(detail.trim().to_owned())
+                    }
+                    None => detail,
+                },
+            );
         Self {
             status,
             live,
@@ -247,8 +256,8 @@ pub struct TaskFacts<'a> {
     pub agents: &'a [TaskAgent<'a>],
     /// A question about it is registered for the person.
     pub decision: bool,
-    /// What an agent of it last said that it cannot go on without
-    /// (a `blocked` post that nobody answered).
+    /// What an agent of it last said that it cannot go on without (a `blocked`
+    /// post that nobody answered), while the agent is there or the post is new.
     pub blocked: Option<&'a StuckReason>,
     /// It was stopped or failed in the last three days.
     pub ended_lately: bool,
@@ -259,7 +268,7 @@ pub struct TaskFacts<'a> {
 impl TaskFacts<'_> {
     /// Something happened to it in the last three days.
     pub fn recent(&self) -> bool {
-        self.ended_lately || self.agents.iter().any(|agent| agent.recent)
+        self.ended_lately || self.blocked.is_some() || self.agents.iter().any(|agent| agent.recent)
     }
 
     /// A failure is new, or gwt or its Project Manager goes on with it
@@ -276,6 +285,55 @@ pub const RECENT_MS: u64 = 3 * 24 * 60 * 60 * 1000;
 
 pub fn is_recent(at_ms: Option<u64>, now_ms: u64) -> bool {
     at_ms.is_some_and(|at| at.saturating_add(RECENT_MS) > now_ms)
+}
+
+/// When the agent of a Session worked last, as its record says.
+pub fn worked_last(sessions_dir: &std::path::Path, session_id: &str) -> Option<u64> {
+    let session =
+        gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).ok()?;
+    let last = [
+        Some(session.last_activity_at),
+        session.last_hook_event_at,
+        session.last_completed_stop_at,
+    ];
+    let last = last.into_iter().flatten().max()?;
+    u64::try_from(last.timestamp_millis()).ok()
+}
+
+/// Adds the agents whose windows are only a record: they ended before this gwt
+/// started, so that nobody sees them at work any more. The screens have them.
+pub fn with_ended_agents(
+    status: &mut SchedulerAgentStatus,
+    windows: Vec<crate::PersistedWindowState>,
+    sessions_dir: &std::path::Path,
+    now_ms: u64,
+) {
+    let Some(task_agents) = &mut status.task_agents else {
+        return;
+    };
+    for window in windows {
+        let Some(number) = window
+            .linked_issue_number
+            .filter(|_| window.preset.is_agent_terminal())
+        else {
+            continue;
+        };
+        let row = (status.inbox.iter()).find(|row| row.issue_number == number);
+        // How one ended counts for nothing else, and each costs a read.
+        let counts = window.status == WindowProcessStatus::Error
+            || row.is_some_and(|row| TaskRow::from(row).held());
+        let agents = task_agents.get(&number);
+        let live = agents.is_some_and(|agents| agents.iter().any(|agent| agent.live));
+        if row.is_none() || !counts || live {
+            continue;
+        }
+        let last = window
+            .session_id
+            .and_then(|session| worked_last(sessions_dir, &session));
+        let recent = is_recent(last, now_ms);
+        let ended = TaskAgent::new(window.status, false, recent, None);
+        task_agents.entry(number).or_default().push(ended);
+    }
 }
 
 /// When each task of a project was stopped or failed last.
@@ -298,13 +356,20 @@ fn ended_at(status: &SchedulerStatusView) -> HashMap<u64, u64> {
     ends
 }
 
+/// A `blocked` post that nobody answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedPost {
+    pub stuck: StuckReason,
+    pub at_ms: u64,
+}
+
 /// What is written about the tasks of a project beside its queue.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskNotes {
     /// The tasks a decision waits about.
     pub decisions: BTreeSet<u64>,
     /// What an agent said that it cannot go on without, while nobody answered.
-    pub blocked: BTreeMap<u64, StuckReason>,
+    pub blocked: BTreeMap<u64, BlockedPost>,
 }
 
 /// What the queue of a project says of all its tasks.
@@ -337,24 +402,34 @@ impl QueueFacts {
         now_ms: u64,
     ) -> TaskFacts<'a> {
         let ended = row.is_some_and(|row| row.held() || row.stopped_on_purpose());
+        let blocked = notes
+            .and_then(|notes| notes.blocked.get(&number))
+            .filter(|post| {
+                is_recent(Some(post.at_ms), now_ms) || agents.iter().any(|agent| agent.live)
+            });
         TaskFacts {
             row,
             in_line: self.line.contains(&number),
             agents,
             decision: notes.is_some_and(|notes| notes.decisions.contains(&number)),
-            blocked: notes.and_then(|notes| notes.blocked.get(&number)),
+            blocked: blocked.map(|post| &post.stuck),
             ended_lately: ended && is_recent(self.ends.get(&number).copied(), now_ms),
             starts_tasks: self.starts_tasks,
         }
     }
 }
 
-/// The tasks of `scheduler.status`, each as every screen shows it.
+/// The tasks of `scheduler.status`, each as every screen shows it. None at all
+/// while nobody can say what the agents do: a task at work would read as one
+/// that nobody works on.
 pub fn of_status<'a>(
     status: &'a SchedulerAgentStatus,
     notes: &'a TaskNotes,
     now_ms: u64,
 ) -> Vec<(u64, TaskStanding<'a>)> {
+    let Some(task_agents) = &status.task_agents else {
+        return Vec::new();
+    };
     let queue = match &status.gui_status {
         Some(view) => QueueFacts::from(view),
         None => QueueFacts {
@@ -366,7 +441,7 @@ pub fn of_status<'a>(
     (status.inbox.iter())
         .map(|row| {
             let number = row.issue_number;
-            let agents = status.task_agents.get(&number);
+            let agents = task_agents.get(&number);
             let facts = queue.of(
                 number,
                 Some(row.into()),

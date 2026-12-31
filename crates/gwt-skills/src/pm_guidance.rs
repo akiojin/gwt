@@ -717,7 +717,9 @@ Elevated existing operations:
   and base the answer on those reads.
   Each inbox row says in `task` how the task stands on the user's screens:
   its `state`, the `reason` for it, and in `next` who moves next. Use that
-  state when you name one, so that you and the screens agree.
+  state when you name one, so that you and the screens agree. Rows without
+  `task` mean that gwt cannot see the agents now: say that their state is
+  unknown.
   Never answer that nothing changed from an earlier read or a previous reply.
   If a read fails or times out, say the state is unknown and why instead of
   repeating the last known state.

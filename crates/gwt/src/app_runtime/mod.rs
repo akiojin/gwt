@@ -14737,15 +14737,11 @@ impl AppRuntime {
                 },
             ),
             FrontendEvent::OpenScheduler => Vec::new(),
-            FrontendEvent::ListScheduler => {
-                let mut events = self.list_scheduler_events_with_reader(
-                    context,
-                    &client_id,
-                    gwt::daemon_publisher::read_scheduler_status,
-                );
-                events.extend(self.task_standings_reply(context, &client_id));
-                events
-            }
+            FrontendEvent::ListScheduler => self.list_scheduler_events_with_reader(
+                context,
+                &client_id,
+                gwt::daemon_publisher::read_scheduler_status,
+            ),
             // Internal agent-listener command. Browser-scoped requests are
             // deliberately inert; the authenticated route below owns it.
             FrontendEvent::AgentSchedulerScanNow { .. } => Vec::new(),
@@ -15317,6 +15313,8 @@ impl AppRuntime {
                 },
             ));
         }
+        // A page that was away missed the changes, and its next one builds on this.
+        events.extend(self.task_standings_reply(context, client_id));
         // SPEC-1934 US-6.1: surface pending migrations to a newly-connected
         // frontend during state hydration so the modal opens without waiting
         // for another roundtrip.

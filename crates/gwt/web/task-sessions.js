@@ -387,7 +387,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: busy || failure ? null : agentStuck(sessions, works), together: [], theme: null, question: null, notes: [] };
   const finished = ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number);
   // A stop, a failure and a task that was given up say so themselves.
-  const standing = standingOf(number), stuck = standing.group !== "stopped" || standing.halted || standing.paused || failure || held || stop ? null : stuckView(standing);
+  const standing = standingOf(number, finished), stuck = standing.group !== "stopped" || standing.halted || standing.paused || failure || held || stop ? null : stuckView(standing);
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
     theme: themeOf(number) ?? null, finished, over: finished && !busy, finishedAt: finished ? clockTime(finishedTaskOf(number)?.landed_at) : "", result: finished && !busy ? resultOf(number, sessions, works, item, finishedTaskOf(number)) : null, position, place, ownChecks: item?.own_checks > 0, stop, standing,
     question: null, notes: [] };

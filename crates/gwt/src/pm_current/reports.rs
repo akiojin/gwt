@@ -522,10 +522,11 @@ pub fn waiting_queue(repo: &Path) -> Option<WaitingQueue> {
     Some(count)
 }
 
-type BlockedTasks = std::collections::BTreeMap<u64, gwt_core::stuck_reason::StuckReason>;
+type BlockedTasks = std::collections::BTreeMap<u64, crate::task_state::BlockedPost>;
 
 /// What the agents of `repo` said that they cannot go on without, by the task
-/// it is about; `None` when it cannot be read. Read only after it changed, like
+/// it is about, as long as they did not report other work after it; `None` when
+/// it cannot be read. Read only after it changed, like
 /// [`waiting_queue`].
 pub fn blocked_tasks(repo: &Path) -> Option<BlockedTasks> {
     type Read = std::collections::HashMap<PathBuf, (Vec<SourceStamp>, BlockedTasks)>;
@@ -550,8 +551,11 @@ pub fn blocked_tasks(repo: &Path) -> Option<BlockedTasks> {
         .inspect_err(|error| tracing::warn!(%error, "the open blocked posts could not be read"))
         .ok()?;
     let mut blocked = BlockedTasks::new();
-    for post in store.open() {
-        let reason = gwt_core::stuck_reason::StuckReason::from_blocked_body(&post.body);
+    for post in store.open().filter(|post| post.went_on_at.is_none()) {
+        let reason = crate::task_state::BlockedPost {
+            stuck: gwt_core::stuck_reason::StuckReason::from_blocked_body(&post.body),
+            at_ms: u64::try_from(post.created_at.timestamp_millis()).unwrap_or(0),
+        };
         for number in post.owner_issue_numbers() {
             blocked.insert(number, reason.clone());
         }

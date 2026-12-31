@@ -5340,13 +5340,17 @@ impl OwnerState {
             let pane = runtime.pane.lock().map_err(|error| error.to_string())?;
             let agent = runtime.agent.as_ref();
             let (rows, cols) = pane.screen().size();
+            // Words from before say nothing of an agent that is there. How one
+            // ended is the last that it said.
+            let ended = runtime.pending_exit.is_some() || pane.last_exit().is_some();
+            let detail = if ended { &runtime.detail } else { &runtime.told };
             Ok(json!({
                 "id":id, "incarnation":incarnation, "grid":(cols, rows), "screen":pane.screen().contents(),
                 "screen_ansi":pane.snapshot_bytes(), "screen_seq":pane.output_seq(), "seq":pane.output_seq(),
                 "has_unsent_user_input":pane.has_unsent_user_input(),
                 "input_observation":super::events::OwnerInputObservation::capture(&runtime.pty),
                 "child_pid":runtime.pty.process_id(), "started_at_ms":runtime.started_at_ms,
-                "raw_status":runtime.pty_status, "status":Self::runtime_status(runtime), "detail":runtime.detail,
+                "raw_status":runtime.pty_status, "status":Self::runtime_status(runtime), "detail":detail,
                 "last_output_at":runtime.last_output_at,
                 "exit_confirmed":pane.last_exit().is_some(), "exit_code":pane.last_exit().map(|exit| exit.exit_code),
                 "session_id":agent.map(|agent| &agent.active.session_id),
@@ -9149,22 +9153,35 @@ impl OwnerState {
             .iter()
             .filter_map(|(id, runtime)| {
                 let agent = runtime.agent.as_ref()?;
+                let status = Self::runtime_status(runtime);
+                let works = matches!(
+                    status,
+                    WindowProcessStatus::Running
+                        | WindowProcessStatus::Starting
+                        | WindowProcessStatus::Waiting
+                );
+                // An agent that rests writes nothing any more.
+                let last = (runtime.last_output_at.as_deref())
+                    .and_then(gwt_core::timestamp::UtcTimestamp::parse_rfc3339)
+                    .and_then(|at| u64::try_from(at.timestamp_millis()).ok());
+                let last = last.max(Some(runtime.started_at_ms));
+                let live = runtime.pending_exit.is_none() && !runtime.pty.tree_exit_confirmed();
                 Some(crate::SchedulerWindowObservation {
                     monitor_owned: crate::cli::execution_state::session_launch_route_from_session(
                         &agent.snapshot,
                     ) == gwt_agent::LaunchRoute::Autonomous,
                     window_id: id.clone(),
                     issue_number: agent.snapshot.linked_issue_number,
-                    status: Self::runtime_status(runtime),
+                    status,
                     review_dispatch: agent.snapshot.review_dispatch,
                     hold_reason: None,
                     last_output_at: None,
                     session_id: Some(agent.active.session_id.clone()),
                     task_agent: Some(
                         crate::task_state::TaskAgent::new(
-                            Self::runtime_status(runtime),
-                            runtime.pending_exit.is_none() && !runtime.pty.tree_exit_confirmed(),
-                            crate::task_state::is_recent(Some(runtime.started_at_ms), now_ms),
+                            status,
+                            live,
+                            live && works || crate::task_state::is_recent(last, now_ms),
                             runtime.told.as_deref(),
                         )
                         .into_owned(),

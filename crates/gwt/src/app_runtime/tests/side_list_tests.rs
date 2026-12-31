@@ -65,7 +65,9 @@ fn every_page_gets_the_whole_list_once_and_then_only_what_changed() {
     runtime.tabs[1]
         .workspace
         .set_linked_issue_number("agent", Some(42));
-    at_work(&mut runtime, "b::agent", WindowProcessStatus::Running);
+    for id in ["a::agent", "b::agent"] {
+        at_work(&mut runtime, id, WindowProcessStatus::Running);
+    }
 
     let first = change(&mut runtime).expect("the whole list");
     assert_eq!(first["kind"], "side_list");
@@ -853,8 +855,10 @@ fn a_failure_counts_from_when_the_agent_ended() {
         let task = tasks.iter().find(|task| task["id"] == "b::agent").unwrap();
         (task["state"].clone(), task["recent"].clone())
     };
+    at_work(&mut runtime, "b::agent", WindowProcessStatus::Running);
     let list = change(&mut runtime).unwrap();
     assert_eq!(state(&list), ("running".into(), true.into()));
+    runtime.runtimes.remove("b::agent");
     runtime.apply_owner_status_projection("b::agent", WindowProcessStatus::Error, None);
     let list = change(&mut runtime).unwrap();
     assert_eq!(state(&list), ("error".into(), true.into()));
@@ -923,12 +927,11 @@ fn a_restart_does_not_make_what_failed_today_old() {
             UserEvent::AgentRestsRead(since) => Some(since),
             _ => None,
         })?;
-        Some(runtime.agent_rests_read(since))
+        let mut told = runtime.agent_rests_read(since).into_iter();
+        let list = told.find(|event| matches!(event.event, BackendEvent::SideList { .. }));
+        Some(serde_json::to_value(&list?.event).unwrap())
     };
     let told = read(&mut runtime).expect("the records are read off the event loop");
-    let mut lists = told.iter();
-    let told = lists.find(|event| matches!(event.event, BackendEvent::SideList { .. }));
-    let told = serde_json::to_value(&told.unwrap().event).unwrap();
     assert_eq!(
         states(&told),
         [row(41, "error")],
@@ -947,7 +950,6 @@ fn a_restart_does_not_make_what_failed_today_old() {
     runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
     change(&mut runtime);
     let told = read(&mut runtime).expect("its record is read");
-    let told = serde_json::to_value(&told[0].event).unwrap();
     assert_eq!(states(&told), [row(42, "error")]);
 }
 
@@ -1081,7 +1083,10 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
         .find(|item| item.issue.number == 24);
     stopped.unwrap().error_message = Some("stopped: not now".into());
     monitor.terminal_queue_push(&[10, 26], "operator", &now);
-    let outside = gwt_core::stuck_reason::StuckReason::from_blocked_body("Cause: no access");
+    let outside = task_state::BlockedPost {
+        stuck: gwt_core::stuck_reason::StuckReason::from_blocked_body("Cause: no access"),
+        at_ms: just_now,
+    };
     let notes = task_state::TaskNotes {
         decisions: [26].into(),
         blocked: [(4, outside.clone()), (25, outside)].into(),
@@ -1125,13 +1130,17 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
     assert_eq!(words.len(), 7, "{words:?}");
     assert_eq!(screens[&3].pause, Some(task_state::TaskPause::Waits));
 
-    // A page that connects later gets what the others have, and nothing is
-    // sent again while nothing changed.
-    let reply = runtime.task_standings_reply(&context, "late").unwrap();
-    assert!(matches!(
-        reply.event,
-        BackendEvent::TaskStandings { full: true, tasks, .. } if tasks == screens
-    ));
+    // A page that connects later, or once more, gets what the others have, and
+    // nothing is sent again while nothing changed.
+    let sync = runtime.frontend_project_sync_events("late", &context);
+    let mut whole = sync.into_iter().filter_map(|event| match event.event {
+        BackendEvent::TaskStandings {
+            full: true, tasks, ..
+        } => Some((event.target, tasks)),
+        _ => None,
+    });
+    let late = DispatchTarget::Client("late".into());
+    assert_eq!(whole.next(), Some((late, screens)));
     assert!(runtime.side_list_change().is_empty());
     let mut fewer = view;
     fewer.retain(|item| item.issue.number != 22);

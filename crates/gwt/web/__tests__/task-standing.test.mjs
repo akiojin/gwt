@@ -19,7 +19,7 @@ test("AC-3: the pages show every answer of gwt and decide none of them", () => {
   assert.deepEqual([...seen].sort(), Object.keys(TASK_GROUPS).sort(), "every heading comes from gwt");
   // The states of the queue and of the windows are details. None of these files
   // may make the state of a task out of them again.
-  for (const file of ["task-standing.js", "task-screen.js", "tasks-view.js"]) {
+  for (const file of ["task-standing.js", "task-screen.js", "tasks-view.js", "side-list.js", "app-chrome.js"]) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /monitor_state|needs_human|launch_failed|status_category/, file);
   }
@@ -39,4 +39,10 @@ test("a change keeps the rest, and the whole list replaces it", () => {
 test("gwt has nothing to say of a task that waits in no queue", () => {
   assert.equal(standingView(undefined).group, "backlog");
   assert.equal(standingView(undefined, { closed: true }).group, "done");
+});
+
+test("a closed task is over, however the agent in a window that stayed ended", () => {
+  const groups = state => standingView({ state, reason: "It broke." }, { closed: true });
+  for (const state of ["error", "stuck", "not_queued", "finished"]) assert.deepEqual([groups(state).group, groups(state).halted], ["done", false], state);
+  for (const [state, group] of [["running", "active"], ["needs_you", "needs"]]) assert.equal(groups(state).group, group);
 });

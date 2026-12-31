@@ -5116,9 +5116,9 @@ pub struct SchedulerAgentStatus {
     #[serde(default)]
     pub source: SchedulerStatusSource,
     /// The agents of each task, as their windows were seen last
-    /// (work-item-model-unification FR-018).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub task_agents: BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>>,
+    /// (work-item-model-unification FR-018). Missing while nobody sees them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_agents: Option<BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>>>,
     pub queue: Vec<u64>,
     /// Issue #8526: queued Issues that wait for the PM's assignment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -18938,19 +18938,20 @@ impl SchedulerState {
         gwt_core::repo_hash::with_repo_identity_memo(|_| self.agent_status_projection_at(now))
     }
 
-    /// The agents that a window was seen of, by the Issue they work on.
+    /// The agents that a window was seen of, by the Issue they work on. `None`
+    /// while no window was seen lately, or an older gwt saw them.
     fn task_agents_at(
         &self,
         now: &str,
-    ) -> BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>> {
+    ) -> Option<BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>>> {
         let mut agents = BTreeMap::<_, Vec<_>>::new();
-        let seen = self.fresh_window_snapshot(now).into_iter();
-        for window in seen.flat_map(|snapshot| &snapshot.windows) {
-            if let (Some(issue), Some(agent)) = (window.issue_number, &window.task_agent) {
-                agents.entry(issue).or_default().push(agent.clone());
+        for window in &self.fresh_window_snapshot(now)?.windows {
+            if let Some(issue) = window.issue_number {
+                let agent = window.task_agent.clone()?;
+                agents.entry(issue).or_default().push(agent);
             }
         }
-        agents
+        Some(agents)
     }
 
     /// Open Issues that wait for something they lack. A theme only groups

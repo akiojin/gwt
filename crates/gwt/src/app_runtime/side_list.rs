@@ -62,19 +62,6 @@ impl AgentRest {
     }
 }
 
-/// When the agent of a Session worked last, by its record.
-fn worked_last(sessions_dir: &Path, session_id: &str) -> Option<u64> {
-    let session =
-        gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).ok()?;
-    let last = [
-        Some(session.last_activity_at),
-        session.last_hook_event_at,
-        session.last_completed_stop_at,
-    ];
-    let last = last.into_iter().flatten().max()?;
-    u64::try_from(last.timestamp_millis()).ok()
-}
-
 fn now_ms() -> u64 {
     u64::try_from(gwt_core::timestamp::UtcTimestamp::now().timestamp_millis()).unwrap_or(0)
 }
@@ -126,29 +113,6 @@ fn told_by(standing: &TaskStanding<'_>) -> Option<SideTaskState> {
         (TaskState::Stuck, _) => SideTaskState::Paused,
         (TaskState::Queued | TaskState::NotQueued | TaskState::Finished, _) => return None,
     })
-}
-
-/// Whether nobody works on it and nothing about it asks for a look: it waits
-/// for its turn, a release, another task or another gwt. The Tasks screen has it.
-fn waits_quietly(row: Option<TaskRow<'_>>, standing: &TaskStanding<'_>) -> bool {
-    use MonitorInboxState as Row;
-    let Some(row) = row else {
-        return false;
-    };
-    match standing.state {
-        TaskState::Queued => row.state == Row::Queued,
-        TaskState::Stuck => {
-            standing.pause.is_none()
-                && matches!(
-                    row.state,
-                    Row::AwaitingMeasurement
-                        | Row::AwaitingVerification
-                        | Row::BlockedByClaim
-                        | Row::BlockedByDependency
-                )
-        }
-        _ => false,
-    }
 }
 
 /// The agents of one task and the row that shows them.
@@ -489,7 +453,7 @@ impl AppRuntime {
         let _ = self.blocking_tasks.try_spawn_reading(move || {
             let since = (asked.into_iter())
                 .filter_map(|(id, session)| {
-                    let at = worked_last(&sessions_dir, &session)?;
+                    let at = gwt::task_state::worked_last(&sessions_dir, &session)?;
                     Some((id, (session, at)))
                 })
                 .collect::<HashMap<_, _>>();
@@ -707,12 +671,12 @@ impl AppRuntime {
                 let number = window.linked_issue_number;
                 let issue = number.and_then(|number| issues.get(&number));
                 let mut state = state;
+                let agent = self.task_agent(&id, status, rested, now_ms);
+                // The window of one without a process is a record.
+                if works && !agent.live {
+                    state = SideTaskState::Stopped;
+                }
                 if let Some(number) = number {
-                    let agent = self.task_agent(&id, status, rested, now_ms);
-                    // The window of one without a process is a record.
-                    if works && !agent.live {
-                        state = SideTaskState::Stopped;
-                    }
                     works_on.entry(number).or_default().agents.push(agent);
                 }
                 // The agent of a task that landed ended; nothing was stopped,
@@ -776,7 +740,6 @@ impl AppRuntime {
             }
             let told = self.sent_standings.get(key);
             let mut change = StandingsChange::new();
-            let mut quiet = HashSet::new();
             let mut numbers: Vec<_> = works_on.iter().collect();
             numbers.sort_by_key(|(number, _)| **number);
             for (&number, work) in numbers {
@@ -808,16 +771,19 @@ impl AppRuntime {
                     }
                     continue;
                 };
-                if waits_quietly(row, &standing) {
-                    quiet.insert(index);
-                }
-                if !facts.goes_on() && !work.agents.iter().any(|agent| agent.live) {
+                let live = work.agents.iter().any(|agent| agent.live);
+                if !facts.goes_on() && !live {
                     left.insert(index);
                 }
                 let task = &mut list.tasks[index];
                 task.recent |= facts.recent();
-                if let Some(own) = own {
-                    task.state = own;
+                match own {
+                    Some(own) => task.state = own,
+                    // It waits for its turn again, whatever ended before.
+                    None if !live && task.state == SideTaskState::Error => {
+                        task.state = SideTaskState::Stopped;
+                    }
+                    None => {}
                 }
             }
             if let Some(changes) = &mut changes {
@@ -839,11 +805,6 @@ impl AppRuntime {
                 let rests = matches!(task.state, SideTaskState::Stopped | SideTaskState::Idle);
                 task.recent |= !rests;
             }
-            let mut index = 0;
-            list.tasks.retain(|_| {
-                index += 1;
-                !quiet.contains(&(index - 1))
-            });
             let next = self.next_in_line(tab, inbox, &list.tasks[first..]);
             let tasks = &list.tasks[first..];
             let running = (tasks.iter())
