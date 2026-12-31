@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { focusFirstEnabledButton } from "../hosts/focus.js";
+import { say } from "../../../web/say.js";
 
 // What is drawn around a terminal. The terminal itself belongs to xterm.
 
@@ -15,9 +16,9 @@ function MenuItem({ disabled, onChoose, children }) {
 export function TerminalContextMenu({ x, y, canCopy, onCopy, onPaste }) {
   const menu = useRef(null);
   useLayoutEffect(() => focusFirstEnabledButton(menu.current), []);
-  return <div ref={menu} className="terminal-context-menu" role="menu" aria-label="Terminal" style={{ left: `${x}px`, top: `${y}px` }}>
-    <MenuItem disabled={!canCopy} onChoose={onCopy}>Copy</MenuItem>
-    <MenuItem onChoose={onPaste}>Paste</MenuItem>
+  return <div ref={menu} className="terminal-context-menu" role="menu" aria-label={say`Terminal`} style={{ left: `${x}px`, top: `${y}px` }}>
+    <MenuItem disabled={!canCopy} onChoose={onCopy}>{say`Copy`}</MenuItem>
+    <MenuItem onChoose={onPaste}>{say`Paste`}</MenuItem>
   </div>;
 }
 

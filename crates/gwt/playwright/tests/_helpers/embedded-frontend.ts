@@ -68,6 +68,7 @@ const ROOT_MODULES = new Set([
   "registration-notice.js",
   "project-specs.js",
   "project-page.js",
+  "say.js",
   "project-themes.js",
   "project-requests.js",
   "repository-screen.js",
@@ -260,6 +261,12 @@ export async function serveEmbeddedFrontend() {
 function resolveAssetPath(pathname: string): string | null {
   if (pathname === "/" || pathname === "/index.html" || /^\/p\/[0-9a-f]{16}$/.test(pathname)) {
     return path.join(WEB_ROOT, "index.html");
+  }
+  // The words of the language gwt shows; in English there are none.
+  // GWT_SCREEN_LANGUAGE=ja (or zh) shows every screen of a test in Japanese.
+  if (pathname === "/words.js") {
+    const language = process.env.GWT_SCREEN_LANGUAGE;
+    return path.join(WEB_ROOT, language ? `words/${path.basename(language)}.js` : "words.js");
   }
   if (pathname === "/assets/xterm/xterm.css") {
     return path.join(WEB_ROOT, "vendor/xterm/xterm.css");

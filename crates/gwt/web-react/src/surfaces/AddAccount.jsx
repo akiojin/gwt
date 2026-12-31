@@ -1,14 +1,18 @@
 import { useId, useState } from "react";
 import { CopilotTokenFields, submitCopilot } from "./AccountPool.jsx";
 import { LaterProjects } from "./ExecutionEnvironmentForms.jsx";
+import { say } from "../../../web/say.js";
 
 // Adding an account (tools-and-accounts FR-005): first whose it is, then how
 // it is used there. Every choice comes from the backend; one that is not
 // available stays visible, disabled, with its reason.
 
 // tools-and-accounts FR-034: a local model is never used without a choice.
-export const CHOSEN_ONLY = "gwt does not start work with it by itself. Choose it under Account when you start an agent.";
-const KEEPS_KEY = "gwt keeps the key in the credential store of this computer. The screen shows only its last 4 characters.";
+export const CHOSEN_ONLY = say`gwt does not start work with it by itself. Choose it under Account when you start an agent.`;
+const KEEPS_KEY = say`gwt keeps the key in the credential store of this computer. The screen shows only its last 4 characters.`;
+
+// "a or b", in the order they come.
+const anyOf = names => names.reduce((list, name) => say`${list} or ${name}`);
 
 function Makers({ choices, onPick }) {
   return (
@@ -16,8 +20,8 @@ function Makers({ choices, onPick }) {
       {choices.map(choice => (
         <button key={choice.id} type="button" data-maker={choice.id} disabled={Boolean(choice.blockedReason)} onClick={() => onPick(choice.id)}>
           <span className="gwt-account__maker">{choice.maker ? `${choice.maker} ` : ""}<b>{choice.product}</b></span>
-          <span>{choice.blockedReason || (choice.id === "local" ? "A server on this computer or your network. It costs nothing."
-            : choice.ways.map(way => way.label).join(" or "))}</span>
+          <span>{choice.blockedReason || (choice.id === "local" ? say`A server on this computer or your network. It costs nothing.`
+            : anyOf(choice.ways.map(way => way.label)))}</span>
           <span className="gwt-account__maker-tool">{choice.toolName}</span>
         </button>
       ))}
@@ -38,13 +42,13 @@ function Key({ label, required = true, hint, onChange }) {
 }
 
 // What the server answered: its models, and the tools that can use it.
-export function ModelPicker({ id, label = "Model", models, value, onChange, unlisted = "This server does not list its models. Type the name it uses." }) {
+export function ModelPicker({ id, label = say`Model`, models, value, onChange, unlisted = say`This server does not list its models. Type the name it uses.` }) {
   return (
     <label className="exec-env__field">
       <span>{label}</span>
       {models?.length ? (
         <select name="model" value={value} required onChange={event => onChange(event.target.value)}>
-          <option value="">Choose a model</option>
+          <option value="">{say`Choose a model`}</option>
           {(value && !models.includes(value) ? [value, ...models] : models).map(model => <option key={model} value={model}>{model}</option>)}
         </select>
       ) : (
@@ -56,27 +60,29 @@ export function ModelPicker({ id, label = "Model", models, value, onChange, unli
 }
 
 export function ServerTools({ tools }) {
-  if (!tools.length) return <p className="exec-env__reason">No tool of gwt can use this server: it speaks none of the APIs they need.</p>;
-  return <p className="exec-env__hint">{`Tools that can use it: ${tools.map(tool => (tool.installed ? tool.name : `${tool.name} (not installed)`)).join(", ")}.`}</p>;
+  if (!tools.length) return <p className="exec-env__reason">{say`No tool of gwt can use this server: it speaks none of the APIs they need.`}</p>;
+  return <p className="exec-env__hint">{say`Tools that can use it: ${tools.map(tool => (tool.installed ? tool.name : say`${tool.name} (not installed)`)).join(", ")}.`}</p>;
 }
 
 // What a person who adds a key has to know (tools-and-accounts FR-043).
-const USED_BY_ITSELF = "gwt uses this account by itself, also when your other accounts reach their limits.";
+const USED_BY_ITSELF = say`gwt uses this account by itself, also when your other accounts reach their limits.`;
 
 // How gwt uses the key of another company (tools-and-accounts FR-042 and
 // FR-046): with which model, and where the work goes.
 export function CompanyUse({ service, startsWith = [] }) {
-  const sent = `When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
+  const sent = say`When a task moves here from another account, it goes on in a new conversation with a model of ${service}, and what the task sends goes to ${service}.`;
+  const uses = startsWith.length > 1 ? say`Work that gwt starts by itself uses ${anyOf(startsWith)}, on tasks these models are strong enough for. The Project Manager does not use this account.`
+    : say`Work that gwt starts by itself uses ${startsWith[0]}, on tasks it is strong enough for. The Project Manager does not use this account.`;
   return (
-    <p className="exec-env__hint">{startsWith.length ? `Work that gwt starts by itself uses ${startsWith.join(" or ")}, on tasks ${startsWith.length > 1 ? "these models are" : "it is"} strong enough for. The Project Manager does not use this account. ${sent}`
-      : "gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent."}</p>
+    <p className="exec-env__hint">{startsWith.length ? `${uses} ${sent}`
+      : say`gwt cannot tell how strong these models are, so it does not start work with them by itself. Choose this account under Account when you start an agent.`}</p>
   );
 }
 
 // gwt picks the model of its own work by how strong it is.
-export const BY_HAND = "Model when you start an agent yourself";
+export const BY_HAND = say`Model when you start an agent yourself`;
 
-export const unlistedBy = service => `${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
+export const unlistedBy = service => say`${service} did not list its models, so gwt cannot tell whether it accepts this key. Type the name of a model.`;
 
 // The key of another company: gwt knows the address, so it asks for none.
 function CompanyFields({ company, service, look, onLook, onForgetLook }) {
@@ -87,10 +93,10 @@ function CompanyFields({ company, service, look, onLook, onForgetLook }) {
   const check = event => onLook({ company, key: event.currentTarget.closest("form").querySelector('[name="key"]').value.trim() });
   return (
     <>
-      <Key label={`${service} API key`} hint={KEEPS_KEY} onChange={event => { setTyped(Boolean(event.target.value.trim())); setModel(""); onForgetLook(); }} />
+      <Key label={say`${service} API key`} hint={KEEPS_KEY} onChange={event => { setTyped(Boolean(event.target.value.trim())); setModel(""); onForgetLook(); }} />
       <div className="exec-env__actions">
-        <button type="button" disabled={!typed || look?.checking} onClick={check}>{look?.checking ? "Checking…" : "Check the key"}</button>
-        <span role="status">{found?.models?.length ? `${service} accepts this key` : ""}</span>
+        <button type="button" disabled={!typed || look?.checking} onClick={check}>{look?.checking ? say`Checking…` : say`Check the key`}</button>
+        <span role="status">{found?.models?.length ? say`${service} accepts this key` : ""}</span>
       </div>
       {look?.error ? <p className="exec-env__error" role="alert">{look.error}</p> : null}
       {found ? (
@@ -118,25 +124,32 @@ function LocalFields({ look, onLook, onForgetLook }) {
   return (
     <>
       <label className="exec-env__field">
-        <span>Address</span>
+        <span>{say`Address`}</span>
         <input type="url" name="address" value={address} placeholder="http://localhost:11434" required autoComplete="off" spellCheck={false}
           onChange={event => { setAddress(event.target.value); onForgetLook(); }} />
       </label>
-      <div onInput={onForgetLook}><Key label="API key (only if the server asks for one)" required={false} hint={KEEPS_KEY} /></div>
+      <div onInput={onForgetLook}><Key label={say`API key (only if the server asks for one)`} required={false} hint={KEEPS_KEY} /></div>
       <div className="exec-env__actions">
-        <button type="button" disabled={!/^https?:\/\/\S+/.test(address.trim()) || look?.checking} onClick={check}>{look?.checking ? "Checking…" : "Check the connection"}</button>
-        <span role="status">{found ? "Connected" : ""}</span>
+        <button type="button" disabled={!/^https?:\/\/\S+/.test(address.trim()) || look?.checking} onClick={check}>{look?.checking ? say`Checking…` : say`Check the connection`}</button>
+        <span role="status">{found ? say`Connected` : ""}</span>
       </div>
       {look?.error ? <p className="exec-env__error" role="alert">{look.error}</p> : null}
       {found ? (
         <>
-          {found.sends_in_clear ? <p className="exec-env__reason">This connection is not encrypted. A key and the work sent to this server can be read on the way.</p> : null}
+          {found.sends_in_clear ? <p className="exec-env__reason">{say`This connection is not encrypted. A key and the work sent to this server can be read on the way.`}</p> : null}
           <ModelPicker id={`${id}-model`} models={found.models} value={model} onChange={setModel} />
           <ServerTools tools={found.tools} />
         </>
       ) : null}
     </>
   );
+}
+
+function addTitle(choice) {
+  if (!choice) return say`Add account`;
+  if (choice.id === "local") return say`Add a local model`;
+  const account = [choice.maker, choice.product].filter(Boolean).join(" ");
+  return /^[aeiou]/i.test(account) ? say`Add an ${account} account` : say`Add a ${account} account`;
 }
 
 export function AddAccount({ model, tool = null, headingRef, actions }) {
@@ -162,26 +175,26 @@ export function AddAccount({ model, tool = null, headingRef, actions }) {
   return (
     <>
       <div className="exec-env__header">
-        <button type="button" className="exec-env__back" onClick={() => actions.onNavigate("environments")}>← Accounts</button>
-        <h1 ref={headingRef} tabIndex={-1}>{choice ? choice.id === "local" ? "Add a local model" : `Add ${/^[aeiou]/i.test(choice.maker || choice.product) ? "an" : "a"} ${[choice.maker, choice.product].filter(Boolean).join(" ")} account` : "Add account"}</h1>
-        <p className="exec-env__lead">{choice?.toolName ? `Used by ${choice.toolName}.` : choice ? "Connects to a model that runs on this computer or your network." : "Choose the plan or the model to use."}</p>
+        <button type="button" className="exec-env__back" onClick={() => actions.onNavigate("environments")}>{say`← Accounts`}</button>
+        <h1 ref={headingRef} tabIndex={-1}>{addTitle(choice)}</h1>
+        <p className="exec-env__lead">{choice?.toolName ? say`Used by ${choice.toolName}.` : choice ? say`Connects to a model that runs on this computer or your network.` : say`Choose the plan or the model to use.`}</p>
       </div>
-      {!model.loaded ? <p className="exec-env__hint" role="status">Loading…</p> : null}
+      {!model.loaded ? <p className="exec-env__hint" role="status">{say`Loading…`}</p> : null}
       {!choice ? <Makers choices={choices} onPick={pick} /> : (
-        <form className="gwt-env__form" aria-label="Add account" key={`${choice.id}:${way.kind}`} onSubmit={submit}>
-          <button type="button" className="exec-env__back" onClick={back}>← Choose another</button>
+        <form className="gwt-env__form" aria-label={say`Add account`} key={`${choice.id}:${way.kind}`} onSubmit={submit}>
+          <button type="button" className="exec-env__back" onClick={back}>{say`← Choose another`}</button>
           {choice.ways.length > 1 ? (
-            <div className="gwt-account__ways" role="group" aria-label="How to use it">
+            <div className="gwt-account__ways" role="group" aria-label={say`How to use it`}>
               {choice.ways.map(item => <button key={item.kind} type="button" aria-pressed={item === way} onClick={() => choose(item.kind)}>{item.label}</button>)}
             </div>
           ) : null}
           {way.refusal ? <p className="exec-env__reason">{way.refusal}</p>
-            : way.kind === "sign_in" ? <p className="exec-env__hint">{`gwt opens the sign-in of ${choice.toolName}. It uses the plan you have with ${choice.maker || choice.product}.`}</p>
+            : way.kind === "sign_in" ? <p className="exec-env__hint">{say`gwt opens the sign-in of ${choice.toolName}. It uses the plan you have with ${choice.maker || choice.product}.`}</p>
               : way.kind === "token" ? <CopilotTokenFields />
                 : way.kind === "api_key" ? (
                   <>
                     <p>{USED_BY_ITSELF}</p>
-                    <Key label={`${way.service} API key`} hint={KEEPS_KEY} />
+                    <Key label={say`${way.service} API key`} hint={KEEPS_KEY} />
                   </>
                 ) : way.kind === "company" ? (
                   <CompanyFields company={choice.company} service={way.service} look={model.look} onLook={actions.onLook} onForgetLook={actions.onForgetLook} />
@@ -190,12 +203,12 @@ export function AddAccount({ model, tool = null, headingRef, actions }) {
           {way.kind === "local" ? null : <LaterProjects projects={model.laterProjects || []} />}
           {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
           <div className="exec-env__actions">
-            <button type="button" onClick={() => actions.onNavigate("environments")}>Cancel</button>
+            <button type="button" onClick={() => actions.onNavigate("environments")}>{say`Cancel`}</button>
             <button type="submit" className="exec-env__primary" disabled={!ready || model.saving} aria-describedby={looks && !ready ? `${id}-why` : undefined}>
-              {way.kind === "sign_in" ? "Start sign-in" : model.saving ? "Adding…" : "Add"}
+              {way.kind === "sign_in" ? say`Start sign-in` : model.saving ? say`Adding…` : say`Add`}
             </button>
           </div>
-          {looks && !ready ? <p className="exec-env__reason" id={`${id}-why`}>{way.kind === "local" ? "Check the connection first." : "Check the key first."}</p> : null}
+          {looks && !ready ? <p className="exec-env__reason" id={`${id}-why`}>{way.kind === "local" ? say`Check the connection first.` : say`Check the key first.`}</p> : null}
         </form>
       )}
     </>

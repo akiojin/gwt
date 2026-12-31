@@ -10,7 +10,7 @@
 //!   [`crate::protocol::BackendEvent::SystemSettingsError`]
 //!
 //! Validation: the only currently-accepted values for `language` are `auto`,
-//! `en`, and `ja`. Anything else is rejected with
+//! `en`, `ja`, and `zh`. Anything else is rejected with
 //! [`SystemSettingsError::InvalidLanguage`] so the frontend dropdown stays
 //! the source of truth for allowed values.
 
@@ -24,7 +24,7 @@ use crate::protocol::{AgentResourceSettings, BackendEvent};
 /// [`BackendEvent::SystemSettingsError`] in the dispatch layer.
 #[derive(Debug, thiserror::Error)]
 pub enum SystemSettingsError {
-    #[error("invalid language `{0}`: expected `auto`, `en`, or `ja`")]
+    #[error("invalid language `{0}`: expected `auto`, `en`, `ja`, or `zh`")]
     InvalidLanguage(String),
     #[error("invalid board provider `{0}`: expected `local`")]
     InvalidBoardProvider(String),
@@ -39,7 +39,7 @@ pub enum SystemSettingsError {
 
 /// Whitelist of language values the System tab can persist. Kept as a
 /// constant so the dispatch validator and (future) tests share it.
-pub const ALLOWED_LANGUAGES: &[&str] = &["auto", "en", "ja"];
+pub const ALLOWED_LANGUAGES: &[&str] = &["auto", "en", "ja", "zh"];
 
 /// The Board provider values that can still be asked for. A `slack` or `teams`
 /// saved earlier stays in its file and is not offered or used
@@ -481,6 +481,7 @@ mod tests {
         assert_eq!(validate_language("auto").unwrap(), "auto");
         assert_eq!(validate_language("en").unwrap(), "en");
         assert_eq!(validate_language("ja").unwrap(), "ja");
+        assert_eq!(validate_language("zh").unwrap(), "zh");
     }
 
     #[test]
@@ -491,7 +492,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_unknown_values() {
-        assert!(validate_language("zh").is_err());
+        assert!(validate_language("fr").is_err());
         assert!(validate_language("").is_err());
         assert!(validate_language("english").is_err());
     }
@@ -579,7 +580,7 @@ mod tests {
     fn update_event_returns_error_for_invalid_language() {
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("config.toml");
-        let event = update_event(&path, "zh".to_string(), None, None, None);
+        let event = update_event(&path, "fr".to_string(), None, None, None);
         match event {
             BackendEvent::SystemSettingsError { message } => {
                 assert!(message.contains("invalid language"));

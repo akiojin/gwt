@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { SignInTerminal } from "../components/SignInTerminal.jsx";
 import { ProjectsFolder } from "./ProjectsFolder.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 // The first setup, on one screen. The host (crates/gwt/web/initial-setup.js)
 // derives everything shown here; this surface only draws it.
@@ -58,7 +59,7 @@ export function CheckRow({ row, identity, copyLabel, actions }) {
     <li className="gwt-initial__check" data-setup-check={row.id} data-state={row.busy ? "busy" : row.state}>
       <div className="gwt-initial__row">
         {row.order ? <span className="gwt-initial__mark" aria-hidden="true">{ready ? "✓" : row.order}</span> : null}
-        <span className="gwt-initial__text">{row.opens ? <button type="button" className="gwt-initial__open" aria-label={`Details for ${row.name}`} onClick={() => actions.row("open", row.id)}><b>{row.name}</b></button> : <b>{row.name}</b>}{row.detail ? <span>{row.detail}</span> : null}</span>
+        <span className="gwt-initial__text">{row.opens ? <button type="button" className="gwt-initial__open" aria-label={say`Details for ${row.name}`} onClick={() => actions.row("open", row.id)}><b>{row.name}</b></button> : <b>{row.name}</b>}{row.detail ? <span>{row.detail}</span> : null}</span>
         <span className="gwt-initial__controls">
           {row.busy ? <span className="gwt-initial__busy" role="status">{row.busy}</span> : null}
           {row.accounts ? (

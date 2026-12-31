@@ -12,6 +12,7 @@
 // - renderWorkspaceWindows(): late-bound Workspace Overview re-render.
 import { createUiStateStore } from "/ui-state-store.js";
 import { renderBranchCleanupModal as renderBranchCleanupModalView } from "/branch-cleanup-modal.js";
+import { say } from "/say.js";
 
 const WORKSPACE_CLEANUP_WINDOW_ID = "__workspace_cleanup__";
 
@@ -135,7 +136,7 @@ export function createBranchesCleanupSurface({
     const sent = send(windowId === WORKSPACE_CLEANUP_WINDOW_ID
       ? { kind: "run_workspace_cleanup", branch: branches[0], ...options }
       : { kind: "run_branch_cleanup", id: windowId, branches, ...options });
-    if (sent === "unavailable") failRunningBranchCleanup(windowId, "gwt is not connected, so nothing was deleted. Try again once it is connected.");
+    if (sent === "unavailable") failRunningBranchCleanup(windowId, say`gwt is not connected, so nothing was deleted. Try again once it is connected.`);
   }
 
   function applyProgress(windowId, event) {
@@ -166,7 +167,7 @@ export function createBranchesCleanupSurface({
   function failRunningBranchCleanup(windowId, message) {
     const state = readBranchCleanupState(windowId);
     if (state?.stage !== "running") return;
-    const branches = state.entries.length > 0 ? state.entries.map(entry => entry.name) : ["Cleanup request"];
+    const branches = state.entries.length > 0 ? state.entries.map(entry => entry.name) : [say`Cleanup request`];
     updateCleanup(windowId, {
       open: true,
       stage: "result",

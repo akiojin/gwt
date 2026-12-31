@@ -71,7 +71,7 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
       await openSettingsTab(settings, "general");
       await expect(settings.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true");
       await expect(settings.locator('[data-settings-panel="general"]')).toBeVisible();
-      await expect(settings.getByLabel("Language agents write in", { exact: true })).toBeEnabled({ timeout: 30_000 });
+      await expect(settings.getByLabel("Language", { exact: true })).toBeEnabled({ timeout: 30_000 });
       await info.attach(`${phase}-settings-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
       await openSettingsTab(settings, "issues");
       await expect(settings.getByRole("tab", { name: "This project", exact: true })).toHaveAttribute("aria-selected", "true");

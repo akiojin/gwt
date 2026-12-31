@@ -1,35 +1,36 @@
 import { createHotkeyManager, usesCommandKey } from "./hotkey.js";
 import { mountIsland, typesByTouch } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
 // The keys every page shares (operator-design-system FR-074 to FR-077), in one
 // table: what is pressed, what the list says, and the command it runs. A row
 // without a command is handled where it belongs and is only listed here.
 const GROUPS = [
-  { title: "Screens", rows: [
-    { key: "1", label: "Home", command: "open-home" },
-    { key: "2", label: "Needs you", command: "open-needs" },
-    { key: "3", label: "Tasks", command: "open-tasks" },
-    { key: "4", label: "Terminals side by side", command: "open-terminals" },
-    { key: "K", label: "Search", command: "open-search" },
-    { key: ",", label: "Settings", command: "open-settings" },
-    { key: "L", label: "Logs", command: "open-logs" },
+  { title: say`Screens`, rows: [
+    { key: "1", label: say`Home`, command: "open-home" },
+    { key: "2", label: say`Needs you`, command: "open-needs" },
+    { key: "3", label: say`Tasks`, command: "open-tasks" },
+    { key: "4", label: say`Terminals side by side`, command: "open-terminals" },
+    { key: "K", label: say`Search`, command: "open-search" },
+    { key: ",", label: say`Settings`, command: "open-settings" },
+    { key: "L", label: say`Logs`, command: "open-logs" },
   ] },
-  { title: "Actions", rows: [
-    { key: "B", label: "Hide or show the navigation", command: "toggle-navigation" },
-    { key: "G", label: "Open Home and talk to the PM", command: "talk-to-pm" },
+  { title: say`Actions`, rows: [
+    { key: "B", label: say`Hide or show the navigation`, command: "toggle-navigation" },
+    { key: "G", label: say`Open Home and talk to the PM`, command: "talk-to-pm" },
     // project-tab-management FR-025: it stays out of text fields.
-    { key: "O", label: "Open a project", command: "open-project", hub: true },
-    { key: "⇧ →", label: "Next running agent", project: true },
-    { key: "⇧ ←", label: "Previous running agent", project: true },
-    { key: "/", label: "This list" },
+    { key: "O", label: say`Open a project`, command: "open-project", hub: true },
+    { key: "⇧ →", label: say`Next running agent`, project: true },
+    { key: "⇧ ←", label: say`Previous running agent`, project: true },
+    { key: "/", label: say`This list` },
   ] },
 ];
 // In a message or an answer. The text boxes handle these themselves; where a
 // person types by touch, Enter starts a new line.
-const WRITING = touch => ({ title: "Writing a message", rows: touch
-  ? [{ keys: ["Enter"], label: "New line" }, { key: "Enter", label: "Send" }]
-  : [{ keys: ["Enter"], label: "Send" }, { keys: ["Shift", "Enter"], label: "New line" }] });
+const WRITING = touch => ({ title: say`Writing a message`, rows: touch
+  ? [{ keys: ["Enter"], label: say`New line` }, { key: "Enter", label: say`Send` }]
+  : [{ keys: ["Enter"], label: say`Send` }, { keys: ["Shift", "Enter"], label: say`New line` }] });
 
 // The rows of one kind of page, with the keys as this computer names them.
 function shortcutGroups({ hub, commandKey, touch }) {

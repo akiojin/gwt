@@ -10,26 +10,26 @@ import { projectOperationStatus } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
 import { formatObservedTime, shortIdentifier } from "./time-format.js";
+import { say, said } from "./say.js";
 
 const DEFAULT_LOOP_INTERVAL_SECS = 60;
 const MIN_LOOP_INTERVAL_SECS = 10;
 const MAX_U64 = 18446744073709551615n;
 // Issue #7728: the patrol has no switch of its own; it follows the project stop/start.
 const PATROL_HELP =
-  "The Project Manager patrol follows the project stop/start in Project settings and the project list. The conversation stays available while the project is stopped.";
+  say`The Project Manager patrol follows the project stop/start in Project settings and the project list. The conversation stays available while the project is stopped.`;
 const AUTO_START_HELP =
-  "Start the Project Manager automatically when a project opens. This applies to all projects.";
+  say`Start the Project Manager automatically when a project opens. This applies to all projects.`;
 const LOOP_INTERVAL_HELP =
-  "How often it looks for tasks that stopped or finished, while a project is not stopped. Minimum: 10 seconds. Default: 60 seconds.";
-const RUNNING_HELP = "The tool, model and effort of the conversation that runs now.";
-const PENDING_HELP = "This conversation keeps the tool, model and effort it started with. If the tool changed, start over with a new conversation.";
+  say`How often it looks for tasks that stopped or finished, while a project is not stopped. Minimum: 10 seconds. Default: 60 seconds.`;
+const RUNNING_HELP = say`The tool, model and effort of the conversation that runs now.`;
+const PENDING_HELP = say`This conversation keeps the tool, model and effort it started with. If the tool changed, start over with a new conversation.`;
 // Issue #8639: the reason every PM operation is disabled before the first pm_status.
-const LOADING_REASON = "Available after the Project Manager status loads.";
+const LOADING_REASON = say`Available after the Project Manager status loads.`;
 const RESTART_CONFIRM =
-  "Restart the Project Manager and resume the previous conversation?\n\n"
-  + "If the configured agent cannot resume it, a new conversation will start.";
+  say`Restart the Project Manager and resume the previous conversation?\n\nIf the configured agent cannot resume it, a new conversation will start.`;
 const RESTART_NEW_CONFIRM =
-  "Restart the Project Manager with a new conversation?\n\nHistory is not carried over.";
+  say`Restart the Project Manager with a new conversation?\n\nHistory is not carried over.`;
 function normalizedLoopInterval(value) {
   const decimal = String(value ?? "").trim();
   if (!/^\d+$/.test(decimal)) return String(DEFAULT_LOOP_INTERVAL_SECS);
@@ -119,18 +119,18 @@ function agentLabel(state, agentId) {
 // Issue #8511: the one Project Manager state, decided from pm_status alone.
 // Project and Monitor state affect patrol, never the resident PM process.
 function pmStateOf(state) {
-  if (state?.received === false) return { kind: "loading", text: "Loading Project Manager status…" };
-  if (!state?.available) return { kind: "unavailable", text: "Project Manager unavailable for this project." };
-  if (state.isRunning) return { kind: "running", text: "Running" };
+  if (state?.received === false) return { kind: "loading", text: say`Loading Project Manager status…` };
+  if (!state?.available) return { kind: "unavailable", text: say`Project Manager unavailable for this project.` };
+  if (state.isRunning) return { kind: "running", text: say`Running` };
   // The reason may be a whole sentence with its own full stop.
-  const block = state.startBlock && { ...state.startBlock, reason: String(state.startBlock.reason || "").replace(/\.$/, "") };
+  const block = state.startBlock && { ...state.startBlock, reason: said(String(state.startBlock.reason || "")).replace(/[.。]$/, ""),
+    requiredOperation: said(state.startBlock.requiredOperation) };
   if (block && !block.restartClearsIt) {
-    return { kind: "blocked", text: `The Project Manager cannot start: ${block.reason}. `
-      + `Restarting will not clear this. ${block.requiredOperation}` };
+    return { kind: "blocked", text: `${say`The Project Manager cannot start: ${block.reason}. Restarting will not clear this.`} ${block.requiredOperation}` };
   }
-  if (block) return { kind: "stopped", text: `The Project Manager is not running: ${block.reason}. ${block.requiredOperation}` };
-  if (state.isStarting) return { kind: "starting", text: "Starting" };
-  return { kind: "stopped", text: "Not running" };
+  if (block) return { kind: "stopped", text: `${say`The Project Manager is not running: ${block.reason}.`} ${block.requiredOperation}` };
+  if (state.isStarting) return { kind: "starting", text: say`Starting` };
+  return { kind: "stopped", text: say`Not running` };
 }
 
 function projectState(state, monitor, execution) {
@@ -240,17 +240,18 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (!current()) return;
       const candidate = candidates.find(item => item.id === sessionId);
       if (sessionId !== null && !candidate) return;
-      const action = candidate ? `Register Session ${candidate.label} as Project Manager` : "Unlink the invalid PM registration";
-      const agreed = await ask(`${action} for ${projectName() || projectKey}?\nSaved sessions and other projects stay.`,
-        { title: "Repair the PM", action: candidate ? "Register" : "Unlink", danger: !candidate });
+      const project = projectName() || projectKey;
+      const agreed = await ask(candidate ? say`Register Session ${candidate.label} as Project Manager for ${project}?\nSaved sessions and other projects stay.`
+        : say`Unlink the invalid PM registration for ${project}?\nSaved sessions and other projects stay.`,
+        { title: say`Repair the PM`, action: candidate ? say`Register` : say`Unlink`, danger: !candidate });
       if (!agreed || !current()) return;
-      showRepair(view, { message: "Saving registration…" });
+      showRepair(view, { message: say`Saving registration…` });
       if (dispatch({ kind: "repair_pm_registration", project_key: projectKey, revision: event.revision, session_id: sessionId }) === "unavailable") {
-        showRepair(view, { message: "Disconnected. Press Choose again after reconnecting.", error: true });
+        showRepair(view, { message: say`Disconnected. Press Choose again after reconnecting.`, error: true });
       }
     };
     showRepair(view, {
-      message: event.error || event.reason || "No invalid registration for this project.",
+      message: said(event.error || event.reason) || say`No invalid registration for this project.`,
       error: Boolean(event.error),
       allowUnlink: Boolean(event.reason),
       candidates,
@@ -288,8 +289,8 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
   function renderView(view, state) {
     const name = agentLabel(state, state.runningAgentId);
     const profile = [name];
-    if (state.runningModel) profile.push(`Model: ${state.runningModel}`);
-    if (state.runningReasoning) profile.push(`Reasoning: ${reasoningName(state.runningReasoning)}`);
+    if (state.runningModel) profile.push(say`Model: ${state.runningModel}`);
+    if (state.runningReasoning) profile.push(say`Reasoning: ${reasoningName(state.runningReasoning)}`);
     const pmState = projection.read();
     const repairEnabled = Boolean(projectKey && state.repairProjectKey === projectKey);
     if (!repairEnabled && repairView === view) {
@@ -298,8 +299,8 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     }
     Object.assign(view.props, {
       state, pmState, repairEnabled, terminal, editable: canEdit(), error: "",
-      heading: `Project Manager · ${projectName() || projectKey || "Unknown project"}`,
-      running: pmState.kind === "running" && name ? `Running as: ${profile.join(" · ")}` : pmState.text,
+      heading: say`Project Manager · ${projectName() || projectKey || say`Unknown project`}`,
+      running: pmState.kind === "running" && name ? say`Running as: ${profile.join(" · ")}` : pmState.text,
     });
     renderDrain(view);
     paint(view);
@@ -314,16 +315,16 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     if (!canEdit()) return;
     const decimal = value.trim();
     if (!/^\d+$/.test(decimal)) {
-      setIntervalError(view, "Enter a whole number of seconds.");
+      setIntervalError(view, say`Enter a whole number of seconds.`);
       return;
     }
     const interval = BigInt(decimal);
     if (interval < BigInt(MIN_LOOP_INTERVAL_SECS)) {
-      setIntervalError(view, "Enter 10 seconds or more.");
+      setIntervalError(view, say`Enter 10 seconds or more.`);
       return;
     }
     if (interval > MAX_U64) {
-      setIntervalError(view, "This number is too large.");
+      setIntervalError(view, say`This number is too large.`);
       return;
     }
     setIntervalError(view, "");
@@ -360,9 +361,9 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
           if (!projectKey || model.read().repairProjectKey !== projectKey) return;
           closeRepair();
           repairView = view;
-          showRepair(view, { message: "Checking PM registration…" });
+          showRepair(view, { message: say`Checking PM registration…` });
           if (dispatch({ kind: "get_pm_repair", project_key: projectKey }) === "unavailable") {
-            showRepair(view, { message: "Disconnected. Press Choose again after reconnecting.", error: true });
+            showRepair(view, { message: say`Disconnected. Press Choose again after reconnecting.`, error: true });
           }
         },
       },
@@ -377,15 +378,15 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (!canRestart(newConversation)) return;
       const review = newConversation && model.read().startBlock?.kind === "registration_review";
       const question = newConversation ? RESTART_NEW_CONFIRM : RESTART_CONFIRM;
-      const agreed = await ask(review ? question + "\nThe unverified registration will stay in the migration backup." : question,
-        { title: "Restart the PM", action: newConversation ? "Start over" : "Restart", danger: Boolean(newConversation) });
+      const agreed = await ask(review ? `${question}\n${say`The unverified registration will stay in the migration backup.`}` : question,
+        { title: say`Restart the PM`, action: newConversation ? say`Start over` : say`Restart`, danger: Boolean(newConversation) });
       // The state can have changed while the question was open.
       if (!agreed || !canRestart(newConversation)) return;
       const result = dispatch(newConversation
         ? { kind: "restart_pm_agent", new_conversation: true }
         : { kind: "restart_pm_agent" });
       setRestartError(result === "unavailable"
-        ? "Restart was not sent. Reconnect and try again." : null);
+        ? say`Restart was not sent. Reconnect and try again.` : null);
     }
     return view;
   }
@@ -425,7 +426,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
     applyStatus: applyPmSettingsReceiveEvent,
     applyRepair,
     applyRestartRejected(event) {
-      if (projectKey && event?.project_key === projectKey) setRestartError(event.message);
+      if (projectKey && event?.project_key === projectKey) setRestartError(said(event.message));
     },
     applyMonitorStatus(status) {
       monitorStatus = status;

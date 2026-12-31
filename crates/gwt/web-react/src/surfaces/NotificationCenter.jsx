@@ -5,6 +5,7 @@ import { StateIcon } from "../components/StateIcon.jsx";
 import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { clockOf, dateAndClock } from "../../../web/time-format.js";
 import { isPastNotice } from "../../../web/recent.js";
+import { locale, said, say } from "../../../web/say.js";
 
 // The notification screen (specs/gui/notification-toast-center.md FR-024 to
 // FR-028, FR-032). The history model owns the rows; this surface groups them
@@ -14,34 +15,34 @@ const SEVERITY_BY_LEVEL = { error: "critical", warn: "warning", success: "good" 
 const CATEGORY_ICON = { decision: "decision", report: "done", info: "activity" };
 
 const COPY = {
-  title: "Notifications",
-  lead: "What the PM and the agents reported in this project.",
-  filters: "Kind of notification",
-  all: "All",
-  markRead: count => (count ? `Mark ${count} as read` : "No unread notifications"),
-  clearAll: "Clear all",
-  clearCategory: label => `Clear "${label}"`,
-  emptyTitle: "No notifications",
-  emptyBody: "Questions that need your answer, finished work, and news about limits and updates appear here.",
-  emptyCategoryTitle: "No notifications of this kind",
-  emptyCategoryBody: "Choose another kind to see the rest.",
-  dropped: count => `${count} older notification${count === 1 ? " is" : "s are"} no longer kept.`,
-  quiet: "Nothing new in the last 3 days",
-  earlier: count => `Show ${count} from more than 3 days ago`,
-  hideEarlier: "Hide the older ones",
-  today: "Today",
-  yesterday: "Yesterday",
-  machine: "This computer",
-  unread: "Unread",
-  resolved: "Resolved",
-  more: "Show details",
-  less: "Hide details",
-  dismiss: "Dismiss notification",
-  details: "Details",
-  occurrences: "When it happened",
-  settings: "Notification settings",
-  latest: (shown, count) => `The latest ${shown} of ${count}.`,
-  detailsGone: "The diagnostic details are not kept after a reload. Logs has the original output.",
+  title: say`Notifications`,
+  lead: say`What the PM and the agents reported in this project.`,
+  filters: say`Kind of notification`,
+  all: say`All`,
+  markRead: count => (count ? say`Mark ${count} as read` : say`No unread notifications`),
+  clearAll: say`Clear all`,
+  clearCategory: label => say`Clear "${label}"`,
+  emptyTitle: say`No notifications`,
+  emptyBody: say`Questions that need your answer, finished work, and news about limits and updates appear here.`,
+  emptyCategoryTitle: say`No notifications of this kind`,
+  emptyCategoryBody: say`Choose another kind to see the rest.`,
+  dropped: count => (count === 1 ? say`1 older notification is no longer kept.` : say`${count} older notifications are no longer kept.`),
+  quiet: say`Nothing new in the last 3 days`,
+  earlier: count => say`Show ${count} from more than 3 days ago`,
+  hideEarlier: say`Hide the older ones`,
+  today: say`Today`,
+  yesterday: say`Yesterday`,
+  machine: say`This computer`,
+  unread: say`Unread`,
+  resolved: say`Resolved`,
+  more: say`Show details`,
+  less: say`Hide details`,
+  dismiss: say`Dismiss notification`,
+  details: say`Details`,
+  occurrences: say`When it happened`,
+  settings: say`Notification settings`,
+  latest: (shown, count) => say`The latest ${shown} of ${count}.`,
+  detailsGone: say`The diagnostic details are not kept after a reload. Logs has the original output.`,
 };
 
 const dayKey = date => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
@@ -50,7 +51,7 @@ function dayLabel(date, now) {
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (dayKey(date) === dayKey(now)) return COPY.today;
   if (dayKey(date) === dayKey(yesterday)) return COPY.yesterday;
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", weekday: "short",
+  return date.toLocaleDateString(locale, { month: "short", day: "numeric", weekday: "short",
     year: date.getFullYear() === now.getFullYear() ? undefined : "numeric" });
 }
 
@@ -80,7 +81,7 @@ function RowDetails({ id, row, expanded }) {
       {row.details ? (
         <section className="notification-center__details">
           <h4>{COPY.details}</h4>
-          <div className="notification-center__details-content">{row.details}</div>
+          <div className="notification-center__details-content">{said(row.details)}</div>
         </section>
       ) : row.hadDetails ? <p>{COPY.detailsGone}</p> : null}
       {expanded && row.count > 1 ? (
@@ -91,7 +92,7 @@ function RowDetails({ id, row, expanded }) {
             {[...row.occurrences].reverse().map((entry, index) => (
               <li key={index}>
                 <time dateTime={entry.at}>{dateAndClock(entry.at)}</time>
-                {[entry.title, entry.message, entry.details].filter(Boolean).join("\n")}
+                {[entry.title, entry.message, entry.details].filter(Boolean).map(said).join("\n")}
               </li>
             ))}
           </ol>
@@ -110,12 +111,12 @@ const NoticeRow = memo(function NoticeRow({ row, categoryLabels, activate, markR
   const source = sourceLabel(row);
   const content = (
     <>
-      <span className="notification-center__title">{row.genericTitle ? row.message : row.title}</span>
-      {row.message && !row.genericTitle ? <span className="notification-center__message">{row.message}</span> : null}
+      <span className="notification-center__title">{said(row.genericTitle ? row.message : row.title)}</span>
+      {row.message && !row.genericTitle ? <span className="notification-center__message">{said(row.message)}</span> : null}
       <span className="notification-center__meta">
         <span className="notification-center__category" data-category={row.category}>{categoryLabels[row.category]}</span>
         {source ? <span className="notification-center__source">{source}</span> : null}
-        {row.count > 1 ? <span className="notification-center__count" title={`${row.count} occurrences`}>×{row.count}</span> : null}
+        {row.count > 1 ? <span className="notification-center__count" title={say`${row.count} occurrences`}>×{row.count}</span> : null}
         {row.resolved ? <span className="notification-center__resolved">{COPY.resolved}</span> : null}
         {row.unread ? <span className="notification-center__unread-text">{COPY.unread}</span> : null}
       </span>
@@ -129,7 +130,7 @@ const NoticeRow = memo(function NoticeRow({ row, categoryLabels, activate, markR
       <span className="notification-center__dot" aria-hidden="true" />
       <span className="notification-center__severity" data-severity={severity} data-icon={icon}
         role={icon === "error" || icon === "warning" ? "img" : undefined}
-        aria-label={icon === "error" ? "Error" : icon === "warning" ? "Warning" : undefined}
+        aria-label={icon === "error" ? say`Error` : icon === "warning" ? say`Warning` : undefined}
         aria-hidden={icon === "error" || icon === "warning" ? undefined : "true"}>
         <StateIcon name={icon} />
       </span>
@@ -192,7 +193,7 @@ export function NotificationCenter({
           <p>{rows.length ? COPY.emptyCategoryBody : COPY.emptyBody}</p>
         </div>
       )}
-      <div className="notification-center__list" role="log" aria-live="polite" aria-label="Notification history">
+      <div className="notification-center__list" role="log" aria-live="polite" aria-label={say`Notification history`}>
         {groupByDay(drawn, now).map(day => (
           <section key={day.key} className="notification-center__day" aria-label={day.label}>
             <h3 className="notification-center__day-title">{day.label} <span>{day.rows.length}</span></h3>

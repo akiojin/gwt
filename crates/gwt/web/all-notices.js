@@ -2,11 +2,12 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { NOTIFICATION_CATEGORIES, CATEGORY_LABEL, countNotices } from "./notification-center.js";
 import { createNoticeList, shownNotice } from "./notice-list.js";
 import { isPastNotice } from "./recent.js";
+import { say } from "./say.js";
 
 // The Notifications screen of Home: the notices of every open project and of
 // this machine (notification-toast-center FR-037).
 
-const LEAD = "What the PM and the agents reported in every open project.";
+const LEAD = say`What the PM and the agents reported in every open project.`;
 
 /**
  * @param {object} opts

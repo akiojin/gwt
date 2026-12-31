@@ -1,3 +1,4 @@
+
 let attachmentUploadTokenPromise = null;
 
 function attachmentUploadToken() {

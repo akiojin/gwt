@@ -380,11 +380,11 @@ struct TrayLook {
 
 impl TrayLook {
     fn tooltip(self) -> String {
-        match self.waiting.label() {
+        gwt::words::said(&match self.waiting.label() {
             Some(count) if count == "1" => format!("{APP_NAME} — 1 needs you"),
             Some(count) => format!("{APP_NAME} — {count} need you"),
             None => format!("{APP_NAME} — open the browser UI"),
-        }
+        })
     }
 
     fn show(self, tray: &tray_icon::TrayIcon, icons: &TrayIcons) -> tray_icon::Result<()> {
@@ -447,7 +447,8 @@ fn apply_tray_projects(
 ) -> Result<(), tray_icon::menu::Error> {
     while submenu.remove_at(0).is_some() {}
     for item in &generation.items {
-        submenu.append(&MenuItem::with_id(&item.id, &item.label, true, None))?;
+        let label = gwt::words::said(&item.label);
+        submenu.append(&MenuItem::with_id(&item.id, label, true, None))?;
     }
     submenu.set_enabled(!generation.items.is_empty());
     Ok(())
@@ -3935,7 +3936,7 @@ mod tests {
             .unwrap()
             .1;
         let menu = menu.split("// Phase 4 Q7:").next().unwrap();
-        assert_eq!(menu.matches("Submenu::new(\"Projects\"").count(), 1);
+        assert_eq!(menu.matches("Submenu::new(").count(), 1);
         let ordered = [
             "&tray_open,",
             "&tray_needs_you,",
@@ -12713,11 +12714,13 @@ fn main() -> std::io::Result<()> {
     let tray_menu = Menu::new();
     let tray_open = MenuItem::with_id(
         gwt::cli::tray::menu::ids::OPEN,
-        "Starting… — Open in browser",
+        gwt::words::said("Starting… — Open in browser"),
         true,
         None,
     );
-    let tray_copy_url_label = gwt::cli::tray::menu::copy_url_label_for_browser_url(&browser_url);
+    let tray_copy_url_label = gwt::words::said(
+        &gwt::cli::tray::menu::copy_url_label_for_browser_url(&browser_url),
+    );
     let tray_copy_url = MenuItem::with_id(
         gwt::cli::tray::menu::ids::COPY_URL,
         tray_copy_url_label,
@@ -12726,24 +12729,29 @@ fn main() -> std::io::Result<()> {
     );
     let tray_open_project = MenuItem::with_id(
         gwt::cli::tray::menu::ids::OPEN_PROJECT,
-        "Open Project…",
+        gwt::words::said("Open Project…"),
         true,
         None,
     );
     let tray_clone = MenuItem::with_id(
         gwt::cli::tray::menu::ids::CLONE,
-        "Clone from GitHub…",
+        gwt::words::said("Clone from GitHub…"),
         true,
         None,
     );
     let tray_needs_you = MenuItem::with_id(
         gwt::cli::tray::menu::ids::NEEDS_YOU,
-        gwt::cli::tray::menu::WaitingDecisions::default().menu_label(),
+        gwt::words::said(&gwt::cli::tray::menu::WaitingDecisions::default().menu_label()),
         true,
         None,
     );
-    let tray_quit = MenuItem::with_id(gwt::cli::tray::menu::ids::QUIT, "Quit", true, None);
-    let tray_projects = Submenu::new("Projects", false);
+    let tray_quit = MenuItem::with_id(
+        gwt::cli::tray::menu::ids::QUIT,
+        gwt::words::said("Quit"),
+        true,
+        None,
+    );
+    let tray_projects = Submenu::new(gwt::words::said("Projects"), false);
     let mut tray_generation = gwt::cli::tray::menu::TrayMenuGeneration::new(
         0,
         gwt::cli::tray::menu::TraySnapshot::default(),
@@ -12904,7 +12912,7 @@ fn main() -> std::io::Result<()> {
                         spawn_gui_exit_backstop(reason.clone(), GUI_SHUTDOWN_BACKSTOP_GRACE);
                         startup_quit_requested = true;
                     }
-                    tray_open.set_text("Stopping…");
+                    tray_open.set_text(gwt::words::said("Stopping…"));
                     server.shutdown();
                     // Keep dispatching until the worker returns ownership for cleanup.
                     // Tao exits the process without dropping the closure on Exit.
@@ -12987,7 +12995,7 @@ fn main() -> std::io::Result<()> {
                         }
                     }
 
-                    tray_open.set_text("Open in browser");
+                    tray_open.set_text(gwt::words::said("Open in browser"));
                     app = Some(ready);
                     app.as_mut().expect("installed startup app").resume_bootstrapped_runtimes();
                 }
@@ -13007,7 +13015,7 @@ fn main() -> std::io::Result<()> {
             match event {
                 Event::UserEvent(UserEvent::StartupReady) => {}
                 Event::UserEvent(UserEvent::MenuEvent(menu)) => {
-                    tray_open.set_text("Starting… — request received");
+                    tray_open.set_text(gwt::words::said("Starting… — request received"));
                     tracing::info!(target: "gwt_tray", "tray request accepted during startup");
                     startup_events.push(UserEvent::MenuEvent(menu));
                 }
@@ -14450,7 +14458,7 @@ fn main() -> std::io::Result<()> {
                     let can_deliver = Arc::new(move || pending.validity.load(std::sync::atomic::Ordering::Acquire));
                     runtime.spawn(async move {
                         if let Err(error) = gwt::native_notifications::deliver_native_notification(
-                            pending.intent.transition_id, pending.intent.title, pending.intent.body,
+                            pending.intent.transition_id, gwt::words::said(&pending.intent.title), gwt::words::said(&pending.intent.body),
                             on_activate, can_deliver, pending.consented, pending.silent,
                         ).await {
                             tracing::warn!(%error, "native notification delivery failed; no fallback retry");
@@ -14466,7 +14474,7 @@ fn main() -> std::io::Result<()> {
                         tracing::warn!(target: "gwt_tray", %error, "tray Projects rebuild failed");
                     }
                     if look != tray_look {
-                        tray_needs_you.set_text(look.waiting.menu_label());
+                        tray_needs_you.set_text(gwt::words::said(&look.waiting.menu_label()));
                         match look.show(tray_icon, &tray_icons) {
                             Ok(()) => tray_look = look,
                             Err(error) => tracing::warn!(target: "gwt_tray", %error, "tray icon update failed"),

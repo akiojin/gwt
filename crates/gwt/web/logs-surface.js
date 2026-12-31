@@ -17,13 +17,14 @@
 import { createCommandOutput } from "./command-output.js";
 import { createUiStateStore, defaultScheduleFrame } from "./ui-state-store.js";
 import { focusWithoutScroll, mountIsland, restoreScrollAnchor, scrollIntoCenter } from "./react/islands.js";
+import { say, said } from "./say.js";
 
 // What an agent said to another: the kinds a message is stored with read as three.
 function messageType(message) {
   const kind = String(message?.kind || "").toLowerCase();
-  if (kind === "question" || kind === "request") return "Question";
-  if (kind === "impact" || kind === "decision") return "Finding";
-  return "Report";
+  if (kind === "question" || kind === "request") return say`Question`;
+  if (kind === "impact" || kind === "decision") return say`Finding`;
+  return say`Report`;
 }
 
 export function createLogsSurface({
@@ -179,7 +180,7 @@ export function createLogsSurface({
           // its way is never answered.
           if (logs.exported?.queued) logs.exported = { busy: true, requestId: logs.exported.requestId };
           else if (logs.exported?.busy) {
-            logs.exported = { error: "The connection was lost. Try again." };
+            logs.exported = { error: say`The connection was lost. Try again.` };
             renderLogs(windowId);
           }
           requestLogs(windowId);
@@ -336,14 +337,14 @@ export function createLogsSurface({
         const requestId = ++exportRequests;
         const sent = send({ kind: "export_logs", id: windowId, request_id: requestId, ...shownList(state) });
         state.exported = sent === "unavailable"
-          ? { error: "gwt is not connected. Reconnect, then try again." } : { busy: true, requestId, queued: sent === "queued" };
+          ? { error: say`gwt is not connected. Reconnect, then try again.` } : { busy: true, requestId, queued: sent === "queued" };
         renderLogs(windowId);
       }
 
       function applyLogExport({ windowId, requestId, fileName, text, records, error }) {
         const state = logStateMap.get(windowId);
         if (!state?.exported?.busy || state.exported.requestId !== requestId) return;
-        state.exported = error ? { error } : { fileName, text, records };
+        state.exported = error ? { error: said(error) } : { fileName, text, records };
         renderLogs(windowId);
       }
 
@@ -572,8 +573,8 @@ export function createLogsSurface({
         const props = {
           ...state.controls,
           total: listedLogEntries(state).length,
-          error: state.error,
-          messagesError: state.scope === "project" ? state.messagesError : "",
+          error: said(state.error),
+          messagesError: state.scope === "project" ? said(state.messagesError) : "",
           unread: unreadCounts(state),
           scope: state.scope,
           severity: state.severity,

@@ -60,7 +60,7 @@ test("setSettingsStatus is the canonical surface for backend errors visible to t
   // paths render through one consistent channel.
   assert.match(
     toolsSource,
-    /setSettingsStatus\(\s*event\.message\s*\|\|\s*"Agent backend error\."/,
+    /setSettingsStatus\(\s*said\(event\.message\)\s*\|\|\s*say`Agent backend error\.`/,
     "agent_backend_error must route through setSettingsStatus",
   );
 });

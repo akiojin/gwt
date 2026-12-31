@@ -27,6 +27,7 @@ import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, a
 import { createUiStateStore } from "./ui-state-store.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { firstRunSetupUrlPath } from "./first-run-setup.js";
+import { say, said } from "./say.js";
 
 const SETUP_URL = firstRunSetupUrlPath("welcome");
 // Links of earlier versions to a section that is part of another one now.
@@ -81,6 +82,11 @@ export function createSettingsSurface({
   signal,
   // Opens a view of Tools and accounts.
   onOpenTools = () => {},
+  // Reads the page anew, with the settings open again.
+  reload = () => {
+    const place = document.defaultView?.location;
+    place?.replace(`${place.pathname}?view=settings`);
+  },
   // gwt's own log, which also holds what updates recorded.
   onOpenLogs = () => {},
   // What a button does that the page has no command for (`op:command`).
@@ -213,7 +219,7 @@ export function createSettingsSurface({
   const patchSystem = patch => systemSettingsModel.update(state => ({ ...state, ...patch }));
   const setSystemStatus = (statusMessage, statusKind) => patchSystem({ statusMessage, statusKind });
   function saveSystem(patch, message) {
-    patchSystem({ ...patch, statusMessage: "Saving…", statusKind: "info" });
+    patchSystem({ ...patch, statusMessage: say`Saving…`, statusKind: "info" });
     // Only what was changed goes out: another window may have saved the rest since.
     send({ kind: "update_system_settings", ...message });
   }
@@ -227,25 +233,32 @@ export function createSettingsSurface({
     else setAgentResource({ [name]: value });
   }
 
+  // The words of a language come with the page, so the page that chose another
+  // one is read anew once it is saved. A phone gets its pages from the computer.
+  systemSettingsModel.subscribe(state => state.languageRead, times => { if (times && !phone) reload(); });
+
   // What the backend last said is saved. A refused save goes back to it, so
   // the screen never keeps showing a choice that is not in effect.
   let savedSystemSettings = {};
   function applySystemSettingsEvent(event) {
     systemSettingsModel.update(state => {
       if (event.kind === "system_settings_error") {
-        return { ...state, ...savedSystemSettings,
-          statusMessage: event.message || "Failed to update system settings.", statusKind: "error" };
+        return { ...state, ...savedSystemSettings, languageAsked: null,
+          statusMessage: event.message || say`Failed to update system settings.`, statusKind: "error" };
       }
       const updated = event.kind === "system_settings_updated";
       const clearStatus = !state.statusMessage || state.statusKind === "info";
+      const languageSaved = updated && Boolean(state.languageAsked) && event.language === state.languageAsked;
       return {
         ...state,
         language: event.language || (updated ? state.language : "auto"),
+        languageAsked: languageSaved ? null : state.languageAsked,
+        languageRead: languageSaved ? (state.languageRead || 0) + 1 : state.languageRead,
         codexTrustManagedHooks: event.codex_trust_managed_hooks !== false,
         boardProvider: event.board_provider || state.boardProvider || "local",
         agentResource: normalizeAgentResource(event.agent_resource, state.agentResource),
         loaded: state.loaded || !updated,
-        statusMessage: updated ? "Saved system settings." : clearStatus ? "" : state.statusMessage,
+        statusMessage: updated ? say`Saved system settings.` : clearStatus ? "" : state.statusMessage,
         statusKind: updated ? "success" : clearStatus ? "" : state.statusKind,
       };
     });
@@ -256,7 +269,7 @@ export function createSettingsSurface({
   }
 
   function applyAutostartStatus(event, statusMessage = systemSettingsModel.read().autostartPending
-    ? "Saved login launch setting." : "") {
+    ? say`Saved login launch setting.` : "") {
     systemSettingsModel.update(state => ({
       ...state,
       autostartEnabled: event.enabled === true,
@@ -279,8 +292,8 @@ export function createSettingsSurface({
       autostartPending: false,
       autostartChecking: false,
       autostartStatusMessage: event.message || (state.autostartLoaded
-        ? "Failed to update login launch setting."
-        : "Failed to check login launch status."),
+        ? say`Failed to update login launch setting.`
+        : say`Failed to check login launch status.`),
       autostartStatusKind: "error",
     }));
   }
@@ -294,7 +307,7 @@ export function createSettingsSurface({
     systemSettingsModel.update(state => ({ ...state,
       autostartPreviousEnabled: state.autostartEnabled === true,
       autostartEnabled: enabled, autostartPending: true,
-      autostartStatusMessage: "Saving…", autostartStatusKind: "info",
+      autostartStatusMessage: say`Saving…`, autostartStatusKind: "info",
     }));
     send({ kind: "update_autostart", enabled });
   }
@@ -304,7 +317,7 @@ export function createSettingsSurface({
   function saveMachine(change) {
     machineSettingsSaving = true;
     machineSettingsModel.update(state => ({ ...state, draft: { ...state.draft, ...change } }));
-    setSystemStatus("Saving…", "info");
+    setSystemStatus(say`Saving…`, "info");
     send({ kind: "update_machine_settings", ...change });
   }
   function applyMachineSettings(event) {
@@ -327,8 +340,8 @@ export function createSettingsSurface({
       earlierPersonalities: event.earlier_personalities || [],
       draft: {},
     }));
-    if (event.error) setSystemStatus(`Settings were not saved: ${event.error}`, "error");
-    else if (saving) setSystemStatus("Saved.", "success");
+    if (event.error) setSystemStatus(say`Settings were not saved: ${said(event.error)}`, "error");
+    else if (saving) setSystemStatus(say`Saved.`, "success");
   }
 
   // Letters, a picture, or neither for the mark that comes from the name.
@@ -337,7 +350,7 @@ export function createSettingsSurface({
     projectMarkModel.update(state => ({ ...state, pending: true, error: "" }));
     const went = projectSend(root)({ kind: "set_project_mark", mark, picture: picture && picture.split(",")[1] });
     markQueued = went === "queued";
-    if (went === "unavailable") applyProjectMark({ error: "gwt is not connected." });
+    if (went === "unavailable") applyProjectMark({ error: say`gwt is not connected.` });
   }
   function applyProjectMark({ error }) {
     projectMarkModel.update(state => ({ pending: false, error: error || "", saved: state.saved + (error ? 0 : 1) }));
@@ -348,7 +361,7 @@ export function createSettingsSurface({
   function requestBaseBranch(root, change) {
     projectBaseModel.update(state => ({ ...(state.root === root ? state : {}), root, pending: true, error: "" }));
     const message = change === undefined ? { kind: "get_project_base_branch" } : { kind: "set_project_base_branch", branch: change };
-    if (projectSend(root)(message) === "unavailable") applyProjectBaseBranch({ ...projectBaseModel.read(), error: "gwt is not connected." });
+    if (projectSend(root)(message) === "unavailable") applyProjectBaseBranch({ ...projectBaseModel.read(), error: say`gwt is not connected.` });
   }
   function applyProjectBaseBranch({ branch = "", automatic = "", branches = [], error = "" }) {
     projectBaseModel.update(({ root }) => ({ root, branch, automatic, branches, error, pending: false }));
@@ -356,7 +369,7 @@ export function createSettingsSurface({
 
   function listProjectPictures(root) {
     projectPicturesModel.update(() => ({ pictures: null, error: "" }));
-    if (projectSend(root)({ kind: "list_project_pictures" }) === "unavailable") applyProjectPictures({ error: "gwt is not connected." });
+    if (projectSend(root)({ kind: "list_project_pictures" }) === "unavailable") applyProjectPictures({ error: say`gwt is not connected.` });
   }
   function applyProjectPictures({ pictures = [], error }) {
     projectPicturesModel.update(() => ({ pictures, error: error || "" }));
@@ -373,7 +386,7 @@ export function createSettingsSurface({
     if (event.kind !== "setup_checks" && !state.pending) return;
     setupChecksModel.update(() => event.kind === "setup_checks"
       ? { checks: event.checks || [], pending: false, error: "" }
-      : { ...state, pending: false, error: event.message || "Could not check." });
+      : { ...state, pending: false, error: event.message || say`Could not check.` });
   }
 
   function setAutoApplyUpdates(enabled) {
@@ -475,7 +488,7 @@ export function createSettingsSurface({
     }
     // One that waited for the connection goes out now; one that was on its way
     // is never answered.
-    if (projectMarkModel.read().pending && !markQueued) applyProjectMark({ error: "The connection was lost, so this change may not have been made. Look before you repeat it." });
+    if (projectMarkModel.read().pending && !markQueued) applyProjectMark({ error: say`The connection was lost, so this change may not have been made. Look before you repeat it.` });
     markQueued = false;
     for (const section of [teamSettings, ownComputers, pmOverview, pmReview, standingInstructions, projectContainers, developerMode]) section?.connected();
   }
@@ -500,7 +513,7 @@ export function createSettingsSurface({
       autonomy: createProjectAutonomyControl && (host => {
         const control = createProjectAutonomyControl({
           projectTitle: () => project.name,
-          switchLabel: "Run automatically",
+          switchLabel: say`Run automatically`,
           send: (running, force_stop, automatic, now) => dispatch({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
         });
         placeIslandContainer(control.element, host);
@@ -552,10 +565,13 @@ export function createSettingsSurface({
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
-      setLanguage: language => saveSystem({ language }, { language }),
+      setLanguage: language => {
+        systemSettingsModel.update(state => ({ ...state, languageAsked: language }));
+        saveSystem({ language }, { language });
+      },
       setCodexTrust: trust => saveSystem({ codexTrustManagedHooks: trust }, { codex_trust_managed_hooks: trust }),
-      setCpuLimit: text => setAgentNumber("cpuLimitPercent", text, 100, "CPU limit must be a whole number between 1 and 100, or empty for automatic."),
-      setBuildJobs: text => setAgentNumber("buildJobs", text, Infinity, "Build parallelism must be a whole number of at least 1, or empty for automatic."),
+      setCpuLimit: text => setAgentNumber("cpuLimitPercent", text, 100, say`CPU limit must be a whole number between 1 and 100, or empty for automatic.`),
+      setBuildJobs: text => setAgentNumber("buildJobs", text, Infinity, say`Build parallelism must be a whole number of at least 1, or empty for automatic.`),
       keepBoardHere: () => saveSystem({ boardProvider: "local" }, { board_provider: "local" }),
       setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
       setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", ...change }),
@@ -597,7 +613,7 @@ export function createSettingsSurface({
     openWindows();
     disposeSettingsBody(body);
     const open = activeProjectTab(), root = open?.project_root || "";
-    const project = { root, name: open?.name || open?.title || root.split(/[\\/]/).pop() || "No project" };
+    const project = { root, name: open?.name || open?.title || root.split(/[\\/]/).pop() || say`No project` };
     const surfaceOwner = windowData.surface_owner || null, asked = pendingSections.get(surfaceOwner);
     pendingSections.delete(surfaceOwner);
     const target = phone ? PHONE_SECTION : MOVED_SECTIONS[asked?.target] || asked?.target || "general";

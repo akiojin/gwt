@@ -1,3 +1,5 @@
+import { say } from "../../../web/say.js";
+
 // Keep the notice shell as the React root so it stays beside the toast region.
 export function UpdateCta({ status, text, title = text, onApply, onDismiss, onCancel, cancelling }) {
   if (status === "scheduled") {
@@ -5,9 +7,7 @@ export function UpdateCta({ status, text, title = text, onApply, onDismiss, onCa
       <>
         <div id="update-cta" className="update-cta is-scheduled" data-status={status}>{text}</div>
         <button type="button" className="update-cta update-cta__cancel"
-          data-update-cta-cancel="true" disabled={cancelling} onClick={onCancel}>
-          Cancel automatic update
-        </button>
+          data-update-cta-cancel="true" disabled={cancelling} onClick={onCancel}>{say`Cancel automatic update`}</button>
       </>
     );
   }
@@ -21,7 +21,7 @@ export function UpdateCta({ status, text, title = text, onApply, onDismiss, onCa
       </button>
       {!applying && (
         <button type="button" className="update-cta__dismiss" data-update-cta-dismiss="true"
-          title="Dismiss update notification" aria-label="Dismiss update notification"
+          title={say`Dismiss update notification`} aria-label={say`Dismiss update notification`}
           onClick={onDismiss}>×</button>
       )}
     </>

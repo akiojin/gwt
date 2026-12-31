@@ -2,12 +2,13 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { agentAvatar, knownToolName } from "./agent-avatar.js";
 import { waitInWords } from "./time-format.js";
+import { locale, said, say } from "./say.js";
 
 const configuredPm = member => member?.traits?.dedicated_pm === true;
 const holdsPmRole = member => !!member && (member.is_pm || configuredPm(member) || member.assignment?.role === "pm");
 const rosterReady = roster => roster.revision !== null && roster.revision !== undefined;
 const finite = value => typeof value === "number" && Number.isFinite(value);
-const number = value => finite(value) ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value) : "—";
+const number = value => finite(value) ? new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }).format(value) : "—";
 const activityPresentation = state => JSON.stringify([state.count, state.snapshot?.host_id, state.snapshot?.project_key, (state.agents || []).map(agent =>
   [agent.window_id, agent.session_id, agent.runtime_incarnation, agent.issue_number, agent.is_pm, agent.review_dispatch, agent.agent_name])
   .sort((left, right) => String(left[0]).localeCompare(String(right[0])))]);
@@ -74,12 +75,12 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     const data = (app.tabs || []).filter(tab => !activity.snapshot?.project_key
       || tab.project_key === activity.snapshot.project_key).flatMap(tab => tab.workspace?.windows || [])
       .find(data => data.id === assignment.window_id && data.session_id === assignment.session_id);
-    return assignment.current_task || data?.dynamic_title || data?.title || (assignment.issue_number ? `Issue #${assignment.issue_number}` : "—");
+    return assignment.current_task || data?.dynamic_title || data?.title || (assignment.issue_number ? say`Issue #${assignment.issue_number}` : "—");
   }
   function recordedConfig(item) {
-    return `Recorded name: ${item?.name || "—"} · Tool: ${knownToolName(item?.provider) || item?.provider || "—"} · Recorded model: ${item?.model || "—"}`;
+    return say`Recorded name: ${item?.name || "—"} · Tool: ${knownToolName(item?.provider) || item?.provider || "—"} · Recorded model: ${item?.model || "—"}`;
   }
-  const recordedRole = item => `Role: ${{ pm: "Project Manager", review: "Review", implementation: "Implementation" }[item?.role] || "—"}`;
+  const recordedRole = item => say`Role: ${{ pm: say`Project Manager`, review: say`Review`, implementation: say`Implementation` }[item?.role] || "—"}`;
   function workTarget(current) {
     if (!current) return null;
     const { snapshot } = activityModel.read();
@@ -111,10 +112,10 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     if (intent || request || switching.error || notice) {
       const source = request ? pendingSource?.operation_id === request.operation_id ? pendingSource.issue_number : current?.issue_number : intent?.source_issue_number;
       const target = request?.target_issue_number ?? intent?.target_issue_number;
-      const sourceLabel = source ? `#${source}` : "Current issue";
-      const subject = returning ? sourceLabel : `${sourceLabel} → ${target ? `#${target}` : "Next issue"}`;
-      const stage = { requested: "Waiting to save current work", checkpointing: "Saving current work…", checkpoint_verified: "Current work saved", stopping_current: "Stopping current work…", launching_next: "Launching next issue…", returned: "Slot returned. Waiting to resume…", resuming: "Resuming saved work…", completed: returning ? "Saved work resumed" : "Switch completed", cancelled: "Switch cancelled", failed: "Switch failed", unknown: "Unknown. Refresh to check the switch." }[intent?.stage] || "Awaiting switch receipt…";
-      progress = !request && !switching.error && notice && (!intent || ["completed", "cancelled", "failed"].includes(intent.stage)) ? notice : `${subject} · ${switching.disconnected ? "Unknown. Reconnect and refresh to check the switch." : switching.error || (request ? "Awaiting switch receipt…" : stage)}${!switching.disconnected && !request && intent?.reason ? ` · ${intent.reason}` : ""}`;
+      const sourceLabel = source ? `#${source}` : say`Current issue`;
+      const subject = returning ? sourceLabel : `${sourceLabel} → ${target ? `#${target}` : say`Next issue`}`;
+      const stage = { requested: say`Waiting to save current work`, checkpointing: say`Saving current work…`, checkpoint_verified: say`Current work saved`, stopping_current: say`Stopping current work…`, launching_next: say`Launching next issue…`, returned: say`Slot returned. Waiting to resume…`, resuming: say`Resuming saved work…`, completed: returning ? say`Saved work resumed` : say`Switch completed`, cancelled: say`Switch cancelled`, failed: say`Switch failed`, unknown: say`Unknown. Refresh to check the switch.` }[intent?.stage] || say`Awaiting switch receipt…`;
+      progress = !request && !switching.error && notice && (!intent || ["completed", "cancelled", "failed"].includes(intent.stage)) ? notice : `${subject} · ${switching.disconnected ? say`Unknown. Reconnect and refresh to check the switch.` : said(switching.error) || (request ? say`Awaiting switch receipt…` : stage)}${!switching.disconnected && !request && intent?.reason ? ` · ${said(intent.reason)}` : ""}`;
     }
     const cancellable = intent && !returning && !switching.disconnected && ["requested", "checkpointing", "checkpoint_verified"].includes(intent.stage);
     const savedWorkId = intent?.can_resume_saved === true && typeof intent.saved_work_id === "string" && intent.saved_work_id.trim() ? intent.saved_work_id : null;
@@ -123,10 +124,10 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
       progress, cancellable, savedWorkId, operationId: intent?.operation_id,
       failed: intent?.stage === "failed", pending: !!switching.pending, disconnected: switching.disconnected,
       continuing: !!savedWorkId && isContinuePending(savedWorkId),
-      disabledReason: switching.disconnected ? "Reconnect before switching issues."
-        : switching.error || intent?.stage === "unknown" ? "Refresh plans to check the switch before trying again."
-        : switching.pending ? "Wait for the current switch request to finish."
-        : intent && !["completed", "cancelled", "failed"].includes(intent.stage) ? "A switch is already in progress." : undefined,
+      disabledReason: switching.disconnected ? say`Reconnect before switching issues.`
+        : switching.error || intent?.stage === "unknown" ? say`Refresh plans to check the switch before trying again.`
+        : switching.pending ? say`Wait for the current switch request to finish.`
+        : intent && !["completed", "cancelled", "failed"].includes(intent.stage) ? say`A switch is already in progress.` : undefined,
       onCancel() {
         const latest = switchState(), active = latest.intents.find(value => value.operation_id === intent.operation_id);
         if (!latest.pending && !latest.disconnected && active && ["requested", "checkpointing", "checkpoint_verified"].includes(active.stage)) { onSwitch({ kind: "cancel", operation_id: intent.operation_id }); sync(); }
@@ -149,7 +150,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     const target = roster.members.find(member => member.member_id === memberId && !holdsPmRole(member));
     // The choice was made on the plans the person saw, not on newer ones.
     if (displayed !== snapshot || !target || !snapshot.unassigned?.some(wait => wait.issue_number === issueNumber)) {
-      scheduleNotice = "Plans changed. Refresh plans before reassigning."; sync(); return;
+      scheduleNotice = say`Plans changed. Refresh plans before reassigning.`; sync(); return;
     }
     submittedSnapshot = snapshot;
     onReassign({ kind: "assign", issue_number: issueNumber, member_id: target.member_id,
@@ -166,12 +167,12 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     }
     const plan = snapshot?.members.find(plan => plan.agent_member_id === member.member_id);
     const stale = snapshot && snapshot.roster_revision !== rosterModel.read().revision;
-    const blockedReason = state.error ? "Refresh plans before reassigning."
-      : pending ? "Updating plans. Wait before reassigning."
-      : stale ? "Plans changed. Refresh plans before reassigning." : undefined;
+    const blockedReason = state.error ? say`Refresh plans before reassigning.`
+      : pending ? say`Updating plans. Wait before reassigning.`
+      : stale ? say`Plans changed. Refresh plans before reassigning.` : undefined;
     return {
       resetKey: renderedPlans.key, plan, blockedReason, switching: switchControls(member, current),
-      status: state.error || scheduleNotice || (pending ? "Updating plans…" : stale ? "Plans changed. Refresh plans before reassigning." : ""),
+      status: said(state.error) || scheduleNotice || (pending ? say`Updating plans…` : stale ? say`Plans changed. Refresh plans before reassigning.` : ""),
       targets: rosterModel.read().members.filter(target => !holdsPmRole(target) && target.member_id !== member.member_id),
       switchFrom: switchModel && Number.isSafeInteger(current?.issue_number) && current.issue_number > 0 && !blockedReason && !rosterModel.read().error
         ? current.issue_number : null,
@@ -182,7 +183,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
         const source = roster.members.find(target => target.member_id === member.member_id);
         const target = roster.members.find(target => target.member_id === targetId && !holdsPmRole(target) && target.member_id !== member.member_id);
         if (latest.snapshot !== snapshot || roster.revision !== snapshot.roster_revision || !source || !target) {
-          scheduleNotice = "Plans changed. Refresh plans before reassigning."; sync(); return;
+          scheduleNotice = say`Plans changed. Refresh plans before reassigning.`; sync(); return;
         }
         submittedSnapshot = snapshot;
         onReassign({ kind: "reassign", issue_number: issue.issue_number, source_member_id: member.member_id, target_member_id: target.member_id,
@@ -195,7 +196,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
         if (switching.pending || switching.disconnected || switching.error || switching.intents.some(value => value.member_id === member.member_id && !["completed", "cancelled", "failed"].includes(value.stage))) return;
         if (latest.pending || submittedSnapshot || latest.error || roster.error || latest.snapshot !== snapshot || roster.revision !== snapshot.roster_revision ||
             !live || live.window_id !== current.window_id || live.session_id !== current.session_id || live.runtime_incarnation !== current.runtime_incarnation || live.issue_number !== current.issue_number) {
-          scheduleNotice = "Plans or current work changed. Refresh plans before switching."; sync(); return;
+          scheduleNotice = say`Plans or current work changed. Refresh plans before switching.`; sync(); return;
         }
         const operationId = globalThis.crypto.randomUUID(); pendingSource = { operation_id: operationId, issue_number: current.issue_number };
         onSwitch({ kind: "request", operation_id: operationId, member_id: member.member_id,
@@ -213,15 +214,15 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     const current = liveWork(member), target = workTarget(current);
     const unavailable = member.assignment?.session_id && activityModel.read().count === null;
     const reason = current && windowCatalogModel.read().catalog.waitingDetails?.[current.window_id];
-    const purpose = reason ? waitInWords(reason) || `Waiting for input · ${reason}` : holdsPmRole(member) ? `${configuredPm(member) ? "Project Manager" : "Project Manager assignment retained"}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? "Activity unavailable" : "No task now";
+    const purpose = reason ? waitInWords(reason) || say`Waiting for input · ${said(reason)}` : holdsPmRole(member) ? `${configuredPm(member) ? say`Project Manager` : say`Project Manager assignment retained`}${member.pm_project_key && member.pm_project_key !== rosterModel.read().project_key ? ` · ${member.pm_project_key}` : ""}` : current ? workTitle(current) : unavailable ? say`Activity unavailable` : say`No task now`;
     return {
       // A new run of the member's work is another row: a control that was
       // about to be pressed never opens the work that followed.
       key: JSON.stringify([member.member_id, target]),
       memberId: member.member_id, name: member.name, avatar: agentAvatar(member),
       purpose,
-      state: current ? `Working${current.issue_number ? ` on #${current.issue_number}` : ""}`
-        : holdsPmRole(member) ? "" : unavailable ? "Activity unavailable" : "Not working",
+      state: current ? current.issue_number ? say`Working on #${current.issue_number}` : say`Working`
+        : holdsPmRole(member) ? "" : unavailable ? say`Activity unavailable` : say`Not working`,
       onWork: current ? () => openCurrent(member.member_id, target) : null,
       summaries: (member.active_assignments || []).filter(summary => summary.project_key === rosterModel.read().project_key),
       currentSession: current?.session_id,
@@ -252,7 +253,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     const focus = focusRequest;
     focusRequest = null;
     const view = {
-      tab, error: roster.error || "", focus, catalogVersion: catalog.version,
+      tab, error: said(roster.error) || "", focus, catalogVersion: catalog.version,
       pm: members.filter(configuredPm).map(memberRow),
       workers: members.filter(member => !configuredPm(member)).map(memberRow),
       selectedId,
@@ -264,7 +265,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
       reviews: liveReviews().map(review => ({
         key: reviewKey(review),
         target: { ...review, hostId: activity.snapshot?.host_id, projectKey: activity.snapshot?.project_key },
-        glyph: agentAvatar({ name: review.agent_name || "Reviewer" }).glyph,
+        glyph: agentAvatar({ name: review.agent_name || say`Reviewer` }).glyph,
         implementers: members.filter(member => review.issue_number && member.history?.some(item =>
           item.role === "implementation" && !item.other_repository && item.issue_number === review.issue_number)).map(member => member.name),
       })),
@@ -275,7 +276,7 @@ export function createAgentsSurface({ document, storage, rosterModel, activityMo
     };
     if (island) island.update(view);
     else island = mountIsland("agent-history", element, view);
-    const assignBlockedReason = schedule.pending || submittedSnapshot ? "Updating plans. Wait before assigning." : undefined;
+    const assignBlockedReason = schedule.pending || submittedSnapshot ? say`Updating plans. Wait before assigning.` : undefined;
     historyPlansStore.update(state => state.members === everyone && state.schedule === schedule && state.rosterRevision === roster.revision
       && state.assignBlockedReason === assignBlockedReason && state.projectName === roster.project_name && state.repository === roster.repository ? state
       : { members: everyone, pmMemberIds: everyone.filter(holdsPmRole).map(member => member.member_id), rosterRevision: roster.revision, schedule, assignBlockedReason,

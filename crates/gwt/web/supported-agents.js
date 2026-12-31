@@ -1,6 +1,8 @@
 // The tools gwt supports, their versions, and what installing or updating one
 // of them came to. The settings and the Tools screen read the same model.
 
+import { say } from "./say.js";
+
 // `supported_agent_list`: what the backend knows replaces what was pending.
 export function supportedAgentsListed(state, event) {
   const maintenanceByAgent = { ...state.maintenanceByAgent };
@@ -9,7 +11,7 @@ export function supportedAgentsListed(state, event) {
   for (const [id, versions] of Object.entries(versionsByAgent)) if (versions.pending) delete versionsByAgent[id];
   delete maintenanceByAgent[""];
   if (event.maintenance_pending) {
-    maintenanceByAgent[""] = { pending: true, message: "Agent maintenance is in progress." };
+    maintenanceByAgent[""] = { pending: true, message: say`Agent maintenance is in progress.` };
   } else {
     for (const [id, result] of Object.entries(maintenanceByAgent)) {
       if (result.pending) delete maintenanceByAgent[id];
@@ -46,7 +48,7 @@ export function createSupportedAgents({ send, model }) {
   const begin = message => {
     if (message.kind === "maintain_supported_agent") {
       model.update(state => supportedAgentMaintained(state, {
-        agent_id: message.agent_id, pending: true, message: message.action === "install" ? "Installing…" : "Updating…",
+        agent_id: message.agent_id, pending: true, message: message.action === "install" ? say`Installing…` : say`Updating…`,
       }));
     } else if (message.kind === "keep_agent_version") {
       model.update(state => supportedAgentMaintained(state, { agent_id: message.agent_id, pending: true, message: "" }, { keep: true }));

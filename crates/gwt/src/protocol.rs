@@ -2128,7 +2128,7 @@ pub enum FrontendEvent {
     },
     /// SPEC-1933 US-4: Settings > System tab opened. Backend replies with
     /// [`BackendEvent::SystemSettings`] containing the current global
-    /// `[ai].language` value (`auto` / `en` / `ja`).
+    /// `[ai].language` value (`auto` / `en` / `ja` / `zh`).
     GetSystemSettings,
     /// SPEC-2963: query remote Board provider sign-in state. Backend replies
     /// with [`BackendEvent::BoardAuthStatus`].
@@ -5646,7 +5646,7 @@ pub enum BackendEvent {
     },
     /// SPEC-1933 US-4: response to [`FrontendEvent::GetSystemSettings`].
     /// Carries the raw global `[ai].language` value from `~/.gwt/config.toml`
-    /// (`auto` / `en` / `ja`). The frontend mirrors this value into the
+    /// (`auto` / `en` / `ja` / `zh`). The frontend mirrors this value into the
     /// Settings > System > Language select.
     SystemSettings {
         language: String,

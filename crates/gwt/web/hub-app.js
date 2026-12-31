@@ -20,7 +20,7 @@ import { createScreenHistory } from "./screen-history.js";
 import { HUB_DECISIONS_URL_PATH, HUB_LAST_VIEW, HUB_TALK_URL_PATH, HUB_URL_PATH, projectSessionUrlPath, projectUrlPath, readLastPlace, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { formatClockTime } from "./time-format.js";
 import { createAllNotices } from "./all-notices.js";
-import { projectDisplayName } from "./project-page-metadata.js";
+import { needYou, projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
 import { createBrowserEnv, createThemeManager } from "./theme-manager.js";
@@ -43,15 +43,16 @@ import { createAgentTools } from "./agent-tools.js";
 import { createConfirmSheet } from "./confirm-sheet.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
+import { say, said } from "./say.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
 const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments", "open", "notifications", "settings", "updates", "logs"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 // What was asked for with no project open: a project's page shows it.
-const NEEDS_PROJECT = "Open a project first. This screen belongs to a project.";
+const NEEDS_PROJECT = say`Open a project first. This screen belongs to a project.`;
 
-const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
+const HEALTH_LABELS = Object.freeze({ healthy: say`Ready`, wedged: say`Wedged`, degraded: say`Unavailable` });
 // A project as the page names it. Its path never goes there.
 const entry = project => ({ key: project.project_key || null, name: projectDisplayName(project),
   href: project.project_key ? projectUrlPath(project.project_key) : null });
@@ -159,13 +160,13 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   const root = createPageMain(doc, "gwt-hub-page");
   // While the connection is down this page can still be read. The chat says so
   // and the navigation marks it; the first setup has neither, so it says it itself.
-  const said = createUiStateStore({ offline: "", opened: null, error: "", needs: "" });
+  const told = createUiStateStore({ offline: "", opened: null, error: "", needs: "" });
   const page = createUiStateStore({ shown: false, search: null,
     open: { rows: [], total: 0 }, closed: { rows: [], total: 0 }, orphans: [] });
   const notices = createChatNotices({ setTimeoutFn: (run, delay) => win.setTimeout(run, delay), clearTimeoutFn: timer => win.clearTimeout(timer) });
   const drawOffline = () => {
     const lost = notices.store.read().live.find(({ id }) => id === "connection");
-    said.update(state => ({ ...state, offline: lost && view === "setup" ? `${lost.title}. ${lost.text}` : "" }));
+    told.update(state => ({ ...state, offline: lost && view === "setup" ? say`${lost.title}. ${lost.text}` : "" }));
   };
   notices.store.subscribe(state => state.live, live => { drawOffline(); setNotice(noticeMark(live)); });
 
@@ -428,7 +429,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   function showView(next) {
     const before = placed, keepKeyboard = keepKeyboardOnScreen(doc);
     // "Opened …" was read once another screen is chosen.
-    said.update(state => state.needs || state.opened && next !== view ? { ...state, needs: "", opened: null } : state);
+    told.update(state => state.needs || state.opened && next !== view ? { ...state, needs: "", opened: null } : state);
     if (next !== view) takenOff = null;
     placed = view = HUB_VIEWS.includes(next) ? next : "home";
     markView();
@@ -473,11 +474,11 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     const note = projectNotes.get(project.project_key), working = project.autonomy?.active_agents, queued = project.autonomy?.queued_tasks;
     return [
       note?.said ? ["said", note.said] : null,
-      note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", `Last message ${formatClockTime(note.at).text}`] : null,
-      note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
-        : note.waiting > 0 ? ["waiting", `${note.waiting} ${note.waiting === 1 ? "needs" : "need"} you`] : null : null,
-      Number.isSafeInteger(working) ? ["working", `${working} working`] : null,
-      queued > 0 ? ["queued", `${queued} queued`] : null,
+      note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", say`Last message ${formatClockTime(note.at).text}`] : null,
+      note ? note.waiting === null ? ["unknown", say`Decisions unavailable`]
+        : note.waiting > 0 ? ["waiting", needYou(note.waiting)] : null : null,
+      Number.isSafeInteger(working) ? ["working", say`${working} working`] : null,
+      queued > 0 ? ["queued", say`${queued} queued`] : null,
     ].filter(Boolean);
   }
 
@@ -499,12 +500,12 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
         ? all.filter(item => [projectDisplayName(item), item.path || ""].some(text => text.toLowerCase().includes(needle))) : all;
       return { ...state, search,
         open: { total: catalog.projects.length, rows: found(catalog.projects).map(project => ({ ...entry(project), facts: factsOf(project), autonomy: project.autonomy ?? null,
-          health: project.owner_health ? { state: project.owner_health.state, label: project.owner_health.record_repair ? "Needs you" : HEALTH_LABELS[project.owner_health.state] || "Connecting",
-            detail: project.owner_health.detail || "" } : null })) },
+          health: project.owner_health ? { state: project.owner_health.state, label: project.owner_health.record_repair ? say`Needs you` : HEALTH_LABELS[project.owner_health.state] || say`Connecting`,
+            detail: said(project.owner_health.detail || "") } : null })) },
         closed: { total: lines.length, rows: found(lines).map(project => ({ ...entry(project), off: Boolean(project.off), gone: Boolean(project.folder_gone),
-          opened: Number.isFinite(Date.parse(project.opened_at)) ? `Last opened ${formatClockTime(project.opened_at).text}` : "" })) },
+          opened: Number.isFinite(Date.parse(project.opened_at)) ? say`Last opened ${formatClockTime(project.opened_at).text}` : "" })) },
         // One the search leaves out keeps its place here: it was tried or not.
-        orphans: (catalog.orphan_daemons || []).map((project, _, all) => ({ ...entry(project), shown: found(all).includes(project), detail: project.detail, token: project.observation_token || null,
+        orphans: (catalog.orphan_daemons || []).map((project, _, all) => ({ ...entry(project), shown: found(all).includes(project), detail: said(project.detail), token: project.observation_token || null,
           retried: state.orphans.some(before => before.retried && before.token === project.observation_token) })) };
     });
   }
@@ -524,7 +525,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   const setRunning = (key, ...how) => projectAutonomyOperation({ onForceStopResult: showError,
     send: (running, force_stop, automatic, now) => send({ kind: "set_project_autonomy", project_key: key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
   })(...how);
-  mountIsland("hub-notices", noticesView, { store: said, onDismissError: () => showError(""), onOpen: () => said.update(state => ({ ...state, opened: null })) });
+  mountIsland("hub-notices", noticesView, { store: told, onDismissError: () => showError(""), onOpen: () => told.update(state => ({ ...state, opened: null })) });
   mountIsland("hub-projects", projectsView, { store: page, side, now: now.store, actions: {
     setRunning,
     // How many tasks run at once is one of gwt's settings.
@@ -543,11 +544,11 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   } });
 
   function showNotice(project) {
-    said.update(state => ({ ...state, opened: entry(project) }));
+    told.update(state => ({ ...state, opened: entry(project) }));
   }
 
   function showError(message) {
-    said.update(state => ({ ...state, error: message || "" }));
+    told.update(state => ({ ...state, error: said(message) || "" }));
   }
 
   function receiveCatalog(hub) {
@@ -560,7 +561,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     setVersion(catalog.app_version ? `v${catalog.app_version}` : "");
     machine.setCurrentVersion(catalog.app_version);
     gwtAnswered(catalog.app_version);
-    if (catalog.projects.some(project => project?.project_key)) said.update(state => state.needs ? { ...state, needs: "" } : state);
+    if (catalog.projects.some(project => project?.project_key)) told.update(state => state.needs ? { ...state, needs: "" } : state);
     render();
     allNotices.refresh();
     notices.setAutomaticOff(catalog.projects.filter(project => !["running", "unknown"].includes(projectAutonomyState(project.autonomy).state)).map(project => projectDisplayName(project)), catalog.projects.length);
@@ -591,11 +592,11 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     if (result.kind === "project_opened") showNotice(result);
     else if (result.kind === "orphan_daemon_result" || result.kind === "project_start_refused") showError(result.message);
     else if (result.kind === "issue_monitor_toast") {
-      showError("Something gwt did for the tasks failed. Open the project to see its tasks.");
+      showError(say`Something gwt did for the tasks failed. Open the project to see its tasks.`);
     } else if (/not a git repository/i.test(result.message)) {
-      showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
+      showError(say`Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.`);
     } else {
-      showError("Home could not open the project. Its folder is not available here. Check the folder and your access, then try again.");
+      showError(say`Home could not open the project. Its folder is not available here. Check the folder and your access, then try again.`);
     }
   });
 
@@ -718,7 +719,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   // Every way to add a project leads to the one screen that looks inside first.
   // `source` is where to choose from; without one it stays as it was left.
   function openFrom(source) {
-    said.update(state => ({ ...state, opened: null, error: "", needs: "" }));
+    told.update(state => ({ ...state, opened: null, error: "", needs: "" }));
     showView("open");
     if (source) openProject.show(source);
   }
@@ -770,7 +771,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     if (!project && ["settings", "updates"].includes(target)) { showView(target); return; }
     if (!project) {
       showView("projects");
-      if (catalogResults.read()) said.update(state => ({ ...state, needs: NEEDS_PROJECT }));
+      if (catalogResults.read()) told.update(state => ({ ...state, needs: NEEDS_PROJECT }));
       return;
     }
     open(`${projectUrlPath(project.project_key)}?view=${target}`);
@@ -820,7 +821,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
 // Given a `chrome`, the page lends its frame and may take it back (`signal`).
 export function mountHubApp({ window: win, document: doc, chrome: frame = createAppChrome({ document: doc }),
   signal = new AbortController().signal, open = (url, { replace = false } = {}) => (replace ? win.location.replace(url) : win.location.assign(url)), gwtAnswered, place = null, touched }) {
-  doc.title = "gwt — Home";
+  doc.title = say`gwt — Home`;
   // Issue #7740: this page shares the header and footer; the version lives in
   // the footer. Issue #7639: the header's PM entry is Home and its Projects
   // entry is the picker.

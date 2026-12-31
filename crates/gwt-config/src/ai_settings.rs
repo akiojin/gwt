@@ -29,7 +29,7 @@ pub struct AISettings {
     /// Model name.
     #[serde(default)]
     pub model: String,
-    /// Output language ("en" | "ja" | "auto").
+    /// Output language ("en" | "ja" | "zh" | "auto").
     #[serde(default = "default_language")]
     pub language: Option<String>,
     /// Enable session summary generation.
@@ -55,7 +55,7 @@ impl AISettings {
         !self.endpoint.trim().is_empty() && !self.model.trim().is_empty()
     }
 
-    /// Normalize language to a known value ("en", "ja", "auto").
+    /// Normalize language to a known value ("en", "ja", "zh", "auto").
     pub fn normalized_language(&self) -> String {
         match self
             .language
@@ -66,14 +66,15 @@ impl AISettings {
             .as_str()
         {
             "ja" => "ja".to_string(),
+            "zh" => "zh".to_string(),
             "auto" => "auto".to_string(),
             _ => "en".to_string(),
         }
     }
 
     /// Resolve the language used for narrative outputs (Workspace summaries
-    /// and Board posts). `auto` resolves against the OS locale; `ja` / `en`
-    /// pass through; unknown values fall back to `en`.
+    /// and Board posts). `auto` resolves against the OS locale; `ja` / `zh` /
+    /// `en` pass through; unknown values fall back to `en`.
     ///
     /// SPEC-1933 FR-009 / SC-004.
     pub fn effective_language(&self) -> &'static str {
@@ -103,9 +104,11 @@ impl AISettings {
             .as_str()
         {
             "ja" => "ja",
+            "zh" => "zh",
             "en" => "en",
             "auto" => match detected {
                 Some("ja") => "ja",
+                Some("zh") => "zh",
                 Some("en") => "en",
                 _ => "en",
             },
@@ -185,6 +188,7 @@ mod tests {
             language: Some("auto".to_string()),
             ..Default::default()
         };
+        assert_eq!(s.effective_language_with_locale(Some("zh")), "zh");
         assert_eq!(s.effective_language_with_locale(Some("ja")), "ja");
     }
 
@@ -229,7 +233,7 @@ mod tests {
     #[test]
     fn effective_language_unknown_falls_back_to_en() {
         let s = AISettings {
-            language: Some("zh".to_string()),
+            language: Some("fr".to_string()),
             ..Default::default()
         };
         assert_eq!(s.effective_language_with_locale(Some("ja")), "en");

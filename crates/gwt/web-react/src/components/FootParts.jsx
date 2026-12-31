@@ -4,11 +4,12 @@ import { useCopied } from "../hosts/useCopied.js";
 import { CopyMark } from "./CopyMark.jsx";
 import { RollingNumber } from "./RollingNumber.jsx";
 import { TaskMark } from "./TaskMark.jsx";
+import { say } from "../../../web/say.js";
 
 // The parts of the bar at the foot that every page shares: the address of this
 // gwt, the numbers of its tasks, and the connection.
 
-const COPY = { copied: "Copied", failed: "Could not copy. Select the address instead." };
+const COPY = { copied: say`Copied`, failed: say`Could not copy. Select the address instead.` };
 
 // The address is read from the page, so it stands there from the first moment
 // and while the connection is down. Pressing it opens nothing
@@ -21,7 +22,7 @@ export function ServerUrl({ url }) {
     <span className="foot-url">
       <span className="foot-url__address" data-server-url>{url}</span>
       <button type="button" className="foot-url__copy" ref={button} data-copy-server-url data-said={said ?? undefined}
-        title="Copy the address of this gwt" aria-label="Copy the address of this gwt" onClick={copy}>
+        title={say`Copy the address of this gwt`} aria-label={say`Copy the address of this gwt`} onClick={copy}>
         <CopyMark copied={said === "copied"} />
       </button>
       {said ? <span className="foot-url__said" data-copy-said>{COPY[said]}</span> : null}

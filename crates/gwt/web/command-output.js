@@ -1,7 +1,9 @@
 // What gwt's own commands printed, as records of the Logs list: one for each
 // command, with its output as the detail (logs-window FR-029).
 
-const KINDS = { gh: "GitHub", git: "Git", docker: "Docker", agent: "Tasks and PM", runner: "Search index" };
+import { say } from "./say.js";
+
+const KINDS = { gh: "GitHub", git: "Git", docker: "Docker", agent: say`Tasks and PM`, runner: say`Search index` };
 const MAX_COMMANDS = 1000;
 const MAX_LINES = 20000;
 // As many as gwt itself keeps of one kind.
@@ -36,7 +38,7 @@ export function createCommandOutput() {
     }
     let command = running.get(key);
     if (!command) {
-      command = begin(line, "The start of this command is gone", true);
+      command = begin(line, say`The start of this command is gone`, true);
       running.set(key, command);
     }
     command.shown = null;

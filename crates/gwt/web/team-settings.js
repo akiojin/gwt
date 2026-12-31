@@ -6,9 +6,10 @@
 
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
-const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
-const CHANGE_LOST = "The connection was lost, so this change may not have been made. Look before you repeat it.";
+const NOT_CONNECTED = say`Not connected to gwt. Try again once the connection is back.`;
+const CHANGE_LOST = say`The connection was lost, so this change may not have been made. Look before you repeat it.`;
 
 /** `replies` holds gwt's latest answer; the socket only writes it there. With
  * `words`, a section keeps what a person writes in it while it is closed; it
@@ -74,13 +75,14 @@ export function createSection({ send, replies, kind, island: name, actions: acti
 // this project is shared through GitHub, or null when nothing is. A claim alone
 // is part of starting a task and gets no mark.
 export function sharingMark({ repository, visibility, board_shared: board, share_progress: progress, questions_stopped: here, all_questions_stopped: everywhere }) {
-  const shared = [board && "the Board and questions between PMs", progress && "how far running work is"].filter(Boolean);
-  if (!repository || !shared.length) return null;
+  if (!repository || !(board || progress)) return null;
   const paused = Boolean(board && (here || everywhere));
   return {
-    label: paused ? "Questions stopped" : "Shared through GitHub", paused,
-    title: [`${repository} shares ${shared.join(", and ")}.`, visibility === "PUBLIC" && "Everybody can read it.",
-      paused && `Questions between PMs are stopped${everywhere ? " in every project" : ""}.`, "Open the Team settings"].filter(Boolean).join(" "),
+    label: paused ? say`Questions stopped` : say`Shared through GitHub`, paused,
+    title: [board && progress ? say`${repository} shares the Board and questions between PMs, and how far running work is.`
+      : board ? say`${repository} shares the Board and questions between PMs.` : say`${repository} shares how far running work is.`,
+    visibility === "PUBLIC" && say`Everybody can read it.`,
+    paused && (everywhere ? say`Questions between PMs are stopped in every project.` : say`Questions between PMs are stopped.`), say`Open the Team settings`].filter(Boolean).join(" "),
   };
 }
 
