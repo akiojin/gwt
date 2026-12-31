@@ -382,6 +382,7 @@ pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Opti
         let tools = project_manager_tools(&store, saved);
         let tool = tools
             .into_iter()
+            .chain(["claude".to_string()])
             .find(|tool| store.tool_waits_for_a_yes(tool))?;
         Some((store, tool))
     };
@@ -390,11 +391,19 @@ pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Opti
     // before the person is told to allow what is billed.
     store.learn_how_it_is_billed(&tool);
     let (_, tool) = waits()?;
-    let tool = &tool;
-    Some(format!(
-        "{} Then use Restart Project Manager.",
-        crate::execution_environments::waits_for_a_yes_reason(tool) + "."
-    ))
+    let reason = crate::execution_environments::waits_for_a_yes_reason(&tool);
+    Some(if crate::bypass_notice::waits_for_the_answer(&reason) {
+        format!("{reason}.")
+    } else {
+        format!("{reason}. Then use Restart Project Manager.")
+    })
+}
+
+/// Whether the Project Manager has an account to start on again, read from the
+/// files alone.
+pub fn project_manager_has_a_place(project_root: &Path, saved: &str) -> bool {
+    store_of_project(project_root)
+        .is_some_and(|store| !project_manager_places(&store, saved, &Default::default()).is_empty())
 }
 
 fn paid_use_waits(project_root: &Path) -> Option<std::collections::BTreeSet<String>> {
@@ -671,6 +680,15 @@ pub(crate) fn project_manager_places(
                     .is_some_and(crate::account_homes::is_billed_by_api_key),
             });
         }
+    }
+    // Neither a signed-out account nor another tool that is not here is a way
+    // around the question that Claude Code waits for (agent-management FR-261).
+    if !store.accounts_with_an_open_notice().is_empty() {
+        places.retain(|place| {
+            let account = place.account.as_deref().and_then(|id| store.account(id));
+            !account.is_some_and(crate::account_homes::files_show_no_sign_in)
+                && (place.tool == "claude" || tool_is_here(&place.tool))
+        });
     }
     // The user's one order goes across the tools. While there is none, what is
     // billed comes last, as the list of accounts shows it.
