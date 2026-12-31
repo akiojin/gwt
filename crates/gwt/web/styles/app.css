@@ -8129,7 +8129,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   white-space: nowrap;
 }
 
-/* The box is the one frame of the composer (pm-conversation-home FR-062, #9871):
+/* The box is the one frame of the composer (pm-conversation-home FR-062):
    the words draw no ring of their own, and the box's border takes the focus
    color. components.css puts a ring on every textarea, so turning it off takes
    the same weight. Forced colors keep a 2px ring, on the box. */
