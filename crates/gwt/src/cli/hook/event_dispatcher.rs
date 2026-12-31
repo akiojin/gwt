@@ -1441,7 +1441,12 @@ fn append_pm_standing_context(
             HookOutput::Silent | HookOutput::HookSpecificAdditionalContext { .. }
         )
     )
-    .then(|| super::pm_told::running_gwt(session.as_deref(), env!("CARGO_PKG_VERSION")))
+    .then(|| {
+        let pm = session
+            .as_deref()
+            .filter(|session| super::is_resident_pm_session(worktree_root, Some(session)))?;
+        super::pm_told::running_gwt(Some(pm), env!("CARGO_PKG_VERSION"))
+    })
     .flatten();
     let output = with_rules(output, event, running);
     super::pm_request_intake::settle(event, worktree_root, session.as_deref());
