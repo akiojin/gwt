@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 6828377269a09220535f70e558708cc724aad5b4
+          ref: c4bc67d119536b836d2d465a0ee4c1e4919900d3
       - name: Snapshot real HOME project stores
         id: home-guard
         run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
@@ -69,74 +69,3 @@ jobs:
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
         run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
-
-  what-failed-once:
-    name: failed-once-${{ matrix.time }}
-    strategy:
-      fail-fast: false
-      # A candidate or a pull request goes first.
-      max-parallel: 3
-      matrix:
-        time: [1, 2, 3]
-    runs-on: ubuntu-latest
-    # The step budgets below are the operative limits; this cap covers their sum.
-    timeout-minutes: 100
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: 5faf8ca4440c1167e3fa81891ce75c5319fafce6
-      - name: Snapshot real HOME project stores
-        id: home-guard
-        run: python scripts/ci_home_guard.py snapshot "${{ runner.temp }}/ci-home-projects-before.json"
-      - name: Cache Linux GTK dependency packages
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/gwt-apt-archives
-          key: gwt-apt-gtk-xvfb-dbus-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
-          restore-keys: |
-            gwt-apt-gtk-xvfb-dbus-${{ runner.os }}-
-            gwt-apt-gtk-${{ runner.os }}-
-        timeout-minutes: 5
-      - name: Install tray + GTK dependencies (Linux)
-        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps xvfb dbus
-        timeout-minutes: 18
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-          shared-key: linux-workspace
-        continue-on-error: true
-      - name: Build the checkout binaries
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-        run: cargo build -p gwt --bin gwt --bin gwtd
-        timeout-minutes: 15
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-        timeout-minutes: 5
-      - name: Install Chromium
-        run: bash scripts/install-playwright-browsers.sh all
-        timeout-minutes: 18
-      - name: Run the browser tests that need the real gwt
-        run: |
-          for round in 1 2 3 4; do
-            dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs remote-command-recovery-live.spec.ts pm-agent-idle-wake-live.spec.ts update-drain-ghost-live.spec.ts -- --headed || failed=1
-          done
-          for report in /tmp/gwt-live-specs-*/*.json; do
-            jq -r '[.. | objects | select(.status? == "failed" or .status? == "timedOut")] | .[] | .attachments[]? | select(.body?) | select(.contentType | test("json|text")) | "== \(.name)\n\(.body | @base64d | .[-6000:])"' "$report" || true
-          done
-          test -z "${failed:-}"
-        timeout-minutes: 45
-      - name: Retain what failed
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: failed-once-${{ matrix.time }}
-          path: crates/gwt/playwright/test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Check tests left real HOME project stores unchanged
-        if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}
-        run: python scripts/ci_home_guard.py check "${{ runner.temp }}/ci-home-projects-before.json"
-
