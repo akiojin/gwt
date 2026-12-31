@@ -1712,10 +1712,10 @@ mod tests {
             ),
             ("OK", (lined_codex(""), lined_codex("OK"))),
             (
-                "ってか、把握してるか確認したい",
+                "緑の箱を、棚に三つ並べて下さい",
                 (
                     lined_codex(""),
-                    lined_codex("ってか、把握してるか確認したい"),
+                    lined_codex("緑の箱を、棚に三つ並べて下さい"),
                 ),
             ),
             ("Do it\n- a\n- b", codex("Do it\n  - a\n  - b")),
