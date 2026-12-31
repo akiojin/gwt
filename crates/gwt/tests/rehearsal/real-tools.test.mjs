@@ -54,9 +54,8 @@ async function walk(name, tool, noColors, body) {
       }, 30_000, 500);
       const mine = (await rig.chat()).filter(row => row.role === "user" && row.text.includes(words));
       assert.equal(mine.length, 1, "it stands in the chat once");
-      // Not an assertion before gwt is put right: a long text to Claude Code
-      // stands in the chat with the tags that Claude Code wraps a paste in.
-      if (mine[0].text.trim() !== words.trim()) passed.push(`ROUGH: the chat adds to what the person wrote: ${JSON.stringify(mine[0].text.trim().slice(0, 40))}`);
+      // Claude Code wraps a long paste in tags of its own.
+      assert.equal(mine[0].text.trim(), words.trim(), "the chat shows what the person wrote");
       return row;
     },
   });
