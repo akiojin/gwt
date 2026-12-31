@@ -756,6 +756,7 @@ mod tests {
             still_allowed: Box::new(move || allowed),
         };
         let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let file = temp.path().join("shot.png");
         std::fs::write(&file, b"shot").unwrap();
         let staged = || StagedMessage {
