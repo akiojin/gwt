@@ -24,8 +24,9 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   const at = (...names) => join(home, ...names), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
-  // Nothing of the person who runs this comes along: no keys, no settings.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GWT_|CODEX_|CLAUDE|ANTHROPIC|OPENAI|GIT_|GH_|GITHUB_|SSH_|XDG_)|TOKEN|SECRET|API_KEY|_proxy$|_PROXY$/i.test(name)));
+  // Nothing of the person who runs this comes along: no keys, no settings. And
+  // no CI: there gwt looks for no new version by itself, unlike on a PC.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CI$|GWT_|CODEX_|CLAUDE|ANTHROPIC|OPENAI|GIT_|GH_|GITHUB_|SSH_|XDG_)|TOKEN|SECRET|API_KEY|_proxy$|_PROXY$/i.test(name)));
   Object.assign(env, {
     HOME: home, USERPROFILE: home, REHEARSAL_HOME: home, PATH: `${at("bin")}:${env.PATH}`, SHELL: "/bin/bash", LANG: "C.UTF-8", TERM: "xterm-256color",
     // Whatever still tries to leave this machine meets a closed door.
@@ -192,11 +193,12 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     async updateWithNobodyThere() {
       rig.startedAgain = true;
       const version = updates.offer();
+      // gwt looks for one as it starts, and then not for minutes.
+      rig.quit(); await rig.until("gwt has ended", () => rig.gwt.code !== undefined, 60_000);
+      await rig.start();
       rmSync(at("url"), { force: true });
-      rig.send({ kind: "check_for_updates" });
-      await sleep(500);
       rig.socket.close(); for (const page of Object.values(rig.pages)) page.close();
-      await inTime(rig.gwt.over, 600_000, "gwt did not update by itself");
+      await inTime(rig.gwt.over, 240_000, "gwt did not update by itself");
       await rig.arrives(() => false);
       return version;
     },
