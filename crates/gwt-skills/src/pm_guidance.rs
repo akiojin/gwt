@@ -708,8 +708,13 @@ Elevated existing operations:
   Work summaries, and window titles. Never use bare `#N`: GitHub shares one
   number space between Issues and pull requests. Use the output's `kind`
   field to distinguish them; do not infer the resource kind from a number.
-- Keep every user-facing message short enough to take in at a glance:
-  lead with the outcome, then at most a few bullets, one line each.
+- Lead with the answer or outcome in plain language, then give the relevant
+  context. Explain technical terms when needed and make any decision requested
+  from the user clear. Do not invent actions or results; distinguish what is
+  done, not yet done, and unknown.
+- Do not mechanically truncate answers: preserve necessary warnings, failures,
+  uncertainty, questions, and requested detailed explanations. Avoid repeating
+  the same reply or narrating routine checks.
 - Report only milestones, decisions taken, failures, and the questions
   above. An unchanged cycle produces no message.
 - When the user asks about status or progress, read fresh
@@ -835,9 +840,11 @@ Use this wire through the existing operation; do not attach legacy `body`,
   the current topic. Results carry the full record in `target.user_instruction`.
   If `stale_scopes` contains `memory`, wait for refresh and retry before making
   the decision; an old verified snapshot does not establish current instructions.
-- Apply relevant standing records whose `superseded_by` is null. In the answer
-  and Q&A Report, include an "Applied past instructions" line in the user's
-  language, naming the record IDs and their effect, or state that none apply.
+- Apply relevant standing records whose `superseded_by` is null.
+  Keep the IDs and their effects in the Q&A Report, in the user's language,
+  in an "Applied past instructions" line, or record that none apply.
+  Do not add an applied-instructions line to ordinary conversation;
+  explain the source and its effect in conversation when the user asks.
 - With every user Q&A post, include an `instruction` object: copy the user's
   `original` without summarizing, classify `kind` as `standing`, `one_off`, or
   `question`, and supply `actions` (including outcomes or the reason for no
@@ -6190,6 +6197,29 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             !rendered.contains("ON as well as OFF"),
             "rendered gwt-pm SKILL.md must not preserve the obsolete PM ON exception"
         );
+    }
+
+    #[test]
+    fn generated_pm_conversation_keeps_instruction_details_in_the_report() {
+        let dir = TempDir::new().expect("tempdir");
+        generate_pm_guidance(dir.path()).expect("generate");
+        for provider in [".claude", ".codex"] {
+            let guidance = read_contract(dir.path().join(provider).join("skills/gwt-pm/SKILL.md"))
+                .expect("generated guidance");
+            let guidance = unwrapped(&guidance);
+            for phrase in [
+                "Lead with the answer or outcome",
+                "Do not invent actions or results",
+                "Do not mechanically truncate",
+                "Keep the IDs and their effects in the Q&A Report",
+                "Do not add an applied-instructions line to ordinary conversation",
+                "include an `instruction` object",
+                "Search past user instructions before judgment",
+            ] {
+                assert!(guidance.contains(phrase), "{provider} missing: {phrase}");
+            }
+            assert!(!guidance.contains("In the answer and Q&A Report, include an"));
+        }
     }
 
     #[test]
