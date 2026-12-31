@@ -13,6 +13,14 @@ const nameOfItsOwn = () => crypto.randomUUID?.()
 /// have the message all the same.
 export const isUnsure = why => /^(?:PTY I\/O error|Input delivery is uncertain|gwt could not tell)/.test(why ?? "");
 
+/// gwt pressed no Enter for it, as words that nobody sent stand in the input line
+/// of the PM's terminal, or stood there with it.
+const LEFT_THERE = /input line holds text that was not sent|is not in the agent's input line/;
+export const isHeldBack = why => why === HELD_BACK || LEFT_THERE.test(why ?? "");
+const HELD_BACK = "The PM's terminal holds words that were not sent.";
+/// Why it did not go, in words that help.
+export const reasonOf = why => (isHeldBack(why) ? HELD_BACK : why ?? "");
+
 /// How long one may be without any word of gwt before the person is
 /// told and decides.
 const PATIENCE_MS = 30_000;
@@ -127,7 +135,7 @@ export class Outbox {
           Object.assign(item, { state: "given", writing: true });
         }
       } else if (there?.sent === "refused") {
-        if (isOpen) this.fail(item, there.why ?? "", true);
+        if (isOpen) this.fail(item, reasonOf(there.why), true);
       } else if (there?.sent === "lost") {
         // The PM's terminal ended with it. The list offers to send it again.
         if (isOpen || item.state === "given") this.done(item);
@@ -201,7 +209,8 @@ export class Outbox {
       if (this.once) this.watch(item);
       if (item.there && !["sending", "refused", "lost"].includes(item.there.sent)) this.settle(item);
     } catch (error) {
-      if (error?.refused && isUnsure(error.message)) this.fail(item, "Look at the PM's terminal before you send it again.", false);
+      if (error?.refused && isHeldBack(error.message)) this.fail(item, HELD_BACK, true);
+      else if (error?.refused && isUnsure(error.message)) this.fail(item, "Look at the PM's terminal before you send it again.", false);
       else if (error?.refused) this.fail(item, error.message, true);
       else if (this.connection === connection) this.fail(item, "", false);
       else {
