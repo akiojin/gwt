@@ -3,8 +3,8 @@
    the page itself, by day in the light theme and by night in the dark one. Every
    motion is a style of steps: no clock runs. */
 .site, .site-window { --dot: 2px; --cell: calc(32 * var(--dot)); }
-@media (max-width: 600px) { .site { --dot: 1.5px; } }
-@media (max-width: 600px) and (min-resolution: 3dppx) { .site { --dot: 1.6667px; } }
+/* The conversation needs the room of a phone. */
+@media (max-width: 600px) { .site { --dot: 1px; } }
 
 .site-person, .site-bit { display: block; width: var(--cell); height: var(--cell); background-repeat: no-repeat; image-rendering: pixelated; }
 /* How they move is in site-motions.css, which `node scripts/site-motions.mjs` writes. */
@@ -135,6 +135,13 @@
 :is(.site-window, .site__ground, .town__street)[data-out-of-sight] * { animation: none !important; }
 :root[data-page-hidden] :is(.site-window, .site__ground, .town__street) * { animation-play-state: paused !important; }
 @media (max-height: 600px) { .site { display: none; } }
+@media (max-width: 600px) {
+  .site[data-asks]::before { height: 10px; }
+  .site__words { top: 6px; left: var(--space-3); }
+  .site[data-asks] .site__words { top: 16px; }
+  .task-talk[data-reading] .site__ground { display: none; }
+  .task-talk[data-reading] :is(.site__words, .site[data-asks] .site__words) { position: static; display: flex; gap: var(--space-2); padding: var(--space-1) var(--space-3); }
+}
 @media (prefers-reduced-motion: reduce) { :is(.site-window, .site__ground, .town__street) * { animation: none !important; } }
 
 /* The town, seen from further away: one dot is one pixel. */

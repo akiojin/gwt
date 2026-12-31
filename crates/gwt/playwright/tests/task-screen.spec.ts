@@ -128,6 +128,9 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const question = screen.locator("[data-question=d1]");
       await expect(question).toContainText("Should a finished command keep its tab?");
       await expect(question).toBeInViewport();
+      // The question and what can be answered are seen without a scroll (FR-090).
+      await expect(question.getByRole("heading")).toBeInViewport({ ratio: 1 });
+      await expect(question.getByRole("button", { name: "Close it after ten minutes" })).toBeInViewport({ ratio: 1 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-screen-notes");
       await notes.first().getByRole("button").first().click();

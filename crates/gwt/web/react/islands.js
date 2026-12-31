@@ -2944,11 +2944,11 @@ module.exports = __toCommonJS(scroll_exports);
 function scrollToEnd(element) {
   if (element) element.scrollTop = element.scrollHeight;
 }
-function followEnd(element, following) {
+function followEnd(element, following, show = scrollToEnd) {
   const Observer = element?.ownerDocument?.defaultView?.ResizeObserver;
   if (!Observer) return void 0;
   const observer = new Observer(() => {
-    if (following()) scrollToEnd(element);
+    if (following()) show(element);
   });
   observer.observe(element);
   for (const child of element.children) observer.observe(child);
@@ -20230,8 +20230,21 @@ function Decided({ decided, actions }) {
     ] }) : null
   ] });
 }
-function Conversation({ view, actions, askToStop }) {
+function showEnd(list) {
+  (0, import_scroll.scrollToEnd)(list);
+  const asked = list?.querySelector("[data-question], [data-agent-question]");
+  if (asked && asked.getBoundingClientRect().top < list.getBoundingClientRect().top) (0, import_scroll.scrollToTopOf)(list, asked);
+}
+function Conversation({ view, actions, askToStop, reading, onRead }) {
   const list = (0, import_react.useRef)(null);
+  const shown = (0, import_react.useRef)({ at: 0, moved: false, top: 0 });
+  const show = (node) => {
+    showEnd(node);
+    shown.current = { ...shown.current, at: node?.scrollTop ?? 0, moved: false };
+  };
+  const moves = () => {
+    shown.current.moved = true;
+  };
   const following = (0, import_react.useRef)(true);
   const anchor = (0, import_react.useRef)(null);
   const first = view.items[0]?.key, last = view.items.at(-1)?.key;
@@ -20240,9 +20253,12 @@ function Conversation({ view, actions, askToStop }) {
     if (kept && kept.first !== first) {
       anchor.current = null;
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
-    } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
+    } else if (following.current) show(list.current);
   }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.asking.map(({ id, error }) => `${id}${error}`).join(), view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
-  (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(list.current, () => following.current), [first, last, view.items.length]);
+  (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(list.current, () => following.current, show), [first, last, view.items.length]);
+  (0, import_react.useLayoutEffect)(() => {
+    if (reading && list.current) (0, import_scroll.restoreScrollAnchor)(list.current, list.current, shown.current.top);
+  }, [reading]);
   const press = (0, import_useSteadyPress.useSteadyPress)([view.question?.id, ...view.asking.map(({ id }) => id)].join());
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
@@ -20257,9 +20273,16 @@ function Conversation({ view, actions, askToStop }) {
       tabIndex: 0,
       ref: list,
       onClickCapture: press,
+      onWheel: moves,
+      onTouchMove: moves,
+      onPointerDown: moves,
+      onKeyDown: moves,
       onScroll: (event) => {
-        const box = event.currentTarget;
-        following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16;
+        const box = event.currentTarget, { at, moved } = shown.current, far = Math.abs(box.scrollTop - at);
+        following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16 || far < 2;
+        if (!moved || far <= 48 || reading) return;
+        shown.current.top = box.getBoundingClientRect().top;
+        onRead();
       },
       children: [
         view.hasOlder ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "older", disabled: view.loadingOlder, onClick: older, children: view.loadingOlder ? "Reading earlier messages…" : "Show earlier messages" }) : null,
@@ -20363,6 +20386,7 @@ function Terminal({ view, actions, openTerminal }) {
 function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const [facts, setFacts] = (0, import_react.useState)(false);
+  const scene = `${view?.key} ${view?.tab} ${view?.site?.turn}`, [readIn, setReadIn] = (0, import_react.useState)(null);
   const [stopping, setStopping] = (0, import_react.useState)(null);
   const [afterStop, setAfterStop] = (0, import_react.useState)(void 0);
   const root = (0, import_react.useRef)(null);
@@ -20383,9 +20407,12 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
     if (side?.offsetWidth >= side?.parentElement.offsetWidth) setFacts(false);
     actions.openTab(tab);
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", ref: root, ...drop, "data-task": view.key, "data-tab": view.tab, "aria-label": view.title, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", ref: root, ...drop, "data-task": view.key, "data-tab": view.tab, "data-reading": readIn === scene || void 0, "data-asks": Boolean(view.question || view.asking.length) || void 0, "aria-label": view.title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "task-talk__head", children: [
-      onBack ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "back", onClick: onBack, children: "‹ Tasks" }) : null,
+      onBack ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "text-button", "data-action": "back", onClick: onBack, children: [
+        "‹",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: " Tasks" })
+      ] }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h1", { children: [
         view.number && view.title !== `Issue #${view.number}` ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-talk__number", children: [
           "#",
@@ -20442,12 +20469,13 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stalled, { notes: view.notes }),
     selected?.reason && !view.asking.some(({ sessionId }) => sessionId === selected.id) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", "data-reason": "", children: selected.reason }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__body", children: [
-      view.tab === "terminal" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { view, actions, openTerminal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Conversation, { view, actions, askToStop: (id, next) => {
+      view.tab === "terminal" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { view, actions, openTerminal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Conversation, { view, actions, reading: readIn === scene, onRead: () => setReadIn(scene), askToStop: (id, next) => {
         actions.select(id);
         setStopping(id);
         setAfterStop(next);
       } }, view.key),
       facts && selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", { className: "task-talk__facts", "aria-label": "Session details", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Glance, { view, actions }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open, openFact: actions.openFact }),
         view.number && view.tokens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskTokens, { tokens: view.tokens }) : null
       ] }) : null

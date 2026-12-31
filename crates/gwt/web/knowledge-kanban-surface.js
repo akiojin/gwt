@@ -12,7 +12,7 @@ import { createIssueTalk } from "./issue-talk.js";
 import { howItRuns, stopOf } from "./task-sessions.js";
 import { waitInWords } from "./time-format.js";
 import { TASK_GROUPS, isLooseAgent, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView, askedView } from "./tasks-view.js";
-import { workerOf } from "./site-work.js";
+import { recordOf, workerOf } from "./site-work.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -3623,8 +3623,8 @@ export function createKnowledgeKanbanSurface({
       function workerFor(entry, agents, state) {
         const target = agents.find(agent => !onReview(entry, agent)) ?? agents[0];
         if (!target) return null;
-        const record = schedulerModel.read().status.autonomous_issues?.find(item => item?.issue_number === entry.number);
-        return workerOf(state, { record, reviewing: onReview(entry, target), commits: commitsOf(target.id) });
+        const { status, inboxByIssue } = schedulerModel.read();
+        return workerOf(state, { record: recordOf(status, inboxByIssue[entry.number], entry.number), reviewing: onReview(entry, target), commits: commitsOf(target.id) });
       }
 
       // One task of the list, from its Issue, its Work and the agents on it.

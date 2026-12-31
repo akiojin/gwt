@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { conditionsOf, createSite, heightOf, houseOf, HOUSE_ROWS, kindOf, siteOf, sizeOf, tradeOf, workerOf } from "../site-work.js";
+import { conditionsOf, createSite, heightOf, houseOf, HOUSE_ROWS, kindOf, recordOf, siteOf, sizeOf, tradeOf, workerOf } from "../site-work.js";
 
 const record = (more = {}) => ({ phase: "implementing", conditions: { met: 1, total: 4 }, ...more });
 const task = (more = {}) => ({ key: "a:153", number: 153, title: "fix(gui): keep the basket", sessions: [{ running: true, review: false, state: "running", commits: 2, tool: "Codex", ...more }] });
@@ -39,6 +39,14 @@ test("a building is only as high as what is recorded", () => {
   assert.equal(heightOf({ state: "done", conditions: null, commits: 0 }), 5, "only a finished task is a finished building");
   assert.equal(conditionsOf({ conditions: { met: 2 } }), null);
   assert.deepEqual(conditionsOf({ conditions: { met: 9, total: 4 } }), { met: 4, total: 4 });
+});
+
+test("a building does not fall when its change is in", () => {
+  const status = { autonomous_issues: [{ issue_number: 7, phase: "reviewing" }] };
+  assert.equal(recordOf(status, { state: "launched" }, 7).phase, "reviewing");
+  assert.equal(recordOf(status, { state: "launched" }, 8), null);
+  const record = recordOf(status, { state: "merged" }, 8);
+  assert.deepEqual([heightOf({ state: "running", conditions: null, commits: 0, phase: record.phase }), tradeOf("running", { record, commits: 0 })], [4, "carrier"]);
 });
 
 test("the far town has five sizes, however many were built", () => {

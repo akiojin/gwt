@@ -1,6 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createTaskConversation } from "./task-conversation.js";
-import { createSite, siteOf } from "./site-work.js";
+import { createSite, recordOf, siteOf } from "./site-work.js";
 import { createTaskAnswers, waitsForChecks } from "./task-answers.js";
 import { uploadAttachmentFile } from "./attachment-upload.js";
 import { OUT_OF_QUEUE, decidedOf, notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
@@ -233,7 +233,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   const wasToday = at => !at || new Date(at).toDateString() === new Date().toDateString();
   function siteNow(task) {
     const { status, statusObserved = true, showsSite = true } = read(), state = (stateOf(task) ?? task.sessions[0])?.state;
-    return showsSite && follows.follow(siteOf(task, { state, record: status?.autonomous_issues?.find(item => item?.issue_number === task.number),
+    return showsSite && follows.follow(siteOf(task, { state, record: recordOf(status ?? undefined, rowOf(task.number), task.number),
       issue: { labels: rowOf(task.number)?.issue?.labels ?? [] }, town: read().town ?? null, lit: wasToday(read().finishedTaskOf?.(task.number)?.landed_at) }), statusObserved);
   }
   const draw = () => {
