@@ -9139,9 +9139,13 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 @media (max-width: 600px) {
   .tasks-screen .knowledge-row-select { padding-left: 20px; column-gap: var(--space-2); }
   .tasks-screen .knowledge-row-select::before { left: 5px; }
-  :root:root:root[data-theme] .need-options .wizard-button { min-height: 44px; padding-block: 10px; }
+}
+@media (pointer: coarse) {
+  :root:root:root[data-theme] .need-options .wizard-button { min-height: 44px; padding-block: 9px; }
   .need-options .wizard-button::before { top: 19px; }
 }
+/* A row stays low, however long its title is: the task itself has the whole. */
+@media (min-width: 601px) { .tasks-screen .task-row__title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; } }
 
 .task-bar .knowledge-search { flex-basis: 190px; max-width: 190px; }
 .gwt-account .op-usage-win { grid-template-columns: 3.25rem 66px 2.6rem minmax(0, auto); }
