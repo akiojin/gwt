@@ -489,6 +489,12 @@ fn pm_launch_refusal_is_transient(detail: &str) -> bool {
     .any(|refusal| detail.contains(refusal))
 }
 
+/// After a crash of gwt, what the last PM had started can outlive it for a
+/// moment. The next look finds it gone and the conversation goes on.
+fn pm_may_still_run(detail: &str) -> bool {
+    detail.contains("PM conversation retains live or unknown runtime evidence")
+}
+
 /// Who asked for the PM.
 ///
 /// SPEC-3431 FR-002's `auto_start` opt-out scopes to "opening a project starts
@@ -1147,6 +1153,13 @@ impl AppRuntime {
             self.pending_pm_launch_retry_tabs
                 .push(context.tab_id.to_string());
         }
+        if pm_may_still_run(detail) {
+            // It can also be another gwt that keeps it, so look less and less often.
+            if let Some(state) = self.project_state_mut(context) {
+                state.pm_fallback_restarts.admit(Instant::now());
+            }
+            self.retry_pm_later(&context.tab_id);
+        }
         if let Some(tool) = Self::missing_tool(detail) {
             self.hold_pm_until_its_tool_is_installed(context, window_id, tool);
         } else if gwt::bypass_notice::waits_for_the_answer(detail) {
@@ -1337,6 +1350,7 @@ impl AppRuntime {
         // A tool that is not installed says nothing about the conversation,
         // which goes on once the tool is back.
         if pm_launch_refusal_is_transient(detail)
+            || pm_may_still_run(detail)
             || refusal.is_some_and(|refusal| refusal.retryable)
             || Self::missing_tool(detail).is_some()
         {
