@@ -688,7 +688,7 @@ fn a_release_candidate_waits_for_the_checks_pull_requests_skip() {
 fn an_unrelated_change_skips_only_the_checks_it_cannot_affect() {
     let doc = workflow(TEST_WORKFLOW);
     let gate = job(&doc, CHANGES_JOB);
-    for surface in ["python", "webview"] {
+    for surface in ["python", "webview", "screen"] {
         assert_eq!(
             gate["outputs"][surface].as_str(),
             Some(format!("${{{{ steps.classify.outputs.{surface} }}}}").as_str())
@@ -746,7 +746,7 @@ fn a_late_visual_review_does_not_run_the_browsers_again() {
     for step in steps {
         assert!(step.get("continue-on-error").is_none());
     }
-    let record = &steps[1];
+    let record = &steps[2];
     assert_eq!(
         record["env"]["EVIDENCE_ATTEMPT"].as_str(),
         Some("${{ needs.test-frontend.outputs.evidence_attempt }}")
@@ -759,6 +759,76 @@ fn a_late_visual_review_does_not_run_the_browsers_again() {
     ] {
         assert!(script.contains(part), "missing: {part}");
     }
+}
+
+/// pr-ci-throughput FR-034 / AC-037 (Issue #9104): a develop pull request that
+/// changes a screen and does not say how its look was checked does not merge.
+#[cfg(unix)]
+#[test]
+fn a_screen_change_without_a_record_of_the_visual_check_does_not_merge() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let doc = workflow(TEST_WORKFLOW);
+    let review = job(&doc, "webview-review");
+    let step = &review["steps"][1];
+    assert_eq!(
+        step["name"].as_str(),
+        Some("Require a record of the visual check")
+    );
+    assert_eq!(
+        step["if"].as_str(),
+        Some(
+            "${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && \
+             needs.source-sync.outputs.screen == 'true' }}"
+        )
+    );
+    assert!(step.get("continue-on-error").is_none());
+
+    // The body the run started with, and the body as it stands now.
+    let temp = tempfile::tempdir().unwrap();
+    let gh = temp.path().join("gh");
+    fs::write(&gh, "#!/bin/sh\nprintf '%s\\n' \"$BODY_NOW\"\n").unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        temp.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let merges = |started: &str, now: &str| {
+        std::process::Command::new("bash")
+            .args(["-e", "-o", "pipefail", "-c", step["run"].as_str().unwrap()])
+            .env("PATH", &path)
+            .env("GITHUB_REPOSITORY", "owner/repo")
+            .env("PR_NUMBER", "1")
+            .env("PR_BODY", started)
+            .env("BODY_NOW", now)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    for body in [
+        "Summary\r\nAgent Visual Check: pass (WebKit, 390px and 1280px)\r\n",
+        "- Agent Visual Check: pass",
+        "**Agent Visual Check:** n/a (only the order of requests changes)",
+    ] {
+        assert!(merges("", body), "refused: {body}");
+    }
+    for body in [
+        "",
+        "Summary only",
+        "Agent Visual Check: pending (CI headed)",
+        "Agent Visual Check: fail (the button is cut off)",
+        "Agent Visual Check: n/a",
+        "We did the Agent Visual Check: pass",
+        // The images were not asked for when the run started.
+        "Headed Evidence: CI",
+    ] {
+        assert!(!merges("", body), "accepted: {body}");
+    }
+    // The next step then waits for the review of the images.
+    let delegated = "Headed Evidence: CI\r\nAgent Visual Check: pending (CI headed)\r\n";
+    assert!(merges(delegated, delegated));
 }
 
 /// pr-ci-throughput FR-023 / AC-025: the exact jobs a develop pull request
