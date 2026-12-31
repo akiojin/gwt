@@ -37,7 +37,7 @@ async function open(page: Page) {
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme());
   await chooseInNavigation(page, '.project-screens [data-surface="branches"]');
   await expect(page.locator('.project-screens [data-surface="branches"]')).toHaveAttribute("aria-current", "page");
-  const screen = page.locator(".repo-screen");
+  const screen = page.locator('.repo-screen[aria-label="Branches"]');
   await expect(screen.getByRole("heading", { level: 1, name: "Branches" })).toBeVisible();
   await expect(screen.locator("[data-repo-branch]")).toHaveCount(6);
   return { screen, errors };
@@ -149,7 +149,7 @@ test.describe("Branches", () => {
         await info.attach(`branches-${part}-${width}`, { path: shot, contentType: "image/png" });
       }
       const wide = await page.evaluate(() => {
-        const root = document.querySelector(".repo-screen")!;
+        const root = document.querySelector('.repo-screen[aria-label="Branches"]')!;
         // Long lines of a file scroll in their own box.
         return [document.documentElement, root, ...root.querySelectorAll("*")]
           .filter(node => !node.closest(".repo-screen__code") && node.scrollWidth > node.clientWidth + 1
