@@ -17,7 +17,8 @@ const ASKED = "Please make it say goodbye as well as hello.", TITLE = "Say goodb
 const NUMBER = 2; // The theme is #1.
 
 // The flows run side by side, and most of their time is waiting. Only the start
-// of a gwt keeps a machine busy, so they start one after another.
+// of a gwt keeps a machine busy, so they start one after another. With more than
+// eight at once a machine of four cores is late enough to change what happens.
 let started = Promise.resolve();
 const afterTheOthers = work => { const own = started.then(work); started = own.catch(() => {}); return own; };
 
@@ -167,7 +168,7 @@ function watching(rig) {
   });
 }
 
-describe("a task from the request to the report", { concurrency: true, timeout: 660_000 }, () => {
+describe("a task from the request to the report", { concurrency: 8, timeout: 660_000 }, () => {
   // The person asks while the PM still starts.
   test("asked, answered, stopped, put back, merged and reported", () => walk({ pace: 12, boot: 3000 }, async (rig, step) => {
     await step("the PM makes a theme and one task", () => rig.asks());
