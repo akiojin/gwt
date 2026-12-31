@@ -714,6 +714,7 @@ impl Pane {
             return;
         }
         if let Some(words) = crate::submit::words_in_input_line(self.parser.screen()) {
+            self.pty.note_input_line_seen();
             self.own_hint = words;
         }
     }
@@ -779,6 +780,9 @@ impl Pane {
         let words = (self.may_have_recalled || may_have_deleted)
             .then(|| crate::submit::words_in_input_line(self.parser.screen()))
             .flatten();
+        if words.is_some() {
+            self.pty.note_input_line_seen();
+        }
         let is_empty = words.as_ref().is_some_and(String::is_empty);
         if may_have_deleted {
             // A key that clears the line is believed where the screen shows no
@@ -1895,7 +1899,36 @@ mod tests {
                 pane.process_bytes(line("").as_bytes());
             }
         }
-        // The words of the turn that it stopped can come back a moment later.
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-091: where gwt never found an input line,
+    /// no output can say more than the key did, so nothing waits for one.
+    #[test]
+    fn a_cleared_draft_is_gone_at_once_in_a_tool_without_a_known_input_line() {
+        let _pty_guard = lock_pty_test();
+        for keys in ["\x03", "\x15"] {
+            let mut pane = test_pane("test-no-known-line", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pty.write_input(b"draft").unwrap();
+            assert!(pty.has_unsent_user_input());
+            pty.write_input(keys.as_bytes()).unwrap();
+            assert!(!pty.has_unsent_user_input(), "{keys:?}");
+            // Once the line shows, with the words in it, the screen is right.
+            pane.process_bytes(draw(&input_line("draft\x1b[7m \x1b[m")).as_bytes());
+            assert!(pty.has_unsent_user_input(), "{keys:?}");
+            let _ = pane.kill();
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-091: the words of the turn that a person
+    /// stopped can come back a moment later.
+    #[test]
+    fn the_words_of_a_stopped_turn_that_come_back_are_a_draft() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-stopped-words-come-back", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
         pane.process_bytes(line("").as_bytes());
         pty.write_input(b"How is it going?\r").unwrap();
         pane.process_bytes(line("").as_bytes());

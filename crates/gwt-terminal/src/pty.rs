@@ -533,6 +533,9 @@ struct InputLine {
     was_cleared: AtomicBool,
     /// Words of a person can stand there.
     has_draft: AtomicBool,
+    /// gwt found the line on the screen at least once. Until then no screen can
+    /// tell that it is empty, and the keys are all there is.
+    was_seen: AtomicBool,
 }
 
 /// Only bracketed-paste framing is retained; this is not a composer model.
@@ -1452,6 +1455,10 @@ impl PtyHandle {
     pub(crate) fn may_hold_a_draft(&self) -> bool {
         self.input_line.has_draft.load(Ordering::Acquire)
             && !self.input_line.is_empty.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn note_input_line_seen(&self) {
+        self.input_line.was_seen.store(true, Ordering::Release);
     }
 
     pub(crate) fn set_input_line_is_empty(&self, is_empty: bool) {
@@ -2702,8 +2709,13 @@ impl PtyInputState {
             .was_cleared
             .store(draft == Draft::Cleared, Ordering::Release);
         if is_deleted(draft) != is_deleted(self.draft) || draft == Draft::Cleared {
-            // Only a screen that is drawn from now on tells.
-            self.input_line.is_empty.store(false, Ordering::Release);
+            // Only a screen that is drawn from now on tells. A tool whose line
+            // gwt never found has none that could.
+            let is_believed =
+                draft == Draft::Cleared && !self.input_line.was_seen.load(Ordering::Acquire);
+            self.input_line
+                .is_empty
+                .store(is_believed, Ordering::Release);
             self.input_line
                 .is_watched
                 .store(is_deleted(draft), Ordering::Release);
