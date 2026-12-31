@@ -1,6 +1,6 @@
 // gwt settings > PM: what the Project Manager is called and drawn as
 // (work-slots FR-002, settings-and-profiles FR-048).
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { PM_ROLE, pmFace, pmWho } from "../../../web/pm-look.js";
 import { PmFace } from "../components/PmFace.jsx";
 import { SettingsButton } from "../components/SettingsControls.jsx";
@@ -71,16 +71,22 @@ function Choices({ label, children }) {
 }
 
 export function PmLook({ side, store, actions, colors, drawings }) {
-  const look = useStoreSelector(side, selectLook), { error } = useStoreSelector(store, selectState);
+  const look = useStoreSelector(side, selectLook), { error, answered, saved } = useStoreSelector(store, selectState);
   const [open, setOpen] = useState(false), [picture, setPicture] = useState(null), [problem, setProblem] = useState("");
-  const nameId = useId(), input = useRef(null), asked = useRef(0);
+  const nameId = useId(), input = useRef(null), asked = useRef(0), sent = useRef(null);
+  // The chosen part stays until gwt has it, so that a refusal keeps it.
+  useEffect(() => {
+    if (sent.current === null || answered < sent.current) return;
+    sent.current = null;
+    if (saved) setPicture(null);
+  }, [answered, saved]);
   if (!look) return null;
   const { name, role } = pmWho(look), letter = !look.drawing && !look.picture;
   const own = Boolean(look.name || look.color || !letter);
   // The last file that was asked for counts, not the last one that is ready.
   const choose = async file => {
     const ask = asked.current += 1;
-    setProblem(""); setPicture(null);
+    setProblem(""); setPicture(null); sent.current = null;
     let image = null, failure = "";
     try { image = await actions.openPicture(file); } catch (refused) { failure = refused.message; }
     if (asked.current !== ask) return;
@@ -89,9 +95,12 @@ export function PmLook({ side, store, actions, colors, drawings }) {
   };
   const use = async (image, chosen) => {
     const ask = asked.current;
-    try { if (await actions.usePicture(image, chosen) && asked.current === ask) setPicture(null); } catch (refused) { setProblem(refused.message); }
+    try {
+      const number = await actions.usePicture(image, chosen);
+      if (asked.current === ask && store.read().answered < number) sent.current = number;
+    } catch (refused) { setProblem(refused.message); }
   };
-  const pick = change => () => { asked.current += 1; setPicture(null); setProblem(""); change(); };
+  const pick = change => () => { asked.current += 1; sent.current = null; setPicture(null); setProblem(""); change(); };
   const face = (key, label, shown, pressed, change) => <button key={key} type="button" className="pm-look__choice" aria-label={label} title={label}
     aria-pressed={pressed} onClick={pick(change)}><PmFace face={shown} /></button>;
   return <div data-pm-look="">

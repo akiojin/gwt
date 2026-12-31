@@ -9,28 +9,24 @@ import { cropOf, drawCrop, openPicture } from "./project-picture.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 export function createPmLookSettings({ window, send, side, open = openPicture, draw = drawCrop }) {
-  const store = createUiStateStore({ error: "" });
-  const waiting = []; // What was asked for, in the order the answers come.
+  // `asked` changes were sent and `answered` came back; `saved` is the last answer.
+  const store = createUiStateStore({ error: "", answered: 0, saved: false });
+  let asked = 0;
   function receive({ error }) {
-    store.update(() => ({ error: error || "" }));
-    waiting.shift()?.(!error);
+    store.update(state => ({ error: error || "", answered: state.answered + 1, saved: !error }));
   }
-  // Whether gwt has saved it.
+  // The number of this change, for whoever waits until gwt has it.
   function save(change) {
-    store.update(() => ({ error: "" }));
-    return new Promise(done => {
-      waiting.push(done);
-      if (send({ kind: "set_pm_look", ...change }) !== "unavailable") return;
-      waiting.pop();
-      store.update(() => ({ error: NOT_SENT }));
-      done(false);
-    });
+    asked += 1;
+    store.update(state => ({ ...state, error: "" }));
+    if (send({ kind: "set_pm_look", ...change }) === "unavailable") receive({ error: NOT_SENT });
+    return asked;
   }
   // No answer comes any more, so nobody can say whether it was saved.
   function connectionLost() {
-    if (!waiting.length) return;
-    store.update(() => ({ error: "The connection was lost before gwt answered. Look at what is shown once it is back, and choose again if needed." }));
-    for (const done of waiting.splice(0)) done(false);
+    if (asked === store.read().answered) return;
+    store.update(() => ({ answered: asked, saved: false,
+      error: "The connection was lost before gwt answered. Look at what is shown once it is back, and choose again if needed." }));
   }
   const actions = {
     setName: name => save({ name }),
@@ -40,7 +36,6 @@ export function createPmLookSettings({ window, send, side, open = openPicture, d
     openPicture: file => open(window, file),
     cropOf,
     // Draws the part that was chosen and saves it. Rejects with a sentence.
-    // Answers whether it was saved.
     async usePicture(image, chosen) {
       const picture = await draw(window, image, chosen);
       return save({ icon: { kind: "picture", png: picture.split(",")[1] } });

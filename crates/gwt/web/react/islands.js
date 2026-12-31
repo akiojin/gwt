@@ -12581,9 +12581,14 @@ function Choices({ label, children }) {
   ] });
 }
 function PmLook({ side, store, actions, colors, drawings }) {
-  const look = (0, import_useStoreSelector.useStoreSelector)(side, selectLook), { error } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const look = (0, import_useStoreSelector.useStoreSelector)(side, selectLook), { error, answered, saved } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   const [open, setOpen] = (0, import_react.useState)(false), [picture, setPicture] = (0, import_react.useState)(null), [problem, setProblem] = (0, import_react.useState)("");
-  const nameId = (0, import_react.useId)(), input = (0, import_react.useRef)(null), asked = (0, import_react.useRef)(0);
+  const nameId = (0, import_react.useId)(), input = (0, import_react.useRef)(null), asked = (0, import_react.useRef)(0), sent = (0, import_react.useRef)(null);
+  (0, import_react.useEffect)(() => {
+    if (sent.current === null || answered < sent.current) return;
+    sent.current = null;
+    if (saved) setPicture(null);
+  }, [answered, saved]);
   if (!look) return null;
   const { name, role } = (0, import_pm_look.pmWho)(look), letter = !look.drawing && !look.picture;
   const own = Boolean(look.name || look.color || !letter);
@@ -12591,6 +12596,7 @@ function PmLook({ side, store, actions, colors, drawings }) {
     const ask = asked.current += 1;
     setProblem("");
     setPicture(null);
+    sent.current = null;
     let image = null, failure = "";
     try {
       image = await actions.openPicture(file);
@@ -12604,13 +12610,15 @@ function PmLook({ side, store, actions, colors, drawings }) {
   const use = async (image, chosen) => {
     const ask = asked.current;
     try {
-      if (await actions.usePicture(image, chosen) && asked.current === ask) setPicture(null);
+      const number = await actions.usePicture(image, chosen);
+      if (asked.current === ask && store.read().answered < number) sent.current = number;
     } catch (refused) {
       setProblem(refused.message);
     }
   };
   const pick = (change) => () => {
     asked.current += 1;
+    sent.current = null;
     setPicture(null);
     setProblem("");
     change();
