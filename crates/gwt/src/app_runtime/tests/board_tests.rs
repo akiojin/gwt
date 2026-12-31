@@ -629,7 +629,10 @@ fn the_logs_screen_lists_the_messages_between_agents() {
     };
     let shown = load(gwt::LogScopeSelection::Project).expect("a project's own logs");
     assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].author, "Aster (Codex)");
+    assert_eq!(
+        shown[0].author, "Codex",
+        "the name of an old record is not shown"
+    );
     assert_eq!(shown[0].body, "Which file owns the list?");
     assert_eq!(shown[0].issue, Some(42));
     assert!(load(gwt::LogScopeSelection::Global).is_none());
