@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -231,6 +232,10 @@ pub struct RecentProjectEntry {
     /// When it was opened last. Absent on entries from before gwt kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<String>,
+    /// A person took it off the list of closed projects. The entry stays: it
+    /// is how gwt knows that the project's records are still somebody's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off_list: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -556,7 +561,7 @@ fn drop_repeated_surfaces(state: &mut PersistedWindowRegistry) -> usize {
             )),
         }
     }
-    let moved: std::collections::HashMap<String, String> = state
+    let moved: HashMap<String, String> = state
         .windows
         .iter()
         .filter_map(|window| {
@@ -614,19 +619,131 @@ pub fn load_session_state(path: &Path) -> std::io::Result<PersistedSessionState>
     serde_json::from_str(&content).map_err(Into::into)
 }
 
+/// A recent project's place as a person writes it, beside the real one.
+const HOME_PLACE: &str = "home_path";
+
+/// The `~/…` that the file at `path` holds for each recent project. A file that
+/// cannot be read holds none: this only helps to find a project again.
+fn saved_home_places(path: &Path) -> HashMap<PathBuf, String> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Saved {
+        recent_projects: Vec<Place>,
+    }
+    #[derive(Deserialize)]
+    struct Place {
+        path: PathBuf,
+        #[serde(default)]
+        home_path: Option<String>,
+    }
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<Saved>(&content).ok())
+        .unwrap_or_default()
+        .recent_projects
+        .into_iter()
+        .filter_map(|place| Some((place.path, place.home_path?)))
+        .collect()
+}
+
+/// project-data-directory FR-033: a project whose folder is gone from its real
+/// place, and is found under the `~/…` it was saved with, is there now. The
+/// link in the person's folder leads to another disk since then. Only the same
+/// repository counts, so another project that took the name is left alone.
+/// Whether a project was followed.
+fn follow_moved_projects(
+    state: &mut PersistedSessionState,
+    home_places: impl FnOnce() -> HashMap<PathBuf, String>,
+) -> bool {
+    let is_gone = |path: &Path| matches!(path.try_exists(), Ok(false));
+    let gone: Vec<_> = state
+        .recent_projects
+        .iter_mut()
+        .filter(|entry| is_gone(&entry.path))
+        .collect();
+    if gone.is_empty() {
+        return false;
+    }
+    let home_places = home_places();
+    let holds = |place: &Path, key: &str| {
+        place.is_dir() && gwt_core::paths::project_scope_hash(place).as_str() == key
+    };
+    let mut moved = Vec::new();
+    for entry in gone {
+        let (Some(key), Some(shown)) = (entry.project_key.clone(), home_places.get(&entry.path))
+        else {
+            continue;
+        };
+        let place = crate::home_path::read(shown);
+        if holds(&place, &key) {
+            moved.push((
+                std::mem::replace(&mut entry.path, place.clone()),
+                place,
+                key,
+            ));
+        }
+    }
+    // An open project goes with its folder. One that was open at a worktree
+    // stays there only while Git still knows the worktree at its new place.
+    for tab in &mut state.tabs {
+        let followed = moved
+            .iter()
+            .filter_map(|(from, to, key)| {
+                Some((tab.project_root.strip_prefix(from).ok()?, to, key))
+            })
+            .min_by_key(|(rest, ..)| rest.components().count());
+        if let Some((rest, to, key)) = followed {
+            let place = to.join(rest);
+            let root = if holds(&place, key) { &place } else { to };
+            // Without what `join` may leave behind an empty rest.
+            tab.project_root = root.components().collect();
+        }
+    }
+    !moved.is_empty()
+}
+
 pub fn save_session_state(path: &Path, state: &PersistedSessionState) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         gwt_core::paths::ensure_dir(parent)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
     }
-    let content = serde_json::to_string_pretty(state)?;
-    atomic_write(path, content.as_bytes())
+    let mut saved = serde_json::to_value(state)?;
+    let mut before = None;
+    for (entry, item) in state.recent_projects.iter().zip(
+        saved["recent_projects"]
+            .as_array_mut()
+            .into_iter()
+            .flatten(),
+    ) {
+        // A link that leads elsewhere now no longer names the old place. What
+        // named it before is how the project is found again.
+        let shown = Some(crate::home_path::shown(&entry.path))
+            .filter(|shown| shown.starts_with('~'))
+            .or_else(|| {
+                before
+                    .get_or_insert_with(|| saved_home_places(path))
+                    .get(&entry.path)
+                    .cloned()
+            });
+        if let Some(shown) = shown {
+            item[HOME_PLACE] = shown.into();
+        }
+    }
+    atomic_write(path, serde_json::to_string_pretty(&saved)?.as_bytes())
 }
 
 /// Load the saved tabs for startup. One file that cannot be read must not keep
 /// gwt from starting: it is set aside and gwt starts without saved tabs.
 pub fn load_startup_session_state(path: &Path) -> std::io::Result<PersistedSessionState> {
-    load_or_set_aside(path, load_session_state, default_session_state)
+    let mut state = load_or_set_aside(path, load_session_state, default_session_state)?;
+    if follow_moved_projects(&mut state, || saved_home_places(path)) {
+        // Hooks and the daemon read the file themselves. The next save writes
+        // the same, so one that fails now is not lost.
+        if let Err(error) = save_session_state(path, &state) {
+            tracing::warn!(%error, "the new places of moved projects are not saved yet");
+        }
+    }
+    Ok(state)
 }
 
 /// Tries for a file that could not be opened or read, 100 ms apart.
@@ -925,6 +1042,7 @@ pub fn migrate_legacy_workspace_state(
                     kind: fallback_kind,
                     project_key: None,
                     opened_at: None,
+                    off_list: false,
                 }],
             },
             vec![(fallback_project_root.to_path_buf(), workspace)],
@@ -1156,6 +1274,131 @@ mod tests {
         assert_eq!(loaded, default_session_state());
     }
 
+    /// project-data-directory FR-033: `~/Workspace` leads to another disk since
+    /// gwt was closed, and the projects went there with it.
+    #[test]
+    fn a_project_is_followed_to_where_its_place_in_the_home_folder_leads_now() {
+        use std::fs;
+
+        use gwt_core::test_support::link_folder;
+
+        let temp = tempdir().unwrap();
+        let place = dunce::canonicalize(temp.path()).unwrap();
+        let home = place.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(&home);
+        let git = |folder: &Path, args: &[&str]| {
+            let git = gwt_core::process::hidden_command("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(folder)
+                .output()
+                .unwrap();
+            assert!(git.status.success(), "{git:?}");
+        };
+        let repository = |folder: &Path, name: &str| {
+            fs::create_dir_all(folder).unwrap();
+            git(folder, &["init", "-q"]);
+            let origin = format!("https://github.com/example/{name}.git");
+            git(folder, &["remote", "add", "origin", &origin]);
+        };
+        let (old, new) = (place.join("old/Workspace"), place.join("new/Workspace"));
+        for name in ["shop", "blog"] {
+            repository(&old.join(name), name);
+        }
+        // The layout gwt makes: a bare repository, and worktrees beside it.
+        // `docs` was open at its worktree.
+        let docs = old.join("docs");
+        repository(&docs.join("docs.git"), "docs");
+        git(
+            &docs.join("docs.git"),
+            &["commit", "-q", "--allow-empty", "-m", "x"],
+        );
+        git(
+            &docs.join("docs.git"),
+            &["worktree", "add", "-q", "../main-tree"],
+        );
+        fs::rename(docs.join("docs.git/.git"), docs.join("bare")).unwrap();
+        fs::remove_dir_all(docs.join("docs.git")).unwrap();
+        fs::rename(docs.join("bare"), docs.join("docs.git")).unwrap();
+        git(&docs.join("docs.git"), &["config", "core.bare", "true"]);
+        git(
+            &docs.join("docs.git"),
+            &["worktree", "repair", "../main-tree"],
+        );
+
+        let link = home.join("Workspace");
+        link_folder(&old, &link);
+        let entry = |name: &str| RecentProjectEntry {
+            path: old.join(name),
+            title: name.to_owned(),
+            kind: ProjectKind::Git,
+            project_key: Some(gwt_core::paths::project_scope_hash(&old.join(name)).to_string()),
+            opened_at: None,
+            off_list: false,
+        };
+        let tab = |root: PathBuf| PersistedSessionTabState {
+            id: root.display().to_string(),
+            title: "a project".to_owned(),
+            project_root: root,
+            kind: ProjectKind::Git,
+            migration_pending: false,
+        };
+        let state = PersistedSessionState {
+            tabs: vec![tab(old.join("shop")), tab(docs.join("main-tree"))],
+            legacy_active_tab_id: None,
+            recent_projects: vec![entry("shop"), entry("blog"), entry("docs")],
+        };
+        let path = place.join("session.json");
+        save_session_state(&path, &state).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("\"~/Workspace/shop\""), "{written}");
+        assert_eq!(load_startup_session_state(&path).unwrap(), state);
+
+        // Two moved along; another project took the name of the third.
+        fs::create_dir_all(&new).unwrap();
+        for name in ["shop", "docs"] {
+            fs::rename(old.join(name), new.join(name)).unwrap();
+        }
+        fs::remove_dir_all(old.join("blog")).unwrap();
+        repository(&new.join("blog"), "another-blog");
+        #[cfg(windows)]
+        fs::remove_dir(&link).unwrap();
+        #[cfg(not(windows))]
+        fs::remove_file(&link).unwrap();
+        // gwt was still open, and saved once more while no link named the old
+        // place: the names it had then have to stay.
+        let named = saved_home_places(&path);
+        crate::home_path::forget_names();
+        save_session_state(&path, &state).unwrap();
+        assert_eq!(saved_home_places(&path), named);
+        link_folder(&new, &link);
+        crate::home_path::forget_names();
+
+        assert_eq!(
+            load_session_state(&path).unwrap(),
+            state,
+            "only a start looks"
+        );
+        let found = load_startup_session_state(&path).unwrap();
+        let recent: Vec<_> = found
+            .recent_projects
+            .iter()
+            .map(|entry| &entry.path)
+            .collect();
+        assert_eq!(
+            recent,
+            [&new.join("shop"), &old.join("blog"), &new.join("docs")]
+        );
+        let open: Vec<_> = found.tabs.iter().map(|tab| &tab.project_root).collect();
+        assert_eq!(
+            open,
+            [&new.join("shop"), &new.join("docs")],
+            "Git lost the worktree, so its project opens"
+        );
+        assert_eq!(load_session_state(&path).unwrap(), found, "and it is saved");
+    }
+
     #[test]
     fn save_and_load_session_state_round_trip() {
         let dir = tempdir().expect("tempdir");
@@ -1170,6 +1413,7 @@ mod tests {
                     kind: ProjectKind::Git,
                     project_key: None,
                     opened_at: None,
+                    off_list: false,
                 },
                 RecentProjectEntry {
                     path: dir.path().join("notes"),
@@ -1177,6 +1421,7 @@ mod tests {
                     kind: ProjectKind::NonRepo,
                     project_key: None,
                     opened_at: None,
+                    off_list: false,
                 },
             ],
             tabs: vec![

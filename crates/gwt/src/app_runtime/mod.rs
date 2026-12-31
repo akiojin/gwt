@@ -12958,6 +12958,10 @@ impl AppRuntime {
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
+            FrontendEvent::SetClosedProjectListed {
+                project_key,
+                listed,
+            } => self.set_closed_project_listed_events(&project_key, listed),
             FrontendEvent::SaveUiTrace { trace } => {
                 self.save_ui_trace_events(None, client_id, trace)
             }
@@ -13454,7 +13458,9 @@ impl AppRuntime {
             }
         }
         match event {
-            FrontendEvent::RefreshOrphanDaemons | FrontendEvent::ReapOrphanDaemon { .. } => {
+            FrontendEvent::RefreshOrphanDaemons
+            | FrontendEvent::ReapOrphanDaemon { .. }
+            | FrontendEvent::SetClosedProjectListed { .. } => {
                 vec![OutboundEvent::reply(
                     client_id,
                     BackendEvent::OrphanDaemonResult {
@@ -15540,6 +15546,7 @@ impl AppRuntime {
         let recent = self
             .recent_projects
             .iter()
+            .filter(|project| !project.off_list)
             .filter_map(|project| {
                 Some(TrayProjectEntry {
                     project_key: self.recent_project_key(&project.path)?.clone(),
@@ -15992,6 +15999,7 @@ impl AppRuntime {
             recent_projects: self
                 .recent_projects
                 .iter()
+                .filter(|project| !project.off_list)
                 .map(|project| gwt::RecentProjectView {
                     path: gwt::home_path::shown(&project.path),
                     title: project.title.clone(),
@@ -18848,6 +18856,8 @@ impl AppRuntime {
         };
         let mut pm_restart_retry = None;
         let mut pm_restore_retry = None;
+        // The start of gwt brought the PM back, which no ensure marked as its own.
+        let mut restored_pm = false;
         // Without its tool, or an answer it waits for, a new PM never ran: its pane holds nothing to keep,
         // and one more would stay after every start of gwt
         // (clean-environment-bootstrap AC-004).
@@ -19071,6 +19081,7 @@ impl AppRuntime {
                             let changed = self.pm_session_for_root(&context.project_root)
                                 != Some(&registration.session_id);
                             self.sync_pm_session_cache(&context.project_root, Some(registration));
+                            restored_pm = true;
                             changed
                         }
                         _ => false,
@@ -19368,7 +19379,7 @@ impl AppRuntime {
             ));
         } else if let Some(trigger) = pm_restore_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
-        } else if pm_launch {
+        } else if pm_launch || restored_pm {
             if let Some(window_id) = pm_that_never_ran {
                 wizard_events.extend(self.close_window_events(&window_id));
             }
