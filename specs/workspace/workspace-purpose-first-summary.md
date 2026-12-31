@@ -54,7 +54,7 @@ gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作�
 - **FR-005**: coordination_guidance / board_reminder を改定し、agent に「summary に状態を手書きする」のではなく purpose と status を分けて更新するよう誘導する。
 - **FR-006**: （任意・補助 / follow-up）AI が有効な場合に限り、構造化メタ（commit subject + PR(cache) + Board 履歴 + owner title + branch/commit）から purpose 要約を 1 行へ磨いて差し替えてよい。入力は構造化メタのみとし session transcript は外部送信しない。生成は background、`summary_enabled` & `is_enabled()` の二重ガード、AI 無効/エラー時は FR-001 の commit/PR ベースにフォールバックする（フォールバック常時）。本 FR は別 PR に分離してよく、merge/release commit 等のノイズ改善はこの磨きで吸収する。
 - **FR-007**: リポジトリに 1 つだけの共有の記録（今の Work の題、owner、要約、進み具合、次にすること）は、その Work の担当の言葉だけで書き換える。別の Work に割り当てられた担当の報告は、その担当と、その Work の履歴にだけ残す。記録が別の Work に移る時は、前の Work の進み具合も残さない。記録の言葉で足りない所を補うのも、同じ Work の履歴だけにする。
-- **FR-008**: 閉じた（Done か Discard の）Work の「いまの状態」には、閉じた時か、その後に報告された文を出す。それが無ければ、最後に記録した結果（`progress_summary`）を出す。閉じる前の一時的な文（検証の順番待ちなど）、それを集めて作った進み具合、始めた時の予定（`intent`）、閉じる前の「次にすること」は、いまの状態として出さず、同じ場所で次に始める Work にも渡さない。担当が止まった時の記録は、前の文の写しなので数えない。履歴の文は消さない。閉じた記録が無い古い Work は、残っている文をそのまま出す。
+- **FR-008**: 閉じた（Done か Discard の）Work の「いまの状態」には、閉じた時か、その後に報告された文を出す。それが無ければ、最後に記録した結果（`progress_summary`）を出す。閉じる前の一時的な文（検証の順番待ちなど）、それを集めて作った進み具合、始めた時の予定（`intent`）、閉じる前の「次にすること」は、いまの状態として出さず、同じ場所で次に始める Work にも渡さない。担当が止まった時の記録は、前の文の写しなので数えない。履歴の文は消さない。同じ課題の次の区切りへ渡す覚え書き（Completed slice handoff）の「次の受け入れ条件」だけは、そのために書かれた物なので、閉じる前の文でも渡す。閉じた記録が無い古い Work は、残っている文をそのまま出す。
 
 差異注記（FR-006 配信後の優先順。原典 tasks 節の Delivery Status）: FR-006 の AI 磨き（PR #3086）の配信後、優先順は「PR title → title-summary → **AI 磨き** → raw commit subject → branch」。AI 無効が既定で回帰なし。
 

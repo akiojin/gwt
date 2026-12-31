@@ -1983,6 +1983,10 @@ fn active_work_items_from_projection(
                 && history.is_none_or(|history| !work_is_closed(&history.status_category));
             let status_text = if current_words {
                 projection.status_text.clone()
+            } else if let Some(closed) =
+                history.filter(|history| work_is_closed(&history.status_category))
+            {
+                workspace_history_status_text(closed)
             } else {
                 history
                     .and_then(workspace_history_words)
@@ -2143,6 +2147,17 @@ fn workspace_history_words(work: &gwt::WorkspaceHistoryView) -> Option<String> {
     })
 }
 
+fn workspace_history_status_text(work: &gwt::WorkspaceHistoryView) -> String {
+    workspace_history_words(work).unwrap_or_else(|| {
+        match work.status_category.as_str() {
+            "done" => "Done",
+            "discarded" => "Discarded",
+            _ => "Paused",
+        }
+        .to_string()
+    })
+}
+
 /// SPEC-2359 Phase W-12 Slice 5a (FR-350): append Paused `active_works` rows for
 /// retained Work-history items that have no live agent group. A history item is
 /// Paused when it is incomplete (not Done) and is not already represented by a
@@ -2198,12 +2213,7 @@ fn append_paused_work_items(
             .or_else(|| work.summary.clone())
             .or_else(|| work.intent.clone())
             .unwrap_or_else(|| work.id.clone());
-        let status_text =
-            workspace_history_words(work).unwrap_or_else(|| match work.status_category.as_str() {
-                "done" => "Done".to_string(),
-                "discarded" => "Discarded".to_string(),
-                _ => "Paused".to_string(),
-            });
+        let status_text = workspace_history_status_text(work);
         // SPEC-3075: a paused/backfill Work has no live agent — surface the
         // purpose recorded in the journal (agent `title-summary`), then a
         // non-identifier recorded title. PR title / commit subject layer on top
@@ -4513,7 +4523,6 @@ fn merge_fresh_cached_child(
     target: &mut gwt::ActiveWorkspaceWorkView,
     mut fresh: gwt::ActiveWorkspaceWorkView,
 ) {
-    let closed = work_is_closed(&target.status_category);
     let retained_work_summary = target.work_summary.take();
     let retained_owner = target.owner.take();
     let retained_diagnosis = target.execution_diagnosis.take();
@@ -4526,9 +4535,7 @@ fn merge_fresh_cached_child(
 
     append_fresh_agents(&mut target.agents, std::mem::take(&mut fresh.agents));
     target.status_category = fresh.status_category;
-    if !closed {
-        target.status_text = fresh.status_text;
-    }
+    target.status_text = fresh.status_text;
     target.work_summary = fresh.work_summary.or(retained_work_summary);
     target.owner = fresh.owner.or(retained_owner);
     target.lifecycle_state = fresh.lifecycle_state;
@@ -4556,13 +4563,6 @@ fn merge_fresh_cached_root(
         .extend(&fresh.linked_issue_numbers);
     target.linked_issue_numbers.sort_unstable();
     target.linked_issue_numbers.dedup();
-    // The fresh view knows no history: its words for a closed Work are the ones
-    // the shared record kept from before the close (Issue #9839).
-    if work_is_closed(&target.status_category) {
-        fresh.status_text = std::mem::take(&mut target.status_text);
-        fresh.summary = None;
-        fresh.progress_summary = None;
-    }
     let retained_summary = target.summary.take();
     let retained_progress_summary = target.progress_summary.take();
     let retained_work_summary = target.work_summary.take();
@@ -4687,6 +4687,26 @@ fn merge_workspace_projection_membership_cache_only(
 
     let mut fresh_view =
         active_work_projection_from_saved_with_journal(fresh, Vec::new(), Vec::new(), None);
+    // The fresh view knows no history: its words for a closed Work are the ones
+    // the shared record kept from before the close (Issue #9839).
+    for row in &mut fresh_view.active_works {
+        // Without history a row can be named after its branch.
+        let assigned = row
+            .agents
+            .iter()
+            .find_map(|agent| agent.workspace_id.as_deref())
+            .unwrap_or(&row.id);
+        let closed = cached
+            .works
+            .iter()
+            .find(|work| work.id == assigned && work_is_closed(&work.status_category));
+        if let Some(work) = closed {
+            row.status_text = workspace_history_status_text(work);
+            row.summary = workspace_history_words(work);
+            row.progress_summary = work.progress_summary.clone();
+            row.next_action = None;
+        }
+    }
     assign_and_merge_workspace_groups_cache_only(&mut fresh_view.active_works, project_root);
     move_cached_agents_into_fresh(&mut fresh_view.agents, &mut top_level_agents);
     move_cached_agents_into_fresh(&mut fresh_view.unassigned_agents, &mut top_level_agents);
@@ -10442,8 +10462,8 @@ mod finished_work_words_tests {
     use gwt_core::{
         timestamp::UtcTimestamp,
         workspace_projection::{
-            WorkEvent, WorkEventKind, WorkItemsProjection, WorkspaceExecutionContainerRef,
-            WorkspaceStatusCategory,
+            WorkEvent, WorkEventKind, WorkItemsProjection, WorkspaceAgentSummary,
+            WorkspaceExecutionContainerRef, WorkspaceProjection, WorkspaceStatusCategory,
         },
     };
 
@@ -10471,21 +10491,35 @@ mod finished_work_words_tests {
         works
     }
 
-    fn rows(works: &WorkItemsProjection, live: bool) -> Vec<gwt::ActiveWorkItemView> {
-        let mut projection =
-            gwt_core::workspace_projection::WorkspaceProjection::default_for_project("/repo");
+    fn shared_record(
+        folder: &Path,
+        agent_status: Option<WorkspaceStatusCategory>,
+    ) -> WorkspaceProjection {
+        let mut projection = WorkspaceProjection::default_for_project(folder);
         projection.id = "work-one".into();
         projection.status_text = WAITING.into();
         projection.summary = Some(WAITING.into());
         projection.progress_summary = Some(WAITING.into());
         projection.next_action = Some(WAITING.into());
-        let agent = serde_json::from_value(serde_json::json!({
-            "session_id": "session-one", "agent_id": "codex", "display_name": "Codex",
-            "affiliation_status": "assigned", "workspace_id": "work-one",
-            "status_category": "idle", "updated_at": "2026-12-20T00:00:00Z",
-        }))
-        .unwrap();
-        let views = works
+        if let Some(status) = agent_status {
+            let mut agent: WorkspaceAgentSummary = serde_json::from_value(serde_json::json!({
+                "session_id": "session-one", "agent_id": "codex", "display_name": "Codex",
+                "status_category": "idle", "affiliation_status": "assigned",
+                "workspace_id": "work-one", "updated_at": "2026-12-20T00:00:00Z",
+                "branch": "work/issue-9839", "worktree_path": folder,
+            }))
+            .unwrap();
+            agent.status_category = status;
+            projection.agents.push(agent);
+        }
+        projection
+    }
+
+    fn view(
+        record: &WorkspaceProjection,
+        works: &WorkItemsProjection,
+    ) -> gwt::ActiveWorkProjectionView {
+        let works = works
             .work_items
             .iter()
             .map(|item| {
@@ -10496,23 +10530,28 @@ mod finished_work_words_tests {
                 )
             })
             .collect::<Vec<_>>();
-        let agents = if live { vec![agent] } else { Vec::new() };
-        active_work_items_from_projection(&projection, &agents, &views, &HashMap::new())
+        active_work_projection_from_saved_with_journal(record.clone(), Vec::new(), works, None)
     }
 
     /// Issue #9839: what a Work waited for is no state of it once it is done.
     #[test]
     fn a_finished_work_shows_its_result_and_an_open_one_what_it_waits_for() {
         let folder = tempfile::tempdir().unwrap();
-        for live in [true, false] {
+        for agent in [
+            Some(WorkspaceStatusCategory::Idle),
+            Some(WorkspaceStatusCategory::Active),
+            None,
+        ] {
             for result in [None, Some("Delivered in PR 8805")] {
                 let mut works = work(folder.path(), result);
-                let row = |works: &WorkItemsProjection| match rows(works, live).as_slice() {
+                let record = shared_record(folder.path(), agent);
+                let row = |view: &gwt::ActiveWorkProjectionView| match view.active_works.as_slice()
+                {
                     [row] => row.clone(),
                     rows => panic!("one row: {rows:?}"),
                 };
-                let open = row(&works);
-                assert_eq!(open.status_text, WAITING, "live {live}");
+                let open = row(&view(&record, &works));
+                assert_eq!(open.status_text, WAITING, "agent {agent:?}");
                 assert_eq!(open.summary.as_deref(), Some(WAITING));
 
                 let mut done = WorkEvent::new(
@@ -10522,33 +10561,28 @@ mod finished_work_words_tests {
                 );
                 done.status_category = Some(WorkspaceStatusCategory::Done);
                 works.apply_event(done);
-                let finished = row(&works);
-                assert_eq!(finished.status_category, "done");
-                assert_eq!(finished.summary.as_deref(), result, "live {live}");
-                assert_eq!(finished.progress_summary.as_deref(), result);
-                assert_ne!(finished.status_text, WAITING, "live {live}");
-                assert_eq!(finished.next_action, None);
-                if let Some(result) = result {
-                    assert_eq!(finished.status_text, result);
-                }
-
-                // A refresh between two readings of the history knows only the
+                let mut cached = view(&record, &works);
+                assert_eq!(row(&cached).status_text, result.unwrap_or("Done"));
+                // Refreshes between two readings of the history know only the
                 // shared record.
-                let mut refreshed = finished.clone();
-                let words = |row: &gwt::ActiveWorkItemView| {
-                    (
-                        row.status_text.clone(),
-                        row.summary.clone(),
-                        row.progress_summary.clone(),
-                    )
-                };
-                merge_fresh_cached_root(
-                    &mut refreshed,
-                    open.clone(),
-                    &HashMap::new(),
-                    &HashSet::new(),
-                );
-                assert_eq!(words(&refreshed), words(&finished));
+                for refresh in 0..3 {
+                    if refresh > 0 {
+                        merge_workspace_projection_membership_cache_only(
+                            &mut cached,
+                            folder.path(),
+                            record.clone(),
+                        );
+                    }
+                    let finished = row(&cached);
+                    assert_eq!(
+                        finished.summary.as_deref(),
+                        result,
+                        "agent {agent:?}, {refresh}"
+                    );
+                    assert_eq!(finished.progress_summary.as_deref(), result);
+                    assert_ne!(finished.status_text, WAITING);
+                    assert_eq!(finished.next_action, None);
+                }
             }
         }
     }
