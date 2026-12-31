@@ -142,7 +142,7 @@ const Row = memo(function Row({ row, current, actions }) {
         <label className="task-pick"><input type="checkbox" data-action="queue-select" checked={row.checked} onChange={() => actions.pick(row.number)}
           aria-label={`Select task #${row.number}`} /></label>
       ) : null}
-      <button type="button" className="knowledge-row-select" title={row.help} aria-current={current ? "true" : undefined} onClick={() => actions.open(row.number)}>
+      <button type="button" className="knowledge-row-select" data-worker={row.worker ? "" : undefined} title={row.help} aria-current={current ? "true" : undefined} onClick={() => actions.open(row.number)}>
         {row.worker ? <Worker {...row.worker} /> : <TaskMark state={row.mark} />}
         <span className="task-row__text">
           <span className="task-row__title">
@@ -158,7 +158,7 @@ const Row = memo(function Row({ row, current, actions }) {
             </small>
           ) : null}
         </span>
-        <span className="task-row__state">{row.worker ? <TaskMark state={row.mark} still /> : null}{row.state}</span>
+        <span className="task-row__state" data-mark={row.mark}>{row.worker ? <TaskMark state={row.mark} still /> : null}{row.state}</span>
       </button>
     </div>
   );

@@ -8749,7 +8749,7 @@ function HomeScreen({ store, actions, side }) {
   if (view.decisionsOnly) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_NeedsYou.NeedsYou, { view, actions });
   const chat = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_HomeConversation.HomeConversation, { store, actions, drafts, side });
   if (view.inProject) return chat;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "home-screen", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "home-screen", "data-needs": view.waitingIn.length ? "" : void 0, children: [
     chat,
     view.waitingIn.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Waiting, { projects: view.waitingIn }) : null
   ] });
@@ -20686,7 +20686,7 @@ const Row = (0, import_react.memo)(function Row2({ row, current, actions }) {
         "aria-label": `Select task #${row.number}`
       }
     ) }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", title: row.help, "aria-current": current ? "true" : void 0, onClick: () => actions.open(row.number), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", "data-worker": row.worker ? "" : void 0, title: row.help, "aria-current": current ? "true" : void 0, onClick: () => actions.open(row.number), children: [
       row.worker ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Site.Worker, { ...row.worker }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: row.mark }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__title", children: [
@@ -20700,7 +20700,7 @@ const Row = (0, import_react.memo)(function Row2({ row, current, actions }) {
           row.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-key": "reason", "data-failed": row.failed || void 0, children: row.reason }) : null
         ] }) : null
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__state", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__state", "data-mark": row.mark, children: [
         row.worker ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: row.mark, still: true }) : null,
         row.state
       ] })
