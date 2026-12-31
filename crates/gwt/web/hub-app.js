@@ -151,6 +151,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   const catalogResults = createUiStateStore(null);
   const openResults = createUiStateStore(null);
   const machineResults = createUiStateStore(null);
+  const bypassQuestions = createUiStateStore(null);
 
   // `data-hub` marks the page; the picker is the Projects view inside it.
   const root = createPageMain(doc, "gwt-hub-page");
@@ -227,6 +228,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   const changeNotice = createDetachedIslandContainer(doc);
   const registrationNotice = createRegistrationNotice({ container: changeNotice, send });
   machineResults.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
+  bypassQuestions.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
   // It came while this page is open: gwt may have something to say about it.
   const overallPm = createUiStateStore(null);
   let overallPmWas = null;
@@ -591,7 +593,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     if (event?.kind === "first_run_setup") setupSnapshots.update(() => ({ ...event.view }));
     if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
     if (event?.kind === "projects_folder_look") { projectsFolder.looked(event); return true; }
-    if (event?.kind === "bypass_notice") { registrationNotice.receive(event); return; }
+    if (event?.kind === "bypass_notice") { bypassQuestions.update(() => event); return; }
     if (event?.kind === "machine_settings") {
       projectsFolder.receive(event);
       machineResults.update(() => event);
