@@ -613,13 +613,18 @@ mod tests {
 
     use super::*;
 
-    /// SPEC #4740: the prefs budget the daemon's startup lease runs under,
-    /// named as `cli::daemon::server` registers it.
-    const DAEMON_STARTUP_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+    /// SPEC #4740: the budgets the daemon's startup lease and its first prefs
+    /// transactions run under, named as `cli::daemon::server` registers them.
+    const DAEMON_STARTUP_BUDGETS: [gwt_core::deadline_budget::DeadlineBudget; 2] = [
         gwt_core::deadline_budget::DeadlineBudget::new(
             "ISSUE_MONITOR_PREFS",
             std::time::Duration::from_millis(250),
-        );
+        ),
+        gwt_core::deadline_budget::DeadlineBudget::new(
+            "ISSUE_MONITOR_STARTUP_ATTEMPT",
+            std::time::Duration::from_secs(5),
+        ),
+    ];
 
     /// SPEC #4740: a multi-thread runtime whose worker and blocking-pool
     /// threads pin the daemon's startup budget to the hang guard. These tests
@@ -634,9 +639,11 @@ mod tests {
             .enable_all()
             .on_thread_start(|| {
                 // The thread belongs to this runtime and exits with it.
-                std::mem::forget(gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
-                    &DAEMON_STARTUP_BUDGET,
-                ));
+                std::mem::forget(
+                    DAEMON_STARTUP_BUDGETS
+                        .each_ref()
+                        .map(gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard),
+                );
             })
             .build()
             .expect("tokio runtime")
