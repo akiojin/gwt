@@ -6559,6 +6559,18 @@ pub(super) fn write_repaired_pm_registration(
     })
 }
 
+/// Whether `next` takes the place of one that did not run for long. Its count of
+/// crashes then goes on: another Session alone does not make it a healthy one.
+fn ended_early(previous: &PmRegistration, next: &PmRegistration) -> bool {
+    let started = [&previous.created_at, &previous.next_not_before];
+    let ran = started
+        .into_iter()
+        .flatten()
+        .filter_map(|from| rfc3339_delta_secs(from, next.created_at.as_deref()?))
+        .min();
+    ran.is_some_and(|ran| ran < PM_HEALTHY_UPTIME_SECS)
+}
+
 /// FR-001 singleton gate: register `candidate` unless a live PM already
 /// exists. `is_live` judges the stored registration; a dead one is replaced
 /// (stale regeneration), a live one rejects the candidate without touching
@@ -6587,9 +6599,9 @@ pub fn try_register_pm(
             None => PmRegisterOutcome::Registered,
         };
         if let PmRegisterOutcome::ReplacedStale { previous } = &outcome {
-            // It goes on for one that crashed. Its count starts over once it
-            // has run for a while, and not because it has another Session.
-            candidate.consecutive_crashes = previous.consecutive_crashes;
+            if ended_early(previous, &candidate) {
+                candidate.consecutive_crashes = previous.consecutive_crashes;
+            }
         }
         prefs.registration = Some(candidate);
         prefs.title_activity = None;
@@ -8261,21 +8273,25 @@ mod tests {
     fn a_new_session_goes_on_with_the_crash_count() {
         let (_dir, path) = temp_prefs_path();
         let mut waits = Vec::new();
-        for (session, minute) in [("a", 1), ("b", 2), ("c", 3), ("d", 20)] {
+        // The minutes it starts and ends at.
+        for (session, start, end) in [
+            ("a", 0, 1),
+            ("b", 1, 2),
+            ("c", 3, 4),
+            ("d", 6, 20),
+            // It was not the one before that kept ending.
+            ("e", 40, 41),
+        ] {
             let mut started = registration(session);
-            started.created_at = Some("2026-12-31T01:00:00Z".into());
+            started.created_at = Some(format!("2026-12-31T01:{start:02}:00Z"));
             let (prefs, _) = try_register_pm(&path, started, |_| false).unwrap();
             let mut crashed = prefs.registration.unwrap();
             assert_eq!(crashed.next_not_before, None);
-            let now = format!("2026-12-31T01:{minute:02}:00Z");
+            let now = format!("2026-12-31T01:{end:02}:00Z");
             waits.push(!apply_pm_crash_backoff(&mut crashed, &now));
             mutate_pm_prefs(&path, |prefs| prefs.registration = Some(crashed)).unwrap();
         }
-        assert_eq!(
-            waits,
-            [false, true, true, false],
-            "the last one ran for long"
-        );
+        assert_eq!(waits, [false, true, true, false, false], "d ran for long");
     }
 
     #[test]

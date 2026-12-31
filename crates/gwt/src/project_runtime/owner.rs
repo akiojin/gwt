@@ -15368,7 +15368,8 @@ fn close_runtime_inner(
         )?;
     }
     if let Some(agent) = runtime.agent.as_ref() {
-        let is_gone = super::runtime_events::conversation_is_gone(runtime.detail.as_deref());
+        let is_gone = agent.snapshot.session_mode == gwt_agent::SessionMode::Resume
+            && super::runtime_events::conversation_is_gone(runtime.detail.as_deref());
         let pm_cause = match cause {
             CloseCause::PmGenericCrash | CloseCause::DiagnosticExit if is_gone => {
                 super::pm_delivery::PmLifecycleCause::ConversationGone
