@@ -19,6 +19,8 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   // no listener after its own hears of it: the event itself tells when it ends.
   let key = null;
   const inKeydown = () => Boolean(key) && key.eventPhase !== 0;
+  // A Space and a capital come in the keypress, before they are in the field.
+  let press = null;
   let inPaste = false;
   let composing = false;
   let nextId = 1;
@@ -91,6 +93,11 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     if (inPaste || !text) return text;
     if (emptied && text === "\x7f" && !inKeydown()) return "";
     const written = String(field?.value ?? "");
+    // The field gets this letter after it is sent. A timer must not see it as new.
+    if (press?.eventPhase) {
+      noteSent(written.length + text.length);
+      return text;
+    }
     const end = composing && unsent ? unsent.last : written.length;
     const from = end - text.length;
     // A letter that is typed may be the same as the one converted before it.
@@ -101,19 +108,23 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   }
 
   function wholeCommit(text) {
-    if (!unsent) return text;
+    if (!unsent) return unsentPart(text);
     const written = String(field?.value ?? "");
     if (!inKeydown()) {
       // What the timer sends ends where a conversion begun since then starts.
       if (text && !composing && text === written.slice(unsent.from)) unsent = null;
       else if (text && composing && text === written.slice(unsent.from, unsent.last)) unsent.from = unsent.last;
-      return text;
+      return unsentPart(text);
     }
     // The first data of a key is xterm's cut of the field, wherever its two
     // ends stood, and only then the key itself.
-    const { from } = unsent;
+    const waits = written.slice(Math.max(unsent.from, sentLength));
     unsent = null;
-    return written.includes(text) ? written.slice(from) : text;
+    // What is not of the field, or is the key's own letter with nothing left to
+    // send before it, is the key itself.
+    if (!written.includes(text) || (!waits && text === key.key)) return text;
+    noteSent(written.length);
+    return waits;
   }
 
   function attach(target) {
@@ -129,6 +140,9 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     const onKeydownBubble = () => {
       key = null;
     };
+    const onKeypressCapture = (event) => {
+      press = event;
+    };
     const onPasteCapture = () => {
       inPaste = true;
     };
@@ -140,10 +154,11 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
       composing = true;
       const last = (target.value ?? "").length;
       sentLength = Math.min(sentLength, last);
-      unsent = { from: unsent?.from ?? last, last };
+      unsent = { from: Math.min(unsent?.from ?? last, last), last };
     };
     keydownRoot.addEventListener("keydown", onKeydownCapture, true);
     target.addEventListener("keydown", onKeydownBubble, false);
+    keydownRoot.addEventListener("keypress", onKeypressCapture, true);
     target.addEventListener("paste", onPasteCapture, true);
     target.addEventListener("paste", onPasteBubble, false);
     target.addEventListener("compositionstart", onCompositionStart, true);
@@ -151,6 +166,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
     return () => {
       keydownRoot.removeEventListener("keydown", onKeydownCapture, true);
       target.removeEventListener("keydown", onKeydownBubble, false);
+      keydownRoot.removeEventListener("keypress", onKeypressCapture, true);
       target.removeEventListener("paste", onPasteCapture, true);
       target.removeEventListener("paste", onPasteBubble, false);
       target.removeEventListener("compositionstart", onCompositionStart, true);
@@ -159,7 +175,7 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
   }
 
   function accept(data) {
-    const text = unsentPart(wholeCommit(typeof data === "string" ? data : ""));
+    const text = wholeCommit(typeof data === "string" ? data : "");
     // Enter empties the field before it is sent itself.
     if (inKeydown() && field?.value === "") noteEmptied();
     if (inKeydown() && composing && text.length > 0) {

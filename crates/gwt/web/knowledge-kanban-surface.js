@@ -283,6 +283,12 @@ const ISSUE_STOPPED_MONITOR_STATES = new Set([
 // `asked` is the task's state in the navigation (side-list.js), which knows
 // whom a waiting agent waits for: the person, or nobody ("paused").
 function issueListGroup(entry, work = null, localLive = false, agentStatuses = [], asked = null) {
+  const group = ownIssueListGroup(entry, work, localLive, agentStatuses, asked);
+  // A failure that nothing goes on with any more only stands still.
+  return group === "error" && asked === "stopped" ? "stopped" : group;
+}
+
+function ownIssueListGroup(entry, work, localLive, agentStatuses, asked) {
   const column = issueQueueColumn(entry, work, localLive);
   // A decision about it waits, whatever its agent does meanwhile.
   if (asked === "waiting" && column !== "done") return "needs";
@@ -3624,10 +3630,11 @@ export function createKnowledgeKanbanSurface({
         const fact = key => facts.find(item => item.key === key)?.label;
         const wait = group === "queued" ? queuedIssueWaitReason(entry) : null;
         // The person or the PM stopped it, or its agent goes on by itself.
-        const halted = group === "stopped" && issueStopReason(entry) !== null;
+        const stopReason = issueStopReason(entry);
+        const halted = group === "stopped" && (stopReason !== null || asked === "stopped" && ["needs_human", "launch_failed", "agent_failed"].includes(entry.monitor_state));
         const paused = local && group === "stopped" && asked === "paused" && entry.monitor_state !== "needs_human";
         const stuck = halted || paused ? null : stuckOn(group, entry, work);
-        const why = halted ? stopOf(schedulerModel.read().status, entry.number)?.line || `This task was stopped. “${issueStopReason(entry)}”`
+        const why = halted && stopReason !== null ? stopOf(schedulerModel.read().status, entry.number)?.line || `This task was stopped. “${stopReason}”`
           : paused ? waitInWords(agents.map(target => windowCatalogModel?.read().catalog.waitingDetails?.[target.id]).find(Boolean)) || "It waits to go on."
             : group === "needs" && asked === "waiting" && !entry.human_attention && !(entry.own_checks > 0) && entry.monitor_state !== "needs_human" && !statuses.includes("waiting")
               ? "A question about it waits for your answer." : "";

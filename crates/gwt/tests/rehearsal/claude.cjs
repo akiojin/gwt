@@ -304,12 +304,14 @@ function goOn() {
 }
 
 // ----------------------------------------------------------------------- typing
+// What it was started with comes first, and nothing that is typed gets ahead of it.
+let starting = words.length > 0;
 function submit() {
   const text = typed.trim(); typed = "";
   if (!text) { draw(); return; }
   if (text === "/exit" || text === "/quit") return leave(0);
   log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, text: text.slice(0, 6000) });
-  if (busy) { queue.push(text); draw(); } else void turn(text);
+  if (busy || starting) { queue.push(text); draw(); } else void turn(text);
 }
 async function leave(code) { await hook("SessionEnd", { reason: "prompt_input_exit" }); process.stdout.write("\x1b[?2004l"); process.exit(code); }
 let pasting = false, held = "";
@@ -355,5 +357,5 @@ function input(chunk) {
   const start = await hook("SessionStart", { source: resumed ? "resume" : "startup", model }, resumed ? "resume" : "startup");
   api.context.push(...start.context);
   draw();
-  if (words.length) { log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, first: true, text: words[0].slice(0, 6000) }); await turn(words[0]); }
+  if (words.length) { log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, first: true, text: words[0].slice(0, 6000) }); starting = false; await turn(words[0]); }
 })();

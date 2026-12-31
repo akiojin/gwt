@@ -15,8 +15,8 @@ use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AutonomousIssueRecord, AutonomousPhase, MonitorInboxState, SchedulerAgentStatus,
-    SchedulerInboxItem, SchedulerState,
+    decision_premises::Premises, AutonomousIssueRecord, AutonomousPhase, MonitorInboxState,
+    SchedulerAgentStatus, SchedulerInboxItem, SchedulerState,
 };
 
 /// How long open work may stay the same before its PM looks at it. Each look
@@ -132,12 +132,12 @@ pub fn snapshot_fingerprint(status: &SchedulerAgentStatus) -> String {
 
 /// `inbox` holds the project's Issues as the last scan saw them.
 /// `standing_work` names the open questions of agents and the open concerns
-/// that wait for the PM, `gone` which Issues a waiting question lost.
+/// that wait for the PM, `premises` what became of the questions that wait for the user.
 fn observe(
     project_root: &Path,
     monitor: &SchedulerState,
     inbox: &[SchedulerInboxItem],
-    gone: &BTreeSet<u64>,
+    premises: &Premises,
     standing_work: BTreeSet<String>,
 ) -> Observation {
     // As it is saved, so that what only one process holds is no change.
@@ -157,7 +157,7 @@ fn observe(
         snapshot_fingerprint(&status),
         // A second one is news although the first still waits.
         format!(
-            "{standing_work:?}:{}:{gone:?}",
+            "{standing_work:?}:{}:{premises:?}",
             status.update_drain.is_some()
         ),
     ];
@@ -260,7 +260,7 @@ impl Tick {
         project_root: &Path,
         monitor: &SchedulerState,
         cached: Option<Vec<SchedulerInboxItem>>,
-        gone: &BTreeSet<u64>,
+        premises: &Premises,
         now: &str,
         standing_work: impl FnOnce() -> BTreeSet<String>,
     ) -> Self {
@@ -269,7 +269,7 @@ impl Tick {
                 Some(cached) if monitor.inbox.is_empty() => cached,
                 _ => monitor.inbox_view_at(now),
             };
-            observe(project_root, monitor, &inbox, gone, standing_work())
+            observe(project_root, monitor, &inbox, premises, standing_work())
         };
         Self {
             observation: crate::overall_pm::enabled().then(observe),

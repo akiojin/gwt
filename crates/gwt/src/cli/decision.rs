@@ -90,6 +90,7 @@ pub fn run<E: CliEnv>(
         DecisionCommand::Register(mut registration) => {
             registration.session_id = super::pm::ambient_session_id();
             registration.from_pm = super::pm::caller_is_registered_pm(env.repo_path());
+            registration.ask_for_the_whole = true;
             let outcome = queue::register(&repo, &registration).map_err(failed)?;
             render(
                 out,
@@ -261,7 +262,9 @@ mod tests {
             "question": "Which storage should the queue use?",
             "materials": "Both options pass the existing tests.",
             "options": ["Keep JSON", "Move to SQLite"],
+            "option_effects": ["Nothing changes.", "One file fewer."],
             "recommendation": "Keep JSON",
+            "reason": "The next version waits for it.",
             "against": "One file grows with every decision.",
             "unknowns": "How large it gets in a year.",
         })
@@ -378,13 +381,23 @@ mod tests {
             assert!(error.contains(field), "{field} missing from: {error}");
         }
         let mut no_choices = product("storage");
-        no_choices.as_object_mut().unwrap().remove("options");
+        no_choices["options"] = json!([]);
+        no_choices["option_effects"] = json!([]);
         let error = invoke(&repo, "decision.register", no_choices).unwrap_err();
         assert!(error.contains("options"), "{error}");
         assert_eq!(
             invoke(&repo, "decision.list", json!({})).unwrap()["decisions"],
             json!([])
         );
+
+        // One the user could not understand goes back, and is asked as it is
+        // before it is lost (FR-037).
+        for attempt in ["first", "second"] {
+            let mut thin = product("storage");
+            thin["reason"] = json!("");
+            let error = invoke(&repo, "decision.register", thin).unwrap_err();
+            assert!(error.contains("reason (why"), "{attempt}: {error}");
+        }
 
         // What reaches the user says what speaks against it and what nobody
         // knows yet (FR-031); saying so in words is enough.
@@ -451,7 +464,6 @@ mod tests {
         register_pm(&repo, "pm-a");
         let mut question = product("Release day");
         question.as_object_mut().unwrap().remove("issue");
-        question["option_effects"] = json!(["Nothing changes.", "One file fewer."]);
 
         let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
         let error = invoke(&repo, "decision.register", question.clone()).unwrap_err();
