@@ -368,7 +368,7 @@ impl OpeningChoices {
     }
 
     /// `noes` is [`gwt::project_trust::noes_so_far`] from when Start was pressed.
-    fn save(mut self, project_root: &Path, noes: u64) -> Result<(), String> {
+    fn save(&self, project_root: &Path, noes: u64) -> Result<(), String> {
         self.save_trust(project_root, false, noes)?;
         if self.accounts.is_some() || self.stopped {
             // Saving one makes a record of the project, and only a project
@@ -386,7 +386,7 @@ impl OpeningChoices {
             gwt_git::choose_base_branch(project_root, Some(branch))
                 .map_err(|error| error.to_string())?;
         }
-        if let Some(chosen) = self.accounts.take() {
+        if let Some(chosen) = self.accounts.clone() {
             super::execution_environments::save_opening_accounts(project_root, chosen)?;
         }
         self.save_trust(project_root, true, noes)
@@ -712,7 +712,10 @@ impl AppRuntime {
                 message: "Cloning repository...".to_string(),
             });
             // A copy that is there from a start that failed keeps no yes.
-            if let Ok(there) = gwt_git::derive_github_project_clone_target(&url, &parent) {
+            let take_back = || {
+                let Ok(there) = gwt_git::derive_github_project_clone_target(&url, &parent) else {
+                    return;
+                };
                 let same = gwt_core::repo_hash::detect_repo_identity(&there.workspace_home)
                     .is_some_and(|found| found.hash == gwt_core::repo_hash::compute_repo_hash(&url));
                 if same {
@@ -720,7 +723,8 @@ impl AppRuntime {
                         tracing::warn!(%error, "an earlier answer could not be taken back");
                     }
                 }
-            }
+            };
+            take_back();
             let cloned = gwt_git::clone_project_as_nested_bare(&url, &parent)
                 .map_err(|error| error.to_string())
                 .and_then(|outcome| {
@@ -733,6 +737,10 @@ impl AppRuntime {
                     });
                     Ok(outcome)
                 });
+            if cloned.is_err() {
+                // Another copy may have been made at the same time.
+                take_back();
+            }
             match cloned {
                 Ok(outcome) => proxy.send(UserEvent::CloneProjectDone {
                     client_id: worker_client_id,
@@ -1794,15 +1802,20 @@ mod first_order_tests {
             assert!(choices.save(&root, noes_so_far()).is_err());
             assert!(!gwt::project_trust::is_trusted(&target).unwrap());
         }
-        gwt::project_trust::answer(&target, true, noes_so_far()).unwrap();
+        // A yes from before the last no comes too late.
+        let trusts = |trusted| OpeningChoices {
+            trusts_files: Some(trusted),
+            ..OpeningChoices::default()
+        };
+        let early = noes_so_far();
+        trusts(false).save(&root, early).unwrap();
+        assert!(trusts(true).save(&root, early).is_err());
+        assert!(!gwt::project_trust::is_trusted(&target).unwrap());
+        trusts(true).save(&root, noes_so_far()).unwrap();
         assert!(gwt::project_trust::is_trusted(&target).unwrap());
         std::fs::create_dir_all(root.join("src")).unwrap();
         for (folder, trusted) in [(root.clone(), false), (root.join("src"), true)] {
-            let choices = OpeningChoices {
-                trusts_files: Some(trusted),
-                ..OpeningChoices::default()
-            };
-            choices.save(&folder, noes_so_far()).unwrap();
+            trusts(trusted).save(&folder, noes_so_far()).unwrap();
             assert_eq!(
                 gwt::project_trust::is_trusted(&target).unwrap(),
                 trusted,

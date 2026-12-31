@@ -6,9 +6,13 @@
 //! account is named anywhere before it is used.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, PoisonError,
+    },
 };
 
 use gwt_core::repo_hash::{linked_worktree_roots, repository_common_dir};
@@ -120,33 +124,31 @@ fn leave_mark(folder: &Path) -> io::Result<String> {
 }
 
 /// How often the person said no since gwt started.
-static NOES: Mutex<u64> = Mutex::new(0);
+static NOES: AtomicU64 = AtomicU64::new(0);
 
-fn count_noes() -> MutexGuard<'static, u64> {
-    NOES.lock().unwrap_or_else(PoisonError::into_inner)
-}
+/// Which of them was the last one for each place. Held while an answer is kept.
+static LAST_NO: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 
 /// What [`answer`] is given with a yes, taken when the person presses Start.
 pub fn noes_so_far() -> u64 {
-    *count_noes()
+    NOES.load(Ordering::SeqCst)
 }
 
 /// Keep the person's answer for the repository in `project_root`. A no takes
 /// an earlier yes away, also one that is still on its way: a yes counts only
-/// while no other answer came after `noes`.
+/// while no other answer for the same place came after `noes`.
 pub fn answer(project_root: &Path, trusted: bool, noes: u64) -> io::Result<()> {
-    let mut count = count_noes();
-    if trusted && *count != noes {
-        return Err(io::Error::other("it was answered again. Answer once more"));
-    }
+    let mut last_no = LAST_NO.lock().unwrap_or_else(PoisonError::into_inner);
     if !trusted {
-        *count += 1;
         let Some(place) = place_of(project_root) else {
             return Ok(());
         };
         let before = folder_before_the_layout_changed(&place);
+        let now = NOES.fetch_add(1, Ordering::SeqCst) + 1;
         for place in std::iter::once(place).chain(before) {
-            match fs::remove_file(answer_path(&place)) {
+            let gone = fs::remove_file(answer_path(&place));
+            last_no.insert(place, now);
+            match gone {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
             }
@@ -155,6 +157,11 @@ pub fn answer(project_root: &Path, trusted: bool, noes: u64) -> io::Result<()> {
     }
     let place = own_place(project_root)
         .ok_or_else(|| io::Error::other("this folder is not a Git repository of its own"))?;
+    if last_no.get(&place).is_some_and(|no| *no > noes) {
+        return Err(io::Error::other(
+            "it was answered again. Answer once more",
+        ));
+    }
     let path = answer_path(&place);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
@@ -223,15 +230,8 @@ pub fn asks(folder: &Path, user_home: &Path) -> bool {
 mod tests {
     use super::{answer as answer_after, *};
 
-    /// Other tests answer at the same time, so a yes that they overtook is
-    /// given again.
     fn answer(project_root: &Path, trusted: bool) -> io::Result<()> {
-        loop {
-            match answer_after(project_root, trusted, noes_so_far()) {
-                Err(error) if error.to_string().contains("answered again") => {}
-                done => return done,
-            }
-        }
+        answer_after(project_root, trusted, noes_so_far())
     }
 
     fn git(args: &[&str], cwd: &Path) {
@@ -312,6 +312,13 @@ mod tests {
         assert!(!is_trusted(&work).unwrap(), "from before the layout changed");
         answer(&project, true).unwrap();
         assert!(is_trusted(&work).unwrap());
+        // The way Git writes it with `worktree.useRelativePaths`.
+        fs::write(bare.join("worktrees/work/gitdir"), "../../../work/.git\n").unwrap();
+        assert!(is_trusted(&work).unwrap());
+        // A yes that was on its way when another project got a no.
+        let early = noes_so_far();
+        answer(&root.join("other"), false).unwrap();
+        answer_after(&project, true, early).unwrap();
         // Another repository that is put in the same place later.
         fs::rename(&project, root.join("gone")).unwrap();
         fs::create_dir_all(&project).unwrap();
