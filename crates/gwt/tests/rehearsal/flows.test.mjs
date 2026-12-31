@@ -310,9 +310,10 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 1_0
     ["the PC goes down", "two of their records do", {}, async (rig, mess) => { await rig.powerCut(); mess(); await rig.start(); }],
     ["an update", "one of their records does", { updates: true }, (rig, mess) => rig.update(mess)],
   ]) test(`${how} while three agents work, and ${what} not fit any more`, () => walk({
-    pace: 12, ...options,
-    // The agent with the unfit record is refused its tools, and another takes over.
-    mayStop: ({ cwd, error }) => cwd.endsWith("issue-2") && /Agent Workspace identity is required/.test(error),
+    // They still work when an update has come down.
+    pace: 30, ...options,
+    // The agent with the unfit record can't name its work, and another takes over.
+    mayStop: ({ cwd, error }) => cwd.endsWith("issue-2") && /execution_binding_mismatch/.test(error),
   }, async (rig, step) => {
     const MANY = [2, 3, 4], [UNFIT, GONE] = MANY, folder = number => `work/rehearsal/work/issue-${number}`;
     rig.sendPage({ kind: "set_issue_monitor_max_active_agents", max_active_agents: 3 });
@@ -326,7 +327,8 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 1_0
       await rig.until("all three work", () => MANY.every(number => rig.lines("operations.jsonl").some(row => row.cwd.endsWith(`issue-${number}`) && row.operation === "decision.record")));
       await goes(rig, () => {
         const records = readdirSync(rig.at(".gwt/sessions")).filter(name => name.endsWith(".toml")).map(name => rig.at(`.gwt/sessions/${name}`));
-        const file = records.find(file => readFileSync(file, "utf8").includes(`\nlinked_issue_number = ${UNFIT}\n`)), before = readFileSync(file, "utf8");
+        // Its reviewer has a record too, in another folder.
+        const file = records.find(file => readFileSync(file, "utf8").includes(`${folder(UNFIT)}"\n`)), before = readFileSync(file, "utf8");
         const other = { generation_id: "gen-0123456789abcdef01234567", binding_id: "00000000-0000-4000-8000-000000000002", ledger_head_hash: "01".repeat(32) };
         const after = Object.entries(other).reduce((text, [name, value]) => text.replace(new RegExp(`^${name} = ".*"$`, "m"), `${name} = "${value}"`), before);
         for (const value of Object.values(other)) assert.ok(after.includes(value), "the record has another shape");

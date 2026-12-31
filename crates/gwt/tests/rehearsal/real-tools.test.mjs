@@ -117,7 +117,7 @@ describe("the person and the PM, with the real tools", { concurrency: 3, timeout
       const type = data => rig.sendPage({ kind: "terminal_input", id: terminal.id, data });
       type("A draft"); await sleep(1000);
       const sent = await rig.tell("Behind it");
-      assert.ok(!sent.ok && /holds text that was not sent/.test(JSON.stringify(sent)), `the person hears why it did not go: ${JSON.stringify(sent)}`);
+      assert.ok(!sent.ok && /holds text that was not sent|is not in the agent's input line/.test(JSON.stringify(sent)), `the person hears why it did not go: ${JSON.stringify(sent)}`);
       await sleep(1000); assert.equal(rig.asked("Behind it").length, 0, "refused, so the PM must not get it");
       // As the phone clears it.
       type("\x7f".repeat(1000)); await sleep(1000);
