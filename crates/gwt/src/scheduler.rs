@@ -10256,9 +10256,13 @@ pub fn record_autonomous_question_handoff(
     .map(|_| ())
 }
 
-/// How many Issues behind a full head are read only to see their hold end
-/// (Issue #9883). It bounds what a long queue asks of GitHub.
+/// How many Issues that cannot start are read beside a full head, to see their
+/// hold end (Issue #9883). It bounds what a long queue asks of GitHub.
 const HELD_READ_AHEAD: usize = 4;
+/// How long the same ones are read: some passes of the reader and of the scan.
+const HELD_READ_TURN_SECS: usize = 300;
+/// How long before its retry time an Issue is read: two passes of the reader.
+const HELD_READ_LEAD: time::Duration = time::Duration::minutes(2);
 
 impl SchedulerState {
     fn autonomous_handoff_delivery_target_is_live(
@@ -21622,22 +21626,35 @@ impl SchedulerState {
         // Issue #9883: nor may one that is known not to start before a person,
         // GitHub or the clock ends its hold.
         let (shared, saved_prefs) = (SharedPrefs::new(), SharedPrefs::new());
-        let now = format_rfc3339_utc(gwt_core::timestamp::UtcTimestamp::now());
+        let at = gwt_core::timestamp::UtcTimestamp::now();
+        let now = format_rfc3339_utc(at);
         let (held, mut head): (Vec<u64>, Vec<u64>) = waiting.into_iter().partition(|number| {
             self.agent_schedule_launch_exclusion_in(&shared, *number)
                 .is_some()
                 || saved.saved_start_hold(&saved_prefs, *number, &now)
         });
         head.truncate(free + 1);
-        // A hold that ends on GitHub is seen ending only by reading the Issue.
         // The held ones come last: an unread row ends the choice of a scan.
         let spare = (free + 1).saturating_sub(head.len());
         let (fill, rest) = held.split_at(spare.min(held.len()));
         head.extend(fill);
+        // One whose retry time comes is read before it does. Else the scan that
+        // finds it ready would wait for the next pass of the reader.
+        let soon = format_rfc3339_utc(at + HELD_READ_LEAD);
+        let (ready_soon, resting): (Vec<u64>, Vec<u64>) = rest
+            .iter()
+            .partition(|number| !saved.saved_start_hold(&saved_prefs, **number, &soon));
+        head.extend(ready_soon.into_iter().take(HELD_READ_AHEAD));
+        // Only reading the others shows that GitHub ended their hold, so they
+        // take turns.
+        let turn = usize::try_from(at.timestamp()).unwrap_or(0) / HELD_READ_TURN_SECS;
+        let first = (turn * HELD_READ_AHEAD) % resting.len().max(1);
         head.extend(
-            rest.iter()
-                .filter(|number| saved.hold_ends_on_github(**number))
-                .take(HELD_READ_AHEAD),
+            resting
+                .iter()
+                .cycle()
+                .skip(first)
+                .take(HELD_READ_AHEAD.min(resting.len())),
         );
         crate::issue_cache::MonitorWorkingSetTargets {
             queue,
@@ -21654,20 +21671,14 @@ impl SchedulerState {
             || self
                 .autonomous_record(number)
                 .is_some_and(|record| record.phase == AutonomousPhase::NeedsHuman)
-            || self.hold_ends_on_github(number)
-            || self.incident_holding(number).is_some()
-            || !self.retry_ready_for_saved_profile_in(prefs, number, now)
-    }
-
-    /// Its open pull request, or a check that is due after the merge, keeps
-    /// `number` from starting.
-    fn hold_ends_on_github(&self, number: u64) -> bool {
-        self.open_pr_launch_held(number)
+            || self.open_pr_launch_held(number)
             || (self.autonomous_mode
                 && self
                     .merged_issue_settlements
                     .get(&number)
                     .is_some_and(|settled| recall::delivered_wait(&settled.action).is_some()))
+            || self.incident_holding(number).is_some()
+            || !self.retry_ready_for_saved_profile_in(prefs, number, now)
     }
 
     fn occupied_slot_count(&self) -> usize {
@@ -34509,8 +34520,12 @@ mod tests {
         let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
         let targets = reader.monitor_working_set_targets(&host, &BTreeSet::new());
         assert_eq!(targets.queue, [71, 72, 73, 74, 75]);
-        // One free slot and one spare; 72 is read too, as its hold ends there.
-        assert_eq!(targets.head, [73, 74, 72]);
+        // One free slot and one spare; the held ones are read after them.
+        assert_eq!(targets.head[..2], [73, 74]);
+        assert_eq!(
+            targets.head[2..].iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([&71, &72])
+        );
         assert_eq!(
             targets,
             monitor.monitor_working_set_targets(&host, &BTreeSet::new())
@@ -34521,8 +34536,8 @@ mod tests {
         assert_eq!(
             monitor
                 .working_set_targets_with_holds_of(&reader, &host, &BTreeSet::new())
-                .head,
-            [73, 74, 72],
+                .head[..2],
+            [73, 74],
             "a hold that ended since the head was read does not refuse the starts chosen from it"
         );
         assert_eq!(
@@ -34531,6 +34546,23 @@ mod tests {
                 .head,
             [71, 73, 72]
         );
+
+        // One that waits for its retry time is read before the time comes.
+        let retry_in = |minutes| {
+            format_rfc3339_utc(
+                gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(minutes),
+            )
+        };
+        monitor.terminal_queue_push(&[76, 77, 78, 79, 80, 81], "owner", now);
+        for number in 71..=80 {
+            monitor.autonomous_record_mut(number).retry_not_before = Some(retry_in(30));
+        }
+        monitor.autonomous_record_mut(80).retry_not_before = Some(retry_in(1));
+        let head = monitor
+            .monitor_working_set_targets(&host, &BTreeSet::new())
+            .head;
+        assert_eq!(head[..3], [81, 71, 80], "{head:?}");
+        assert_eq!(head.len(), 3 + HELD_READ_AHEAD, "{head:?}");
     }
 
     #[test]

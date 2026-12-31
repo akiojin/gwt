@@ -19199,7 +19199,10 @@ fn run_pm_session_repair(
     }
     match release_repair_target_of_a_moved_project(invocation_scope, session_id, reason) {
         None => {}
-        Some(Ok(StartupActiveGenerationReapOutcome::Reaped)) => {
+        Some(Ok(
+            StartupActiveGenerationReapOutcome::Reaped
+            | StartupActiveGenerationReapOutcome::Replayed,
+        )) => {
             out.push_str(&format!(
                 "execution: repaired — the project moved and nothing runs Session {session_id}, so its Active generation was released with an audit entry; the Issue can be launched again\n"
             ));
@@ -19207,7 +19210,7 @@ fn run_pm_session_repair(
         }
         Some(Ok(_)) => {
             out.push_str(&format!(
-                "execution: targeted repair refused — the project moved, but Session {session_id} may still be running, is waiting at a usage limit, or was stopped by a person; inspect execution.status for the owner Issue\n"
+                "execution: targeted repair refused — the project moved, but Session {session_id} may still be running, is waiting at a usage limit (close its window to give it up), or was stopped by a person; inspect execution.status for the owner Issue\n"
             ));
             return Ok(2);
         }
