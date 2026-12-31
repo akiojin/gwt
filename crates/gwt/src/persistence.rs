@@ -231,6 +231,10 @@ pub struct RecentProjectEntry {
     /// When it was opened last. Absent on entries from before gwt kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<String>,
+    /// A person took it off the list of closed projects. The entry stays: it
+    /// is how gwt knows that the project's records are still somebody's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off_list: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -925,6 +929,7 @@ pub fn migrate_legacy_workspace_state(
                     kind: fallback_kind,
                     project_key: None,
                     opened_at: None,
+                    off_list: false,
                 }],
             },
             vec![(fallback_project_root.to_path_buf(), workspace)],
@@ -1170,6 +1175,7 @@ mod tests {
                     kind: ProjectKind::Git,
                     project_key: None,
                     opened_at: None,
+                    off_list: false,
                 },
                 RecentProjectEntry {
                     path: dir.path().join("notes"),
@@ -1177,6 +1183,7 @@ mod tests {
                     kind: ProjectKind::NonRepo,
                     project_key: None,
                     opened_at: None,
+                    off_list: false,
                 },
             ],
             tabs: vec![

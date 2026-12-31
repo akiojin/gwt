@@ -12948,6 +12948,10 @@ impl AppRuntime {
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
+            FrontendEvent::SetClosedProjectListed {
+                project_key,
+                listed,
+            } => self.set_closed_project_listed_events(&project_key, listed),
             FrontendEvent::SaveUiTrace { trace } => {
                 self.save_ui_trace_events(None, client_id, trace)
             }
@@ -13444,7 +13448,9 @@ impl AppRuntime {
             }
         }
         match event {
-            FrontendEvent::RefreshOrphanDaemons | FrontendEvent::ReapOrphanDaemon { .. } => {
+            FrontendEvent::RefreshOrphanDaemons
+            | FrontendEvent::ReapOrphanDaemon { .. }
+            | FrontendEvent::SetClosedProjectListed { .. } => {
                 vec![OutboundEvent::reply(
                     client_id,
                     BackendEvent::OrphanDaemonResult {
@@ -15530,6 +15536,7 @@ impl AppRuntime {
         let recent = self
             .recent_projects
             .iter()
+            .filter(|project| !project.off_list)
             .filter_map(|project| {
                 Some(TrayProjectEntry {
                     project_key: self.recent_project_key(&project.path)?.clone(),
@@ -15982,6 +15989,7 @@ impl AppRuntime {
             recent_projects: self
                 .recent_projects
                 .iter()
+                .filter(|project| !project.off_list)
                 .map(|project| gwt::RecentProjectView {
                     path: gwt::home_path::shown(&project.path),
                     title: project.title.clone(),
