@@ -75,6 +75,23 @@ test("a single task that would be folded is shown by its name", () => {
   assert.deepEqual(ids(side.store.read().more), ["other", "shell"]);
 });
 
+// project-per-browser-tab FR-051.
+test("what stopped days ago is not listed, but opens and answers as before", () => {
+  const side = createSideList({ currentKey: A });
+  const past = Array.from({ length: 98 }, (_, index) => task(`old-${index}`, "stopped", { issue_number: index + 100, recent: false, window_id: `tab::${index}` }));
+  side.receive(whole([project(A, "gwt")], [...past, task("rests", "idle", { recent: false }), task("ended", "stopped", { recent: true }), task("asks", "waiting", { recent: true, issue_number: 1 })]));
+  const { tasks, more, counts, own } = side.store.read();
+  assert.deepEqual([ids(tasks), ids(more)], [["asks", "ended"], []]);
+  assert.deepEqual([counts.error, counts.waiting, own.error], [0, 1, 0]);
+  assert.equal(side.stateOf(A, 100), "stopped", "the screen of the task asks for it");
+  assert.equal(side.taskInWindow("tab::3").issue, 103);
+  side.setOpenTask({ issue: 100, lone: null, title: "old-0" });
+  assert.deepEqual(ids(side.store.read().tasks), ["asks", "old-0", "ended"]);
+  side.setOpenTask(null);
+  side.receive(whole([project(A, "gwt")], past));
+  assert.deepEqual([side.store.read().tasks, side.store.read().more, side.store.read().counts.url], [[], [], null]);
+});
+
 // gui-full-refresh FR-009, AC-019.
 test("the open task is marked, and stands in sight even when it is folded or not at work", () => {
   const side = createSideList({ currentKey: A });

@@ -7,6 +7,7 @@
 //! reports are bridged in so no waiting decision is lost.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io,
     path::{Path, PathBuf},
@@ -27,6 +28,7 @@ use crate::{
 const SCHEMA_VERSION: u32 = 1;
 /// How every notice of the queue begins, and the lines one can end with.
 const NOTICE: &str = "[gwt decision queue] ";
+const NOTICE_NOT_AN_ANSWER: &str = "That is no answer: nothing it asked about is allowed by it.";
 const NOTICE_WITHDRAWN_END: &str =
     "Do not wait for it. If you still need an answer, register the decision that is open now.";
 const NOTICE_REOPENED_END: &str = "It waits for the user again. Stop at a safe point, say on the Board what you already did because of it, and wait: the new answer comes here.";
@@ -55,6 +57,18 @@ const SHOWN_WITHDRAWN: usize = 20;
 const SHOWN_ANSWERED: usize = 20;
 /// The target of a card that asks whether a report may be sent in public.
 pub const FEEDBACK_TARGET_PREFIX: &str = "feedback:";
+/// What gwt asked, until v9.187.0, about a report it had written itself and not
+/// sent. Nobody has to decide that; `sync_pm_report_decisions` takes back what
+/// still waits.
+const WITHHELD_REPORT_QUESTION: &str =
+    "A gwt feedback report was withheld instead of sent. What should happen to it?";
+/// The days after which the PM is told that a question about the work still
+/// waits. After the last one it is not told again.
+const OLD_AFTER_DAYS: [i64; 2] = [3, 10];
+const DAY_SECS: i64 = 24 * 60 * 60;
+/// How often in a row an asker writes a question again because it lacks its
+/// reason or effects. One that never reaches the user is worse than that.
+const SENT_BACK_AT_MOST: u32 = 2;
 /// The target of a card that settles a finding of an audit the PM disputes.
 pub const AUDIT_TARGET_PREFIX: &str = "pm-audit:";
 
@@ -293,6 +307,10 @@ pub struct DecisionItem {
     /// (pm-evaluation-and-audit FR-005). The answer stands as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needless_at: Option<UtcTimestamp>,
+    /// How long an old question about the work waits (FR-036). Said when the
+    /// queue is read, never stored.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub asked_days_ago: Option<i64>,
 }
 
 impl DecisionItem {
@@ -411,6 +429,51 @@ impl DecisionItem {
             .map_or(self.created_at, |end| end.reopened_at)
     }
 
+    /// How many days it waits, once it is a question about the work and old.
+    /// An approval, a rule or a finding of an audit never gets old: gwt can
+    /// not tell that it stopped to matter.
+    fn old_for_days(&self, now: UtcTimestamp) -> Option<i64> {
+        let days = now.whole_seconds_since(self.waiting_since()) / DAY_SECS;
+        (self.status == DecisionStatus::Open
+            && self.asks_the_user_about_the_work()
+            && days >= OLD_AFTER_DAYS[0])
+            .then_some(days)
+    }
+
+    /// Names the news for the PM that this question got old, once for each of
+    /// [`OLD_AFTER_DAYS`]. One that the user took up again is theirs to decide,
+    /// whatever its age.
+    pub fn got_old(&self, now: UtcTimestamp) -> Option<String> {
+        let days = self.old_for_days(now)?;
+        let times = OLD_AFTER_DAYS
+            .iter()
+            .filter(|after| days >= **after)
+            .count();
+        self.earlier
+            .iter()
+            .all(|end| end.withdrawal.is_none())
+            .then(|| format!("{}:{times}", self.id))
+    }
+
+    /// Why gwt takes this card back by itself. It never does so to a question
+    /// that offers a choice, and to none that allows a step.
+    fn needs_nobody(&self, now: UtcTimestamp) -> Option<&'static str> {
+        if self.target.starts_with(FEEDBACK_TARGET_PREFIX)
+            && self.question == WITHHELD_REPORT_QUESTION
+        {
+            return Some("gwt had written this report itself and sent nothing, so there is nothing to decide. It stays in Report a gwt bug, under History.");
+        }
+        (self.source_report_id.is_some()
+            && self.options.is_empty()
+            && self.old_for_days(now).is_some())
+        .then_some("The PM said this in a report days ago, and it offers nothing to choose. It stays among the PM's reports.")
+    }
+
+    fn with_its_age(mut self, now: UtcTimestamp) -> Self {
+        self.asked_days_ago = self.old_for_days(now);
+        self
+    }
+
     /// Which news of this card a delivery carries. Every end and every
     /// reopening is news of its own, so none is taken for one already told.
     fn news(&self) -> usize {
@@ -468,6 +531,9 @@ pub struct Registration {
     /// The registered PM asks. Its question may belong to no Issue, and the
     /// answer goes to whichever PM is registered by then (Issue #9174).
     pub from_pm: bool,
+    /// Give it back when the user could not tell why it is asked or what each
+    /// option does (FR-037).
+    pub ask_for_the_whole: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -570,6 +636,15 @@ struct QueueFile {
     next_seq: u64,
     #[serde(default)]
     items: Vec<DecisionItem>,
+    /// By session, the questions it got back in a row.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sent_back: BTreeMap<String, SentBack>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SentBack {
+    times: u32,
+    at: UtcTimestamp,
 }
 
 pub fn queue_path(repo_path: &Path) -> PathBuf {
@@ -708,6 +783,7 @@ fn new_item(
         confirms: None,
         changed: None,
         rule: None,
+        asked_days_ago: None,
     }
 }
 
@@ -780,19 +856,36 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
             }
         }
     }
+    // Without these the user reads a question and cannot tell what it is about.
+    let mut thin = Vec::new();
+    if input.ask_for_the_whole && kind.is_some_and(DecisionKind::reaches_user) {
+        if reason.is_none() {
+            thin.push(
+                "reason (why it has to be decided now, and what waits until it is)".to_string(),
+            );
+        }
+        if option_effects.is_empty() {
+            thin.push(
+                "option_effects (what choosing each option changes, one line per option)"
+                    .to_string(),
+            );
+        }
+    }
     if !missing.is_empty() {
+        missing.append(&mut thin);
         return invalid(format!(
             "decision registration is missing required fields: {}",
             missing.join(", ")
         ));
     }
+    let asker = session_id.clone();
     let kind = kind.expect("validated");
     let waiter = if input.from_pm {
         Waiter::Pm
     } else {
         Waiter::Session { session_id }
     };
-    update(repo_path, |queue| {
+    let registered = update(repo_path, |queue| {
         let key = target_key(&target);
         if let Some(existing) = queue.items.iter_mut().find(|item| {
             item.status == DecisionStatus::Open
@@ -802,12 +895,24 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
         }) {
             let changed = add_waiter(existing, waiter);
             return Ok((
-                RegisterOutcome {
+                Ok(RegisterOutcome {
                     created: false,
                     item: existing.clone(),
-                },
+                }),
                 changed,
             ));
+        }
+        let times = queue.sent_back.get(&asker).map_or(0, |back| back.times);
+        if thin.is_empty() || times >= SENT_BACK_AT_MOST {
+            queue.sent_back.remove(&asker);
+        } else {
+            let now = UtcTimestamp::now();
+            queue
+                .sent_back
+                .retain(|_, back| now.whole_seconds_since(back.at) < DAY_SECS);
+            let times = times + 1;
+            queue.sent_back.insert(asker, SentBack { times, at: now });
+            return Ok((Err(thin), true));
         }
         let mut item = new_item(kind, target, question, materials);
         item.issue = issue;
@@ -820,11 +925,17 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
         item.waiters.push(waiter);
         queue.items.push(item.clone());
         Ok((
-            RegisterOutcome {
+            Ok(RegisterOutcome {
                 created: true,
                 item,
-            },
+            }),
             true,
+        ))
+    })?;
+    registered.or_else(|thin| {
+        invalid(format!(
+            "the user could not tell from this question what it is about, so it was not asked yet. Register it again with: {}. Write what they see on the screen, not names from the code",
+            thin.join(", ")
         ))
     })
 }
@@ -1612,9 +1723,10 @@ pub fn withdraw(
         }
         let item = &mut queue.items[index];
         if item.earlier.iter().any(|end| {
-            end.withdrawal
-                .as_ref()
-                .is_some_and(|before| before.gone == gone && before.subject == subject)
+            end.withdrawal.as_ref().is_some_and(|before| {
+                // A later day is no new reason.
+                before.gone == gone && (before.subject == subject || gone == GonePremise::Expired)
+            })
         }) {
             return invalid(format!(
                 "the user took decision {id} up again after it was withdrawn for this; it waits for their answer"
@@ -1734,6 +1846,7 @@ pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
              Decision {} ({}).\n\
              Question: {}\n\
              Why: {}\n\
+             {NOTICE_NOT_AN_ANSWER}\n\
              {NOTICE_WITHDRAWN_END}",
             withdrawal.gone.text(),
             withdrawal.subject,
@@ -1902,14 +2015,20 @@ fn snapshot_of(queue: &QueueFile, search: &AnswerSearch) -> QueueSnapshot {
         .enumerate()
         .filter(|(_, item)| item.waits_for_user())
         .collect();
-    // Newest first; a deferred decision keeps waiting behind all of them.
+    let now = UtcTimestamp::now();
+    // Newest first; a deferred decision keeps waiting behind all of them, and
+    // an old one behind those.
     fresh.sort_by_key(|(index, item)| {
         (
+            item.old_for_days(now).is_some(),
             item.deferred_seq.unwrap_or(0),
             std::cmp::Reverse((item.waiting_since(), *index)),
         )
     });
-    let items: Vec<DecisionItem> = fresh.into_iter().map(|(_, item)| item.clone()).collect();
+    let items: Vec<DecisionItem> = fresh
+        .into_iter()
+        .map(|(_, item)| item.clone().with_its_age(now))
+        .collect();
     let mut withdrawn: Vec<(UtcTimestamp, &DecisionItem)> = queue
         .items
         .iter()
@@ -1985,11 +2104,13 @@ pub fn list(
     issue: Option<u64>,
     include_closed: bool,
 ) -> Result<Vec<DecisionItem>> {
+    let now = UtcTimestamp::now();
     Ok(read_queue(&queue_path(repo_path))?
         .items
         .into_iter()
         .filter(|item| issue.is_none() || item.issue == issue)
         .filter(|item| include_closed || item.status == DecisionStatus::Open)
+        .map(|item| item.with_its_age(now))
         .collect())
 }
 
@@ -1997,12 +2118,12 @@ pub fn list(
 ///
 /// Idempotent: a report is imported once, keyed by its id. A report whose
 /// event was later resolved, or replaced by a newer revision, withdraws its
-/// still-open queue entry.
+/// still-open queue entry. Also takes back what gwt no longer asks.
 pub fn sync_pm_report_decisions(repo_path: &Path) -> Result<()> {
     let journal = pm_report::load_report_journal(repo_path)?;
     let mut waiting = Vec::new();
     let mut retired = Vec::new();
-    let mut linked = std::collections::BTreeMap::new();
+    let mut linked = BTreeMap::new();
     for receipt in &journal.receipts {
         for decision in &receipt.decisions {
             if let Some(report_id) = &decision.report_id {
@@ -2013,7 +2134,7 @@ pub fn sync_pm_report_decisions(repo_path: &Path) -> Result<()> {
             }
         }
     }
-    let mut latest = std::collections::BTreeMap::new();
+    let mut latest = BTreeMap::new();
     for report in &journal.reports {
         if let Some(event) = linked.get(&report.id) {
             latest.insert(event.clone(), report.id.clone());
@@ -2048,6 +2169,7 @@ pub fn sync_pm_report_decisions(repo_path: &Path) -> Result<()> {
     if waiting.is_empty() && retired.is_empty() && !queue_path(repo_path).exists() {
         return Ok(());
     }
+    let now = UtcTimestamp::now();
     update(repo_path, |queue| {
         let mut changed = false;
         for item in queue.items.iter_mut().filter(|item| {
@@ -2115,6 +2237,19 @@ pub fn sync_pm_report_decisions(repo_path: &Path) -> Result<()> {
             queue.items.push(item);
             changed = true;
         }
+        // One that the user took up again stays, whatever it is.
+        for item in queue
+            .items
+            .iter_mut()
+            .filter(|item| item.status == DecisionStatus::Open && item.earlier.is_empty())
+        {
+            let Some(why) = item.needs_nobody(now) else {
+                continue;
+            };
+            item.withdraw(GonePremise::ReportClosed, item.target.clone(), why.into());
+            item.tell_waiting_sessions();
+            changed = true;
+        }
         Ok(((), changed))
     })
 }
@@ -2139,6 +2274,7 @@ mod tests {
             unknowns: Some("How large it gets in a year.".into()),
             session_id: Some(session.into()),
             from_pm: false,
+            ask_for_the_whole: false,
         }
     }
 
@@ -3175,6 +3311,208 @@ mod tests {
         );
         // The PM closed its own report; it needs no message about that.
         assert!(pending_deliveries(&repo).unwrap().is_empty());
+    }
+
+    /// As if it had been asked that long ago.
+    fn asked_days_ago(repo: &Path, id: &str, days: i64) {
+        let then = UtcTimestamp::now().timestamp() - days * DAY_SECS - 60;
+        update(repo, |queue| {
+            let item = queue.items.iter_mut().find(|item| item.id == id).unwrap();
+            item.created_at = UtcTimestamp::from_unix_seconds(then).unwrap();
+            Ok(((), true))
+        })
+        .unwrap();
+    }
+
+    /// FR-036, AC-026.
+    #[test]
+    fn an_old_question_stands_behind_the_newer_ones_and_is_told_to_the_pm_twice() {
+        let (_home, _guard, repo) = scoped();
+        let ask = |target: &str| {
+            let input = registration(7742, "product", target, "one");
+            register(&repo, &input).unwrap().item.id
+        };
+        let old = ask("asked in November");
+        let deferred = ask("put off");
+        defer(&repo, &deferred).unwrap();
+        let new = ask("asked today");
+        let approval = register_operation_confirmation(
+            &repo,
+            &OperationScope {
+                operation: "project.settings.set".into(),
+                params_sha256: "a".into(),
+            },
+            "{}",
+            "It changes a setting.",
+            None,
+        );
+        let approval = approval.unwrap().id;
+        for id in [&old, &approval] {
+            asked_days_ago(&repo, id, 4);
+        }
+
+        let shown = snapshot(&repo).unwrap();
+        let order: Vec<_> = shown.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(order, [&new, &approval, &deferred, &old]);
+        assert_eq!(shown.waiting_count, 4);
+        let ages: Vec<_> = shown.items.iter().map(|item| item.asked_days_ago).collect();
+        assert_eq!(ages, [None, None, None, Some(4)]);
+        // It is said, never stored.
+        let stored = fs::read_to_string(queue_path(&repo)).unwrap();
+        assert!(!stored.contains("asked_days_ago"), "{stored}");
+
+        let told = |id: &str| -> Option<String> {
+            let items = list(&repo, None, false).unwrap();
+            let item = items.iter().find(|item| item.id == id).unwrap();
+            item.got_old(UtcTimestamp::now())
+        };
+        for (days, times) in [
+            (2, None),
+            (3, Some(1)),
+            (9, Some(1)),
+            (10, Some(2)),
+            (99, Some(2)),
+        ] {
+            asked_days_ago(&repo, &old, days);
+            asked_days_ago(&repo, &approval, days);
+            assert_eq!(told(&old), times.map(|times| format!("{old}:{times}")));
+            assert_eq!(told(&approval), None);
+        }
+
+        // Its time has passed: no answer, and nothing it asked about is allowed.
+        let expire = |subject: &str| {
+            let (gone, by) = (GonePremise::Expired, AnsweredBy::Pm);
+            withdraw(&repo, &old, gone, subject, "That release is out.", by)
+        };
+        expire("v9.187.0").unwrap();
+        let [notice] = &pending_deliveries(&repo).unwrap()[..] else {
+            panic!("the agent that waits is told");
+        };
+        assert!(
+            notice.message.contains("That is no answer"),
+            "{}",
+            notice.message
+        );
+        assert_eq!(notice_length(&notice.message), Some(notice.message.len()));
+        // The user decides it all the same: neither the PM nor its age matters.
+        reopen(&repo, &old).unwrap();
+        expire("v9.188.0").expect_err("a later day is no new reason");
+        update(&repo, |queue| {
+            let item = queue.items.iter_mut().find(|item| item.id == old).unwrap();
+            let then = UtcTimestamp::now().timestamp() - 20 * DAY_SECS;
+            item.earlier[0].reopened_at = UtcTimestamp::from_unix_seconds(then).unwrap();
+            Ok(((), true))
+        })
+        .unwrap();
+        assert_eq!(told(&old), None);
+        let items = snapshot(&repo).unwrap().items;
+        assert_eq!(items.last().unwrap().asked_days_ago, Some(20));
+        answer(&repo, &old, "1. Keep JSON", AnsweredBy::User).unwrap();
+    }
+
+    /// FR-037, AC-027.
+    #[test]
+    fn a_question_nobody_could_understand_goes_back_twice_and_is_then_asked() {
+        let (_home, _guard, repo) = scoped();
+        let thin = |session: &str, target: &str| Registration {
+            reason: None,
+            ask_for_the_whole: true,
+            ..registration(7742, "product", target, session)
+        };
+        let whole = |session: &str, target: &str| Registration {
+            option_effects: vec!["Nothing changes".into(), "It moves".into()],
+            reason: Some("The next version waits for it.".into()),
+            ..thin(session, target)
+        };
+        for session in ["one", "one", "two"] {
+            let refused = register(&repo, &thin(session, "storage")).unwrap_err();
+            let refused = refused.to_string();
+            assert!(refused.contains("reason (why"), "{refused}");
+            assert!(refused.contains("option_effects (what"), "{refused}");
+        }
+        assert_eq!(snapshot(&repo).unwrap().waiting_count, 0);
+        let asked = register(&repo, &thin("one", "storage")).unwrap();
+        assert!(asked.created, "one that never arrives is the worst");
+        // The same question again waits with it, whatever it lacks.
+        assert!(!register(&repo, &thin("two", "storage")).unwrap().created);
+        // Counted in a row: a whole one between them starts anew.
+        register(&repo, &whole("two", "format")).unwrap();
+        register(&repo, &thin("two", "name")).unwrap_err();
+        register(&repo, &thin("two", "name")).unwrap_err();
+        assert!(register(&repo, &thin("two", "name")).unwrap().created);
+        // What the PM closes itself, and gwt's own questions, are not held up.
+        let technical = Registration {
+            kind: Some("technical".into()),
+            ..thin("three", "format")
+        };
+        assert!(register(&repo, &technical).unwrap().created);
+        // One from before this opens and is answered as ever.
+        let before = registration(7742, "product", "older", "four");
+        let before = register(&repo, &before).unwrap().item;
+        assert!(before.option_effects.is_empty());
+        answer(&repo, &before.id, "1. Keep JSON", AnsweredBy::User).unwrap();
+    }
+
+    /// FR-038, AC-028.
+    #[test]
+    fn gwt_takes_back_what_nobody_has_to_decide() {
+        let (_home, _guard, repo) = scoped();
+        let card = |target: &str, question: &str| {
+            register_owner_decision(
+                &repo,
+                &OwnerDecision {
+                    target,
+                    question,
+                    materials: "Nothing was sent.",
+                    options: &["Send", "Keep it"],
+                    reason: "It could not be sent.",
+                },
+                false,
+            )
+            .unwrap()
+            .id
+        };
+        let own = card("feedback:1", WITHHELD_REPORT_QUESTION);
+        let consent = card("feedback:2", "Send this feedback report?");
+        let report = |days: i64, options: &[&str]| {
+            let then = UtcTimestamp::now().timestamp() - days * DAY_SECS - 60;
+            let mut item = new_item(
+                DecisionKind::PmDecision,
+                format!("pm-report:{days}-{}", options.len()),
+                "Waiting for: a machine".into(),
+                String::new(),
+            );
+            item.source_report_id = Some(format!("{days}-{}", options.len()));
+            item.options = options.iter().map(|option| (*option).to_string()).collect();
+            item.created_at = UtcTimestamp::from_unix_seconds(then).unwrap();
+            item.waiters.push(Waiter::Pm);
+            let id = item.id.clone();
+            update(&repo, |queue| {
+                queue.items.push(item);
+                Ok(((), true))
+            })
+            .unwrap();
+            id
+        };
+        let told_long_ago = report(50, &[]);
+        let asked_long_ago = report(50, &["Yes", "No"]);
+        let told_now = report(1, &[]);
+
+        sync_pm_report_decisions(&repo).unwrap();
+        let waits = || {
+            let items = list(&repo, None, false).unwrap().into_iter();
+            items.map(|item| item.id).collect::<Vec<_>>()
+        };
+        assert_eq!(waits(), [&*consent, &*asked_long_ago, &*told_now]);
+        let taken_back = snapshot(&repo).unwrap().withdrawn;
+        assert_eq!(taken_back.len(), 2);
+        assert!(pending_deliveries(&repo).unwrap().is_empty());
+        // What the user takes up again stays.
+        for id in [&own, &told_long_ago] {
+            reopen(&repo, id).unwrap();
+        }
+        sync_pm_report_decisions(&repo).unwrap();
+        assert_eq!(waits().len(), 5);
     }
 
     #[test]

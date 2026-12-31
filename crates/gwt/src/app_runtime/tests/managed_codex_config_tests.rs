@@ -2272,6 +2272,70 @@ fn a_start_by_hand_leaves_an_untrusted_project_to_codex() {
     assert!(register().unwrap().is_some());
 }
 
+/// agent-management FR-258: the Project Manager's own folder is known to Codex
+/// before it starts, also with a second account, and nothing around it is.
+#[test]
+fn the_project_managers_folder_is_known_to_codex_and_nothing_around_it() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let main = temp.path().join("project");
+    init_git_clone_with_origin(&main);
+    let worktree = create_detached_pm_worktree_fixture(&main);
+    let room = worktree.parent().unwrap().join("runtime");
+    let codex_home = temp.path().join("codex");
+    fs::create_dir_all(&codex_home).unwrap();
+    let file = codex_home.join("config.toml");
+    let start = |agent, folder: &Path| {
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(folder)
+            .build();
+        config
+            .env_vars
+            .insert("CODEX_HOME".into(), codex_home.display().to_string());
+        config
+    };
+    let register = |config: &gwt_agent::LaunchConfig| {
+        super::super::trust_pm_room_for_codex(&main, config, Some(temp.path()))
+    };
+
+    let mut docker = start(gwt_agent::AgentId::Codex, &worktree);
+    docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+    for other in [
+        docker,
+        start(gwt_agent::AgentId::Codex, &main),
+        start(gwt_agent::AgentId::Codex, &room),
+        start(gwt_agent::AgentId::ClaudeCode, &worktree),
+    ] {
+        assert!(register(&other).unwrap().is_none());
+    }
+    assert!(!file.exists());
+
+    let pm = start(gwt_agent::AgentId::Codex, &worktree);
+    assert!(!room.exists(), "the first start makes the folder");
+    assert!(register(&pm).unwrap().is_some());
+    let first = fs::read_to_string(&file).unwrap();
+    let known: toml::Value = toml::from_str(&first).unwrap();
+    let known = known["projects"].as_table().unwrap();
+    let name = dunce::canonicalize(&room).unwrap();
+    assert_eq!(known.keys().collect::<Vec<_>>(), [name.to_str().unwrap()]);
+    assert_eq!(
+        known[name.to_str().unwrap()]["trust_level"].as_str(),
+        Some("trusted")
+    );
+    assert!(register(&pm).unwrap().is_some());
+    assert_eq!(fs::read_to_string(&file).unwrap(), first);
+
+    for folder in [&room, room.parent().unwrap(), &main, temp.path()] {
+        let before = format!(
+            "[projects.{}]\ntrust_level = \"untrusted\"\n",
+            toml::Value::from(folder.to_str().unwrap())
+        );
+        fs::write(&file, &before).unwrap();
+        assert!(register(&pm).is_err(), "{}", folder.display());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+}
+
 #[test]
 fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     let temp = tempdir().expect("tempdir");

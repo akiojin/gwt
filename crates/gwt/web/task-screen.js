@@ -22,6 +22,8 @@ function stateOf(task) {
     if (task.asked === "paused") return inWords("stopped", "stopped");
     if (task.asked === "error" && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("error", "error");
   }
+  // Nothing goes on with it any more, whatever it once ended with.
+  if (failure && !working.length && task.asked === "stopped") return { state: "stopped", stateLabel: "Stopped" };
   // gwt gave it up. Until a question is there, the Project Manager looks at it.
   if (failure?.held && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("stopped", "stopped");
   if (working.length) return sessions.length > 1 ? inWords("running", "active") : null;
