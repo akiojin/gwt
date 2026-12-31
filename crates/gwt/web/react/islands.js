@@ -8657,7 +8657,14 @@ function OpenRow({ project, side, actions }) {
   ] });
 }
 function ClosedRow({ project, actions }) {
-  const { gone, opened } = project;
+  const { gone, opened, off } = project;
+  if (off) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__row", "data-off-list": project.key, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-hub__main", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__off", children: [
+      project.name,
+      " is off this list. Its files and records stay. Opening it brings it back."
+    ] }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__screens", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-put-back": "", "aria-label": `Undo: put ${project.name} back on this list`, onClick: () => actions.setListed(project.key, true), children: "Undo" }) })
+  ] });
   return project.key ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__row", "data-project-row": project.key, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__main", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectLink, { project }),
@@ -8666,7 +8673,10 @@ function ClosedRow({ project, actions }) {
         opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "at", children: opened }) : null
       ] }) : null
     ] }),
-    gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__screens", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-find-folder": "", "aria-label": `Open the folder of ${project.name} from where it is now`, onClick: actions.openFolder, children: "Open its folder…" }) }) : null
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-hub__screens", children: [
+      gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-find-folder": "", "aria-label": `Open the folder of ${project.name} from where it is now`, onClick: actions.openFolder, children: "Open its folder…" }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-take-off-list": "", "aria-label": `Take ${project.name} off the list`, onClick: () => actions.setListed(project.key, false), children: "Take off the list" })
+    ] })
   ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__project is-pending", "aria-disabled": "true", children: project.name });
 }
 function OrphanRow({ project, actions }) {

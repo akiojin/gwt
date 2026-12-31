@@ -143,6 +143,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::ProjectMemory { .. } => Reach::Act,
         F::AnswerDecision { .. } | F::DeferDecision { .. } => Reach::Question,
         F::RestartWedgedOwner { .. } | F::RepairProjectRecord { .. } | F::ReapOrphanDaemon { .. }
+        | F::SetClosedProjectListed { .. }
         | F::RestoreWorkspaceStateCopy { .. } | F::OpenProjectDialog | F::SelectCloneProjectParent
         | F::GithubRepositorySearch { .. } | F::FindProjectFolders | F::CloneProjectStart { .. }
         | F::ReopenRecentProject { .. } | F::PreviewCloseProject { .. } | F::ConfirmCloseProject { .. }

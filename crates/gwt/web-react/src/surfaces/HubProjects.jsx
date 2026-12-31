@@ -125,14 +125,21 @@ function OpenRow({ project, side, actions }) {
 // The runtime finds the key of a closed project later; until then it is shown
 // and leads nowhere, because a link must never carry a path.
 function ClosedRow({ project, actions }) {
-  const { gone, opened } = project;
+  const { gone, opened, off } = project;
+  if (off) return <div className="gwt-hub__row" data-off-list={project.key}>
+    <div className="gwt-hub__main"><p className="gwt-hub__off">{project.name} is off this list. Its files and records stay. Opening it brings it back.</p></div>
+    <span className="gwt-hub__screens"><button type="button" className="text-button" data-put-back="" aria-label={`Undo: put ${project.name} back on this list`} onClick={() => actions.setListed(project.key, true)}>Undo</button></span>
+  </div>;
   return project.key ? <div className="gwt-hub__row" data-project-row={project.key}>
     <div className="gwt-hub__main">
       <ProjectLink project={project} />
       {gone || opened ? <p className="gwt-hub__facts">{gone ? <span className="gwt-hub__fact" data-fact="unknown">The project was moved, renamed or deleted</span> : null}
         {opened ? <span className="gwt-hub__fact" data-fact="at">{opened}</span> : null}</p> : null}
     </div>
-    {gone ? <span className="gwt-hub__screens"><button type="button" className="text-button" data-find-folder="" aria-label={`Open the folder of ${project.name} from where it is now`} onClick={actions.openFolder}>Open its folder…</button></span> : null}
+    <span className="gwt-hub__screens">
+      {gone ? <button type="button" className="text-button" data-find-folder="" aria-label={`Open the folder of ${project.name} from where it is now`} onClick={actions.openFolder}>Open its folder…</button> : null}
+      <button type="button" className="text-button" data-take-off-list="" aria-label={`Take ${project.name} off the list`} onClick={() => actions.setListed(project.key, false)}>Take off the list</button>
+    </span>
   </div>
     : <span className="gwt-hub__project is-pending" aria-disabled="true">{project.name}</span>;
 }

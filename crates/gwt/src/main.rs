@@ -2762,6 +2762,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
         event,
         FrontendEvent::RefreshOrphanDaemons
             | FrontendEvent::ReapOrphanDaemon { .. }
+            | FrontendEvent::SetClosedProjectListed { .. }
             | FrontendEvent::LoadHomeConversation { .. }
             | FrontendEvent::HomePmSend { .. }
             | FrontendEvent::HomeMessageMove { .. }
@@ -7961,6 +7962,7 @@ mod tests {
                 kind: ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             })
             .collect();
         assert!(runtime.open_project_path_events(repo.clone()).is_empty());
@@ -10180,6 +10182,7 @@ mod tests {
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
@@ -10187,6 +10190,7 @@ mod tests {
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
         ];
 

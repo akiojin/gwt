@@ -1287,6 +1287,7 @@ impl AppRuntime {
                 kind,
                 project_key: Some(project_key.to_string()),
                 opened_at: Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()),
+                off_list: false,
             },
         );
         self.recent_projects.truncate(RECENT_PROJECTS_KEPT);
@@ -1342,6 +1343,7 @@ impl AppRuntime {
                 kind: gwt::ProjectKind::Git,
                 project_key,
                 opened_at: Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()),
+                off_list: false,
             },
         );
         self.recent_projects.truncate(RECENT_PROJECTS_KEPT);
