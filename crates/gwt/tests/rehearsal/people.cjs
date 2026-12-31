@@ -207,7 +207,7 @@ async function update(api, params) {
 }
 
 async function agent(api, text) {
-  const number = Number(/issue-(\d+)$/.exec(api.cwd)?.[1]);
+  const number = Number(/issue-(\d+)(-\d+)?$/.exec(api.cwd)?.[1]);
   const at = read(api);
   // A new session on the same work names itself again before it goes on.
   if (at.named !== api.session()) {
