@@ -12,10 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - what: before
-            ref: 1fbb30e99662859def22e4b8a62406b952dd6aa9
-          - what: after
-            ref: d16992277837a1b68119284af7d722b17bf8b5d4
+          - what: after-1
+            ref: 417c88d84c69a94b329002fb38955d4ff7a23d06
+          - what: after-2
+            ref: 417c88d84c69a94b329002fb38955d4ff7a23d06
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
