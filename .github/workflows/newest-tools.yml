@@ -48,10 +48,13 @@ jobs:
           python3 crates/gwt/tests/looks/record.py claude "$GWT_REAL_CLAUDE" "$GWT_TOOL_LOOKS"
         timeout-minutes: 10
       - name: Retain the recordings
+        # Above all when a tool draws something new, and its recorder stops.
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: newest-tool-looks
           path: target/newest-tool-looks/
+          if-no-files-found: ignore
           retention-days: 30
       - name: Cache Linux GTK dependency packages
         # Restored only: a run by hand must not add an archive of its own.

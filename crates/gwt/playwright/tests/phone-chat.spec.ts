@@ -42,9 +42,10 @@ test("the talk fits a phone: words on their way, a link, a list, a table and cod
   const fits = async (name: string) => {
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 780 });
-      // What is wider than a phone scrolls in a frame of its own.
+      // Code and tables that are wider than a phone scroll in a frame of their
+      // own. The conversation itself never scrolls sideways.
       const wide = await page.locator("body").evaluate(body => [...body.querySelectorAll("*")].filter(node => {
-        for (let up = node.parentElement; up; up = up.parentElement) if (/auto|scroll/.test(getComputedStyle(up).overflowX)) return false;
+        for (let up = node.parentElement; up; up = up.parentElement) if (up.matches(".drawn :is(pre, table)")) return false;
         return node.getBoundingClientRect().right > innerWidth + 1;
       }).map(node => node.className || node.tagName));
       expect(wide, `${name} stays inside ${width}px`).toEqual([]);

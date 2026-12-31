@@ -17,6 +17,9 @@ import termios
 import tty
 
 ASK = re.compile(rb"\x1b\]1[01];\?(\x07|\x1b\\)")
+# The beginning of one: the rest comes with the next read.
+BEGUN = re.compile(rb"\x1b(\](1([01](;(\?\x1b?)?)?)?)?)?\Z")
+kept = b""
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[1], sys.argv[1:])
@@ -37,7 +40,10 @@ while True:
             said = os.read(fd, 65536)
             if not said:
                 break
-            os.write(1, ASK.sub(b"", said))
+            said = ASK.sub(b"", kept + said)
+            begun = BEGUN.search(said)
+            kept = begun[0] if begun else b""
+            os.write(1, said[:len(said) - len(kept)])
         if 0 in ready:
             keys = os.read(0, 65536)
             if not keys:

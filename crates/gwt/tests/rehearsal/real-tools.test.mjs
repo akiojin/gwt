@@ -27,11 +27,11 @@ async function walk(name, tool, noColors, body) {
   // Codex keeps its helpers out of /tmp.
   const home = mkdtempSync("/var/tmp/gwt-rehearsal-"), at = name => join(home, name), passed = [];
   const model = spawn(process.execPath, [join(here, "model.mjs"), home], { stdio: "inherit" });
-  while (!existsSync(at("model-url"))) await sleep(20);
+  while (!existsSync(at("model-url"))) { assert.equal(model.exitCode, null, "the stand-in for the model ended"); await sleep(20); }
   const url = readFileSync(at("model-url"), "utf8");
   const provider = ['model = "gpt-6-astra"', 'model_provider = "stand_in"', "check_for_update_on_startup = false", "[analytics]", "enabled = false",
     "[model_providers.stand_in]", 'name = "Stand-in"', `base_url = "${url}/v1"`, 'wire_api = "responses"', "requires_openai_auth = false", ""].join("\n");
-  const rig = await open({ home, codex: () => provider });
+  const rig = await open({ home, codex: () => provider }).catch(error => { model.kill(); throw error; });
   const script = (name, body) => writeFileSync(at(`bin/${name}`), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   // Who is signed in is the one thing that the real ones can't say here.
   script("claude", `export ANTHROPIC_BASE_URL='${url}' CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 IS_SANDBOX=1\n[ "$1" = auth ] && exec '${process.execPath}' '${at("parts/claude.cjs")}' "$@"\nexec '${TOOLS.claude}' "$@"`);

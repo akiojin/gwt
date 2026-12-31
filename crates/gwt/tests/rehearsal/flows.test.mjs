@@ -354,12 +354,18 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 1_0
       await rig.tell("Please make it say goodbye in three ways.");
       await rig.until("the tasks are on GitHub", async () => (await rig.github()).issues.length === 4, 60_000, 1000);
     });
-    const closed = async number => (await rig.github()).issues.find(issue => issue.number === number).state === "CLOSED";
+    // Whether a task is merged is read after who started, so a start just after
+    // the merge is never taken for an early one.
+    const closed = async (place, number) => {
+      const early = MANY.slice(place + 1).flatMap(starts), { issues, pulls } = await rig.github();
+      if (pulls.filter(pull => pull.mergedAt).length <= place) assert.deepEqual(early, [], "one at a time");
+      return issues.find(issue => issue.number === number).state === "CLOSED";
+    };
     for (const [place, number] of MANY.entries()) await step(`task ${number} starts, asks and is merged`, async () => {
       const question = await rig.until("its agent asks", async () => (await rig.homePage()).decisions.find(row => row.issue === number), 240_000, 1500);
-      assert.deepEqual(MANY.slice(place + 1).flatMap(starts), [], "one at a time");
+      assert.equal(await closed(place, number), false);
       rig.answer(question);
-      await rig.until("it is closed", () => closed(number), 240_000, 2000);
+      await rig.until("it is closed", () => closed(place, number), 240_000, 500);
     });
     await step("what stood in the way is still there", () => assert.equal(readFileSync(theirs, "utf8"), "not of gwt"));
   }));

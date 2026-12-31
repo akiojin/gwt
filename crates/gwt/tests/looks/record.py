@@ -242,6 +242,8 @@ def main():
     tool, binary, out = sys.argv[1], sys.argv[2], Path(sys.argv[3])
     if PLACE.exists() and not (PLACE / "project").exists():
         sys.exit(f"{PLACE} is not from this script")
+    # It is started in another folder.
+    binary = os.path.abspath(shutil.which(binary) or binary)
     version = re.search(r"\d+\.\d+\.\d+", subprocess.run([binary, "--version"], capture_output=True, text=True, check=True).stdout)[0]
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -263,7 +265,9 @@ def main():
             else:
                 mark = QUESTIONS[tool, name] if state == "question" else MARKS[tool].get(state)
             if mark and not own.drew(mark, since):
-                sys.exit(f"{tool} {version}, {name} / {state}: it does not show {mark!r}. Look at it, and change this script.")
+                screen = out / f"{tool}-{version}.stopped"
+                screen.write_bytes(own.said)
+                sys.exit(f"{tool} {version}, {name} / {state}: it does not show {mark!r}. Look at it in {screen}, and change this script.")
             states[state] = len(own.said)
             if state == "limit":
                 clock = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
