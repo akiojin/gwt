@@ -17294,7 +17294,7 @@ function Rule({ scope, item, state, phone, actions }) {
     import_SettingsRow.SettingsRow,
     {
       title: item.text,
-      help: item.in_settings ? import_say.say`Added ${day(item.added_at)}` : import_say.say`You approved it on ${day(item.added_at)}`,
+      help: item.in_settings ? import_say.say`Added ${day(item.added_at)}##date` : import_say.say`You approved it on ${day(item.added_at)}`,
       "data-rule-id": item.id,
       details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RuleMark.RuleStops, { words: (item.stops ?? []).map((stop) => (0, import_say.said)(stop.words)) }),
       children: phone ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -18932,7 +18932,7 @@ const LONGEST = 1e3;
 const day = (value) => new Date(value).toLocaleDateString(import_say.locale, { month: "short", day: "numeric" });
 const numbers = (issues) => issues.map((issue) => `#${issue}`).join(", ");
 function source(scope, item) {
-  if (item.in_settings) return import_say.say`Added ${day(item.added_at)}`;
+  if (item.in_settings) return import_say.say`Added ${day(item.added_at)}##date`;
   return scope === "overall_pm" ? import_say.say`Said to the overall PM on ${day(item.added_at)}` : import_say.say`Said to the PM on ${day(item.added_at)}`;
 }
 function Instruction({ scope, item, busy, phone, actions }) {

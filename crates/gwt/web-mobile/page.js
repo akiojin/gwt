@@ -344,7 +344,7 @@ const TROUBLES = {
 };
 
 /// When the person added it, which tells computers of one name apart.
-const addedAt = ({ expiresAt }) => say`Added ${timeLabel(expiresAt * 1000 - PAIRED_MS)}`;
+const addedAt = ({ expiresAt }) => say`Added ${timeLabel(expiresAt * 1000 - PAIRED_MS)}##date`;
 const hasTwin = computer => computers.some(other => nameOf(other) === nameOf(computer) && !sameComputer(other, computer));
 
 const needYou = count => count > 0 && (count === 1 ? say`1 needs you` : say`${count > 99 ? "99+" : count} need you`);

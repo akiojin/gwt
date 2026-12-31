@@ -14,7 +14,7 @@ const day = value => new Date(value).toLocaleDateString(locale, { month: "short"
 const numbers = issues => issues.map(issue => `#${issue}`).join(", ");
 
 function source(scope, item) {
-  if (item.in_settings) return say`Added ${day(item.added_at)}`;
+  if (item.in_settings) return say`Added ${day(item.added_at)}##date`;
   return scope === "overall_pm" ? say`Said to the overall PM on ${day(item.added_at)}` : say`Said to the PM on ${day(item.added_at)}`;
 }
 

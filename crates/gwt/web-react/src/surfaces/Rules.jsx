@@ -69,7 +69,7 @@ function Rule({ scope, item, state, phone, actions }) {
     <RuleForm kind={item.rule} text={item.text} stops={item.stops} label={say`Change: ${item.text}`} submit={{ label: say`Save`, busy: say`Saving…` }}
       busy={busy} onCancel={() => setChanging(false)} onSubmit={change => { save(); actions.changeRule(scope, item.id, change); }} />
   </div>;
-  return <SettingsRow title={item.text} help={item.in_settings ? say`Added ${day(item.added_at)}` : say`You approved it on ${day(item.added_at)}`} data-rule-id={item.id}
+  return <SettingsRow title={item.text} help={item.in_settings ? say`Added ${day(item.added_at)}##date` : say`You approved it on ${day(item.added_at)}`} data-rule-id={item.id}
     details={<RuleStops words={(item.stops ?? []).map(stop => said(stop.words))} />}>
     {phone ? null : <>
       <button type="button" className="text-button" disabled={busy} aria-label={say`Change: ${item.text}`} onClick={() => setChanging(true)}>{say`Change`}</button>

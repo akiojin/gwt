@@ -607,7 +607,7 @@ function remoteStartWorkItems(branches, existingWorkspaces) {
 
 function executionDiagnosisLabel(value) {
   const text = compactText(value).replaceAll("_", " ");
-  return text ? `${text[0].toUpperCase()}${text.slice(1)}` : "";
+  return text ? said(`${text[0].toUpperCase()}${text.slice(1)}`) : "";
 }
 
 function boardDiagnosticRefs(workspace) {

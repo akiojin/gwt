@@ -191,6 +191,7 @@ globalThis.gwtWords = { lang: "ja", words: {
   "Added #{0} to “{1}”.": "#{0} を「{1}」に追加しました。",
   "Added #{0}.": "#{0} を追加しました。",
   "Added {0}": "{0}を追加しました",
+  "Added {0}##date": "{0}に追加",
   "Adding the task…": "タスクを追加しています…",
   "Adding up the tokens…": "トークンを合計しています…",
   "Adding…": "追加しています…",
