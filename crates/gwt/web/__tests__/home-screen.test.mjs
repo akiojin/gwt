@@ -151,11 +151,36 @@ test("a question that waited since before this page is told once it is taken bac
   assert.equal(home.document.querySelector("[data-home-decide]"), null);
 });
 
-test("without the overall PM, Home tells what was taken back today", async () => {
+// project-per-browser-tab FR-052.
+test("without the overall PM, Home tells what was taken back lately, unless it was an old question", async () => {
   const home = fixture();
-  const gone = (id, minutes) => decision(id, `Question ${id}?`, { withdrawal: { gone: "expired", subject: "Friday", reason: "Too late.", withdrawn_at: at(minutes) } });
-  await home.load([{ ...projectView(ALPHA, "Alpha", [], []), withdrawn: [gone("new", 5), gone("old", 3000)] }], null);
+  const gone = (id, minutes, extra) => decision(id, `Question ${id}?`, { created_at: at(minutes + 60), ...extra, withdrawal: { gone: "expired", subject: "Friday", reason: "Too late.", withdrawn_at: at(minutes) } });
+  await home.load([{ ...projectView(ALPHA, "Alpha", [], []), withdrawn: [gone("new", 5), gone("old", 5000), gone("asked-long-ago", 5, { created_at: at(70_000) })] }], null);
   assert.deepEqual([...home.document.querySelectorAll("[data-home-withdrawn]")].map(node => node.dataset.homeWithdrawn), [`${ALPHA}:new`]);
+});
+
+// pm-conversation-home FR-071.
+test("on Home each project tells its own newest beginning, and none from before the messages read", async () => {
+  const home = fixture();
+  const began = (...minutes) => minutes.map(ago => ({ at: at(ago), reason: `${ago} minutes ago` }));
+  const talk = (key, title, messages, minutes, hasOlder = false) => {
+    const project = projectView(key, title, [], messages);
+    return { ...project, conversation: { ...project.conversation, has_older: hasOlder }, new_conversations: began(...minutes) };
+  };
+  const said = { id: "m-1", role: "assistant", text: "I am here", timestamp: at(100) };
+  await home.load([talk(ALPHA, "Alpha", [said], [200, 40, 20], true), talk(BETA, "Beta", [], [50, 30])], null);
+  const lines = [...home.document.querySelectorAll('[data-chat-notice="new-conversation"]')].map(node => node.textContent.match(/\d+ minutes ago/)[0]);
+  assert.deepEqual(lines, ["30 minutes ago", "20 minutes ago"]);
+});
+
+// project-per-browser-tab FR-052.
+test("the chat of Home does not bring back what was answered days ago", async () => {
+  const home = fixture();
+  const answered = (id, minutes) => ({ id, issue: null, question: `Question ${id}?`, answer: { text: "1. Yes", by: "user", answered_at: at(minutes) } });
+  await home.load([{ ...projectView(ALPHA, "Alpha"), answered: [answered("new", 5), answered("old", 5000)] }], overall([owner("m-1", 2, "Go on")]));
+  const text = home.$(".gwt-home__timeline").textContent;
+  assert.match(text, /Question new\?/);
+  assert.doesNotMatch(text, /Question old\?/);
 });
 
 test("AC-035: a project whose decisions cannot be read is named in the chat, never counted as none", async () => {
