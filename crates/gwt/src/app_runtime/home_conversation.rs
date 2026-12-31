@@ -563,7 +563,7 @@ impl AppRuntime {
         let text = text.to_owned();
         match self.blocking_tasks.try_spawn(move || {
             let staged = stage_home_attachments(&worktree, &uploads, &text, &attachments);
-            match staged.and_then(|prompt| still_from(from.as_ref(), prompt)) {
+            match staged.and_then(|staged| still_from(from.as_ref(), staged)) {
                 Ok(prompt) => proxy.send(UserEvent::HomeAttachmentsReady {
                     operation: Box::new(operation),
                     request_id,
@@ -629,11 +629,40 @@ pub(super) fn home_send_refusal(
 /// nothing of it any more.
 fn still_from(
     from: Option<&gwt::overall_pm::delivery::FromPhone>,
-    prompt: String,
+    staged: StagedMessage,
 ) -> Result<String, String> {
     match from {
-        Some(phone) if !(phone.still_allowed)() => Err("This phone may not send any more.".into()),
-        _ => Ok(prompt),
+        Some(phone) if !(phone.still_allowed)() => {
+            staged.discard();
+            Err("This phone may not send any more.".into())
+        }
+        _ => Ok(staged.prompt),
+    }
+}
+
+/// A message whose files are where its agent can read them.
+pub(super) struct StagedMessage {
+    pub(super) prompt: String,
+    files: Vec<PathBuf>,
+}
+
+impl StagedMessage {
+    pub(super) fn words(prompt: String) -> Self {
+        Self {
+            prompt,
+            files: Vec::new(),
+        }
+    }
+
+    /// Nobody gets the message, so its files do not stay either.
+    pub(super) fn discard(&self) {
+        remove_all(&self.files);
+    }
+}
+
+fn remove_all(files: &[PathBuf]) {
+    for file in files {
+        let _ = std::fs::remove_file(file);
     }
 }
 
@@ -642,15 +671,17 @@ pub(super) fn stage_home_attachments(
     uploads: &crate::attachment_upload::AttachmentUploadStore,
     text: &str,
     files: &[gwt::FileAttachment],
-) -> Result<String, String> {
-    let paths = store_home_attachments(worktree, uploads, files)?
+) -> Result<StagedMessage, String> {
+    let (stored, paths): (Vec<_>, Vec<_>) = store_home_attachments(worktree, uploads, files)?
         .into_iter()
-        .map(|(_, agent_path)| agent_path)
-        .collect::<Vec<_>>();
+        .unzip();
     let files = super::attachments::format_file_attachment_prompt(&paths);
-    Ok(match text.trim_end_matches('\r') {
-        "" => format!("{files}\r"),
-        text => format!("{text}\n\n{files}\r"),
+    Ok(StagedMessage {
+        prompt: match text.trim_end_matches('\r') {
+            "" => format!("{files}\r"),
+            text => format!("{text}\n\n{files}\r"),
+        },
+        files: stored.into_iter().flatten().collect(),
     })
 }
 
@@ -689,7 +720,7 @@ pub(super) fn store_uploaded_files(
         .collect::<Result<Vec<_>, _>>()?;
     let mut paths = Vec::with_capacity(files.len());
     for (file, token) in files.iter().zip(tokens) {
-        let prepared = prepare_file_attachment(
+        let kept = prepare_file_attachment(
             worktree,
             "",
             runtime_target,
@@ -698,10 +729,18 @@ pub(super) fn store_uploaded_files(
             gwt::protocol::ContentLimits::default(),
             uploads,
         )
-        .map_err(|error| error.to_string())?;
-        save_file_attachment_with_progress(&prepared, |_, _| {})
-            .map_err(|error| error.to_string())?;
-        paths.push((prepared.storage_path, prepared.agent_path));
+        .and_then(|prepared| {
+            save_file_attachment_with_progress(&prepared, |_, _| {})?;
+            Ok(prepared)
+        });
+        match kept {
+            Ok(prepared) => paths.push((prepared.storage_path, prepared.agent_path)),
+            Err(error) => {
+                let before: Vec<_> = paths.into_iter().filter_map(|(path, _)| path).collect();
+                remove_all(&before);
+                return Err(error.to_string());
+            }
+        }
     }
     Ok(paths)
 }
@@ -716,9 +755,18 @@ mod tests {
             device_id: "phone".into(),
             still_allowed: Box::new(move || allowed),
         };
-        assert!(still_from(Some(&from(true)), "Look".into()).is_ok());
-        assert!(still_from(None, "Look".into()).is_ok(), "the computer");
-        assert!(still_from(Some(&from(false)), "Look".into()).is_err());
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("shot.png");
+        std::fs::write(&file, b"shot").unwrap();
+        let staged = || StagedMessage {
+            prompt: "Look".into(),
+            files: vec![file.clone()],
+        };
+        assert!(still_from(Some(&from(true)), staged()).is_ok());
+        assert!(still_from(None, staged()).is_ok(), "the computer");
+        assert!(file.exists());
+        assert!(still_from(Some(&from(false)), staged()).is_err());
+        assert!(!file.exists(), "nor do they stay");
     }
 
     /// The PM works in `pm/runtime`, so what it is told must open from there.
@@ -787,6 +835,7 @@ mod tests {
         };
         let prompt =
             stage_home_attachments(temp.path(), &uploads, "Please review\r", &[file]).unwrap();
+        let prompt = prompt.prompt;
         let path = prompt
             .strip_prefix("Please review\n\nFile: ")
             .unwrap()

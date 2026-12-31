@@ -30,6 +30,7 @@ export class Uploads {
 
   /// The computer is there, over a new connection.
   follows(send) {
+    if (this.send) this.ended(this.send);
     this.send = send;
     this.forPm = false;
     this.next();
