@@ -130,26 +130,55 @@ impl Drop for WaitingOutput {
 /// reported at once.
 const OUTPUT_REPORT_INTERVAL: Duration = Duration::from_millis(150);
 
-/// The same, after a report in which no more than one row read differently: a
-/// status line that counts or shimmers. That is most of what an agent at work
-/// prints, and every report costs the owner and the GUI a whole screen.
-const REDRAW_REPORT_INTERVAL: Duration = Duration::from_millis(300);
+/// The same, after a report in which no more than one row read differently.
+const REDRAW_LOOK_INTERVAL: Duration = Duration::from_millis(300);
 
-/// The least time from the report of `screen` to the next one.
-fn report_interval(before: &str, screen: &str) -> Duration {
-    let (mut before, mut rows) = (before.lines(), screen.lines());
-    let mut changed = 0;
-    loop {
-        match (before.next(), rows.next()) {
-            (None, None) => return REDRAW_REPORT_INTERVAL,
+/// The least time between two reports while still only that row moves: a status
+/// line that counts or shimmers. That is most of what an agent at work prints,
+/// and every report costs the owner and the GUI a whole screen (Issue #8121).
+/// Anything else is reported as soon as [`REDRAW_LOOK_INTERVAL`] is over.
+const REDRAW_REPORT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// The rows that read differently between two screens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChangedRows {
+    /// Colors at most.
+    None,
+    One(usize),
+    More,
+}
+
+impl ChangedRows {
+    fn between(before: &str, screen: &str) -> Self {
+        let (mut before, mut rows) = (before.lines(), screen.lines());
+        let mut changed = Self::None;
+        for row in 0.. {
+            let (before, now) = (before.next(), rows.next());
+            if before.is_none() && now.is_none() {
+                break;
+            }
             // The text ends at the last row that is not blank.
-            (before, row) => {
-                changed += usize::from(before.unwrap_or_default() != row.unwrap_or_default());
+            if before.unwrap_or_default() != now.unwrap_or_default() {
+                if changed != Self::None {
+                    return Self::More;
+                }
+                changed = Self::One(row);
             }
         }
-        if changed > 1 {
-            return OUTPUT_REPORT_INTERVAL;
+        changed
+    }
+
+    /// The least time from a report with these changes to the next one.
+    fn interval(self) -> Duration {
+        match self {
+            Self::None | Self::One(_) => REDRAW_LOOK_INTERVAL,
+            Self::More => OUTPUT_REPORT_INTERVAL,
         }
+    }
+
+    /// Whether nothing moved but what the report before was about already.
+    fn only_goes_on(self, reported: Self) -> bool {
+        self == Self::None || (matches!(self, Self::One(_)) && self == reported)
     }
 }
 
@@ -204,8 +233,9 @@ impl OutputHandoff {
         }
     }
 
-    /// Wait until held output is due. `false` once nothing follows.
-    fn wait_until_due(&self, reported: Option<Instant>, interval: Duration) -> bool {
+    /// Wait until held output is due, and say whether it is `pressing`, so that
+    /// no longer interval may keep it. `None` once nothing follows.
+    fn wait_until_due(&self, reported: Option<Instant>, interval: Duration) -> Option<bool> {
         let mut state = self.state();
         while !state.held && !state.ended {
             state = self
@@ -226,9 +256,13 @@ impl OutputHandoff {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         // Output that is parsed from here on sets `held` again.
-        let held = std::mem::take(&mut state.held);
-        state.urgent = false;
-        held
+        let pressing = std::mem::take(&mut state.urgent) || state.full || state.ended;
+        std::mem::take(&mut state.held).then_some(pressing)
+    }
+
+    /// The held output was looked at and stays for a later report.
+    fn keep(&self) {
+        self.state().held = true;
     }
 
     fn taken(&self) {
@@ -252,7 +286,7 @@ impl Drop for EndOfOutput {
 /// Parse PTY output and report it with its snapshot stream position.
 ///
 /// Every read is parsed, and a terminal query answered, as soon as it arrives.
-/// The reports are bounded to one each [`report_interval`].
+/// The reports are bounded to one each [`ChangedRows::interval`].
 pub fn spawn_output_thread(
     id: String,
     incarnation: u64,
@@ -295,8 +329,18 @@ pub fn spawn_output_thread(
             })
         };
         let (mut reported, mut interval) = (None, OUTPUT_REPORT_INTERVAL);
-        let mut shown = String::new();
-        while handoff.wait_until_due(reported, interval) {
+        let (mut shown, mut changed) = (String::new(), ChangedRows::More);
+        while let Some(pressing) = handoff.wait_until_due(reported, interval) {
+            if !pressing && interval == REDRAW_LOOK_INTERVAL {
+                let screen = pane.lock().map(|pane| pane.screen().contents());
+                if screen
+                    .is_ok_and(|screen| ChangedRows::between(&shown, &screen).only_goes_on(changed))
+                {
+                    interval = REDRAW_REPORT_INTERVAL;
+                    handoff.keep();
+                    continue;
+                }
+            }
             // Every part carries the screen after the last one: nobody reads
             // the busy pane again, and the parts can still join on their way.
             let held = pane.lock().ok().and_then(|mut pane| {
@@ -310,7 +354,8 @@ pub fn spawn_output_thread(
                 continue;
             };
             reported = Some(Instant::now());
-            interval = report_interval(&shown, &screen);
+            changed = ChangedRows::between(&shown, &screen);
+            interval = changed.interval();
             shown.clone_from(&screen);
             let screen_seq = parts.last().map_or(0, |(seq, _)| *seq);
             for (seq, data) in parts {
@@ -540,8 +585,8 @@ mod tests {
     use gwt_terminal::Pane;
 
     use super::{
-        report_interval, spawn_output_thread, spawn_status_thread, OutputHandoff, OutputWaiting,
-        PaneRuntimeEvent, OUTPUT_REPORT_INTERVAL, REDRAW_REPORT_INTERVAL,
+        spawn_output_thread, spawn_status_thread, ChangedRows, OutputHandoff, OutputWaiting,
+        PaneRuntimeEvent, OUTPUT_REPORT_INTERVAL, REDRAW_LOOK_INTERVAL, REDRAW_REPORT_INTERVAL,
     };
 
     #[test]
@@ -613,17 +658,21 @@ mod tests {
         // test-hygiene: allow-wall-clock-deadline A moment in the past, which nothing waits for.
         let long_ago = || Instant::now().checked_sub(OUTPUT_REPORT_INTERVAL);
         handoff.note(false, false);
-        assert!(handoff.wait_until_due(None, OUTPUT_REPORT_INTERVAL));
+        let due = |reported| handoff.wait_until_due(reported, OUTPUT_REPORT_INTERVAL);
+        assert_eq!(due(None), Some(false));
         handoff.note(false, false);
-        assert!(handoff.wait_until_due(long_ago(), OUTPUT_REPORT_INTERVAL));
+        assert_eq!(due(long_ago()), Some(false));
+        // What was looked at only is still there.
+        handoff.keep();
+        assert_eq!(due(long_ago()), Some(false));
         // Neither of these waits: a report that is due an hour from now would.
         // test-hygiene: allow-wall-clock-deadline A wait until then would hang the test instead of passing late.
         let in_an_hour = Instant::now() + Duration::from_secs(3600);
         handoff.note(true, false);
-        assert!(handoff.wait_until_due(Some(in_an_hour), OUTPUT_REPORT_INTERVAL));
+        assert_eq!(due(Some(in_an_hour)), Some(true));
         std::thread::scope(|scope| {
             let parser = scope.spawn(|| handoff.note(false, true));
-            assert!(handoff.wait_until_due(Some(in_an_hour), OUTPUT_REPORT_INTERVAL));
+            assert_eq!(due(Some(in_an_hour)), Some(true));
             assert!(!parser.is_finished());
             handoff.taken();
             parser.join().unwrap();
@@ -631,8 +680,8 @@ mod tests {
         // What is still held at the end is reported before the end is.
         handoff.note(false, false);
         handoff.state().ended = true;
-        assert!(handoff.wait_until_due(Some(in_an_hour), OUTPUT_REPORT_INTERVAL));
-        assert!(!handoff.wait_until_due(None, OUTPUT_REPORT_INTERVAL));
+        assert_eq!(due(Some(in_an_hour)), Some(true));
+        assert_eq!(due(None), None);
     }
 
     /// Only a status line that counts or shimmers waits for the longer interval.
@@ -640,30 +689,88 @@ mod tests {
     #[test]
     fn a_report_that_changed_one_row_leaves_more_time_to_the_next() {
         let at_work = "first\nsecond\n\nWorking (12s)";
-        for one_row in [
-            at_work,
-            "first\nsecond\n\nWorking (13s)",
-            "first\nsecond\n\nWorking (12s)\none more row",
-            "first\nsecond\n",
+        for (screen, changed) in [
+            (at_work, ChangedRows::None),
+            ("first\nsecond\n\nWorking (13s)", ChangedRows::One(3)),
+            (
+                "first\nsecond\n\nWorking (12s)\none more row",
+                ChangedRows::One(4),
+            ),
+            ("first\nsecond\n", ChangedRows::One(3)),
+            ("", ChangedRows::More),
+            ("second\nthird\n\nWorking (12s)", ChangedRows::More),
+            (
+                "first\nsecond\n\nAllow this command?\n1. Yes",
+                ChangedRows::More,
+            ),
         ] {
-            assert_eq!(
-                report_interval(at_work, one_row),
-                REDRAW_REPORT_INTERVAL,
-                "{one_row}"
-            );
+            assert_eq!(ChangedRows::between(at_work, screen), changed, "{screen}");
         }
-        for more in [
-            "",
-            "second\nthird\n\nWorking (12s)",
-            "first\nsecond\n\nAllow this command?\n1. Yes",
-        ] {
-            assert_eq!(
-                report_interval(at_work, more),
-                OUTPUT_REPORT_INTERVAL,
-                "{more}"
-            );
+        assert_eq!(ChangedRows::None.interval(), REDRAW_LOOK_INTERVAL);
+        assert_eq!(ChangedRows::One(3).interval(), REDRAW_LOOK_INTERVAL);
+        assert_eq!(ChangedRows::More.interval(), OUTPUT_REPORT_INTERVAL);
+
+        // The row that moved before may wait longer. A row of text may not.
+        let working = ChangedRows::One(3);
+        assert!(ChangedRows::None.only_goes_on(ChangedRows::More));
+        assert!(working.only_goes_on(working));
+        assert!(!working.only_goes_on(ChangedRows::None));
+        assert!(!ChangedRows::One(4).only_goes_on(working));
+        assert!(!ChangedRows::More.only_goes_on(ChangedRows::More));
+        assert!(OUTPUT_REPORT_INTERVAL < REDRAW_LOOK_INTERVAL);
+        assert!(REDRAW_LOOK_INTERVAL < REDRAW_REPORT_INTERVAL);
+    }
+
+    /// A status line that keeps moving is reported at the longer interval, and
+    /// a line of text beside it doesn't wait for that.
+    #[cfg(unix)]
+    #[test]
+    fn text_beside_a_moving_status_line_does_not_wait_for_it() {
+        let script = "tick() { i=0; while [ $i -lt 300 ]; do printf \"\\r%s\" $i; sleep 0.01; \
+                      i=$((i+1)); done; }; tick; printf '\\n\\ntext\\033[2A'; tick";
+        let pane = Arc::new(Mutex::new(
+            Pane::new(
+                "status".into(),
+                "/bin/sh".into(),
+                vec!["-c".into(), script.into()],
+                80,
+                24,
+                HashMap::new(),
+                None,
+            )
+            .unwrap(),
+        ));
+        let (sender, receiver) = mpsc::channel();
+        let output = spawn_output_thread(
+            "status".into(),
+            1,
+            pane,
+            Arc::new(AtomicBool::new(true)),
+            move |event| {
+                let _ = sender.send((Instant::now(), event));
+            },
+        );
+        let mut at = Vec::new();
+        while let Ok((when, event)) = receiver.recv() {
+            if let PaneRuntimeEvent::Output {
+                seq,
+                screen: Some(screen),
+                screen_seq,
+                ..
+            } = event
+            {
+                if screen_seq == seq {
+                    at.push((when, screen.contains("text")));
+                }
+            }
         }
-        assert!(REDRAW_REPORT_INTERVAL > OUTPUT_REPORT_INTERVAL);
+        output.join().unwrap();
+        // However slowly this ran, there are no more reports than the longer
+        // interval allows, beside the first ones, the text and the end.
+        let took = at.last().unwrap().0.duration_since(at[0].0);
+        let allowed = took.as_millis() / REDRAW_REPORT_INTERVAL.as_millis() + 5;
+        assert!(at.len() as u128 <= allowed, "{} > {allowed}", at.len());
+        assert!(at.iter().any(|(_, text)| *text));
     }
 
     /// A spinner that redraws far more often than the interval is reported in
