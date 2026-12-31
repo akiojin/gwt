@@ -1,4 +1,5 @@
 use super::{same_path, PmConversationMessage, PmConversationRole};
+use gwt_core::usage::TurnFailure;
 use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde_json::Value;
 use std::path::Path;
@@ -51,6 +52,14 @@ pub(super) fn message(
         || (role == PmConversationRole::Assistant && text.trim() == REPORTS_ONLY_RESPONSE)
     {
         return Ok(None);
+    }
+    // Claude Code writes its refusal at a usage limit as an answer. The PM did
+    // not say it, and gwt shows the limit and its end by itself.
+    if value["isApiErrorMessage"].as_bool() == Some(true) {
+        let cause = value["error"].as_str().unwrap_or_default();
+        if TurnFailure::new(cause, Some(&text)).plan_limit.is_some() {
+            return Ok(None);
+        }
     }
     let uuid = value["uuid"]
         .as_str()

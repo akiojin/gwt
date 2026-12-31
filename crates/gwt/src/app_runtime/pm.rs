@@ -813,7 +813,8 @@ impl AppRuntime {
                 self.mark_pm_resume_launches(tab_id, &HashSet::new(), &registration.session_id);
             }
         }
-        if trigger == PmEnsureTrigger::Automatic && !prefs.settings.auto_start {
+        if trigger == PmEnsureTrigger::Automatic && !self.pm_starts_by_itself(&project_root, &prefs)
+        {
             if let Some(deadline) = self
                 .project_state_for_root_mut(&project_root)
                 .and_then(|state| state.startup_pm_wait_until.as_mut())
@@ -880,6 +881,7 @@ impl AppRuntime {
             }
         }
         if let Some(state) = self.project_state_for_root_mut(&project_root) {
+            state.pm_to_bring_back = None;
             state.pm_fallback_restarts.deferred_source = None;
         }
         Self::clear_pm_start_block(&project_root);
@@ -956,7 +958,11 @@ impl AppRuntime {
                 moved
             }
             // Nobody comes back to a PM that gwt does not start by itself.
-            ProjectManagerStart::WaitsUntil(_) if !prefs.settings.auto_start => None,
+            ProjectManagerStart::WaitsUntil(_)
+                if !self.pm_starts_by_itself(project_root, prefs) =>
+            {
+                None
+            }
             ProjectManagerStart::WaitsUntil(until) => {
                 let state = self.project_state_for_root_mut(project_root)?;
                 state.pm_start_waits_until = Some(until);
@@ -1000,11 +1006,8 @@ impl AppRuntime {
         };
         let prefs = pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root));
         let is_its_own = |prefs: &pm_registry::PmPrefs| {
-            prefs.settings.auto_start
-                && prefs
-                    .registration
-                    .as_ref()
-                    .is_some_and(|registration| registration.session_id == session.id)
+            let registration = prefs.registration.as_ref();
+            registration.is_some_and(|registration| registration.session_id == session.id)
         };
         let Some(prefs) = prefs.ok().filter(is_its_own) else {
             return false;
@@ -1012,11 +1015,28 @@ impl AppRuntime {
         if self.pm_start_now(&root, &prefs) == pm_registry::ProjectManagerStart::Now {
             return false;
         }
+        if let Some(state) = self
+            .project_state_for_root_mut(&root)
+            .filter(|_| !prefs.settings.auto_start)
+        {
+            state.pm_to_bring_back = Some(session.id.clone());
+        }
         if !self.pending_startup_pm_tabs.iter().any(|tab| tab == tab_id) {
             self.pending_startup_pm_tabs.push(tab_id.to_owned());
             self.queue_gui_slice_continue();
         }
         true
+    }
+
+    /// Whether gwt starts this PM without being asked: the setting says so, or
+    /// it was open when gwt closed and waits for room to come back.
+    fn pm_starts_by_itself(&self, root: &Path, prefs: &pm_registry::PmPrefs) -> bool {
+        let comes_back = |state: &super::ProjectRuntimeState| {
+            let registration = prefs.registration.as_ref();
+            let session = registration.map(|registration| &registration.session_id);
+            session.is_some() && state.pm_to_bring_back.as_ref() == session
+        };
+        prefs.settings.auto_start || self.project_state_for_root(root).is_some_and(comes_back)
     }
 
     fn pm_start_now(
@@ -1364,6 +1384,7 @@ impl AppRuntime {
                 // It can have come back without this wait.
                 if let Some(state) = self.project_state_for_root_mut(&root) {
                     state.pm_start_waits_until = None;
+                    state.pm_to_bring_back = None;
                 }
                 continue;
             }
@@ -1386,7 +1407,7 @@ impl AppRuntime {
             if self.pm_start_waits(&root).is_some() {
                 // Turned off since, it is not started any more.
                 let start = prefs
-                    .filter(|prefs| prefs.settings.auto_start)
+                    .filter(|prefs| self.pm_starts_by_itself(&root, prefs))
                     .map(|prefs| self.pm_start_now(&root, &prefs));
                 if let Some(pm_registry::ProjectManagerStart::WaitsUntil(until)) = start {
                     if let Some(state) = self.project_state_for_root_mut(&root) {

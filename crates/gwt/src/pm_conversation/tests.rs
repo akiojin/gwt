@@ -34,6 +34,33 @@ fn claude_going_on_after_a_limit_is_no_message_of_the_user() {
     assert!(!internal_prompt("Your claude.ai usage limit has reset."));
 }
 
+/// Claude Code (seen on 2.1.358) writes its refusal as an answer. Home shows the
+/// limit by itself, and what it does not show there stays in the chat.
+#[test]
+fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
+    let refused = |id: &str, error: &str, text: &str| {
+        let mut record = claude_message(id, "assistant", json!([{"type":"text","text":text}]));
+        record["isApiErrorMessage"] = json!(true);
+        record["error"] = json!(error);
+        record
+    };
+    let limit = "You've hit your 5-hour limit · resets 3:05pm (UTC)";
+    let busy = "API Error: Server is temporarily limiting requests (not your usage limit)";
+    let result = parse(
+        AgentId::ClaudeCode,
+        &[
+            claude_message("asked", "user", json!("How is it going?")),
+            refused("limit", "rate_limit", limit),
+            refused("busy", "rate_limit", busy),
+            refused("sign-in", "authentication_failed", "Please run /login"),
+            claude_message("quoted", "assistant", json!([{"type":"text","text":limit}])),
+        ],
+    );
+    assert_eq!(result.availability, PmConversationAvailability::Ready);
+    let shown: Vec<_> = result.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(shown, ["asked", "busy", "sign-in", "quoted"]);
+}
+
 #[test]
 fn native_record_excerpts_project_only_visible_conversation_text() {
     for (agent, fixture, user_id, assistant_id, user_text) in [

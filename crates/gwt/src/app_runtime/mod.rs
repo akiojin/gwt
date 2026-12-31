@@ -2218,6 +2218,9 @@ pub(crate) struct ProjectRuntimeState {
     /// Its PM is not started before then: every account it can use is at its
     /// usage limit.
     pub(crate) pm_start_waits_until: Option<gwt_core::timestamp::UtcTimestamp>,
+    /// The Session of the PM that was open when gwt closed, while it waits for
+    /// room to come back. It comes back also where gwt starts no PM by itself.
+    pub(crate) pm_to_bring_back: Option<String>,
     pub(crate) startup_pm_wait_until: Option<std::time::Instant>,
     seat_wait: seat_wait::SeatWait,
     pub(crate) startup_pm_wait_issues: HashSet<u64>,
@@ -2321,6 +2324,7 @@ pub(crate) fn initial_project_states(
                     saved_pm_session,
                     pm_fallback_restarts: Default::default(),
                     pm_start_waits_until: None,
+                    pm_to_bring_back: None,
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
@@ -5591,6 +5595,7 @@ impl AppRuntime {
                     saved_pm_session,
                     pm_fallback_restarts: Default::default(),
                     pm_start_waits_until: None,
+                    pm_to_bring_back: None,
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
