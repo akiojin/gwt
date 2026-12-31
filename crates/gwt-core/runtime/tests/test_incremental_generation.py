@@ -902,8 +902,7 @@ class IncrementalGenerationTests(_IncrementalFixture):
         from chromadb.api.models.Collection import Collection
         get_records = Collection.get
         v2_root = runner.resolve_file_index_v2_root("abc1234567890401", db_root=self.db_root)
-        with (mock.patch.object(runner, "INDEX_ID_PAGE", 128),
-              mock.patch.object(Collection, "get", autospec=True, side_effect=get_records) as gc_read):
+        with mock.patch.object(Collection, "get", autospec=True, side_effect=get_records) as gc_read:
             self.assertEqual(runner._prune_file_record_pool(v2_root), 0)
         self.assertEqual([call.kwargs for call in gc_read.call_args_list], [
             {"limit": 128, "offset": 0, "include": []},

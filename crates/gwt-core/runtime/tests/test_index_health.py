@@ -334,6 +334,8 @@ class IndexHealthTests(unittest.TestCase):
             db_root = Path(tmp) / "index_root"
             cache_root = Path(tmp) / ".gwt" / "cache" / "issues" / self.REPO_HASH
             self._write_cached_spec(cache_root)
+            spec = cache_root / "1939/sections/spec.md"
+            spec.write_text("## Kept\nunchanged\n## Edited\nbefore", encoding="utf-8")
 
             calls = {"count": 0}
 
@@ -351,8 +353,7 @@ class IndexHealthTests(unittest.TestCase):
                 pool = runner._issue_record_pool(db_path)
 
                 # An unchanged source opens no pool for writing.
-                spec = next(cache_root.glob("*/sections/spec.md"))
-                spec.write_text(spec.read_text(encoding="utf-8") + "\nchanged", encoding="utf-8")
+                spec.write_text("## Kept\nunchanged\n## Edited\nafter", encoding="utf-8")
                 with mock.patch.object(runner, "_make_chroma_collection", failed_make):
                     result = runner.action_index_specs_v2(**args)
                 self.assertFalse(result["ok"], result)
@@ -369,7 +370,7 @@ class IndexHealthTests(unittest.TestCase):
                     db_root=db_root, repair=True,
                 )
                 self.assertTrue(repaired["ok"], repaired)
-                self.assertLessEqual(repaired["newly_embedded"], 1, "only the changed section is new")
+                self.assertEqual(repaired["newly_embedded"], 1, "only the changed section is new")
 
 
 if __name__ == "__main__":

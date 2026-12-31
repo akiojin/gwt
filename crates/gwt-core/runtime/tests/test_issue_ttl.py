@@ -855,9 +855,14 @@ class IssueTtlTests(unittest.TestCase):
                              len(self._issue_records(args)), result)
 
     def test_source_change_that_touches_no_record_writes_no_generation(self):
-        """#6979: a closed Issue, text beyond the indexed part and an unindexed
+        """#6979: a comment, a closed Issue, text beyond the indexed part and an unindexed
         SPEC section move the source revision, but nothing readers search."""
-        def close_another(cache):
+        def comment(cache):
+            meta = cache / "1/meta.json"
+            meta.write_text(json.dumps({**json.loads(meta.read_text()), "comment_ids": [7],
+                                        "updated_at": "2026-12-31T00:00:00Z"}))
+
+        def relabel_a_closed_issue(cache):
             meta = cache / "3/meta.json"
             meta.write_text(json.dumps({**json.loads(meta.read_text()), "labels": ["late"]}))
 
@@ -868,7 +873,7 @@ class IssueTtlTests(unittest.TestCase):
         def edit_the_plan(cache):
             (cache / "2/sections/plan.md").write_text("another plan")
 
-        for change in (close_another, edit_beyond_the_indexed_text, edit_the_plan):
+        for change in (comment, relabel_a_closed_issue, edit_beyond_the_indexed_text, edit_the_plan):
             with self.subTest(change=change.__name__), self._issue_index() as (cache, args, embedded):
                 self._write_cached_issue(cache, 1, "Open", "x" * 2500, [])
                 self._write_cached_issue(cache, 2, "Spec", "<!-- gwt-spec id=x version=1 -->", [])
@@ -898,6 +903,42 @@ class IssueTtlTests(unittest.TestCase):
                 self.assertEqual(runner._read_issue_meta(db)["source_cache_revision"], revision)
                 self.assertFalse((db / "repair.json").exists())
                 self.assertTrue(runner._issue_status_v2(args["repo_hash"], db_root=args["db_root"])["healthy"])
+
+    def test_one_build_loads_the_record_pool_once(self):
+        """Chroma loads a store with its first client and drops it with the last,
+        so the clients of one build have to overlap."""
+        import chromadb
+        with self._issue_index() as (cache, args, _):
+            for number in range(1, 4):
+                self._write_cached_issue(cache, number, f"Issue {number}", "body", [])
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+            pool = runner._chroma_store_path(runner._issue_record_pool(db))
+            live, loads = [], []
+            open_client, close_client = chromadb.PersistentClient, runner._close_chroma_client
+
+            def record_open(path, *open_args, **options):
+                client = open_client(path, *open_args, **options)
+                if path == pool:
+                    if not live:
+                        loads.append(path)
+                    live.append(client)
+                return client
+
+            def record_close(client):
+                live[:] = [other for other in live if other is not client]
+                close_client(client)
+
+            for title, unchanged in (("Changed", None), ("Changed", True)):
+                self._write_cached_issue(cache, 1, title, "body", [])
+                loads.clear()
+                with (mock.patch.object(chromadb, "PersistentClient", side_effect=record_open),
+                      mock.patch.object(runner, "_close_chroma_client", side_effect=record_close)):
+                    result = runner.action_index_issues_v2(**args, mode="incremental")
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(result.get("unchanged"), unchanged)
+                self.assertEqual(len(loads), 1)
+                self.assertEqual(live, [])
 
     def test_source_with_every_issue_closed_writes_no_further_generation(self):
         with self._issue_index() as (cache, args, _):
@@ -933,13 +974,36 @@ class IssueTtlTests(unittest.TestCase):
                                  runner._active_issue_members(db))
                 self.assertTrue(runner.action_index_issues_v2(**args)["unchanged"])
 
+    def test_scattered_changes_leave_no_growing_pile_of_old_records(self):
+        with self._issue_index() as (cache, args, _):
+            for number in range(1, 101):
+                self._write_cached_issue(cache, number, f"Issue {number}", "body", [])
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+            for step in range(6):
+                for number in range(1, 101, 25):
+                    self._write_cached_issue(cache, number + step, f"Issue {number + step}", "body", [f"step-{step}"])
+                self.assertTrue(runner.action_index_issues_v2(**args, mode="incremental")["ok"])
+                self.assertTrue(runner.action_index_issues_v2(**args, mode="incremental")["unchanged"])
+                # The previous generation is kept, and with it its four records.
+                self.assertLessEqual(len(self._store_records(runner._issue_record_pool(db))), 104)
+
     def test_acknowledgement_that_cannot_be_written_is_tried_again(self):
         with self._issue_index() as (cache, args, _):
             self._write_cached_issue(cache, 1, "First", "body", [])
             self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
-            with mock.patch.object(runner, "_write_issue_meta", side_effect=PermissionError("in use")):
+            write = Path.write_text
+
+            def fail_meta(path, text, *write_args, **options):
+                if "meta.json" in path.name:
+                    write(path, text[:10], *write_args, **options)
+                    raise OSError(28, "No space left on device")
+                return write(path, text, *write_args, **options)
+
+            with mock.patch.object(Path, "write_text", autospec=True, side_effect=fail_meta):
                 result = runner.action_index_issues_v2(**args)
             self.assertEqual(result["error_code"], "PUBLISH_FAILED", result)
+            self.assertTrue(runner._issue_status_v2(args["repo_hash"], db_root=args["db_root"])["healthy"])
             self.assertTrue(runner.action_index_issues_v2(**args)["unchanged"])
 
     def test_unchanged_source_still_repairs(self):
@@ -1192,8 +1256,6 @@ class IssueTtlTests(unittest.TestCase):
                                   embeddings=[[1.0] * runner._FakeEmbeddingModel.DIM] * len(orphans),
                                   metadatas=[{"record_kind":"issue"}] * len(orphans))
                 before_ids = set(collection.get(include=[])["ids"])
-                first_unused = [record_id for record_id in collection.get(limit=16, offset=0, include=[])["ids"]
-                                if record_id in orphans]
             finally:
                 runner._close_chroma_client(client)
             unknown = runner.generations_root(db) / "gen-future"
@@ -1205,17 +1267,17 @@ class IssueTtlTests(unittest.TestCase):
                 self.assertEqual(runner._prune_issue_record_pool(db), 0)
                 (unknown / runner.ISSUE_MEMBERSHIP_FILENAME).unlink()
                 unknown.rmdir()
-                with mock.patch.object(Collection, "get", autospec=True, side_effect=get_records) as gc_read:
-                    self.assertEqual(runner._prune_issue_record_pool(db), len(first_unused))
-                self.assertGreater(len(first_unused), 0)
-                self.assertLessEqual(len(first_unused), 16)
+                with (mock.patch.object(runner, "ISSUE_PRUNE_LIMIT", 15),
+                      mock.patch.object(Collection, "get", autospec=True, side_effect=get_records) as gc_read):
+                    self.assertEqual(runner._prune_issue_record_pool(db), 15)
                 client, collection = runner._open_chroma_collection(runner._issue_record_pool(db), "issues")
                 try:
-                    self.assertEqual(set(collection.get(include=[])["ids"]), before_ids - set(first_unused),
-                                     "only unused IDs from the first original 16-ID block may be deleted")
+                    left = set(collection.get(include=[])["ids"])
+                    self.assertEqual(len(left), len(before_ids) - 15)
+                    self.assertEqual(before_ids - left - set(orphans), set(), "only unused IDs may be deleted")
                 finally:
                     runner._close_chroma_client(client)
-                self.assertEqual(runner._prune_issue_record_pool(db), len(orphans) - len(first_unused))
+                self.assertEqual(runner._prune_issue_record_pool(db), len(orphans) - 15)
             self.assertEqual(self._visible_issue_records(db), {"1":"Retained\nbody"})
             self.assertEqual([call.kwargs for call in gc_read.call_args_list], [
                 {"limit": runner.INDEX_ID_PAGE, "offset": 0, "include": []},
@@ -1234,6 +1296,7 @@ class IssueTtlTests(unittest.TestCase):
             self.assertFalse(transient["ok"], transient)
             self.assertEqual(list(pool.parent.glob(".store.quarantine-*")), [])
             (pool / "chroma.sqlite3").write_bytes(b"not a SQLite database")
+            self.assertFalse(runner.action_index_issues_v2(**args)["ok"])
             repaired = runner.action_index_issues_v2(**args, repair=True)
             self.assertTrue(repaired["ok"], repaired)
             self.assertEqual(repaired["newly_embedded"], 1)

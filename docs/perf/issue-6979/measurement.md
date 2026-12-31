@@ -392,3 +392,28 @@ verification and publication barriers remain. The combined HEAD probe accepts
 only strict output and retains the original fallback on ambiguity. No process
 cache, model, storage format, ranking, scheduler or priority changes are made.
 Host-variable pilot timings are not a controlled causal speedup comparison.
+
+## Issue refresh after the record pool (2026-12-31)
+
+The full copy this Issue was opened for ended with PRs #6985, #7013 and #7031:
+one Issue refresh wrote about 883 MB before them (11,482,800,033 bytes in 13
+refreshes, recorded on the Issue). What was left was measured again.
+
+Method: `scripts/diagnostics/issue-6979-issue-refresh.py` builds one index of
+6,825 records (175 open Issues, 190 SPEC Issues in chunks; 6,000 closed Issues
+stay out) and gives every version of the runner its own copy. Every refresh is
+a fresh process, timed from inside after its imports. Vectors are fake but 768
+wide, so the store has its real size and **the time of the model is in no
+number**. Chroma 1.5.5 on GitHub's runners, five refreshes per row, medians.
+These are not the acceptance values of AC-2 and AC-3, which need the Windows
+host and its frozen trace. The numbers before and
+after are in PR #9828.
+
+What a refresh spends without the model is mostly Chroma loading the store: the
+first client of a store loads the vector graph and replays the changes since it
+was last saved (about 0.25 s and 0.9 s of CPU here). A refresh used to open the
+store four times.
+
+Searches are approximate. Two copies of the same version also differ in part of
+their answers, so the script compares the stored records and vectors exactly
+and, for searches, how many of the exactly nearest records are found.

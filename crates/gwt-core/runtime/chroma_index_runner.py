@@ -1528,6 +1528,9 @@ FILE_INDEX_V2_VECTOR_BATCH = 16
 INDEX_RECORD_READ_BATCH = 128
 # Listing IDs by offset passes over all earlier rows again for every page.
 INDEX_ID_PAGE = 1024
+# Only a change of an indexed Issue publishes, so each publication removes what
+# such changes left behind, a bulk change in several steps.
+ISSUE_PRUNE_LIMIT = 256
 _FILE_INDEX_V2_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -3748,8 +3751,8 @@ def _file_members_exist(collection, ids: Sequence[str]) -> bool:
 
 def _prune_unreferenced_record_block(collection, retained: set[str]) -> int:
     """Page ID reads while retaining the 16-ID delete boundary."""
-    for offset in range(0, collection.count(), INDEX_ID_PAGE):
-        ids = collection.get(limit=INDEX_ID_PAGE, offset=offset, include=[])["ids"]
+    for offset in range(0, collection.count(), INDEX_RECORD_READ_BATCH):
+        ids = collection.get(limit=INDEX_RECORD_READ_BATCH, offset=offset, include=[])["ids"]
         for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
             unused = [
                 record_id for record_id in ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
@@ -5232,6 +5235,28 @@ def _issue_record_pool(db_path: Path) -> Path:
     return generations_root(db_path) / "record-stores" / ISSUE_RECORD_PROTOCOL / "store"
 
 
+@contextlib.contextmanager
+def _issue_pool_kept_open(db_path: Path) -> Iterator[None]:
+    """Let every step of one build share a single load of the record pool.
+
+    Chroma loads its vector graph and replays the changes since the last saved
+    one whenever the first client of a store opens, and drops it with the last.
+    A build opens the pool to check, write, prune and check again.
+    """
+    client = None
+    pool = _issue_record_pool(db_path)
+    if (pool / "chroma.sqlite3").is_file() and not _unknown_issue_pointer_contract(db_path):
+        # An unreadable pool is reported by the step that needs it.
+        with contextlib.suppress(Exception):
+            import chromadb  # type: ignore
+            client = chromadb.PersistentClient(path=_chroma_store_path(pool))
+    try:
+        yield
+    finally:
+        if client is not None:
+            _close_chroma_client(client)
+
+
 def _read_issue_membership(generation: Path) -> Dict[str, str]:
     payload = json.loads((generation / ISSUE_MEMBERSHIP_FILENAME).read_text(encoding="utf-8"))
     members = payload.get("members") if isinstance(payload, dict) else None
@@ -5494,7 +5519,16 @@ def _prune_issue_record_pool(db_path: Path) -> int:
             return 0
         client, collection = _open_chroma_collection(pool, V2_ISSUES_COLLECTION)
         try:
-            return _prune_unreferenced_record_block(collection, marks)
+            unused: List[str] = []
+            for offset in range(0, collection.count(), INDEX_ID_PAGE):
+                ids = collection.get(limit=INDEX_ID_PAGE, offset=offset, include=[])["ids"]
+                unused += [record_id for record_id in ids if record_id not in marks]
+                if len(unused) >= ISSUE_PRUNE_LIMIT:
+                    break
+            unused = unused[:ISSUE_PRUNE_LIMIT]
+            if unused:
+                collection.delete(ids=unused)
+            return len(unused)
         finally:
             _close_chroma_client(client)
     except Exception:
@@ -6636,9 +6670,15 @@ def _read_issue_meta(db_path: Path) -> Optional[Dict[str, Any]]:
 
 def _write_issue_meta(db_path: Path, payload: Dict[str, Any]) -> None:
     db_path.mkdir(parents=True, exist_ok=True)
-    (db_path / META_FILENAME).write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    temporary = db_path / f".{META_FILENAME}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Status probes read the meta without a lock, which Windows refuses to
+        # replace for that moment.
+        _replace_staging_generation(temporary, db_path / META_FILENAME)
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
 
 
 def _now_utc() -> datetime.datetime:
@@ -9659,8 +9699,10 @@ def action_index_issues_v2(
     with acquire_lock(db_path / "build"):
         if _read_issue_repair(db_path).get("last_error") == "BUILD_INCOMPLETE":
             (db_path / "repair.json").unlink(missing_ok=True)
-        return _index_issues_v2_locked(repo_hash, project_root, db_root, respect_ttl,
-                                       ttl_minutes, qos, mode, repair, allow_empty)
+        # An explicit repair may have to move the pool's files away.
+        with contextlib.nullcontext() if repair else _issue_pool_kept_open(db_path):
+            return _index_issues_v2_locked(repo_hash, project_root, db_root, respect_ttl,
+                                           ttl_minutes, qos, mode, repair, allow_empty)
 
 
 def _index_issues_v2_locked(
@@ -9768,9 +9810,10 @@ def _index_issues_v2_locked(
     )
     if repair or not manifest_valid or not (health.get("healthy") or health.get("source_drift")):
         mode = "full"
-    # Many cache changes touch nothing that is indexed: a closed Issue, a body
-    # beyond the indexed text, a SPEC section other than spec.md. Pre-health
-    # just verified every active record, so only acknowledge the new source.
+    # Most cache changes touch nothing that is indexed: a comment, a closed
+    # Issue, a body beyond the indexed text, a SPEC section other than spec.md.
+    # Pre-health just verified every active record, so only acknowledge the new
+    # source.
     # A manifest that disagrees was left by an interrupted publication.
     if (not repair and health.get("healthy") and old_entries == new_entries
             and _active_issue_members(db_path) == members):
