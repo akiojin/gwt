@@ -439,6 +439,9 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     if (view === "open" && before !== view) send({ kind: "get_execution_environments" });
     if (before && before !== view) keepKeyboard();
     if (view !== "setup") initialSetup.leave();
+    // An account can have a question by now, most of all one that was just
+    // signed in.
+    if (before && before !== view && (view === "home" || ["setup", "environments"].includes(before))) send({ kind: "get_machine_settings" });
     if (view === "environments" && before !== view) {
       environments.open("environments");
       send({ kind: "list_supported_agents" });
@@ -588,6 +591,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     if (event?.kind === "first_run_setup") setupSnapshots.update(() => ({ ...event.view }));
     if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
     if (event?.kind === "projects_folder_look") { projectsFolder.looked(event); return true; }
+    if (event?.kind === "bypass_notice") { registrationNotice.receive(event); return; }
     if (event?.kind === "machine_settings") {
       projectsFolder.receive(event);
       machineResults.update(() => event);

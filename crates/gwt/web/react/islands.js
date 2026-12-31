@@ -15985,12 +15985,14 @@ __export(RegistrationNotice_exports, {
 });
 module.exports = __toCommonJS(RegistrationNotice_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-function RegistrationNotice({ title, lines, actions }) {
+function RegistrationNotice({ id, title, lines, link, buttons, error, busy, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__notice gwt-hub__change", "aria-labelledby": "registration-notice-title", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "registration-notice-title", children: title }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: lines.map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: line }, line)) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: actions.read, children: "Got it" })
-  ] });
+    link ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "gwt-hub__notice-link", href: link.href, target: "_blank", rel: "noopener noreferrer", children: link.label }) : null,
+    error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "alert", children: error }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-hub__change-actions", children: buttons.map(({ label, change }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", disabled: busy, onClick: () => actions.press(change), children: label }, label)) })
+  ] }, id);
 }
 });
 

@@ -641,6 +641,9 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         self.blocking_tasks.spawn(move || {
             let last_used = last_used.as_deref();
+            let answered = change
+                .as_ref()
+                .is_some_and(|change| change.bypass_answer.is_some());
             let event = match change {
                 Some(change) => gwt::machine_settings::update_event(&path, last_used, &change),
                 None => gwt::machine_settings::get_event(&path, last_used),
@@ -648,8 +651,31 @@ impl AppRuntime {
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 client_id, event,
             )]));
+            if answered {
+                proxy.send(UserEvent::BypassNoticeAnswered);
+            }
         });
         Vec::new()
+    }
+
+    /// Every open screen shows what the person is asked now, also where the
+    /// accounts changed outside gwt.
+    pub(super) fn bypass_question_events(&mut self) -> Vec<OutboundEvent> {
+        let question = gwt::bypass_notice::question();
+        if self.pms_without_an_answer.asked == question {
+            return Vec::new();
+        }
+        self.show_bypass_question(question)
+    }
+
+    pub(super) fn show_bypass_question(
+        &mut self,
+        question: Option<gwt::bypass_notice::BypassQuestion>,
+    ) -> Vec<OutboundEvent> {
+        self.pms_without_an_answer.asked.clone_from(&question);
+        vec![OutboundEvent::broadcast(BackendEvent::BypassNotice {
+            question,
+        })]
     }
 
     pub(super) fn projects_folder_look_events(
