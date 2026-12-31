@@ -632,13 +632,66 @@ impl Pc {
         panic!("the PC stayed off");
     }
 
-    pub fn panel(&self, action: Value) -> Result<Value, String> {
-        let action: PanelAction = serde_json::from_value(action).expect("a panel action");
+    /// gwt ends, by quitting or for an update, and starts again.
+    pub async fn restart(&self) {
+        self.end();
+        self.start().await;
+    }
+
+    pub fn end(&self) {
+        let mut host = self.host.lock().unwrap();
+        host.disable();
+        *host = MobileHost::default();
+    }
+
+    /// As the app does it: once at the start, and again as long as it is told.
+    pub async fn start(&self) {
+        // The gwt that ended is gone in the meantime.
+        if self.resume(true) {
+            self.start_again().await;
+        }
+    }
+
+    pub async fn start_again(&self) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        while self.resume(false) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// A second gwt of the same person on this computer.
+    pub fn other_gwt(&self) -> Self {
+        Self {
+            host: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    pub fn resume(&self, is_start: bool) -> bool {
+        let setup = self.setup();
+        let mut host = self.host.lock().unwrap();
+        host.resume(
+            &self.launcher,
+            self.home.path(),
+            || Some(setup(app())),
+            is_start,
+        )
+    }
+
+    /// Whether phone connections would come back after a restart.
+    pub fn stays_on(&self) -> bool {
+        self.home
+            .path()
+            .join(".gwt/mobile/host/turned-on.json")
+            .exists()
+    }
+
+    fn setup(&self) -> impl Fn(MobileApp) -> LinkSetup {
         let (endpoint, spent) = (self.endpoint.clone(), self.spent.clone());
         let signed_out = self.signed_out.clone();
         let other_account = self.other_account.clone();
         let waits = self.github_waits.clone();
-        let setup = move |app: MobileApp| {
+        move |app: MobileApp| {
             let (spent, signed_out) = (spent.clone(), signed_out.clone());
             let other_account = other_account.clone();
             let mut setup = LinkSetup::new(
@@ -661,16 +714,17 @@ impl Pc {
             setup.stun = Vec::new();
             setup.waits = [Duration::from_millis(200); 2];
             setup
-        };
+        }
+    }
+
+    pub fn panel(&self, action: Value) -> Result<Value, String> {
+        let action: PanelAction = serde_json::from_value(action).expect("a panel action");
+        let setup = self.setup();
         let asked = RefCell::new(Vec::new());
         let context = PanelContext {
             launcher: &self.launcher,
             home: self.home.path(),
-            app: Some(MobileApp {
-                client_id: "Iv1.test".into(),
-                slug: "gwt-test".into(),
-                page_origin: PAGE_ORIGIN.into(),
-            }),
+            app: Some(app()),
             setup: &setup,
             window: &|phone, _| asked.borrow_mut().push(phone.request_id),
         };
@@ -688,6 +742,14 @@ impl Pc {
     pub fn answer(&self, request_id: &str, answer: Result<bool, String>) {
         let mut host = self.host.lock().unwrap();
         host.answer_phone(request_id, answer, (self.now)());
+    }
+}
+
+fn app() -> MobileApp {
+    MobileApp {
+        client_id: "Iv1.test".into(),
+        slug: "gwt-test".into(),
+        page_origin: PAGE_ORIGIN.into(),
     }
 }
 

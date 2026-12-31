@@ -310,6 +310,22 @@ test("one that was refused and is read goes from what waits here", async () => {
   assert.deepEqual(own(screen), [{ text: "Go on", sign: "Read", note: null, ways: [] }]);
 });
 
+// mobile-remote-access FR-058: as a PM reports, from a gwt that sends words alone.
+test("a heading and a table with signs are drawn from plain words", () => {
+  const text = "- v9：未配布\n\n### 開発の進捗\n\n| 内容 | 状況 |\n|---|---|\n| 起動しない問題 | 🟢 検査合格・取り込み待ち |\n| 余計な発言を減らす改善 | 🔴 起動待ち |\n| 使用量の表示 | ⚪ 未着手 |\n\n**次は**、候補版。";
+  const { screen } = open({ view: view({ ...quiet, messages: [{ id: "m1", pm: true, text, at: at(9) }] }) });
+  const words = screen.said.querySelector(".words");
+  assert.equal([1, 2, 3, 4, 5, 6].map(level => words.querySelector(`h${level}`)?.textContent ?? "").join(""), "開発の進捗");
+  assert.deepEqual([...words.querySelectorAll("tr")].map(row => [...row.children].map(cell => cell.textContent)), [
+    ["内容", "状況"],
+    ["起動しない問題", "🟢 検査合格・取り込み待ち"],
+    ["余計な発言を減らす改善", "🔴 起動待ち"],
+    ["使用量の表示", "⚪ 未着手"],
+  ]);
+  assert.deepEqual([words.querySelector("li").textContent, words.querySelector("strong").textContent], ["v9：未配布", "次は"]);
+  assert.doesNotMatch(words.textContent, /###|\||\*\*/);
+});
+
 // mobile-remote-access FR-062
 test("what did not change in the talk is not drawn again", () => {
   const messages = [{ id: "m1", pm: true, text: "One", at: at(9) }, mine("Two", "arrived", "n2"), { id: "m3", pm: true, text: "Three", at: at(10) }];
