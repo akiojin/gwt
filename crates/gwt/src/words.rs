@@ -103,8 +103,6 @@ impl Words {
             })
             .collect();
         forms.sort_by(|left, right| (right.letters, &left.key).cmp(&(left.letters, &right.key)));
-        // One word could be a name that a person gave.
-        exact.retain(|key, _| key.contains(char::is_whitespace));
         exact.extend(sent);
         Self { exact, forms }
     }
@@ -206,7 +204,7 @@ mod tests {
 
     fn few() -> Words {
         Words::read(
-            "globalThis.gwtWords = { lang: \"ja\", words: {\n  \"Quit\": \"終了\",\n}, sent: {\n  \"It stopped: {0}.\": \"止まりました：{0!}。\",\n  \"Needs you ({0})\": \"対応待ち（{0}）\",\n  \"Try again.\": \"もう一度試してください。\",\n  \"{0} days\": \"{0}日\",\n} };\n",
+            "globalThis.gwtWords = { lang: \"ja\", words: {\n  \"Home\": \"ホーム\",\n  \"Open the log\": \"ログを開く\",\n}, sent: {\n  \"It stopped: {0}.\": \"止まりました：{0!}。\",\n  \"Needs you ({0})\": \"対応待ち（{0}）\",\n  \"Quit\": \"終了\",\n  \"Try again.\": \"もう一度試してください。\",\n  \"{0} days\": \"{0}日\",\n} };\n",
         )
     }
 
@@ -215,6 +213,8 @@ mod tests {
         let words = few();
         for (text, japanese) in [
             ("Quit", "終了"),
+            ("Open the log", "ログを開く"),
+            ("Home", "ホーム"),
             ("Needs you (3+)", "対応待ち（3+）"),
             ("3 days", "3日"),
             ("Two sunny days", "Two sunny days"),

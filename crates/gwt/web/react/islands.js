@@ -249,7 +249,7 @@ function createWords({ lang: lang2 = "en", words = {}, sent = {} } = {}) {
   }).sort((left, right) => right.count - left.count);
   function sentence(text) {
     if (Object.hasOwn(sent, text)) return sent[text];
-    if (/\s/.test(text) && has(text)) return words[text];
+    if (has(text)) return words[text];
     for (const { key, hint, slots, form } of matchers()) {
       const found = text.includes(hint) && form.exec(text);
       if (!found) continue;
