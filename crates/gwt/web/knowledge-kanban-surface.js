@@ -3107,7 +3107,7 @@ export function createKnowledgeKanbanSurface({
               pending: Boolean(launchPending?.isPending(workClosePendingKey(work.id))) } : null,
             agents: (Array.isArray(work.agents) ? work.agents : []).map(agent => {
               const tool = agent.display_name || agent.agent_id || "Agent";
-              return { name: agent.agent_name ? `${agent.agent_name} (${tool})` : tool,
+              return { name: tool,
                 sessions: (Array.isArray(agent.sessions) ? agent.sessions : []).map(item => session(agent, item)) };
             }),
           };

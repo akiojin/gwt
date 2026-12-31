@@ -1652,6 +1652,14 @@ pub enum FrontendEvent {
         #[serde(default)]
         picture: Option<String>,
     },
+    /// What the Project Manager is called and drawn as, on this computer. What
+    /// is left out stays. Answered by [`BackendEvent::PmLook`].
+    SetPmLook {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        icon: Option<crate::pm_look::PmIconChoice>,
+    },
     /// The branch this project's work starts from, and what it could be.
     /// Answered by [`BackendEvent::ProjectBaseBranch`], like the change below.
     GetProjectBaseBranch,
@@ -2752,15 +2760,10 @@ pub struct LogMessageView {
 
 impl From<&gwt_core::coordination::BoardEntry> for LogMessageView {
     fn from(entry: &gwt_core::coordination::BoardEntry) -> Self {
-        // A message written under an agent's name keeps it; the others say the tool.
-        let author = match &entry.origin_agent_name {
-            Some(name) if !name.trim().is_empty() => format!("{} ({})", name.trim(), entry.author),
-            _ => entry.author.clone(),
-        };
         Self {
             id: entry.id.clone(),
             created_at: entry.created_at,
-            author,
+            author: entry.author.clone(),
             kind: entry.kind.clone(),
             title: entry.title.clone(),
             body: entry.body.clone(),
@@ -2860,14 +2863,6 @@ pub struct HomeProjectConversationView {
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-}
-
-/// The machine's designated PM, shown in the Home conversation and header.
-#[derive(Debug, Clone, Serialize)]
-pub struct HomePmView {
-    pub name: String,
-    #[serde(skip_serializing_if = "crate::agent_names::AgentAvatar::is_unset")]
-    pub avatar: crate::agent_names::AgentAvatar,
 }
 
 impl HomeProjectConversationView {
@@ -3718,6 +3713,13 @@ pub struct AgentRosterView {
     #[serde(default)]
     pub total_enabled: usize,
     pub recommended_capacity: Option<usize>,
+    /// Sessions of nobody in `members`, newest first and not all of them: a
+    /// project can have thousands (work-slots FR-020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_history: Vec<AgentAssignmentHistoryView>,
+    /// How many of those are not in `earlier_history`.
+    #[serde(default)]
+    pub earlier_unlisted: usize,
     pub past_contributors: Vec<AgentPastContributorView>,
     pub past_complete: bool,
     pub by_session: std::collections::BTreeMap<String, AgentWorkFactsView>,
@@ -3825,6 +3827,9 @@ pub struct AgentPastContributorView {
     pub first_posted_at: Option<String>,
     pub last_posted_at: Option<String>,
     pub post_count: Option<usize>,
+    /// Its session is on record, so the history lists or counts it already.
+    #[serde(default)]
+    pub recorded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4284,6 +4289,14 @@ pub enum BackendEvent {
         removed: Vec<String>,
         /// The PM of the whole computer; unset while there is none.
         pm: Option<SidePmState>,
+        /// What every PM is called and drawn as.
+        pm_look: crate::pm_look::PmLookView,
+    },
+    /// Whether the name or icon of the PM was saved. What holds comes with the
+    /// list above, to every page.
+    PmLook {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// Whether the mark of a project was saved. The mark itself comes with the
     /// list above, to every page.
@@ -4436,9 +4449,9 @@ pub enum BackendEvent {
     /// Issue #7639: client-scoped reply to [`FrontendEvent::LoadHomeConversation`].
     HomeConversation {
         request_id: u64,
-        /// Omitted when the worker never started, null when no PM is designated.
+        /// Omitted when the worker never started.
         #[serde(skip_serializing_if = "Option::is_none")]
-        pm: Option<Option<HomePmView>>,
+        pm: Option<crate::pm_look::PmLookView>,
         projects: Vec<HomeProjectConversationView>,
         /// The chat with the overall PM. Omitted while it is off (#8152).
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -6850,6 +6863,7 @@ impl BackendEvent {
             BackendEvent::ProjectStartRefused { .. } => "project_start_refused",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::SideList { .. } => "side_list",
+            BackendEvent::PmLook { .. } => "pm_look",
             BackendEvent::NoticeList { .. } => "notice_list",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
             BackendEvent::WorkspaceState { .. } => "workspace_state",
@@ -8512,7 +8526,6 @@ mod tests {
 
     #[test]
     fn home_conversation_carries_pm_identity_and_decisions() {
-        use super::HomePmView;
         use crate::HomeProjectConversationView;
         let item: gwt_core::decision_queue::DecisionItem =
             serde_json::from_value(serde_json::json!({
@@ -8535,15 +8548,11 @@ mod tests {
         );
         let event = BackendEvent::HomeConversation {
             request_id: 3,
-            pm: Some(Some(HomePmView {
+            pm: Some(crate::pm_look::PmLookView {
                 name: "Cedar".into(),
-                avatar: crate::agent_names::AgentAvatar {
-                    kind: crate::agent_names::AgentAvatarKind::Preset,
-                    preset_id: Some("fox".into()),
-                    image: None,
-                    ..Default::default()
-                },
-            })),
+                drawing: Some("fox".into()),
+                ..Default::default()
+            }),
             projects: vec![
                 view,
                 HomeProjectConversationView::from_queue(
@@ -8560,7 +8569,7 @@ mod tests {
         assert_eq!(value["kind"], "home_conversation");
         assert_eq!(value["request_id"], 3);
         assert_eq!(value["pm"]["name"], "Cedar");
-        assert_eq!(value["pm"]["avatar"]["preset_id"], "fox");
+        assert_eq!(value["pm"]["drawing"], "fox");
         let alpha = &value["projects"][0];
         assert_eq!(alpha["title"], "Alpha");
         assert_eq!(alpha["pm_available"], true);

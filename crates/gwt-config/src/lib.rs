@@ -15,6 +15,7 @@ pub mod github_budget_config;
 pub mod home;
 pub mod locale;
 pub mod notifications_config;
+pub mod pm_look;
 pub mod profile;
 pub mod settings;
 pub mod task_sharing_config;

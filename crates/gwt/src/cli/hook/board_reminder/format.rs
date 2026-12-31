@@ -118,7 +118,7 @@ pub(super) fn format_entry_line(entry: &BoardEntry, match_keys: &[String]) -> St
     let mut out = format!(
         "- {prefix}[{author} @ {branch} / {session}] ({kind})\n",
         prefix = prefix,
-        author = entry.author_display_name(),
+        author = entry.author,
         branch = branch,
         session = session_id,
         kind = entry.kind.as_str(),
@@ -188,12 +188,13 @@ mod tests {
     }
 
     #[test]
-    fn format_entry_line_leads_with_the_immutable_agent_name() {
+    fn format_entry_line_says_the_tool_and_no_recorded_name() {
         let mut json = serde_json::to_value(make_entry(vec![])).unwrap();
         json["origin_agent_name"] = serde_json::json!("ミオ");
         let named: BoardEntry = serde_json::from_value(json).unwrap();
-        assert!(format_entry_line(&named, &[])
-            .contains("[ミオ (OtherAgent) @ feature/other / sess-other]"));
+        assert!(
+            format_entry_line(&named, &[]).contains("[OtherAgent @ feature/other / sess-other]")
+        );
         assert!(format_entry_line(&make_entry(vec![]), &[]).contains("[OtherAgent @"));
     }
 

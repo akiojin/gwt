@@ -51,7 +51,7 @@ test.describe("Issue preview placement", () => {
     await installIssuePreviewBackend(page);
     await page.goto(liveUrl || APP_URL);
     await openTaskIssue(page.locator(".surface-knowledge"), 3671);
-    await expect(page.locator(".knowledge-related-agent-name")).toHaveText("Aster (Codex)");
+    await expect(page.locator(".knowledge-related-agent-name")).toHaveText("Codex");
     const screenshot = info.outputPath("issue-assigned-agent.png");
     await page.screenshot({ path: screenshot });
     await info.attach("Issue assigned agent", { path: screenshot, contentType: "image/png" });

@@ -5082,6 +5082,42 @@ fn roster_project_sessions<'a>(
     own
 }
 
+/// Every refresh carries these.
+const EARLIER_HISTORY_LISTED: usize = 200;
+
+/// The titles of the tasks a history names, as the Issue cache holds them.
+/// Each refresh asks for the same ones, so an answer is kept for a minute.
+fn roster_issue_titles(
+    project_root: &Path,
+    numbers: impl Iterator<Item = u64>,
+) -> HashMap<u64, String> {
+    type Kept = HashMap<PathBuf, (std::time::Instant, HashMap<u64, Option<String>>)>;
+    static TITLES: std::sync::OnceLock<Mutex<Kept>> = std::sync::OnceLock::new();
+    let kept = TITLES.get_or_init(Default::default);
+    let fresh = |at: &std::time::Instant| at.elapsed() < ROSTER_SESSION_MATCHES_KEPT;
+    // Taken out while files are read: another project never waits.
+    let (since, mut titles) = {
+        let mut kept = lock_recover(kept);
+        kept.retain(|_, (at, _)| fresh(at));
+        kept.remove(project_root)
+            .unwrap_or_else(|| (std::time::Instant::now(), HashMap::new()))
+    };
+    let cache = std::cell::LazyCell::new(|| {
+        gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root)
+    });
+    let mut found = HashMap::new();
+    for number in numbers {
+        let title = titles
+            .entry(number)
+            .or_insert_with(|| gwt::issue_cache::load_issue_title_from_cache(&cache, number));
+        if let Some(title) = title {
+            found.entry(number).or_insert_with(|| title.clone());
+        }
+    }
+    lock_recover(kept).insert(project_root.to_owned(), (since, titles));
+    found
+}
+
 #[allow(clippy::too_many_arguments)]
 fn agent_roster_view_from_snapshot(
     context: &ProjectContext,
@@ -5199,6 +5235,12 @@ fn agent_roster_view_from_snapshot(
         });
         other.or_else(|| environment.map(|environment| environment.name.clone()))
     };
+    let titles = roster_issue_titles(
+        &context.project_root,
+        (sessions.iter())
+            .filter(|session| !other_repository(session))
+            .filter_map(|session| session.linked_issue_number),
+    );
     let history_for = |session: &gwt_agent::Session| {
         let posts = posts_for(&session.id);
         let title = posts
@@ -5235,7 +5277,11 @@ fn agent_roster_view_from_snapshot(
             account_choice: session.account_choice(),
             issue_number: session.linked_issue_number,
             other_repository: other_repository(session),
-            title,
+            title: session
+                .linked_issue_number
+                .filter(|_| !other_repository(session))
+                .and_then(|number| titles.get(&number).cloned())
+                .or(title),
             result: Some(format!("{:?}", session.status)),
             started_at: session.created_at.to_rfc3339(),
             ended_at: matches!(
@@ -5289,6 +5335,8 @@ fn agent_roster_view_from_snapshot(
                 })
                 .collect::<std::io::Result<Vec<_>>>()?;
             let mut member = member.clone();
+            // No screen draws a face of an agent any more (work-slots FR-003).
+            member.avatar = Default::default();
             if !member.only_projects.is_empty() {
                 // An agent of this project alone has no other values to show.
                 member.traits = prefs.project_crew.traits(&member);
@@ -5319,7 +5367,20 @@ fn agent_roster_view_from_snapshot(
             }))
         })
         .filter_map(std::io::Result::transpose)
-        .collect::<std::io::Result<_>>()?;
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let listed: HashSet<&str> = members
+        .iter()
+        .map(|member| member.member.agent_member_id.as_str())
+        .collect();
+    let mut earlier: Vec<_> = (sessions.iter().enumerate())
+        .filter(|(index, _)| member_of(*index).is_none_or(|member| !listed.contains(member)))
+        .map(|(_, session)| session)
+        .collect();
+    earlier.sort_by_key(|session| std::cmp::Reverse(session.created_at));
+    let earlier_unlisted = earlier.len().saturating_sub(EARLIER_HISTORY_LISTED);
+    let earlier_history = (earlier.iter().take(EARLIER_HISTORY_LISTED))
+        .map(|session| history_for(session))
+        .collect();
     let mut past: BTreeMap<&str, gwt::AgentPastContributorView> = BTreeMap::new();
     for entry in entries {
         let (Some(session_id), Some(name)) = (&entry.origin_session_id, &entry.origin_agent_name)
@@ -5357,6 +5418,7 @@ fn agent_roster_view_from_snapshot(
                 first_posted_at: Some(entry.created_at.to_rfc3339()),
                 last_posted_at: Some(entry.created_at.to_rfc3339()),
                 post_count: past_complete.then_some(0),
+                recorded: index.is_some(),
             });
         if let Some(count) = &mut contributor.post_count {
             *count += 1;
@@ -5419,6 +5481,7 @@ fn agent_roster_view_from_snapshot(
                 first_posted_at: Some(session.created_at.to_rfc3339()),
                 last_posted_at: Some(session.updated_at.to_rfc3339()),
                 post_count: past_complete.then_some(0),
+                recorded: true,
             });
         if let Some(issue) = session.linked_issue_number {
             let numbers = if other_repository(session) {
@@ -5501,6 +5564,8 @@ fn agent_roster_view_from_snapshot(
         recommended_capacity: capacity
             .measurement_complete
             .then_some(capacity.recommended_implementation_count),
+        earlier_history,
+        earlier_unlisted,
         past_contributors: past.into_values().collect(),
         past_complete,
         by_session,
@@ -8463,6 +8528,9 @@ mod bounded_cache_merge_tests {
                 .unwrap()
                 .success());
         }
+        let cached = gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(&root).join("42");
+        std::fs::create_dir_all(&cached).unwrap();
+        std::fs::write(cached.join("meta.json"), r#"{"title":"Fix the list"}"#).unwrap();
         let mut own = gwt_agent::Session::new(&root, "own", gwt_agent::AgentId::Codex);
         own.id = "own".into();
         own.agent_member_id = Some("member-1".into());
@@ -8489,6 +8557,15 @@ mod bounded_cache_merge_tests {
         };
         assert_eq!(other("own"), false);
         assert_eq!(other("earlier"), true);
+        let titles: std::collections::HashMap<_, _> =
+            (member["history"].as_array().unwrap().iter())
+                .map(|item| (item["session_id"].as_str().unwrap(), &item["title"]))
+                .collect();
+        assert_eq!(titles["own"], "Fix the list", "a task is told by its title");
+        assert_ne!(
+            titles["earlier"], "Fix the list",
+            "not another repository's"
+        );
         let past = &view["past_contributors"][0];
         assert_eq!(past["issue_numbers"], serde_json::json!([42]));
         assert_eq!(
@@ -8562,6 +8639,71 @@ mod bounded_cache_merge_tests {
             .collect();
         assert_eq!(old.len(), 1);
         assert_eq!(old[0].issue_numbers, [11, 12]);
+        // FR-020: the history lists each of those sessions by its task.
+        let earlier: Vec<_> = (view.earlier_history.iter())
+            .map(|item| (item.session_id.as_str(), item.issue_number))
+            .collect();
+        assert_eq!(earlier.len(), 3);
+        for expected in [
+            ("gone-1", Some(11)),
+            ("gone-2", Some(12)),
+            ("unresolved", Some(4777)),
+        ] {
+            assert!(earlier.contains(&expected), "{earlier:?}");
+        }
+        assert_eq!(view.earlier_unlisted, 0);
+    }
+
+    // work-slots FR-020: a project with thousands of sessions lists the newest
+    // ones and tells how many more it holds.
+    #[test]
+    fn a_long_history_lists_the_newest_sessions_and_counts_the_rest() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let context = ProjectContext {
+            tab_id: "project".into(),
+            project_key: gwt_core::paths::project_scope_hash(&root),
+            generation: 1,
+            project_root: root.clone(),
+        };
+        let roster = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "revision": 1, "members": [],
+        }))
+        .unwrap();
+        let prefs = gwt::SchedulerPrefs {
+            agent_roster: Some(roster),
+            ..Default::default()
+        };
+        let first = gwt_agent::Session::new(&root, "work/one", gwt_agent::AgentId::Codex);
+        let sessions: Vec<_> = (0..EARLIER_HISTORY_LISTED + 3)
+            .map(|index| {
+                let mut session = first.clone();
+                session.id = format!("session-{index}");
+                session.created_at = first.created_at + time::Duration::minutes(index as i64);
+                session.agent_name = Some("Sample Worker".into());
+                Arc::new(session)
+            })
+            .collect();
+        let view = fixture_roster_view(
+            &context,
+            &prefs,
+            &sessions,
+            &[],
+            true,
+            &gwt_core::paths::gwt_sessions_dir(),
+        )
+        .unwrap();
+        assert_eq!(view.earlier_history.len(), EARLIER_HISTORY_LISTED);
+        assert_eq!(
+            view.earlier_history[0].session_id,
+            sessions.last().unwrap().id
+        );
+        assert_eq!(view.earlier_unlisted, 3);
+        // What the old names still say is about sessions told already.
+        assert!(!view.past_contributors.is_empty());
+        assert!(view.past_contributors.iter().all(|item| item.recorded));
     }
 
     #[test]

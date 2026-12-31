@@ -57,6 +57,26 @@ function open(options = {}) {
   return { screen, asked, press, settle };
 }
 
+test("the name and icon that the PM got on the computer stand over the talk, with its role", () => {
+  const { screen } = open();
+  const whom = () => document.querySelector(".pm-who");
+  screen.receive(view());
+  assert.equal(whom().hidden, true, "an earlier gwt sends none");
+  screen.receive(view({ pm_look: { name: "" } }));
+  assert.equal(whom().hidden, true);
+  screen.receive(view({ pm_look: { name: "Test Pilot", drawing: "fox" } }));
+  assert.equal(whom().hidden, false);
+  assert.equal(whom().textContent, "🦊Test PilotPM");
+  assert.equal(document.querySelector("textarea").placeholder, "Message Test Pilot");
+  assert.equal(document.querySelector(".said:not(.mine) .who").textContent, "Test Pilot, PM: ");
+  // A picture that cannot be drawn leaves the letter.
+  screen.receive(view({ pm_look: { name: "Test Pilot", picture: "AAAA" } }));
+  assert.equal(whom().querySelector(".pm-face").textContent, "T");
+  screen.receive(view({ pm_look: { name: "" } }));
+  assert.equal(whom().hidden, true);
+  assert.equal(document.querySelector("textarea").placeholder, "Message the PM");
+});
+
 test("the talk is drawn as text, and the count says what waits", () => {
   const { screen } = open();
   assert.deepEqual([...screen.log.querySelectorAll(".words")].map(node => node.textContent), [

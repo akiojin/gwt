@@ -6,6 +6,8 @@ use gwt::{
     MonitorInboxState, SideNextView, SidePmState, SideProjectView, SideTaskState, SideTaskView,
 };
 
+use gwt_config::pm_look::{PmIcon, PmLook};
+
 use super::*;
 
 /// How many tasks in line each project sends: the list of projects shows the
@@ -90,6 +92,7 @@ pub(crate) struct SideList {
     projects: Vec<SideProjectView>,
     tasks: Vec<SideTaskView>,
     pm: Option<SidePmState>,
+    pm_look: gwt::pm_look::PmLookView,
 }
 
 /// `asks` is whether a window that waits asks the person for something.
@@ -174,6 +177,7 @@ impl SideList {
             tasks: self.tasks.clone(),
             removed: Vec::new(),
             pm: self.pm,
+            pm_look: self.pm_look.clone(),
         }
     }
 
@@ -215,6 +219,7 @@ impl SideList {
                 .map(|task| task.id.clone())
                 .collect(),
             pm: self.pm,
+            pm_look: self.pm_look.clone(),
         })
     }
 }
@@ -253,6 +258,87 @@ impl AppRuntime {
                 })
                 .unwrap_or_default()
         })
+    }
+
+    /// What the PM is called and drawn as. Read once, like the marks: until a
+    /// person chose, it is what an earlier version registered.
+    pub(super) fn pm_look(&self) -> &PmLook {
+        self.pm_look.get_or_init(|| {
+            let path = gwt_core::paths::gwt_config_path();
+            let chosen = match gwt_config::Settings::load_from_path(&path) {
+                Ok(settings) => settings.pm_look,
+                Err(_) if !path.exists() => None,
+                // What a person chose cannot be read, so nothing older either.
+                Err(_) => return PmLook::default(),
+            };
+            chosen.unwrap_or_else(|| {
+                let open: Vec<_> = (self.listed_tabs())
+                    .filter_map(|tab| self.project_key_for_tab(&tab.id).cloned())
+                    .collect();
+                let registered = gwt::agent_registry::SessionMemberSnapshot::load()
+                    .ok()
+                    .and_then(|registry| {
+                        let designation = gwt::first_run_setup::load_designation().ok()?;
+                        registry.home_pm(designation, &open)
+                    });
+                gwt::pm_look::inherited(&project_pictures::directory(), registered)
+            })
+        })
+    }
+
+    pub(super) fn set_pm_look_events(
+        &mut self,
+        client_id: &str,
+        name: Option<&str>,
+        icon: Option<gwt::pm_look::PmIconChoice>,
+    ) -> Vec<OutboundEvent> {
+        let error = self.save_pm_look(name, icon).err();
+        let saved = error.is_none();
+        let mut events = vec![OutboundEvent::reply(
+            client_id,
+            BackendEvent::PmLook { error },
+        )];
+        if saved {
+            events.extend(self.side_list_change());
+        }
+        events
+    }
+
+    fn save_pm_look(
+        &mut self,
+        name: Option<&str>,
+        icon: Option<gwt::pm_look::PmIconChoice>,
+    ) -> Result<(), String> {
+        let directory = project_pictures::directory();
+        let shown = self.pm_look().clone();
+        let name = name.map(gwt::pm_look::cleaned_name).transpose()?;
+        let icon = icon
+            .map(|icon| gwt::pm_look::kept_icon(&directory, icon))
+            .transpose()?;
+        let (mut before, mut look) = (shown.clone(), shown.clone());
+        let saved =
+            gwt_config::Settings::update_at_path(&gwt_core::paths::gwt_config_path(), |settings| {
+                before = settings.pm_look.clone().unwrap_or(shown);
+                look = PmLook {
+                    name: name.unwrap_or_else(|| before.name.clone()),
+                    icon: icon.clone().unwrap_or_else(|| before.icon.clone()),
+                };
+                settings.pm_look = Some(look.clone());
+                Ok(())
+            });
+        // A picture that is no longer used, or was kept for nothing.
+        let (left, kept) = match &saved {
+            Ok(_) => (Some(&before.icon), &look.icon),
+            Err(_) => (icon.as_ref(), &self.pm_look().icon),
+        };
+        if let Some(PmIcon::Picture { file }) = left.filter(|left| *left != kept) {
+            if !(self.project_marks().pictures.values()).any(|used| used == file) {
+                project_pictures::forget(&directory, file);
+            }
+        }
+        saved.map_err(|error| error.to_string())?;
+        self.pm_look = look.into();
+        Ok(())
     }
 
     pub(super) fn set_project_mark_events(
@@ -375,6 +461,10 @@ impl AppRuntime {
             }
         }
         let directory = project_pictures::directory();
+        let of_the_pm = match &self.pm_look().icon {
+            PmIcon::Picture { file } => Some(file.clone()),
+            _ => None,
+        };
         let picture = picture
             .map(|png| project_pictures::keep(&directory, png))
             .transpose()?;
@@ -397,9 +487,9 @@ impl AppRuntime {
                 })
             })
             .map_err(|error| error.to_string())?;
-        if let Some(unused) =
-            before.filter(|name| !marks.pictures.values().any(|used| used == name))
-        {
+        if let Some(unused) = before.filter(|name| {
+            Some(name) != of_the_pm.as_ref() && !marks.pictures.values().any(|used| used == name)
+        }) {
             project_pictures::forget(&directory, &unused);
         }
         self.project_marks = marks.into();
@@ -530,6 +620,7 @@ impl AppRuntime {
                     PmState::Stopped => SidePmState::Stopped,
                 }
             }),
+            pm_look: gwt::pm_look::view(self.pm_look()),
             ..SideList::default()
         };
         let marks = self.project_marks();

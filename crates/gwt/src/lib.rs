@@ -121,6 +121,7 @@ pub mod pm_evaluation;
 pub(crate) mod pm_held_messages;
 pub mod pm_hold;
 pub mod pm_limit;
+pub mod pm_look;
 pub mod pm_planning;
 pub mod pm_policy;
 pub mod pm_quiet;

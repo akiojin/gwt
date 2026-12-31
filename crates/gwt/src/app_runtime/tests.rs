@@ -2211,6 +2211,7 @@ fn sample_runtime_with_events(
         update_drain_scan_in_flight: false,
         update_hours: Default::default(),
         project_marks: Default::default(),
+        pm_look: Default::default(),
         update_drain_host_blockers: None,
         github_limit: Default::default(),
         github_sign_in: Default::default(),

@@ -65,6 +65,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetPmPaused` | 対応 | `pm.pause`, `pm.resume` | 常駐 PM の自律処理を一時停止または再開する。 |
 | `SetPmLoopInterval` | 対応 | `pm.loop_interval.set` | PM の定期ループの間隔を保存する。利用者の確認が要る。 |
 | `SetPmLaunchProfile` | 人だけ | — | 次回 PM 起動のモデル等を保存する前からの受け口。今の画面からは送らない。PM は、アカウントの並びの先頭から、いちばん上のレベルのモデルで動く（オーナー決定 2026-12-25、launch-resolver FR-025）。替えたい時は、人がアカウントの並びを変える。 |
+| `SetPmLook` | 人だけ | — | PM の名前とアイコンを、設定の PM から付ける・元に戻す（work-slots FR-002）。人が自分の画面での呼び方を決める物で、PM やエージェントには渡さず、公開の場所にも書かない。 |
 | `RestartPmAgent` | 人だけ | — | 実行中 PM を停止し、設定済みプロファイルの新しい会話で再起動する。動いているエージェントをすぐ止めるので、設定の PM から人が行う。 |
 | `StartOverallPm` | 人だけ | — | 全体の PM を始め直す。新しい会話で始めることもでき、動いている全体の PM を止めるので、ホームか設定の PM から人が行う。 |
 | `GetPmRepair` | 人だけ | — | 接続中のプロジェクトで検証した PM 会話候補を Agents の確認画面に返す。 |

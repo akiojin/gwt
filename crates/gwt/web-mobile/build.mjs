@@ -18,6 +18,7 @@ const SHARED = {
   "vendor/jsQR-LICENSE.txt": path.join(here, "vendor/jsQR-LICENSE.txt"),
   "vendor/xterm.mjs": path.join(here, "../web/vendor/xterm/xterm.mjs"),
   "composer-files.js": path.join(here, "../web/composer-files.js"),
+  "pm-look.js": path.join(here, "../web/pm-look.js"),
   "terminal-output-buffer.js": path.join(here, "../web/terminal-output-buffer.js"),
   "terminal-copy-shortcut.js": path.join(here, "../web/terminal-copy-shortcut.js"),
   "terminal-input-commit.js": path.join(here, "../web/terminal-input-commit.js"),

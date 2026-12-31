@@ -11,12 +11,11 @@ import {
   windowWorktreeForm,
 } from "../window-worktree-form.js";
 
-test("the badge names the agent, else its work, and never the PM", () => {
-  const data = { preset: "agent", agent_id: "codex", title: "Fix cache", lane_kind: "execution" };
-  assert.equal(windowWorktreeBadgeView(data).shortLabel, "Fix cache");
-  const named = windowWorktreeBadgeView({ ...data, agent_name: "Lumen" });
-  assert.deepEqual([named.shortLabel, named.form, named.label], ["Lumen", "branch-backed", "Branch-backed"]);
-  assert.match(named.ariaLabel, /Lumen.*Branch-backed worktree/);
+test("the badge says the tool, never a name, and never the PM", () => {
+  const data = { preset: "agent", agent_id: "codex", title: "Fix cache", lane_kind: "execution", agent_name: "Lumen" };
+  const badge = windowWorktreeBadgeView(data);
+  assert.deepEqual([badge.shortLabel, badge.form, badge.label], ["Codex", "branch-backed", "Branch-backed"]);
+  assert.equal(badge.ariaLabel, "Codex — Branch-backed worktree");
   assert.equal(shouldShowWindowWorktreeBadge({ ...data, is_pm: true }), false, "the PM retains its separate role identity");
 });
 
@@ -45,19 +44,19 @@ test("badge view keeps worktree form separate from provider identity", () => {
   assert.deepEqual(ephemeral, {
     form: "ephemeral",
     label: "Ephemeral",
-    shortLabel: "codex",
+    shortLabel: "Codex",
     symbol: "Ø",
-    ariaLabel: "codex — Ephemeral branchless worktree",
-    title: "codex — Ephemeral branchless worktree",
+    ariaLabel: "Codex — Ephemeral branchless worktree",
+    title: "Codex — Ephemeral branchless worktree",
     providerColor: "cyan",
   });
   assert.deepEqual(branchBacked, {
     form: "branch-backed",
     label: "Branch-backed",
-    shortLabel: "codex",
+    shortLabel: "Codex",
     symbol: "B",
-    ariaLabel: "codex — Branch-backed worktree",
-    title: "codex — Branch-backed worktree",
+    ariaLabel: "Codex — Branch-backed worktree",
+    title: "Codex — Branch-backed worktree",
     providerColor: "cyan",
   });
 });
@@ -103,10 +102,10 @@ test("a window carries its worktree form, and its badge says it in words", () =>
   const badge = find(".window-worktree-badge");
   assert.equal(badge.hidden, false);
   assert.equal(badge.getAttribute("data-worktree-form"), "ephemeral");
-  assert.equal(badge.textContent, "codex");
+  assert.equal(badge.textContent, "Codex");
   assert.equal(badge.getAttribute("role"), "img");
-  assert.equal(badge.getAttribute("aria-label"), "codex — Ephemeral branchless worktree");
-  assert.equal(badge.title, "codex — Ephemeral branchless worktree");
+  assert.equal(badge.getAttribute("aria-label"), "Codex — Ephemeral branchless worktree");
+  assert.equal(badge.title, "Codex — Ephemeral branchless worktree");
   model.set({ worktree: null });
   const none = find(".window-worktree-badge");
   assert.equal(none.outerHTML, '<span hidden class="window-worktree-badge"></span>', "a panel without one keeps nothing of it");

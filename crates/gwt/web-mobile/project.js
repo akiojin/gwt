@@ -6,6 +6,7 @@
 import { createComposerFiles, withoutFiles } from "./composer-files.js";
 import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
+import { pmFace } from "./pm-look.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -50,6 +51,19 @@ const ANSWER_MS = 30_000;
 /// The marks a PM writes for a name or a weight, as the PC's screens show them.
 const MARKS = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
 const refusal = message => Object.assign(new Error(message), { refused: true });
+
+/// The PM's picture, which the computer sends as a PNG in Base64. The page may
+/// show no picture that is not its own, so it is drawn from its bytes. Whatever
+/// cannot be drawn leaves the letter that stands there.
+async function drawPicture(element, png, face) {
+  try {
+    const bytes = Uint8Array.from(atob(png), letter => letter.charCodeAt(0));
+    const picture = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const canvas = element("canvas", { width: picture.width, height: picture.height });
+    canvas.getContext("2d").drawImage(picture, 0, 0);
+    face.replaceChildren(canvas);
+  } catch {}
+}
 
 /// The asks on their way to the PC. Each settles once: by the PC's own word, or
 /// unsure when that word never came.
@@ -154,6 +168,7 @@ export class ProjectScreen {
   build() {
     const { element } = this;
     this.log = element("div", { className: "talk", tabIndex: -1 });
+    this.whom = element("p", { className: "pm-who", hidden: true });
     this.pm = element("p", { className: "note", role: "status", hidden: true });
     this.asks = element("section", { className: "pm-asks", ariaLabel: "The PM waits for you", hidden: true });
     this.older = element("p", { className: "note", hidden: true });
@@ -198,7 +213,7 @@ export class ProjectScreen {
     // The terminals draw themselves in here.
     this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
     this.panes = {
-      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, this.files, form)),
+      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.whom, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, this.files, form)),
       questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
       tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
       terminal: this.terminal,
@@ -396,9 +411,27 @@ export class ProjectScreen {
     this.log.scrollTop = this.log.scrollHeight;
   }
 
+  /// The name and icon a person gave the PM on the computer, with its role
+  /// beside it. Without them the tab says who this is.
+  drawWhom(look) {
+    const { element } = this;
+    const key = JSON.stringify(look ?? null);
+    if (this.whomShown === key) return;
+    this.whomShown = key;
+    const { glyph, color, imageUrl: picture } = pmFace(look);
+    this.whom.hidden = !(look?.name || look?.drawing || picture || color);
+    this.message.placeholder = `Message ${look?.name || "the PM"}`;
+    const face = element("span", { className: "pm-face", ariaHidden: "true" }, glyph);
+    if (color) face.dataset.pmColor = color;
+    this.whom.replaceChildren(face, element("b", {}, look?.name || "PM"), ...(look?.name ? [element("small", {}, "PM")] : []));
+    if (picture) drawPicture(element, picture, face);
+  }
+
   drawTalk() {
     const { element, view } = this;
     const now = this.now();
+    this.drawWhom(view.pm_look);
+    const pmName = view.pm_look?.name ? `${view.pm_look.name}, PM` : "PM";
     const messages = view.messages.map(({ pm, text, about, at, waits }) => {
       const sent = pm ? null : withoutFiles(text);
       const words = sent ? sent.text : text;
@@ -407,7 +440,7 @@ export class ProjectScreen {
         "div",
         { className: pm ? "said" : "said mine" },
         ...(about ? [element("p", { className: "about" }, about)] : []),
-        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), ...(pm ? this.written(words) : [words]),
+        element("p", { className: "words" }, element("span", { className: "who" }, pm ? `${pmName}: ` : "You: "), ...(pm ? this.written(words) : [words]),
           ...(sent ? sent.files.map(name => element("small", { className: "file" }, name)) : [])),
         ...(time ? [element("time", { dateTime: at }, time)] : []),
       );

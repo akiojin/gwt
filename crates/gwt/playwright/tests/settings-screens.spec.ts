@@ -622,6 +622,66 @@ test.describe("Machine settings", () => {
     await expect(own).toContainText("None yet");
   });
 
+  // settings-and-profiles FR-048, work-slots FR-002.
+  test("the Project Manager gets a name and an icon on the PM tab, and loses them again", async ({ page }, info) => {
+    const list = (look: object) => page.evaluate(look => {
+      const emit = (window as any).__settingsEmit;
+      emit({ kind: "pm_look" });
+      emit({ kind: "side_list", full: true, removed: [], projects: [], tasks: [], pm: null, pm_look: look });
+    }, look);
+    await list({ name: "" });
+    await openSettingsTab(page, "pm");
+    const card = page.locator("[data-pm-look]"), now = card.locator(".pm-look__now"), name = card.getByRole("textbox", { name: "Name" });
+    await expect(now).toHaveText("PProject Manager");
+    await expect(card.getByRole("button", { name: "Remove name and icon" })).toHaveCount(0);
+    await name.fill("Test Pilot");
+    await name.press("Enter");
+    await list({ name: "Test Pilot" });
+    await expect(now).toHaveText("TTest PilotProject Manager");
+    await card.getByRole("button", { name: "Change the icon", exact: true }).click();
+    await card.getByRole("button", { name: "Fox", exact: true }).click();
+    await list({ name: "Test Pilot", drawing: "fox" });
+    await expect(card.getByRole("button", { name: "Fox", exact: true })).toHaveAttribute("aria-pressed", "true");
+    const fits = async (shown: string) => {
+      for (const [width, height] of WIDTHS) {
+        await page.setViewportSize({ width, height });
+        await now.scrollIntoViewIfNeeded();
+        expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `${shown} fits at ${width}px`).toBe(true);
+        await page.screenshot({ path: info.outputPath(`settings-pm-${shown}-${width}.png`) });
+      }
+      await page.setViewportSize({ width: 1440, height: 1000 });
+    };
+    await fits("icon");
+    const file = card.locator("[data-pm-picture-file]"), problem = card.getByRole("alert");
+    await file.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("no image") });
+    await expect(problem).toHaveText("Choose a PNG, JPEG, SVG, WebP, GIF or ICO file.");
+    await file.setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("no image") });
+    await expect(problem).toHaveText("This file could not be read as an image. Choose another one.");
+    await file.setInputFiles({ name: "own.svg", mimeType: "image/svg+xml", buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200" viewBox="0 0 300 200">'
+      + '<rect width="300" height="200" fill="teal"/><circle cx="80" cy="100" r="60" fill="gold"/><path d="M200 60h60v80h-60z" fill="white"/></svg>') });
+    const stage = card.locator(".pm-crop__stage");
+    await expect(card.locator("[data-pm-crop]")).toContainText("own.svg");
+    await fits("crop");
+    // The left end of the picture: from there it does not move any further.
+    await stage.focus();
+    for (let press = 0; press < 12; press += 1) await stage.press("ArrowLeft");
+    await expect(stage.locator("img")).toHaveCSS("left", "0px");
+    await card.getByRole("button", { name: "Use this picture", exact: true }).click();
+    await expect.poll(async () => (await sent(page, "set_pm_look")).length).toBe(3);
+    const saved = await sent(page, "set_pm_look");
+    expect(saved.slice(0, 2)).toEqual([{ kind: "set_pm_look", name: "Test Pilot" }, { kind: "set_pm_look", icon: { kind: "drawing", id: "fox" } }]);
+    const png = Buffer.from(saved[2].icon.png, "base64");
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([128, 128]);
+    await page.route("**/project-pictures/*", route => route.fulfill({ contentType: "image/png", body: png }));
+    await list({ name: "Test Pilot", picture: "/project-pictures/own.png" });
+    await expect(now.locator("img")).toBeVisible();
+    await fits("picture");
+    await card.getByRole("button", { name: "Remove name and icon", exact: true }).click();
+    expect((await sent(page, "set_pm_look")).at(-1)).toEqual({ kind: "set_pm_look", name: "", icon: { kind: "initial" } });
+    await list({ name: "" });
+    await expect(now).toHaveText("PProject Manager");
+  });
+
   // settings-and-profiles FR-047.
   test("the rules for what AI may do are added, changed and removed on the PM tab", async ({ page }, info) => {
     await openSettingsTab(page, "pm");

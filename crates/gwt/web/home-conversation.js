@@ -6,7 +6,7 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { needsYouView, optionOf } from "./needs-you.js";
 import { decisionItemFromQueue, decisionMessageLines } from "./pm-chat.js";
 import { HUB_DECISIONS_URL_PATH, projectPmMessageUrlPath, projectSessionUrlPath, projectUrlPath } from "./frontend-route.js";
-import { agentAvatar } from "./agent-avatar.js";
+import { PM_ROLE, pmFace, pmWho } from "./pm-look.js";
 import { formatClockTime } from "./time-format.js";
 import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
@@ -38,7 +38,6 @@ import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
 
 // Every string Home shows that depends on its state.
 const COPY = {
-  pmName: "Project Manager",
   pmRole: "Your PM",
   waiting: count => count === 1 ? "1 decision needs you" : `${count} decisions need you`,
   noneWaiting: "No decision needs you",
@@ -82,8 +81,6 @@ const COPY = {
 const OVERALL_COPY = {
   newConversation: "The overall Project Manager started a new conversation",
   allRole: "Overall Project Manager",
-  channelRole: "Project Manager",
-  channelPm: project => `${project} PM`,
   greeting: {
     waiting: count => `${count === 1 ? "One decision needs" : `${count} decisions need`} you in this chat. `
       + "Answer with the buttons, or send me instructions for any project.",
@@ -572,7 +569,7 @@ function homeConversationView(state, route) {
       const topic = { id, kind: message.role === "assistant" ? "pm-message" : "message",
         textTree: message.role === "assistant" ? message.text_tree : undefined,
         project: project.title, projectKey: project.key, lines: [receipt?.text ?? own?.text ?? message.text].filter(Boolean), attachments: receipt?.attachments ?? own?.attachments,
-        author: passedOn ? { name: OVERALL_COPY.allRole, note: OVERALL_COPY.passedOn, avatar: agentAvatar({ name: OVERALL_COPY.allRole }) } : null };
+        author: passedOn ? { name: state.pm?.name || OVERALL_COPY.allRole, note: `${state.pm?.name ? `${OVERALL_COPY.allRole}, ` : ""}${OVERALL_COPY.passedOn}`, face: pmFace(state.pm) } : null };
       // Keep a submitted turn at its delivery position when native history
       // replaces the optimistic user message and the reply starts.
       if (message.timestamp) recent.push({ ...topic, sortAt: message.timestamp });
@@ -585,7 +582,7 @@ function homeConversationView(state, route) {
   const initialMessage = route.project && route.message ? topicId(route.project, route.message) : null;
   const topics = route.decisions ? waiting : foldNothingNew(withReplies([...history, ...newestBeginning(recent
     .sort((a, b) => (a.sortAt ?? a.createdAt ?? "").localeCompare(b.sortAt ?? b.createdAt ?? ""))), ...replyWaiting])
-    .map(topic => topic.project && topic.projectKey !== state.own?.key ? { ...topic, pm: OVERALL_COPY.channelPm(topic.project) } : topic), [initialMessage, state.replyTo?.id]);
+    .map(topic => topic.project && topic.projectKey !== state.own?.key ? { ...topic, pm: pmWho(state.pm, topic.project) } : topic), [initialMessage, state.replyTo?.id]);
   // Issue #7742 AC-4: the queues' own waiting counts, never a recount of the
   // topics drawn here.
   const queues = queuesOf(state);
@@ -614,7 +611,9 @@ function homeConversationView(state, route) {
   const replyProblem = !replyTo || replyTo.message || waiting.some(topic => topic.id === replyTo.id) ? ""
     : queues.some(project => project.key === replyTo.projectKey && project.error) ? COPY.replyUnknown : COPY.replyClosed;
   return {
-    pm: { name: COPY.pmName, role: COPY.pmRole, avatar: agentAvatar({ name: COPY.pmName }) },
+    // `role` stands under the name; `tag` beside it on a message, where a
+    // chosen name alone would not say who speaks.
+    pm: { name: state.pm?.name || PM_ROLE, role: state.pm?.name ? PM_ROLE : COPY.pmRole, tag: state.pm?.name ? "PM" : "", face: pmFace(state.pm) },
     // The entries that add a project are offered while there is none.
     guide: state.catalogLoaded && !state.hasProjects,
     noneOpen: state.catalogLoaded && state.loaded && state.hasProjects && !projects.length,
@@ -830,7 +829,8 @@ function projectView(state, route) {
     ...state, projects: [project], sent: state.sent.filter(sent => sent.projectKey === key),
     settled: state.settled.filter(entry => entry.id.startsWith(`${key}:`)),
   }, { decisions: false, project: key, message: route.message, inProject: true });
-  return { ...view, pm: { name: OVERALL_COPY.channelPm(project.title), role: OVERALL_COPY.channelRole, avatar: agentAvatar({ name: project.title }) },
+  const { name, role } = pmWho(state.pm, project.title);
+  return { ...view, pm: { name, role: role || PM_ROLE, tag: role, face: pmFace(state.pm, project.title) },
     terminal: { windowId: project.windowId }, present: presentView(project.pmPresent) };
 }
 
@@ -1074,7 +1074,7 @@ export function createHomeConversation({
       if (replyTo && !replyTo.message) return Boolean(body) && answer(replyTo.id, body, null, true);
       if ((!body && !attachments.length) || !attachments.every(file => file.state === "ready")) return false;
       const words = withQuote(replyTo?.message?.subject, body);
-      const project = projectKey === OVERALL_PM && current.all ? { key: OVERALL_PM, title: COPY.pmName }
+      const project = projectKey === OVERALL_PM && current.all ? { key: OVERALL_PM, title: pmWho(current.pm).name }
         : current.projects.find(candidate => candidate.key === projectKey);
       if (!project) return false;
       const uploads = attachments.map(({ uploaded }) => ({ ...uploaded, source: "uploaded" }));
@@ -1094,12 +1094,14 @@ export function createHomeConversation({
   };
 
   // A receive only commits state; everything that follows from it is below.
+  let toldLook = null;
   function receive(event) {
     if (event?.kind === "home_conversation") {
       const olderPage = event.request_id === olderPageRequest;
       if (olderPage) olderPageRequest = null;
       if (event.request_id === historyRequest) historyRequest = null;
-      state.update(current => withDecisions(current, event, olderPage));
+      // A read that began before the last change still brings the old look.
+      state.update(current => ({ ...withDecisions(current, event, olderPage), ...(toldLook && { pm: toldLook }) }));
       return true;
     }
     if (event?.kind === "overall_pm_start") {
@@ -1237,6 +1239,12 @@ export function createHomeConversation({
     }, REFRESH_MS);
   }
 
+  // The name or icon was changed on any page. A read brings the same.
+  function setPmLook(look) {
+    toldLook = look || toldLook;
+    if (look && JSON.stringify(look) !== JSON.stringify(state.read().pm)) state.update(current => ({ ...current, pm: look }));
+  }
+
   function connectionLost() {
     if (refreshTimer) win.clearInterval(refreshTimer);
     refreshTimer = null;
@@ -1279,5 +1287,5 @@ export function createHomeConversation({
     if (!sendToPm({ topicId: null, projectKey, project: "", answer: text, fromComposer: false, previousIds: [] })) ask(text);
   }
 
-  return { element: container, receive, receiveSession, receiveCatalog, show, ask, tell, connected, connectionLost, pmStartRefused, dispose, actions };
+  return { element: container, receive, receiveSession, receiveCatalog, show, ask, tell, connected, connectionLost, setPmLook, pmStartRefused, dispose, actions };
 }

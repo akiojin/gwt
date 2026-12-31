@@ -415,7 +415,7 @@
         "issue-queue-launch-live.spec.ts": [
           "Issue queue real backend launch › Issue #6996 five submissions immediately after GUI restart do not report finalizer waits as errors",
           "Issue queue real backend launch › roster Manual same-value save updates machine policy before autonomous queue launch",
-          "Issue queue real backend launch › T20a UI reassigned schedule survives GUI restart and force requeue with live Busy and Works",
+          "Issue queue real backend launch › T20a a reassigned schedule survives GUI restart and force requeue with live Busy and Works",
           "Issue queue real backend launch › T94417 ordinary exit preserves a busy fixed assignment until its member is free",
           "Issue queue real backend launch › authenticated fresh launch repairs an Active orphan and retains staged work"
         ],

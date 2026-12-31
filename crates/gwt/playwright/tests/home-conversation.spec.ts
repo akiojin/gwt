@@ -43,7 +43,8 @@ type Backend = {
     conversation?: Conversation;
   }>;
   historyPageSize?: number;
-  pm?: { name: string; avatar: { kind: "preset"; preset_id: string } | { kind: "upload"; image: string } };
+  // The name and the icon of the PM (work-slots FR-002).
+  pm?: { name: string; color?: string; drawing?: string; picture?: string };
   // Hold the pane receipt so the test can observe delivery and reply separately.
   holdSend?: boolean;
   // Project keys whose PM refuses a message.
@@ -384,7 +385,7 @@ for (const width of [1440, 1024, 390, 360]) {
     const [waiting] = twoProjects.conversation[1].decisions as any[];
     await openHome(page, themeOf(info.project.name), {
       ...twoProjects,
-      pm: { name: "Tsumugi", avatar: { kind: "preset", preset_id: "owl" } },
+      pm: { name: "Test Pilot", drawing: "owl" },
       conversation: twoProjects.conversation.map((entry, index) => ({ ...entry, decisions: index ? entry.decisions : [],
         conversation: { availability: "available", messages: [{ id: `m-${index}`, role: "assistant", text: `The release notes of ${entry.title} are ready for review.` }] } })),
       all: { pm_state: "running", replying: false, before: null, waiting_total: 1, unreadable: [], error: null, messages: [
@@ -412,6 +413,9 @@ for (const width of [1440, 1024, 390, 360]) {
     await expect(timeline.getByText("Use the white photo at the top")).toBeInViewport();
     await expect(page.locator(".gwt-home__composer")).toBeInViewport();
     await expect(page.locator(".gwt-home__sub")).toContainText("Overall Project Manager");
+    // The PM is said by its name, a project's PM with the project behind it.
+    await expect(page.locator(".gwt-home").getByRole("heading", { level: 1 })).toHaveText("Test Pilot");
+    await expect(timeline.locator('[data-pm-drawing="owl"]').first()).toBeVisible();
     await expect(page.locator(".home-screen nav, .home-screen [role=tablist]")).toHaveCount(0);
     await fits();
     await shot("chat");
@@ -1010,7 +1014,7 @@ for (const width of [1440, 390]) {
 test("Issue #8086 two tabs show both sides of the PM conversation", async ({ context }, testInfo) => {
   const theme = themeOf(testInfo.project.name);
   const text = "Ship the nightly fix";
-  const pm = { name: "Ozawa Hino", avatar: { kind: "preset" as const, preset_id: "fox" } };
+  const pm = { name: "Test Pilot", drawing: "fox" };
   const history = (owner: boolean) => [
     { id: "pm-1", role: "assistant", text: "Working on the queue.", timestamp: "2026-11-28T06:00:00.000Z" },
     ...(owner ? [

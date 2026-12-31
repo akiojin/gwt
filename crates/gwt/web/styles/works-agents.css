@@ -1,4 +1,4 @@
-/* Issue 4777: approved Works list and reusable Agents roster. */
+/* The history of the agents' work in a project. */
 .agents-surface {
   position: relative;
   display: flex;
@@ -7,6 +7,9 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  overflow: auto;
   color: var(--color-text);
   background: var(--color-canvas);
   font-family: var(--font-body);
@@ -29,65 +32,6 @@
 .agents-surface button:hover { background: var(--color-surface-elevated); }
 .agents-surface button:disabled { cursor: default; color: var(--color-text-disabled); }
 .agents-surface :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
-.roster-heading {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-}
-.roster-heading h2 { margin: 0; font: var(--font-section-heading); }
-.roster-capacity-note,
-.roster-stat b {
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-}
-.roster-pm-identity { display: flex; align-items: center; gap: var(--space-2); }
-.roster-pm-identity .window-role-badge {
-  flex-shrink: 0;
-  border: 1px solid var(--color-role-pm);
-  border-radius: var(--radius-sm);
-  padding: var(--space-0-5) var(--space-1);
-  background: var(--color-role-pm);
-  color: var(--color-canvas);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  font-weight: 600;
-}
-.agent-history__issue {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-link);
-  font: inherit;
-  text-align: start;
-  cursor: pointer;
-}
-.agent-history__issue:hover { text-decoration: underline; }
-.roster-state { display: inline-flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-xs); padding: 0 6px; background: var(--color-success-soft); color: var(--color-state-active); }
-.roster-state::before { content: ""; flex: 0 0 6px; width: 6px; height: 6px; border-radius: var(--radius-pill); background: currentColor; }
-.roster-state { background: var(--color-neutral-soft); }
-.agents-surface { gap: var(--space-3); padding: var(--space-4) var(--space-5); overflow: auto; }
-.agents-surface .settings-status { overflow-wrap: anywhere; }
-.roster-pm-identity { border: 1px solid var(--color-border); padding: var(--space-3); background: var(--color-surface-elevated); }
-.roster-pm-name:enabled { color: var(--color-link); }
-.roster-pm-name { border: 0; background: transparent; text-align: start; min-width: 0; overflow-wrap: anywhere; font-size: var(--type-base); font-weight: 600; }
-.roster-tabs { justify-self: start; align-self: flex-start; }
-.settings-segment.roster-tabs button { min-height: 28px; }
-.roster-team,
-.roster-past { min-width: 0; }
-.roster-capacity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); border: 1px solid var(--color-border); padding: var(--space-3); }
-.roster-capacity > div:first-child { display: flex; align-items: center; gap: var(--space-2); }
-.roster-capacity > div:first-child > span { color: var(--color-text-muted); font-size: var(--type-xs); }
-.roster-count { font-family: var(--font-mono); font-size: var(--type-2xl); }
-.roster-capacity-scale { flex: 1 1 180px; min-width: 0; }
-.roster-capacity-bar { position: relative; height: var(--space-2); margin: var(--space-1) 0 var(--space-2); background: var(--color-border); }
-.roster-capacity-fill { position: absolute; inset: 0 auto 0 0; background: var(--color-accent); }
-.roster-capacity-limit { position: absolute; top: calc(-1 * var(--space-1)); bottom: calc(-1 * var(--space-1)); width: 2px; background: var(--color-state-needs-input); }
-.roster-capacity-note { color: var(--color-text-muted); overflow-wrap: anywhere; }
-.roster-description { margin: var(--space-3) 0; color: var(--color-text-muted); font-size: var(--type-xs); }
-.roster-split { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
-.roster-split > div { min-width: 0; }
-.roster-fixed-pm { margin-bottom: var(--space-3); }
 .pm-repair-options:not([hidden]), .pm-repair-candidates {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -95,132 +39,50 @@
   overflow-wrap: anywhere;
 }
 .pm-repair-candidates .settings-select { width: 100%; min-width: 0; }
-.roster-list { border: 1px solid var(--color-border); }
-.roster-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-3); border-bottom: 1px solid var(--color-border); cursor: pointer; }
-.roster-row:last-child { border-bottom: 0; }
-.roster-row:hover,
-.roster-row[aria-selected="true"] { background: var(--color-surface-elevated); }
-.roster-row[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--color-accent); }
-.roster-avatar { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--color-accent); border-radius: var(--radius-pill); background: var(--color-surface-elevated); color: var(--color-accent); font-size: var(--type-base); font-weight: 600; }
-.roster-who { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
-.roster-who h3 { margin: 0; max-width: 100%; font-size: var(--type-base); white-space: nowrap; overflow-x: auto; }
-.roster-purpose { color: var(--color-text-muted); max-width: 100%; font-size: var(--type-xs); white-space: nowrap; overflow-x: auto; }
-.agents-surface button.roster-purpose,
-.agents-surface button.roster-assignment { align-self: flex-start; padding: 0; border: 0; background: transparent; color: var(--color-link); text-align: start; }
-.roster-assignments { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
-.roster-assignments .roster-assignment { max-width: 100%; font-size: var(--type-xs); white-space: normal; overflow-wrap: anywhere; }
-.roster-state { max-width: 100%; color: var(--color-state-idle); font-family: var(--font-body); font-size: var(--type-xs); }
-.agents-surface .roster-current { border-radius: var(--radius-pill); border-color: currentColor; color: var(--color-state-active); text-align: start; }
-.roster-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); gap: var(--space-2); }
-.roster-stat { min-width: 0; border: 1px solid var(--color-border); padding: var(--space-2); overflow-wrap: anywhere; }
-.roster-stat b { display: block; font-size: var(--type-lg); font-weight: 600; }
-.roster-stat--unmeasured b { font-family: var(--font-body); font-size: var(--type-xs); font-weight: 400; line-height: calc(var(--type-lg) * 1.5); }
-.roster-stat span { font-size: var(--type-xs); color: var(--color-text-muted); }
-.roster-detail { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; border: 1px solid var(--color-border); padding: var(--space-3) var(--space-4); }
-.roster-detail-heading { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
-.roster-detail-heading > div { min-width: 0; }
-:root[data-theme] .agents-surface .roster-name-field { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); margin-top: var(--space-2); }
-.roster-detail-heading .roster-avatar { flex-shrink: 0; }
-/* Issue 7635: the avatar choice in a member's detail. */
-.roster-avatar-picker { margin-top: var(--space-2); }
-.roster-avatar-picker h4 { margin: 0 0 var(--space-1); font-size: var(--type-sm); }
-.roster-avatar-choices { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.agents-surface button.roster-avatar-choice { padding: 0; border-color: var(--color-border); border-radius: var(--radius-pill); font-size: var(--type-md); }
-.agents-surface button.roster-avatar-choice[aria-checked="true"] { border-color: var(--color-accent); box-shadow: 0 0 0 2px var(--color-focus-ring); }
-.agents-surface button.roster-avatar-choice:disabled { cursor: not-allowed; opacity: 0.6; }
-/* Issue 7636: a refused upload says why, under the choices. */
-.roster-avatar { overflow: hidden; }
-.roster-avatar-error { margin: var(--space-1) 0 0; font-size: var(--type-xs); color: var(--color-state-blocked); }
-.roster-detail-heading h3 { margin: 0; font-size: var(--type-md); white-space: nowrap; overflow-x: auto; }
-.roster-detail-heading p { margin: var(--space-1) 0 0; font-size: var(--type-xs); color: var(--color-text-muted); overflow-wrap: anywhere; }
-.roster-history h4 { margin: var(--space-1) 0 var(--space-2); font-size: var(--type-sm); }
-.roster-plans { min-width: 0; border-top: 1px solid var(--color-border); padding-top: var(--space-3); }
-.roster-plans header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.roster-plans h4 { margin: 0; font-size: var(--type-sm); }
-.roster-plans ol { margin: var(--space-2) 0 0; padding-inline-start: var(--space-5); }
-.roster-plan { padding: var(--space-2) 0; overflow-wrap: anywhere; }
-.roster-plan-reason { display: block; margin: var(--space-1) 0; color: var(--color-text-muted); font-size: var(--type-xs); }
-.roster-plan-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.agents-surface select { min-width: 0; max-width: 100%; padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; }
-.agents-surface select:disabled { color: var(--color-text-disabled); }
-.roster-plan-status,
-.roster-plan-empty { color: var(--color-text-muted); font-size: var(--type-xs); }
-.roster-history ol { list-style: none; margin: 0 0 0 var(--space-1); padding: 0; border-left: 2px solid var(--color-border); }
-.roster-history li { position: relative; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-1) 0 var(--space-3) var(--space-3); overflow-wrap: anywhere; }
-.roster-history li::before { content: ""; position: absolute; left: -6px; top: var(--space-2); width: 8px; height: 8px; border: 2px solid var(--color-state-active); border-radius: var(--radius-pill); background: var(--color-surface); }
-.roster-history .roster-now::before { background: var(--color-state-active); }
-.roster-history small { font-family: var(--font-mono); font-size: var(--type-xs); color: var(--color-text-muted); }
-.roster-history button { text-align: start; color: var(--color-link); }
-.roster-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-/* Issue 7647: an agent's fixed traits, edited in the member detail and summarized on its row. */
-.roster-row-traits { max-width: 100%; color: var(--color-text-muted); font-size: var(--type-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.roster-traits { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; margin-top: var(--space-3); border-top: 1px solid var(--color-border); padding-top: var(--space-2); }
-.roster-traits h4 { margin: 0; font-size: var(--type-sm); }
-.roster-traits textarea { min-width: 0; min-height: 88px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-field); font: inherit; line-height: 1.5; resize: vertical; }
-.roster-traits textarea:disabled { color: var(--color-text-disabled); }
-.roster-traits > [data-action="save-traits"] { align-self: flex-start; margin-top: var(--space-1); }
-/* Issue 7646: ledger order and deletion controls on every member row. */
-/* Buttons take their label's width, so the body of a row stays its selection target. */
-.roster-row > .roster-avatar,
-.roster-row > .roster-who { grid-row: 1 / span 2; }
-.roster-row > .roster-state { grid-row: 1; grid-column: 3; }
-.roster-order { grid-row: 2; grid-column: 3; justify-self: end; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.roster-order-position { min-width: var(--space-5); color: var(--color-text-muted); font-size: var(--type-xs); font-variant-numeric: tabular-nums; text-align: center; }
-.roster-order button { font-size: var(--type-xs); }
-.agents-surface .roster-add { display: flex; align-items: center; gap: var(--space-3); width: 100%; margin-top: var(--space-2); padding: var(--space-3); border-style: dashed; text-align: start; color: var(--color-text-muted); }
-.roster-add > span { display: grid; place-items: center; flex-shrink: 0; width: 40px; height: 40px; border: 1px dashed currentColor; border-radius: var(--radius-pill); font-size: var(--type-xl); }
-.roster-past-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
-.roster-past table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--type-xs); }
-.roster-past th,
-.roster-past td { padding: var(--space-2); border-bottom: 1px solid var(--color-border); text-align: start; overflow-wrap: anywhere; }
-.roster-past th { color: var(--color-text-muted); font-weight: 600; }
-.roster-past th:last-child,
-.roster-past td:last-child { text-align: end; }
-.roster-past-empty,
-.roster-error { color: var(--color-text-muted); }
-/* Issue 7649: agent history and planned assignments on the project's agents screen. */
-.agent-history-plans { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; margin-top: var(--space-4); }
-.agent-history,
-.agent-plans { min-width: 0; border-top: 1px solid var(--color-border); padding-top: var(--space-3); }
-.agent-history-plans h3 { margin: 0 0 var(--space-1); font-size: var(--type-base); }
-.agent-history__scroll { max-width: 100%; overflow-x: auto; }
-.agent-history table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: var(--type-xs); }
-.agent-history th,
-.agent-history td { padding: var(--space-2); border-bottom: 1px solid var(--color-border); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
-.agent-history th { color: var(--color-text-muted); font-weight: 600; white-space: nowrap; }
-.agent-history td .window-role-badge { margin-inline-start: var(--space-2); }
+
+/* Issue 7649: what the tools did here, one row for each time one worked. */
+.agent-history__heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); min-width: 0; }
+.agent-history__heading h2 { margin: 0; font: var(--font-section-heading); }
+.agent-history__heading span,
+.agent-history__about,
+.agent-history__empty { color: var(--color-text-muted); font-size: var(--type-xs); overflow-wrap: anywhere; }
+.agent-history__about,
 .agent-history__empty,
-.agent-plans__empty { color: var(--color-text-muted); font-size: var(--type-xs); }
-.agent-plans ol { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
-.agent-plans li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); padding: var(--space-2) 0; border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
-.agent-plans li .roster-plan-reason { flex: 1 1 160px; margin: 0; }
-.agent-plans__badge { border: 1px solid var(--color-border-strong); border-radius: var(--radius-xs); padding: 0 var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); }
-@container (max-width: 800px) {
-  .roster-split { grid-template-columns: minmax(0, 1fr); }
+.agent-history__error { margin: 0; }
+.agent-history__error { color: var(--color-state-blocked); overflow-wrap: anywhere; }
+.agent-history__rows,
+.agent-history__switches { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.agent-history__rows { border-top: 1px solid var(--color-border); }
+.agent-history__row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: var(--space-1) var(--space-4); min-width: 0; padding: var(--space-3) 0; border-bottom: 1px solid var(--color-border); }
+.agent-history__task { grid-column: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.agents-surface button.agent-history__issue { padding: 0; border: 0; background: transparent; color: var(--color-link); font: inherit; text-align: start; }
+.agents-surface button.agent-history__issue:hover { text-decoration: underline; }
+.agent-history__pm { display: inline-flex; align-items: center; gap: var(--space-2); }
+.agent-history__pm .gwt-home__face { width: 22px; height: 22px; font-size: var(--type-xs); }
+.agent-history__tool,
+.agent-history__period { grid-column: 1; min-width: 0; color: var(--color-text-muted); font-size: var(--type-xs); overflow-wrap: anywhere; }
+.agent-history__result { grid-column: 2; grid-row: 1; color: var(--color-text-muted); font-size: var(--type-xs); }
+.agent-history__row[data-live] .agent-history__result { color: var(--color-state-active); font-weight: 600; }
+.agent-history__actions { grid-column: 3; grid-row: 1 / span 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); font-size: var(--type-xs); }
+.agent-history__details { grid-column: 1 / -1; min-width: 0; margin-top: var(--space-2); padding: var(--space-3); background: var(--color-surface-elevated); font-size: var(--type-xs); }
+.agent-history__details dl { display: grid; gap: var(--space-1); margin: 0; }
+.agent-history__details dl > div { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: var(--space-2); }
+.agent-history__details dt { color: var(--color-text-muted); }
+.agent-history__details dd { margin: 0; overflow-wrap: anywhere; }
+.agent-history__next h4 { margin: var(--space-3) 0 var(--space-1); font-size: var(--type-xs); }
+.agent-history__next ol { margin: 0; padding-inline-start: var(--space-5); }
+.agent-history__next li { padding: var(--space-1) 0; }
+.agent-history__next small { display: block; color: var(--color-text-muted); }
+.agent-history__switches li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); font-size: var(--type-xs); overflow-wrap: anywhere; }
+.agent-history__more { align-self: flex-start; }
+@container (max-width: 640px) {
+  .agent-history__row { grid-template-columns: minmax(0, 1fr) auto; }
+  .agent-history__actions { grid-column: 1 / -1; grid-row: auto; justify-content: flex-start; margin-top: var(--space-1); }
+  .agent-history__details dl > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
-@container (max-width: 480px) {
-  .roster-row { grid-template-columns: 40px minmax(0, 1fr); }
-  .roster-row > .roster-avatar,
-  .roster-row > .roster-who { grid-row: auto; }
-  .roster-row > .roster-state,
-  .roster-order { grid-row: auto; grid-column: 2; justify-self: start; }
-  .roster-stats,
-  .roster-past-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .roster-past table,
-  .roster-past tbody,
-  .roster-past tr { display: block; }
-  .roster-past thead { display: none; }
-  .roster-past tr { border: 1px solid var(--color-border); margin-bottom: var(--space-2); padding: var(--space-2); }
-  .roster-past td { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: var(--space-2); padding: var(--space-1); border: 0; text-align: start; }
-  .roster-past td::before { content: attr(data-label); color: var(--color-text-muted); }
-  .roster-past td:last-child { text-align: start; }
-}
-/* SPEC 6476 T-005g: on a phone the Agents controls kept their 28-32px desktop
-   size. Make every control a 44px tap target below 601px. */
+/* SPEC 6476 T-005g: every control is a 44px tap target on a phone. */
 @media (max-width: 600px) {
-  /* Checkbox inputs also match the shared form's last-child min-width reset. */
-  .agents-surface :is(button, input, select, textarea, .roster-tabs button),
-  :root[data-theme] .agents-surface input.settings-checkbox { min-width: 44px; min-height: 44px; }
+  .agents-surface button { min-width: 44px; min-height: 44px; }
 }
 .monitor-facts { margin: 0; font-size: var(--type-caption); }
 .monitor-fact { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--space-2); padding: var(--space-1) 0; border-bottom: 1px solid var(--color-border); }

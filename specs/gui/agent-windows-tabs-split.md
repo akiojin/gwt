@@ -2,8 +2,8 @@
 id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
-version: 38
-revision: 2
+version: 39
+revision: 1
 status: current
 depends_on:
   - issue-kanban-queue-surface
@@ -114,7 +114,7 @@ supersedes_issues:
 - **FR-020**: 既存project-local名簿は一度だけ、再開可能/冪等な移行で共通名簿へ取り込む。旧project/member identityからglobal identityへの明示対応を保存し、名前だけの自動統合・履歴の上書き・live assignmentの強制再bindを禁止する。同名やUUID衝突は別identityの出自を保持して識別/解決し、根拠のない同一人物推定や『ミドリ2』のような機械的同名suffixで隠さない。旧履歴とlive世代は不変のまま参照を維持する。（元は ID なし、転記時に付番。原典「選択した設計」の箇条）
 - **FR-021**: 現checkoutではagent_names.rsのread/mutate/reserve/bind/releaseがproject prefsに名簿を保存し、assignmentはproject identityを明示保持していない。GUI Agentsとproject schedule、protocol views、過去担当集計、全launch/restore/cleanup経路を一緒に調査/変更する必要がある。名前のstore移動だけを完了としない。global registryとproject execution ownerの責任を分け、既存のauthority/CAS/lease機構を再利用する。全体schedulerの作り直し・実行プロセスの自動停止・会話共有・安全gate撤廃は追加しない。（元は ID なし、転記時に付番。原典「調査から計画への引継ぎ」の本文）
 - **FR-022**: Goal: Keep already rendered Works content and the same terminal runtime continuous when the user activates the surface again for the same project, Session/runtime incarnation and layout. Activation alone must not clear visible output or present an apparent absence of running Agents. This is the existing Issue #4777 T4 lifecycle, assigned to Hikaru by PM Board c21a70e7. It is independent from pending VI3 higher-callback evidence and the frozen CI-R1 Rust fixture.（元は ID なし、転記時に付番。原典「T4 Works reactivation continuity — bounded owner addendum (2026-11-01)」の「Goal:」の段落）（廃止済み：2026-12-25、#7007、オーナー決定：動いているエージェントを並べた画面（Works、画面での名前は Monitor）を外した。代わりは、タスクの会話の画面で、同じ端末を担当の窓から移して出し、終われば返す（specs/gui/task-conversation-screen.md FR-008））
-- **FR-023**: PM裁定ebc06ef6が採用した既登録保持の表示不具合。Goal: 登録済みの非稼働memberがAgents Teamから消えず、履歴/保存設定/同stableIDを確認できる。Non-goals: 登録削除/復元、cap/admission変更、schema/PMrole/新優先度feature。旧定義の永続的な無効状態は廃止済み（#7775 / PR #7818）。旧データの enabled=false は読み込み時に解除し、同じ登録情報で選定対象に戻す。（元は ID なし、転記時に付番。原典「無効メンバー一覧保持の有限修復（2026-11-03、ユズ・アサノ）」の本文）（2026-12-26 一部置き換え：消えないのは、このプロジェクトで働いたことのある担当と、PM とする。一度も働いていない担当は、gwt が中で持つ枠なので一覧に出さない。記録は残す）
+- **FR-023**: PM裁定ebc06ef6が採用した既登録保持の表示不具合。Goal: 登録済みの非稼働memberがAgents Teamから消えず、履歴/保存設定/同stableIDを確認できる。Non-goals: 登録削除/復元、cap/admission変更、schema/PMrole/新優先度feature。旧定義の永続的な無効状態は廃止済み（#7775 / PR #7818）。旧データの enabled=false は読み込み時に解除し、同じ登録情報で選定対象に戻す。（元は ID なし、転記時に付番。原典「無効メンバー一覧保持の有限修復（2026-11-03、ユズ・アサノ）」の本文）（2026-12-26 一部置き換え：消えないのは、このプロジェクトで働いたことのある担当と、PM とする。一度も働いていない担当は、gwt が中で持つ枠なので一覧に出さない。記録は残す）（2026-12-31 置き換え、オーナーの指摘：Agent history には担当を並べず、「Team」「Past」のタブも置かない。ツールが課題に取り組んだ 1 回ごとを 1 行にし、課題の番号と題、種類、ツール、モデル、始めと終わり、結果を、新しい順に並べる。詳細を開くと、ツールとアカウント、考える深さ、昔の記録に残る名前が出る。登録の無い会話は新しい方から 200 件までを出し、残りの件数を書く。名前と顔を出すのは、利用者が付けた PM だけとする。specs/core/work-slots.md FR-002・FR-020）
 - **FR-024**: 表示用cacheを増やさずcanonical roster.membersをその順で描画し、enabled/census/capacityは既正本で計測する。（元は ID なし、転記時に付番。原典「無効メンバー一覧保持の有限修復（2026-11-03、ユズ・アサノ）」の本文）
 - **FR-025**: 実効値説明は既sourceの経路別契約とする。登録manual NEWはmember UUIDの 最新global coreをproject候補に投影、Auto NEWは既明示tier、一般manual Workは 現在フォーム/当該toolの既previous preference、PM NEWは端末の pm-settings.json の configured profileを使う。未指定は各経路の既defaultへ委譲する。全経路共通の 優先順位を新設・断定せず、保存でlive Sessionをhot-swapしない。（元は ID なし、転記時に付番。原典「PM設定の Agents 統合 — Board c8c47598 の明示追補（2026-11-03）」の「実効値説明」の段落）
 - **FR-026**: T-27 の「共通名簿の一人を同時に複数projectへ割り当てない」を撤回する。共有するのは名簿（名前・stable ID・tool/profile）と表示であり、担当の排他ではない。（元は ID なし、転記時に付番。原典「2026-11-10 改訂: 名前は共有、担当は排他にしない（ユーザー指示）」の箇条）
@@ -161,7 +161,7 @@ supersedes_issues:
 - **AC-137**（#7007、2026-12-26）: 端末でない画面（タスク、設定、検索、ログなど）の窓は、同じ持ち主のものを1つのプロジェクトに1つだけ持つ。同じ画面をもう一度開くと、ある窓へ戻る。前の版が重ねて保存した窓は、次に読み込む時に、最後に見ていた1つを残して片付け、片付けた窓に入っていた物は残った窓へ移す（検証方法：Rust unit）
 - **AC-138**（#7007、2026-12-26）: 番地（`?view=`）が指した画面は、プロジェクトの窓の一覧が届いてから開く。届く前に窓を作る要求は送らない。待つ間は、ほかの画面を先に出さない（検証方法：frontend unit）
 - **AC-139**（#7007、2026-12-26）: 開く画面を何も指していない時は、最後に見ていた窓を開く。窓が1つも無ければ、「PM」のタブ（PM との会話）を開く。最後の窓が PM の端末でも、このブラウザで最後に見ていたのがその端末でなければ、「PM」のタブを開く。端末は、そこから1つ押せば出る（検証方法：frontend unit）
-- **AC-140**（#7007、2026-12-26）: Agent history に、このプロジェクトで一度も働いていない担当の行が出ない。働いたことのある担当と PM は、今働いていなくても出る。課題を渡す相手の選択には、全員が出る。登録の記録は変わらない。（検証方法：単体テスト）
+- **AC-140**（#7007、2026-12-26）: Agent history に、このプロジェクトで一度も働いていない担当の行が出ない。働いたことのある担当と PM は、今働いていなくても出る。課題を渡す相手の選択には、全員が出る。登録の記録は変わらない。（検証方法：単体テスト）（2026-12-31 置き換え：Agent history に、担当の行も、名前も、顔も出ない。1 回の作業が 1 行で、新しい順に並ぶ。昔の名前は、開いた詳細の中にだけある。201 件より前の記録は、件数だけが出る。検証方法：単体テスト）
 - **AC-017**: 各行は担当エージェントの端末の最新出力を数行そのまま表示する（AC-001 と同じ内容をリストの行に載せる）（検証方法：原典 AC-17）。（廃止済み：2026-12-25、#7007、オーナー決定：動いているエージェントを並べた画面（Works、画面での名前は Monitor）を外した。代わりは、タスクの会話の画面に、担当の言葉と作業の行を出す。端末は、開いた時にだけ出す）
 - **AC-018**: 行をクリック（またはキーボードで Enter / Space）すると、そのエージェントの端末が全画面で開く。全画面の中身はエージェント自身の端末そのもので、入力は Codex・Claude Code など各エージェントの入力欄にそのまま打つ。gwt 独自の送信欄は持たない。Esc を含むキー入力は端末へ渡し、全画面を閉じるのは「一覧に戻る」操作だけとする。全画面のまま前後のエージェントへ切り替えられる。閉じてもエージェントは止まらない。（検証方法：原典 AC-18）。（2026-12-25 改訂：詳細の欄（AC-122）が横に出ている幅では、マウスで行を押すと、その行を詳細に出す。端末は、行と詳細の「Open terminal」、ダブルクリック、行での Enter / Space で開く。詳細が出ない幅では、今までどおり行を押すと端末が開く）（廃止済み：2026-12-25、#7007、オーナー決定：動いているエージェントを並べた画面（Works、画面での名前は Monitor）を外した。代わりは、タスクの会話の画面の「Terminal」（specs/gui/task-conversation-screen.md FR-008））
 - **AC-019**: 各行と全画面の見出しに、そのエージェントのトークン使用量（入力・キャッシュ・出力）とコンテキスト残量を表示する。値は provider が報告する実測値で、取得できないときは「—」と表示し、推定値を実測のように見せない。リストの上部に全エージェント合計のトークン使用量を表示する（検証方法：原典 AC-19）。（廃止済み：2026-12-25、#7007、オーナー決定：動いているエージェントを並べた画面（Works、画面での名前は Monitor）を外した。代わりは、タスクの会話の画面の「Session details」（specs/gui/task-conversation-screen.md FR-022））
@@ -173,7 +173,7 @@ supersedes_issues:
 - **AC-025**: エージェントはgwt全体共通の永続メンバーとして保存され、project切替でも同じUUID/名前を使う。旧project-local checked受入は当時の履歴として保持し、最新T-27/AC-66〜72の共通化は未実装。（検証方法：原典 AC-25。原典では未チェック — 最新の T-27／AC-066〜AC-072 の共通化は未実装と記録）。
 - **AC-026**: repository/project-qualifiedな同SPEC/Issueの前回担当が共通名簿でidle/eligibleなら優先する。他projectの同番号や名前だけで割り当てず、busy memberを二重使用しない。旧project-local受入は歴史として保持する。（検証方法：原典 AC-26。原典では未チェック。2026-11-09 追補で担当順序の 2 番目として具体化された）。（一部置き換え、2026-12-27 に明記：同じ担当に戻す決まりは持たず、続けられる会話があればそれを続け、元の枠がほかの課題に使われていれば待たずに別の枠で始める（ほかのプロジェクトの同じ番号と取り違えないことは有効）。specs/core/work-slots.md FR-012）
 - **AC-027**: 登録人数はmachine max_activeと独立。登録/PM可チェックでglobal容量を増やさない。enabled実装候補から現在PMを除き、Monitorの既存slot/capacity規則でadmitする。旧「roster人数=max_active」対応はこの明示承認で改訂。（検証方法：原典 AC-27。原典では未チェック）。
-- **AC-028**: 名簿の行に名前、現在の作業、状態 pill（Works で稼働中 #Issue／待機中／追加直後で次の Issue 待ち）、担当 Issue 数・着地数・稼働時間・tokens を表示する。選択した右詳細に provider/model/在籍開始、同じ 4 集計、担当履歴、Works で端末を開く操作を置く。値は実測し、未取得は「—」（検証方法：原典 AC-28）。（置き換え、2026-12-25、#7007、オーナー決定：「Works の端末を開く」は、そのタスクの画面の端末を開く。タスクの無い担当は、自分の窓を開く）（2026-12-26 一部置き換え：働いていない時の言葉は「No task now」と「Not working」とする。次の Issue を担当ごとに待つ形は、もう無い）
+- **AC-028**: 名簿の行に名前、現在の作業、状態 pill（Works で稼働中 #Issue／待機中／追加直後で次の Issue 待ち）、担当 Issue 数・着地数・稼働時間・tokens を表示する。選択した右詳細に provider/model/在籍開始、同じ 4 集計、担当履歴、Works で端末を開く操作を置く。値は実測し、未取得は「—」（検証方法：原典 AC-28）。（置き換え、2026-12-25、#7007、オーナー決定：「Works の端末を開く」は、そのタスクの画面の端末を開く。タスクの無い担当は、自分の窓を開く）（2026-12-26 一部置き換え：働いていない時の言葉は「No task now」と「Not working」とする。次の Issue を担当ごとに待つ形は、もう無い）（2026-12-31 置き換え：担当の行と 4 つの集計は無くし、FR-023 の 1 回ごとの行にした。動いている行からは、その会話を開ける。次の課題の予定と切り替えは、動いている行の詳細に置く）
 - **AC-029**: メンバーを選ぶと、担当してきた Issue の履歴（日時、Issue 番号、作業内容、結果）を新しい順に表示する。稼働中のメンバーは、そこから Works の端末を開ける。PR は表示しない（検証方法：原典 AC-29）。（置き換え、2026-12-25、#7007、オーナー決定：「Works の端末を開く」は、そのタスクの画面の端末を開く。タスクの無い担当は、自分の窓を開く）
 - **AC-030**: 「これまでの担当（実データ）」にこの project の担当実績 KPI と、名前・実装/レビュー種別・担当 Issue・期間（見る人の時計の時刻）・投稿数の表を置く。一回限りの legacy 名も含め、曖昧な同名を同一 member にしない。sample 人数/Issue を固定せず、実データが無ければ「—」（検証方法：原典 AC-30）。担当履歴と予定の課題番号を押すと、その課題が開く。
 - **AC-031**: 実 Chromium の headed E2E（dark / light 両テーマ）で AC-24〜AC-30 を実測し、console / page error がゼロであることを示す。幅 400px 前後でも崩れない。名簿の永続と同時実行数の連動は、再起動をまたぐテストで確認する。（検証方法：原典 AC-31）。
@@ -401,3 +401,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v36 r2（2026-12-26、#4777）：AC-085（添付）に、画面と Windows で確かめたことと、残りを書いた。意味は変えていない。
 - v38 r1（2026-12-26、#7007）：意味変更。このプロジェクトで一度も働いていない担当を、履歴の一覧に出さないことにした（FR-023・AC-028・AC-140）。担当の登録をなくすオーナー決定（specs/core/work-slots.md FR-001・FR-027）による。保存された記録は消さない。
 - v38 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 20 件に、置き換えの印を付けた（廃止 9 件：AC-005、AC-051、AC-078、AC-079、AS-PA1、AS-PA2、AS-PA3、AS-PA4、AC-095。一部置き換え 11 件：AC-026、AC-033、AC-046、AC-060、AC-074、AC-077、AC-080、AC-4777-WR-4、AC-094、AC-099、AC-100）。文面は変えていない。
+- v39 r1（2026-12-31、#7007、オーナー決定）：意味変更。Agent history を、担当の一覧から、課題ごとの履歴に変えた（FR-023、AC-028、AC-140）。登録をなくしたエージェントの名前と顔は出さない。

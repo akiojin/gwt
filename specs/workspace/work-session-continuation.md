@@ -2,8 +2,8 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 11
-revision: 2
+version: 12
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -3607,7 +3607,7 @@ Acceptance scenarios:
 
 - **AS-90.70 — Collision, retry, and lifetime stability**: Given the AI candidate is already assigned, when another Agent submits it, then gwt appends the smallest available numeric suffix to that AI-generated base. Repeating pane.name for an already named Session returns its existing name without renaming it. Window restore and in-place restart retain the same assigned name; closing the window releases it.（一部置き換え、2026-12-27 に明記：名前に数字を付けず、一度使った名前は窓を閉じた後も使い回さない（付いた名前が復元の後も変わらないことは有効）。本仕様の「W-40 revision (2026-10-23)」、#3824）
 
-- **AS-90.71 — Name-first projection on every requested surface**: Given a named Agent, when the user inspects its window, FleetView, Kanban card, or pane listing, then the worktree-form badge shows the Agent name instead of Branch-backed, the window title begins with the Agent name and then the work purpose, FleetView and Kanban use the name as primary identity, and pane output exposes the same name. Worktree form and provider remain secondary metadata. An unnamed legacy/new window shows a neutral Naming… state rather than inventing a static name. PM windows receive no generated name; PM reports continue to use the name-first window title under SPEC #3431 FR-149.（一部置き換え、2026-12-27 に明記：画面では担当を名前ではなく、課題の番号と題、ツール、モデルで見分け、FleetView とカンバンの画面は無い（PM に名前を割り当てないことは有効）。specs/core/work-slots.md FR-002・FR-003、#7007）
+- **AS-90.71 — Name-first projection on every requested surface**: Given a named Agent, when the user inspects its window, FleetView, Kanban card, or pane listing, then the worktree-form badge shows the Agent name instead of Branch-backed, the window title begins with the Agent name and then the work purpose, FleetView and Kanban use the name as primary identity, and pane output exposes the same name. Worktree form and provider remain secondary metadata. An unnamed legacy/new window shows a neutral Naming… state rather than inventing a static name. PM windows receive no generated name; PM reports continue to use the name-first window title under SPEC #3431 FR-149.（一部置き換え、2026-12-27 に明記：画面では担当を名前ではなく、課題の番号と題、ツール、モデルで見分け、FleetView とカンバンの画面は無い（PM に名前を割り当てないことは有効）。specs/core/work-slots.md FR-002・FR-003、#7007）（追記、2026-12-31：`pane.list` にも名前を出さない）
 
 #### Success criteria
 
@@ -3661,3 +3661,4 @@ Acceptance scenarios:
 - v10 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 22 件に、置き換えの印を付けた（廃止 9 件：SC-210、SC-211、SC-218、SC-228、SC-238、SC-312、SC-341、AS-90.68、AC-13。一部置き換え 13 件：SC-213、SC-216、SC-220、SC-233、SC-237、SC-256、SC-301、SC-370、AS-90.70、AS-90.71、SC-468、AC-10、AC-15）。文面は変えていない。
 - v11 r1（2026-12-27、#8149）：意味変更。FR-W-BIN-2 に、gwt 自身を直す時の gwtd の使い分けを書いた。オーナーの決定（「インストール済みのgwt」）。AGENTS.md と担当への案内は、これまで逆のことを書いていた。
 - v11 r2（2026-12-30、#9734）：明記。AS-90.59 の「変えてはいけない物」に、初めての起動の途中（launch receipt が残っていて、プロセスの記録がまだ無いか、始めた gwt が落ちた時）を加えた。プロセスが立って終わった後は、今までどおり閉じる。プロセスが立つまでの 1〜2 秒の間に定期の片付けが走ると、始まったばかりの作業を閉じていた。
+- v12 r1（2026-12-31、#7007）：意味変更。AS-90.71 の `pane.list` から、担当の名前を外した（work-slots FR-002）。

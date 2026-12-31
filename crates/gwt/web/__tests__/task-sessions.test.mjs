@@ -250,7 +250,7 @@ test("what was put on record about a task is one line each, with its replies and
     post("end", "decision", 4, { parent_id: "ask", discussion: { type: "close_question", question_id: "ask", ending: "withdrawn" } }), post("pass", "handoff", 5, { related_owners: ["7"] })]);
   assert.deepEqual(notes.map(note => [note.id, note.kind, note.replies.map(reply => reply.text)]),
     [["choice", "decision", []], ["ask", "withdrawn", ["about reply", "about end"]], ["pass", "handover", []]]);
-  assert.deepEqual([notes[0].title, notes[0].author], ["Keep the tabs", "Mika"]);
+  assert.deepEqual([notes[0].title, notes[0].author], ["Keep the tabs", "agent"]);
   // board-remote-discussion-sync FR-013: what GitHub does not hold yet says so.
   const [note] = notesOf(7, [post("ask", "question", 1), post("one", "status", 2, { parent_id: "ask" }), post("two", "status", 3, { parent_id: "ask" }), post("three", "status", 4, { parent_id: "ask" })],
     { unsent: [{ entry_id: "ask", state: "held" }, { entry_id: "one", state: "queued" }, { entry_id: "two", state: "failed", error: "too_long" }] });

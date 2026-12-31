@@ -129,13 +129,13 @@ impl SetupCrew {
         std::iter::once(&self.pm).chain(&self.agents)
     }
 
-    /// What a new machine starts with: a Project Manager and two agents, each
-    /// with only a name.
+    /// What a new machine starts with: a Project Manager, called by its role,
+    /// and two agents, each with only a name.
     pub fn proposed() -> Option<Self> {
-        let mut names = crate::agent_names::suggest(3).into_iter().map(named);
+        let agents = crate::agent_names::suggest(2).into_iter().map(named);
         Some(Self {
-            pm: names.next()?,
-            agents: names.collect(),
+            pm: named(crate::pm_look::ROLES[0].to_string()),
+            agents: agents.collect(),
         })
     }
 

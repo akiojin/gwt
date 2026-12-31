@@ -13,6 +13,7 @@
 // - mountMessageStorage(host): where the open project keeps the messages
 //   between its agents, mounted the same way.
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
+// - pmLookSettings: the name and icon of the PM (pm-look-settings.js).
 // - pmOverview, pmReview, standingInstructions: how every PM is, how it did,
 //   and what they always follow (pm-overview.js). Read while their section is open.
 // - projectContainers: the containers of the project (project-containers.js).
@@ -123,6 +124,7 @@ export function createSettingsSurface({
   // SPEC developer-mode: the detailed records, under Measurement.
   developerMode = null,
   teamSettings = null,
+  pmLookSettings = null,
   pmOverview = null,
   pmReview = null,
   standingInstructions = null,
@@ -524,6 +526,7 @@ export function createSettingsSurface({
       containers: projectContainers && (host => projectContainers.mount(host)),
       memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host, { openSharing: () => openSection(body, "board", true) })),
+      pmLook: pmLookSettings && (host => pmLookSettings.mount(host)),
       pmOverview: pmOverview && (host => pmOverview.mount(host)),
       pmReview: pmReview && (host => pmReview.mount(host)),
       standingEverywhere: standingInstructions && (host => standingInstructions.mount(host)),

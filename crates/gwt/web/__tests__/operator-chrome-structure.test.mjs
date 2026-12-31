@@ -2402,7 +2402,6 @@ test("Workspace Windows render key ignores viewport and includes window shell fi
     "dynamic_title_detail",
     "purpose_title",
     "agent_id",
-    "agent_name",
     "agent_color",
     "status",
   ]) {

@@ -353,11 +353,7 @@ impl AppRuntime {
                 }
                 live.insert(id);
                 if uses(window.agent_id.as_deref().or(window.preset.command_name())) {
-                    let agent = window
-                        .agent_name
-                        .as_deref()
-                        .or(window.purpose_title.as_deref())
-                        .unwrap_or(&window.title);
+                    let agent = window.purpose_title.as_deref().unwrap_or(&window.title);
                     users.push(match window.linked_issue_number {
                         Some(issue) => format!("{agent} (Issue #{issue})"),
                         None => agent.to_string(),

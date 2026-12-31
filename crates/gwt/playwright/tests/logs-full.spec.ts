@@ -84,7 +84,7 @@ test("a gwt bug is reported from the logs", async ({ page }) => {
 // FR-025.
 test("messages between agents are read among the project's records", async ({ page }, info) => {
   await page.evaluate(() => (window as any).__emit({ kind: "log_messages", id: (window as any).__sent.find((message: any) => message.kind === "load_logs").id, messages: [
-    { id: "ask", created_at: "2026-12-25T06:10:00Z", author: "Aster (Codex)", kind: "question", title: "Who owns the task list", issue: 42,
+    { id: "ask", created_at: "2026-12-25T06:10:00Z", author: "Codex", kind: "question", title: "Who owns the task list", issue: 42,
       body: "I need to change the order of the list for my task.\n\nIs somebody else editing the same file right now? If so I will wait for that change and build on top of it." },
     { id: "all", created_at: "2026-12-25T06:20:00Z", author: "Basil (Claude Code)", kind: "status", body: "The build on develop is green again." },
   ] }));

@@ -10,6 +10,7 @@ import { createGuide } from "./guide.js";
 import { createLogsSurface } from "./logs-surface.js";
 import { createNotificationSettings } from "./notification-settings.js";
 import { createPhoneConnection } from "./phone-connection.js";
+import { createPmLookSettings } from "./pm-look-settings.js";
 import { createPmOverview, createPmReview, createStandingInstructions } from "./pm-overview.js";
 import { copyText, createDetachedIslandContainer } from "./react/islands.js";
 import { createReleaseNotesWindow } from "./release-notes-window.js";
@@ -54,6 +55,7 @@ export function createHubMachineScreens({
   });
 
   const pmOverview = createPmOverview({ send, replies: pmReplies, starts: pmStarts, projectKey: null, changes: sideChanges, open: { home: openHome } });
+  const pmLookSettings = createPmLookSettings({ window, send, side });
   const settingsBody = createDetachedIslandContainer(document);
   const settings = createSettingsSurface({
     document, signal, machineOnly: true, send, focusWindowLocally: () => {}, activeProjectTab: () => null,
@@ -68,6 +70,7 @@ export function createHubMachineScreens({
     getThemeManager: () => themeManager,
     sideStore: side,
     developerMode: createDeveloperMode({ send, replies: developerReplies }),
+    pmLookSettings,
     pmOverview,
     pmReview: createPmReview({ send, replies: pmReviews }),
     standingInstructions: createStandingInstructions({ send, replies: standingReplies }),
@@ -116,6 +119,7 @@ export function createHubMachineScreens({
     system_settings_updated: settings.applySystemSettingsEvent,
     system_settings_error: event => { settings.applyGlobalUpdateSettings(event); settings.applySystemSettingsEvent(event); },
     machine_settings: settings.applyMachineSettings,
+    pm_look: pmLookSettings.receive,
     autostart_status: settings.applyAutostartStatus,
     autostart_error: settings.applyAutostartError,
     setup_checks: settings.applySetupChecks,
@@ -154,7 +158,10 @@ export function createHubMachineScreens({
       notes.setVisible(view === "updates");
       if (view === "logs" && before !== view) readLogs();
     },
-    connectionLost: updateController.connectionLost,
+    connectionLost() {
+      updateController.connectionLost();
+      pmLookSettings.connectionLost();
+    },
     connected() {
       bug.reconnect();
       notes.reconnect();
