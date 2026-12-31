@@ -578,14 +578,14 @@ impl Handover {
             return;
         };
         self.state.extend(
-            [item.summary.as_deref(), item.progress_summary.as_deref()]
+            [item.summary_for_now(), item.progress_for_now()]
                 .into_iter()
                 .flatten()
                 .map(str::to_owned),
         );
         self.state.dedup();
         self.unfinished.extend(
-            item.latest_next_action()
+            item.next_action_for_now()
                 .map(|next| format!("Next: {next}")),
         );
     }

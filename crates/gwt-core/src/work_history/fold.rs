@@ -21,7 +21,7 @@ use crate::{
         is_close_kind, refold_work_events_projection_with_keys, terminal_close_time,
     },
     workspace_projection::{
-        same_work_branch, workspace_execution_container_same, WorkEvent, WorkItem,
+        same_work_branch, workspace_execution_container_same, WorkEvent, WorkEventKind, WorkItem,
         WorkItemsFoldBase, WorkItemsProjection, WorkspaceExecutionContainerRef,
     },
 };
@@ -262,6 +262,16 @@ fn continue_cut_history(
         } else if !already_folded(&event, item, inputs.base) {
             later.push(event);
         }
+    }
+    // Issue #9838: a PR record of another host once closed the Work here. The
+    // replay no longer lets it.
+    if state
+        .current_terminal_event()
+        .is_some_and(|close| close.kind == WorkEventKind::Pr)
+        && !replayed.is_terminal()
+    {
+        state.status_category = replayed.status_category;
+        state.completed_at = None;
     }
     for container in &mut state.execution_containers {
         follow_checkout(container, &replayed.execution_containers, inputs.left_roots);
