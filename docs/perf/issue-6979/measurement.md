@@ -406,12 +406,12 @@ a fresh process, timed from inside after its imports. Vectors are fake but 768
 wide, so the store has its real size and **the time of the model is in no
 number**. Chroma 1.5.5 on GitHub's runners, five refreshes per row, medians.
 These are not the acceptance values of AC-2 and AC-3, which need the Windows
-host and its frozen trace. The numbers before and
-after are in PR #9828.
+host and its frozen trace. PR #9828 holds the numbers: before is develop
+`3708f4341a`, after is that PR.
 
 What a refresh spends without the model is mostly Chroma loading the store: the
 first client of a store loads the vector graph and replays the changes since it
-was last saved (about 0.25 s and 0.9 s of CPU here). A refresh used to open the
+was last saved. Both together took about 0.25 s, with 0.9 s of CPU, here. A refresh used to open the
 store four times.
 
 Searches are approximate. Two copies of the same version also differ in part of

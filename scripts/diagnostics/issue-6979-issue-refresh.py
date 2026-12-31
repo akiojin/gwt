@@ -1,5 +1,6 @@
 """Cost of one Issue-index refresh, for one or two versions of the runner.
 
+    mkdir -p /tmp/b
     git show origin/develop:crates/gwt-core/runtime/chroma_index_runner.py > /tmp/b/before.py
     cp crates/gwt-core/runtime/index_path_policy.json /tmp/b/
     python scripts/diagnostics/issue-6979-issue-refresh.py --runner before=/tmp/b/before.py \\

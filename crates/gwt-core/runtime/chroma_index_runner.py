@@ -5246,10 +5246,15 @@ def _issue_pool_kept_open(db_path: Path) -> Iterator[None]:
     client = None
     pool = _issue_record_pool(db_path)
     if (pool / "chroma.sqlite3").is_file() and not _unknown_issue_pointer_contract(db_path):
-        # An unreadable pool is reported by the step that needs it.
-        with contextlib.suppress(Exception):
-            import chromadb  # type: ignore
+        import chromadb  # type: ignore
+        try:
             client = chromadb.PersistentClient(path=_chroma_store_path(pool))
+        except Exception:
+            # An unreadable pool is reported by the step that needs it. A failed
+            # constructor leaves the path cached; a later repair needs it gone.
+            with contextlib.suppress(Exception):
+                from chromadb.api.shared_system_client import SharedSystemClient
+                SharedSystemClient._release_system(_chroma_store_path(pool))
     try:
         yield
     finally:
@@ -5554,7 +5559,9 @@ def _active_store_document_count(db_path: Path, scope: str) -> Optional[int]:
 
 
 def _replace_staging_generation(staging: Path, generation_dir: Path) -> None:
-    """Wait briefly for native SQLite workers to release a closed store.
+    """Replace a path, waiting briefly on Windows until nobody has it open.
+
+    Also used for a file that readers open without a lock.
 
     Chroma closes its Rust bindings before SQLx's SQLite worker threads have
     necessarily released their files. Windows cannot rename that directory

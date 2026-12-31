@@ -1004,6 +1004,8 @@ class IssueTtlTests(unittest.TestCase):
                 result = runner.action_index_issues_v2(**args)
             self.assertEqual(result["error_code"], "PUBLISH_FAILED", result)
             self.assertTrue(runner._issue_status_v2(args["repo_hash"], db_root=args["db_root"])["healthy"])
+            db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+            self.assertEqual(list(db.glob("*.tmp")) + list(db.glob(".*.tmp")), [])
             self.assertTrue(runner.action_index_issues_v2(**args)["unchanged"])
 
     def test_unchanged_source_still_repairs(self):
@@ -1268,6 +1270,7 @@ class IssueTtlTests(unittest.TestCase):
                 (unknown / runner.ISSUE_MEMBERSHIP_FILENAME).unlink()
                 unknown.rmdir()
                 with (mock.patch.object(runner, "ISSUE_PRUNE_LIMIT", 15),
+                      mock.patch.object(runner, "INDEX_ID_PAGE", 8),
                       mock.patch.object(Collection, "get", autospec=True, side_effect=get_records) as gc_read):
                     self.assertEqual(runner._prune_issue_record_pool(db), 15)
                 client, collection = runner._open_chroma_collection(runner._issue_record_pool(db), "issues")
@@ -1279,9 +1282,9 @@ class IssueTtlTests(unittest.TestCase):
                     runner._close_chroma_client(client)
                 self.assertEqual(runner._prune_issue_record_pool(db), len(orphans) - 15)
             self.assertEqual(self._visible_issue_records(db), {"1":"Retained\nbody"})
-            self.assertEqual([call.kwargs for call in gc_read.call_args_list], [
-                {"limit": runner.INDEX_ID_PAGE, "offset": 0, "include": []},
-            ])
+            pages = [call.kwargs for call in gc_read.call_args_list]
+            self.assertGreater(len(pages), 1)
+            self.assertEqual(pages, [{"limit": 8, "offset": 8 * page, "include": []} for page in range(len(pages))])
 
     def test_explicit_repair_quarantines_an_unreadable_issue_pool(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
@@ -1296,7 +1299,10 @@ class IssueTtlTests(unittest.TestCase):
             self.assertFalse(transient["ok"], transient)
             self.assertEqual(list(pool.parent.glob(".store.quarantine-*")), [])
             (pool / "chroma.sqlite3").write_bytes(b"not a SQLite database")
-            self.assertFalse(runner.action_index_issues_v2(**args)["ok"])
+            # An ordinary build in the same process finds the broken pool first.
+            (db / "repair.json").unlink()
+            failed = runner.action_index_issues_v2(**args)
+            self.assertEqual(failed["error_code"], "BUILD_FAILED", failed)
             repaired = runner.action_index_issues_v2(**args, repair=True)
             self.assertTrue(repaired["ok"], repaired)
             self.assertEqual(repaired["newly_embedded"], 1)
