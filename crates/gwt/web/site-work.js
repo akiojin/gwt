@@ -6,6 +6,10 @@ export function conditionsOf(record) {
   const total = whole(record?.conditions?.total), met = whole(record?.conditions?.met);
   return total && met !== null ? { met: Math.min(met, total), total } : null;
 }
+// What is on record of a task. After its change is in, the scheduler keeps no more
+// of it, while its agent still puts things in order: that is the carrier's work.
+export const recordOf = ({ autonomous_issues: records } = {}, row, number) => records?.find(item => item?.issue_number === number)
+  ?? (["merged", "released"].includes(row?.state) ? { phase: "delivering" } : null);
 const failedOf = record => Object.keys(record?.gate_hold?.failed_checks ?? {}).sort().join();
 
 // Who has the work now. Only the foreman, the PM, is there whatever happens.
