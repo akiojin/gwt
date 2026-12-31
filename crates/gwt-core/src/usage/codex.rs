@@ -26,7 +26,7 @@ use crate::timestamp::UtcTimestamp;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::incremental::{sort_newest_first, ListedFile};
+use super::incremental::{sort_newest_first, ListedFile, Listing};
 use super::state::{apply_staleness, DEFAULT_STALE_AFTER_SECS};
 use super::types::{
     CodexCredits, ProviderUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind,
@@ -465,20 +465,17 @@ pub fn recent_rollouts(home: &Path, limit: usize) -> Vec<PathBuf> {
 
 /// Every rollout under `<home>/sessions`, newest first.
 pub(super) fn listed_rollouts(home: &Path) -> Vec<ListedFile> {
-    rollouts_listed_by(home, &mut ListedFile::of)
+    Listing::afresh(|list| rollouts_listed_by(home, list))
 }
 
 /// Every rollout as `list` answers for it, newest first.
-pub(super) fn rollouts_listed_by(
-    home: &Path,
-    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
-) -> Vec<ListedFile> {
+pub(super) fn rollouts_listed_by(home: &Path, list: &mut Listing) -> Vec<ListedFile> {
     let mut all = Vec::new();
     visit_rollouts_below(
         &home.join("sessions"),
         &directory_identity,
         &mut Vec::new(),
-        &mut |path, entry| all.extend(list(path, entry)),
+        &mut |path, entry| all.extend(list.file(path, entry)),
     );
     sort_newest_first(&mut all);
     all
