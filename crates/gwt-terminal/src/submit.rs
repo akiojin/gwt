@@ -522,8 +522,11 @@ pub(crate) fn words_before_cursor(screen: &vt100::Screen) -> Option<String> {
     // another window, and still leaves it there, between its two lines.
     let opens_a_box = |rows: &[&str]| rows.iter().any(|row| row.starts_with('╭'));
     let is_inside = |at: usize| {
-        let is_lined = line_below(&rows, at).is_some() && at > 0 && ends_the_input(rows[at - 1]);
-        if !has_cursor && (!is_lined || is_numbered(rows[at])) {
+        // Only Codex has an input line without a line above it.
+        let above = at.checked_sub(1).map_or("", |above| rows[above]);
+        let is_framed = ends_the_input(above) || above.starts_with('╭');
+        let is_of_codex = rows[at].starts_with(OF_CODEX);
+        if !is_of_codex && !is_framed || !has_cursor && (is_of_codex || is_numbered(rows[at])) {
             return false;
         }
         let rows = &rows[at..];
@@ -1167,6 +1170,8 @@ mod tests {
                 Some(""),
             ),
             ("───\n! ls\n───\x1b[A\x1b[5G", Some("!ls")),
+            // What a person said before, behind the window that a tool opened.
+            ("❯ before │ Tell us\n\n╭───╮\n  ❯ \n╰───╯\x1b[1;14H", None),
             ("───\n! \n───\x1b[A\x1b[3G", Some("!")),
             ("› !", Some("!")),
             // The box of another tool, with a pointer that gwt does not read.
