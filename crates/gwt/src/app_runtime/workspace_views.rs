@@ -10537,6 +10537,7 @@ mod finished_work_words_tests {
     #[test]
     fn a_finished_work_shows_its_result_and_an_open_one_what_it_waits_for() {
         let folder = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(folder.path());
         for agent in [
             Some(WorkspaceStatusCategory::Idle),
             Some(WorkspaceStatusCategory::Active),
