@@ -1,0 +1,212 @@
+[
+  {
+    "id": "specs-01",
+    "scope": "specs",
+    "query": "semantic index repair admission and stale generation",
+    "expected": "specs/search/semantic-search-infrastructure.md",
+    "reason": "Defines repair admission and stale-while-revalidate for the semantic index."
+  },
+  {
+    "id": "specs-02",
+    "scope": "specs",
+    "query": "normalize Japanese text for semantic retrieval",
+    "expected": "specs/search/semantic-search-normalization.md",
+    "reason": "Defines normalization of embedding input and query text."
+  },
+  {
+    "id": "specs-03",
+    "scope": "specs",
+    "query": "並行する重い検証の枠と検証待ちの扱い",
+    "expected": "specs/core/heavy-verification-serialization.md",
+    "reason": "Defines the host-wide verification lease and admission behavior."
+  },
+  {
+    "id": "specs-04",
+    "scope": "specs",
+    "query": "検証した結果を Ready PR の根拠として使う条件",
+    "expected": "specs/skills/managed-hooks-v2.md",
+    "reason": "Owns the execution control, evidence, and gate contract."
+  },
+  {
+    "id": "specs-05",
+    "scope": "specs",
+    "query": "how to number requirements in versioned specification files",
+    "expected": "specs/core/spec-management.md",
+    "reason": "Defines spec-file versions and allocation of numbered requirements."
+  },
+  {
+    "id": "specs-06",
+    "scope": "specs",
+    "query": "実 Chromium で両方のテーマを確かめる CI の仕組み",
+    "expected": "specs/ci/webview-e2e-infrastructure.md",
+    "reason": "Owns WebView browser test infrastructure and its CI entry points."
+  },
+  {
+    "id": "specs-07",
+    "scope": "specs",
+    "query": "restore a work conversation after closing its window",
+    "expected": "specs/workspace/work-session-continuation.md",
+    "reason": "Defines session continuation and recovery for Work."
+  },
+  {
+    "id": "specs-08",
+    "scope": "specs",
+    "query": "表示が止まっても端末入力を失わない仕組み",
+    "expected": "specs/terminal/terminal-input-freeze-fix.md",
+    "reason": "Defines the fix and regressions for terminal input freezes."
+  },
+  {
+    "id": "specs-09",
+    "scope": "specs",
+    "query": "Issues が担当を自律起動する条件と停止",
+    "expected": "specs/monitor/issue-monitor-autonomous-mode.md",
+    "reason": "Defines unattended launch and stop behavior in Issue Monitor."
+  },
+  {
+    "id": "specs-10",
+    "scope": "specs",
+    "query": "route project manager conversations to one terminal per project",
+    "expected": "specs/pm/common-pm-per-terminal.md",
+    "reason": "Owns the common PM terminal and routing contract."
+  },
+  {
+    "id": "issues-01",
+    "scope": "issues",
+    "query": "consult another agent and compare opinions in discussion mode",
+    "expected": 8133,
+    "reason": "The issue proposes consultation with another agent and reconciliation of opinions."
+  },
+  {
+    "id": "issues-02",
+    "scope": "issues",
+    "query": "Mac のメニューバーのアイコンをシステムの単色表示に合わせる",
+    "expected": 8132,
+    "reason": "The issue asks to use a template image for the macOS menu bar icon."
+  },
+  {
+    "id": "issues-03",
+    "scope": "issues",
+    "query": "failure paths that release resources need test coverage",
+    "expected": 8128,
+    "reason": "The issue tracks missing coverage for resource disposal on failures."
+  },
+  {
+    "id": "issues-04",
+    "scope": "issues",
+    "query": "index rebuild waits also delay search and GitHub refresh",
+    "expected": 8112,
+    "reason": "The issue tracks shared heavy index lease contention across those paths."
+  },
+  {
+    "id": "issues-05",
+    "scope": "issues",
+    "query": "ワークスペース更新時に作業イベントの投影が遅い",
+    "expected": 8111,
+    "reason": "The issue tracks Work projection delay across startup, updates and intake."
+  },
+  {
+    "id": "issues-06",
+    "scope": "issues",
+    "query": "取り込んだイベントから本文を作る処理が数分かかる",
+    "expected": 8109,
+    "reason": "The issue records the Work intake body interval p95 around 16 minutes."
+  },
+  {
+    "id": "issues-07",
+    "scope": "issues",
+    "query": "restoring a Git rescue ref and seeing where it was kept",
+    "expected": 8069,
+    "reason": "The issue tracks discovery and visibility of rescue refs."
+  },
+  {
+    "id": "issues-08",
+    "scope": "issues",
+    "query": "配信済みで検証だけ残った Issue を繰り返し起動する",
+    "expected": 7936,
+    "reason": "The issue reproduces repeated refill after no-action settlement."
+  },
+  {
+    "id": "issues-09",
+    "scope": "issues",
+    "query": "too many unread Board entries cause PM startup hook timeouts",
+    "expected": 7852,
+    "reason": "The issue records the PM unread Board deadline and the large event history."
+  },
+  {
+    "id": "issues-10",
+    "scope": "issues",
+    "query": "実装窓が開いていないときも owner inventory が CPU を占める",
+    "expected": 7836,
+    "reason": "The issue tracks GUI stalls and CPU use around RemoteOwnerInventoryComplete."
+  },
+  {
+    "id": "files-01",
+    "scope": "files",
+    "query": "入口で検索の索引を調べて必要なら再構築を待つ Rust 実装",
+    "expected": "crates/gwt/src/index_search.rs",
+    "reason": "Implements the project search and repair coordination path."
+  },
+  {
+    "id": "files-02",
+    "scope": "files",
+    "query": "structured issue snapshot caching and refresh from GitHub",
+    "expected": "crates/gwt/src/issue_cache.rs",
+    "reason": "Owns CLI/GUI GitHub Issue cache refresh and reconciliation."
+  },
+  {
+    "id": "files-03",
+    "scope": "files",
+    "query": "route JSON operation names and validate their arguments",
+    "expected": "crates/gwt/src/cli/json_envelope.rs",
+    "reason": "Parses JSON operation envelopes into CLI commands."
+  },
+  {
+    "id": "files-04",
+    "scope": "files",
+    "query": "convert search outcomes to CLI JSON with scope freshness",
+    "expected": "crates/gwt/src/cli/search.rs",
+    "reason": "Renders search results and stale or unavailable scope metadata."
+  },
+  {
+    "id": "files-05",
+    "scope": "files",
+    "query": "read and edit versioned specification files in the CLI",
+    "expected": "crates/gwt/src/cli/spec_code/file.rs",
+    "reason": "Implements the spec file command operations."
+  },
+  {
+    "id": "files-06",
+    "scope": "files",
+    "query": "test for forbidden process environment writes and short sleeps",
+    "expected": "crates/gwt-core/tests/test_hygiene_test.rs",
+    "reason": "Enforces deterministic test and process environment hygiene."
+  },
+  {
+    "id": "files-07",
+    "scope": "files",
+    "query": "test that domain crates depend only on lower layers",
+    "expected": "crates/gwt-core/tests/crate_layers_test.rs",
+    "reason": "Enforces crate dependency layering."
+  },
+  {
+    "id": "files-08",
+    "scope": "files",
+    "query": "agent backend settings persistent store",
+    "expected": "crates/gwt-agent/src/backend_store.rs",
+    "reason": "Owns the durable representation for agent backend settings."
+  },
+  {
+    "id": "files-09",
+    "scope": "files",
+    "query": "message wire types of the terminal seat host",
+    "expected": "crates/gwt-terminal/src/seat_host/protocol.rs",
+    "reason": "Defines the seat host protocol messages."
+  },
+  {
+    "id": "files-10",
+    "scope": "files",
+    "query": "read write and validate durable gwt record envelopes",
+    "expected": "crates/gwt-records/src/store.rs",
+    "reason": "Owns persistent record-store operations."
+  }
+]

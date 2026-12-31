@@ -7,3 +7,6 @@
 # What agents learned (memory.md, discussions.md) stays.
 /.gwt/work/events/
 /.gwt/work/events.jsonl
+
+# Keep evaluation queries and answers out of the corpus that they measure.
+/scripts/fixtures/search-quality/

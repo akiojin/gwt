@@ -2132,6 +2132,13 @@ gwt は project knowledge を Agent workspace の近くに置きます。
   cache-backed list/detail、semantic ranking、exact match priority、match percentage
   を組み合わせます。
 
+gwt の checkout で検索結果の関連性を測るには
+`python3 scripts/search_quality.py` を実行します。ローカルビルドを測る場合は
+`--gwtd target/debug/gwtd` を指定します。Hit@5、Hit@10、MRR@10 とクエリごとの
+順位を JSON で出力します。比較時は正解セットのダイジェストを揃え、特に Issue 索引は
+クエリごとの `stale_scopes` を確認してください。初回の基準値は
+[Issue #8675](https://github.com/akiojin/gwt/issues/8675) に記録します。
+
 Bundled workflow skills は active worktree の `.claude/skills`、
 `.claude/commands`、`.codex/skills` に materialize されます。公開 entrypoint は
 以下です。

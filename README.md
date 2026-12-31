@@ -2375,6 +2375,13 @@ gwt keeps project knowledge close to the agent workspace:
   plain and `gwt-spec` tagged Issues with semantic ranking, exact-match
   priority, and match percentages.
 
+To measure search relevance in the gwt checkout, run
+`python3 scripts/search_quality.py`. Use `--gwtd target/debug/gwtd` to measure a
+local build. The command writes JSON with Hit@5, Hit@10, MRR@10, and per-query
+ranks. Compare runs with the same dataset digest and check the per-query
+`stale_scopes` flags, especially for the Issue index. The initial baseline is
+recorded in [Issue #8675](https://github.com/akiojin/gwt/issues/8675).
+
 Bundled workflow skills are materialized into `.claude/skills`,
 `.claude/commands`, and `.codex/skills` for the active worktree. The public
 entrypoints are:
