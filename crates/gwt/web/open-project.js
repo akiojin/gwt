@@ -78,10 +78,10 @@ const COPY = {
     },
     trust: {
       label: "Do you trust the files in this project?",
-      text: "Its settings, hooks and scripts can run on this computer without asking you first. Choose Trust only if you know who wrote them. gwt asks this once for each new project.",
+      text: "Its settings, hooks and scripts can run on this computer without asking you first. Choose Trust only if you know who wrote them. gwt asks this once for each new project, before it starts.",
       ways: [
         { id: "yes", title: "Trust", text: "gwt tells Claude Code, Codex and Antigravity CLI for this project only, so the Project Manager and the agents do not stop to ask." },
-        { id: "no", title: "Not now", text: "Each of those tools asks in its own terminal, and waits there until you answer." },
+        { id: "no", title: "Not now", text: "Claude Code, Codex and Antigravity CLI each ask in their own terminal, and wait there until you answer." },
       ],
     },
     rows: { base: "Starts from", auto: "Moves on by itself", crew: "Project Manager and agents", place: "Goes into", accounts: "Accounts" },
