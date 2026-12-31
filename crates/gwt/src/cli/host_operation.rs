@@ -38,6 +38,18 @@ pub(super) fn parse(
             ))
         }
     };
+    let unknown: Vec<&str> = params
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !operation.params.contains(key))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(super::json_envelope::params_shape::unknown_params(
+            operation.name,
+            unknown,
+            operation.params,
+        ));
+    }
     let params = Value::Object(params);
     host_operations::validate_request(operation, &params, reason.as_deref())
         .map_err(|error| CliParseError::InvalidParams(format!("{}: {error}", operation.name)))?;

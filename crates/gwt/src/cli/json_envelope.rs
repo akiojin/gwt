@@ -1,3 +1,5 @@
+pub(super) mod params_shape;
+
 use std::path::Path;
 
 use gwt_agent::session::GWT_SESSION_ID_ENV;
@@ -116,24 +118,40 @@ pub(super) fn dispatch_input<E: CliEnv>(
     let parsed = match parse(input) {
         Ok(parsed) => parsed,
         Err(err) => {
-            let redact = !matches!(
+            let call = named_call(input);
+            // Serde's diagnostics may contain secrets supplied by the caller,
+            // so what is not built from our own names alone is held back.
+            let redact = matches!(
                 err,
-                CliParseError::InvalidVerificationMode | CliParseError::InvalidParams(_)
+                CliParseError::InvalidJson(_)
+                    | CliParseError::InvalidNumber(_)
+                    | CliParseError::UnknownSubcommand(_)
             ) && super::feedback::safe_intake_required(env.repo_path());
-            let (code, message) = if redact {
-                // Malformed input cannot reliably identify an operation, and
-                // serde diagnostics may contain secrets supplied by the caller.
-                ("INPUT_INVALID_ENVELOPE", "invalid JSON envelope; check schema_version, operation and params with gwtd --help".into())
-            } else {
-                let code = match err {
-                    CliParseError::UnknownSubcommand(_) => "INPUT_UNKNOWN_OPERATION",
-                    CliParseError::InvalidJson(_) => "INPUT_INVALID_ENVELOPE",
-                    _ => "INPUT_INVALID_PARAMS",
-                };
-                (code, err.to_string())
+            let code = match err {
+                _ if redact => "INPUT_INVALID_ENVELOPE",
+                CliParseError::UnknownSubcommand(_) => "INPUT_UNKNOWN_OPERATION",
+                CliParseError::InvalidJson(_) => "INPUT_INVALID_ENVELOPE",
+                _ => "INPUT_INVALID_PARAMS",
+            };
+            let message = match (&err, &call) {
+                _ if redact => {
+                    "invalid JSON envelope; check schema_version, operation and params with gwtd --help"
+                        .to_string()
+                }
+                (CliParseError::MissingFlag(key), Some((operation, params))) => {
+                    missing_params(operation, params, key)
+                }
+                _ => err.to_string(),
+            };
+            let operation = call.map(|(operation, _)| operation.name);
+            let message = match operation {
+                Some(operation) if !message.contains(operation) => {
+                    format!("{operation}: {message}")
+                }
+                _ => message,
             };
             let payload = serde_json::json!({
-                "ok": false, "operation": null, "exit_code": 2,
+                "ok": false, "operation": operation, "exit_code": 2,
                 "error_category": "input", "error_code": code, "error": message,
             });
             if let Err(error) = write_dispatch_response(env, &mut captured, &payload) {
@@ -415,6 +433,39 @@ pub(super) fn dispatch_input<E: CliEnv>(
     }
 }
 
+/// The operation of a call that did not parse, when it is one gwt has, and the
+/// parameters sent with it (gwtd-envelope-structured-response FR-007).
+fn named_call(input: &str) -> Option<(&'static super::operation_catalog::Operation, Value)> {
+    let mut call: Value = serde_json::from_str(input).ok()?;
+    let name = super::operation_catalog::present_name(call.get("operation")?.as_str()?);
+    let operation = super::operation_catalog::find(&name)?;
+    Some((operation, call["params"].take()))
+}
+
+/// Every required parameter that is missing, not only the first one the parser
+/// asked for, and the ones the operation always needs (FR-008).
+fn missing_params(
+    operation: &super::operation_catalog::Operation,
+    params: &Value,
+    asked: &'static str,
+) -> String {
+    let given = |key: &str| params.get(key).is_some_and(|value| !value.is_null());
+    let mut missing = vec![asked];
+    missing.extend(operation.required.iter().filter(|keys| {
+        !keys.split('|').any(|key| given(key) || key == asked)
+    }));
+    let listed = |keys: &[&str]| keys.join(", ").replace('|', " or ");
+    format!(
+        "{}{}",
+        CliParseError::MissingFlag(asked).to_string().replace(asked, &listed(&missing)),
+        if operation.required.is_empty() {
+            String::new()
+        } else {
+            format!("; always required: {}", listed(operation.required))
+        }
+    )
+}
+
 /// Issue #3393: count an outage that keeps an obligation from being settled.
 fn note_soft_failure<E: CliEnv>(env: &E, input: &str, operation: &str, payload: &mut Value) {
     let target = serde_json::from_str::<Value>(input)
@@ -692,8 +743,8 @@ fn stuck_kind_param(
     optional_string(params, "waits_for")?
         .map(|text| {
             StuckKind::parse(&text).ok_or_else(|| {
-                CliParseError::InvalidJson(format!(
-                    "waits_for must be one of {}; got {text:?}",
+                CliParseError::InvalidParams(format!(
+                    "waits_for must be one of {}",
                     StuckKind::ALL.map(StuckKind::as_str).join(", ")
                 ))
             })
@@ -723,7 +774,7 @@ fn design_items_param(params: &Map<String, Value>) -> Result<Option<Vec<String>>
         })
         .map(Some)
         .ok_or_else(|| {
-            CliParseError::InvalidJson(
+            CliParseError::InvalidParams(
                 "design_items must be a list of design catalog ids such as [\"DC-2\"], or [] when no item covers it"
                     .into(),
             )
@@ -748,16 +799,7 @@ fn reject_unconsulted_params(
         return Ok(());
     }
     let accepted: Vec<&str> = consulted.iter().map(String::as_str).collect();
-    Err(CliParseError::InvalidJson(format!(
-        "{operation} does not accept the parameter{} {}; accepted: {}",
-        if unknown.len() == 1 { "" } else { "s" },
-        unknown.join(", "),
-        if accepted.is_empty() {
-            "(this operation takes no parameters)".to_string()
-        } else {
-            accepted.join(", ")
-        }
-    )))
+    Err(params_shape::unknown_params(operation, unknown, &accepted))
 }
 
 fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
@@ -795,10 +837,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "agent.registry.status" => {
             reject_unknown_params(params, &["source_key"], &envelope.operation)?;
-            let source_key: Option<String> = serde_json::from_value(
-                lookup(params, "source_key").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(|error| CliParseError::InvalidJson(format!("source_key: {error}")))?;
+            let source_key: Option<String> = lookup(params, "source_key")
+                .map(|value| params_shape::decode("source_key", value))
+                .transpose()?
+                .flatten();
             if let Some(key) = &source_key {
                 gwt_core::repo_hash::ProjectKey::parse(key)
                     .map_err(|error| CliParseError::InvalidJson(format!("source_key: {error}")))?;
@@ -820,16 +862,14 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 &envelope.operation,
             )?;
             let request: crate::agent_registry::RegistryReconcileRequest =
-                serde_json::from_value(Value::Object(params.clone()))
-                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+                params_shape::decode("", &envelope.params)?;
             gwt_core::repo_hash::ProjectKey::parse(&request.source_key)
                 .map_err(|error| CliParseError::InvalidJson(format!("source_key: {error}")))?;
             CliCommand::AgentRegistry(super::AgentRegistryCommand::Reconcile(Box::new(request)))
         }
         "feedback.create" => {
             params.keys().for_each(|key| param_audit::note(key));
-            let input = serde_json::from_value(Value::Object(params.clone()))
-                .map_err(|err| CliParseError::InvalidJson(err.to_string()))?;
+            let input = params_shape::decode("", &envelope.params)?;
             CliCommand::Feedback(super::feedback::FeedbackCommand::Create(Box::new(input)))
         }
         "feedback.status" | "feedback.retry" | "feedback.process" => {
@@ -1141,16 +1181,11 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }),
         "issue.settle" => CliCommand::Issue(IssueCommand::Settle {
             number: required_u64(params, "number")?,
-            criteria: serde_json::from_value(
-                lookup(params, "criteria")
-                    .ok_or(CliParseError::MissingFlag("criteria"))?
-                    .clone(),
-            )
-            .map_err(|error| {
-                CliParseError::InvalidJson(format!(
-                    "criteria must be a list of {{id, met, evidence, owner_approval?, measured_by?, handed_to?}}: {error}"
-                ))
-            })?,
+            criteria: params_shape::decode_with_help(
+                "criteria",
+                lookup(params, "criteria").ok_or(CliParseError::MissingFlag("criteria"))?,
+                "criteria must be a list of {id, met, evidence, owner_approval?, measured_by?, handed_to?}",
+            )?,
             confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
         }),
         "issue.comment" => CliCommand::Issue(IssueCommand::CommentBody {
@@ -1227,7 +1262,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             let recovered_at = required_string(params, "recovered_at")?;
             let recovered_at = gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&recovered_at)
                 .map_err(|_| {
-                    CliParseError::InvalidJson(
+                    CliParseError::InvalidParams(
                         "recovered_at must be an RFC3339 timestamp of the actual intervention"
                             .into(),
                     )
@@ -1241,7 +1276,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
                 })
             {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "recovery.record requires a positive Issue number, a nonempty body and a stable ASCII recovery_id (1–128 letters, digits, -, _, . or :)".into(),
                 ));
             }
@@ -1355,13 +1390,11 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 id: String,
                 verifier: String,
             }
-            let criteria: Vec<Assignment> =
-                serde_json::from_value(lookup(params, "criteria").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| {
-                        CliParseError::InvalidJson(format!(
-                            "criteria must contain {{id, verifier}} assignments: {error}"
-                        ))
-                    })?;
+            let criteria: Vec<Assignment> = params_shape::decode_with_help(
+                "criteria",
+                lookup(params, "criteria").unwrap_or(&Value::Null),
+                "criteria must contain {id, verifier} assignments",
+            )?;
             CliCommand::Issue(IssueCommand::MonitorVerificationDeclare {
                 project_root: optional_path(params, "project_root")?,
                 number: required_u64(params, "number")?,
@@ -1439,8 +1472,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 project_root: optional_path(params, "project_root")?,
                 action: crate::assignment_scope::AssignmentScopeAction::Set {
                     reservation_id: required_string(params, "reservation_id")?,
-                    scope: serde_json::from_value(scope)
-                        .map_err(|error| CliParseError::InvalidJson(format!("scope: {error}")))?,
+                    scope: params_shape::decode("scope", &scope)?,
                     keep_paths: paths.is_none(),
                 },
             })
@@ -1452,9 +1484,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "scheduler.switch.request" => {
             use crate::scheduler::AgentSwitchDisposition;
             let disposition = lookup(params, "disposition")
-                .map(|value| serde_json::from_value(value.clone()))
-                .transpose()
-                .map_err(|error| CliParseError::InvalidJson(format!("disposition: {error}")))?
+                .map(|value| params_shape::decode("disposition", value))
+                .transpose()?
                 .unwrap_or_default();
             let target_issue_number = match disposition {
                 AgentSwitchDisposition::SwitchToTarget => {
@@ -1462,7 +1493,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 }
                 AgentSwitchDisposition::SaveAndReturn => {
                     if lookup(params, "target_issue_number").is_some() {
-                        return Err(CliParseError::InvalidJson(
+                        return Err(CliParseError::InvalidParams(
                             "save_and_return does not accept target_issue_number".into(),
                         ));
                     }
@@ -1470,7 +1501,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 }
             };
             if !disposition.permits_target(target_issue_number) {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "target_issue_number must be a positive Issue number".into(),
                 ));
             }
@@ -1497,11 +1528,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             work_id: required_string(params, "work_id")?,
             board_entry_id: required_string(params, "board_entry_id")?,
             resume_condition: lookup(params, "resume_condition")
-                .map(|value| serde_json::from_value(value.clone()))
-                .transpose()
-                .map_err(|error| {
-                    CliParseError::InvalidJson(format!("resume_condition: {error}"))
-                })?,
+                .map(|value| params_shape::decode("resume_condition", value))
+                .transpose()?,
         }),
         "scheduler.start_gate.read" => {
             reject_unknown_params(params, &["project_root"], envelope.operation.as_str())?;
@@ -1560,7 +1588,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )?;
             let severity =
                 serde_json::from_value(required_string(params, "severity")?.into()).map_err(
-                    |_| CliParseError::InvalidJson("severity: critical, major or minor".into()),
+                    |_| CliParseError::InvalidParams("severity: critical, major or minor".into()),
                 )?;
             CliCommand::Issue(IssueCommand::MonitorIncident {
                 project_root: optional_path(params, "project_root")?,
@@ -1588,7 +1616,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 (Some(number), None) => crate::scheduler::IncidentFollowUp::Issue(number),
                 (None, Some(why)) => crate::scheduler::IncidentFollowUp::NotNeeded(why),
                 _ => {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "pass `follow_up_issue`, the Issue that keeps it from happening again, \
                          or `no_follow_up`, why none is needed"
                             .into(),
@@ -1749,13 +1777,13 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .map(|_| required_string(params, "expected_config_token"))
                 .transpose()?;
             if lookup(params, "auto_apply_updates").is_some() {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "unknown parameter auto_apply_updates; use JSON operation update.settings.set (also available in Settings > General)"
                         .to_string(),
                 ));
             }
             if lookup(params, "allowed_labels").is_some() {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "unknown parameter allowed_labels; labels no longer choose Issues, use scheduler.queue.push"
                         .to_string(),
                 ));
@@ -1767,7 +1795,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 None => false,
                 Some("manual") if max_active.is_some() => false,
                 Some("auto") if max_active.is_none() => true,
-                Some(_) => return Err(CliParseError::InvalidJson(
+                Some(_) => return Err(CliParseError::InvalidParams(
                     "max_active_mode must be auto (without max_active) or manual (with max_active)"
                         .to_string(),
                 )),
@@ -1793,7 +1821,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             // the normal structured `ok:false` operation envelope. This layer
             // only rejects malformed config values.
             if max_active == Some(0) {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "max_active must be greater than zero".to_string(),
                 ));
             }
@@ -1824,7 +1852,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }),
         "scheduler.profiles.set" | "scheduler.profiles-set" => {
             if lookup(params, "usage_threshold_percent").is_some() {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "usage_threshold_percent is retired because usage percentages no longer control launch selection; omit this parameter"
                         .to_string(),
                 ));
@@ -1835,14 +1863,11 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             // Issue #4079 AC-3: keep the caller's element shape. Parsing
             // straight into a full profile cannot tell an omitted field from
             // one explicitly cleared, so a reorder reset the pool's settings.
-            let profiles = serde_json::from_value::<Vec<crate::SchedulerLaunchProfilePatch>>(
-                profiles.clone(),
-            )
-            .map_err(|error| {
-                CliParseError::InvalidJson(format!(
-                    "profiles must be an array of launch profiles with agent_id: {error}"
-                ))
-            })?;
+            let profiles = params_shape::decode_with_help::<Vec<crate::SchedulerLaunchProfilePatch>>(
+                "profiles",
+                profiles,
+                "profiles must be an array of launch profiles with agent_id",
+            )?;
             CliCommand::Issue(IssueCommand::MonitorProfilesSet {
                 project_root: optional_path(params, "project_root")?,
                 expected_profiles_token: lookup(params, "expected_profiles_token")
@@ -1912,7 +1937,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             if !matches!(head_sha.len(), 40 | 64)
                 || !head_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
             {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "head_sha must be a full commit SHA".into(),
                 ));
             }
@@ -1950,7 +1975,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .and_then(Value::as_str)
                 .is_some_and(|value| value.trim().is_empty())
             {
-                return Err(CliParseError::InvalidJson("base must not be empty".into()));
+                return Err(CliParseError::InvalidParams("base must not be empty".into()));
             }
             let title = optional_string(params, "title")?;
             let body = optional_string(params, "body")?;
@@ -2087,13 +2112,13 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "index.status" => CliCommand::Index(IndexCommand::Status),
         "index.cancel" | "index.repair" => {
             if optional_string(params, "scope")?.is_some_and(|scope| scope != "issues") {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "index recovery supports only the issues scope".to_string(),
                 ));
             }
             let wait = optional_bool(params, "wait")?.unwrap_or(false);
             if envelope.operation == "index.cancel" && wait {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "index.cancel does not take wait".to_string(),
                 ));
             }
@@ -2245,7 +2270,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 None | Some("standalone") => gwt_core::daemon::DaemonStartIntent::Standalone,
                 Some("gui_managed") => gwt_core::daemon::DaemonStartIntent::GuiManaged,
                 Some(_) => {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "daemon.start startup_intent must be standalone or gui_managed".into(),
                     ))
                 }
@@ -2305,7 +2330,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .iter()
                 .any(|command| !commands.contains(command))
             {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "headed_e2e_commands must name exact entries in commands".to_string(),
                 ));
             }
@@ -2351,7 +2376,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             let acceptance_commands = optional_string_vec(params, "acceptance_commands")?;
             if mode == "pre-pr" {
                 if !derive {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "verify.plan mode pre-pr requires derive:true".into(),
                     ));
                 }
@@ -2363,7 +2388,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 })
             } else {
                 if !acceptance_commands.is_empty() {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "acceptance_commands requires mode pre-pr".into(),
                     ));
                 }
@@ -2426,12 +2451,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             let spec = optional_u64(params, "spec")?;
             match (issue, spec) {
                 (Some(_), Some(_)) => {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "execution.status accepts issue or spec, not both".to_string(),
                     ))
                 }
                 (Some(number), None) | (None, Some(number)) if number == 0 => {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "execution.status owner number must be greater than zero".to_string(),
                     ))
                 }
@@ -2495,7 +2520,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "execution.continue" => {
             let operation_id = required_string(params, "operation_id")?;
             if params.len() != 1 || !params.contains_key("operation_id") {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "execution.continue only accepts params.operation_id".to_string(),
                 ));
             }
@@ -2537,18 +2562,18 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )?;
             let owner = match (issue, spec) {
                 (Some(_), Some(_)) => {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "execution.release_prepared accepts issue or spec, not both".to_string(),
                     ))
                 }
                 (None, None) => {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "execution.release_prepared requires params.issue or params.spec"
                             .to_string(),
                     ))
                 }
                 (Some(number), None) | (None, Some(number)) if number == 0 => {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "execution.release_prepared owner number must be greater than zero"
                             .to_string(),
                     ))
@@ -2618,14 +2643,14 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(params, &["targets", "allow_unknown"], &envelope.operation)?;
             let targets =
                 super::fleet_disposition::parse_targets(lookup(params, "targets").ok_or_else(
-                    || CliParseError::InvalidJson("fleet targets are required".into()),
+                    || CliParseError::InvalidParams("fleet targets are required".into()),
                 )?)?;
             if envelope.operation == "fleet.orphan.terminate"
                 && targets
                     .iter()
                     .any(|target| !target.id.starts_with("process:"))
             {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "orphan termination accepts only explicit process targets".into(),
                 ));
             }
@@ -2715,7 +2740,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             };
             let replaces = optional_message_id(params, "replaces")?;
             if replaces.is_some() && replaces == operation_id {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "a message cannot replace itself; omit operation_id to send a new one".into(),
                 ));
             }
@@ -2724,7 +2749,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     || lookup(params, "id").is_some()
                     || lookup(params, "project_root").is_some()
                 {
-                    return Err(CliParseError::InvalidJson(
+                    return Err(CliParseError::InvalidParams(
                         "issue names an Issue of this project; it goes without id and project_root"
                             .into(),
                     ));
@@ -2752,14 +2777,14 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(params, &["operation_id", "state", "limit"], "pm.message.read")?;
             let limit = optional_usize(params, "limit")?.unwrap_or(20);
             if !(1..=PM_MESSAGE_MAX_PAGE).contains(&limit) {
-                return Err(CliParseError::InvalidJson(format!(
+                return Err(CliParseError::InvalidParams(format!(
                     "limit must be 1 to {PM_MESSAGE_MAX_PAGE}"
                 )));
             }
             let filter = match lookup(params, "state") {
                 None => PmMessageFilter::All,
                 Some(value) => serde_json::from_value(value.clone()).map_err(|_| {
-                    CliParseError::InvalidJson(
+                    CliParseError::InvalidParams(
                         "state must be all, undelivered, awaiting_reply or overdue".into(),
                     )
                 })?,
@@ -2774,7 +2799,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(params, &["operation_id", "outcome", "reason"], "pm.message.reply")?;
             let outcome = serde_json::from_value(Value::String(required_string(params, "outcome")?))
                 .map_err(|_| {
-                    CliParseError::InvalidJson(
+                    CliParseError::InvalidParams(
                         "outcome must be accepted, refused or completed".into(),
                     )
                 })?;
@@ -2798,7 +2823,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             if operation_id.as_ref().is_some_and(|id| {
                 !uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == *id)
             }) {
-                return Err(CliParseError::InvalidJson(
+                return Err(CliParseError::InvalidParams(
                     "operation_id must be a canonical lowercase UUID".into(),
                 ));
             }
@@ -2818,13 +2843,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "pm.request_tasks.read" => {
             reject_unknown_params(params, &["selector"], "pm.request_tasks.read")?;
             let selector: crate::cli::pm::RequestTaskSelector = lookup(params, "selector")
-                .map(|value| serde_json::from_value(value.clone()))
-                .transpose()
-                .map_err(|error| CliParseError::InvalidJson(error.to_string()))?
+                .map(|value| params_shape::decode("selector", value))
+                .transpose()?
                 .unwrap_or(crate::cli::pm::RequestTaskSelector::Summary {});
             selector
                 .validate()
-                .map_err(|error| CliParseError::InvalidJson(error.into()))?;
+                .map_err(|error: &'static str| CliParseError::InvalidParams(error.into()))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRead { selector })
         }
         "pm.request_tasks.sync" => {
@@ -2838,21 +2862,17 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 "pm.request_tasks.request_change",
             )?;
             let request: crate::cli::pm::SharedChangeRequest =
-                serde_json::from_value(Value::Object(params.clone()))
-                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+                params_shape::decode("", &envelope.params)?;
             CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksRequestChange {
                 request: Box::new(request),
             })
         }
         "pm.shared_work.change" => {
             reject_unknown_params(params, &["issue", "action"], "pm.shared_work.change")?;
-            let action = lookup(params, "action")
-                .cloned()
-                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            let action = lookup(params, "action").ok_or(CliParseError::MissingFlag("action"))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::SharedWorkChange {
                 issue: required_u64(params, "issue")?,
-                action: serde_json::from_value(action)
-                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+                action: params_shape::decode("action", action)?,
             })
         }
         "pm.team_question" => {
@@ -2861,12 +2881,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "pm.team_question.change" => {
             reject_unknown_params(params, &["action"], "pm.team_question.change")?;
-            let action = lookup(params, "action")
-                .cloned()
-                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            let action = lookup(params, "action").ok_or(CliParseError::MissingFlag("action"))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::TeamQuestionChange {
-                action: serde_json::from_value(action)
-                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+                action: params_shape::decode("action", action)?,
             })
         }
         "pm.team_work" => {
@@ -2875,13 +2892,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "pm.team_work.change" => {
             reject_unknown_params(params, &["issue", "action"], "pm.team_work.change")?;
-            let action = lookup(params, "action")
-                .cloned()
-                .ok_or_else(|| CliParseError::InvalidJson("action is required".into()))?;
+            let action = lookup(params, "action").ok_or(CliParseError::MissingFlag("action"))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::TeamWorkChange {
                 issue: required_u64(params, "issue")?,
-                action: serde_json::from_value(action)
-                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?,
+                action: params_shape::decode("action", action)?,
             })
         }
         "pm.request_tasks.capture" => {
@@ -2899,11 +2913,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 "pm.request_tasks.capture",
             )?;
             let request: crate::cli::pm::NativeCaptureRequest =
-                serde_json::from_value(Value::Object(params.clone()))
-                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+                params_shape::decode("", &envelope.params)?;
             request
                 .validate()
-                .map_err(|error| CliParseError::InvalidJson(error.into()))?;
+                .map_err(|error: &'static str| CliParseError::InvalidParams(error.into()))?;
             CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksCapture {
                 request: Box::new(request),
             })
@@ -2915,13 +2928,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 "pm.request_tasks.apply",
             )?;
             let request: gwt_core::pm_request_tasks::Request =
-                serde_json::from_value(Value::Object(params.clone()))
-                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+                params_shape::decode("", &envelope.params)?;
             if matches!(
                 request.action,
                 gwt_core::pm_request_tasks::Action::Capture { .. }
             ) {
-                return Err(CliParseError::InvalidJson("Capture requires authenticated native intake; pm.request_tasks.apply only changes tracking state".into()));
+                return Err(CliParseError::InvalidParams("Capture requires authenticated native intake; pm.request_tasks.apply only changes tracking state".into()));
             }
             CliCommand::Pm(crate::cli::pm::PmCommand::RequestTasksApply {
                 request: Box::new(request),
@@ -2935,7 +2947,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(params, &["before_revision", "limit"], "pm.plan.receipts")?;
             let limit = optional_usize(params, "limit")?.unwrap_or(50);
             if !(1..=crate::pm_planning::MAX_RECEIPT_PAGE).contains(&limit) {
-                return Err(CliParseError::InvalidJson(format!(
+                return Err(CliParseError::InvalidParams(format!(
                     "limit must be 1 to {}",
                     crate::pm_planning::MAX_RECEIPT_PAGE
                 )));
@@ -2952,8 +2964,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 "pm.plan.apply",
             )?;
             let request: crate::pm_planning::PlanningApplyRequest =
-                serde_json::from_value(Value::Object(params.clone()))
-                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+                params_shape::decode("", &envelope.params)?;
             request
                 .validate()
                 .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
@@ -2972,7 +2983,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 required_string(params, "kind")?,
             ))
             .map_err(|_| {
-                CliParseError::InvalidJson("PM peer kind must be request, reply, or notice".into())
+                CliParseError::InvalidParams("PM peer kind must be request, reply, or notice".into())
             })?;
             let text = required_string(params, "text")?;
             let reply_to = optional_string(params, "reply_to")?;
@@ -2991,9 +3002,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             if let Some(value) = lookup(params, "submission") {
                 reject_unknown_params(params, &["submission", "project_root"], "pm.report.post")?;
                 let submission: gwt_core::pm_report::Submission =
-                    serde_json::from_value(value.clone()).map_err(|error| {
-                        CliParseError::InvalidJson(format!("invalid report submission: {error}"))
-                    })?;
+                    params_shape::decode("submission", value)?;
                 submission
                     .validate()
                     .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
@@ -3015,15 +3024,11 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 };
                 let instruction = lookup(params, "instruction")
                     .map(|value| {
-                        serde_json::from_value::<gwt_core::user_instruction::UserInstructionInput>(
-                            value.clone(),
+                        params_shape::decode::<gwt_core::user_instruction::UserInstructionInput>(
+                            "instruction",
+                            value,
                         )
                         .map(Box::new)
-                        .map_err(|error| {
-                            CliParseError::InvalidJson(format!(
-                                "invalid instruction capture: {error}"
-                            ))
-                        })
                     })
                     .transpose()?;
                 if instruction.is_some() && kind != gwt_core::pm_report::PmReportKind::Qa {
@@ -3216,7 +3221,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     "fixed" => ReplyOutcome::Fixed,
                     "disputed" => ReplyOutcome::Disputed,
                     _ => {
-                        return Err(CliParseError::InvalidJson(
+                        return Err(CliParseError::InvalidParams(
                             "params.outcome must be fixed or disputed".into(),
                         ))
                     }
@@ -3255,8 +3260,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             let mut content = params.clone();
             content.remove("project_root");
             let input: gwt_core::pm_status::PmStatusInput =
-                serde_json::from_value(Value::Object(content))
-                    .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+                params_shape::decode("", &Value::Object(content))?;
             input
                 .validate()
                 .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
@@ -3391,12 +3395,11 @@ fn forward_targets(
             part: Option<String>,
         },
     }
-    let targets: Vec<Target> = serde_json::from_value(
-        lookup(params, "projects")
-            .cloned()
-            .ok_or(CliParseError::MissingFlag("projects"))?,
-    )
-    .map_err(|error| CliParseError::InvalidJson(format!("invalid projects: {error}")))?;
+    let targets: Vec<Target> = params_shape::decode_with_help(
+        "projects",
+        lookup(params, "projects").ok_or(CliParseError::MissingFlag("projects"))?,
+        "projects is a list of project names or of {project, part}",
+    )?;
     Ok(targets
         .into_iter()
         .map(|target| match target {
@@ -3641,16 +3644,10 @@ fn board_post(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> 
         mentions: optional_string_vec(params, "mentions")?,
         resolves: optional_string_or_string_vec(params, "resolves")?,
         discussion: lookup(params, "discussion")
-            .map(|act| {
-                serde_json::from_value(act.clone())
-                    .map_err(|error| CliParseError::InvalidJson(format!("discussion: {error}")))
-            })
+            .map(|act| params_shape::decode("discussion", act))
             .transpose()?,
         conclusion: lookup(params, "conclusion")
-            .map(|act| {
-                serde_json::from_value(act.clone())
-                    .map_err(|error| CliParseError::InvalidJson(format!("conclusion: {error}")))
-            })
+            .map(|act| params_shape::decode("conclusion", act))
             .transpose()?,
         broadcast: optional_bool(params, "broadcast")?.unwrap_or(false),
     });
@@ -3679,7 +3676,7 @@ fn issue_spec_edit(params: &Map<String, Value>) -> Result<CliCommand, CliParseEr
         }));
     }
     if replace {
-        return Err(CliParseError::InvalidJson(
+        return Err(CliParseError::InvalidParams(
             "replace is only valid when structured is true".to_string(),
         ));
     }
@@ -3791,7 +3788,7 @@ fn decision_operation(
                     (Some(place), None) => RecordOutcome::Place(place),
                     (None, Some(why)) => RecordOutcome::Unneeded(why),
                     _ => {
-                        return Err(CliParseError::InvalidJson(
+                        return Err(CliParseError::InvalidParams(
                             "params needs either place (where the answer is written) or unneeded (why it need not be)".into(),
                         ))
                     }
@@ -3804,7 +3801,7 @@ fn decision_operation(
             DecisionCommand::Withdraw {
                 id: required_string(params, "id")?,
                 gone: gwt_core::decision_queue::GonePremise::parse(&gone).ok_or_else(|| {
-                    CliParseError::InvalidJson(format!(
+                    CliParseError::InvalidParams(format!(
                         "params.gone must be {}",
                         gwt_core::decision_queue::GonePremise::NAMES
                     ))
@@ -3910,14 +3907,14 @@ fn hook_doctor(params: &Map<String, Value>) -> Result<CliCommand, CliParseError>
         None => None,
         Some("managed_browser") => Some(super::hook::health::HookDoctorPurpose::ManagedBrowser),
         Some(_) => {
-            return Err(CliParseError::InvalidJson(
+            return Err(CliParseError::InvalidParams(
                 "unknown hook.doctor purpose".to_string(),
             ))
         }
     };
     let runtime_state_path = optional_path(params, "runtime_state_path")?;
     if purpose.is_some() && runtime_state_path.is_some() {
-        return Err(CliParseError::InvalidJson("managed_browser resolves the current source internally; runtime_state_path is not accepted".to_string()));
+        return Err(CliParseError::InvalidParams("managed_browser resolves the current source internally; runtime_state_path is not accepted".to_string()));
     }
     Ok(CliCommand::Hook(HookCommand::Doctor {
         purpose,
@@ -4101,9 +4098,10 @@ fn search(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
             "discussions" => Ok(IndexSearchScope::Discussions),
             "works" => Ok(IndexSearchScope::Works),
             "reports" => Ok(IndexSearchScope::Reports),
-            _ => Err(CliParseError::InvalidJson(format!(
-                "unknown search scope: {scope}"
-            ))),
+            _ => Err(CliParseError::InvalidValue {
+                flag: "scopes",
+                reason: "expected any of specs, issues, files, files_docs, memory, board, discussions, works, reports",
+            }),
         })
         .collect::<Result<Vec<_>, _>>()?;
     let match_mode = match optional_string(params, "match_mode")?
@@ -4112,10 +4110,11 @@ fn search(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> {
     {
         "semantic" => IndexSearchMatchMode::Semantic,
         "all_terms" => IndexSearchMatchMode::AllTerms,
-        other => {
-            return Err(CliParseError::InvalidJson(format!(
-                "unknown match_mode: {other}"
-            )))
+        _ => {
+            return Err(CliParseError::InvalidValue {
+                flag: "match_mode",
+                reason: "expected semantic or all_terms",
+            })
         }
     };
     Ok(CliCommand::Search(SearchCommand {
@@ -4139,16 +4138,17 @@ fn index_scope(value: &str) -> Result<IndexScope, CliParseError> {
         "reports" => Ok(IndexScope::Reports),
         "files" => Ok(IndexScope::Files),
         "files_docs" | "files-docs" => Ok(IndexScope::FilesDocs),
-        other => Err(CliParseError::InvalidJson(format!(
-            "unknown index scope: {other}"
-        ))),
+        _ => Err(CliParseError::InvalidValue {
+            flag: "scope",
+            reason: "expected one of all, issues, specs, memory, discussions, board, works, reports, files, files_docs",
+        }),
     }
 }
 
 fn params_object(value: &Value) -> Result<&Map<String, Value>, CliParseError> {
     value
         .as_object()
-        .ok_or_else(|| CliParseError::InvalidJson("params must be an object".to_string()))
+        .ok_or_else(|| CliParseError::InvalidParams("params must be an object".to_string()))
 }
 
 fn issue_owner_check(
@@ -4158,12 +4158,7 @@ fn issue_owner_check(
         return Ok(None);
     };
     let evidence: super::hook::pm_spec_survey::IssueOwnerCheck =
-        serde_json::from_value(value.clone()).map_err(|error| {
-            CliParseError::InvalidJson(format!(
-                "invalid owner_check: {error}. {}",
-                super::hook::pm_spec_survey::OWNER_CHECK_RECOVERY
-            ))
-        })?;
+        params_shape::decode_with_help("owner_check", value, super::hook::pm_spec_survey::OWNER_CHECK_RECOVERY)?;
     evidence.validate().map_err(CliParseError::InvalidJson)?;
     Ok(Some(evidence))
 }
@@ -4175,12 +4170,7 @@ fn issue_theme_check(
         return Ok(None);
     };
     let check: crate::themes::IssueThemeCheck =
-        serde_json::from_value(value.clone()).map_err(|error| {
-            CliParseError::InvalidJson(format!(
-                "invalid theme_check: {error}. {}",
-                crate::themes::THEME_CHECK_RECOVERY
-            ))
-        })?;
+        params_shape::decode_with_help("theme_check", value, crate::themes::THEME_CHECK_RECOVERY)?;
     check.validate().map_err(CliParseError::InvalidJson)?;
     Ok(Some(check))
 }
@@ -4246,7 +4236,7 @@ fn required_json_or_string(
         Value::Object(_) | Value::Array(_) => {
             serde_json::to_string(value).map_err(|err| CliParseError::InvalidJson(err.to_string()))
         }
-        _ => Err(CliParseError::InvalidJson(format!(
+        _ => Err(CliParseError::InvalidParams(format!(
             "{key} must be a string, object, or array"
         ))),
     }
@@ -4262,7 +4252,7 @@ fn optional_string(
     match value {
         Value::String(text) if !text.trim().is_empty() => Ok(Some(text.clone())),
         Value::String(_) | Value::Null => Ok(None),
-        _ => Err(CliParseError::InvalidJson(format!(
+        _ => Err(CliParseError::InvalidParams(format!(
             "{key} must be a string"
         ))),
     }
@@ -4305,11 +4295,11 @@ fn optional_message_id(
 fn message_reply_timeout(params: &Map<String, Value>) -> Result<Option<u64>, CliParseError> {
     let required = optional_bool(params, "reply_required")?;
     match optional_u64(params, "reply_timeout_seconds")? {
-        Some(_) if required == Some(false) => Err(CliParseError::InvalidJson(
+        Some(_) if required == Some(false) => Err(CliParseError::InvalidParams(
             "reply_timeout_seconds needs a required reply".into(),
         )),
         Some(seconds) if !PM_MESSAGE_REPLY_TIMEOUT_RANGE.contains(&seconds) => {
-            Err(CliParseError::InvalidJson(format!(
+            Err(CliParseError::InvalidParams(format!(
                 "reply_timeout_seconds must be {} to {}",
                 PM_MESSAGE_REPLY_TIMEOUT_RANGE.start(),
                 PM_MESSAGE_REPLY_TIMEOUT_RANGE.end()
@@ -4328,15 +4318,15 @@ fn reject_unknown_params(
     for key in allowed {
         param_audit::note(key);
     }
-    for key in params.keys() {
-        if !allowed.contains(&key.as_str()) {
-            return Err(CliParseError::InvalidJson(format!(
-                "{operation} does not accept the parameter {key}; accepted: {}",
-                allowed.join(", ")
-            )));
-        }
+    let unknown: Vec<&str> = params
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !allowed.contains(key))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    Err(params_shape::unknown_params(operation, unknown, allowed))
 }
 
 /// Issue #3515: `actions.rerun` takes `run_id` **or** `job_id`, never both.
@@ -4382,14 +4372,14 @@ fn optional_u64(
     match value {
         Value::Number(number) => number
             .as_u64()
-            .ok_or_else(|| CliParseError::InvalidJson(format!("{key} must be a u64")))
+            .ok_or_else(|| CliParseError::InvalidParams(format!("{key} must be a u64")))
             .map(Some),
         Value::String(text) if !text.trim().is_empty() => text
             .parse::<u64>()
             .map(Some)
-            .map_err(|_| CliParseError::InvalidNumber(text.clone())),
+            .map_err(|_| CliParseError::InvalidParams(format!("{key} must be a u64"))),
         Value::Null => Ok(None),
-        _ => Err(CliParseError::InvalidJson(format!("{key} must be a u64"))),
+        _ => Err(CliParseError::InvalidParams(format!("{key} must be a u64"))),
     }
 }
 
@@ -4398,15 +4388,11 @@ fn optional_u64(
 fn work_settings_change(
     params: &Map<String, Value>,
 ) -> Result<crate::scheduler::IssueWorkSettingsChange, CliParseError> {
-    let change = ["kind", "level", "reasoning", "tool", "tool_reason"]
+    let change: Map<String, Value> = ["kind", "level", "reasoning", "tool", "tool_reason"]
         .into_iter()
         .filter_map(|key| Some((key.to_string(), lookup(params, key)?.clone())))
-        .collect::<Map<_, _>>();
-    serde_json::from_value(Value::Object(change)).map_err(|error| {
-        CliParseError::InvalidJson(format!(
-            "kind, level, reasoning, tool or tool_reason: {error}"
-        ))
-    })
+        .collect();
+    params_shape::decode("", &Value::Object(change))
 }
 
 fn optional_usize(
@@ -4435,17 +4421,17 @@ fn optional_u64_vec(
             .map(|item| match item {
                 Value::Number(number) => number
                     .as_u64()
-                    .ok_or_else(|| CliParseError::InvalidJson(format!("{key} must contain u64"))),
+                    .ok_or_else(|| CliParseError::InvalidParams(format!("{key} must contain u64"))),
                 Value::String(text) if !text.trim().is_empty() => text
                     .parse::<u64>()
-                    .map_err(|_| CliParseError::InvalidNumber(text.clone())),
-                _ => Err(CliParseError::InvalidJson(format!(
+                    .map_err(|_| CliParseError::InvalidParams(format!("{key} must contain u64"))),
+                _ => Err(CliParseError::InvalidParams(format!(
                     "{key} must be an array of u64 values"
                 ))),
             })
             .collect(),
         Value::Null => Ok(Vec::new()),
-        _ => Err(CliParseError::InvalidJson(format!(
+        _ => Err(CliParseError::InvalidParams(format!(
             "{key} must be an array of u64 values"
         ))),
     }
@@ -4459,7 +4445,7 @@ fn required_u64_vec(
         return Err(CliParseError::MissingFlag(key));
     }
     if !params.get(key).is_some_and(Value::is_array) {
-        return Err(CliParseError::InvalidJson(format!(
+        return Err(CliParseError::InvalidParams(format!(
             "{key} must be an array of u64 values"
         )));
     }
@@ -4479,11 +4465,11 @@ fn scheduler_priority_position(
             .and_then(|value| usize::try_from(value).ok())
             .map(super::SchedulerPriorityPosition::Index)
             .ok_or_else(|| {
-                CliParseError::InvalidJson(
+                CliParseError::InvalidParams(
                     "position must be \"head\" or a non-negative numeric index".to_string(),
                 )
             }),
-        _ => Err(CliParseError::InvalidJson(
+        _ => Err(CliParseError::InvalidParams(
             "position must be \"head\" or a non-negative numeric index".to_string(),
         )),
     }
@@ -4522,7 +4508,7 @@ fn issue_close_reason(
         return Ok(None);
     };
     IssueCloseReason::parse(&raw).map(Some).ok_or_else(|| {
-        CliParseError::InvalidJson(format!(
+        CliParseError::InvalidParams(format!(
             "reason must be one of {:?}",
             IssueCloseReason::ACCEPTED
         ))
@@ -4537,7 +4523,7 @@ fn optional_update_drain_control(
     match lookup(params, "update_drain") {
         None | Some(Value::Null) => Ok(None),
         Some(value) => serde_json::from_value(value.clone()).map(Some).map_err(|_| {
-            CliParseError::InvalidJson(
+            CliParseError::InvalidParams(
                 "update_drain must be a bool or {\"reason\":\"auto\"|\"manual\",\"version\":\"x.y.z\"}"
                     .to_string(),
             )
@@ -4612,7 +4598,7 @@ fn optional_bool(
     match value {
         Value::Bool(value) => Ok(Some(*value)),
         Value::Null => Ok(None),
-        _ => Err(CliParseError::InvalidJson(format!("{key} must be a bool"))),
+        _ => Err(CliParseError::InvalidParams(format!("{key} must be a bool"))),
     }
 }
 
@@ -4652,16 +4638,16 @@ fn optional_string_vec(
             .iter()
             .map(|item| match item {
                 Value::String(text) if !text.trim().is_empty() => Ok(text.clone()),
-                Value::String(_) | Value::Null => Err(CliParseError::InvalidJson(format!(
+                Value::String(_) | Value::Null => Err(CliParseError::InvalidParams(format!(
                     "{key} must not contain empty strings"
                 ))),
-                _ => Err(CliParseError::InvalidJson(format!(
+                _ => Err(CliParseError::InvalidParams(format!(
                     "{key} must be an array of strings"
                 ))),
             })
             .collect(),
         Value::Null => Ok(Vec::new()),
-        _ => Err(CliParseError::InvalidJson(format!(
+        _ => Err(CliParseError::InvalidParams(format!(
             "{key} must be an array of strings"
         ))),
     }
@@ -4675,7 +4661,7 @@ fn optional_string_or_string_vec(
 ) -> Result<Vec<String>, CliParseError> {
     match lookup(params, key) {
         Some(Value::String(text)) if !text.trim().is_empty() => Ok(vec![text.clone()]),
-        Some(Value::String(_)) => Err(CliParseError::InvalidJson(format!(
+        Some(Value::String(_)) => Err(CliParseError::InvalidParams(format!(
             "{key} must not be an empty string"
         ))),
         _ => optional_string_vec(params, key),
@@ -4692,7 +4678,7 @@ fn optional_json_array(
     match value {
         Value::Array(items) => Ok(items.clone()),
         Value::Null => Ok(Vec::new()),
-        _ => Err(CliParseError::InvalidJson(format!(
+        _ => Err(CliParseError::InvalidParams(format!(
             "{key} must be an array"
         ))),
     }
@@ -4704,14 +4690,10 @@ fn verification_quarantine_requests(
     let requests = optional_json_array(params, "quarantines")?
         .into_iter()
         .map(|value| {
-            serde_json::from_value::<
-                crate::cli::verification_record::VerificationQuarantineRequest,
-            >(value)
-            .map_err(|error| {
-                CliParseError::InvalidJson(format!(
-                    "quarantines must contain typed quarantine requests: {error}"
-                ))
-            })
+            params_shape::decode::<crate::cli::verification_record::VerificationQuarantineRequest>(
+                "quarantines[]",
+                &value,
+            )
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut identities = std::collections::HashSet::new();
@@ -4721,7 +4703,7 @@ fn verification_quarantine_requests(
             request.failed_command.as_str(),
             request.test_identity.as_str(),
         )) {
-            return Err(CliParseError::InvalidJson(
+            return Err(CliParseError::InvalidParams(
                 "quarantines must not contain duplicate failed_command/test_identity pairs"
                     .to_string(),
             ));
@@ -4864,7 +4846,7 @@ mod tests {
             supplied[key] = json!(true);
             assert!(matches!(
                 err("provider.reset", supplied),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
         assert!(parse(&envelope(
@@ -5223,6 +5205,9 @@ mod tests {
     fn issue_7521_stale_queue_order_is_a_conflict_through_the_handler() {
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        // Run from an agent's seat, the answer would be about that seat.
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::unset(super::GWT_SESSION_ID_ENV);
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let path = crate::scheduler_prefs_path_for_repo_path(&repo);
@@ -5560,6 +5545,159 @@ mod tests {
             measured["concern"]["last_measurement"],
             json!({"cpu_percent":45.6})
         );
+    }
+
+    /// gwtd-envelope-structured-response AC-006, AC-007 (Issue #9886): in a
+    /// project that goes on by itself, the answer to parameters of the wrong
+    /// form names the operation, the key and what would be right.
+    #[test]
+    fn a_wrong_form_is_named_so_the_answer_alone_corrects_it() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let _session =
+            gwt_core::test_support::ScopedEnvOverride::set(super::GWT_SESSION_ID_ENV, "session-1");
+        let repo = home.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&repo),
+            &crate::SchedulerPrefs {
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut env = TestEnv::new(repo);
+        let mut answer = |operation: &str, params: Value| -> Value {
+            env.stdout.clear();
+            env.stderr.clear();
+            env.stdin = envelope(operation, params);
+            assert_eq!(super::dispatch(&mut env, "gwtd"), 2, "{operation}");
+            let answer: Value = serde_json::from_slice(&env.stdout).unwrap();
+            assert_eq!(answer["operation"], operation, "{answer}");
+            assert_eq!(answer["error_category"], "input", "{answer}");
+            assert_eq!(answer["error_code"], "INPUT_INVALID_PARAMS", "{answer}");
+            let error = answer["error"].as_str().unwrap();
+            assert!(error.contains(operation), "{answer}");
+            let stderr = String::from_utf8_lossy(&env.stderr);
+            assert!(stderr.contains(error), "{stderr}");
+            answer
+        };
+        let draft = json!({"id":"t","title":"t","purpose":"p","completion_conditions":["c"],
+            "issue_numbers":[],"goal_ids":[],"assignee":null});
+        let apply = |action: Value| {
+            json!({"operation_id":"o","expected_revision":1,"reason":"r","action":action})
+        };
+        for (operation, params, expected) in [
+            // An unknown key.
+            (
+                "workspace.update",
+                json!({"purpose":"p","status_category":"active"}),
+                vec!["parameter status_category;", "status,", "status_text"],
+            ),
+            (
+                "execution.status",
+                json!({"branch":"work/x"}),
+                vec!["parameter branch;", "accepted: issue, spec"],
+            ),
+            (
+                "pm.request_tasks.read",
+                json!({"selector":{"kind":"source","source_id":"s"}}),
+                vec!["unknown key `source_id` in `selector`", "accepted keys: `id`"],
+            ),
+            (
+                "pm.request_tasks.apply",
+                apply(json!({"kind":"decompose","source_id":"s","tasks":[]})),
+                vec!["unknown key `tasks` in `action`", "`source_id`, `root`, `children`"],
+            ),
+            // The same through the parsers that do not live here.
+            (
+                "discussion.create",
+                json!({"title":"t","body":"b","category":"c","labels":["x"]}),
+                vec!["unknown key `labels`", "`title`, `body`, `category`"],
+            ),
+            (
+                "settings.notifications.read",
+                json!({"scope":"all"}),
+                vec!["parameter scope;", "accepted:"],
+            ),
+            // A missing key.
+            (
+                "scheduler.review_merged_evidence",
+                json!({"issue_number":1,"reviewed_sha":"a"}),
+                vec![
+                    "missing required flag: pr_number, evidence_revision;",
+                    "always required: evidence_revision, issue_number, pr_number, reviewed_sha",
+                ],
+            ),
+            (
+                "pm.request_tasks.read",
+                json!({"selector":{"kind":"candidates","after":"x"}}),
+                vec!["requires expected_inventory_sha256"],
+            ),
+            (
+                "pm.request_tasks.apply",
+                apply(json!({"kind":"decompose","source_id":"s","root":draft,"children":[{"id":"t"}]})),
+                vec![
+                    "missing key `title` in `action.children[0]`",
+                    "`id`, `title`, `purpose`, `completion_conditions`, `issue_numbers`, `goal_ids`, `assignee`",
+                ],
+            ),
+            // A wrong type.
+            (
+                "workspace.update",
+                json!({"summary":{"text":"x"}}),
+                vec!["summary must be a string"],
+            ),
+            (
+                "execution.status",
+                json!({"issue":{}}),
+                vec!["issue must be a u64"],
+            ),
+            (
+                "execution.status",
+                json!({"issue":"private-secret-value"}),
+                vec!["issue must be a u64"],
+            ),
+            (
+                "pm.request_tasks.read",
+                json!({"selector":"private-secret-value"}),
+                vec!["`selector` must be an object", "its `kind` is one of", "`pending`", "`source`"],
+            ),
+            (
+                "pm.request_tasks.apply",
+                apply(json!({"kind":"decompose","source_id":{},"root":draft,"children":[]})),
+                vec!["`action.source_id` must be a string"],
+            ),
+        ] {
+            let answer = answer(operation, params);
+            let error = answer["error"].as_str().unwrap();
+            for part in expected {
+                assert!(error.contains(part), "{operation}: no {part:?} in {error}");
+            }
+            assert!(!error.contains("private-secret-value"), "{error}");
+        }
+    }
+
+    /// FR-007: a call that cannot be read has no operation, and one that is
+    /// not in the catalog is not repeated.
+    #[test]
+    fn a_call_without_a_known_operation_answers_with_none() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        for input in [
+            "{broken".to_string(),
+            envelope("private.secret", json!({})),
+            json!({"schema_version":1,"params":{}}).to_string(),
+        ] {
+            let mut env = TestEnv::new(home.path().join("repo"));
+            env.stdin = input;
+            assert_eq!(super::dispatch(&mut env, "gwtd"), 2);
+            let answer: Value = serde_json::from_slice(&env.stdout).unwrap();
+            assert!(answer["operation"].is_null(), "{answer}");
+        }
     }
 
     fn concern_owner_progress(state: &str) -> Value {
@@ -6166,7 +6304,7 @@ mod tests {
                 "verify.run",
                 json!({"commands": ["git --version"], "max_wait_secs": "soon"})
             ),
-            CliParseError::InvalidNumber(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -6180,7 +6318,7 @@ mod tests {
                     "headed_e2e_commands": ["npx playwright test"]
                 })
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -6840,7 +6978,7 @@ mod tests {
         })
         .to_string();
         match parse(&input) {
-            Err(CliParseError::InvalidJson(message)) => {
+            Err(CliParseError::InvalidParams(message)) => {
                 assert!(message.contains("params must be an object"), "{message}");
             }
             Err(other) => panic!("unexpected error: {other}"),
@@ -6851,7 +6989,7 @@ mod tests {
     #[test]
     fn params_must_be_an_object() {
         match err("pr.current", json!(5)) {
-            CliParseError::InvalidJson(message) => {
+            CliParseError::InvalidParams(message) => {
                 assert!(message.contains("params must be an object"), "{message}");
             }
             other => panic!("unexpected error: {other:?}"),
@@ -7441,7 +7579,7 @@ mod tests {
                 "workspace.work_repair",
                 json!({"work_id":"work-test", "project_root":"/foreign"})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -7470,7 +7608,7 @@ mod tests {
                 "workspace.events_reconcile",
                 json!({"reference":"origin/develop", "force":true})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -7484,7 +7622,7 @@ mod tests {
             "workspace.work_prune",
             json!({"work": "work-work-issue-4029-124040a6"}),
         ) {
-            CliParseError::InvalidJson(message) => {
+            CliParseError::InvalidParams(message) => {
                 assert!(message.contains("work"), "{message}");
                 assert!(message.contains("ids"), "{message}");
             }
@@ -7685,7 +7823,7 @@ mod tests {
                 "scheduler.profiles.set",
                 json!({"profiles": [{"model": "opus"}]})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         for threshold in [json!(70), json!(null), json!("lots")] {
             let error = err(
@@ -7981,7 +8119,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err("scheduler.config.set", params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
     }
@@ -8020,7 +8158,7 @@ mod tests {
         );
         assert!(matches!(
             err("scheduler.config.set", json!({"update_drain": "yes"})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -9064,7 +9202,7 @@ mod tests {
                 params["expected_priority_order"] = invalid;
                 assert!(matches!(
                     err(operation, params.clone()),
-                    CliParseError::InvalidJson(_)
+                    CliParseError::InvalidParams(_)
                 ));
             }
         }
@@ -9096,7 +9234,7 @@ mod tests {
                 params["expected_queue_order"] = invalid;
                 assert!(matches!(
                     err(operation, params.clone()),
-                    CliParseError::InvalidJson(_)
+                    CliParseError::InvalidParams(_)
                 ));
             }
         }
@@ -9107,7 +9245,7 @@ mod tests {
         for params in [json!({}), json!({"max_active": 0})] {
             assert!(matches!(
                 err("scheduler.config.set", params),
-                CliParseError::InvalidJson(_) | CliParseError::MissingFlag(_)
+                CliParseError::InvalidParams(_) | CliParseError::MissingFlag(_)
             ));
         }
         assert!(matches!(
@@ -9115,7 +9253,7 @@ mod tests {
                 "scheduler.priority.move",
                 json!({"number": 42, "position": "tail"})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         assert!(matches!(
             err("scheduler.priority.set", json!({})),
@@ -9338,7 +9476,7 @@ mod tests {
                 "board.post",
                 json!({"kind": "status", "body": "b", "discussion": {"type": "unknown"}})
             ),
-            CliParseError::InvalidJson(message) if message.starts_with("discussion:")
+            CliParseError::InvalidParams(message) if message.starts_with("`discussion.type` must be one of ")
         ));
     }
 
@@ -9369,7 +9507,7 @@ mod tests {
                 "board.post",
                 json!({"kind": "status", "body": "b", "conclusion": {"type": "unknown"}})
             ),
-            CliParseError::InvalidJson(message) if message.starts_with("conclusion:")
+            CliParseError::InvalidParams(message) if message.starts_with("`conclusion.type` must be one of ")
         ));
     }
 
@@ -9491,7 +9629,7 @@ mod tests {
             );
         }
         match err("issue.close", json!({"number": 7, "reason": "wontfix"})) {
-            CliParseError::InvalidJson(message) => {
+            CliParseError::InvalidParams(message) => {
                 assert!(message.contains("not_planned"), "{message}")
             }
             other => panic!("unexpected error: {other:?}"),
@@ -9780,7 +9918,7 @@ mod tests {
             "issue.spec.edit",
             json!({"number": 1, "section": "spec", "body": "t", "replace": true}),
         ) {
-            CliParseError::InvalidJson(message) => {
+            CliParseError::InvalidParams(message) => {
                 assert!(message.contains("replace is only valid"), "{message}");
             }
             other => panic!("unexpected error: {other:?}"),
@@ -9796,7 +9934,7 @@ mod tests {
             ));
             assert!(matches!(
                 err(operation, json!({"scope": "files"})),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
     }
@@ -9814,7 +9952,7 @@ mod tests {
             CliCommand::Index(IndexCommand::Repair { wait: true })
         ));
         match err("index.cancel", json!({"wait": true})) {
-            CliParseError::InvalidJson(message) => {
+            CliParseError::InvalidParams(message) => {
                 assert!(
                     message.contains("index.cancel does not take wait"),
                     "{message}"
@@ -9823,7 +9961,7 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         }
         match err("index.repair", json!({"wait": "yes"})) {
-            CliParseError::InvalidJson(message) => {
+            CliParseError::InvalidParams(message) => {
                 assert!(message.contains("wait must be a bool"), "{message}");
             }
             other => panic!("unexpected error: {other:?}"),
@@ -10172,14 +10310,14 @@ mod tests {
             invalid[key] = value;
             assert!(matches!(
                 err("pm.status.set", invalid),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_) | CliParseError::InvalidJson(_)
             ));
         }
         let mut missing = valid;
         missing.as_object_mut().unwrap().remove("next_trigger");
         assert!(matches!(
             err("pm.status.set", missing),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         assert!(
             !crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
@@ -10642,13 +10780,13 @@ mod tests {
         for field in ["actor", "project_root", "project_key", "path"] {
             assert!(matches!(
                 err("pm.request_tasks.read", json!({field:"forged"})),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
             let mut forged = request.clone();
             forged[field] = json!("forged");
             assert!(matches!(
                 err("pm.request_tasks.apply", forged),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
         for selector in [
@@ -10664,7 +10802,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.request_tasks.read", json!({"selector":selector})),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
         ok("pm.request_tasks.sync", json!({}));
@@ -10682,7 +10820,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err(operation, params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
         ok(
@@ -10704,7 +10842,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.team_question.change", params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_) | CliParseError::MissingFlag("action")
             ));
         }
         ok(
@@ -10718,7 +10856,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.team_work.change", params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_) | CliParseError::MissingFlag("action")
             ));
         }
         for params in [
@@ -10729,7 +10867,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.shared_work.change", params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_) | CliParseError::MissingFlag("action")
             ));
         }
         let mut capture = request;
@@ -10738,7 +10876,7 @@ mod tests {
             "authority":{"session_id":"pm","turn_id":"turn","prompt_sha256":"hash"}}});
         assert!(matches!(
             err("pm.request_tasks.apply", capture),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         for operation in ["pm.request_tasks.read", "pm.request_tasks.apply"] {
             assert!(crate::cli::pm::capabilities_report()
@@ -10776,7 +10914,7 @@ mod tests {
             forged[field] = json!("forged");
             assert!(matches!(
                 err("pm.request_tasks.capture", forged),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
         for field in [
@@ -10791,7 +10929,7 @@ mod tests {
             invalid[field] = json!(" ");
             assert!(matches!(
                 err("pm.request_tasks.capture", invalid),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
         for field in [
@@ -10805,7 +10943,7 @@ mod tests {
             missing.as_object_mut().unwrap().remove(field);
             assert!(matches!(
                 err("pm.request_tasks.capture", missing),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
     }
@@ -10844,7 +10982,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.request_tasks.read", json!({"selector":selector})),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
     }
@@ -10863,7 +11001,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.plan.status", params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
         let report = crate::cli::pm::capabilities_report();
@@ -10891,7 +11029,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pm.plan.receipts", params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
     }
@@ -10939,7 +11077,7 @@ mod tests {
             params.as_object_mut().unwrap().remove(field);
             assert!(matches!(
                 err("pm.plan.apply", params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
         for (field, value) in [
@@ -10971,7 +11109,7 @@ mod tests {
             params[field] = value;
             assert!(matches!(
                 err("pm.plan.apply", params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_) | CliParseError::InvalidJson(_)
             ));
         }
     }
@@ -11340,7 +11478,7 @@ mod tests {
         ));
         assert!(matches!(
             err("execution.status", json!({"unexpected": null})),
-            CliParseError::InvalidJson(message)
+            CliParseError::InvalidParams(message)
                 if message.contains("unexpected")
         ));
         // Issue #3934: an operator must be able to ask who holds any owner's
@@ -11367,11 +11505,11 @@ mod tests {
         ));
         assert!(matches!(
             err("execution.status", json!({"issue": 3934, "spec": 3885})),
-            CliParseError::InvalidJson(message) if message.contains("not both")
+            CliParseError::InvalidParams(message) if message.contains("not both")
         ));
         assert!(matches!(
             err("execution.status", json!({"issue": 0})),
-            CliParseError::InvalidJson(message) if message.contains("greater than zero")
+            CliParseError::InvalidParams(message) if message.contains("greater than zero")
         ));
         assert!(matches!(
             ok("execution.complete", json!({})),
@@ -11400,7 +11538,7 @@ mod tests {
                     "execution.blocked",
                     json!({"reason": "the rule forbids it", "design_items": items})
                 ),
-                CliParseError::InvalidJson(message) if message.contains("DC-2")
+                CliParseError::InvalidParams(message) if message.contains("DC-2")
             ));
         }
         assert!(matches!(
@@ -11427,7 +11565,7 @@ mod tests {
             json!({"reason": "no key", "waits_for": "someone"}),
         );
         assert!(
-            matches!(&refused, CliParseError::InvalidJson(text) if text.contains("dependency, decision")),
+            matches!(&refused, CliParseError::InvalidParams(text) if text.contains("dependency, decision")),
             "{refused:?}"
         );
         assert!(matches!(
@@ -11469,7 +11607,7 @@ mod tests {
                 "execution.settle_delivered",
                 json!({"reason": "delivered", "issue": 4214})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         // Issue #4545 AC-2: `execution.no_action` takes a non-empty reason and
         // nothing else — an unknown parameter is refused rather than ignored,
@@ -11490,7 +11628,7 @@ mod tests {
                 "execution.no_action",
                 json!({"reason": "already delivered", "issue": 3290})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         assert!(matches!(
             parse(&envelope(
@@ -11519,7 +11657,7 @@ mod tests {
                 "execution.continue",
                 json!({"operation_id": "continue-operation-1", "unexpected": true})
             ),
-            CliParseError::InvalidJson(message)
+            CliParseError::InvalidParams(message)
                 if message.contains("only accepts params.operation_id")
         ));
         // Issue #4161: the release is owner-addressed, so the owner is
@@ -11555,7 +11693,7 @@ mod tests {
         ));
         assert!(matches!(
             err("execution.release_prepared", json!({"reason": "stale fence"})),
-            CliParseError::InvalidJson(message)
+            CliParseError::InvalidParams(message)
                 if message.contains("requires params.issue or params.spec")
         ));
         assert!(matches!(
@@ -11567,14 +11705,14 @@ mod tests {
                 "execution.release_prepared",
                 json!({"issue": 4161, "spec": 4161, "reason": "stale fence"})
             ),
-            CliParseError::InvalidJson(message) if message.contains("not both")
+            CliParseError::InvalidParams(message) if message.contains("not both")
         ));
         assert!(matches!(
             err(
                 "execution.release_prepared",
                 json!({"issue": 4161, "reason": "stale fence", "unexpected": true})
             ),
-            CliParseError::InvalidJson(message)
+            CliParseError::InvalidParams(message)
                 if message.contains("does not accept the parameter unexpected")
         ));
     }
@@ -11796,7 +11934,7 @@ mod tests {
         ));
         assert!(matches!(
             err("release.status", json!({"ensure": true})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -11908,7 +12046,7 @@ mod tests {
                 "release.update.defer",
                 json!({"version":"9.200.0", "force":true})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -11940,7 +12078,7 @@ mod tests {
                 "pr.head_check",
                 json!({"base": "develop", "verified_head": "caller-sha"})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         assert!(
             crate::cli::hook::workflow_policy::is_read_only_json_envelope_operation(
@@ -12086,7 +12224,7 @@ mod tests {
         ] {
             assert!(matches!(
                 err("pr.edit", params),
-                CliParseError::InvalidJson(_)
+                CliParseError::InvalidParams(_)
             ));
         }
         for params in [
@@ -12364,8 +12502,9 @@ mod tests {
             CliCommand::Index(IndexCommand::Rebuild { .. })
         ));
         match err("index.rebuild", json!({"scope": "nope"})) {
-            CliParseError::InvalidJson(message) => {
-                assert!(message.contains("unknown index scope"), "{message}");
+            CliParseError::InvalidValue { flag, reason } => {
+                assert_eq!(flag, "scope");
+                assert!(reason.contains("files_docs"), "{reason}");
             }
             other => panic!("unexpected error: {other:?}"),
         }
@@ -12515,7 +12654,7 @@ mod tests {
                 "project_rooot": "/tmp/gwt-issue-3596-typo"
             }),
         ) {
-            CliParseError::InvalidJson(message) => assert!(
+            CliParseError::InvalidParams(message) => assert!(
                 message.contains("daemon.subscribe does not accept the parameter project_rooot"),
                 "unexpected error message: {message}"
             ),
@@ -12812,7 +12951,7 @@ mod tests {
             let mut params = json!({"candidate": "Aster"});
             params[forbidden] = json!("foreign");
             assert!(
-                matches!(err("pane.name", params), CliParseError::InvalidJson(_)),
+                matches!(err("pane.name", params), CliParseError::InvalidParams(_)),
                 "pane.name must not accept caller-supplied {forbidden}"
             );
         }
@@ -12995,11 +13134,14 @@ mod tests {
     fn search_rejects_unknown_scope_and_match_mode() {
         assert!(matches!(
             err("search", json!({"query": "q", "scopes": ["bogus"]})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidValue { flag: "scopes", .. }
         ));
         assert!(matches!(
             err("search", json!({"query": "q", "match_mode": "fuzzy"})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidValue {
+                flag: "match_mode",
+                ..
+            }
         ));
     }
 
@@ -13143,7 +13285,7 @@ mod tests {
         }
         assert!(matches!(
             err("perf.violations", json!({"limit": 5})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -13225,11 +13367,11 @@ mod tests {
         ));
         assert!(matches!(
             err("issue.view", json!({"number": "not-a-number"})),
-            CliParseError::InvalidNumber(_)
+            CliParseError::InvalidParams(_)
         ));
         assert!(matches!(
             err("issue.view", json!({"number": true})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         match err("issue.view", json!({})) {
             CliParseError::MissingFlag(flag) => assert_eq!(flag, "number"),
@@ -13242,12 +13384,12 @@ mod tests {
         // optional_string wants a string
         assert!(matches!(
             err("board.show", json!({"workspace": 5})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         // optional_bool wants a bool
         assert!(matches!(
             err("board.show", json!({"all": "yes"})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         // optional_string_vec wants an array of non-empty strings
         assert!(matches!(
@@ -13255,34 +13397,34 @@ mod tests {
                 "issue.create",
                 json!({"title": "t", "body": "b", "labels": "x"})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         assert!(matches!(
             err(
                 "issue.create",
                 json!({"title": "t", "body": "b", "labels": [""]})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         assert!(matches!(
             err(
                 "issue.create",
                 json!({"title": "t", "body": "b", "labels": [5]})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         // optional_u64_vec wants an array of u64
         assert!(matches!(
             err("issue.spec.pull", json!({"numbers": ["x"]})),
-            CliParseError::InvalidNumber(_)
+            CliParseError::InvalidParams(_)
         ));
         assert!(matches!(
             err("issue.spec.pull", json!({"numbers": [true]})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         assert!(matches!(
             err("issue.spec.pull", json!({"numbers": 5})),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
     }
 
@@ -13318,7 +13460,7 @@ mod tests {
                 "issue.spec.create",
                 json!({"title": "t", "body": 5, "structured": true})
             ),
-            CliParseError::InvalidJson(_)
+            CliParseError::InvalidParams(_)
         ));
         // string body is accepted verbatim
         assert!(matches!(
@@ -13368,7 +13510,7 @@ mod tests {
 
         fn refusal(operation: &str, params: serde_json::Value) -> String {
             match err(operation, params) {
-                CliParseError::InvalidJson(message) => message,
+                CliParseError::InvalidParams(message) => message,
                 other => panic!("expected an InvalidJson refusal for {operation}, got {other}"),
             }
         }
@@ -13378,7 +13520,7 @@ mod tests {
             // The exact call from the report: a confirmation-shaped flag that
             // `issue.close` does not implement.
             let envelope = envelope("issue.close", json!({"number": 3699, "dry_run": true}));
-            let Err(CliParseError::InvalidJson(message)) = parse(&envelope) else {
+            let Err(CliParseError::InvalidParams(message)) = parse(&envelope) else {
                 panic!("issue.close must refuse an unknown dry_run instead of closing #3699");
             };
             assert!(
@@ -13464,7 +13606,7 @@ mod tests {
                     };
                     let candidate = &line[start..=end];
                     examined += 1;
-                    let Err(CliParseError::InvalidJson(message)) = parse(candidate) else {
+                    let Err(CliParseError::InvalidParams(message)) = parse(candidate) else {
                         continue;
                     };
                     if message.contains("does not accept the parameter") {

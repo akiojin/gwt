@@ -52,8 +52,20 @@ struct AutoMergeInput {
 }
 
 fn decode<T: serde::de::DeserializeOwned>(params: &Value) -> io::Result<T> {
-    serde_json::from_value(params.clone())
+    super::json_envelope::params_shape::decode("", params)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+}
+
+/// A refusal that says only what is wrong with the form of the parameters goes
+/// on as it is; any other text may hold what the caller wrote.
+fn parse_error(error: io::Error) -> CliParseError {
+    match error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<CliParseError>())
+    {
+        Some(CliParseError::InvalidJson(_)) | None => CliParseError::InvalidJson(error.to_string()),
+        Some(form) => form.clone(),
+    }
 }
 
 fn validate(intent: &OperationIntent) -> io::Result<()> {
@@ -132,10 +144,9 @@ pub(super) fn parse(
     if operation == "pm.operation.execute" {
         return delegated::parse(params);
     }
-    let parse_error = |error: io::Error| CliParseError::InvalidJson(error.to_string());
     if operation == "pm.approval.status" {
         if !params.as_object().is_some_and(|params| params.is_empty()) {
-            return Err(CliParseError::InvalidJson(
+            return Err(CliParseError::InvalidParams(
                 "pm.approval.status accepts no parameters".into(),
             ));
         }
@@ -153,12 +164,12 @@ pub(super) fn parse(
     let mut effects = params
         .as_object()
         .cloned()
-        .ok_or_else(|| CliParseError::InvalidJson("params must be an object".into()))?;
+        .ok_or_else(|| CliParseError::InvalidParams("params must be an object".into()))?;
     let mut take_id = |key| -> Result<Option<String>, CliParseError> {
         match effects.remove(key) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(id)) if !id.trim().is_empty() => Ok(Some(id)),
-            _ => Err(CliParseError::InvalidJson(format!(
+            _ => Err(CliParseError::InvalidParams(format!(
                 "{key} must be a nonempty string"
             ))),
         }

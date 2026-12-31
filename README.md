@@ -792,9 +792,15 @@ nonzero result). Existing operation-specific codes such as
 `ISSUE_CACHE_CONFLICT` are retained. Categories use typed failure information;
 legacy failures that have lost that information use a fallback rather than
 guessing from message wording. `refusal` and recovery fields retain their
-existing meaning. Invalid envelopes answer JSON with exit code 2,
-`error_category:"input"`, an `INPUT_*` code and `operation:null`; redacted
-intake diagnostics never echo caller-controlled secrets.
+existing meaning. A call that does not parse answers JSON with exit code 2,
+`error_category:"input"` and an `INPUT_*` code. `operation` names the operation,
+or is `null` when the name cannot be read or gwt has no such operation.
+Parameters of the wrong form answer `INPUT_INVALID_PARAMS`, and `error` names
+the key, where it is, and what is wrong: an unknown key with the accepted ones,
+a missing key with the required ones, or the expected type. It never repeats a
+value, and it repeats the name of an unknown key only when that has the form of
+a parameter name (up to 40 characters, starting in lowercase: lowercase letters,
+digits and `_`, or letters only) and not of a secret.
 
 Nested operations use JSON objects in `data`: after decoding the response once,
 `pm.operation.execute` exposes its audit result at `data` and the inner envelope

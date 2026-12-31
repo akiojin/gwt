@@ -59,11 +59,11 @@ fn sha256(value: &str) -> bool {
 }
 
 fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, CliParseError> {
-    serde_json::from_value(value.clone()).map_err(|_| invalid())
+    super::super::json_envelope::params_shape::decode("", value)
 }
 
 fn invalid() -> CliParseError {
-    CliParseError::InvalidJson(
+    CliParseError::InvalidParams(
         "invalid fixed diagnostic contract; use the published profile and exact typed fields"
             .into(),
     )

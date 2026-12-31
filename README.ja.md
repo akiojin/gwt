@@ -740,9 +740,14 @@ Work イベントは取り込み時にブランチ、相対パス、サイズ、
 `operation`（分類情報の無い非ゼロ結果: `OPERATION_FAILED`）です。
 `ISSUE_CACHE_CONFLICT` など既存の固有コードは維持します。型情報で分類し、型情報が
 失われた従来の失敗はメッセージの文言から推測せず fallback を使います。
-`refusal` と復旧フィールドの意味は変わりません。不正 envelope も終了コード 2 の
-JSON 応答を返し、`error_category:"input"`、`INPUT_*` コード、`operation:null` を
-含みます。入力を伏せる intake 診断では、呼び出し側の秘密情報を出力しません。
+`refusal` と復旧フィールドの意味は変わりません。解析できない呼び出しも終了コード 2 の
+JSON 応答を返し、`error_category:"input"` と `INPUT_*` コードを含みます。`operation`
+には操作の名前が入り、名前を読めない時と gwt に無い操作の時だけ `null` です。
+引数の形が違う時は `INPUT_INVALID_PARAMS` を返し、`error` にキーの名前、場所、違い方
+（知らないキーと受け付けるキー、足りないキーと必須のキー、期待する型）を示します。
+値は返しません。知らないキーの名前は、引数名の形（小文字で始まる
+40 字以内で、小文字と数字と `_` だけ、または英字だけ）で、
+秘密の形に当たらない時だけ返します。
 
 入れ子の operation も `data` 内では JSON object です。応答を一度デコードすれば、
 `pm.operation.execute` の監査結果は `data`、内側の envelope は `data.after`、

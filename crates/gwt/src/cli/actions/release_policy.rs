@@ -327,7 +327,7 @@ pub(crate) fn parse_status(params: &Value) -> Result<(), CliParseError> {
     if params.as_object().is_some_and(|p| p.is_empty()) {
         Ok(())
     } else {
-        Err(CliParseError::InvalidJson(
+        Err(CliParseError::InvalidParams(
             "workflow policy status operations accept no parameters".into(),
         ))
     }

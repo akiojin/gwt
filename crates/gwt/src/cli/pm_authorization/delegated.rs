@@ -25,19 +25,18 @@ struct Request {
 }
 
 pub(super) fn parse(params: &Value) -> Result<super::PmAuthorizationCommand, CliParseError> {
-    let request: Request = serde_json::from_value(params.clone())
-        .map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+    let request: Request = super::super::json_envelope::params_shape::decode("", params)?;
     let intent = OperationIntent {
         operation: request.operation,
         params: request.params,
     };
-    validate(&intent).map_err(|error| CliParseError::InvalidJson(error.to_string()))?;
+    validate(&intent).map_err(super::parse_error)?;
     if [&request.instruction_id, &request.approval_id]
         .into_iter()
         .flatten()
         .any(|id| id.trim().is_empty())
     {
-        return Err(CliParseError::InvalidJson(
+        return Err(CliParseError::InvalidParams(
             "authority ids must be nonempty".into(),
         ));
     }
@@ -66,7 +65,7 @@ pub(super) fn validate(intent: &OperationIntent) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "delegated operation accepts only its named effect parameters; repository and project_root are fixed"));
     }
     crate::cli::json_envelope::parse_operation(&intent.operation, &intent.params)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     if intent.operation == "pr.close"
         && params
             .get("number")
