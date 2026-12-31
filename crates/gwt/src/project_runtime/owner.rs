@@ -770,8 +770,23 @@ pub(crate) struct BindingPublication {
     current: Arc<AtomicBool>,
     token: String,
     source: gwt_agent::Session,
-    result: Result<gwt_agent::Session, String>,
+    result: Result<PublishedBinding, String>,
     follow_up: BindingFollowUp,
+}
+
+/// The runtime's record names the execution that `session` holds.
+struct PublishedBinding {
+    session: gwt_agent::Session,
+    /// The record named another one until now.
+    changed: bool,
+    /// Whether the stops that wait for this process follow it.
+    stops: Result<(), String>,
+}
+
+struct BindingRetry {
+    at: std::time::Instant,
+    /// The log already says that a try failed.
+    told: bool,
 }
 
 /// What waits for a live runtime to carry its Session's current binding.
@@ -1655,7 +1670,7 @@ pub(crate) struct OwnerState {
     /// When to publish the execution binding of a pane once more, by pane and
     /// incarnation: after a try that failed, and wherever the owner's Session
     /// may be ahead of the runtime's own record.
-    binding_retries: HashMap<(String, u64), std::time::Instant>,
+    binding_retries: HashMap<(String, u64), BindingRetry>,
 }
 impl OwnerState {
     pub(crate) fn start(
@@ -3204,8 +3219,13 @@ impl OwnerState {
         }
         // The Session was read just now, the runtime's record is the one that
         // the previous owner left.
-        self.binding_retries
-            .insert((id.clone(), incarnation), std::time::Instant::now());
+        self.binding_retries.insert(
+            (id.clone(), incarnation),
+            BindingRetry {
+                at: std::time::Instant::now(),
+                told: false,
+            },
+        );
         let status = Self::runtime_status(&self.runtimes[&id]);
         self.publish_status(id.clone(), incarnation, status, None, false);
         self.runtime_monitor_heartbeat(&id, Some("SeatTakenOver"), None);
@@ -5798,11 +5818,15 @@ impl OwnerState {
                         && snapshot.branch == agent.snapshot.branch
                         && snapshot.agent_id == agent.snapshot.agent_id
                     {
-                        if moved_execution_binding(agent).is_some() {
-                            // The runtime's record still has to follow.
+                        if snapshot.execution_binding != agent.snapshot.execution_binding {
+                            // The runtime's record still has to follow, maybe
+                            // before the capability does.
                             self.binding_retries
                                 .entry((id.into(), runtime.incarnation))
-                                .or_insert_with(std::time::Instant::now);
+                                .or_insert_with(|| BindingRetry {
+                                    at: std::time::Instant::now(),
+                                    told: false,
+                                });
                         }
                         agent.snapshot = snapshot;
                     }
@@ -5839,7 +5863,7 @@ impl OwnerState {
                                 .binding_retries
                                 .get(&((*id).clone(), runtime.incarnation))
                             {
-                                Some(due) => *due <= now,
+                                Some(retry) => retry.at <= now,
                                 None => moved_execution_binding(agent).is_some(),
                             }
                     })
@@ -5867,10 +5891,14 @@ impl OwnerState {
                 .then(|| id.clone())
         });
         match id.filter(|id| {
-            self.runtimes[id]
+            let runtime = &self.runtimes[id];
+            runtime
                 .agent
                 .as_ref()
                 .is_some_and(|agent| moved_execution_binding(agent).is_some())
+                || self
+                    .binding_retries
+                    .contains_key(&(id.clone(), runtime.incarnation))
         }) {
             Some(id) => self.publish_binding(id, BindingFollowUp::Moved(Some(reply))),
             // It stayed, its launch still installs the runtime, or it closed.
@@ -5959,12 +5987,13 @@ impl OwnerState {
                     && same_legacy_session_source(&agent.snapshot, &source)
             })
             && current.load(Ordering::Acquire);
-        let mut moved = false;
-        let result = result.and_then(|snapshot| {
+        let mut again = true;
+        let result = result.and_then(|published| {
             if !exact {
                 return Err("execution binding target changed before publication ACK".into());
             }
-            let binding = snapshot
+            let binding = published
+                .session
                 .execution_binding
                 .as_ref()
                 .ok_or("published Session lost its binding")?;
@@ -5973,8 +6002,13 @@ impl OwnerState {
             if !agent.issuer.active_token_is_current(&token, binding) {
                 return Err("execution binding capability changed before publication ACK".into());
             }
-            moved = source.execution_binding != snapshot.execution_binding;
-            agent.snapshot = snapshot;
+            if let Err(error) = &published.stops {
+                tracing::warn!(%error, window_id = %id, "a waiting stop does not follow its agent yet");
+            }
+            // A stop that was captured just before the move can be saved only
+            // now, so a move is published twice.
+            again = published.changed || published.stops.is_err();
+            agent.snapshot = published.session;
             if closing {
                 return Err(
                     "the exact pane closed while its execution binding was being published"
@@ -6017,22 +6051,23 @@ impl OwnerState {
             },
             BindingFollowUp::Moved(reply) => {
                 let pane = (id.clone(), incarnation);
-                let again = std::time::Instant::now() + BINDING_RETRY_DELAY;
-                match &result {
-                    // A stop that was captured just before the move can be
-                    // saved only now, so a move is published twice.
-                    Ok(()) if moved => {
-                        self.binding_retries.insert(pane, again);
+                let at = std::time::Instant::now() + BINDING_RETRY_DELAY;
+                let mut told = false;
+                if let (Err(error), false) = (&result, closing) {
+                    told = true;
+                    if !self
+                        .binding_retries
+                        .get(&pane)
+                        .is_some_and(|retry| retry.told)
+                    {
+                        tracing::warn!(%error, window_id = %id,
+                            "a live agent's next execution generation is not published yet");
                     }
-                    Ok(()) => {
-                        self.binding_retries.remove(&pane);
-                    }
-                    Err(error) => {
-                        if self.binding_retries.insert(pane, again).is_none() {
-                            tracing::warn!(%error, window_id = %id,
-                                "a live agent's next execution generation is not published yet");
-                        }
-                    }
+                }
+                if again {
+                    self.binding_retries.insert(pane, BindingRetry { at, told });
+                } else {
+                    self.binding_retries.remove(&pane);
                 }
                 if let Some(reply) = reply {
                     let _ = reply.send(result);
@@ -14932,7 +14967,7 @@ impl BindingBearer<'_> {
 }
 
 /// Write the execution a Session holds now into the record of the live runtime
-/// that carries it, and return that Session. `source` is the Session this owner
+/// that carries it. `source` is the Session this owner
 /// last knew. Without `live` the child may have ended; its captured identity
 /// still counts.
 fn publish_current_execution_binding(
@@ -14943,7 +14978,7 @@ fn publish_current_execution_binding(
     child_started_at: Option<u64>,
     issuer: &AgentCapabilityIssuer,
     bearer: BindingBearer<'_>,
-) -> Result<gwt_agent::Session, String> {
+) -> Result<PublishedBinding, String> {
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let binding = bearer
         .binding(issuer)
@@ -14978,7 +15013,7 @@ fn publish_current_execution_binding(
     let path = gwt_agent::runtime_state_path_for_pid(&sessions, std::process::id(), &source.id);
     // Naming the runtime grants nothing, so a generation that settled again
     // meanwhile is followed as well.
-    let published =
+    let (record, changed) =
         crate::cli::execution_state::with_current_runtime_cleanup_session_execution_identity_lease(
             &sessions,
             &identity,
@@ -15019,20 +15054,26 @@ fn publish_current_execution_binding(
                         {
                             return Err("the runtime changed before binding publication".into());
                         }
-                        if proof.execution_identity.as_ref() != Some(&identity) {
+                        let changed = proof.execution_identity.as_ref() != Some(&identity);
+                        if changed {
                             proof.execution_identity = Some(identity.clone());
                             writer.save(&proof).map_err(|error| error.to_string())?;
                         }
-                        Ok(proof)
+                        Ok((proof, changed))
                     })
                     .ok_or("the Active bearer changed before runtime publication")?
             },
         )
         .map_err(|error| error.to_string())?
         .ok_or("the execution binding changed before runtime publication")??;
-    crate::monitor_duplicate_runtime::carry_stop_requests(&current_root, &identity, &published)
-        .map_err(|error| error.to_string())?;
-    Ok(snapshot)
+    let stops =
+        crate::monitor_duplicate_runtime::carry_stop_requests(&current_root, &identity, &record)
+            .map_err(|error| error.to_string());
+    Ok(PublishedBinding {
+        session: snapshot,
+        changed,
+        stops,
+    })
 }
 
 /// Before a runtime closes, let its record name the execution its Session
@@ -15078,7 +15119,8 @@ fn follow_before_close(id: &str, runtime: &mut WindowRuntime) {
         &agent.issuer,
         bearer,
     ) {
-        Ok(snapshot) => agent.snapshot = snapshot,
+        // This runtime ends now, whatever stop waits for it.
+        Ok(published) => agent.snapshot = published.session,
         Err(error) => {
             tracing::warn!(%error, window_id = id, "closing with the last known execution binding");
         }
