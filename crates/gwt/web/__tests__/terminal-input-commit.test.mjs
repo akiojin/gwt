@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { createTerminalInputCommitGate, typedText } from "../terminal-input-commit.js";
+import { createTerminalInputCommitGate, draftOfKeys, typedText } from "../terminal-input-commit.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
@@ -252,7 +252,7 @@ test("an earlier textarea capture keydown still arms the commit through the pare
 test("app.js filters terminal input through the commit gate after the readiness gate", () => {
   assert.match(
     appSource,
-    /import \{ createTerminalInputCommitGate, typedText \} from "\/terminal-input-commit\.js";/,
+    /import \{ createTerminalInputCommitGate, draftOfKeys, typedText \} from "\/terminal-input-commit\.js";/,
   );
   const opened = appSource.indexOf("terminal.open(terminalContainer);");
   const attached = appSource.indexOf("commitGate.attach(");
@@ -268,6 +268,8 @@ test("only what a person wrote is taken along from a terminal nobody reads", () 
   assert.equal(typedText("a"), "a");
   assert.equal(typedText("修正して"), "修正して");
   assert.equal(typedText("\r"), "");
+  // Each call of the conversation begins a text of its own, so many keys are one.
+  assert.equal(draftOfKeys(["a", "\x1b[D", "\x7f", "b", "修正", "\r"]), "ab修正");
   assert.equal(typedText("\x1b[200~first\r\nsecond\x1b[201~"), "first\nsecond");
   for (const key of ["\x1b[A", "\x1b", "\x03", "\x7f", "\x1b[<0;1;1M"]) assert.equal(typedText(key), null, JSON.stringify(key));
 });
@@ -293,14 +295,15 @@ function createField() {
   const sent = [], parent = createTarget(), field = Object.assign(createTarget(), { value: "", parentElement: parent });
   const gate = createTerminalInputCommitGate();
   const emit = data => {
+    api.typed?.();
     const settled = gate.accept(data);
     if (settled.forward && settled.data) sent.push(settled.data);
   };
   const helper = new Helper(field, { classList: { add() {}, remove() {} } }, null, null, { triggerDataEvent: emit }, null);
   helper.updateCompositionElements = () => {};
   gate.attach(field);
-  return {
-    sent,
+  const api = {
+    sent, gate, parent, field,
     idle: () => new Promise(done => setTimeout(done, 5)),
     start() { field.dispatch("compositionstart", "capture"); helper.compositionstart(); this.from = field.value.length; },
     write(text) { field.value = field.value.slice(0, this.from) + text; helper.compositionupdate({ data: text }); },
@@ -318,7 +321,7 @@ function createField() {
       field.value += letter;
     },
     key(data, keyCode = 13) {
-      const event = { eventPhase: 1, key: data };
+      const event = { eventPhase: 1, key: data, keyCode };
       parent.dispatch("keydown", "capture", event);
       // xterm stops the event of a key it takes: nobody hears of it after that.
       if (helper.keydown({ keyCode }) !== false) { if (keyCode === 13) field.value = ""; emit(data); }
@@ -326,6 +329,7 @@ function createField() {
       event.eventPhase = 0;
     },
   };
+  return api;
 }
 
 // `busy` runs a whole step with no turn for a timer in it, as a page does that
@@ -449,6 +453,63 @@ test("the next line is whole after a key that xterm took, whatever the timers do
   field.start(); field.write("はは"); field.end();
   await field.idle();
   assert.equal(field.sent.join(""), "日本語\r日本語\rはは\rはは");
+});
+
+test("only a key that went down in the terminal is typed into it", () => {
+  const field = createField(), typed = [];
+  field.typed = () => typed.push(field.gate.typing());
+  field.typed();
+  field.key("a", 65);
+  field.press("K");
+  // A key that went down elsewhere moved the focus here: only its keypress comes.
+  const press = { eventPhase: 1, key: "c" };
+  field.parent.dispatch("keypress", "capture", press);
+  field.typed();
+  press.eventPhase = 0;
+  field.typed();
+  assert.deepEqual(typed, [false, true, true, false, false]);
+});
+
+test("what a conversion or a software keyboard sends from a timer is typed too", async () => {
+  const field = createField(), typed = [];
+  field.typed = () => typed.push(field.gate.typing());
+  field.start();
+  field.write("いいえ");
+  field.end();
+  await field.idle();
+  field.key("\r");
+  assert.deepEqual([field.sent, typed], [["いいえ", "\r"], [true, true]]);
+  await field.idle();
+  field.typed();
+  field.parent.dispatch("keydown", "capture", { eventPhase: 0, key: "Unidentified", keyCode: 229 });
+  field.typed();
+  field.field.dispatch("paste", "capture");
+  field.typed();
+  field.field.dispatch("paste", "bubble");
+  assert.deepEqual(typed.slice(2), [false, true, false]);
+});
+
+test("a key of before the focus went elsewhere is no key of this terminal", () => {
+  const { gate, parent, field } = createField();
+  const down = (key, repeat) => parent.dispatch("keydown", "capture", { eventPhase: 1, key, repeat });
+  down("Enter", false);
+  field.dispatch("blur", "bubble");
+  down("Enter", true);
+  assert.equal(gate.typing(), false);
+});
+
+test("a key that is held while the terminal opens is not typed into it", () => {
+  const { gate, parent } = createField();
+  const down = (key, repeat) => {
+    const event = { eventPhase: 1, key, repeat };
+    parent.dispatch("keydown", "capture", event);
+    const typing = gate.typing();
+    event.eventPhase = 0;
+    return typing;
+  };
+  // Enter started the agent, and repeats in its terminal: it answers nothing there.
+  assert.deepEqual([down("Enter", true), down("Enter", true)], [false, false]);
+  assert.deepEqual([down("a", false), down("a", true), down("Enter", false)], [true, true, true]);
 });
 
 // The field gets such a letter after it is sent, and the timer of the key that
