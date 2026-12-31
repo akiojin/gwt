@@ -14,7 +14,7 @@ export const sleep = ms => new Promise(done => setTimeout(done, ms));
 export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, tokens, codexWorks } = {}) {
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, tokens, codexWorks, asks = () => false } = {}) {
   const at = (...names) => join(home, ...names), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
@@ -43,7 +43,14 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   };
   const until = async (what, test, timeout = 60_000, every = 250) => {
     const end = Date.now() + timeout;
-    for (;;) { const value = await test(); if (value) return value; if (Date.now() > end) throw new Error(`waited ${timeout / 1000}s: ${what}`); await sleep(every); }
+    for (;;) {
+      // Nobody sits at the tools' terminals: what one asks there stays open.
+      const asked = lines(at("questions.jsonl")).find(row => !asks(row.cwd));
+      if (asked) throw new Error(`${asked.tool} asks "${asked.question}" in ${asked.cwd.replace(home, "~")}, and nobody is there to answer`);
+      const value = await test(); if (value) return value;
+      if (Date.now() > end) throw new Error(`waited ${timeout / 1000}s: ${what}`);
+      await sleep(every);
+    }
   };
   for (const dir of ["bin", ".claude", ".gwt", "work"]) mkdirSync(at(dir), { recursive: true });
   // Started from inside this home, so that its processes are told from others.
