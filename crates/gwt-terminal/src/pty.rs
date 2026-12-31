@@ -538,6 +538,8 @@ struct InputLine {
     was_seen: AtomicBool,
     /// A key was pressed since somebody was told what the screen shows of it.
     is_untold: AtomicBool,
+    /// What stands there came back, and gwt typed all of it.
+    holds_text_of_gwt: AtomicBool,
 }
 
 /// Only bracketed-paste framing is retained; this is not a composer model.
@@ -1477,6 +1479,12 @@ impl PtyHandle {
     /// the answer to that key said again that something can stand there.
     pub fn shows_deleted_anew(&self) -> bool {
         self.shows_deleted() && self.input_line.is_untold.swap(false, Ordering::AcqRel)
+    }
+
+    pub(crate) fn set_holds_text_of_gwt(&self, holds: bool) {
+        self.input_line
+            .holds_text_of_gwt
+            .store(holds, Ordering::Release);
     }
 
     /// Whether a tool put back just what gwt typed last. That is no draft.
@@ -2728,7 +2736,8 @@ impl PtyInputState {
         self.input_line
             .was_cleared
             .store(draft == Draft::Cleared, Ordering::Release);
-        if is_deleted(draft) != is_deleted(self.draft) || draft == Draft::Cleared {
+        let is_other = draft != self.draft && (is_deleted(draft) || is_deleted(self.draft));
+        if is_other || draft == Draft::Cleared {
             // Only a screen that is drawn from now on tells. A tool whose line
             // gwt never found has none that could.
             let is_believed =
@@ -2748,18 +2757,17 @@ impl PtyInputState {
         if keys.is_empty() || is_terminal_report(keys) {
             return self.draft;
         }
-        // A key that types nothing and sends nothing leaves it to the screen.
-        let types_nothing =
-            !next_unsent_user_input(false, keys) && next_unsent_user_input(true, keys);
-        if self.draft == Draft::Cleared && types_nothing && self.has_unsent_input() {
-            return Draft::Cleared;
-        }
         let was_empty = !self.may_have_recalled.load(Ordering::Acquire);
         let (mut letters, mut exactly) = match self.draft {
             Draft::Letters(letters) => (letters, true),
             Draft::None if was_empty => (0, true),
             Draft::Deleted { exactly } => (0, exactly || !self.has_unsent_input()),
-            Draft::Cleared => (0, !self.has_unsent_input()),
+            // Only a line that is really empty can be counted from.
+            Draft::Cleared => (
+                0,
+                !self.has_unsent_input()
+                    && !self.input_line.holds_text_of_gwt.load(Ordering::Acquire),
+            ),
             Draft::None | Draft::Unknown => return Draft::Unknown,
         };
         let Ok(keys) = std::str::from_utf8(keys) else {
@@ -2788,7 +2796,31 @@ impl PtyInputState {
             .store(self.unsent_user_input, Ordering::Release);
     }
 
+    /// After a key that cleared the line, only the screen tells what comes back,
+    /// also once it showed the line empty. A key that types nothing and sends
+    /// nothing does not change that.
+    fn leaves_it_to_the_screen(&self, data: &[u8]) -> bool {
+        let types_nothing =
+            !next_unsent_user_input(false, data) && next_unsent_user_input(true, data);
+        let clears_nothing = data == b"\x15" && !self.has_unsent_input();
+        let mut framing = self.raw_framing;
+        let is_pasted = framing.paste
+            || data.iter().any(|&byte| {
+                framing.observe(&[byte]);
+                framing.paste
+            });
+        self.draft == Draft::Cleared
+            && self.unsent_user_input
+            && self.input_line.is_watched.load(Ordering::Acquire)
+            && (types_nothing || clears_nothing)
+            && !is_pasted
+    }
+
     fn note_keys(&mut self, data: &[u8]) {
+        if self.leaves_it_to_the_screen(data) {
+            self.note_recalling_key(data);
+            return;
+        }
         if self.unsent_user_input && !self.has_unsent_input() {
             self.unsent_user_input = false;
             // gwt typed into the line since the screen showed that it is gone.
@@ -2835,9 +2867,7 @@ impl PtyInputState {
         });
         let draft = if cleared {
             Draft::Cleared
-        } else if typed > 0
-            || framing.paste
-            || (framing.prefix > 0 && self.draft != Draft::Cleared)
+        } else if typed > 0 || framing.paste || (framing.prefix > 0 && self.draft != Draft::Cleared)
         {
             Draft::Unknown
         } else {
@@ -2856,17 +2886,21 @@ impl PtyInputState {
             let chose = self.points_at_a_choice && matches!(last, [b'\r' | b'\n']);
             self.may_have_recalled.store(chose, Ordering::Release);
         } else {
-            // The arrows, and Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y. Ctrl+V brings a
-            // picture. Esc stops a turn, and its words can come back.
-            let arrow = matches!(last, [0x1b, b'[' | b'O', .., b'A'..=b'D']);
-            // In a menu they only go through its rows.
-            let recalls = ((arrow || matches!(last, [0x1b] | [0x1b, 0x1b])) && !self.menu_open)
-                || last
-                    .iter()
-                    .any(|byte| matches!(byte, 0x0e | 0x10 | 0x12 | 0x16 | 0x19));
-            if recalls {
-                self.may_have_recalled.store(true, Ordering::Release);
-            }
+            self.note_recalling_key(last);
+        }
+    }
+
+    fn note_recalling_key(&mut self, key: &[u8]) {
+        // The arrows, and Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y. Ctrl+V brings a
+        // picture. Esc stops a turn, and its words can come back.
+        let arrow = matches!(key, [0x1b, b'[' | b'O', .., b'A'..=b'D']);
+        // In a menu they only go through its rows.
+        let recalls = ((arrow || matches!(key, [0x1b] | [0x1b, 0x1b])) && !self.menu_open)
+            || key
+                .iter()
+                .any(|byte| matches!(byte, 0x0e | 0x10 | 0x12 | 0x16 | 0x19));
+        if recalls {
+            self.may_have_recalled.store(true, Ordering::Release);
         }
     }
 }

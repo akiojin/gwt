@@ -790,11 +790,12 @@ impl Pane {
             && words
                 .as_ref()
                 .is_some_and(|words| self.pty.typed_all_of(words));
+        self.pty.set_holds_text_of_gwt(is_of_gwt);
         if may_have_deleted {
             // A key that clears the line is believed where the screen shows no
             // line, or only the hint of the tool.
-            let is_cleared = may_have_cleared
-                && words.as_ref().is_none_or(|words| *words == self.own_hint);
+            let is_cleared =
+                may_have_cleared && words.as_ref().is_none_or(|words| *words == self.own_hint);
             self.pty
                 .set_input_line_is_empty(is_empty || is_cleared || is_of_gwt);
         }
@@ -2010,6 +2011,91 @@ mod tests {
                 assert!(pty.has_unsent_user_input(), "{draft:?} {key:?}");
                 let _ = pane.kill();
             }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-091: a tool can show the line empty first
+    /// and bring the words of the stopped turn back later.
+    #[test]
+    fn a_key_that_types_nothing_does_not_hide_words_that_come_back() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let keys = [
+            "\x1b[<64;10;4M",
+            "\x1b[<35;10;4M",
+            "\x1b[I",
+            "\x1b[Z",
+            "\x0c",
+            "\x15",
+            "\x1b",
+            "\x1b[A",
+        ];
+        for key in keys {
+            let mut pane = test_pane("test-words-come-back-late", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pane.process_bytes(line("").as_bytes());
+            pty.write_input(b"\x03").unwrap();
+            pane.process_bytes(line("").as_bytes());
+            pty.write_input(key.as_bytes()).unwrap();
+            assert!(!pty.has_unsent_user_input(), "{key:?} holds nothing back");
+            pane.process_bytes(line("words of a person").as_bytes());
+            assert!(pty.has_unsent_user_input(), "{key:?}");
+            let gwt = pty.reserve_input_transaction().unwrap();
+            assert!(gwt.write_input(b"\r").is_err(), "{key:?}");
+            drop(gwt);
+            let _ = pane.kill();
+        }
+        // A paste types, however it is split.
+        let mut pane = test_pane("test-paste-after-ctrl-c", sleep_command("60"));
+        let pty = pane.shared_pty();
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"\x03").unwrap();
+        pane.process_bytes(line("").as_bytes());
+        for part in ["\x1b", "[200~", "words", "\x1b[201~"] {
+            pty.write_input(part.as_bytes()).unwrap();
+        }
+        assert!(pty.has_unsent_user_input());
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-085, FR-091: what gwt typed and a person
+    /// stopped does not go out again, and it is theirs once they change it.
+    #[test]
+    fn a_text_of_gwt_that_came_back_does_not_go_out_again() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let cases = [
+            ("\x1b[<64;10;4M", "please delete it", false),
+            ("\x1b[Z", "please delete it", false),
+            ("\x7f", "please delete i", true),
+            ("x", "please delete itx", true),
+        ];
+        for (key, then, is_a_draft) in cases {
+            let mut pane = test_pane("test-own-text-stays-back", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pane.process_bytes(line("").as_bytes());
+            {
+                let gwt = pty.reserve_input_transaction().unwrap();
+                gwt.write_input(b"please delete it").unwrap();
+                pane.process_bytes(line("please delete it").as_bytes());
+                gwt.write_input(b"\r").unwrap();
+            }
+            pane.process_bytes(line("").as_bytes());
+            pty.write_input(b"\x03").unwrap();
+            pane.process_bytes(line("please delete it").as_bytes());
+            pty.write_input(key.as_bytes()).unwrap();
+            assert_eq!(
+                pty.has_unsent_user_input(),
+                is_a_draft,
+                "{key:?}, not drawn"
+            );
+            pane.process_bytes(line(then).as_bytes());
+            assert_eq!(pty.has_unsent_user_input(), is_a_draft, "{key:?}");
+            if !is_a_draft {
+                let gwt = pty.reserve_input_transaction().unwrap();
+                assert!(gwt.write_input(b"Something else").is_err(), "{key:?}");
+            }
+            let _ = pane.kill();
         }
     }
 
