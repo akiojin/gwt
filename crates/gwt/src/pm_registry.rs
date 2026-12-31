@@ -496,9 +496,11 @@ fn places_of_project(
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
             .unwrap_or_default();
-    let holds = with_holds
-        .then(|| prefs.holds_by_account(&store))
-        .unwrap_or_default();
+    let holds = if with_holds {
+        prefs.holds_by_account(&store)
+    } else {
+        Default::default()
+    };
     let store = store.used_by(&prefs);
     let mut places = project_manager_places(&store, saved, &holds);
     leave_out_missing_tools(&mut places, running, tool_is_here);
