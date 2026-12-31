@@ -659,6 +659,7 @@ mod tests {
             let mut observation = observe(root.path(), &monitor, &[], &none, Default::default());
             observation.open_work = true;
             Tick {
+                looks_every: None,
                 observation: Some(observation),
                 due: vec![],
             }
