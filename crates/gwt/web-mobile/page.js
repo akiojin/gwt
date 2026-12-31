@@ -1041,6 +1041,7 @@ function linkTo(computer) {
       link.view.use();
       link.view.focus();
     },
+    typeInto: (window, keys) => link.connection?.input(window, keys),
     openTask: issue => {
       if (!link.pcScreens) return;
       link.project.show("tasks");
