@@ -23,6 +23,7 @@ const NO_PM: &str =
     "No Project Manager is running for this project. Open the project, then try again.";
 const NOT_OPEN: &str = "This project is not open. Open it from Projects, then try again.";
 const UNSURE: &str = "gwt could not tell whether the PM got this. Look in the PM's terminal before you send it again.";
+const PM_CHANGED: &str = "Project Manager changed while preparing attachments.";
 const QUEUE_UNREADABLE: &str = "The decision queue could not be read.";
 
 fn home_pm(
@@ -190,6 +191,7 @@ impl AppRuntime {
                             project.new_conversations = prefs.conversation_breaks();
                             registration
                         });
+                        let mut goes_on_from = None;
                         let conversation = reader.and_then(|reader| {
                             let registration = registration??;
                             let id = registration.session_id;
@@ -210,7 +212,7 @@ impl AppRuntime {
                             if let Some(words) = &words {
                                 if lock(words).has_unread() {
                                     let said = reader.read_for_session(&session).messages;
-                                    lock(words).read_in(&said);
+                                    lock(words).read_in(&session.id, &said);
                                 }
                             }
                             let page = reader.read_home_page(
@@ -221,7 +223,10 @@ impl AppRuntime {
                             // as it was.
                             project.pm_working = working && !reader.was_broken_off(&session);
                             if let Some(words) = &words {
-                                lock(words).read_in(&page.latest.messages);
+                                lock(words).read_in(&session.id, &page.latest.messages);
+                                goes_on_from = session
+                                    .carries_on()
+                                    .map(|from| (from, session.account_switches.len()));
                             }
                             Some(page)
                         });
@@ -236,7 +241,17 @@ impl AppRuntime {
                                     let said = PmConversationReader::default()
                                         .read_for_session(&ended)
                                         .messages;
-                                    lock(&words).read_in(&said);
+                                    let mut words = lock(&words);
+                                    words.read_in(&id, &said);
+                                    // At a limit gwt asks the next account
+                                    // for what this one left open.
+                                    let is_next = |(from, switches): &(String, usize)| {
+                                        *from == id && *switches > ended.account_switches.len()
+                                    };
+                                    let next = goes_on_from.as_ref().is_some_and(is_next);
+                                    if let Some(to) = session.filter(|_| next) {
+                                        words.carry_over(&id, to);
+                                    }
                                 }
                             }
                             let words = lock(&words);
@@ -551,9 +566,6 @@ impl AppRuntime {
             (self.project_key_for_tab(&tab.id) == Some(&key)).then_some(&tab.project_root)
         });
         let start_waits = root.is_some_and(|root| self.pm_start_waits(root).is_some());
-        if session_id.is_none() && !start_waits {
-            return home_send_refusal(&client_id, request_id, NO_PM);
-        }
         // On the way to another account the window has its next session already,
         // and the agent of that session is not known yet.
         let window = session_id.as_deref().and_then(|session_id| {
@@ -582,17 +594,21 @@ impl AppRuntime {
                 }
             }
         }
-        let events = self.pass_to_pm(
-            client_id.clone(),
-            (key, session_id, window),
-            start_waits,
-            text,
-            request_id,
-            attachments,
-            from,
-        );
-        if let Some(words) = words.filter(|_| events.iter().any(is_refusal)) {
-            lock(&words).settle(&client_id, request_id, false);
+        let events = if session_id.is_none() && !start_waits {
+            home_send_refusal(&client_id, request_id, NO_PM)
+        } else {
+            self.pass_to_pm(
+                client_id.clone(),
+                (key, session_id, window),
+                start_waits,
+                text,
+                request_id,
+                attachments,
+                from,
+            )
+        };
+        if let (Some(words), Some(why)) = (words, events.iter().find_map(refusal)) {
+            lock(&words).refused(&client_id, request_id, why);
         }
         events
     }
@@ -717,7 +733,7 @@ impl AppRuntime {
                 }),
                 Err(error) => {
                     if let Some(words) = words {
-                        lock(&words).settle(&operation.client_id, request_id, false);
+                        lock(&words).refused(&operation.client_id, request_id, &error);
                     }
                     proxy.send(UserEvent::Dispatch(home_send_refusal(
                         &operation.client_id,
@@ -745,13 +761,9 @@ impl AppRuntime {
                 .is_some_and(|(_, current)| current.as_deref() == Some(target.session_id.as_str()))
         {
             self.with_pm_words(|words| {
-                words.settle(&operation.client_id, request_id, false);
+                words.refused(&operation.client_id, request_id, PM_CHANGED);
             });
-            return home_send_refusal(
-                &operation.client_id,
-                request_id,
-                "Project Manager changed while preparing attachments.",
-            );
+            return home_send_refusal(&operation.client_id, request_id, PM_CHANGED);
         }
         self.with_pm_words(|words| {
             words.written_as(&operation.client_id, request_id, prompt);
@@ -769,12 +781,17 @@ fn lock(words: &Mutex<PmWords>) -> std::sync::MutexGuard<'_, PmWords> {
     words.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn is_refusal(event: &OutboundEvent) -> bool {
-    matches!(event.event, BackendEvent::PaneSendResult { ok: false, .. })
+fn refusal(event: &OutboundEvent) -> Option<&str> {
+    match &event.event {
+        BackendEvent::PaneSendResult {
+            ok: false, error, ..
+        } => Some(error.as_deref().unwrap_or_default()),
+        _ => None,
+    }
 }
 
 /// The PM has these words already.
-fn home_send_done(client_id: &ClientId, request_id: u64) -> OutboundEvent {
+pub(super) fn home_send_done(client_id: &ClientId, request_id: u64) -> OutboundEvent {
     OutboundEvent::reply(
         client_id,
         BackendEvent::PaneSendResult {

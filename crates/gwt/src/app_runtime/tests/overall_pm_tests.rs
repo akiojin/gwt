@@ -1456,7 +1456,7 @@ fn what_was_sent_stays_until_the_pm_read_it() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let claude = temp.path().join("claude");
-    let _claude = gwt_core::test_support::ScopedEnvVar::set("CLAUDE_CONFIG_DIR", &claude);
+    let _claude = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude);
     let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
     let context = runtime.test_context();
     let mut session = probe.session.clone().unwrap();
@@ -1538,4 +1538,52 @@ fn what_was_sent_stays_until_the_pm_read_it() {
     let shown = chat(&mut runtime);
     assert!(sent(&shown).is_empty());
     assert_eq!(shown["names"], serde_json::json!({"u1": "a", "u2": "b"}));
+
+    // At the limit another account goes on, and gwt asks it once more by itself.
+    assert_eq!(send(&mut runtime, "c", "And this")["ok"], true);
+    let mut next = session.clone();
+    next.id = "next-session".into();
+    next.restore_source_session_id = Some(session.id.clone());
+    next.account_switches.push(gwt_agent::AccountSwitch {
+        from: "one".into(),
+        to: "two".into(),
+        reason: gwt_agent::AccountSwitchReason::RateLimit,
+        at: gwt_core::timestamp::UtcTimestamp::now(),
+    });
+    next.save(&runtime.sessions_dir).unwrap();
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
+    let mut registration = gwt::pm_registry::load_pm_prefs(&prefs)
+        .unwrap()
+        .registration
+        .unwrap();
+    registration.session_id = next.id.clone();
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    pm(&mut runtime, &next.id);
+    let arrived = [("c".to_owned(), "arrived".to_owned())];
+    for _ in 0..2 {
+        assert_eq!(sent(&chat(&mut runtime)), arrived);
+    }
+
+    // One that was refused stays for whoever opens a page next, until the
+    // person is done with it.
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pm_sessions
+        .clear();
+    assert_eq!(send(&mut runtime, "d", "No one is here")["ok"], false);
+    let shown = chat(&mut runtime);
+    let refused = shown["sent"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&refused["id"], &refused["state"]),
+        (&"d".into(), &"refused".into())
+    );
+    assert!(refused["why"]
+        .as_str()
+        .unwrap()
+        .contains("No Project Manager"));
+    let done =
+        serde_json::json!({"kind": "home_message_cancel", "message_id": "d", "request_id": 6});
+    assert_eq!(hub(&mut runtime, done).remove(0)["ok"], true);
+    assert!(sent(&chat(&mut runtime)).iter().all(|(id, _)| id != "d"));
 }

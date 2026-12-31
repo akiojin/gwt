@@ -499,7 +499,7 @@ impl AppRuntime {
         {
             if let Some(request) = *request_id {
                 self.with_pm_words(|words| {
-                    words.settle(client_id, request, false);
+                    words.refused(client_id, request, &error);
                 });
             }
             return vec![OutboundEvent::reply(
@@ -890,6 +890,18 @@ impl AppRuntime {
                 } else {
                     Vec::new()
                 };
+                // Only these say that nothing was written. After any other the
+                // PM may still read it.
+                if let super::RemoteRuntimeCommandKind::Input {
+                    reply_client: Some(client_id),
+                    request_id: Some(request),
+                } = &kind
+                {
+                    use gwt::project_runtime::events::{QUESTION_CAME_UP, QUESTION_ON_SCREEN};
+                    if ![QUESTION_ON_SCREEN, QUESTION_CAME_UP].contains(&error.as_str()) {
+                        self.with_pm_words(|words| words.lose_track(client_id, *request));
+                    }
+                }
                 let mut events = self.remote_command_refusal(&id, &kind, error);
                 if input_command_id.is_some() {
                     events.extend(self.discard_pending_remote_input(
@@ -929,7 +941,7 @@ impl AppRuntime {
                 let mut message_id = None;
                 if let Some(request) = request_id {
                     self.with_pm_words(|words| {
-                        if let Some(id) = words.settle(&client_id, request, true) {
+                        if let Some(id) = words.arrived(&client_id, request) {
                             message_id = Some(id);
                         }
                     });

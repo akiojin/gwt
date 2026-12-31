@@ -680,7 +680,12 @@ impl MobileReadPump {
                 continue;
             }
             if payload.starts_with(TERMINAL_STATUS) {
-                self.moved = true;
+                // Only the PM's own is of use to the talk.
+                let pm = self
+                    .sent_view
+                    .as_ref()
+                    .and_then(|view| view.pm_window.as_deref());
+                self.moved |= pm.is_some_and(|pm| payload.contains(&format!("\"id\":\"{pm}\"")));
                 continue;
             }
             if payload.starts_with(WORKSPACE_STATE) {
@@ -758,6 +763,8 @@ impl MobileReadPump {
                 frames,
             });
             self.sent_view = Some(view);
+        } else {
+            tracing::warn!(target: "gwt::mobile_transport", "the talk is too long for the phone");
         }
     }
 
@@ -1263,7 +1270,7 @@ const MAX_WAITING_INPUT_BYTES: usize = 1024 * 1024;
 const INPUT_OVERHEAD_BYTES: usize = 256;
 
 /// How often a phone that shows its project gets the changes.
-const VIEW_INTERVAL: Duration = Duration::from_secs(3);
+pub(crate) const VIEW_INTERVAL: Duration = Duration::from_secs(3);
 /// The same while it shows several computers and none of their terminals.
 const QUIET_VIEW_INTERVAL: Duration = Duration::from_secs(10);
 /// The shortest time between two of them when its terminals begin and end

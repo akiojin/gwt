@@ -52,6 +52,8 @@ pub struct MobileProjectView {
     pub pm_asks: Option<MobilePmAsks>,
     /// The PM is in the middle of a turn.
     pub working: bool,
+    /// Which run of gwt knows what was said, see [`crate::pm_words::run`].
+    pub run: String,
     /// Why the PM's messages are not in `messages`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub talk_problem: Option<String>,
@@ -100,6 +102,7 @@ pub enum MobileSent {
     Read,
     Lost,
     Unsure,
+    Refused,
 }
 
 impl From<SentState> for MobileSent {
@@ -109,6 +112,7 @@ impl From<SentState> for MobileSent {
             SentState::Arrived => Self::Arrived,
             SentState::Lost => Self::Lost,
             SentState::Unsure => Self::Unsure,
+            SentState::Refused => Self::Refused,
         }
     }
 }
@@ -135,6 +139,9 @@ pub struct MobileMessage {
     /// What the phone called it when it sent it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Why it was refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -191,6 +198,10 @@ pub enum MobileAsk {
         #[serde(default)]
         name: Option<String>,
     },
+    /// The person is done with a message that did not get there.
+    Forget {
+        name: String,
+    },
     Choose {
         question: String,
         option: usize,
@@ -211,6 +222,9 @@ pub enum MobileDeed {
         text: String,
         files: Vec<MobileFile>,
         name: Option<String>,
+    },
+    Forget {
+        name: String,
     },
     Answer {
         question: String,
@@ -357,6 +371,7 @@ fn message(message: &PmConversationMessage, names: &HashMap<String, String>) -> 
         waits: false,
         sent: (!pm).then_some(MobileSent::Read),
         name: names.get(&message.id).cloned(),
+        why: None,
     }
 }
 
@@ -373,10 +388,12 @@ fn unread(view: &HomeProjectConversationView) -> impl Iterator<Item = MobileMess
         waits: false,
         sent: None,
         name: None,
+        why: None,
     };
     let sent = view.sent.iter().map(move |words| MobileMessage {
         sent: Some(words.state.into()),
         name: Some(words.id.clone()),
+        why: words.why.clone(),
         ..mine(format!("sent:{}", words.id), &words.text, &words.at)
     });
     let held = view.held.iter().filter(|held| !held.access_ended);
@@ -434,6 +451,7 @@ fn answer(given: &AnsweredDecision) -> MobileMessage {
         waits: false,
         sent: None,
         name: None,
+        why: None,
     }
 }
 
@@ -531,6 +549,7 @@ impl MobileProjectView {
             pm: pm_state(view),
             messages: talk(view).into_iter().chain(unread(view)).collect(),
             working: view.pm_working,
+            run: view.run.clone(),
             talk_problem: talk_problem(view),
             questions: view.decisions.iter().map(question).collect(),
             problem: view.error.clone(),
@@ -619,6 +638,7 @@ impl MobileAsk {
                 files,
                 name: name.filter(|name| PmWords::is_name(name)),
             },
+            Self::Forget { name } => MobileDeed::Forget { name },
             Self::Choose { question, option } => {
                 let item = find(&question)?;
                 let picked = item.options.get(option).ok_or(MobileRefusal::Gone)?;

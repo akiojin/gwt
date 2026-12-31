@@ -2158,9 +2158,10 @@ mod tests {
             questions: Vec::new(),
             problem: None,
             tasks: Vec::new(),
-            pm_window: None,
+            pm_window: Some(LIVE_PANE.into()),
             pm_asks: None,
             working: false,
+            run: "run".into(),
             talk_problem: None,
         };
         reply.try_send(view.clone()).unwrap();
@@ -2214,41 +2215,41 @@ mod tests {
             json!({"kind": "mobile_ask_result", "id": 7, "error": "No PM"})
         );
 
-        // mobile-remote-access AC-061: a turn that begins is in the talk long
-        // before the next regular view, which comes 3 seconds after the last.
-        let Some(MobileProjectRequest::View { reply, .. }) = requested.recv().await else {
-            panic!("no view was asked for");
-        };
-        reply.try_send(view.clone()).unwrap();
-        hub.dispatch(vec![OutboundEvent::project(
-            project.clone(),
-            BackendEvent::TerminalStatus {
-                id: LIVE_PANE.into(),
-                status: crate::WindowProcessStatus::Running,
-                detail: None,
-                error_code: None,
-                retryable: None,
-            },
-        )]);
+        // mobile-remote-access AC-061: each turn of the PM that begins or ends is
+        // in the talk without the wait for the next regular view.
+        let turns = 4;
         let began = std::time::Instant::now();
-        let Some(MobileProjectRequest::View { reply, .. }) = requested.recv().await else {
-            panic!("no view was asked for");
-        };
-        let thinks = MobileProjectView {
-            working: true,
-            ..view.clone()
-        };
-        reply.try_send(thinks.clone()).unwrap();
-        let frame = next().await;
-        let waited = began.elapsed();
-        assert!(waited < Duration::from_secs(1), "{waited:?}");
-        let sent = STANDARD
-            .decode(frame["data_base64"].as_str().unwrap())
-            .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&sent).unwrap(),
-            serde_json::to_value(&thinks).unwrap()
-        );
+        for turn in 0..turns {
+            let shown = MobileProjectView {
+                working: turn % 2 == 0,
+                ..view.clone()
+            };
+            hub.dispatch(vec![OutboundEvent::project(
+                project.clone(),
+                BackendEvent::TerminalStatus {
+                    id: LIVE_PANE.into(),
+                    status: crate::WindowProcessStatus::Running,
+                    detail: None,
+                    error_code: None,
+                    retryable: None,
+                },
+            )]);
+            let Some(MobileProjectRequest::View { reply, .. }) = requested.recv().await else {
+                panic!("no view was asked for");
+            };
+            reply.try_send(shown.clone()).unwrap();
+            let frame = next().await;
+            let sent = STANDARD
+                .decode(frame["data_base64"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&sent).unwrap(),
+                serde_json::to_value(&shown).unwrap()
+            );
+        }
+        let regular = crate::mobile_transport::VIEW_INTERVAL * turns;
+        // test-hygiene: allow-wall-clock-deadline Regular views alone take four full intervals; this must be well below.
+        assert!(began.elapsed() < regular * 3 / 4);
 
         authorization.write().unwrap().revoke(&device_id).unwrap();
         assert!(!request.access.is_open(&authorization, LIVE_NOW));

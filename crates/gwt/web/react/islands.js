@@ -7686,6 +7686,7 @@ const COPY = {
   replyWaitsFor: "Still at work. It reads your message next.",
   marks: { sending: "Sending", arrived: "Arrived", read: "Read" },
   sendAgain: "Send again",
+  dismiss: "Dismiss",
   edit: "Edit",
   to: (project) => `to ${project}`,
   asks: { decision: "Needs you", approval: "Needs your approval", changed: "Changed first" },
@@ -8098,7 +8099,8 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
         topic.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status gwt-home__status--error", role: "alert", children: topic.error }) : null,
         topic.again ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__again", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-send-again": true, onClick: () => actions.sendAgain(topic.id), children: COPY.sendAgain }),
-          topic.edit ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-edit": true, onClick: () => onEdit(topic.id), children: COPY.edit }) : null
+          topic.edit ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-edit": true, onClick: () => onEdit(topic.id), children: COPY.edit }) : null,
+          topic.dismiss ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-dismiss": true, onClick: () => actions.dismiss(topic.id), children: COPY.dismiss }) : null
         ] }) : null
       ]
     }

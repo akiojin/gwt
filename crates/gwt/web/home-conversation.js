@@ -63,6 +63,7 @@ const COPY = {
   unsure: "Not confirmed. If the PM does not answer, send it again.",
   unknown: "Not confirmed.",
   lost: "The PM ended before it read this.",
+  refusedOf: error => /^No Project Manager is running for this project\./.test(error) ? COPY.noManagerWhy : COPY.refusedWhy,
   notConfirmed: "Delivery was not confirmed. The request may have reached the project. Check the project before trying again.",
   disconnected: "gwt cannot be reached right now, so this was not sent. It connects again by itself. Then try again.",
   offlineWhy: "gwt cannot be reached right now. It connects again by itself.",
@@ -161,6 +162,9 @@ const EMPTY_STATE = Object.freeze({
   // `sent` are the messages to the overall PM that its chat does not hold yet;
   // `outbox` those to the PMs of the projects.
   settled: [], sent: [], outbox: [], sentTimes: {}, sentCount: 0,
+  // What gwt answered to messages, newest last, and the answer that last said
+  // what it has of them: the outbox hears of both.
+  outcomes: [], heardIn: null,
   // The decision being answered, or the message being replied to, with what
   // the composer needs of it (`question` or `message`).
   pending: null, failure: null, replyTo: null,
@@ -205,7 +209,7 @@ function withDecisions(state, event, olderPage = false) {
     return {
       key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
       pmAvailable: Boolean(project.pm_available), pmLimit: project.pm_limit ?? null, pmHold: project.pm_hold ?? null, pmPresent: project.pm_present ?? null,
-      windowId: project.pm_window_id ?? null, pmWorking: Boolean(project.pm_working), said: project.sent || [], names: project.names || {}, held: project.held || [], newConversations: project.new_conversations || [], pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
+      windowId: project.pm_window_id ?? null, pmWorking: Boolean(project.pm_working), said: project.sent || [], run: project.run, names: project.names || {}, held: project.held || [], newConversations: project.new_conversations || [], pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
       decisions: project.decisions || [], checks: project.checks || [], asking: project.asking || [], waitingCount: project.waiting_count,
       answered: project.answered || [], answeredCount: project.answered_count ?? project.answered?.length ?? 0, unrecorded: project.unrecorded_count ?? 0, withdrawn: project.withdrawn || [],
       conversation: project.conversation,
@@ -526,11 +530,11 @@ function homeConversationView(state, route) {
       status: held.access_ended ? OVERALL_COPY.held.accessEnded : pmStates.get(project.key).held, held: held.id, error: state.failure?.topicId === id ? state.failure.message : "" };
   }));
   // What its terminal has, or lost, and its conversation does not hold yet.
-  const unread = state.projects.flatMap(project => project.said.map(({ id, text: said, at, state: mark }) => {
+  const unread = state.projects.flatMap(project => project.said.map(({ id, text: said, at, state: mark, why }) => {
     const { text, attachments } = splitAttachments(said, project.key);
-    const isOver = mark === "lost" || mark === "unsure";
+    const error = mark === "refused" ? COPY.notSent(COPY.refusedOf(why)) : mark === "lost" || mark === "unsure" ? COPY[mark] : "";
     return { id: `sent-${id}`, kind: "message", projectKey: project.key, project: project.title, createdAt: at, lines: [text].filter(Boolean), attachments,
-      name: id, mark: isOver ? null : mark, ...(isOver && { error: COPY[mark], again: { said, name: mark === "lost" ? id : null } }) };
+      name: id, mark: error ? null : mark, ...(error && { error, dismiss: true, again: { said, old: id } }) };
   }));
   const messages = [...unread, ...kept];
   // What this page still has to say of its own is newer than gwt's list.
@@ -538,7 +542,7 @@ function homeConversationView(state, route) {
     return { id: `sent-${item.name}`, kind: "message", projectKey: item.projectKey, project: item.project, createdAt: item.at, name: item.name, lines: [item.text].filter(Boolean),
       attachments: item.files.map(({ id, name, preview }) => ({ id, name, preview })),
       mark: item.state === "not" ? null : item.state === "given" ? "arrived" : "sending",
-      ...(item.state === "not" && { error: item.sure ? COPY.notSent(item.why) : COPY.unknown, again: { name: item.name }, edit: item.sure }) };
+      ...(item.state === "not" && { error: item.sure ? COPY.notSent(item.why) : COPY.unknown, again: { name: item.name }, edit: item.sure, dismiss: !item.sure }) };
   });
   const ownNames = new Set(outbox.map(({ name }) => name));
   const answered = state.settled.map(entry => answeredTopic(state, { ...entry, answeredAt: isoTime(entry.answeredAt),
@@ -1125,9 +1129,18 @@ export function createHomeConversation({
     sendAgain(id) {
       const topic = model.read().topics.find(topic => topic.id === id);
       if (!topic?.again) return;
-      const { said, name } = topic.again;
+      const { said, name, old } = topic.again;
       if (said === undefined) return outbox.resend(name);
-      sendToPm({ key: topic.projectKey, title: topic.project }, said, [], name ?? undefined);
+      forget(topic.projectKey, old);
+      sendToPm({ key: topic.projectKey, title: topic.project }, said);
+    },
+    // The person is done with one that did not get there.
+    dismiss(id) {
+      const topic = model.read().topics.find(topic => topic.id === id);
+      if (!topic?.dismiss) return;
+      outbox.drop(topic.name);
+      forget(topic.projectKey, topic.name);
+      showOutbox();
     },
     // Back in the box, to be changed: its files here, its words by the page.
     takeBack(id) {
@@ -1136,6 +1149,7 @@ export function createHomeConversation({
       if (!item) return null;
       state.update(current => ({ ...current, files: [...current.files, ...item.files] }));
       files.again("box", item.files.map(({ id }) => id));
+      forget(item.projectKey, item.name);
       showOutbox();
       return item.text;
     },
@@ -1149,9 +1163,12 @@ export function createHomeConversation({
       const olderPage = event.request_id === olderPageRequest;
       if (olderPage) olderPageRequest = null;
       if (event.request_id === historyRequest) historyRequest = null;
-      state.update(current => withDecisions(current, event, olderPage));
       // A rejected read says nothing about what was sent.
-      if (state.read().appliedRequest === event.request_id && !(event.projects || []).some(project => project.error)) heard();
+      const isRejected = event.pm === undefined && (event.projects || []).some(project => project.error);
+      state.update(current => {
+        const next = withDecisions(current, event, olderPage);
+        return next.appliedRequest === event.request_id && !isRejected ? { ...next, heardIn: event.request_id } : next;
+      });
       return true;
     }
     if (event?.kind === "overall_pm_start") {
@@ -1163,12 +1180,9 @@ export function createHomeConversation({
       return true;
     }
     if (event?.kind === "pane_send_result") {
-      const refused = () => Object.assign(new Error(/^No Project Manager is running for this project\./.test(event.error) ? COPY.noManagerWhy : COPY.refusedWhy), { refused: true });
-      if (settleAsked(event.request_id, ({ resolve, reject }) => (event.ok ? resolve() : reject(refused())))) {
-        requestDecisions();
-        return true;
-      }
-      state.update(current => withSendResult(current, event.request_id, Boolean(event.ok), event.error, event.message_id));
+      const outcome = { request: event.request_id, ok: Boolean(event.ok), error: event.error ?? "" };
+      state.update(current => ({ ...withSendResult(current, event.request_id, outcome.ok, event.error, event.message_id),
+        outcomes: [...current.outcomes.slice(-19), outcome] }));
       return true;
     }
     if (event?.kind === "decision_result") {
@@ -1180,12 +1194,31 @@ export function createHomeConversation({
 
   // What gwt's list says of the messages this page sent.
   function heard() {
-    outbox.receive(state.read().projects.flatMap(({ said, held, names }) => [
-      ...said.map(({ id, state }) => ({ id: `said:${id}`, name: id, sent: state })),
+    const { projects } = state.read();
+    outbox.receive(projects.flatMap(({ said, held, names }) => [
+      ...said.map(({ id, state, why }) => ({ id: `said:${id}`, name: id, sent: state, why: why && COPY.refusedOf(why) })),
       ...held.map(({ id }) => ({ id, name: names[id] ?? id, sent: "arrived" })),
       ...Object.entries(names).map(([id, name]) => ({ id, name, sent: "read" })),
-    ]));
+    ]), projects[0]?.run);
     showOutbox();
+  }
+
+  state.subscribe(current => current.heardIn, request => { if (request !== null) heard(); });
+  const known = new WeakSet();
+  state.subscribe(current => current.outcomes, outcomes => {
+    for (const outcome of outcomes) {
+      if (known.has(outcome)) continue;
+      known.add(outcome);
+      const refused = () => Object.assign(new Error(COPY.refusedOf(outcome.error)), { refused: true });
+      if (settleAsked(outcome.request, ({ resolve, reject }) => (outcome.ok ? resolve() : reject(refused())))) requestDecisions();
+    }
+  });
+
+  // gwt shows it no more either, here or on a phone.
+  function forget(key, name) {
+    send({ kind: "home_message_cancel", request_id: ++requestSequence, message_id: name });
+    state.update(current => ({ ...current, projects: current.projects.map(project => project.key === key
+      ? { ...project, said: project.said.filter(({ id }) => id !== name) } : project) }));
   }
 
   state.subscribe(current => current, current => {

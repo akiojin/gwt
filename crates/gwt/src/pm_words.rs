@@ -5,9 +5,12 @@
 //! gwt keeps this for as long as it runs. It is also how a phone sends words
 //! again whose outcome it never heard: they have a name of their own, and what
 //! has that name already is not written a second time.
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::OnceLock,
+};
 
-use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::{hidden_text::without_hidden, timestamp::UtcTimestamp};
 use serde::Serialize;
 
 use crate::pm_conversation::{PmConversationMessage, PmConversationRole};
@@ -16,6 +19,13 @@ use crate::pm_conversation::{PmConversationMessage, PmConversationRole};
 const KEPT: usize = 100;
 /// The longest name a phone may give them.
 const NAME_CHARS: usize = 64;
+
+/// This run of gwt. Another one knows nothing of what was sent to this one, so
+/// a page sends nothing to it again by itself.
+pub fn run() -> &'static str {
+    static RUN: OnceLock<String> = OnceLock::new();
+    RUN.get_or_init(|| uuid::Uuid::new_v4().to_string())
+}
 
 /// Which request of which page sent them. It hears of the outcome.
 pub type Sender = (String, u64);
@@ -31,6 +41,8 @@ pub enum SentState {
     Lost,
     /// gwt could not tell whether its terminal took them.
     Unsure,
+    /// Nothing of them was written.
+    Refused,
 }
 
 /// Words that the PM's conversation does not hold yet.
@@ -40,6 +52,9 @@ pub struct SentWords {
     pub text: String,
     pub at: String,
     pub state: SentState,
+    /// Why they were refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +64,8 @@ enum Place {
     Held(String),
     Arrived,
     Unsure,
+    /// The page that sent them may be gone, so the person finds them here.
+    Refused(String),
     /// The message of the conversation that they are.
     Read(String),
 }
@@ -56,6 +73,8 @@ enum Place {
 #[derive(Debug)]
 struct Words {
     id: String,
+    /// The page that sent them gave them their name, and knows the list.
+    named: bool,
     /// The PM's session whose terminal gets them.
     session: Option<String>,
     text: String,
@@ -64,6 +83,9 @@ struct Words {
     /// The conversation of the session that got them was looked through after
     /// that session ended.
     looked: bool,
+    /// Another account goes on with them, where gwt asks for them once more,
+    /// together with others that waited.
+    carried: bool,
 }
 
 /// Whether words may be sent now.
@@ -85,6 +107,15 @@ pub struct PmWords {
 /// A terminal may break or join lines, so only the words count.
 fn same_words(one: &str, other: &str) -> bool {
     one.split_whitespace().eq(other.split_whitespace())
+}
+
+/// Whether `words` stand in `text`, whole.
+fn holds_words(text: &str, words: &str) -> bool {
+    let plain = |text: &str| {
+        let words: Vec<_> = text.split_whitespace().collect();
+        format!(" {} ", words.join(" "))
+    };
+    plain(text).contains(&plain(words))
 }
 
 impl PmWords {
@@ -114,7 +145,7 @@ impl PmWords {
                 // One that is being written settles by itself.
                 Place::Read(_) | Place::Held(_) | Place::Writing(_) => return Begun::There,
                 Place::Arrived if !words.is_lost(session) => return Begun::There,
-                Place::Arrived => {}
+                Place::Arrived | Place::Refused(_) => {}
                 Place::Unsure => return Begun::Unsure,
             }
             self.all.remove(index);
@@ -125,11 +156,13 @@ impl PmWords {
         }
         self.all.push_back(Words {
             id,
+            named: name.is_some(),
             session: session.map(str::to_owned),
             text: text.trim_end_matches('\r').to_owned(),
             at,
             place: Place::Writing(sender),
             looked: false,
+            carried: false,
         });
         Begun::New
     }
@@ -147,17 +180,49 @@ impl PmWords {
         }
     }
 
-    /// The PM's terminal took them, or nothing of them was written. Answers
-    /// their name.
-    pub fn settle(&mut self, client: &str, request: u64, written: bool) -> Option<String> {
+    /// The PM's terminal took them. Answers their name.
+    pub fn arrived(&mut self, client: &str, request: u64) -> Option<String> {
         let index = self.sent_by(client, request)?;
-        if !written {
-            self.all.remove(index);
-            return None;
-        }
         let words = &mut self.all[index];
         words.place = Place::Arrived;
         Some(words.id.clone())
+    }
+
+    /// Nothing of them was written, and why.
+    pub fn refused(&mut self, client: &str, request: u64, why: &str) {
+        let Some(index) = self.sent_by(client, request) else {
+            return;
+        };
+        if self.all[index].named {
+            self.all[index].place = Place::Refused(why.to_owned());
+        } else {
+            self.all.remove(index);
+        }
+    }
+
+    /// The person wants to hear nothing more of these. What the PM read, or gets
+    /// by itself, stays.
+    pub fn forget(&mut self, name: &str) -> bool {
+        let is_over = |words: &Words| {
+            words.id == name
+                && matches!(
+                    words.place,
+                    Place::Arrived | Place::Unsure | Place::Refused(_)
+                )
+        };
+        let index = self.all.iter().position(is_over);
+        index.and_then(|index| self.all.remove(index)).is_some()
+    }
+
+    /// The PM goes on in `to` for `from`, whose limit was reached. There gwt
+    /// asks once more for what `from` did not answer.
+    pub fn carry_over(&mut self, from: &str, to: &str) {
+        for words in &mut self.all {
+            if words.place == Place::Arrived && words.session.as_deref() == Some(from) {
+                words.session = Some(to.to_owned());
+                words.carried = true;
+            }
+        }
     }
 
     /// Nobody can say whether they were written.
@@ -204,22 +269,42 @@ impl PmWords {
         ended
     }
 
-    /// Look for them in what the PM's conversation holds.
-    pub fn read_in<'a>(&mut self, messages: impl IntoIterator<Item = &'a PmConversationMessage>) {
+    /// Look for them in what the conversation of `session` holds.
+    pub fn read_in<'a>(
+        &mut self,
+        session: &str,
+        messages: impl IntoIterator<Item = &'a PmConversationMessage>,
+    ) {
         let mut found: Vec<_> = (messages.into_iter())
             .filter(|message| message.role == PmConversationRole::User)
             .filter(|message| self.name_of(&message.id).is_none())
             .collect();
-        for words in self.all.iter_mut().filter(|words| words.is_unread()) {
-            let is_it = |message: &&PmConversationMessage| {
-                let at = message.timestamp.as_deref();
-                let at = at.and_then(UtcTimestamp::parse_rfc3339);
-                // The same words can stand in there from before.
-                at.is_none_or(|at| at.timestamp() >= words.at.timestamp())
-                    && same_words(&message.text, &words.text)
+        // Of the same words sent twice, those that surely arrived are these.
+        for unsure in [false, true] {
+            let unread = |words: &&mut Words| {
+                words.is_unread()
+                    && words.session.as_deref() == Some(session)
+                    && (words.place == Place::Unsure) == unsure
             };
-            if let Some(index) = found.iter().position(is_it) {
-                words.place = Place::Read(found.remove(index).id.clone());
+            for words in self.all.iter_mut().filter(unread) {
+                // As the terminal got them.
+                let text = without_hidden(&words.text).into_owned();
+                let is_it = |message: &&PmConversationMessage, holds: fn(&str, &str) -> bool| {
+                    let at = message.timestamp.as_deref();
+                    let at = at.and_then(UtcTimestamp::parse_rfc3339);
+                    // The same words can stand in there from before.
+                    at.is_none_or(|at| at.timestamp() >= words.at.timestamp())
+                        && holds(&message.text, &text)
+                };
+                if let Some(index) = found.iter().position(|said| is_it(said, same_words)) {
+                    words.place = Place::Read(found.remove(index).id.clone());
+                } else if words.carried {
+                    // Several of them can stand in one message.
+                    let together = found.iter().find(|said| is_it(said, holds_words));
+                    if let Some(message) = together {
+                        words.place = Place::Read(message.id.clone());
+                    }
+                }
             }
         }
     }
@@ -232,6 +317,7 @@ impl PmWords {
             Place::Arrived if words.is_lost(session) => Some(SentState::Lost),
             Place::Arrived => Some(SentState::Arrived),
             Place::Unsure => Some(SentState::Unsure),
+            Place::Refused(_) => Some(SentState::Refused),
             Place::Held(_) | Place::Read(_) => None,
         };
         (self.all.iter())
@@ -241,6 +327,10 @@ impl PmWords {
                     text: words.text.clone(),
                     at: words.at.to_rfc3339_seconds(),
                     state: state(words)?,
+                    why: match &words.place {
+                        Place::Refused(why) => Some(why.clone()),
+                        _ => None,
+                    },
                 })
             })
             .collect()
@@ -265,7 +355,10 @@ impl PmWords {
 
 impl Words {
     fn is_unread(&self) -> bool {
-        !matches!(self.place, Place::Read(_) | Place::Held(_))
+        !matches!(
+            self.place,
+            Place::Read(_) | Place::Held(_) | Place::Refused(_)
+        )
     }
 
     fn is_lost(&self, session: Option<&str>) -> bool {
@@ -321,24 +414,24 @@ mod tests {
         );
         // The same words from before are not these.
         let before = said("m0", "How far?", "09");
-        words.read_in([&before]);
+        words.read_in("s1", [&before]);
         assert_eq!(words.unread(Some("s1")).len(), 1);
-        assert_eq!(words.settle("phone", 1, true).as_deref(), Some("a"));
+        assert_eq!(words.arrived("phone", 1).as_deref(), Some("a"));
         assert_eq!(
             states(&words, "s1"),
             [("How far?".into(), SentState::Arrived)]
         );
         assert_eq!(begin(&mut words, "b", 2, "11"), Begun::New);
-        words.settle("phone", 2, true);
+        words.arrived("phone", 2);
         // Each message is one of them, and the terminal may break its lines.
         let first = said("m1", "How\nfar?", "12");
-        words.read_in([&before, &first]);
+        words.read_in("s1", [&before, &first]);
         assert_eq!(words.names(), [("m1".into(), "a".into())].into());
         assert_eq!(states(&words, "s1").len(), 1);
-        words.read_in([&before, &first, &said("m2", "How far?", "13")]);
+        words.read_in("s1", [&before, &first, &said("m2", "How far?", "13")]);
         assert!(words.unread(Some("s1")).is_empty());
         // It is still known when its message is far above.
-        words.read_in([&said("m9", "How far?", "50")]);
+        words.read_in("s1", [&said("m9", "How far?", "50")]);
         assert_eq!(words.names().len(), 2);
     }
 
@@ -351,9 +444,13 @@ mod tests {
         assert_eq!(again(&mut words, 1, "s1"), Begun::New);
         assert_eq!(again(&mut words, 2, "s1"), Begun::There);
         // Nothing of them was written, so they may go once more.
-        words.settle("phone", 1, false);
+        words.refused("phone", 1, "No PM");
+        let refused = words.unread(Some("s1")).remove(0);
+        assert_eq!(refused.state, SentState::Refused);
+        assert_eq!(refused.why.as_deref(), Some("No PM"));
+        assert!(!words.has_unread());
         assert_eq!(again(&mut words, 3, "s1"), Begun::New);
-        words.settle("phone", 3, true);
+        words.arrived("phone", 3);
         assert_eq!(again(&mut words, 4, "s1"), Begun::There);
         // The PM began anew before it read them: they are gone with it.
         assert_eq!(states(&words, "s2"), [("Go on".into(), SentState::Lost)]);
@@ -363,7 +460,9 @@ mod tests {
         words.lose_track("phone", 5);
         assert_eq!(states(&words, "s2"), [("Go on".into(), SentState::Unsure)]);
         assert_eq!(again(&mut words, 6, "s2"), Begun::Unsure);
-        words.read_in([&said("m1", "Go on", "12")]);
+        words.read_in("s1", [&said("m1", "Go on", "12")]);
+        assert_eq!(again(&mut words, 6, "s2"), Begun::Unsure, "another session");
+        words.read_in("s2", [&said("m1", "Go on", "12")]);
         assert_eq!(again(&mut words, 7, "s3"), Begun::There);
         assert!(states(&words, "s3").is_empty());
     }
@@ -400,9 +499,9 @@ mod tests {
                 &format!("{request}"),
                 at("10"),
             );
-            words.settle("phone", request, true);
+            words.arrived("phone", request);
             if request == 5 {
-                words.read_in([&said("m5", "5", "11")]);
+                words.read_in("s1", [&said("m5", "5", "11")]);
             }
         }
         let unread = words.unread(Some("s1"));
@@ -417,5 +516,45 @@ mod tests {
         for name in ["", "a b", "a/b", &"x".repeat(NAME_CHARS + 1)] {
             assert!(!PmWords::is_name(name), "{name}");
         }
+    }
+
+    /// What was sent again under another name, after nobody could tell of the
+    /// first, is what the PM read. The person can be done with the first.
+    #[test]
+    fn of_two_with_the_same_words_the_one_that_arrived_is_read() {
+        let mut words = PmWords::default();
+        words.begin(Some("a"), by(1), Some("s1"), "OK", at("10"));
+        words.lose_track("phone", 1);
+        words.begin(Some("b"), by(2), Some("s1"), "OK", at("11"));
+        words.arrived("phone", 2);
+        words.read_in("s1", [&said("m1", "OK", "12")]);
+        assert_eq!(words.names(), [("m1".into(), "b".into())].into());
+        assert_eq!(states(&words, "s1"), [("OK".into(), SentState::Unsure)]);
+        assert!(!words.forget("b"), "the PM read it");
+        assert!(words.forget("a"));
+        assert!(states(&words, "s1").is_empty());
+    }
+
+    /// The limit was reached, and the next account goes on: it is asked once
+    /// more by gwt itself, in one message.
+    #[test]
+    fn what_another_account_goes_on_with_is_not_lost() {
+        let mut words = PmWords::default();
+        for (name, request, text) in [("a", 1, "First this"), ("b", 2, "Then that")] {
+            words.begin(Some(name), by(request), Some("s1"), text, at("10"));
+            words.arrived("phone", request);
+        }
+        words.carry_over("s1", "s2");
+        assert_eq!(
+            states(&words, "s2"),
+            [
+                ("First this".into(), SentState::Arrived),
+                ("Then that".into(), SentState::Arrived)
+            ]
+        );
+        let again = words.begin(Some("a"), by(3), Some("s2"), "First this", at("12"));
+        assert_eq!(again, Begun::There);
+        words.read_in("s2", [&said("m1", "First this\n\nThen that", "13")]);
+        assert!(states(&words, "s2").is_empty());
     }
 }

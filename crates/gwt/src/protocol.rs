@@ -857,7 +857,8 @@ pub enum FrontendEvent {
         project_keys: Vec<String>,
         request_id: u64,
     },
-    /// The owner takes back a message of the overall PM's chat.
+    /// The owner takes back a message of the overall PM's chat, or is done with
+    /// one that did not get to a project's PM, by the name the page gave it.
     HomeMessageCancel {
         message_id: String,
         request_id: u64,
@@ -2847,6 +2848,8 @@ pub struct HomeProjectConversationView {
     /// The PM is in the middle of a turn.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pm_working: bool,
+    /// Which run of gwt knows what was said, see [`crate::pm_words::run`].
+    pub run: String,
     /// What the person said to the PM and its conversation does not hold yet.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sent: Vec<crate::pm_words::SentWords>,
@@ -2907,6 +2910,7 @@ impl HomeProjectConversationView {
             new_conversations: Vec::new(),
             held: Vec::new(),
             pm_working: false,
+            run: crate::pm_words::run().to_owned(),
             sent: Vec::new(),
             names: Default::default(),
             waiting_count: queue.waiting_count,
@@ -5694,6 +5698,9 @@ pub enum BackendEvent {
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
     MachineSettings {
+        /// It tells how much runs at once, and nothing else changed.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        only_tasks_at_once: bool,
         /// Where gwt keeps its settings, with the home directory as `~`.
         settings_directory: String,
         /// Where a new project is put now.

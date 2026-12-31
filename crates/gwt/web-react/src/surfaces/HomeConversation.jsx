@@ -31,6 +31,7 @@ const COPY = {
   replyWaitsFor: "Still at work. It reads your message next.",
   marks: { sending: "Sending", arrived: "Arrived", read: "Read" },
   sendAgain: "Send again",
+  dismiss: "Dismiss",
   edit: "Edit",
   to: project => `to ${project}`,
   asks: { decision: "Needs you", approval: "Needs your approval", changed: "Changed first" },
@@ -389,6 +390,7 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
       {topic.again ? <div className="gwt-home__again">
         <button type="button" className="text-button" data-home-send-again onClick={() => actions.sendAgain(topic.id)}>{COPY.sendAgain}</button>
         {topic.edit ? <button type="button" className="text-button" data-home-edit onClick={() => onEdit(topic.id)}>{COPY.edit}</button> : null}
+        {topic.dismiss ? <button type="button" className="text-button" data-home-dismiss onClick={() => actions.dismiss(topic.id)}>{COPY.dismiss}</button> : null}
       </div> : null}
     </Message>
   );

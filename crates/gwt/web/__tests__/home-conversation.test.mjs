@@ -459,10 +459,17 @@ test("one that did not go says so, goes again under its name, or comes back into
   show({ sent: [{ id: "n-1", text: "Look here", at: "2026-12-31T05:22:00Z", state: "lost" }, { id: "n-2", text: "And there", at: "2026-12-31T05:23:00Z", state: "unsure" }] });
   await settle();
   assert.deepEqual(own(home).map(({ note, ways }) => [note, ways]), [
-    ["The PM ended before it read this.", ["Send again"]], ["Not confirmed. If the PM does not answer, send it again.", ["Send again"]]]);
+    ["The PM ended before it read this.", ["Send again", "Dismiss"]], ["Not confirmed. If the PM does not answer, send it again.", ["Send again", "Dismiss"]]]);
   await click(home().querySelectorAll("[data-home-send-again]")[0]);
-  assert.equal(sends()[2].name, "n-1");
-  assert.equal(own(home).length, 2, "it stands there once");
+  assert.notEqual(sends()[2].name, "n-1", "what the PM reads now is the new one");
+  assert.equal(sends()[2].text, "Look here\r");
+  assert.deepEqual(own(home).map(({ text }) => text), ["And there", "Look here"], "it stands there once");
+  await click(home().querySelector("[data-home-dismiss]"));
+  assert.deepEqual(own(home).map(({ text }) => text), ["Look here"]);
+  // The page that sent it was read anew before gwt said no.
+  show({ sent: [{ id: "n-3", text: "One more", at: "2026-12-31T05:24:00Z", state: "refused", why: "No Project Manager is running for this project. Open it." }] });
+  await settle();
+  assert.equal(own(home).find(({ text }) => text === "One more").note, "Not sent. No Project Manager is running for this project.");
 });
 
 test("a connection that was lost brings a message to the PM once", async () => {

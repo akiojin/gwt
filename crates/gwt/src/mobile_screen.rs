@@ -328,7 +328,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
             error: error.clone(),
         })),
         B::MachineSettings { worker_count, lower_when_busy, error, .. } =>
-            ForPhone::Own(Box::new(tasks_at_once(*worker_count, *lower_when_busy, error.clone()))),
+            ForPhone::Own(Box::new(tasks_at_once(*worker_count, *lower_when_busy, error.as_deref()))),
         // The text of every Issue is for the scheduler; no page shows it.
         B::SchedulerInbox { items } => {
             let mut items = items.clone();
@@ -444,12 +444,19 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
 fn tasks_at_once(
     worker_count: Option<usize>,
     lower_when_busy: bool,
-    error: Option<String>,
+    error: Option<&str>,
 ) -> BackendEvent {
+    use crate::machine_settings::MachineSettingsError::InvalidWorkerCount;
+    // Any other reason can name what stands in the settings.
+    let about_the_number = InvalidWorkerCount.to_string();
     BackendEvent::MachineSettings {
         worker_count,
         lower_when_busy,
-        error,
+        only_tasks_at_once: true,
+        error: error.map(|error| match error == about_the_number {
+            true => about_the_number.clone(),
+            false => "gwt cannot read or save its settings. Look at them on the computer".into(),
+        }),
         settings_directory: String::new(),
         projects_folder: None,
         projects_folder_note: None,
@@ -510,14 +517,14 @@ fn shorter_task(detail: &KnowledgeDetailView) -> Option<KnowledgeDetailView> {
     Some(detail)
 }
 
-/// Work of the past that a phone gets, and only while there is none now.
+/// Work of the past that a phone gets: the newest of it.
 const PAST_WORK_SHOWN: usize = 50;
 /// The most that the list of work may hold.
 const MAX_WORK_LIST_BYTES: usize = 8 * 1024 * 1024;
 
 /// The list of work as the pages show it. It comes with everything that ever
-/// happened in the project, which is most of it and grows without end, and a
-/// page looks at that only while the project has no work now.
+/// happened in the project, which is most of it and grows without end, so only
+/// the newest of that goes along.
 fn work_list(payload: &str) -> Option<String> {
     let mut event: BTreeMap<&str, &RawValue> = serde_json::from_str(payload).ok()?;
     let projection = event.get("projection")?.get();
@@ -542,7 +549,12 @@ fn work_list(payload: &str) -> Option<String> {
         );
     }
     let mut past = rows("works").unwrap_or_default();
-    past.truncate(if now.is_empty() { PAST_WORK_SHOWN } else { 0 });
+    past.truncate(PAST_WORK_SHOWN);
+    past.retain(|row| {
+        let fits = row.get().len() <= room;
+        room = room.saturating_sub(row.get().len());
+        fits
+    });
     let (now, past) = (to_raw_value(&now[..shown]).ok()?, to_raw_value(&past).ok()?);
     let none = to_raw_value(&[(); 0]).ok()?;
     projection.insert("active_works", &now);
@@ -1338,10 +1350,11 @@ mod tests {
         let sent = work_sent(3, 2_000, 10_000);
         assert_eq!(sent["active_works"].as_array().unwrap().len(), 3);
         assert_eq!(sent["active_works"][2]["id"], "now-2");
-        assert_eq!(sent["works"], json!([]));
+        // Of the past only the last comes along.
+        assert_eq!(sent["works"].as_array().unwrap().len(), PAST_WORK_SHOWN);
+        assert_eq!(sent["works"][0]["id"], "past-0", "the newest are first");
         assert_eq!(sent["journal_entries"], json!([]));
 
-        // Without work now the pages show the last of the past.
         let sent = work_sent(0, 2_000, 10_000);
         let past = sent["works"].as_array().unwrap();
         assert_eq!(past.len(), PAST_WORK_SHOWN);

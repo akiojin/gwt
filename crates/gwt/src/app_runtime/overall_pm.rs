@@ -597,7 +597,7 @@ impl AppRuntime {
                 let mut said = said.lock().unwrap_or_else(PoisonError::into_inner);
                 match &held {
                     Ok(held) => said.held(&reply_to, request_id, &held.id),
-                    Err(_) => drop(said.settle(&reply_to, request_id, false)),
+                    Err(error) => said.refused(&reply_to, request_id, error),
                 }
             }
             proxy.send(UserEvent::Dispatch(match held {
@@ -737,6 +737,13 @@ impl AppRuntime {
                 &client_id,
                 result(message_id, refusal),
             )];
+        }
+        if projects.is_none() {
+            let mut known = false;
+            self.with_pm_words(|words| known |= words.forget(&message_id));
+            if known {
+                return vec![OutboundEvent::reply(&client_id, result(message_id, None))];
+            }
         }
         let proxy = self.proxy.clone();
         let (reply_to, id) = (client_id.clone(), message_id.clone());

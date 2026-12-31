@@ -41,7 +41,7 @@ test("a phone changes how many tasks run at once, and nothing else of the comput
   await settle();
   const field = () => body.querySelector('[data-machine-setting="workers"]');
   assert.equal(field().disabled, true, "it is not known yet");
-  surface.applyMachineSettings({ kind: "machine_settings", worker_count: 3, lower_when_busy: true });
+  surface.applyMachineSettings({ kind: "machine_settings", only_tasks_at_once: true, worker_count: 3, lower_when_busy: true });
   await settle();
   assert.deepEqual([field().value, field().disabled], ["3", false]);
   assert.equal(body.querySelector('[data-machine-setting="workers-note"]').textContent, "Up to 1 for now, because this computer is short of memory.");
@@ -50,12 +50,12 @@ test("a phone changes how many tasks run at once, and nothing else of the comput
   await settle();
   assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", worker_count: 5 });
   // Another screen changed it.
-  surface.applyMachineSettings({ kind: "machine_settings", worker_count: 4, lower_when_busy: true });
+  surface.applyMachineSettings({ kind: "machine_settings", only_tasks_at_once: true, worker_count: 4, lower_when_busy: true });
   await settle();
   assert.equal(field().value, "4");
   flip(body.querySelector('[data-machine-setting="lower-when-busy"]'));
   assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", lower_when_busy: false });
-  surface.applyMachineSettings({ kind: "machine_settings", worker_count: 4, lower_when_busy: true, error: "choose a number from 1 to 32" });
+  surface.applyMachineSettings({ kind: "machine_settings", only_tasks_at_once: true, worker_count: 4, lower_when_busy: true, error: "choose a number from 1 to 32" });
   await settle();
   assert.match(body.querySelector('[data-role="system-settings-status"]').textContent, /choose a number from 1 to 32/);
   // A task that waits for a free place leads here.

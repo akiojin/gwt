@@ -383,7 +383,7 @@ export class ProjectScreen {
   receive(view) {
     const first = !this.view;
     this.view = view;
-    this.kept.outbox.receive(view.messages);
+    this.kept.outbox.receive(view.messages, view.run);
     this.sweep();
     this.drawTalk();
     this.drawQuestions();
@@ -509,22 +509,38 @@ export class ProjectScreen {
     // Only a computer that knows its name gives one to the PM once.
     const again = sure || outbox.once ? [["Send again", () => outbox.resend(name)]] : [];
     const edit = sure || !outbox.once ? [["Edit", () => this.edit(item)]] : [];
-    node.append(this.trouble(words, [...again, ...edit]));
+    const dismiss = !sure && outbox.once ? [["Dismiss", () => this.dismiss(name)]] : [];
+    node.append(this.trouble(words, [...again, ...edit, ...dismiss]));
     return node;
   }
 
   /// One that the PM's terminal lost, or that nobody knows to be there.
-  notRead({ text, sent, name }) {
-    const words = { lost: "The PM ended before it read this.", unsure: "Not confirmed. If the PM does not answer, send it again." }[sent];
+  notRead({ text, sent, name, why }) {
+    const words = { lost: "The PM ended before it read this.", unsure: "Not confirmed. If the PM does not answer, send it again.", refused: `Not sent. ${why ?? ""}`.trim() }[sent];
     if (!words) return [];
     const { outbox } = this.kept;
     const again = () => {
-      outbox.add(text, [], this.view.messages, sent === "lost" ? name : undefined);
+      this.forget(name);
+      outbox.add(text, [], this.view.messages);
       this.redraw();
       this.toEnd();
     };
     // What was cut for this phone is not all of it.
-    return [this.trouble(words, text.endsWith("…") ? [] : [["Send again", again]])];
+    return [this.trouble(words, [...(text.endsWith("…") ? [] : [["Send again", again]]), ["Dismiss", () => this.dismiss(name)]])];
+  }
+
+  /// The person is done with one that did not get there.
+  dismiss(name) {
+    this.kept.outbox.drop(name);
+    this.forget(name);
+    this.redraw();
+  }
+
+  /// The computer shows it no more either. If it does not hear of this, it says
+  /// so again and the person can say it again.
+  forget(name) {
+    this.ask({ ask: "forget", name }).catch(() => {});
+    this.view = { ...this.view, messages: this.view.messages.filter(message => message.name !== name || message.sent === "read") };
   }
 
   trouble(words, ways) {
@@ -686,6 +702,7 @@ export class ProjectScreen {
   edit({ name }) {
     const { kept } = this;
     const { text, files } = kept.outbox.take(name);
+    if (kept.outbox.once) this.forget(name);
     this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files]);
     // The computer may have used them up for the message that did not go.
     kept.composer.again(null, files.map(({ id }) => id));

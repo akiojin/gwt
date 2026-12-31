@@ -179,7 +179,7 @@ test("without a word of the computer for a while the person decides", async t =>
   await settle();
   t.mock.timers.tick(30_000);
   assert.deepEqual(own(screen).map(({ note, ways }) => [note, ways]), [
-    ["Not confirmed.", ["Send again"]],
+    ["Not confirmed.", ["Send again", "Dismiss"]],
     ["Not sent. The connection was lost.", ["Send again", "Edit"]],
   ]);
   // The first one had arrived after all, and the other waits for the person.
@@ -214,21 +214,68 @@ test("an earlier gwt gets nothing twice, and what it read is found by its words"
 test("one that the PM's terminal lost can be sent again, and one nobody is sure of says so", async () => {
   const { screen, asked, press, settle } = open({ view: view({ ...quiet, messages: [mine("Go on", "lost", "n1")] }) });
   screen.offer([], true, true);
-  assert.deepEqual(own(screen), [{ text: "Go on", sign: null, note: "The PM ended before it read this.", ways: ["Send again"] }]);
+  assert.deepEqual(own(screen), [{ text: "Go on", sign: null, note: "The PM ended before it read this.", ways: ["Send again", "Dismiss"] }]);
   press("Send again", screen.log);
-  assert.equal(asked[0].ask.name, "n1");
-  screen.receive(view({ ...quiet, messages: [mine("Go on", "lost", "n1")] }));
+  const [{ ask: forgotten }, { ask: again, resolve }] = asked;
+  assert.deepEqual(forgotten, { ask: "forget", name: "n1" }, "what the PM reads now is the new one");
+  assert.notEqual(again.name, "n1");
+  screen.receive(view({ ...quiet, messages: [] }));
   assert.deepEqual(own(screen).map(({ sign }) => sign), ["Sending"], "drawn once");
-  asked[0].resolve();
+  resolve();
   await settle();
-  screen.receive(view({ ...quiet, messages: [mine("Go on", "arrived", "n1")] }));
+  screen.receive(view({ ...quiet, messages: [mine("Go on", "arrived", again.name)] }));
   assert.equal(own(screen).length, 1);
   say(screen, "And then");
-  const { name } = asked[1].ask;
-  asked[1].reject(Object.assign(new Error("gwt could not tell"), { refused: true }));
+  const { name } = asked[2].ask;
+  asked[2].reject(Object.assign(new Error("gwt could not tell"), { refused: true }));
   await settle();
   screen.receive(view({ ...quiet, messages: [mine("And then", "unsure", name)] }));
   assert.match(own(screen)[0].note, /^Not confirmed/);
+  press("Dismiss", screen.log);
+  assert.deepEqual(asked.at(-1).ask, { ask: "forget", name });
+  assert.deepEqual(own(screen), []);
+});
+
+test("one that turns out not to go after the connection came back is still here, with its words", async () => {
+  const { screen, asked, settle } = open({ view: view({ ...quiet, run: "r1" }) });
+  screen.offer([], true, true);
+  const cut = async () => {
+    screen.follows(false);
+    asked.at(-1).reject(new Error("ended"));
+    await settle();
+    screen.follows(true);
+  };
+  say(screen, "Go on");
+  const { name } = asked[0].ask;
+  await cut();
+  screen.receive(view({ ...quiet, run: "r1", messages: [mine("Go on", "sending", name)] }));
+  assert.equal(own(screen).length, 1);
+  screen.receive(view({ ...quiet, run: "r1", messages: [{ ...mine("Go on", "refused", name), why: "The PM is asking." }] }));
+  assert.deepEqual(own(screen), [{ text: "Go on", sign: null, note: "Not sent. The PM is asking.", ways: ["Send again", "Edit"] }]);
+  assert.equal(asked.length, 1, "nothing goes again by itself");
+
+  // gwt began anew, so nobody knows whether the PM has this one.
+  say(screen, "And then");
+  await cut();
+  screen.receive(view({ ...quiet, run: "r2" }));
+  assert.equal(asked.length, 2);
+  assert.match(own(screen).at(-1).note, /^Not confirmed/);
+
+  // This page was read anew: only gwt still has the words.
+  const { screen: fresh } = open({ view: view({ ...quiet, messages: [{ ...mine("Go on", "refused", name), why: "The PM is asking." }] }) });
+  assert.deepEqual(own(fresh)[0].ways, ["Send again", "Dismiss"]);
+  assert.equal(own(fresh)[0].note, "Not sent. The PM is asking.");
+});
+
+test("one that gwt took and its list does not name is not in doubt", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { screen, asked } = open({ view: view(quiet) });
+  screen.offer([], true, true);
+  say(screen, "Go on");
+  asked[0].resolve();
+  for (let turn = 0; turn < 5; turn += 1) await null;
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(own(screen), []);
 });
 
 // pm-conversation-home FR-020, AC-075

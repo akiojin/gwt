@@ -308,6 +308,20 @@ export function createSettingsSurface({
     send({ kind: "update_machine_settings", ...change });
   }
   function applyMachineSettings(event) {
+    // Changed on another screen: what is being changed here stays.
+    if (event.only_tasks_at_once) {
+      machineSettingsModel.update(({ draft: { worker_count: _count, lower_when_busy: _lower, ...draft }, ...state }) => ({ ...state, draft,
+        ...(event.error ? {} : { workerCount: Number.isInteger(event.worker_count) ? event.worker_count : null, lowerWhenBusy: event.lower_when_busy !== false }),
+        loaded: state.loaded || Boolean(phone) }));
+      if (event.error) {
+        machineSettingsSaving = false;
+        setSystemStatus(`Settings were not saved: ${event.error}`, "error");
+      } else if (Object.keys(machineSettingsModel.read().draft).length === 0 && machineSettingsSaving) {
+        machineSettingsSaving = false;
+        setSystemStatus("Saved.", "success");
+      }
+      return;
+    }
     const saving = machineSettingsSaving;
     machineSettingsSaving = false;
     machineSettingsModel.update(() => ({

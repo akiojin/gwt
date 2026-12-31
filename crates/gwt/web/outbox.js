@@ -18,7 +18,8 @@ function isText(text, sent) {
 }
 
 /// One of them: `state` is `files` while its files go to gwt once
-/// more, `waiting` for its turn, `asked`, `given` once gwt took it,
+/// more, `waiting` for its turn, `asked`, `given` once gwt took it (`writing`
+/// while only gwt's list says that it is on its way into the PM's terminal),
 /// `lost` with the connection until gwt's list came again, and `not`
 /// when it did not go: then `why` says so and `sure` whether that is certain.
 export class Outbox {
@@ -61,6 +62,11 @@ export class Outbox {
     return item;
   }
 
+  /// The person is done with it.
+  drop(name) {
+    clearTimeout(this.take(name)?.timer);
+  }
+
   /// gwt is there, over a new connection, or it is gone.
   follows(linked) {
     this.linked = linked;
@@ -78,7 +84,9 @@ export class Outbox {
     clearTimeout(item.timer);
     item.timer = setTimeout(() => {
       if (!this.items.includes(item) || !["waiting", "files", "lost", "given"].includes(item.state)) return;
-      this.fail(item, item.asked ? "" : "The connection was lost.", !item.asked);
+      // gwt said that the PM has it, and its list is about newer ones by now.
+      if (item.state === "given") this.done(item);
+      else this.fail(item, item.asked ? "" : "The connection was lost.", !item.asked);
       this.changed();
     }, PATIENCE_MS);
     // Only a test outside of a browser would wait for it.
@@ -87,19 +95,34 @@ export class Outbox {
 
   fail(item, why, sure) {
     clearTimeout(item.timer);
-    Object.assign(item, { state: "not", why, sure });
+    Object.assign(item, { state: "not", why, sure, writing: false });
   }
 
-  /// gwt's list came. What stands in it is drawn from there.
-  receive(messages) {
+  /// gwt's list came. What stands in it is drawn from there. `run` is which run
+  /// of gwt says so: another one does not know what the one before it was given.
+  receive(messages, run) {
+    this.run = run;
     for (const item of [...this.items]) {
+      if (item.asked && item.run === undefined) item.run = run;
       const there = messages.find(({ id, pm, name, text }) =>
         name ? name === item.name : !pm && item.asked && !item.known.has(id) && !this.found.has(id) && isText(text, item));
-      // The PM's terminal ended with it: then it is not there any more.
       if (there) Object.assign(item, { seen: there.id, there });
-      if (there && there.sent !== "lost") this.settle(item);
-      else if (item.state === "lost") {
-        if (this.once) this.start(item, true);
+      // Whoever waited for gwt's own answer to this one will not get it.
+      const isOpen = item.state === "lost" || (item.state === "given" && item.writing) || (item.state === "not" && !item.sure);
+      if (there?.sent === "sending") {
+        // It may still turn out not to go, and then the person needs it here.
+        if (isOpen) {
+          clearTimeout(item.timer);
+          Object.assign(item, { state: "given", writing: true });
+        }
+      } else if (there?.sent === "refused") {
+        if (isOpen) this.fail(item, there.why ?? "", true);
+      } else if (there?.sent === "lost") {
+        // The PM's terminal ended with it. The list offers to send it again.
+        if (isOpen || item.state === "given") this.done(item);
+      } else if (there) this.settle(item);
+      else if (item.state === "lost" || (item.state === "given" && item.writing)) {
+        if (this.once && item.run === run) this.start(item, true);
         else this.fail(item, "", false);
       }
     }
@@ -110,8 +133,7 @@ export class Outbox {
   /// out not to go, and until the list says so too it is not known to be there.
   settle(item) {
     const { name, sent } = item.there;
-    const isOpen = item.state === "not" ? item.sure && sent !== "unsure" : item.state === "given" && sent === "sending";
-    if (item.state === "asked" || isOpen) return;
+    if (item.state === "asked" || (item.state === "not" && item.sure && sent !== "unsure")) return;
     if (!name) this.found.add(item.seen);
     this.done(item);
   }
@@ -125,7 +147,7 @@ export class Outbox {
   start(item, isAgain) {
     clearTimeout(item.timer);
     const files = isAgain && item.files.length > 0;
-    Object.assign(item, { state: files ? "files" : "waiting", why: "" });
+    Object.assign(item, { state: files ? "files" : "waiting", why: "", writing: false });
     if (files) this.again(item.name, item.files.map(({ id }) => id));
   }
 
@@ -157,14 +179,14 @@ export class Outbox {
   async send(item) {
     const { text, files, name } = item, { connection } = this;
     clearTimeout(item.timer);
-    Object.assign(item, { state: "asked", asked: true, seen: null, there: null });
+    Object.assign(item, { state: "asked", asked: true, run: this.run, seen: null, there: null });
     try {
       // An earlier gwt knows no message with files, or with a name.
       await this.ask({ ask: "tell", text, ...(files.length && { files: files.map(({ uploaded }) => uploaded) }), ...(this.once && { name }) }, item);
       item.state = "given";
       // Its list names it soon. Without names it stands there once it is read.
       if (this.once) this.watch(item);
-      if (item.there && item.there.sent !== "lost") this.settle(item);
+      if (item.there && !["sending", "refused", "lost"].includes(item.there.sent)) this.settle(item);
     } catch (error) {
       if (error?.refused) this.fail(item, error.message, true);
       else if (this.connection === connection) this.fail(item, "", false);

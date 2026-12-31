@@ -417,6 +417,7 @@ fn snapshot(
     let workers = crate::machine_agent_settings::load().ok().flatten();
     let store = crate::execution_environments::load().unwrap_or_default();
     BackendEvent::MachineSettings {
+        only_tasks_at_once: false,
         worker_count: workers.as_ref().and_then(|policy| policy.worker_count),
         lower_when_busy: workers.is_none_or(|policy| policy.lowers_when_busy()),
         speed: store.speed.unwrap_or(TraitSpeed::Normal),
