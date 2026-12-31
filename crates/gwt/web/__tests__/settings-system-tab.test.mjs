@@ -74,7 +74,7 @@ test("the output language is one of three, and saves on its own", () => {
   show(body);
   assert.deepEqual([...system(body, "language").querySelectorAll("option")].map(option => [option.getAttribute("value"), option.textContent]),
     // SPEC-1933 NFR-005: the one approved exception to the English-only UI rule.
-    [["auto", "Auto"], ["en", "English"], ["ja", "日本語"]]);
+    [["auto", "Auto"], ["en", "English"], ["ja", "日本語"], ["zh", "简体中文"]]);
   choose(system(body, "language"), "ja");
   assert.deepEqual(sent.at(-1), { kind: "update_system_settings", language: "ja" });
   assert.equal(saveStatus(body), "Saving…");

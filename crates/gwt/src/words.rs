@@ -5,8 +5,9 @@
 
 use std::{collections::HashMap, sync::OnceLock};
 
-/// The table as `embedded_web` serves it to the pages.
+/// The tables as `embedded_web` serves them to the pages.
 pub const JAPANESE: &str = include_str!("../web/words/ja.js");
+pub const CHINESE: &str = include_str!("../web/words/zh.js");
 
 /// A form with fewer letters fits only numbers, as in `say.js`.
 const FEW: usize = 8;
@@ -23,7 +24,8 @@ struct Words {
     forms: Vec<Form>,
 }
 
-/// The one language of the screens and of what the agents write, `en` or `ja`.
+/// The one language of the screens and of what the agents write, `en`,
+/// `ja` or `zh` (the simplified script).
 pub fn language() -> &'static str {
     gwt_config::Settings::load()
         .map(|settings| settings.ai.effective_language())
@@ -34,6 +36,7 @@ pub fn language() -> &'static str {
 pub fn said(text: &str) -> String {
     match language() {
         "ja" => japanese().look(text),
+        "zh" => chinese().look(text),
         _ => text.to_string(),
     }
 }
@@ -41,6 +44,11 @@ pub fn said(text: &str) -> String {
 fn japanese() -> &'static Words {
     static WORDS: OnceLock<Words> = OnceLock::new();
     WORDS.get_or_init(|| Words::read(JAPANESE))
+}
+
+fn chinese() -> &'static Words {
+    static WORDS: OnceLock<Words> = OnceLock::new();
+    WORDS.get_or_init(|| Words::read(CHINESE))
 }
 
 /// `{0}` and `{0!}`: the text around the slots, and which slot it is.
@@ -189,7 +197,7 @@ impl Words {
             let piece =
                 &text[gap.end()..gaps.get(index + 1).map_or(text.len(), |next| next.start())];
             let next = self.sentence(piece);
-            // Japanese sets no space after its own full stop.
+            // Japanese and Chinese set no space after their own full stop.
             if gap.as_str() != " " || next.is_none() || !translated {
                 read.push_str(gap.as_str());
             }
@@ -235,9 +243,10 @@ mod tests {
 
     #[test]
     fn the_whole_table_is_read() {
-        let words = japanese();
-        assert!(words.exact.len() > 5_000, "{}", words.exact.len());
-        assert!(words.forms.len() > 500, "{}", words.forms.len());
-        assert_eq!(words.look("Needs you (2)"), "対応待ち（2）");
+        for (words, read) in [(japanese(), "対応待ち（2）"), (chinese(), "待你处理（2）")] {
+            assert!(words.exact.len() > 5_000, "{}", words.exact.len());
+            assert!(words.forms.len() > 500, "{}", words.forms.len());
+            assert_eq!(words.look("Needs you (2)"), read);
+        }
     }
 }

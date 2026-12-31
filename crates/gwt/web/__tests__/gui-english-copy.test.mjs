@@ -25,8 +25,8 @@ function javascriptCopy(source, path) {
     const value = node.type === 'Literal' ? node.value
       : node.type === 'TemplateElement' ? node.value.cooked ?? node.value.raw : null;
     // The language picker displays a language's own name, not translated chrome.
-    const endonym = path === 'react/islands.js' && value === '日本語'
-      && parent?.type === 'ArrayExpression' && parent.elements[0].value === 'ja';
+    const endonym = path === 'react/islands.js' && parent?.type === 'ArrayExpression'
+      && value === { ja: '日本語', zh: '简体中文' }[parent.elements[0].value];
     if (typeof value === 'string' && cjk.test(value) && !endonym) {
       violations.push(`${path}:${node.loc.start.line}: ${JSON.stringify(value)}`);
     }

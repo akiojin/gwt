@@ -265,10 +265,11 @@ unless asked otherwise; gwtd and code: English.\n",
 }
 
 /// Narrative language token carried by the directive. Unknown values fall
-/// back to `en` (SPEC-1933 FR-010).
+/// back to `en` (SPEC-1933 FR-010). For Chinese it names the script too.
 pub(super) fn narrative_language_tag(lang: &str) -> &'static str {
     match lang {
         "ja" => "ja",
+        "zh" => "zh-Hans",
         _ => "en",
     }
 }

@@ -5,7 +5,8 @@
 //! for what the agents write.
 
 /// The language of this computer: `Some("ja")` when it is shown in Japanese,
-/// `Some("en")` for any other language, and `None` when it says none.
+/// `Some("zh")` in Simplified Chinese, `Some("en")` for any other language, and
+/// `None` when it says none.
 ///
 /// macOS and Windows keep a list of the languages a person chose. It comes
 /// before the environment, which a terminal can set to something else.
@@ -35,7 +36,7 @@ pub fn detect_user_locale_from_env_and_system<'a>(
     detect_user_locale_from(system_locale)
 }
 
-/// Pure: parse a raw locale string into a `"ja"` / `"en"` / `None`
+/// Pure: parse a raw locale string into a `"ja"` / `"zh"` / `"en"` / `None`
 /// decision. Exposed for testing and for callers that already hold a
 /// detected locale string.
 pub fn detect_user_locale_from(value: Option<&str>) -> Option<String> {
@@ -47,9 +48,18 @@ pub fn detect_user_locale_from(value: Option<&str>) -> Option<String> {
     if lower == "c" || lower == "posix" || lower.starts_with("c.") {
         return None;
     }
-    let head = lower.split(['_', '-', '.', '@']).next()?;
-    if head == "ja" {
+    let parts: Vec<_> = lower.split(['_', '-', '.', '@']).collect();
+    if parts[0] == "ja" {
         return Some("ja".to_string());
+    }
+    // gwt has the simplified script. `zh-Hans-HK` says it, `zh-TW` does not.
+    let traditional = || {
+        parts
+            .iter()
+            .any(|part| matches!(*part, "hant" | "tw" | "hk" | "mo"))
+    };
+    if parts[0] == "zh" && (parts.contains(&"hans") || !traditional()) {
+        return Some("zh".to_string());
     }
     Some("en".to_string())
 }
@@ -120,6 +130,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn simplified_chinese_is_chinese_and_the_traditional_script_is_not() {
+        for name in [
+            "zh",
+            "zh-CN",
+            "zh_CN.UTF-8",
+            "zh-Hans-JP",
+            "zh-Hans-HK",
+            "zh-SG",
+        ] {
+            assert_eq!(
+                detect_user_locale_from(Some(name)).as_deref(),
+                Some("zh"),
+                "{name}"
+            );
+        }
+        for name in ["zh-TW", "zh_HK.UTF-8", "zh-Hant-JP", "zh-MO"] {
+            assert_eq!(
+                detect_user_locale_from(Some(name)).as_deref(),
+                Some("en"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn the_first_language_of_a_mac_counts() {
         let first = first_listed("(\n    \"ja-JP\",\n    \"en-JP\"\n)\n");
         assert_eq!(
@@ -186,7 +221,7 @@ mod tests {
     #[test]
     fn other_languages_resolve_to_en() {
         assert_eq!(
-            detect_user_locale_from(Some("zh_CN.UTF-8")).as_deref(),
+            detect_user_locale_from(Some("ko_KR.UTF-8")).as_deref(),
             Some("en")
         );
         assert_eq!(

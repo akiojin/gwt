@@ -364,6 +364,7 @@ const ENGLISH_WORDS: &str = include_str!("../web/words.js");
 fn words_in(language: &str) -> &'static str {
     match language {
         "ja" => gwt::words::JAPANESE,
+        "zh" => gwt::words::CHINESE,
         _ => ENGLISH_WORDS,
     }
 }

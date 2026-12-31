@@ -11,7 +11,7 @@ import { say, said } from "../../../web/say.js";
 
 const selectState = state => state;
 const FRAME = { frame: true };
-const LANGUAGES = [["auto", say`Auto`], ["en", "English"], ["ja", "日本語"]];
+const LANGUAGES = [["auto", say`Auto`], ["en", "English"], ["ja", "日本語"], ["zh", "简体中文"]];
 const THEMES = [["auto", say`Auto`], ["light", say`Light`], ["dark", say`Dark`]];
 const OPEN_SCREENS = [["home", say`Home`], ["last", say`The last screen`]];
 const UPDATE_HOURS = [["any", say`Any time`], ["night", say`At night only`]];

@@ -2,7 +2,7 @@
 id: settings-and-profiles
 title: 設定とプロファイル — 一般設定・環境プロファイル・AI プロバイダ設定
 area: core
-version: 34
+version: 35
 revision: 1
 status: current
 depends_on:
@@ -103,10 +103,10 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 - **FR-005c**: active な非 `default` profile を削除した場合、同一操作の中で active profile は `default` へ切り替わらなければならない。
 - **FR-005d**: 新しい shell session と agent session は、解決済み active profile の `env_vars`／`disabled_env` を反映した effective environment で起動されなければならない。
 - **FR-006**: プロバイダ、モデル、API キー、エンドポイントの設定を持つ AISettings カテゴリ。（画面は廃止、2026-12-26 に明記：この設定カテゴリは、今の端末の設定のタブ（FR-024）に無い。削除せず明記して残す）
-- **FR-007**: System Settings カテゴリ（GUI 化）— GUI Settings ウィンドウに System タブを追加し、その内部に Language select（Auto／English／日本語）を提供する。Custom Agents タブと並列のタブ構造を持つ。（2026-05-07 追加）（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
+- **FR-007**: System Settings カテゴリ（GUI 化）— GUI Settings ウィンドウに System タブを追加し、その内部に Language select（Auto／English／日本語）を提供する。Custom Agents タブと並列のタブ構造を持つ。（2026-05-07 追加）（2026-12-31 のオーナー決定で補足：選ぶものに 简体中文（`zh`）を足した）（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-008**: `AISettings` の `default_language()` を `Some("en")` から `Some("auto")` に変更する。（2026-05-07 追加）
-- **FR-009**: `AISettings` に `effective_language(&self) -> &'static str` を追加し、`auto` を OS locale に応じて `"ja"` または `"en"` に解決する。検出失敗時は `"en"` にフォールバックする。`"ja"`／`"en"` の明示値はそのまま返す。未知文字列は `"en"` として扱う。（2026-05-07 追加）（2026-12-31 のオーナー決定で補足：`auto` は、macOS と Windows ではそのパソコンの表示の言語の1番目に合わせ、分からない時に環境変数を見る。Linux は環境変数を見る。画面の言語も同じ値で決める）
-- **FR-010**: Board Reminder hook (`crates/gwt/src/cli/hook/board_reminder/`) は `AISettings::effective_language()` を読み、reminder body の末尾に 1 行 `Use language: <ja|en> for narrative outputs (Board posts and Workspace summaries; gwtd flags / examples stay English).` を追加する。reminder のその他のテンプレート文言は英語のまま維持する。（2026-05-07 追加）（2026-12-31 のオーナー決定で補足：この1行は、人への返事、質問と選ぶもの、報告も、この言語で書くことを含める。人が別の言語を頼んだ時は、それに従う）
+- **FR-009**: `AISettings` に `effective_language(&self) -> &'static str` を追加し、`auto` を OS locale に応じて `"ja"` または `"en"` に解決する。検出失敗時は `"en"` にフォールバックする。`"ja"`／`"en"` の明示値はそのまま返す。未知文字列は `"en"` として扱う。（2026-05-07 追加）（2026-12-31 のオーナー決定で補足：`auto` は、macOS と Windows ではそのパソコンの表示の言語の1番目に合わせ、分からない時に環境変数を見る。Linux は環境変数を見る。画面の言語も同じ値で決める。`zh` を足し、簡体字の中国語は `"zh"`、繁体字の中国語（`Hant`、`TW`、`HK`、`MO`）は `"en"` に解決する）
+- **FR-010**: Board Reminder hook (`crates/gwt/src/cli/hook/board_reminder/`) は `AISettings::effective_language()` を読み、reminder body の末尾に 1 行 `Use language: <ja|en> for narrative outputs (Board posts and Workspace summaries; gwtd flags / examples stay English).` を追加する。reminder のその他のテンプレート文言は英語のまま維持する。（2026-05-07 追加）（2026-12-31 のオーナー決定で補足：この1行は、人への返事、質問と選ぶもの、報告も、この言語で書くことを含める。人が別の言語を頼んだ時は、それに従う。中国語は `zh-Hans` と書く）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B14）
 
@@ -221,7 +221,7 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 - **NF-002**: 設定ファイルの読み書き操作は 50ms 以内に完了する。（測定条件：処理時間計測。原典 NFR-002）
 - **NF-003**: 設定変更は（技術的に可能な限り）アプリケーション再起動なしで反映される。（測定条件：動作確認。原典 NFR-003）
 - **NF-004**: 設定 UI の文言はすべて英語のみとする。（測定条件：文言確認。原典 NFR-004）（2026-12-31 のオーナー決定で置き換え：英語を元の文にし、日本語でも出す。specs/gui/screen-languages.md）
-- **NF-005**: 既存 NF-004（設定 UI の文言は英語のみ）は維持する。System タブの Language select において、選択肢ラベル「日本語」のみは唯一の例外として日本語表記を許容する（Auto／English も併記）。（測定条件：文言確認。原典 NFR-005）
+- **NF-005**: 既存 NF-004（設定 UI の文言は英語のみ）は維持する。System タブの Language select において、選択肢ラベル「日本語」のみは唯一の例外として日本語表記を許容する（Auto／English も併記。2026-12-31 に「简体中文」も足した）。（測定条件：文言確認。原典 NFR-005）
 - **NF-006**: `AISettings::effective_language()` は副作用を持たず、OS locale 検出は同一プロセス内で複数回呼ばれてもキャッシュ可能とする（任意）。（測定条件：実装確認。原典 NFR-006）
 
 ## 依存仕様
@@ -239,6 +239,7 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 
 ## 変更履歴
 
+- v35 r1（2026-12-31、#9859、オーナー決定「中国語も入れて」）：意味変更。言語の設定に 简体中文（`zh`）を足した。FR-007・FR-009・FR-010・NF-005 に補足を書いた。
 - v34 r1（2026-12-31、#9859、オーナー決定）：意味変更。言語の設定を1つにまとめ、画面と PM の返事にも効かせた。対象外・FR-009・FR-010・FR-026・AC-012・NF-004 に置き換えと補足を書いた。
 - v33 r1（2026-12-29、オーナーの発言）：意味変更。Custom Agents と Agent Backends を gwt settings から外し、「ツールとアカウント」へ移した（FR-024）。タブの 2 段目が、折り返しに見えていた。
 - v32 r1（2026-12-30、オーナー決定）：意味変更。AI に任せる範囲のルールの枠を、ずっと続ける指示の上に足した（FR-047、AC-040）。

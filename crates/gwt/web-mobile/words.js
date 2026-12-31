@@ -6,5 +6,9 @@
   try {
     language = localStorage.getItem("language") ?? language;
   } catch {}
-  if (/^ja\b/i.test(language ?? "")) document.write(`<script src="${new URL("words-ja.js", document.currentScript.src)}"></${"script"}>`);
+  const parts = (language ?? "").toLowerCase().split("-");
+  // Only the simplified script, as gwt itself reads the name of a language.
+  const simplified = parts[0] === "zh" && (parts.includes("hans") || !["hant", "tw", "hk", "mo"].some(name => parts.includes(name)));
+  const table = parts[0] === "ja" ? "ja" : simplified ? "zh" : "";
+  if (table) document.write(`<script src="${new URL(`words-${table}.js`, document.currentScript.src)}"></${"script"}>`);
 })();

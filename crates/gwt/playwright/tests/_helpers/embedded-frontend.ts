@@ -263,7 +263,7 @@ function resolveAssetPath(pathname: string): string | null {
     return path.join(WEB_ROOT, "index.html");
   }
   // The words of the language gwt shows; in English there are none.
-  // GWT_SCREEN_LANGUAGE=ja shows every screen of a test in Japanese.
+  // GWT_SCREEN_LANGUAGE=ja (or zh) shows every screen of a test in Japanese.
   if (pathname === "/words.js") {
     const language = process.env.GWT_SCREEN_LANGUAGE;
     return path.join(WEB_ROOT, language ? `words/${path.basename(language)}.js` : "words.js");

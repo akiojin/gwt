@@ -1,4 +1,4 @@
-import { lang, say } from "../../../web/say.js";
+import { lang, locale, say } from "../../../web/say.js";
 
 // What index.html says before any module runs: its English words, and here the
 // same in the language of the page.
@@ -15,7 +15,7 @@ const PAGE = [
 
 export function sayPage(document) {
   if (lang === "en") return;
-  document.documentElement.lang = lang;
+  document.documentElement.lang = locale;
   for (const [selector, name, text] of PAGE) {
     const node = document.querySelector(selector);
     if (node) name === "ariaLabel" ? node.setAttribute("aria-label", text) : node.textContent = text;

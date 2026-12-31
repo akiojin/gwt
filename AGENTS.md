@@ -92,7 +92,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - 完了前にセルフチェックする: 対象 SPEC が最新か / 全テスト通過・lint と型チェック成功か / 未実装・TODO が残っていないか / コミット＆プッシュ済みか / diff は最小で余計なファイルやデバッグ残骸が無いか。
 - カバレッジの gate は 2 本: `gwt-core` と `gwt` は行カバレッジ 90% 以上（`node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope "crates/(gwt-core|gwt)/"`）、残りの domain crates は 80% 以上（`--scope-exclude`）。PR の着地には必須チェック `coverage / Rust Coverage` の成功が必要で、ローカルで workspace 全体 90% を証明する義務はない。**未測定・集計失敗は「未測定（理由）」「集計失敗（理由）」と報告し、「未達」と報告しない。** 報告には対象 SHA・スコープ・除外の有無・covered / total lines・割合・適用閾値を併記する。除外対象の一覧と workflow の仕組みは docs/agent-operations.md を参照。
 - 体感経路の所要時間や外部 API 消費量を減らす改善は、`docs/perf/README.md` の完了条件（改善前後の実測値・バジェット達成・回帰テスト）を満たすまで完了としない。
-- **GUI / フロントエンドに影響する変更では、必ず Headed ブラウザ（実 Chromium）による E2E テストを実施する。** Operator Design System（`crates/gwt/web/styles/tokens.css`）を使い、新規 UI CSS に raw hex / rgb / rgba を直書きしない。Modal 等は共有 primitive と WAI-ARIA dialog 契約を使う。UI のユーザー向け表示は英語の文を元にし、日本語は `crates/gwt/web/words/ja.js` に置く（[画面の言語](specs/gui/screen-languages.md)）。
+- **GUI / フロントエンドに影響する変更では、必ず Headed ブラウザ（実 Chromium）による E2E テストを実施する。** Operator Design System（`crates/gwt/web/styles/tokens.css`）を使い、新規 UI CSS に raw hex / rgb / rgba を直書きしない。Modal 等は共有 primitive と WAI-ARIA dialog 契約を使う。UI のユーザー向け表示は英語の文を元にし、日本語と中国語は `crates/gwt/web/words/` に置く（[画面の言語](specs/gui/screen-languages.md)）。
 
 ## Ready PR Gate
 

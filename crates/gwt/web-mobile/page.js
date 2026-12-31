@@ -13,10 +13,10 @@ import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
 import { Uploads } from "./uploads.js";
-import { lang, say } from "./say.js";
+import { locale, say } from "./say.js";
 
 const root = document.getElementById("page");
-document.documentElement.lang = lang;
+document.documentElement.lang = locale;
 /// The pauses before the second and the third try. Then the person is asked.
 const RETRY_MS = [2_000, 5_000];
 
@@ -304,7 +304,7 @@ function inUse() {
 /// person may be writing on it. An earlier gwt says none.
 function speaks(language) {
   try {
-    if (["en", "ja"].includes(language)) localStorage.setItem("language", language);
+    if (["en", "ja", "zh"].includes(language)) localStorage.setItem("language", language);
   } catch {}
 }
 

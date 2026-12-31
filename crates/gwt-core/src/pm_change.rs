@@ -661,6 +661,7 @@ fn value_words(key: &str, value: &Value, exact: bool) -> String {
             ("hours", "night") => "Only from 23:00 to 6:00".into(),
             ("language", "en") => "English".into(),
             ("language", "ja") => "Japanese".into(),
+            ("language", "zh") => "Simplified Chinese".into(),
             ("language" | "preset", "auto" | "automatic") => "Automatic".into(),
             // As gwt's settings name them.
             ("preset", "gui-responsiveness") => "Prioritize GUI responsiveness".into(),

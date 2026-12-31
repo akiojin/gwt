@@ -1,2 +1,2 @@
-// gwt answers with the words of the language it shows: words/ja.js for Japanese.
+// gwt answers with the words of the language it shows, from words/.
 // English needs none.

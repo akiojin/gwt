@@ -1,5 +1,5 @@
-// SPEC screen-languages: a screen that is shown in Japanese has no English left
-// in it. This reads the sources, so a sentence is missed when it is written and
+// SPEC screen-languages: a screen that is shown in another language has no English
+// left in it. Every table in web/words/ is held to the same rules. This reads the sources, so a sentence is missed when it is written and
 // not when somebody meets it on the screen.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -20,6 +20,7 @@ const wordsIn = language => {
   vm.runInNewContext(read(`web/words/${language}.js`), page);
   return page.gwtWords;
 };
+const LANGUAGES = own("web/words/").map(path => /^web\/words\/(\w+)\.js$/.exec(path)[1]).sort();
 const screens = SCREENS.map(path => ({ path, ...wordsOf(read(path)) }));
 // A sentence may name one value twice.
 const slots = text => [...new Set([...text.matchAll(/\{(\d+)!?\}/g)].map(found => found[1]))].sort().join();
@@ -45,25 +46,43 @@ test("every word of index.html is said again in the language of the page", () =>
   assert.deepEqual([...new Set(found)].filter(text => !said.has(text)), []);
 });
 
-test("every sentence of the screens has its Japanese words", () => {
-  const { lang, words } = wordsIn("ja");
-  assert.equal(lang, "ja");
-  const missing = screens.flatMap(({ path, said }) => said.filter(({ key }) => !Object.hasOwn(words, key)).map(({ key, line }) => `${path}:${line}: ${JSON.stringify(key)}`));
-  assert.deepEqual(missing, [], "Add a line for each to web/words/ja.js.");
-});
+test("gwt is shown in Japanese and in Simplified Chinese", () => assert.deepEqual(LANGUAGES, ["ja", "zh"]));
 
-test("a translation keeps every value of its sentence, and the lines stand in order", () => {
-  const { words } = wordsIn("ja"), keys = Object.keys(words);
-  assert.deepEqual(keys.filter(key => slots(key) !== slots(words[key])), []);
-  assert.deepEqual(keys, [...keys].sort(), "One line for each sentence, in the order of the English one.");
-  assert.deepEqual(keys.filter(key => !words[key].trim()), []);
+for (const language of LANGUAGES) {
+  test(`every sentence of the screens has its words in ${language}`, () => {
+    const { lang, words } = wordsIn(language);
+    assert.equal(lang, language);
+    const missing = screens.flatMap(({ path, said }) => said.filter(({ key }) => !Object.hasOwn(words, key)).map(({ key, line }) => `${path}:${line}: ${JSON.stringify(key)}`));
+    assert.deepEqual(missing, [], `Add a line for each to web/words/${language}.js.`);
+  });
+
+  test(`a translation keeps every value of its sentence, and the lines stand in order, in ${language}`, () => {
+    const table = wordsIn(language);
+    for (const part of [table.words, table.sent]) {
+      const keys = Object.keys(part);
+      assert.deepEqual(keys.filter(key => slots(key) !== slots(part[key])), []);
+      assert.deepEqual(keys, [...keys].sort(), "One line for each sentence, in the order of the English one.");
+      assert.deepEqual(keys.filter(key => !part[key].trim()), []);
+    }
+  });
+}
+
+// What one language has, a person who reads another one misses.
+test("every language has the same sentences", () => {
+  const [first, ...others] = LANGUAGES;
+  for (const part of ["words", "sent"]) {
+    const keys = Object.keys(wordsIn(first)[part]);
+    for (const other of others) {
+      const has = Object.keys(wordsIn(other)[part]);
+      assert.deepEqual(keys.filter(key => !has.includes(key)), [], `Add these to \`${part}\` in web/words/${other}.js.`);
+      assert.deepEqual(has.filter(key => !keys.includes(key)), [], `Add these to \`${part}\` in web/words/${first}.js, or take them out of ${other}.js.`);
+    }
+  }
 });
 
 // A sentence that Rust says in other words now would read in English again.
 test("every sentence that gwt sends is still one that its Rust side has", () => {
-  const { sent } = wordsIn("ja"), keys = Object.keys(sent);
-  assert.deepEqual(keys.filter(key => slots(key) !== slots(sent[key])), []);
-  assert.deepEqual(keys, [...keys].sort());
+  const keys = Object.keys(wordsIn(LANGUAGES[0]).sent);
   const crates = new URL("../", crate);
   const sources = readdirSync(crates).flatMap(name => {
     const folder = new URL(`${name}/src/`, crates);
@@ -90,6 +109,6 @@ test("every sentence that gwt sends is still one that its Rust side has", () => 
     const all = key.split(/\{\d+\}/).flatMap(piece => starts(piece).filter(at => at + LONG <= piece.length).map(at => piece.slice(at, at + LONG)));
     return all.filter(run => !runs.has(run)).length > all.length / 2;
   });
-  assert.deepEqual(gone.filter(key => !PUT_TOGETHER.includes(key)), [], "Change these in the `sent` part of web/words/ja.js to what the Rust side says.");
+  assert.deepEqual(gone.filter(key => !PUT_TOGETHER.includes(key)), [], "Change these in the `sent` part of every file of web/words/ to what the Rust side says.");
   assert.deepEqual(PUT_TOGETHER.filter(key => !keys.includes(key)), []);
 });

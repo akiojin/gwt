@@ -8,7 +8,7 @@ const CRATE = path.join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT ?? path.resolve
 // Where `web-mobile/build.mjs` takes the files that are not the page's own.
 const SHARED: Record<string, string> = {
   "say.js": "web/say.js",
-  "words-ja.js": "web/words/ja.js",
+  "words-ja.js": "web/words/ja.js", "words-zh.js": "web/words/zh.js",
   "vendor/tokens.css": "web/styles/tokens.css",
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",

@@ -192,7 +192,7 @@ struct Computer<'a> {
     screens: &'static [PhoneScreen],
     /// Its PMs take files from a phone.
     pm_files: bool,
-    /// The language it is shown in, `en` or `ja`.
+    /// The language it is shown in, `en`, `ja` or `zh`.
     language: &'static str,
 }
 

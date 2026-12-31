@@ -113,4 +113,4 @@ export function createWords({ lang = "en", words = {}, sent = {} } = {}) {
 
 export const { lang, say, said } = createWords(globalThis.gwtWords);
 /** For `Intl`: how this page writes dates and short numbers. */
-export const locale = lang === "en" ? "en-US" : lang;
+export const locale = { en: "en-US", zh: "zh-CN" }[lang] ?? lang;

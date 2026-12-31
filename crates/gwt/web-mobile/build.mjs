@@ -16,6 +16,7 @@ const OWN = ["page.css", "words.js", "page.js", "link.js", "store.js", "together
 const SHARED = {
   "say.js": path.join(here, "../web/say.js"),
   "words-ja.js": path.join(here, "../web/words/ja.js"),
+  "words-zh.js": path.join(here, "../web/words/zh.js"),
   "vendor/jsQR.js": path.join(here, "vendor/jsQR.js"),
   "vendor/jsQR-LICENSE.txt": path.join(here, "vendor/jsQR-LICENSE.txt"),
   "vendor/xterm.mjs": path.join(here, "../web/vendor/xterm/xterm.mjs"),

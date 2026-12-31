@@ -2597,8 +2597,8 @@ fn embedded_web_shared_bundle_keeps_user_facing_copy_english_only() {
                 && include_str!("../web-react/src/surfaces/ConnectionOverlay.jsx").contains("Reconnecting"),
             "expected shared frontend bundle to keep the browser and native user-facing copy on the English contract",
         );
-    // SPEC-1933 NFR-005 exception: the System Settings > Language select
-    // option label "日本語" is the only approved Japanese string in the
+    // SPEC-1933 NFR-005 exception: the option labels "日本語" and "简体中文" of the
+    // System Settings > Language select are the only approved ones in the
     // embedded bundle. Strip the option text before scanning so the
     // English-only contract still catches every other unintended copy.
     let stripped = html.replace(r#"text: "日本語""#, r#"text: ""#);

@@ -763,7 +763,7 @@ mod tests {
             recent_entries: vec![],
             reminders: RemindersState::default(),
             has_recent_own_status: false,
-            language: "zh".to_string(),
+            language: "fr".to_string(),
             self_workspace_id: None,
         });
         let text = additional_context(&plan.output);

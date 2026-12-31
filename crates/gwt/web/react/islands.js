@@ -290,7 +290,7 @@ function createWords({ lang: lang2 = "en", words = {}, sent = {} } = {}) {
   return { lang: lang2, say: say2, said: said2 };
 }
 const { lang, say, said } = createWords(globalThis.gwtWords);
-const locale = lang === "en" ? "en-US" : lang;
+const locale = { en: "en-US", zh: "zh-CN" }[lang] ?? lang;
 });
 
 define("../web/setup-python.js", (module, require) => {
@@ -2725,7 +2725,7 @@ const PAGE = [
 ];
 function sayPage(document) {
   if (import_say.lang === "en") return;
-  document.documentElement.lang = import_say.lang;
+  document.documentElement.lang = import_say.locale;
   for (const [selector, name, text] of PAGE) {
     const node = document.querySelector(selector);
     if (node) name === "ariaLabel" ? node.setAttribute("aria-label", text) : node.textContent = text;
@@ -17860,7 +17860,7 @@ var import_settings_texts = require("src/surfaces/settings-texts.js");
 var import_say = require("../web/say.js");
 const selectState = (state) => state;
 const FRAME = { frame: true };
-const LANGUAGES = [["auto", import_say.say`Auto`], ["en", "English"], ["ja", "日本語"]];
+const LANGUAGES = [["auto", import_say.say`Auto`], ["en", "English"], ["ja", "日本語"], ["zh", "简体中文"]];
 const THEMES = [["auto", import_say.say`Auto`], ["light", import_say.say`Light`], ["dark", import_say.say`Dark`]];
 const OPEN_SCREENS = [["home", import_say.say`Home`], ["last", import_say.say`The last screen`]];
 const UPDATE_HOURS = [["any", import_say.say`Any time`], ["night", import_say.say`At night only`]];
