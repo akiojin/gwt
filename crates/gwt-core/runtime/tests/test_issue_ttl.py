@@ -904,36 +904,185 @@ class IssueTtlTests(unittest.TestCase):
                 self.assertFalse((db / "repair.json").exists())
                 self.assertTrue(runner._issue_status_v2(args["repo_hash"], db_root=args["db_root"])["healthy"])
 
-    def test_one_build_loads_the_record_pool_once(self):
-        """Chroma loads a store with its first client and drops it with the last,
-        so the clients of one build have to overlap."""
+    @contextlib.contextmanager
+    def _pool_loads(self, db: Path):
+        """Loads of the record pool, and its clients still open.
+
+        Chroma loads a store with its first client and drops it with the last,
+        so clients that overlap share one load."""
         import chromadb
+        pool = runner._chroma_store_path(runner._issue_record_pool(db))
+        live, loads = [], []
+        open_client, close_client = chromadb.PersistentClient, runner._close_chroma_client
+
+        def record_open(path, *open_args, **options):
+            client = open_client(path, *open_args, **options)
+            if path == pool:
+                if not live:
+                    loads.append(path)
+                live.append(client)
+            return client
+
+        def record_close(client):
+            live[:] = [other for other in live if other is not client]
+            close_client(client)
+
+        with (mock.patch.object(chromadb, "PersistentClient", side_effect=record_open),
+              mock.patch.object(runner, "_close_chroma_client", side_effect=record_close)):
+            yield loads, live
+
+    def test_one_search_loads_and_verifies_the_record_pool_once(self):
+        """Issue #8112: a search over Issues and SPECs holds the host-wide lease,
+        and read every record four times from a store it loaded four times."""
+        with self._issue_index() as (cache, args, _):
+            for number in range(1, 13):
+                self._write_cached_issue(cache, number, f"Issue {number}", f"body {number}", [])
+            self._write_cached_issue(cache, 20, "Spec", "<!-- gwt-spec id=x version=1 -->", [])
+            (cache / "20/sections").mkdir()
+            (cache / "20/sections/spec.md").write_text("## Alpha\nrequirements\n## Omega\nmore")
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+            members = len(runner._active_issue_members(db))
+
+            def search(scopes, query="body 7"):
+                return runner.action_search_multi_v2(
+                    args["repo_hash"], None, args["project_root"], query, 5, scopes, db_root=args["db_root"])
+
+            verify = runner._verified_issue_members
+            with (self._pool_loads(db) as (loads, live),
+                  mock.patch.object(runner, "_verified_issue_members", side_effect=verify) as verified):
+                both = search(["issues", "specs"])
+            self.assertTrue(both["ok"], both)
+            self.assertEqual(len(loads), 1)
+            self.assertEqual(live, [])
+            self.assertEqual([len(call.args[1]) for call in verified.call_args_list], [members])
+            self.assertEqual(both["issueResults"], search(["issues"])["issueResults"])
+            self.assertEqual(both["specResults"], search(["specs"])["specResults"])
+
+            # Nothing is kept for the next search: it sees a later publication,
+            # and a record damaged in between.
+            self._write_cached_issue(cache, 7, "Renamed", "body 7", [])
+            self.assertTrue(runner.action_index_issues_v2(**args, mode="incremental")["ok"])
+            self.assertIn("Renamed", [item["title"] for item in search(["issues", "specs"], "Renamed")["issueResults"]])
+            client, collection = runner._open_chroma_collection(runner._issue_record_pool(db), "issues")
+            try:
+                collection.delete(ids=[runner._active_issue_members(db)["7"]])
+            finally:
+                runner._close_chroma_client(client)
+            self.assertEqual(search(["issues", "specs"])["scopes"]["issues"]["state"], "corrupt")
+
+    def test_publication_waits_for_a_search_that_reuses_its_check(self):
+        with self._issue_index() as (cache, args, _):
+            self._write_cached_issue(cache, 1, "First", "body", [])
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
+
+            def publication_would_wait():
+                try:
+                    with runner.acquire_lock(db, exclusive=True, blocking=False):
+                        return False
+                except OSError:
+                    return True
+
+            waits = {}
+            for step in ("_classify_scope_for_search", "_search_scope_collection"):
+                def observed(*a, _step=step, _run=getattr(runner, step), **k):
+                    waits.setdefault(_step, []).append(publication_would_wait())
+                    return _run(*a, **k)
+                self.enterContext(mock.patch.object(runner, step, side_effect=observed))
+            embed = runner.E5EmbeddingFunction.embed_query
+
+            def observed_embed(function, *a, **k):
+                waits.setdefault("model", []).append(publication_would_wait())
+                return embed(function, *a, **k)
+            self.enterContext(mock.patch.object(
+                runner.E5EmbeddingFunction, "embed_query", autospec=True, side_effect=observed_embed))
+            result = runner.action_search_multi_v2(
+                args["repo_hash"], None, args["project_root"], "First", 5, ["issues", "specs"], db_root=args["db_root"])
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(waits, {"model": [False], "_classify_scope_for_search": [True, True],
+                                     "_search_scope_collection": [True, True]})
+            self.assertFalse(publication_would_wait())
+
+    def test_search_without_its_lock_or_with_a_late_loss_reports_only_that_scope(self):
         with self._issue_index() as (cache, args, _):
             for number in range(1, 4):
                 self._write_cached_issue(cache, number, f"Issue {number}", "body", [])
             self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
             db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
-            pool = runner._chroma_store_path(runner._issue_record_pool(db))
-            live, loads = [], []
-            open_client, close_client = chromadb.PersistentClient, runner._close_chroma_client
 
-            def record_open(path, *open_args, **options):
-                client = open_client(path, *open_args, **options)
-                if path == pool:
-                    if not live:
-                        loads.append(path)
-                    live.append(client)
-                return client
+            def search():
+                return runner.action_search_multi_v2(
+                    args["repo_hash"], None, args["project_root"], "Issue", 10, ["issues"], db_root=args["db_root"])
 
-            def record_close(client):
-                live[:] = [other for other in live if other is not client]
-                close_client(client)
+            for error in (PermissionError("no lock"), RuntimeError("not an OSError")):
+                with mock.patch.object(runner, "_issue_generation_held", side_effect=error):
+                    self.assertEqual(len(search()["issueResults"]), 3)
 
+            # What the first step proved serves only the same members of the same index.
+            members = runner._active_issue_members(db)
+            fewer = dict(list(members.items())[:1])
+            with runner._issue_generation_held(db), \
+                    mock.patch.object(runner, "_verified_issue_members", side_effect=lambda _, asked: dict(asked)) as verify:
+                for path, asked in ((db, members), (db, members), (db, fewer), (db.parent / "other", fewer)):
+                    self.assertEqual(runner._verified_active_issue_members(path, None, asked), asked)
+                self.assertEqual(verify.call_count, 3)
+                with mock.patch.object(runner, "acquire_lock") as lock:
+                    runner._scope_read_lock(db)
+                    lock.assert_not_called()
+                    runner._scope_read_lock(db.parent / "other")
+                    lock.assert_called_once()
+
+            # An index that waits for an explicit repair says so without a model.
+            repair = db / "repair.json"
+            repair.write_text(json.dumps({"schema_version": 1, "failures": 1}))
+            self.assertFalse(runner._issue_generation_can_be_held(db))
+            repair.unlink()
+            self.assertTrue(runner._issue_generation_can_be_held(db))
+
+            with mock.patch.object(runner.E5EmbeddingFunction, "embed_query", side_effect=RuntimeError("no model")) as embed:
+                self.assertEqual(search()["error_code"], "SEARCH_FAILED")
+                self.assertEqual(embed.call_count, 1)
+                (db / "cancel-requested").touch()
+                embed.reset_mock()
+                cancelled = search()
+                self.assertTrue(cancelled["ok"], cancelled)
+                self.assertEqual(cancelled["scopes"]["issues"], {"state": "corrupt", "reason": "cancelled"})
+                embed.assert_not_called()
+                (db / "cancel-requested").unlink()
+
+            query = runner._search_scope_collection
+
+            def lose_a_record(*a, **k):
+                client, collection = runner._open_chroma_collection(runner._issue_record_pool(db), "issues")
+                try:
+                    collection.delete(ids=[runner._active_issue_members(db)["1"]])
+                finally:
+                    runner._close_chroma_client(client)
+                return query(*a, **k)
+
+            with mock.patch.object(runner, "_search_scope_collection", side_effect=lose_a_record):
+                result = search()
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["scopes"]["issues"]["state"], "corrupt")
+            with mock.patch.object(runner.E5EmbeddingFunction, "embed_query", side_effect=RuntimeError("no model")):
+                broken = search()
+            self.assertTrue(broken["ok"], broken)
+            self.assertEqual(broken["scopes"]["issues"]["state"], "corrupt")
+            import shutil
+            shutil.rmtree(db)
+            self.assertEqual(search()["scopes"]["issues"]["state"], "missing")
+            self.assertFalse(db.exists(), "a search creates no folder")
+
+    def test_one_build_loads_the_record_pool_once(self):
+        with self._issue_index() as (cache, args, _):
+            for number in range(1, 4):
+                self._write_cached_issue(cache, number, f"Issue {number}", "body", [])
+            self.assertTrue(runner.action_index_issues_v2(**args)["ok"])
+            db = runner.resolve_db_path(args["repo_hash"], None, "issues", args["db_root"])
             for title, unchanged in (("Changed", None), ("Changed", True)):
                 self._write_cached_issue(cache, 1, title, "body", [])
-                loads.clear()
-                with (mock.patch.object(chromadb, "PersistentClient", side_effect=record_open),
-                      mock.patch.object(runner, "_close_chroma_client", side_effect=record_close)):
+                with self._pool_loads(db) as (loads, live):
                     result = runner.action_index_issues_v2(**args, mode="incremental")
                 self.assertTrue(result["ok"], result)
                 self.assertEqual(result.get("unchanged"), unchanged)
