@@ -2951,9 +2951,15 @@ mod tests {
             super::AgentErrorDetailKind::RecognizedActionable
         ));
         assert!(context.promote(&approval, Some("codex"), None).is_none());
-        let quota = "Claude usage limit reached. Your limit will reset at 3pm.";
+        // The CLI prints the time of this computer, wherever that is.
+        let reset = (now + time::Duration::hours(3)).local_datetime();
+        let quota = format!(
+            "Claude usage limit reached. Your limit will reset at {}:{:02}.",
+            reset.hour(),
+            reset.minute()
+        );
         let screen = format!("{}\n{quota}", super::EXACT_RESUME_FAILURE_SIGNATURE);
-        let released = gwt_core::usage::detect_provider_limit_notice(quota, now)
+        let released = gwt_core::usage::detect_provider_limit_notice(&quota, now)
             .expect("existing relative reset fixture");
         assert!(context.promote(&screen, Some("claude"), None).is_none());
         assert!(context.promote(&screen, Some("codex"), None).is_some());
@@ -3015,7 +3021,8 @@ mod tests {
         use super::{classify_exit, ExitPolicyInput, RuntimePolicyState};
         let now =
             gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-08-22T09:00:00Z").unwrap();
-        let screen="■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage\n  to purchase more credits or try again at Aug 22nd, 2026 12:46 PM.";
+        // The next day is still ahead in every time zone.
+        let screen="■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage\n  to purchase more credits or try again at Aug 23rd, 2026 12:46 PM.";
         let notice = gwt_core::usage::detect_provider_limit_notice(screen, now)
             .expect("existing provider quota fixture");
         let input = || ExitPolicyInput {
