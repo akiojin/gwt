@@ -402,7 +402,6 @@ pub const TABLE: &[HostOperation] = &[
             "terminal_shell",
             "projects_folder",
             "open_screen",
-            "screen_language",
             "measurement_enabled",
             "measurement_retention_days",
             "worker_count",

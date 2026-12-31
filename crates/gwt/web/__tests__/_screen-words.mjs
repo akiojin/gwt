@@ -66,7 +66,7 @@ export function wordsOf(source, tree = parseScreen(source)) {
     if (node.type === "JSXAttribute") {
       const name = nameOf(node.name);
       if (node.value?.type === "Literal") {
-        if (SHOWN_ATTRIBUTES.test(name) && !(name === "name" && !sentenceLike(node.value.value))) add(node.value, node.value.value, "attribute");
+        if (SHOWN_ATTRIBUTES.test(name) && !/^[a-z]+(?:-[a-z]+)+$|^\w+:\/\//.test(node.value.value) && !(name === "name" && !sentenceLike(node.value.value))) add(node.value, node.value.value, "attribute");
       } else if (!/^(?:data-|on[A-Z]|class|key$|id$|href$|htmlFor$|aria-(?:labelledby|describedby|controls))/.test(name)) visit(node.value, node, [node, ...up]);
       return;
     }

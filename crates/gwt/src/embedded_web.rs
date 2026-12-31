@@ -359,21 +359,20 @@ pub struct StaticAsset {
 const WORDS_ROUTE: &str = "/words.js";
 const ENGLISH_WORDS: &str = include_str!("../web/words.js");
 
-/// The words of gwt's own screens in one language.
-fn words_in(language: gwt_config::ScreenLanguage) -> &'static str {
-    use gwt_config::ScreenLanguage as Language;
+/// The words of gwt's own screens in one language, `en` or `ja`.
+fn words_in(language: &str) -> &'static str {
     match language {
-        Language::English => ENGLISH_WORDS,
-        Language::Japanese => include_str!("../web/words/ja.js"),
-        Language::SimplifiedChinese => include_str!("../web/words/zh-Hans.js"),
+        "ja" => include_str!("../web/words/ja.js"),
+        _ => ENGLISH_WORDS,
     }
 }
 
-/// Read with each page: a new choice shows once the page is loaded again.
-fn language_now() -> gwt_config::ScreenLanguage {
+/// The one language of the screens and of what the agents write (`[ai].language`).
+/// It is read with each page: a new choice shows once the page is loaded again.
+fn language_now() -> &'static str {
     gwt_config::Settings::load()
-        .map(|settings| settings.shown_language())
-        .unwrap_or_default()
+        .map(|settings| settings.ai.effective_language())
+        .unwrap_or("en")
 }
 
 /// Non-root-module asset manifest: entrypoints, vendor JS/CSS, stylesheets,
@@ -392,7 +391,7 @@ pub const STATIC_ASSETS: &[StaticAsset] = &[
         body: AssetBody::Text(include_str!("../web/app.js")),
     },
     // SPEC screen-languages: read before every module. What is served is
-    // `words_now`; this is the English page's, which needs no words.
+    // `words_in` the chosen one; this is the English page's, which needs no words.
     StaticAsset {
         route: WORDS_ROUTE,
         content_type: JS_CONTENT_TYPE,
@@ -656,7 +655,7 @@ pub fn project_not_found_response() -> Response {
 /// once for each language. Fonts and pictures stay here: a phone has its own
 /// fonts.
 pub fn screen_files() -> std::io::Result<Arc<gwt::mobile_screen::ScreenFiles>> {
-    type Packed = HashMap<gwt_config::ScreenLanguage, Arc<gwt::mobile_screen::ScreenFiles>>;
+    type Packed = HashMap<&'static str, Arc<gwt::mobile_screen::ScreenFiles>>;
     static FILES: OnceLock<Mutex<Packed>> = OnceLock::new();
     let language = language_now();
     let mut packed = FILES

@@ -47,7 +47,7 @@ test("every machine setting has one place", () => {
   surface.applySystemSettingsEvent({ kind: "system_settings", agent_resource: { preset: "custom" } });
   show(body);
   const titles = id => rowTitles(panel(body, id));
-  assert.deepEqual(titles("general"), ["Theme", "Language agents write in", "When gwt opens", "Terminal shell", "Settings folder",
+  assert.deepEqual(titles("general"), ["Theme", "Language", "When gwt opens", "Terminal shell", "Settings folder",
     "Update automatically", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools", "Node.js", "Docker"]);
   assert.deepEqual(titles("pm"), []);
   assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Folders of finished tasks", "Let tasks give way to your own work", "How tasks share this computer", "Priority of a task",
@@ -74,7 +74,7 @@ test("the output language is one of three, and saves on its own", () => {
   show(body);
   assert.deepEqual([...system(body, "language").querySelectorAll("option")].map(option => [option.getAttribute("value"), option.textContent]),
     // SPEC-1933 NFR-005: the one approved exception to the English-only UI rule.
-    [["auto", "Auto (OS locale)"], ["en", "English"], ["ja", "日本語"]]);
+    [["auto", "Auto"], ["en", "English"], ["ja", "日本語"]]);
   choose(system(body, "language"), "ja");
   assert.deepEqual(sent.at(-1), { kind: "update_system_settings", language: "ja" });
   assert.equal(saveStatus(body), "Saving…");
@@ -113,6 +113,24 @@ test("a refused save goes back to the saved values and says why", () => {
   assert.equal(chosen(system(body, "language")), "ja");
   surface.applySystemSettingsEvent({ kind: "system_settings_error", message: "Disk full" });
   assert.deepEqual([chosen(system(body, "language")), system(body, "agent-build-jobs").value, saveStatus(body)], ["en", "2", "Disk full"]);
+});
+
+test("a new language reads the page anew once it is saved, and only the page that asked", () => {
+  let read = 0;
+  const { surface, show, body, sent } = createSettings({ reload: () => { read += 1; } });
+  show(body);
+  surface.applySystemSettingsEvent({ kind: "system_settings", language: "auto" });
+  surface.applySystemSettingsEvent({ kind: "system_settings_updated", language: "ja" });
+  assert.equal(read, 0, "another page chose it");
+  choose(system(body, "language"), "en");
+  assert.deepEqual(sent.at(-1), { kind: "update_system_settings", language: "en" });
+  surface.applySystemSettingsEvent({ kind: "system_settings_error", message: "Disk full" });
+  assert.equal(read, 0);
+  choose(system(body, "language"), "en");
+  assert.equal(read, 0, "it is not saved yet");
+  surface.applySystemSettingsEvent({ kind: "system_settings_updated", language: "en" });
+  surface.applySystemSettingsEvent({ kind: "system_settings_updated", language: "en" });
+  assert.equal(read, 1);
 });
 
 test("a saved message leaves with the tab it belongs to and an error stays", () => {

@@ -1375,16 +1375,16 @@ export function createKnowledgeKanbanSurface({
         : say`Issue #${other.issue_number} is in the queue of ${other.machine}.`;
 
       function applySchedulerQueueResult(event) {
-        const done = { push: tasks => say`${tasks}: added to the queue.`, remove: tasks => say`${tasks}: removed from the queue.`,
-          move: tasks => say`${tasks}: queue order updated.`, adopt: () => say`The tasks are in this computer's queue now.` }[event.operation];
-        if (!done) return;
         const issues = (event.issue_numbers || []).map(number => say`Task #${number}`).join(", ");
+        const done = { push: say`${issues}: added to the queue.`, remove: say`${issues}: removed from the queue.`,
+          move: say`${issues}: queue order updated.`, adopt: say`The tasks are in this computer's queue now.` }[event.operation];
+        if (!done) return;
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (state.kind !== "issue") continue;
           // FR-256: another computer has these. Only a queue gives way, not work.
           const held = event.held || [];
           state.queueFeedback = held.length ? [say`Not added.`, ...held.map(heldElsewhereText)].join(" ")
-            : !event.error ? done(issues) : event.operation === "adopt" ? said(event.error) : `${issues}: ${said(event.error)}`;
+            : !event.error ? done : event.operation === "adopt" ? said(event.error) : `${issues}: ${said(event.error)}`;
           // An adopted queue names no task; it was asked for on the one in view.
           state.queueFeedbackFor = event.issue_numbers?.length ? event.issue_numbers : [state.selectedNumber];
           state.queueAdded = event.operation === "push" && !event.error && !held.length

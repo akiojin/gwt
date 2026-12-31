@@ -37,7 +37,7 @@ function Look({ copy, name }) {
     <section className="gwt-ghapp__look">
       <h3>{copy.title}</h3>
       <figure>
-        <figcaption><b>{name}</b><span>"bot"</span></figcaption>
+        <figcaption><b>{name}</b><span>bot</span></figcaption>
         <p>{copy.sample}</p>
         <p className="gwt-ghapp__note">— {copy.signed}</p>
       </figure>

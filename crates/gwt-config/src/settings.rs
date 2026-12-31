@@ -429,10 +429,6 @@ pub struct Settings {
     pub pm_audit: bool,
     /// What gwt shows when it is opened.
     pub open_screen: OpenScreen,
-    /// The language of gwt's own screens: `en`, `ja` or `zh-Hans`. None, and a
-    /// value this version does not know, follow this computer.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub screen_language: Option<String>,
     /// Branches that cannot be deleted.
     pub protected_branches: Vec<String>,
     /// Default base branch for new worktrees.
@@ -509,7 +505,6 @@ impl Default for Settings {
             daily_tokens_millions: None,
             pm_audit: true,
             open_screen: OpenScreen::Home,
-            screen_language: None,
             protected_branches: vec![
                 "main".to_string(),
                 "master".to_string(),
@@ -570,15 +565,6 @@ impl Settings {
         };
 
         Self::load_from_path(&path)
-    }
-
-    /// The language gwt's own screens, menus and notifications are shown in.
-    /// Without a choice that is English until every screen has its words.
-    pub fn shown_language(&self) -> crate::ScreenLanguage {
-        self.screen_language
-            .as_deref()
-            .and_then(crate::ScreenLanguage::from_tag)
-            .unwrap_or_default()
     }
 
     /// Load settings from an explicit path.

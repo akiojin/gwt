@@ -300,6 +300,14 @@ function inUse() {
   }
 }
 
+/// The language of the computer, from the next time this page opens: now the
+/// person may be writing on it. An earlier gwt says none.
+function speaks(language) {
+  try {
+    if (["en", "ja"].includes(language)) localStorage.setItem("language", language);
+  } catch {}
+}
+
 /// Stay on this screen, whatever the person does in other apps meanwhile.
 function hold() {
   stop();
@@ -1112,6 +1120,7 @@ function follow(link, connection, quiet = false) {
       const os = Object.hasOwn(SYSTEMS, event.os) ? event.os : undefined;
       // An earlier gwt, also one that was put back, cannot be asked for less.
       const quiet = event.quiet === true || undefined;
+      speaks(event.language);
       link.pcScreens = Array.isArray(event.screens) ? event.screens.filter(({ id, name }) => typeof id === "string" && ["string", "undefined"].includes(typeof name)) : null;
       project.offer(link.pcScreens?.filter(({ name }) => name) ?? [], event.pm_files === true);
       link.uploads.takes(event.pm_files === true);

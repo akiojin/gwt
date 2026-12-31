@@ -11,7 +11,7 @@ import { say, said } from "../../../web/say.js";
 
 const selectState = state => state;
 const FRAME = { frame: true };
-const LANGUAGES = [["auto", say`Auto (OS locale)`], ["en", "English"], ["ja", "日本語"]];
+const LANGUAGES = [["auto", say`Auto`], ["en", "English"], ["ja", "日本語"]];
 const THEMES = [["auto", say`Auto`], ["light", say`Light`], ["dark", say`Dark`]];
 const OPEN_SCREENS = [["home", say`Home`], ["last", say`The last screen`]];
 const UPDATE_HOURS = [["any", say`Any time`], ["night", say`At night only`]];
@@ -67,8 +67,8 @@ function UpdateCheck({ store }) {
 
 function Language({ id, store, onChoose }) {
   const { language } = useStoreSelector(store, selectState);
-  return <SettingsRow title={say`Language agents write in`} labelFor={id}
-    help={say`Agents write their summaries and their messages to each other in it.`}>
+  return <SettingsRow title={say`Language`} labelFor={id}
+    help={say`gwt's screens, the PM's replies and what the agents write. Auto follows this computer.`}>
     <SettingsSelect id={id} value={language || "auto"} choices={LANGUAGES} onChoose={onChoose} />
   </SettingsRow>;
 }

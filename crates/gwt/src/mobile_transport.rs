@@ -192,6 +192,8 @@ struct Computer<'a> {
     screens: &'static [PhoneScreen],
     /// Its PMs take files from a phone.
     pm_files: bool,
+    /// The language it is shown in, `en` or `ja`.
+    language: &'static str,
 }
 
 #[derive(Serialize)]
@@ -774,6 +776,9 @@ impl MobileReadPump {
             quiet: true,
             screens: &SCREENS,
             pm_files: true,
+            language: gwt_config::Settings::load()
+                .map(|settings| settings.ai.effective_language())
+                .unwrap_or("en"),
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {

@@ -7414,7 +7414,7 @@ function Look({ copy, name }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("figure", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("figcaption", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: name }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: '"bot"' })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "bot" })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: copy.sample }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-ghapp__note", children: [
@@ -17816,7 +17816,7 @@ var import_settings_texts = require("src/surfaces/settings-texts.js");
 var import_say = require("../web/say.js");
 const selectState = (state) => state;
 const FRAME = { frame: true };
-const LANGUAGES = [["auto", import_say.say`Auto (OS locale)`], ["en", "English"], ["ja", "日本語"]];
+const LANGUAGES = [["auto", import_say.say`Auto`], ["en", "English"], ["ja", "日本語"]];
 const THEMES = [["auto", import_say.say`Auto`], ["light", import_say.say`Light`], ["dark", import_say.say`Dark`]];
 const OPEN_SCREENS = [["home", import_say.say`Home`], ["last", import_say.say`The last screen`]];
 const UPDATE_HOURS = [["any", import_say.say`Any time`], ["night", import_say.say`At night only`]];
@@ -17866,9 +17866,9 @@ function Language({ id, store, onChoose }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
     import_SettingsRow.SettingsRow,
     {
-      title: import_say.say`Language agents write in`,
+      title: import_say.say`Language`,
       labelFor: id,
-      help: import_say.say`Agents write their summaries and their messages to each other in it.`,
+      help: import_say.say`gwt's screens, the PM's replies and what the agents write. Auto follows this computer.`,
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSelect, { id, value: language || "auto", choices: LANGUAGES, onChoose })
     }
   );
