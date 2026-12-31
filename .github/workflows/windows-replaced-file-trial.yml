@@ -1,0 +1,49 @@
+# Trial only; never merged.
+name: Windows trial of a replaced file (never merged)
+on:
+  push:
+    branches: [ci/live-checks/windows-replaced-file]
+permissions:
+  contents: read
+jobs:
+  trial:
+    name: trial-${{ matrix.what }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - what: before
+            ref: 1fbb30e99662859def22e4b8a62406b952dd6aa9
+          - what: after
+            ref: d16992277837a1b68119284af7d722b17bf8b5d4
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          shared-key: windows-workspace
+        continue-on-error: true
+      - name: Build
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test --no-run -p gwt-config -p gwt-skills
+      - name: Tests of the guard
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: "cargo test -p gwt-config --lib home::"
+      - name: The test that failed, sixty times
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          failed=0
+          for time in $(seq 1 60); do
+            cargo test -q -p gwt-skills --lib concurrent_registrations_keep_every_worktree_entry > out.txt 2>&1 || { failed=$((failed+1)); grep -A1 "panicked at" out.txt | head -4; }
+          done
+          echo "failed $failed of 60"
+          [ "$failed" = 0 ]
