@@ -184,7 +184,8 @@ setInterval(lookAfter, LOOK_MS).unref?.();
 /// the others: with many of them a slow network never gets through it all.
 function watch(link) {
   const { connection, project, view } = link;
-  if (!connection) return;
+  // One that is only asked what waits on the person sends no terminal at all.
+  if (!connection || link.isQuiet) return;
   const window = view && project.node.dataset.screen === "terminal" ? view.shown : null;
   if (link.watched === window) return;
   link.watched = window;
@@ -1011,6 +1012,7 @@ function present(link, connection, TerminalScreen) {
   attempt = null;
   remember(link, { lastUsedAt: Date.now() });
   if (link.connection === connection) {
+    link.isQuiet = false;
     watch(link);
     connection.send({ type: "terminals", on: true });
   }
@@ -1209,7 +1211,8 @@ function follow(link, connection, quiet = false) {
   connection.start();
   // Before the project is opened, which would bring all of them.
   link.watched = undefined;
-  if (!quiet) watch(link);
+  link.isQuiet = quiet;
+  watch(link);
   if (quiet) {
     project.briefly(true);
     connection.send({ type: "terminals", on: false });

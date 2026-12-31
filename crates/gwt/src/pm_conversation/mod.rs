@@ -478,7 +478,16 @@ impl PmConversationReader {
         session: &Session,
         before: Option<&str>,
     ) -> HomeConversationPage {
-        self.read_page(session, 50, before)
+        let mut page = self.read_page(session, 50, before);
+        // The person reads what they wrote, not how the tool wrapped it. Every
+        // other reader compares it with what a hook was given.
+        let messages = page.latest.messages.iter_mut();
+        for message in messages.chain(&mut page.older_messages) {
+            if message.role == PmConversationRole::User {
+                message.text = as_written(std::mem::take(&mut message.text));
+            }
+        }
+        page
     }
 
     fn read_page(
@@ -863,6 +872,15 @@ fn scan_records(
         }
     }
     Ok(complete_bytes)
+}
+
+/// A message without the marks that Claude Code puts round a pasted one.
+pub(crate) fn as_written(text: String) -> String {
+    let plain = crate::overall_pm::conversation::unwrapped(&text);
+    if plain == text {
+        return text;
+    }
+    plain.trim().to_owned()
 }
 
 pub(crate) fn internal_prompt(text: &str) -> bool {

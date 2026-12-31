@@ -13,7 +13,7 @@ use std::{
 use gwt_core::{hidden_text::without_hidden, timestamp::UtcTimestamp};
 use serde::Serialize;
 
-use crate::pm_conversation::{PmConversationMessage, PmConversationRole};
+use crate::pm_conversation::{as_written, PmConversationMessage, PmConversationRole};
 
 /// Words to one PM that are remembered.
 const KEPT: usize = 100;
@@ -294,7 +294,7 @@ impl PmWords {
                     let at = at.and_then(UtcTimestamp::parse_rfc3339);
                     // The same words can stand in there from before.
                     at.is_none_or(|at| at.timestamp() >= words.at.timestamp())
-                        && holds(&message.text, &text)
+                        && holds(&as_written(message.text.clone()), &text)
                 };
                 if let Some(index) = found.iter().position(|said| is_it(said, same_words)) {
                     words.place = Place::Read(found.remove(index).id.clone());
@@ -433,6 +433,16 @@ mod tests {
         // It is still known when its message is far above.
         words.read_in("s1", [&said("m9", "How far?", "50")]);
         assert_eq!(words.names().len(), 2);
+    }
+
+    #[test]
+    fn a_long_message_that_the_tool_wrapped_is_read() {
+        let mut words = PmWords::default();
+        words.begin(Some("a"), by(1), Some("s1"), "First\n\nSecond\r", at("10"));
+        words.arrived("phone", 1);
+        let pasted = "<pasted_content id=\"c676\">\nFirst\n\nSecond\n</pasted_content id=\"c676\">";
+        words.read_in("s1", [&said("m1", pasted, "12")]);
+        assert_eq!(words.names(), [("m1".into(), "a".into())].into());
     }
 
     #[test]
