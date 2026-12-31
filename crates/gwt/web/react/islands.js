@@ -1092,33 +1092,73 @@ function Pictures({ pictures }) {
 }
 });
 
-define("src/components/ProgressRing.jsx", (module, require) => {
-var ProgressRing_exports = {};
-__export(ProgressRing_exports, {
-  ProgressRing: () => ProgressRing
+define("src/components/Pixel.jsx", (module, require) => {
+var Pixel_exports = {};
+__export(Pixel_exports, {
+  Cells: () => Cells,
+  PixelMark: () => PixelMark,
+  PixelText: () => PixelText,
+  hasMark: () => hasMark
 });
-module.exports = __toCommonJS(ProgressRing_exports);
+module.exports = __toCommonJS(Pixel_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-var import_useShownChange = require("src/hosts/useShownChange.js");
-const R = 7, AROUND = 2 * Math.PI * R;
-function ProgressRing({ percent, className = "", ...rest }) {
-  const done = Math.max(0, Math.min(100, percent || 0));
-  const moves = (0, import_useShownChange.useShownChange)(done);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `progress-ring ${className}`.trim(), "data-done": done === 100 || void 0, "data-at-once": !moves || void 0, ...rest.role ? rest : { "aria-hidden": true, ...rest }, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", { viewBox: "0 0 18 18", "aria-hidden": "true", focusable: "false", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { className: "progress-ring__track", cx: "9", cy: "9", r: R }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      "circle",
-      {
-        className: "progress-ring__fill",
-        cx: "9",
-        cy: "9",
-        r: R,
-        "data-empty": done === 0 || void 0,
-        style: { strokeDasharray: AROUND, strokeDashoffset: AROUND * (1 - done / 100) }
-      }
-    )
-  ] }) });
+const GLYPHS = {
+  0: "01110 10001 10011 10101 11001 10001 01110",
+  1: "00100 01100 00100 00100 00100 00100 01110",
+  2: "01110 10001 00001 00110 01000 10000 11111",
+  3: "11110 00001 00001 01110 00001 00001 11110",
+  4: "00010 00110 01010 10010 11111 00010 00010",
+  5: "11111 10000 11110 00001 00001 10001 01110",
+  6: "01110 10000 10000 11110 10001 10001 01110",
+  7: "11111 00001 00010 00100 01000 01000 01000",
+  8: "01110 10001 10001 01110 10001 10001 01110",
+  9: "01110 10001 10001 01111 00001 00001 01110",
+  "%": "11001 11010 00010 00100 01000 01011 10011",
+  "/": "00001 00001 00010 00100 01000 10000 10000",
+  G: "01110 10001 10000 10111 10001 10001 01111",
+  W: "10001 10001 10001 10101 10101 11011 10001",
+  T: "11111 00100 00100 00100 00100 00100 00100",
+  H: "10001 10001 10001 11111 10001 10001 10001",
+  O: "01110 10001 10001 10001 10001 10001 01110",
+  M: "10001 11011 10101 10101 10001 10001 10001",
+  g: "00000 01111 10001 10001 01111 00001 01110",
+  w: "00000 10001 10001 10101 10101 01010 00000",
+  t: "0100 1111 0100 0100 0101 0010 0000",
+  E: "11111 10000 10000 11110 10000 10000 11111",
+  " ": "000 000 000 000 000 000 000"
+};
+const cellsOf = (rows) => rows.flatMap((row, y) => [...row].flatMap((dot, x) => dot === "1" ? [`M${x} ${y}h1v1h-1z`] : [])).join("");
+function PixelText({ children, dot = 2 }) {
+  const text = String(children);
+  let width = 0;
+  const parts = [...text].map((letter, index) => {
+    const rows = (GLYPHS[letter] ?? GLYPHS[letter.toUpperCase()] ?? GLYPHS[" "]).split(" "), at = width;
+    width += rows[0].length + 1;
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: cellsOf(rows), transform: `translate(${at} 0)` }, index);
+  });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "px-text", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { viewBox: `0 0 ${width - 1} 7`, width: (width - 1) * dot, height: 7 * dot, shapeRendering: "crispEdges", "aria-hidden": "true", children: parts }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "px-text__said", children })
+  ] });
 }
+const COUNTED = 12, PARTS = 10;
+function Cells({ full, of, severity }) {
+  const many = of > COUNTED, cells = many ? PARTS : of;
+  const filled = !many ? full : full >= of ? PARTS : Math.min(PARTS - 1, Math.ceil(full / of * PARTS));
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "cells", "data-severity": severity, "aria-hidden": "true", children: Array.from({ length: cells }, (_, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { "data-full": index < filled || void 0 }, index)) });
+}
+const MARKS = {
+  waiting: "11111111 11100111 11100111 11111111 11100111 11111111 00011000 00011000",
+  error: "11000011 11100111 01111110 00111100 00111100 01111110 11100111 11000011",
+  running: "00011000 00111100 01111000 11110000 11011000 00001100 00000110 00000011",
+  stopped: "00000000 11111111 10110111 11101101 11111111 01000010 01000010 11100111",
+  queued: "00011000 00111100 00111100 00011000 01100110 11111111 11111111 01100110",
+  idle: "11000011 10000001 00000000 00000000 00000000 00000000 10000001 11000011",
+  checking: "00111000 01000100 10000010 10000010 01000100 00111110 00000111 00000011",
+  done: "00011000 00111100 01111110 11111111 01111110 01100110 01100110 01100110"
+};
+const hasMark = (state) => Object.hasOwn(MARKS, state ?? "");
+const PixelMark = ({ state, ref }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "px-mark", ref, viewBox: "0 0 8 8", shapeRendering: "crispEdges", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: cellsOf(MARKS[state].split(" ")) }) });
 });
 
 define("src/components/ProjectIcon.jsx", (module, require) => {
@@ -1441,37 +1481,9 @@ __export(TaskMark_exports, {
 module.exports = __toCommonJS(TaskMark_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
+var import_Pixel = require("src/components/Pixel.jsx");
 var import_motion = require("src/hosts/motion.js");
 var import_useTurningMark = require("src/hosts/useTurningMark.js");
-const SHAPES = {
-  waiting: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "8", cy: "8", r: "6" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5.4 8h5.2" })
-  ] }),
-  error: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { className: "task-mark__solid", cx: "8", cy: "8", r: "6.8" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { className: "task-mark__cut", d: "M5.8 5.8l4.4 4.4m0-4.4l-4.4 4.4" })
-  ] }),
-  running: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { className: "task-mark__track", cx: "8", cy: "8", r: "6" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M8 2a6 6 0 1 1-6 6" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { className: "task-mark__solid", d: "M8 4.1a3.9 3.9 0 0 1 0 7.8z" })
-  ] }),
-  stopped: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "8", cy: "8", r: "6" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M6.6 5.8v4.4M9.4 5.8v4.4" })
-  ] }),
-  queued: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "8", cy: "8", r: "6", strokeDasharray: "2.4 2.3" }),
-  idle: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "8", cy: "8", r: "6", strokeDasharray: "2.4 2.3" }),
-  checking: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { cx: "8", cy: "8", r: "6" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5.3 8.2l1.8 1.8 3.6-3.9" })
-  ] }),
-  done: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", { className: "task-mark__solid", cx: "8", cy: "8", r: "6.8" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { className: "task-mark__cut", d: "M5.1 8.2l2 2 3.8-4.1" })
-  ] })
-};
 function TaskMark({ state, label, still = false }) {
   const mark = (0, import_useTurningMark.useTurningMark)(state === "running" && !still);
   const element = (0, import_react.useRef)(null), last = (0, import_react.useRef)(state);
@@ -1479,9 +1491,9 @@ function TaskMark({ state, label, still = false }) {
     if (last.current !== state && element.current) (0, import_motion.pop)(element.current);
     last.current = state;
   }, [state]);
-  if (!SHAPES[state]) return null;
+  if (!(0, import_Pixel.hasMark)(state)) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-mark", "data-state": state, title: label, ref: element, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { ref: mark, viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: SHAPES[state] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.PixelMark, { state, ref: mark }),
     label ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-mark__label", children: label }) : null
   ] });
 }
@@ -3362,21 +3374,6 @@ function useSheet(element, open) {
 }
 });
 
-define("src/hosts/useShownChange.js", (module, require) => {
-var useShownChange_exports = {};
-__export(useShownChange_exports, {
-  useShownChange: () => useShownChange
-});
-module.exports = __toCommonJS(useShownChange_exports);
-var import_react = require("react");
-var import_motion = require("src/hosts/motion.js");
-function useShownChange(value) {
-  const [kept, setKept] = (0, import_react.useState)({ value, moves: true });
-  if (kept.value !== value) setKept({ value, moves: (0, import_motion.mayShowChange)(globalThis.window) });
-  return kept.moves;
-}
-});
-
 define("src/hosts/useSlidingMark.js", (module, require) => {
 var useSlidingMark_exports = {};
 __export(useSlidingMark_exports, {
@@ -5116,6 +5113,7 @@ module.exports = __toCommonJS(AppChrome_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_react_dom = require("react-dom");
+var import_Pixel = require("src/components/Pixel.jsx");
 var import_MovingRows = require("src/components/MovingRows.jsx");
 var import_ProjectIcon = require("src/components/ProjectIcon.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
@@ -5321,8 +5319,7 @@ function AppHeaderNav({ store, side, onChoose, onFollow, hosts: { head, main, ..
 }
 function SideHead({ model }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-side__logo", "aria-hidden": "true", children: "g" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__brand", children: model.brand }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__brand", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.PixelText, { children: model.brand }) }),
     model.device ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__device", title: "This computer", children: model.device }) : null
   ] });
 }
@@ -14822,7 +14819,7 @@ function Correct({ view, problem, actions }) {
       } })
     ] }, index)),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-themes__actions", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => change({ completion_conditions: [...draft.completion_conditions, ""] }), children: COPY.addCondition }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: () => change({ completion_conditions: [...draft.completion_conditions, ""] }), children: COPY.addCondition }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__hint", children: COPY.emptyCondition })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
@@ -14832,8 +14829,8 @@ function Correct({ view, problem, actions }) {
     view.data.editable_draft && words(view.data.editable_draft) !== words(base) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__meta", role: "status", children: COPY.otherWords }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Failure, { children: problem || view.sendError }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-themes__actions", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: view.sending, onClick: actions.cancelChange, children: COPY.cancel }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "project-themes__primary", disabled: view.sending || view.reading || !draft.title.trim() || !draft.purpose.trim() || !conditions.length || !reason.trim(), children: view.sending ? COPY.saving : COPY.save })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", disabled: view.sending, onClick: actions.cancelChange, children: COPY.cancel }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", disabled: view.sending || view.reading || !draft.title.trim() || !draft.purpose.trim() || !conditions.length || !reason.trim(), children: view.sending ? COPY.saving : COPY.save })
     ] })
   ] });
 }
@@ -14885,13 +14882,13 @@ function Body({ view, form, problem, actions }) {
     view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Failure, { children: [
       view.error,
       " ",
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-request-again": true, onClick: actions.readAgain, children: COPY.retry })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-request-again": true, onClick: actions.readAgain, children: COPY.retry })
     ] }) : null,
     data.original?.text || data.unverified ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "project-themes__group", "data-request-original": true, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: COPY.asked }),
       data.original?.text ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__purpose", children: data.original.text }) : null,
       data.unverified ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__hint", "data-request-unverified": true, children: data.original?.text ? COPY.earlier : COPY.noWords }) : null,
-      view.message ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-themes__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-request-message": true, onClick: actions.openMessage, children: COPY.inConversation }) }) : null
+      view.message ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-themes__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-request-message": true, onClick: actions.openMessage, children: COPY.inConversation }) }) : null
     ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "project-themes__group", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: COPY.about }),
@@ -14901,7 +14898,7 @@ function Body({ view, form, problem, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: COPY.doneWhen }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Texts, { items: data.completion_conditions, total: data.completion_condition_total })
         ] }) : null,
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-themes__actions", children: !view.canCorrect ? null : data.editable_draft ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-request-correct": true, onClick: () => actions.startChange("update"), children: COPY.edit }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__hint", children: COPY.notEditable }) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-themes__actions", children: !view.canCorrect ? null : data.editable_draft ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-request-correct": true, onClick: () => actions.startChange("update"), children: COPY.edit }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__hint", children: COPY.notEditable }) })
       ] })
     ] }),
     data.issue_numbers?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "project-themes__group", "data-request-tasks": true, children: [
@@ -14928,7 +14925,7 @@ function Body({ view, form, problem, actions }) {
         "button",
         {
           type: "button",
-          className: CHANGES[change].danger ? "project-themes__danger" : void 0,
+          className: CHANGES[change].danger ? "wizard-button is-compact destructive" : "wizard-button",
           "data-request-change": change,
           disabled: view.sending || form !== null,
           onClick: () => actions.startChange(change),
@@ -14959,7 +14956,7 @@ function ProjectRequest({ store, actions }) {
     view?.data ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Body, { view, form, problem, actions }, key) : !view ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__status", children: COPY.gone }) : view.error || !view.reading ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Failure, { children: [
       view.error || COPY.gone,
       " ",
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-request-again": true, onClick: actions.readAgain, children: COPY.retry })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-request-again": true, onClick: actions.readAgain, children: COPY.retry })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__status", role: "status", children: COPY.loading }),
     body && view?.data && CHANGES[form] ? (0, import_react_dom.createPortal)(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChangeDialog, { change: form, view, problem, actions }), body) : null
   ] });
@@ -15334,7 +15331,7 @@ var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
 var import_MovingRows = require("src/components/MovingRows.jsx");
-var import_ProgressRing = require("src/components/ProgressRing.jsx");
+var import_Pixel = require("src/components/Pixel.jsx");
 var import_ThemeKind = require("src/components/ThemeKind.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_time_format = require("../web/time-format.js");
@@ -15406,15 +15403,15 @@ const COPY = {
 const formatDate = (value) => (0, import_time_format.dateOf)(value) || value;
 function Progress({ theme }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-    import_ProgressRing.ProgressRing,
+    "span",
     {
-      percent: theme.percent,
-      className: "project-themes__ring",
+      className: "project-themes__gauge",
       role: "progressbar",
       "aria-label": COPY.progress(theme),
       "aria-valuemin": 0,
       "aria-valuemax": theme.total,
-      "aria-valuenow": theme.completed
+      "aria-valuenow": theme.completed,
+      children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.Cells, { full: theme.completed, of: theme.total })
     }
   );
 }
@@ -15445,8 +15442,8 @@ function EditWords({ view, theme, actions }) {
     ] }),
     view.changeError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__error", role: "alert", children: view.changeError }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-themes__actions", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: view.changing, onClick: actions.cancelChange, children: COPY.cancel }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "project-themes__primary", disabled: view.changing || !purpose.trim(), children: view.changing ? COPY.saving : COPY.save })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", disabled: view.changing, onClick: actions.cancelChange, children: COPY.cancel }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", disabled: view.changing || !purpose.trim(), children: view.changing ? COPY.saving : COPY.save })
     ] })
   ] });
 }
@@ -15473,8 +15470,8 @@ function Ending({ view, theme, actions }) {
       ] }),
       failed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__error", role: "alert", children: view.changeError }) : null
     ] }),
-    status === "stopped" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-theme-restart": true, disabled: view.changing, onClick: () => actions.confirmChange("restart"), children: view.changing ? COPY.restarting : COPY.restart }) : null,
-    status === "finished" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-theme-unfinished": true, onClick: () => actions.startChange("unfinished"), children: COPY.unfinished }) : null
+    status === "stopped" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-theme-restart": true, disabled: view.changing, onClick: () => actions.confirmChange("restart"), children: view.changing ? COPY.restarting : COPY.restart }) : null,
+    status === "finished" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-theme-unfinished": true, onClick: () => actions.startChange("unfinished"), children: COPY.unfinished }) : null
   ] });
 }
 function Action({ title, lead, children }) {
@@ -15509,7 +15506,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
       view.change === "describe" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EditWords, { view, theme, actions }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__purpose", children: theme.purpose || COPY.noSummary }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DoneWhen, { theme }),
-        ended ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-themes__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-theme-edit-open": true, onClick: () => actions.startChange("describe"), children: COPY.edit }) })
+        ended ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-themes__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-theme-edit-open": true, onClick: () => actions.startChange("describe"), children: COPY.edit }) })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Ending, { view, theme, actions })
     ] }),
@@ -15544,10 +15541,10 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "project-themes__group", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: COPY.actions }),
-      actions.askProjectManager ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { title: COPY.askTitle, lead: COPY.askLead, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-theme-ask": true, onClick: () => actions.askProjectManager(theme), children: COPY.askButton }) }) : null,
+      actions.askProjectManager ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { title: COPY.askTitle, lead: COPY.askLead, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-theme-ask": true, onClick: () => actions.askProjectManager(theme), children: COPY.askButton }) }) : null,
       ended && !stopHalfDone ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { title: COPY.stopTitle, lead: stopHalfDone ? COPY.stopAgainLead : COPY.stopLead, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-theme-stop": true, disabled: view.changing, onClick: () => actions.startChange("stop"), children: COPY.stopButton }) }),
-        ended ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { title: COPY.deleteTitle, lead: COPY.deleteLead, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "project-themes__danger", "data-theme-delete": true, disabled: view.changing, onClick: () => actions.askDelete(theme.number), children: COPY.deleteButton }) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { title: COPY.stopTitle, lead: stopHalfDone ? COPY.stopAgainLead : COPY.stopLead, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-theme-stop": true, disabled: view.changing, onClick: () => actions.startChange("stop"), children: COPY.stopButton }) }),
+        ended ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { title: COPY.deleteTitle, lead: COPY.deleteLead, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact destructive", "data-theme-delete": true, disabled: view.changing, onClick: () => actions.askDelete(theme.number), children: COPY.deleteButton }) })
       ] })
     ] }),
     view.truncated ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__hint", children: COPY.truncated }) : null
@@ -15649,7 +15646,7 @@ function ProjectThemes({ store, actions }) {
     theme ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ThemeDetail, { view, theme, actions, headingRef }, theme.number) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "project-themes__back", "data-themes-back": true, onClick: actions.closeTheme, children: `← ${COPY.back}` }),
       view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__error", role: "alert", children: view.error }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-themes__status", "aria-live": "polite", children: view.loading || !view.loaded ? COPY.loading : COPY.gone }),
-      view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-themes__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-themes-refresh": true, disabled: view.loading, onClick: actions.reload, children: COPY.retry }) }) : null
+      view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "project-themes__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-themes-refresh": true, disabled: view.loading, onClick: actions.reload, children: COPY.retry }) }) : null
     ] }),
     body && dialogTheme ? (0, import_react_dom.createPortal)(
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
@@ -15747,9 +15744,8 @@ __export(ProviderUsage_exports, {
 });
 module.exports = __toCommonJS(ProviderUsage_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_Pixel = require("src/components/Pixel.jsx");
 var import_time_format = require("../web/time-format.js");
-var import_RollingNumber = require("src/components/RollingNumber.jsx");
-var import_useShownChange = require("src/hosts/useShownChange.js");
 var import_usage_forecast = require("src/surfaces/usage-forecast.js");
 const USAGE_WINDOW_LABEL = {
   five_hour: "5-hour",
@@ -15818,7 +15814,6 @@ function UsageRow({ label, minutes, percent, limit, credits, detail, forecast })
   const ahead = (0, import_usage_forecast.forecastText)(forecast);
   const width = Math.max(0, Math.min(100, percent));
   const severity = limit || width >= 95 ? "danger" : width >= 80 ? "warning" : "normal";
-  const moves = (0, import_useShownChange.useShownChange)(Math.round(width));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "op-usage-win", "data-usage-credits": credits, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "span",
@@ -15829,9 +15824,9 @@ function UsageRow({ label, minutes, percent, limit, credits, detail, forecast })
         children: label
       }
     ),
-    percent == null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__bar" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar op-usage-win__bar", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-usage-bar__fill", style: { width: `${Math.round(width)}%` }, "data-severity": severity, "data-at-once": !moves || void 0 }) }),
+    percent == null ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__bar" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.Cells, { full: Math.round(width), of: 100, severity }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__pct", children: percent == null ? "—" : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RollingNumber.RollingNumber, { value: Math.round(percent) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.PixelText, { children: Math.round(percent) }),
       "%"
     ] }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-usage-win__reset", children: detail }),
@@ -20178,7 +20173,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_IssueActions = require("src/components/IssueActions.jsx");
 var import_MovingRows = require("src/components/MovingRows.jsx");
-var import_ProgressRing = require("src/components/ProgressRing.jsx");
+var import_Pixel = require("src/components/Pixel.jsx");
 var import_RollingNumber = require("src/components/RollingNumber.jsx");
 var import_ThemeKind = require("src/components/ThemeKind.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
@@ -20248,17 +20243,20 @@ function RunBar({ run, autonomy, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-run__counts", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
         "Running ",
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { "data-count": "running", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RollingNumber.RollingNumber, { value: run.running }) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { "data-count": "running", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.PixelText, { children: run.running }) })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
         "Queued ",
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { "data-count": "queued", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RollingNumber.RollingNumber, { value: run.queued }) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { "data-count": "queued", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.PixelText, { children: run.queued }) })
       ] }),
       run.doneToday == null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
         "Finished today ",
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { "data-count": "done-today", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RollingNumber.RollingNumber, { value: run.doneToday }) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { "data-count": "done-today", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.PixelText, { children: run.doneToday }) })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "monitor-settings", title: run.limitTitle, onClick: actions.openSettings, children: run.limit }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "task-link", "data-action": "monitor-settings", title: run.limitTitle, onClick: actions.openSettings, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: run.limit }),
+        run.places ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.Cells, { full: run.places.used, of: run.places.all }) : null
+      ] }),
       run.capacity?.attention ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CapacityButton, { capacity: run.capacity, onOpen: actions.openCapacity }) : null,
       run.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "button",
@@ -20403,7 +20401,7 @@ function Section({ section, selected, scene, onPress, actions }) {
       ] }),
       section.progress ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-tally", children: section.progress.total ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProgressRing.ProgressRing, { percent: section.progress.percent }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pixel.Cells, { full: section.progress.done, of: section.progress.total }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_RollingNumber.RollingNumber, { value: section.progress.done }),
             ` of ${section.progress.total} tasks finished`

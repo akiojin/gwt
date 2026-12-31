@@ -685,9 +685,12 @@ test.describe("Home conversation with the Project Manager", () => {
     const home = page.locator("[data-home]");
     const waiting = home.locator("[data-decision-waiting]");
     await expect(waiting).toHaveCount(3);
-    // A question that waits has an amber frame around it; what the PM just says has none.
-    const frame = (words: ReturnType<Page["locator"]>) => words.evaluate(node => getComputedStyle(node).borderInlineStartColor);
-    expect(await frame(waiting.first().locator(".gwt-home__words"))).not.toBe(await frame(home.locator("[data-home-greeting] .gwt-home__words").first()));
+    // The newest question stands behind the tape; the older ones and what the PM just says have a plain frame.
+    const frame = (words: ReturnType<Page["locator"]>) => words.evaluate(node => getComputedStyle(node).borderTopWidth);
+    const plain = await frame(home.locator("[data-home-greeting] .gwt-home__words").first());
+    expect(plain).toBe("2px");
+    expect(await frame(waiting.last().locator(".gwt-home__words"))).toBe("12px");
+    expect(await frame(waiting.first().locator(".gwt-home__words"))).toBe(plain);
     await page.setViewportSize({ width: 390, height: 844 });
     const link = home.getByRole("link", { name: "View all decisions" });
     await expect(link).toBeInViewport();

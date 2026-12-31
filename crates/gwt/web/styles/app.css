@@ -7108,7 +7108,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account + .gwt-account { border-top: 1px solid var(--color-border); }
 /* An account that is off reads quieter, and can still be read: its switch is there. */
 .gwt-account[data-off] :is(.gwt-env__open, .gwt-account__tools-used, .op-usage-wins, .op-usage-win__forecast, .gwt-env__open *, .gwt-account__tools-used *) { color: var(--color-text-disabled); }
-.gwt-account[data-off] .op-usage-bar { opacity: 0.55; }
+.gwt-account[data-off] .cells { opacity: 0.55; }
 .gwt-account[data-moved] { background: var(--color-accent-soft); }
 /* Lifted off the list, a little askew: `rotate` leaves the place to `transform`. */
 .gwt-account[data-dragging] { position: relative; z-index: 1; rotate: -0.6deg; scale: 1.01; border-radius: var(--radius-lg); box-shadow: var(--shadow-2); }
@@ -7149,7 +7149,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .exec-env:is([data-view="detail"], [data-view="add"]) > :not(nav) { box-sizing: border-box; width: 100%; max-width: 760px; }
 .gwt-account .op-usage-win { grid-template-columns: 3.25rem minmax(36px, 1fr) 2.5rem minmax(0, auto); column-gap: var(--space-2); }
 .gwt-account .op-usage-win__reset { text-align: right; white-space: normal; }
-.gwt-account .op-usage-bar { height: 4px; background: var(--color-neutral-soft); }
 .gwt-account .gwt-env__usage button { align-self: flex-start; }
 .gwt-env__state[data-state="signed_out"],
 .gwt-env__state[data-state="settings"],
@@ -9000,4 +8999,164 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 @media (max-width: 600px) {
   .gwt-ghapp__list button, .gwt-ghapp__link, .gwt-ghapp__textbutton, .gwt-ghapp__actions .wizard-button { min-height: 44px; }
   .gwt-ghapp__link { display: inline-flex; align-items: center; }
+}
+
+/* The look of gwt: dots of 2px, no round corners, and one box for one matter. */
+/* A box: one line of dots, and a dot gone from each corner. */
+:root[data-theme] :is(.task-section, .gwt-home__words, .gwt-home__box, .task-talk__words, .task-talk__composer, .knowledge-search, .op-theme-toggle, .wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on], .cells, .gwt-account__list, .task-chip[aria-pressed="true"], .app-head__item[data-destination="notifications"]) {
+  --line: var(--px-line); --fill: var(--px-card);
+  border: 2px solid transparent;
+  background:
+    linear-gradient(var(--fill) 0 0) padding-box,
+    linear-gradient(var(--line) 0 0) 50% 50% / calc(100% - 4px) 100% no-repeat border-box,
+    linear-gradient(var(--line) 0 0) 50% 50% / 100% calc(100% - 4px) no-repeat border-box;
+}
+/* Every other box: the same 2px line, with its corners. */
+:root[data-theme] :is(.settings-card, .need-card, .need-rows, .project-themes__list, .project-themes__progress, .gwt-updates__card, .profile-card, .gwt-initial__card, .modal-shell, .task-menu, .knowledge-row-menu-list, .gwt-env__list, .notification-settings__rows, .roster-detail, .bug-report__preview, .issue-detail-run, .issue-detail-operation, .exec-env__detail, .exec-env__provider, .gwt-ghapp__list, .settings-segment, .settings-value, .issue-new-title, .settings-select, .settings-input, .project-specs__search, .project-specs__state, .project-specs__dependency, .project-themes__badge, .notification-center__category, .op-kbd, .side-row__icon, textarea, .exec-env button, .notification-settings button, .notification-offer button, .repo-screen button, .repo-screen select):not(.task-section, .knowledge-search, .gwt-home__box *, .task-talk__composer *) { border-width: 2px; }
+/* The box that matters most: a frame of timber with a brass nail in each corner. */
+:root:root:root[data-theme] .task-run {
+  border: 8px solid transparent; border-radius: 0;
+  background:
+    linear-gradient(var(--px-card) 0 0) padding-box,
+    linear-gradient(var(--px-brass) 0 0) 2px 2px / 4px 4px no-repeat border-box,
+    linear-gradient(var(--px-brass) 0 0) calc(100% - 2px) 2px / 4px 4px no-repeat border-box,
+    linear-gradient(var(--px-brass) 0 0) 2px calc(100% - 2px) / 4px 4px no-repeat border-box,
+    linear-gradient(var(--px-brass) 0 0) calc(100% - 2px) calc(100% - 2px) / 4px 4px no-repeat border-box,
+    linear-gradient(var(--px-outline) 0 0) 50% 50% / calc(100% - 12px) calc(100% - 12px) no-repeat border-box,
+    linear-gradient(var(--px-timber-light) 0 0) 50% 2px / calc(100% - 4px) 2px no-repeat border-box,
+    linear-gradient(var(--px-timber) 0 0) 50% 50% / calc(100% - 4px) calc(100% - 4px) no-repeat border-box,
+    linear-gradient(var(--px-outline) 0 0) 50% 50% / calc(100% - 4px) 100% no-repeat border-box,
+    linear-gradient(var(--px-outline) 0 0) 50% 50% / 100% calc(100% - 4px) no-repeat border-box;
+}
+/* The tape says that a person's turn has come, and nothing else: four rows of
+   dots, each one dot further than the row above it. */
+:root:root:root[data-theme] .gwt-home__msg[data-decision-waiting]:not(:has(~ [data-decision-waiting])) .gwt-home__words {
+  border: 2px solid transparent; border-top-width: 12px; border-radius: 0;
+  background:
+    linear-gradient(var(--px-card) 0 0) padding-box,
+    var(--px-tape-row) 2px 2px / 16px 2px repeat-x border-box,
+    var(--px-tape-row) 0 4px / 16px 2px repeat-x border-box,
+    var(--px-tape-row) -2px 6px / 16px 2px repeat-x border-box,
+    var(--px-tape-row) -4px 8px / 16px 2px repeat-x border-box,
+    linear-gradient(var(--px-tape-dark) 0 0) 50% 0 / calc(100% - 4px) 12px no-repeat border-box,
+    linear-gradient(var(--px-line-strong) 0 0) 50% 50% / calc(100% - 4px) 100% no-repeat border-box,
+    linear-gradient(var(--px-line-strong) 0 0) 50% 50% / 100% calc(100% - 4px) no-repeat border-box;
+}
+
+:root:root:root[data-theme] :is(.knowledge-search, .gwt-home__box, .task-talk__composer, .cells) { --fill: var(--px-field); }
+:root:root:root[data-theme] :is(.op-theme-toggle, .app-head__item[data-destination="notifications"], .task-chip[aria-pressed="true"]) { --line: var(--px-line-strong); }
+:root:root:root[data-theme] :is(.gwt-home__msg--me .gwt-home__words, .task-talk__message--me .task-talk__words) { --line: var(--px-mine-line); --fill: var(--px-mine); }
+:root[data-theme] .task-chip { border-width: 2px; }
+
+/* A button is a plank: light on its upper edge, one dot thick, and it goes down
+   under the finger. The one that matters is of the teal of the roofs. */
+:root:root:root[data-theme] :is(.wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]) { --line: var(--px-line-strong); --fill: var(--px-lift); --step: var(--px-step); --edge: var(--px-lift-light); position: relative; box-shadow: inset 0 2px 0 var(--edge), inset 0 -2px 0 var(--step); transition: none; }
+:root:root:root[data-theme] :is(.wizard-button.primary, .gwt-updates__button.is-primary, .update-modal__btn--primary, .exec-env__primary, [data-notification-turn-on]) { --line: var(--px-teal-dark); --fill: var(--color-button-bg); --step: var(--px-teal-dark); --edge: var(--px-teal-light); }
+:root:root:root[data-theme] [data-notification-turn-on] { color: var(--color-button-fg); }
+:root:root:root[data-theme] .wizard-button.destructive:not(.is-compact):enabled { --line: var(--color-state-blocked); --fill: var(--color-state-blocked); --edge: var(--color-state-blocked); }
+:root:root:root[data-theme] :is(.wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]):hover:enabled { --line: var(--px-timber-light); }
+:root:root:root[data-theme] :is(.wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]):disabled:not(.primary[aria-busy="true"]) { --line: var(--px-line); --fill: var(--px-card); box-shadow: none; }
+:root:root:root[data-theme] :is(.wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]):active:enabled { transform: translateY(2px); box-shadow: none; }
+
+/* Digits and gwt's own name, made of dots. */
+.px-text { position: relative; display: inline-block; line-height: 0; vertical-align: middle; }
+.px-text svg { display: block; fill: currentColor; }
+.px-text__said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.task-mark .px-mark { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+/* The hammer of a running task goes up and down: a quarter, so that a dot stays
+   a dot. */
+@media (prefers-reduced-motion: no-preference) { .task-mark .px-mark[data-turning="true"] { animation: task-mark-hits 1.6s step-end infinite; } }
+@keyframes task-mark-hits { 0% { transform: none; } 50% { transform: rotate(90deg); } }
+
+/* A gauge is a wall that is built up: one brick for each of a few, or ten for a
+   percentage. */
+.cells { display: inline-flex; flex: none; gap: 2px; padding: 2px; }
+:root:root:root[data-theme] .cells { --line: var(--px-line-strong); }
+.cells i { width: 10px; height: 8px; background: linear-gradient(var(--px-line) 0 0) 0 100% / 100% 2px no-repeat; }
+.cells i:nth-last-child(n + 10), .cells i:nth-last-child(n + 10) ~ i { width: 6px; }
+.cells i[data-full] { background: linear-gradient(var(--top, var(--px-brick-light)) 2px, var(--body, var(--px-brick)) 2px); }
+.cells:is([data-severity="warning"], [data-severity="danger"]) { --top: var(--px-red-light); --body: var(--px-red); }
+
+/* The frame of the page: a beam below the header, a post beside the navigation,
+   and a beam above the foot. */
+:root[data-theme] :is(.app-head, .app-side__head) {
+  border-bottom: 0; padding-bottom: 4px;
+  background: linear-gradient(var(--px-timber-light) 50%, var(--px-timber) 50%) 0 100% / 100% 4px no-repeat, var(--color-rail);
+}
+:root[data-theme] .workspace-tools { border-right: 4px solid var(--px-timber); }
+:root[data-theme] .app-foot { border-top: 0; box-shadow: inset 0 2px 0 var(--px-timber); }
+/* A theme is a board: its name stands on a plank. */
+:root:root[data-theme] .task-section[data-theme-section] > .task-section__head { background: linear-gradient(var(--px-lift-light) 0 0) 0 0 / 100% 2px no-repeat, var(--px-lift); }
+
+/* Tasks */
+:root[data-theme] .task-section__head + .task-rows, :root[data-theme] .knowledge-row + .knowledge-row { border-top-width: 2px; }
+.task-run { padding: 14px var(--space-4); }
+.task-run__counts { gap: var(--space-5); }
+.task-run__counts > span, .task-run__counts .task-link, .task-tally { display: inline-flex; align-items: center; gap: var(--space-2); }
+.task-run__counts b { color: var(--color-text-strong); line-height: 0; }
+/* Off is a third colour, so that the knob is seen on it and it on the card. */
+:root:root:root[data-theme] :is(.task-switch, .settings-switch)::after { background: var(--px-knob); }
+:root[data-theme] .settings-switch:not(:checked)::before { background-color: var(--px-off); }
+:root[data-theme] .task-switch:not([aria-checked="true"]) { background-color: var(--px-off); }
+@media (max-width: 860px) {
+  :root[data-theme] .task-switch:not([aria-checked="true"]) { background: none; }
+  :root[data-theme] .task-switch:not([aria-checked="true"])::before { background-color: var(--px-off); }
+}
+.tasks-screen .knowledge-row-select { position: relative; padding-left: 24px; column-gap: var(--space-3); }
+.task-row__slot { display: grid; place-items: center; width: 40px; align-self: center; }
+.task-row__state { display: inline-flex; align-items: center; gap: var(--space-2); }
+.task-row__state:has([data-state="waiting"]) { color: var(--color-state-needs-input); }
+.tasks-screen .knowledge-row-select:is(:hover, :focus-visible, [aria-current]) { background: var(--color-surface-elevated); }
+
+/* Where the person is: the flag of the site, not a coloured bar. */
+:is(.tasks-screen .knowledge-row-select, .workspace-tools .app-head__item, .workspace-tools .side-row, .need-options .wizard-button)::before {
+  content: ""; position: absolute; left: 8px; top: 50%; width: 8px; height: 14px; margin-top: -7px; border: 0; border-radius: 0; background: var(--px-flag); opacity: 0;
+  clip-path: polygon(0 0, 4px 0, 4px 2px, 8px 2px, 8px 6px, 4px 6px, 4px 8px, 2px 8px, 2px 14px, 0 14px);
+}
+.tasks-screen .knowledge-row-select:is(:hover, :focus-visible, [aria-current])::before, .workspace-tools :is(.app-head__item, .side-row)[aria-current="page"]::before { opacity: 1; }
+:root[data-theme] .workspace-tools :is(.app-head__item, .side-row) { position: relative; padding-left: 22px; }
+:root[data-theme] .workspace-tools :is(.app-head__item, .side-row)::before { left: 7px; }
+:root[data-theme] .workspace-tools :is(.app-head__item, .side-row)[aria-current="page"] { box-shadow: none; border-color: transparent; background: var(--color-surface-elevated); }
+.app-head__icon { stroke-width: 2; stroke-linecap: square; stroke-linejoin: miter; }
+
+:root[data-theme] { accent-color: var(--color-button-bg); }
+:root[data-theme] .modal-shell select { appearance: none; padding-right: 26px; border: 2px solid var(--color-border-strong); background: linear-gradient(currentColor 0 0) calc(100% - 10px) 45% / 10px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 12px) calc(45% + 2px) / 6px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 14px) calc(45% + 4px) / 2px 2px no-repeat, var(--px-field); color: var(--color-text); }
+
+/* What the PM asks comes with its answers, one plank for each. */
+:root:root:root[data-theme] .need-options { flex-flow: column; justify-self: stretch; gap: 4px; }
+:root:root:root[data-theme] .need-options .wizard-button { display: block; width: 100%; min-height: 40px; padding: 7px 12px 7px 26px; text-align: left; font-size: var(--type-sm); color: var(--color-text-strong); }
+/* The nail in the plank, lighter in the one that is pointed at. */
+.need-options .wizard-button::before { left: 10px; top: 17px; width: 6px; height: 6px; margin: 0; clip-path: none; background: var(--px-line-strong); opacity: 1; }
+.need-options .wizard-button:is(:hover, :focus-visible)::before { background: var(--px-timber-light); }
+.gwt-home__chip--waiting { padding: 0; background: none; }
+.gwt-home__msg[data-decision-waiting]:has(~ [data-decision-waiting]) .gwt-home__chip--waiting { color: var(--color-text-muted); }
+:is(.gwt-home__waitjump, .gwt-home__all-decisions) { color: var(--color-link) !important; }
+
+:root[data-theme] :is(.app-head__count.side-row__needs, .app-head__item .app-head__count, .home-needs .app-head__count, .project-screens__tab .app-head__count) { background: var(--px-tape) !important; color: var(--px-tape-dark) !important; }
+:root[data-theme] .app-head__error { background: var(--px-red); color: var(--color-button-fg); }
+:root[data-theme] .app-head__item[data-destination="notifications"]:not(#x) { --line: var(--px-line-strong); --fill: var(--px-lift); border-color: transparent !important; color: var(--color-text); }
+
+@media (max-width: 600px) {
+  .tasks-screen .knowledge-row-select { padding-left: 20px; column-gap: var(--space-2); }
+  .tasks-screen .knowledge-row-select::before { left: 5px; }
+  :root:root:root[data-theme] .need-options .wizard-button { min-height: 44px; padding-block: 10px; }
+  .need-options .wizard-button::before { top: 19px; }
+}
+
+.task-bar .knowledge-search { flex-basis: 190px; max-width: 190px; }
+.gwt-account .op-usage-win { grid-template-columns: 3.25rem 66px 2.6rem minmax(0, auto); }
+.op-usage-win .cells i { width: 4px !important; }
+.op-usage-win__pct { display: inline-flex; align-items: baseline; justify-content: end; gap: 2px; color: var(--color-text-strong); }
+@media (max-width: 600px) { .task-bar .knowledge-search { max-width: none; } }
+:root[data-theme] .app-head__item[data-destination="notifications"]:not(#x) {
+  border: 2px solid transparent !important;
+  background: linear-gradient(var(--fill) 0 0) padding-box, linear-gradient(var(--line) 0 0) 50% 50% / calc(100% - 4px) 100% no-repeat border-box, linear-gradient(var(--line) 0 0) 50% 50% / 100% calc(100% - 4px) no-repeat border-box !important;
+}
+.app-tabs .app-head__item[data-destination="notifications"]:not(#x) { background: none !important; }
+
+/* The system's own colours: one plain line, and nothing painted behind the words. */
+@media (forced-colors: active) {
+  :root[data-theme] :is(.task-section, .task-run, .gwt-home__words, .gwt-home__box, .task-talk__words, .task-talk__composer, .knowledge-search, .op-theme-toggle, .wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on], .cells, .gwt-account__list, .task-chip[aria-pressed="true"]) { border: 2px solid CanvasText !important; background: Canvas !important; }
+  .cells i[data-full] { background: Highlight; forced-color-adjust: none; }
+  :root[data-theme] .app-foot { border-top: 2px solid CanvasText; }
 }

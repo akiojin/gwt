@@ -288,8 +288,8 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const back = held.getByRole("button", { name: "Putting it back…" });
       await expect(back).toBeDisabled();
       // It is still the button that was pressed, not a grey one.
-      expect(await back.evaluate(node => { const style = getComputedStyle(node); return [style.backgroundColor, style.transitionProperty]; }))
-        .toEqual([await held.evaluate(() => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = "var(--color-button-bg)"; const color = getComputedStyle(probe).color; probe.remove(); return color; }), "transform"]);
+      expect(await back.evaluate(node => { const style = getComputedStyle(node); return [style.getPropertyValue("--fill").trim(), style.transitionProperty]; }))
+        .toEqual([await held.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--color-button-bg").trim()), "none"]);
       await photo(page, info, "task-putting-back");
       expect((await sent(page)).filter(message => message.kind === "issue_monitor_requeue")).toEqual([{ kind: "issue_monitor_requeue", issue_number: 8231 }]);
     });

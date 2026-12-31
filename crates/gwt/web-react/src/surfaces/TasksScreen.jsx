@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
 import { MovingRows } from "../components/MovingRows.jsx";
-import { ProgressRing } from "../components/ProgressRing.jsx";
+import { Cells, PixelText } from "../components/Pixel.jsx";
 import { RollingNumber } from "../components/RollingNumber.jsx";
 import { ThemeKind } from "../components/ThemeKind.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
@@ -74,10 +74,10 @@ function RunBar({ run, autonomy, actions }) {
         {run.waits ? <span className="task-run__waits" role="status" data-role="decision-waits" data-stopped={run.waits.stopped || undefined}>{run.waits.text}</span> : null}
       </div>
       <div className="task-run__counts">
-        <span>Running <b data-count="running"><RollingNumber value={run.running} /></b></span>
-        <span>Queued <b data-count="queued"><RollingNumber value={run.queued} /></b></span>
-        {run.doneToday == null ? null : <span>Finished today <b data-count="done-today"><RollingNumber value={run.doneToday} /></b></span>}
-        <button type="button" className="task-link" data-action="monitor-settings" title={run.limitTitle} onClick={actions.openSettings}>{run.limit}</button>
+        <span>Running <b data-count="running"><PixelText>{run.running}</PixelText></b></span>
+        <span>Queued <b data-count="queued"><PixelText>{run.queued}</PixelText></b></span>
+        {run.doneToday == null ? null : <span>Finished today <b data-count="done-today"><PixelText>{run.doneToday}</PixelText></b></span>}
+        <button type="button" className="task-link" data-action="monitor-settings" title={run.limitTitle} onClick={actions.openSettings}><span>{run.limit}</span>{run.places ? <Cells full={run.places.used} of={run.places.all} /> : null}</button>
         {run.capacity?.attention ? <CapacityButton capacity={run.capacity} onOpen={actions.openCapacity} /> : null}
         {run.failure ? <button type="button" className="task-link" data-action="monitor-diagnostics" data-tone="blocked" aria-haspopup="dialog"
           onClick={actions.openDiagnostics}>{run.failure}</button> : null}
@@ -185,7 +185,7 @@ function Section({ section, selected, scene, onPress, actions }) {
         </button>
         {section.progress ? (
           <>
-            <span className="task-tally">{section.progress.total ? <><ProgressRing percent={section.progress.percent} />
+            <span className="task-tally">{section.progress.total ? <><Cells full={section.progress.done} of={section.progress.total} />
               <span><RollingNumber value={section.progress.done} />{` of ${section.progress.total} tasks finished`}</span></> : "No tasks yet"}</span>
             <button type="button" className="text-button" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
           </>
