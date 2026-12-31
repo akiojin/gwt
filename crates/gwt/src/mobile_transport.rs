@@ -776,9 +776,7 @@ impl MobileReadPump {
             quiet: true,
             screens: &SCREENS,
             pm_files: true,
-            language: gwt_config::Settings::load()
-                .map(|settings| settings.ai.effective_language())
-                .unwrap_or("en"),
+            language: crate::words::language(),
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {

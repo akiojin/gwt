@@ -359,20 +359,13 @@ pub struct StaticAsset {
 const WORDS_ROUTE: &str = "/words.js";
 const ENGLISH_WORDS: &str = include_str!("../web/words.js");
 
-/// The words of gwt's own screens in one language, `en` or `ja`.
+/// The words of gwt's own screens in one language. The language is read with
+/// each page: a new choice shows once the page is loaded again.
 fn words_in(language: &str) -> &'static str {
     match language {
-        "ja" => include_str!("../web/words/ja.js"),
+        "ja" => gwt::words::JAPANESE,
         _ => ENGLISH_WORDS,
     }
-}
-
-/// The one language of the screens and of what the agents write (`[ai].language`).
-/// It is read with each page: a new choice shows once the page is loaded again.
-fn language_now() -> &'static str {
-    gwt_config::Settings::load()
-        .map(|settings| settings.ai.effective_language())
-        .unwrap_or("en")
 }
 
 /// Non-root-module asset manifest: entrypoints, vendor JS/CSS, stylesheets,
@@ -559,7 +552,7 @@ pub fn app_js() -> &'static str {
 pub fn static_asset_response(asset: &'static StaticAsset, request: &HeaderMap) -> Response {
     let bytes = match asset.body {
         AssetBody::Text(_) if asset.route == WORDS_ROUTE => {
-            words_in(language_now()).as_bytes()
+            words_in(gwt::words::language()).as_bytes()
         }
         AssetBody::Text(text) => text.as_bytes(),
         AssetBody::Bytes(bytes) => bytes,
@@ -657,7 +650,7 @@ pub fn project_not_found_response() -> Response {
 pub fn screen_files() -> std::io::Result<Arc<gwt::mobile_screen::ScreenFiles>> {
     type Packed = HashMap<&'static str, Arc<gwt::mobile_screen::ScreenFiles>>;
     static FILES: OnceLock<Mutex<Packed>> = OnceLock::new();
-    let language = language_now();
+    let language = gwt::words::language();
     let mut packed = FILES
         .get_or_init(Mutex::default)
         .lock()

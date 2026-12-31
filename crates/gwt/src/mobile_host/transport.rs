@@ -2141,7 +2141,7 @@ mod tests {
                 "kind": "computer", "name": name, "os": std::env::consts::OS, "quiet": true,
                 "screens": crate::mobile_screen::SCREENS,
                 "pm_files": true,
-                "language": gwt_config::Settings::load().unwrap().ai.effective_language(),
+                "language": crate::words::language(),
             })
         );
         let Some(MobileProjectRequest::View {

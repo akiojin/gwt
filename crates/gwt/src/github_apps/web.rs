@@ -19,6 +19,7 @@ use super::{
     worker::{unix_now, Answer, Request},
     REGISTRATION_LIFETIME_SECS,
 };
+use crate::words::said;
 
 pub const NEW_PATH: &str = "/github-app/new";
 pub const CREATED_PATH: &str = "/github-app/created";
@@ -170,12 +171,16 @@ pub fn new_app(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> Re
         html: document(
             "GitHub App setup",
             &format!(
-                "<p>gwt filled in the name and the permissions. On GitHub, press \
-                 <b>Create GitHub App</b>{next}.</p>\
+                "<p>{told}</p>\
                  <form id=\"app\" method=\"post\" action=\"{action}?state={state}\">\
                  <input type=\"hidden\" name=\"manifest\" value=\"{manifest}\">\
-                 <button type=\"submit\">Continue on GitHub</button></form>\
+                 <button type=\"submit\">{go}</button></form>\
                  <script>document.getElementById('app').submit()</script>",
+                told = said(&format!(
+                    "gwt filled in the name and the permissions. On GitHub, press \
+                     <b>Create GitHub App</b>{next}."
+                )),
+                go = said("Continue on GitHub"),
                 action = escape(&form.action),
                 state = escape(&form.state),
                 manifest = escape(&manifest.to_string()),
@@ -245,21 +250,26 @@ pub fn key_form(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> R
     const MAKE: &str = "make a new private key there. GitHub saves a file.";
     let (steps, number) = match app {
         Some(app) => (
-            format!(
-                "<li>Open <a href=\"{url}\" target=\"_blank\" rel=\"noreferrer\">{name}</a> \
-                 on GitHub and {MAKE}</li><li>Choose that file here.</li>",
-                url = escape(&app.url),
-                name = escape(&app.name),
-            ),
+            steps_of([
+                format!(
+                    "Open <a href=\"{url}\" target=\"_blank\" rel=\"noreferrer\">{name}</a> \
+                     on GitHub and {MAKE}",
+                    url = escape(&app.url),
+                    name = escape(&app.name),
+                ),
+                "Choose that file here.".to_string(),
+            ]),
             String::new(),
         ),
         None => (
-            format!(
-                "<li>On GitHub, open <a href=\"https://github.com/settings/apps\" \
-                 target=\"_blank\" rel=\"noreferrer\">your GitHub Apps</a> (for an organization, \
-                 its settings), choose the App and {MAKE}</li>\
-                 <li>Enter the App ID from the same page and choose that file.</li>"
-            ),
+            steps_of([
+                format!(
+                    "On GitHub, open <a href=\"https://github.com/settings/apps\" \
+                     target=\"_blank\" rel=\"noreferrer\">your GitHub Apps</a> (for an organization, \
+                     its settings), choose the App and {MAKE}"
+                ),
+                "Enter the App ID from the same page and choose that file.".to_string(),
+            ]),
             "<p><label>App ID<br><input name=\"app_id\" inputmode=\"numeric\" required \
              pattern=\"[0-9]+\" autocomplete=\"off\"></label></p>"
                 .to_string(),
@@ -273,14 +283,18 @@ pub fn key_form(peer: SocketAddr, host: Option<&str>, ticket: Option<&str>) -> R
         html: document(
             KEY_TITLE,
             &format!(
-                "<p>Use the GitHub App you already have{whose}. Every computer \
-                 has its own key, so a lost computer costs you only that key.</p>\
-                 <ol>{steps}</ol>\
+                "<p>{told}</p><ol>{steps}</ol>\
                  <form method=\"post\" enctype=\"multipart/form-data\" action=\"{KEY_PATH}\">\
                  <input type=\"hidden\" name=\"ticket\" value=\"{ticket}\">{number}\
-                 <p><label>Private key file (.pem)<br><input type=\"file\" name=\"key\" \
+                 <p><label>{file}<br><input type=\"file\" name=\"key\" \
                  accept=\".pem\" required></label></p>\
-                 <button type=\"submit\">Add the key</button></form>",
+                 <button type=\"submit\">{add}</button></form>",
+                told = said(&format!(
+                    "Use the GitHub App you already have{whose}. Every computer \
+                     has its own key, so a lost computer costs you only that key."
+                )),
+                file = said("Private key file (.pem)"),
+                add = said("Add the key"),
                 ticket = escape(ticket),
             ),
         ),
@@ -314,9 +328,13 @@ pub fn key_sent(
             html: document(
                 "The key was added",
                 &format!(
-                    "<p>Delete the file GitHub saved; gwt keeps the key in this computer's \
-                     credential store.</p><p><a href=\"{}\">Continue on GitHub</a></p>",
-                    escape(&url)
+                    "<p>{}</p><p><a href=\"{}\">{}</a></p>",
+                    said(
+                        "Delete the file GitHub saved; gwt keeps the key in this computer's \
+                         credential store."
+                    ),
+                    escape(&url),
+                    said("Continue on GitHub"),
                 ),
             ),
             content_security_policy: CONTENT_SECURITY_POLICY,
@@ -443,17 +461,21 @@ pub fn installed(
     )
 }
 
+fn steps_of(steps: [String; 2]) -> String {
+    steps.map(|step| format!("<li>{}</li>", said(&step))).concat()
+}
+
 fn page(title: &str, message: &str) -> Reply {
     Reply::Page {
-        html: document(title, &format!("<p>{}</p>", escape(message))),
+        html: document(title, &format!("<p>{}</p>", escape(&said(message)))),
         content_security_policy: CONTENT_SECURITY_POLICY,
     }
 }
 
 fn document(title: &str, body: &str) -> String {
-    let title = escape(title);
+    let (title, language) = (escape(&said(title)), crate::words::language());
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+        "<!doctype html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><title>{title}</title></head>\
          <body style=\"font-family:system-ui,sans-serif;padding:2.5rem;max-width:34rem;margin:auto\">\
          <h2>{title}</h2>{body}</body></html>"
     )
