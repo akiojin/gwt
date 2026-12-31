@@ -2329,18 +2329,21 @@ fn codex_worktree_trusted_before(
     }) else {
         return Ok(None);
     };
-    let known = gwt_core::repo_hash::linked_worktree_roots(&common)
-        .iter()
-        .any(|known| canonical_launch_path(known, "worktree").is_ok_and(|known| known == folder));
     let codex_config_path = effective_host_codex_config_path(
         &folder,
         &config.env_vars,
         HostEnvKeySemantics::native(),
         os_user_home,
     )?;
-    let trusted = known
-        && gwt_skills::codex_project_is_trusted(&before, &codex_config_path)
-            .map_err(|error| error.to_string())?;
+    // Another worktree may be on a disk that is away.
+    let trusted = gwt_skills::codex_project_is_trusted(&before, &codex_config_path)
+        .map_err(|error| error.to_string())?
+        && gwt_core::repo_hash::linked_worktree_roots(&common)
+            .iter()
+            .any(|known| {
+                known.file_name() == folder.file_name()
+                    && canonical_launch_path(known, "worktree").is_ok_and(|known| known == folder)
+            });
     Ok(trusted.then(|| ManagedCodexWorktree {
         path: folder.clone(),
         made_from: vec![folder, common],

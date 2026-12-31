@@ -711,7 +711,9 @@ impl AppRuntime {
             });
             // A copy that is there from a start that failed keeps no yes.
             if let Ok(there) = gwt_git::derive_github_project_clone_target(&url, &parent) {
-                if there.workspace_home.exists() {
+                let same = gwt_core::repo_hash::detect_repo_identity(&there.workspace_home)
+                    .is_some_and(|found| found.hash == gwt_core::repo_hash::compute_repo_hash(&url));
+                if same {
                     if let Err(error) = choices.save_trust(&there.workspace_home, false) {
                         tracing::warn!(%error, "an earlier answer could not be taken back");
                     }
@@ -1776,7 +1778,19 @@ mod first_order_tests {
         choices.save(&root).unwrap();
         prepare(&root);
         assert!(waits(&target));
-        // FR-052: the answer to the last question counts.
+        // FR-052: the answer to the last question counts, also when the rest
+        // of what was chosen could not be saved.
+        for trusted in [true, false] {
+            let choices = OpeningChoices {
+                base_branch: Some("missing".into()),
+                trusts_files: Some(trusted),
+                ..OpeningChoices::default()
+            };
+            gwt::project_trust::answer(&target, !trusted).unwrap();
+            assert!(choices.save(&root).is_err());
+            assert!(!gwt::project_trust::is_trusted(&target).unwrap());
+        }
+        gwt::project_trust::answer(&target, true).unwrap();
         assert!(gwt::project_trust::is_trusted(&target).unwrap());
         std::fs::create_dir_all(root.join("src")).unwrap();
         for (folder, trusted) in [(root.clone(), false), (root.join("src"), true)] {

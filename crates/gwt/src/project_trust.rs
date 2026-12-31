@@ -19,9 +19,8 @@ use crate::account_homes::{claude_trusts, folder_before_the_layout_changed};
 struct TrustedFiles {
     /// See [`place_of`].
     place: PathBuf,
-    /// See [`origin_of`]. Another repository in the same place is another one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    origin: Option<String>,
+    /// See [`MARK`].
+    mark: String,
     answered_at: String,
 }
 
@@ -66,16 +65,54 @@ fn own_place(folder: &Path) -> Option<PathBuf> {
     }
     let place = place_of(&folder)?;
     let home = gwt_config::home::user_home().and_then(|home| dunce::canonicalize(home).ok());
+    // The place speaks for every worktree, so the home may be none of them.
     let holds_home = home.is_some_and(|home| {
-        home.starts_with(&folder)
+        let above = |known: &Path| {
+            home.ancestors().any(|above| {
+                known.file_name() == above.file_name()
+                    && dunce::canonicalize(known).is_ok_and(|known| known == above)
+            })
+        };
+        above(&folder)
+            || linked_worktree_roots(&common)
+                .iter()
+                .any(|known| above(known))
             || dunce::canonicalize(&place).map_or(true, |place| home.starts_with(place))
     });
     (!holds_home).then_some(place)
 }
 
-/// Which repository of GitHub is in `folder`, when it has one.
-fn origin_of(folder: &Path) -> Option<String> {
-    gwt_core::repo_hash::detect_repo_identity(folder).map(|found| found.hash.to_string())
+/// The mark that a yes leaves in the repository's own settings. No clone brings
+/// it along, and gwt takes it over when it changes the layout, so another
+/// repository that is put in the same place later is not taken for this one.
+const MARK: &str = "gwt.trustmark";
+
+fn git_config(folder: &Path, args: &[&str]) -> io::Result<std::process::Output> {
+    let common = repository_common_dir(&dunce::canonicalize(folder)?)
+        .ok_or_else(|| io::Error::other("this folder has no Git repository"))?;
+    // Naming the file leaves out what it includes.
+    gwt_core::process::hidden_command("git")
+        .args(["config", "--file"])
+        .arg(common.join("config"))
+        .args(args)
+        .output()
+}
+
+fn mark_of(folder: &Path) -> io::Result<Option<String>> {
+    let read = git_config(folder, &["--get", MARK])?;
+    let mark = String::from_utf8_lossy(&read.stdout).trim().to_string();
+    Ok((read.status.success() && !mark.is_empty()).then_some(mark))
+}
+
+fn leave_mark(folder: &Path) -> io::Result<String> {
+    let mark = uuid::Uuid::new_v4().simple().to_string();
+    let written = git_config(folder, &["--replace-all", MARK, &mark])?;
+    if !written.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&written.stderr).trim().to_string(),
+        ));
+    }
+    Ok(mark)
 }
 
 /// Keep the person's answer for the repository in `project_root`. A no takes
@@ -102,7 +139,7 @@ pub fn answer(project_root: &Path, trusted: bool) -> io::Result<()> {
     }
     let answer = TrustedFiles {
         place,
-        origin: origin_of(project_root),
+        mark: leave_mark(project_root)?,
         answered_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
     };
     let body = serde_json::to_vec_pretty(&answer).map_err(io::Error::other)?;
@@ -123,13 +160,12 @@ pub fn is_trusted(folder: &Path) -> io::Result<bool> {
     if places.is_empty() || own_place(folder).is_none() {
         return Ok(false);
     }
-    let origin = origin_of(folder);
+    let mark = mark_of(folder)?;
     for place in places {
         match fs::read(answer_path(&place)) {
             Ok(body) => {
                 let kept: TrustedFiles = serde_json::from_slice(&body)?;
-                let another = matches!((&kept.origin, &origin), (Some(kept), Some(now)) if kept != now);
-                if kept.place == place && !another {
+                if kept.place == place && mark.as_ref() == Some(&kept.mark) {
                     return Ok(true);
                 }
             }
@@ -239,27 +275,24 @@ mod tests {
         .unwrap();
         assert!(is_trusted(&work).unwrap());
 
-        // Another repository that is put in the same place later.
-        let origin = |name: &str| {
-            let url = format!("https://github.com/example/{name}.git");
-            git(&["config", "remote.origin.url", &url], &bare);
-        };
-        origin("one");
-        assert!(is_trusted(&work).unwrap(), "it got its first remote");
-        answer(&project, true).unwrap();
-        assert!(is_trusted(&work).unwrap());
-        origin("two");
-        assert!(!is_trusted(&work).unwrap());
-        origin("one");
         answer(&project, false).unwrap();
         assert!(!is_trusted(&work).unwrap(), "from before the layout changed");
         answer(&project, true).unwrap();
-        git(&["config", "worktree.useRelativePaths", "true"], &bare);
-        git(&["worktree", "repair"], &bare);
         assert!(is_trusted(&work).unwrap());
+        // Another repository that is put in the same place later.
+        fs::rename(&project, root.join("gone")).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        let other = root.join("other");
+        git(
+            &["clone", "-q", "--bare", other.to_str().unwrap(), "project.git"],
+            &project,
+        );
+        assert!(!is_trusted(&project).unwrap());
+        assert!(asks(&project, &root.join("nobody")));
+        answer(&project, true).unwrap();
 
         fs::write(answer_path(&bare), "not json").unwrap();
-        assert!(is_trusted(&work).is_err());
+        assert!(is_trusted(&project).is_err());
     }
 
     /// agent-management FR-260: a yes never speaks for the whole home folder.
@@ -275,7 +308,18 @@ mod tests {
             assert!(!asks(folder, &home), "the tools ask by themselves");
             assert!(answer(folder, true).is_err());
             assert!(!is_trusted(folder).unwrap());
+            fs::remove_dir_all(folder.join(".git")).unwrap();
         }
+        // Nor for a repository that has the home as one of its worktrees.
+        let dotfiles = root.join("dotfiles");
+        fs::create_dir_all(&dotfiles).unwrap();
+        git(&["init", "-q"], &dotfiles);
+        let entry = dotfiles.join(".git/worktrees/home");
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(entry.join("gitdir"), "../../../../home/.git\n").unwrap();
+        assert!(answer(&dotfiles, true).is_err());
+        fs::write(entry.join("gitdir"), "../../../../else/.git\n").unwrap();
+        answer(&dotfiles, true).unwrap();
     }
 
     /// first-run-setup FR-052: a person whose tools all have a yes is not asked.
