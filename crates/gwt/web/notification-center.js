@@ -270,6 +270,8 @@ export function createNotificationCenter({
   let parking = null;
   let footer = null;
   let filter = "all";
+  // Whether what is more than three days old is in sight (FR-048).
+  let earlier = false;
   const history = createNotificationHistory({ maxRetained, now, openTarget, projectName, saved: storage?.load() });
   const unreadListeners = new Set();
   const openListeners = new Set();
@@ -287,7 +289,8 @@ export function createNotificationCenter({
   function read() {
     const own = history.read();
     const others = keptRows();
-    if (!others.length) return own;
+    // A notice can have grown old since the last change.
+    if (!others.length) return { ...own, ...countNotices(own.rows, now()) };
     const rows = [...own.rows, ...others.map(row => shownNotice(row, row.project_key === null ? null : name()))]
       .sort((a, b) => Date.parse(b.latestAt) - Date.parse(a.latestAt));
     return { ...own, rows, ...countNotices(rows, now()) };
@@ -315,9 +318,9 @@ export function createNotificationCenter({
     kept?.list.markRead(keptRows().filter(row => !isPastNotice(row, now())).map(row => row.id));
   }
 
-  /** Without `earlier`, what is folded stays (FR-048). */
-  function clear(category, { earlier }) {
-    const goes = row => (!category || row.category === category) && (earlier || !isPastNotice(row, now()));
+  /** What is folded stays, unless `all` says otherwise (FR-048). */
+  function clear(category, { all = earlier } = {}) {
+    const goes = row => (!category || row.category === category) && (all || !isPastNotice(row, now()));
     history.clear(goes);
     kept?.list.dismiss(keptRows().filter(goes).map(row => row.id));
   }
@@ -339,7 +342,8 @@ export function createNotificationCenter({
       categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL,
       bindRow, bindFooter: node => { footer = node; },
       activate, dismiss, markRead, markAllRead, setFilter,
-      clear: options => clear(filter === "all" ? null : filter, options),
+      clear: () => clear(filter === "all" ? null : filter),
+      earlier, setEarlier,
     };
   }
 
@@ -351,6 +355,11 @@ export function createNotificationCenter({
 
   function setFilter(next) {
     filter = next;
+    draw();
+  }
+
+  function setEarlier(next) {
+    earlier = next;
     draw();
   }
 
@@ -397,6 +406,8 @@ export function createNotificationCenter({
     placeIslandContainer(element, host, parking);
     if (history.read().open === Boolean(host)) return;
     history.setOpen(Boolean(host));
+    // The screen counts anew, and the bell says the same.
+    notify(unreadListeners, unreadCount(), unreadHasError());
     notify(openListeners, Boolean(host));
   }
 
@@ -413,6 +424,7 @@ export function createNotificationCenter({
       : history.keyedRow(target, projectRoot);
     if (!row) return false;
     if (filter !== "all" && filter !== row.category) setFilter("all");
+    if (!earlier && isPastNotice(row, now())) setEarlier(true);
     const entry = renderedRows.get(row.id);
     if (!entry) return false;
     markRead(row.id);
@@ -448,7 +460,7 @@ export function createNotificationCenter({
     unreadDecisions,
     unreadHasError,
     markAllRead,
-    clearAll: () => clear(null, { earlier: true }),
+    clearAll: () => clear(null, { all: true }),
     onUnreadChange: subscribeTo(unreadListeners),
     onOpenChange: subscribeTo(openListeners),
     read,
