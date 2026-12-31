@@ -545,7 +545,7 @@ pub(crate) fn words_before_cursor(screen: &vt100::Screen) -> Option<String> {
     let below_the_line = || {
         let at = usize::from(row);
         let top = 1 + rows[..=at].iter().rposition(|row| ends_the_input(row))?;
-        let end = line_below(&rows[top..], 0)?;
+        let end = line_below(&rows, top)? - top;
         let is_there = screen.hide_cursor() && has_cursor && end >= 3;
         (is_there && !opens_a_box(&rows[top..=at])).then_some(top)
     };
@@ -641,8 +641,10 @@ fn end_at_cursor(rows: &[&str], at: usize, before: &str) -> Option<usize> {
 
 /// The end that a line right below the input line draws, as most tools do.
 fn line_below(rows: &[&str], at: usize) -> Option<usize> {
-    let is_lined = !rows[at].starts_with(OF_CODEX);
-    let end = rows[at..].iter().position(|row| ends_the_input(row))?;
+    // A screen that is not drawn to its end can end above `at`.
+    let rows = rows.get(at..)?;
+    let is_lined = !rows.first()?.starts_with(OF_CODEX);
+    let end = rows.iter().position(|row| ends_the_input(row))?;
     is_lined.then_some(at + end)
 }
 
@@ -1123,6 +1125,128 @@ mod tests {
             typed.left_behind(b"next", false, false),
             LeftBehind::Nothing
         );
+    }
+
+    /// What each output of each agent goes through. A failure here ends gwt.
+    fn read_all(screen: &vt100::Screen, typed: &mut [TypedText]) {
+        let contents = screen.contents();
+        super::words_before_cursor(screen);
+        super::words_in_input_line(screen);
+        super::numbered_menu(&contents);
+        let rows: Vec<String> = contents.lines().map(str::to_string).collect();
+        for from in 0..=rows.len() {
+            super::points_at_a_choice(&rows[from..]);
+        }
+        let (row, col) = screen.cursor_position();
+        let before = screen.contents_between(0, 0, row, col);
+        for text in typed {
+            for before in [None, Some(before.as_str())] {
+                text.look(&contents, screen.size().1, before);
+                for wrote in [false, true] {
+                    text.left_behind(b"Go on", wrote, !wrote);
+                }
+            }
+        }
+    }
+
+    /// The texts that gwt can have typed: short, a wake, a command, signs, lines.
+    fn typed_texts() -> Vec<TypedText> {
+        let long = format!("[gwt] {} [gwt-delivery:1:2]", "Look at it. ".repeat(9));
+        let texts = [
+            "Go on",
+            "!echo hi",
+            "???",
+            "one\ntwo\nthree",
+            "日本語",
+            &long,
+        ];
+        let mut typed: Vec<_> = texts
+            .iter()
+            .map(|text| TypedText::new(text.as_bytes()))
+            .collect();
+        typed.push(TypedText::default());
+        let mut entered = TypedText::new(b"Go on");
+        entered.enter();
+        typed.push(entered);
+        typed
+    }
+
+    /// A read of the agent's output can end anywhere, also in the lowest row.
+    #[test]
+    fn a_screen_can_be_cut_anywhere() {
+        let mut parser = vt100::Parser::new(4, 40, 0);
+        parser.process("All is well.\r\n\r\n✶ Onioning…\r\n──────────".as_bytes());
+        assert_eq!(super::words_before_cursor(parser.screen()), None);
+        // Whole screens, letter by letter, in a room that they fill or overflow.
+        let line = "─".repeat(24);
+        for screen in [
+            LIMIT.to_string(),
+            BOXED.into(),
+            LINED.into(),
+            format!("• Well.\n\n{line}\n❯ Go on\x1b[7m \x1b[m\n{line}\n  ⏵⏵ auto mode\x1b[2A\x1b[8G\x1b[?25l"),
+            format!("{line}\n› Go on\n  and on\n{line}\n  gpt-6 · ~/pm\x1b[2A"),
+            "• Well.\n\n› Go on\n\n  gpt-6 · ~/pm\n  ← for agents · ? for shortcuts\x1b[3A\x1b[8G".into(),
+            format!("╭{line}╮\n│ ❯ Go on │\n│   more │\n╰{line}╯\n  Enter send"),
+            format!("{line}\n! echo hi\n{line}\n  ! for shell mode"),
+        ] {
+            for (height, cols) in [(1, 20), (2, 40), (4, 9), (4, 40), (6, 26), (12, 80)] {
+                let mut parser = vt100::Parser::new(height, cols, 0);
+                let mut typed = typed_texts();
+                for _ in 0..2 {
+                    for letter in screen.replace('\n', "\r\n").chars() {
+                        parser.process(letter.to_string().as_bytes());
+                        read_all(parser.screen(), &mut typed);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rows that the readers above know, in any order, with the cursor
+    /// anywhere.
+    #[test]
+    fn any_rows_can_stand_on_a_screen() {
+        const ROWS: [&str; 20] = [
+            "",
+            "───",
+            "────────",
+            "╭──",
+            "╰──",
+            "❯",
+            "❯ Go on",
+            "› Go on",
+            "›",
+            "› 1. Go on",
+            "❯ 1. Yes",
+            "● 1. Yes",
+            "! echo hi",
+            "!",
+            "> Go on",
+            "  Go on",
+            "a · b",
+            "[Pasted text #1 +2 lines]",
+            "❯ [Pasted Content 5 chars]",
+            "Enter to confirm",
+        ];
+        // The same screens every time.
+        let mut seed = 7_u64;
+        let mut any = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from(seed >> 33).unwrap() % below
+        };
+        for _ in 0..6_000 {
+            let height = 1 + any(6);
+            let cols = [4, 12, 30][any(3)];
+            let mut parser = vt100::Parser::new(height as u16, cols, 0);
+            let mut drawn = String::new();
+            for row in 1..=height {
+                drawn += &format!("\x1b[{row}H{}", ROWS[any(ROWS.len())]);
+            }
+            drawn += ["", "\x1b[?25l", "\x1b[?25l\x1b[7m \x1b[m"][any(3)];
+            drawn += &format!("\x1b[{};{}H", 1 + any(height), 1 + any(cols.into()));
+            parser.process(drawn.as_bytes());
+            read_all(parser.screen(), &mut typed_texts());
+        }
     }
 
     /// agent-interruption-lifecycle FR-093
