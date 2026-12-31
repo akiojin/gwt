@@ -117,6 +117,10 @@ impl ServerState {
                         gwt::project_runtime::continuation::fresh_execution_readiness_conflict(),
                     ));
                 }
+                TransportEvent::ExecutionMoved { reply, .. } => {
+                    // Only the project owner runs agents.
+                    let _ = reply.send(Ok(()));
+                }
                 TransportEvent::RuntimeHook(event) => {
                     state.proxy.send(UserEvent::RuntimeHook(event))
                 }

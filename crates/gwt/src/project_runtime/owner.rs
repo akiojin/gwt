@@ -83,6 +83,9 @@ fn enter_failed_launch_settlement_deadline(
     )
 }
 
+/// How soon the owner tries again to follow an agent into its next execution
+/// generation.
+const BINDING_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 /// How soon a refused launch tries again to take back what it had prepared.
 /// Each try waits longer, up to the cap, while another gwt operation still
 /// holds the same records.
@@ -157,6 +160,8 @@ pub(crate) struct WindowRuntime {
     pub(crate) current: Arc<AtomicBool>,
     pub(crate) registry_cleanup: Option<super::agent_dispatch::OwnedWindowRecordCleanup>,
     close_handoff: Option<crate::session_finalizer::CloseHandoffReservation>,
+    /// The agent closes itself: this holds its capability instead of the token.
+    self_close: Option<crate::agent_capability::AgentSelfCloseCapabilityTicket>,
     close_monitor_snapshot: Option<crate::SchedulerWindowSnapshot>,
     pm_lifecycle: Option<super::pm_delivery::PmLifecycleCommit>,
     rollback_monitor_failure: Option<(super::monitor::MonitorLaunch, String)>,
@@ -761,17 +766,42 @@ pub(crate) struct ShellRegistryPublication {
     operation_id: Option<String>,
 }
 
-pub(crate) struct LegacyFocusPublication {
+pub(crate) struct BindingPublication {
     id: String,
     incarnation: u64,
     current: Arc<AtomicBool>,
     token: String,
     source: gwt_agent::Session,
     result: Result<gwt_agent::Session, String>,
-    client_id: String,
-    operation_id: String,
-    outcome: super::continuation::CachedContinueWorkOutcome,
-    reply: oneshot::Sender<OwnerReply>,
+    follow_up: BindingFollowUp,
+}
+
+/// What waits for a live runtime to carry its Session's current binding.
+enum BindingFollowUp {
+    Focus {
+        client_id: String,
+        operation_id: String,
+        outcome: super::continuation::CachedContinueWorkOutcome,
+        reply: oneshot::Sender<OwnerReply>,
+    },
+    /// The agent itself went on in another generation. Nobody waits when the
+    /// owner noticed it by itself.
+    Moved(Option<mpsc::Sender<Result<(), String>>>),
+}
+
+impl BindingFollowUp {
+    fn refuse(self, error: String) {
+        match self {
+            Self::Focus { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Moved(reply) => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(error));
+                }
+            }
+        }
+    }
 }
 
 pub(crate) enum OwnerMessage {
@@ -801,7 +831,7 @@ pub(crate) enum OwnerMessage {
         reply: oneshot::Sender<OwnerReply>,
     },
     AgentSwitchSourceExited(Box<super::agent_switch::AgentSwitchSourceExited>),
-    LegacyFocusPublished(Box<LegacyFocusPublication>),
+    BindingPublished(Box<BindingPublication>),
     BoardNotificationFinished {
         /// Why the Session did not get the notification, if it did not.
         result: Result<Option<String>, String>,
@@ -1624,6 +1654,10 @@ pub(crate) struct OwnerState {
     /// Words for the launch this very command admits; empty between commands.
     first_message: Option<String>,
     deferred_readiness_closes: HashMap<String, DeferredReadinessClose>,
+    /// When to publish the execution binding of a pane once more, by pane and
+    /// incarnation: after a try that failed, and wherever the owner's Session
+    /// may be ahead of the runtime's own record.
+    binding_retries: HashMap<(String, u64), std::time::Instant>,
 }
 impl OwnerState {
     pub(crate) fn start(
@@ -1736,6 +1770,7 @@ impl OwnerState {
             continue_work_waiters: HashMap::new(),
             first_message: None,
             deferred_readiness_closes: HashMap::new(),
+            binding_retries: HashMap::new(),
         };
         // Before any reader can take the previous owner's agents for ended.
         let taken_over = super::seat_takeover::take_over(
@@ -1855,6 +1890,7 @@ impl OwnerState {
             if now >= next_project_policy_check {
                 self.hear_quit_note();
                 self.reconcile_project_execution_stop();
+                self.follow_moved_executions();
                 self.leave_notes_with_seat_hosts();
                 continue_active = None;
                 next_project_policy_check = now + std::time::Duration::from_secs(1);
@@ -2422,9 +2458,7 @@ impl OwnerState {
                     let _ = reply.send(Err("project owner is shutting down".into()));
                 }
                 OwnerMessage::Request(request, reply) => self.request(request, reply),
-                OwnerMessage::LegacyFocusPublished(publication) => {
-                    self.legacy_focus_published(*publication)
-                }
+                OwnerMessage::BindingPublished(publication) => self.binding_published(*publication),
                 OwnerMessage::Prepared {
                     id,
                     incarnation,
@@ -3170,6 +3204,10 @@ impl OwnerState {
             tracing::error!(target: "gwt.owner.recovery", window_id = %id, %error,
                 "a running seat cannot receive input from its owner");
         }
+        // The Session was read just now, the runtime's record is the one that
+        // the previous owner left.
+        self.binding_retries
+            .insert((id.clone(), incarnation), std::time::Instant::now());
         let status = Self::runtime_status(&self.runtimes[&id]);
         self.publish_status(id.clone(), incarnation, status, None, false);
         self.runtime_monitor_heartbeat(&id, Some("SeatTakenOver"), None);
@@ -3416,6 +3454,7 @@ impl OwnerState {
                 _initial_prompt_file: None,
                 registry_cleanup: None,
                 close_handoff: None,
+                self_close: None,
                 close_monitor_snapshot: None,
                 pm_lifecycle: None,
                 rollback_monitor_failure: None,
@@ -5750,33 +5789,101 @@ impl OwnerState {
                         && snapshot.branch == agent.snapshot.branch
                         && snapshot.agent_id == agent.snapshot.agent_id
                     {
+                        if moved_execution_binding(agent).is_some() {
+                            // The runtime's record still has to follow.
+                            self.binding_retries
+                                .entry((id.into(), runtime.incarnation))
+                                .or_insert_with(std::time::Instant::now);
+                        }
                         agent.snapshot = snapshot;
                     }
                 }
             }
         }
     }
-    fn publish_legacy_focus(
+    /// Issue #9844: an agent that went on in another execution generation is
+    /// still this process in this pane. Until its runtime names the generation
+    /// too, a message, a stop or a close meant for it reads another agent.
+    fn follow_moved_executions(&mut self) {
+        if self.stopping {
+            return;
+        }
+        let now = std::time::Instant::now();
+        self.binding_retries.retain(|(id, incarnation), _| {
+            self.runtimes
+                .get(id)
+                .filter(|runtime| runtime.incarnation == *incarnation)
+                .and_then(|runtime| runtime.agent.as_ref())
+                .is_some_and(|agent| active_execution_binding(agent).is_some())
+        });
+        let moved = self
+            .runtimes
+            .iter()
+            .filter(|(id, runtime)| {
+                !self.closing.contains_key(*id)
+                    && runtime.pty_status == WindowProcessStatus::Running
+                    && runtime.agent.as_ref().is_some_and(|agent| {
+                        !agent.binding_repair_inflight
+                            && agent.pending_fresh.is_none()
+                            && agent.pending_continue.is_none()
+                            && match self
+                                .binding_retries
+                                .get(&((*id).clone(), runtime.incarnation))
+                            {
+                                Some(due) => *due <= now,
+                                None => moved_execution_binding(agent).is_some(),
+                            }
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in moved {
+            self.publish_binding(id, BindingFollowUp::Moved(None));
+        }
+    }
+
+    /// The transport already gave this agent its next generation.
+    fn execution_moved(
         &mut self,
-        id: String,
-        client_id: String,
-        operation_id: String,
-        outcome: super::continuation::CachedContinueWorkOutcome,
-        reply: oneshot::Sender<OwnerReply>,
+        grant: &crate::agent_capability::AgentCapabilityGrant,
+        reply: mpsc::Sender<Result<(), String>>,
     ) {
+        let id = self.runtimes.iter().find_map(|(id, runtime)| {
+            runtime
+                .agent
+                .as_ref()?
+                .capability_token
+                .as_deref()
+                .is_some_and(|token| grant.matches_token(token))
+                .then(|| id.clone())
+        });
+        match id.filter(|id| {
+            self.runtimes[id]
+                .agent
+                .as_ref()
+                .is_some_and(|agent| moved_execution_binding(agent).is_some())
+        }) {
+            Some(id) => self.publish_binding(id, BindingFollowUp::Moved(Some(reply))),
+            // It stayed, its launch still installs the runtime, or it closed.
+            None => {
+                let _ = reply.send(Ok(()));
+            }
+        }
+    }
+
+    /// Let the live runtime name the execution its Session holds now.
+    fn publish_binding(&mut self, id: String, follow_up: BindingFollowUp) {
         let runtime = self.runtimes.get_mut(&id).expect("classified live runtime");
         let agent = runtime.agent.as_mut().expect("classified live owner agent");
         if agent.binding_repair_inflight {
-            let _ = reply.send(Err(
-                "the exact legacy binding repair is still being published; retry after it settles"
+            follow_up.refuse(
+                "the execution binding of this pane is still being published; retry after it settles"
                     .into(),
-            ));
+            );
             return;
         }
         let Some(token) = agent.capability_token.clone() else {
-            let _ = reply.send(Err(
-                "legacy binding repair lost its actual capability".into()
-            ));
+            follow_up.refuse("the execution binding lost its actual capability".into());
             return;
         };
         agent.binding_repair_inflight = true;
@@ -5789,118 +5896,138 @@ impl OwnerState {
         let sender = self.sender.clone();
         self.agent_dispatch_jobs += 1;
         spawn_owner_worker(move || {
-            let result = publish_repaired_inspection_runtime(
+            let result = publish_current_execution_binding(
                 &source,
                 incarnation,
-                &current,
+                Some(&current),
                 &pty,
                 child_started_at,
                 &issuer,
-                &token,
+                BindingBearer::Token(&token),
             );
-            let _ = sender.send(OwnerMessage::LegacyFocusPublished(Box::new(
-                LegacyFocusPublication {
+            let _ = sender.send(OwnerMessage::BindingPublished(Box::new(
+                BindingPublication {
                     id,
                     incarnation,
                     current,
                     token,
                     source,
                     result,
-                    client_id,
-                    operation_id,
-                    outcome,
-                    reply,
+                    follow_up,
                 },
             )));
         });
     }
 
-    fn legacy_focus_published(&mut self, publication: LegacyFocusPublication) {
+    fn binding_published(&mut self, publication: BindingPublication) {
         self.agent_dispatch_jobs -= 1;
-        let LegacyFocusPublication {
+        let BindingPublication {
             id,
             incarnation,
             current,
             token,
             source,
             result,
-            client_id,
-            operation_id,
-            outcome,
-            reply,
+            follow_up,
         } = publication;
         let closing = self.stopping
             || self
                 .closing
                 .get(&id)
                 .is_some_and(|closing| closing.incarnation == incarnation);
-        let exact = current.load(Ordering::Acquire)
-            && self.runtimes.get(&id).is_some_and(|runtime| {
-                runtime.incarnation == incarnation
-                    && Arc::ptr_eq(&runtime.current, &current)
-                    && runtime.agent.as_ref().is_some_and(|agent| {
-                        agent.binding_repair_inflight
-                            && agent.capability_token.as_deref() == Some(token.as_str())
-                            && same_legacy_session_source(&agent.snapshot, &source)
-                    })
-            });
-        if exact {
-            self.runtimes
-                .get_mut(&id)
-                .unwrap()
-                .agent
-                .as_mut()
-                .unwrap()
-                .binding_repair_inflight = false;
-        }
+        // The try is over even when its result came too late to count. A close
+        // that waits for it goes on.
+        let exact = self
+            .runtimes
+            .get_mut(&id)
+            .filter(|runtime| {
+                runtime.incarnation == incarnation && Arc::ptr_eq(&runtime.current, &current)
+            })
+            .and_then(|runtime| runtime.agent.as_mut())
+            .is_some_and(|agent| {
+                std::mem::take(&mut agent.binding_repair_inflight)
+                    && agent.capability_token.as_deref() == Some(token.as_str())
+                    && same_legacy_session_source(&agent.snapshot, &source)
+            })
+            && current.load(Ordering::Acquire);
+        let mut moved = false;
         let result = result.and_then(|snapshot| {
             if !exact {
-                return Err("legacy binding repair target changed before publication ACK".into());
+                return Err("execution binding target changed before publication ACK".into());
             }
             let binding = snapshot
                 .execution_binding
                 .as_ref()
-                .ok_or("repaired Session lost its binding")?;
-            let runtime = self.runtimes.get_mut(&id).expect("exact repaired runtime");
-            let agent = runtime.agent.as_mut().expect("exact repaired agent");
+                .ok_or("published Session lost its binding")?;
+            let runtime = self.runtimes.get_mut(&id).expect("exact published runtime");
+            let agent = runtime.agent.as_mut().expect("exact published agent");
             if !agent.issuer.active_token_is_current(&token, binding) {
-                return Err(
-                    "legacy binding repair capability changed before publication ACK".into(),
-                );
+                return Err("execution binding capability changed before publication ACK".into());
             }
+            moved = source.execution_binding != snapshot.execution_binding;
             agent.snapshot = snapshot;
             if closing {
                 return Err(
-                    "the exact pane closed while its legacy binding repair was being published"
-                        .into(),
+                    "the exact pane closed while its execution binding was being published"
+                        .to_string(),
                 );
             }
             Ok(())
         });
-        match result {
-            Ok(()) => {
-                let _ = self.events.send(OwnerEvent::FocusExisting {
-                    id: id.clone(),
-                    incarnation,
-                });
-                self.publish_continue_outcome(&client_id, &operation_id, outcome, true, false);
-                let _ = reply.send(self.pane_snapshot(&id, incarnation));
-            }
-            Err(error) => {
-                self.publish_continue_outcome(
-                    &client_id,
-                    &operation_id,
-                    super::continuation::CachedContinueWorkOutcome {
-                        work_id: outcome.work_id,
-                        outcome: crate::ContinueWorkOutcomeKind::ConflictUnknown,
-                        message: Some(error.clone()),
-                        error_code: Some("continuation_reconciliation_required".into()),
-                        retryable: true,
-                    },
-                    false,
-                    false,
-                );
-                let _ = reply.send(Err(error));
+        match follow_up {
+            BindingFollowUp::Focus {
+                client_id,
+                operation_id,
+                outcome,
+                reply,
+            } => match result {
+                Ok(()) => {
+                    let _ = self.events.send(OwnerEvent::FocusExisting {
+                        id: id.clone(),
+                        incarnation,
+                    });
+                    self.publish_continue_outcome(&client_id, &operation_id, outcome, true, false);
+                    let _ = reply.send(self.pane_snapshot(&id, incarnation));
+                }
+                Err(error) => {
+                    self.publish_continue_outcome(
+                        &client_id,
+                        &operation_id,
+                        super::continuation::CachedContinueWorkOutcome {
+                            work_id: outcome.work_id,
+                            outcome: crate::ContinueWorkOutcomeKind::ConflictUnknown,
+                            message: Some(error.clone()),
+                            error_code: Some("continuation_reconciliation_required".into()),
+                            retryable: true,
+                        },
+                        false,
+                        false,
+                    );
+                    let _ = reply.send(Err(error));
+                }
+            },
+            BindingFollowUp::Moved(reply) => {
+                let pane = (id.clone(), incarnation);
+                let again = std::time::Instant::now() + BINDING_RETRY_DELAY;
+                match &result {
+                    // A stop that was captured just before the move can be
+                    // saved only now, so a move is published twice.
+                    Ok(()) if moved => {
+                        self.binding_retries.insert(pane, again);
+                    }
+                    Ok(()) => {
+                        self.binding_retries.remove(&pane);
+                    }
+                    Err(error) => {
+                        if self.binding_retries.insert(pane, again).is_none() {
+                            tracing::warn!(%error, window_id = %id,
+                                "a live agent's next execution generation is not published yet");
+                        }
+                    }
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                }
             }
         }
         self.resume_deferred_agent_frontend(&id, incarnation);
@@ -6008,7 +6135,15 @@ impl OwnerState {
                     .and_then(|runtime| runtime.agent.as_ref())
                     .is_some_and(|agent| agent.snapshot.execution_binding.is_none())
                 {
-                    self.publish_legacy_focus(window_id, client_id, operation_id, outcome, reply);
+                    self.publish_binding(
+                        window_id,
+                        BindingFollowUp::Focus {
+                            client_id,
+                            operation_id,
+                            outcome,
+                            reply,
+                        },
+                    );
                     return;
                 }
                 self.focus_owner_pane(&window_id);
@@ -11150,6 +11285,7 @@ impl OwnerState {
             .runtimes
             .remove(&pending.window_id)
             .expect("exact accepted self-close");
+        runtime.self_close = Some(ticket.clone());
         if let Ok(registry) = &self.agent_registry {
             runtime.registry_cleanup = Some(super::agent_dispatch::OwnedWindowRecordCleanup {
                 registry: registry.clone(),
@@ -11794,6 +11930,9 @@ impl OwnerState {
                 request,
                 reply,
             } => self.resend_fresh_readiness(grant, request, reply),
+            TransportEvent::ExecutionMoved { grant, reply } => {
+                self.execution_moved(&grant, reply);
+            }
             TransportEvent::RuntimeHook(event) => self.runtime_hook(event, None),
             TransportEvent::AuthenticatedRuntimeHook { grant, event } => {
                 self.runtime_hook(event, Some(grant));
@@ -13202,7 +13341,7 @@ impl OwnerState {
             | OwnerMessage::MonitorCommitted {
                 id, incarnation, ..
             } => (id, *incarnation),
-            OwnerMessage::LegacyFocusPublished(publication) => {
+            OwnerMessage::BindingPublished(publication) => {
                 (&publication.id, publication.incarnation)
             }
             _ => return Some(message),
@@ -14767,94 +14906,205 @@ fn same_legacy_session_source(left: &gwt_agent::Session, right: &gwt_agent::Sess
         && left.linked_issue_number == right.linked_issue_number
 }
 
-fn publish_repaired_inspection_runtime(
+fn active_execution_binding(
+    agent: &AgentRuntimeRecord,
+) -> Option<gwt_agent::SessionExecutionBinding> {
+    agent
+        .issuer
+        .active_execution_binding_for_token(agent.capability_token.as_deref()?)
+}
+
+/// The execution this agent's capability holds, when that is not the one its
+/// owner last knew.
+fn moved_execution_binding(
+    agent: &AgentRuntimeRecord,
+) -> Option<gwt_agent::SessionExecutionBinding> {
+    active_execution_binding(agent)
+        .filter(|binding| agent.snapshot.execution_binding.as_ref() != Some(binding))
+}
+
+/// What proves that an agent holds its Session's execution.
+#[derive(Clone, Copy)]
+enum BindingBearer<'a> {
+    Token(&'a str),
+    /// Its own close already took the token out of use.
+    SelfClose(&'a crate::agent_capability::AgentSelfCloseCapabilityTicket),
+}
+
+impl BindingBearer<'_> {
+    fn binding(self, issuer: &AgentCapabilityIssuer) -> Option<gwt_agent::SessionExecutionBinding> {
+        match self {
+            Self::Token(token) => issuer.active_execution_binding_for_token(token),
+            Self::SelfClose(ticket) => issuer.self_close_active_execution_binding(ticket),
+        }
+    }
+
+    fn while_current<T>(
+        self,
+        issuer: &AgentCapabilityIssuer,
+        binding: &gwt_agent::SessionExecutionBinding,
+        operation: impl FnOnce() -> T,
+    ) -> Option<T> {
+        match self {
+            Self::Token(token) => issuer.with_current_active_token(token, binding, operation),
+            // Only the close that holds the ticket can end it.
+            Self::SelfClose(_) => (self.binding(issuer).as_ref() == Some(binding)).then(operation),
+        }
+    }
+}
+
+/// Write the execution a Session holds now into the record of the live runtime
+/// that carries it, and return that Session. `source` is the Session this owner
+/// last knew. Without `live` the child may have ended; its captured identity
+/// still counts.
+fn publish_current_execution_binding(
     source: &gwt_agent::Session,
     incarnation: u64,
-    current: &Arc<AtomicBool>,
-    pty: &Arc<PtyHandle>,
+    live: Option<&Arc<AtomicBool>>,
+    pty: &PtyHandle,
     child_started_at: Option<u64>,
     issuer: &AgentCapabilityIssuer,
-    token: &str,
+    bearer: BindingBearer<'_>,
 ) -> Result<gwt_agent::Session, String> {
     let sessions = gwt_core::paths::gwt_sessions_dir();
-    let binding = issuer
-        .active_execution_binding_for_token(token)
-        .ok_or("legacy repair has no exact Active bearer")?;
+    let binding = bearer
+        .binding(issuer)
+        .ok_or("the pane has no exact Active bearer")?;
     let host_started_at = crate::process::host_process_start_time(std::process::id())
         .ok_or("owning Host birth unavailable")?;
     let child_pid = pty.process_id().ok_or("owned child PID unavailable")?;
     let child_started_at = child_started_at.ok_or("captured child birth unavailable")?;
-    let published = crate::cli::execution_state::with_current_active_execution_binding_lease(
-        &sessions,
-        &binding,
-        || -> Result<gwt_agent::Session, String> {
-            let snapshot = gwt_agent::Session::load(&sessions.join(format!("{}.toml", source.id)))
-                .map_err(|error| error.to_string())?;
-            if !same_legacy_session_source(&snapshot, source)
-                || snapshot.execution_binding.as_ref() != Some(&binding)
-            {
-                return Err(
-                    "legacy repair durable Session changed before runtime publication".into(),
-                );
-            }
-            let source_root = crate::validated_project_state_root_for_session_recovery(source)
-                .map_err(|error| error.to_string())?;
-            let repaired_root = crate::validated_project_state_root_for_session_recovery(&snapshot)
-                .map_err(|error| error.to_string())?;
-            if gwt_core::paths::project_scope_hash(&source_root)
-                != gwt_core::paths::project_scope_hash(&repaired_root)
-            {
-                return Err(
-                    "legacy repair project scope changed before runtime publication".into(),
-                );
-            }
-            let identity = gwt_agent::SessionExecutionIdentity::from_session(&snapshot)
-                .map_err(|error| error.to_string())?
-                .ok_or("legacy repair Session is unbound")?;
-            issuer
-                .with_current_active_token(token, &binding, || -> Result<(), String> {
-                    let path = gwt_agent::runtime_state_path_for_pid(
-                        &sessions,
-                        std::process::id(),
-                        &source.id,
-                    );
-                    let writer = gwt_agent::session::runtime_writer_lease(&path)
-                        .map_err(|error| error.to_string())?;
-                    let _publication = gwt_agent::session::runtime_publication_lease(&path)
-                        .map_err(|error| error.to_string())?;
-                    let mut proof = gwt_agent::SessionRuntimeState::load(&path)
-                        .map_err(|error| error.to_string())?;
-                    if !current.load(Ordering::Acquire)
-                        || pty.try_wait().map_err(|error| error.to_string())?.is_some()
-                        || crate::process::host_process_start_time(child_pid)
-                            != Some(child_started_at)
-                        || proof.runtime_incarnation != Some(incarnation)
-                        || proof.host_started_at != Some(host_started_at)
-                        || proof.child_pid != Some(child_pid)
-                        || proof.child_started_at != Some(child_started_at)
-                        || proof
-                            .execution_identity
-                            .as_ref()
-                            .is_some_and(|previous| previous != &identity)
-                        || matches!(
-                            proof.status,
-                            gwt_agent::AgentStatus::Stopped | gwt_agent::AgentStatus::Interrupted
-                        )
-                    {
-                        return Err(
-                            "legacy inspection runtime changed before binding publication".into(),
-                        );
-                    }
-                    proof.execution_identity = Some(identity);
-                    writer.save(&proof).map_err(|error| error.to_string())
-                })
-                .ok_or("legacy repair Active bearer changed before runtime publication")??;
-            Ok(snapshot)
-        },
-    )
-    .map_err(|error| error.to_string())?
-    .ok_or("legacy repair binding changed before runtime publication")??;
-    Ok(published)
+    let snapshot = gwt_agent::Session::load(&sessions.join(format!("{}.toml", source.id)))
+        .map_err(|error| error.to_string())?;
+    let mut followed = source.clone();
+    // An unbound Session takes its Issue together with its first binding.
+    if source.execution_binding.is_none() && source.linked_issue_number.is_none() {
+        followed.linked_issue_number = snapshot.linked_issue_number;
+    }
+    if !same_legacy_session_source(&snapshot, &followed)
+        || snapshot.execution_binding.as_ref() != Some(&binding)
+    {
+        return Err("the durable Session changed before runtime publication".into());
+    }
+    let source_root = crate::validated_project_state_root_for_session_recovery(source)
+        .map_err(|error| error.to_string())?;
+    let current_root = crate::validated_project_state_root_for_session_recovery(&snapshot)
+        .map_err(|error| error.to_string())?;
+    if gwt_core::paths::project_scope_hash(&source_root)
+        != gwt_core::paths::project_scope_hash(&current_root)
+    {
+        return Err("the project scope changed before runtime publication".into());
+    }
+    let identity = gwt_agent::SessionExecutionIdentity::from_session(&snapshot)?
+        .ok_or("the durable Session is unbound")?;
+    let path = gwt_agent::runtime_state_path_for_pid(&sessions, std::process::id(), &source.id);
+    // Naming the runtime grants nothing, so a generation that settled again
+    // meanwhile is followed as well.
+    let published =
+        crate::cli::execution_state::with_current_runtime_cleanup_session_execution_identity_lease(
+            &sessions,
+            &identity,
+            || {
+                bearer
+                    .while_current(issuer, &binding, || -> Result<_, String> {
+                        let writer = gwt_agent::session::runtime_writer_lease(&path)
+                            .map_err(|error| error.to_string())?;
+                        let _publication = gwt_agent::session::runtime_publication_lease(&path)
+                            .map_err(|error| error.to_string())?;
+                        let mut proof = gwt_agent::SessionRuntimeState::load(&path)
+                            .map_err(|error| error.to_string())?;
+                        let ended = match live {
+                            Some(current) => {
+                                !current.load(Ordering::Acquire)
+                                    || pty.try_wait().map_err(|error| error.to_string())?.is_some()
+                                    || crate::process::host_process_start_time(child_pid)
+                                        != Some(child_started_at)
+                                    || matches!(
+                                        proof.status,
+                                        gwt_agent::AgentStatus::Stopped
+                                            | gwt_agent::AgentStatus::Interrupted
+                                    )
+                            }
+                            None => false,
+                        };
+                        // The Session holds `identity` under this lease, so any
+                        // other execution its own process names is a past one.
+                        if ended
+                            || proof.runtime_incarnation != Some(incarnation)
+                            || proof.host_started_at != Some(host_started_at)
+                            || proof.child_pid != Some(child_pid)
+                            || proof.child_started_at != Some(child_started_at)
+                            || proof
+                                .execution_identity
+                                .as_ref()
+                                .is_some_and(|named| named.session_id != identity.session_id)
+                        {
+                            return Err("the runtime changed before binding publication".into());
+                        }
+                        if proof.execution_identity.as_ref() != Some(&identity) {
+                            proof.execution_identity = Some(identity.clone());
+                            writer.save(&proof).map_err(|error| error.to_string())?;
+                        }
+                        Ok(proof)
+                    })
+                    .ok_or("the Active bearer changed before runtime publication")?
+            },
+        )
+        .map_err(|error| error.to_string())?
+        .ok_or("the execution binding changed before runtime publication")??;
+    crate::monitor_duplicate_runtime::carry_stop_requests(&current_root, &identity, &published)
+        .map_err(|error| error.to_string())?;
+    Ok(snapshot)
+}
+
+/// Before a runtime closes, let its record name the execution its Session
+/// holds. Nobody may have published the generation that the agent went on in,
+/// and a close that names another one is refused.
+fn follow_before_close(id: &str, runtime: &mut WindowRuntime) {
+    let Some(agent) = runtime
+        .agent
+        .as_mut()
+        .filter(|agent| agent.pending_fresh.is_none() && agent.pending_continue.is_none())
+    else {
+        return;
+    };
+    let bearer = match (&runtime.self_close, agent.capability_token.as_deref()) {
+        (Some(ticket), _) => BindingBearer::SelfClose(ticket),
+        (None, Some(token)) => BindingBearer::Token(token),
+        (None, None) => return,
+    };
+    let Some(binding) = bearer.binding(&agent.issuer) else {
+        return;
+    };
+    let names_it = || {
+        let path = gwt_agent::runtime_state_path_for_pid(
+            &gwt_core::paths::gwt_sessions_dir(),
+            std::process::id(),
+            &agent.snapshot.id,
+        );
+        gwt_agent::SessionRuntimeState::load(&path).is_ok_and(|record| {
+            record
+                .execution_identity
+                .is_some_and(|named| named.execution_binding == binding)
+        })
+    };
+    if agent.snapshot.execution_binding.as_ref() == Some(&binding) && names_it() {
+        return;
+    }
+    match publish_current_execution_binding(
+        &agent.snapshot,
+        runtime.incarnation,
+        None,
+        &runtime.pty,
+        runtime.child_started_at,
+        &agent.issuer,
+        bearer,
+    ) {
+        Ok(snapshot) => agent.snapshot = snapshot,
+        Err(error) => {
+            tracing::warn!(%error, window_id = id, "closing with the last known execution binding");
+        }
+    }
 }
 
 fn retire_reaped_missing_session_runtime(
@@ -15148,6 +15398,9 @@ fn close_runtime_inner(
     cause: CloseCause,
     retained_restore_source: Option<&gwt_agent::Session>,
 ) -> Result<(), String> {
+    if retained_restore_source.is_none() {
+        follow_before_close(id, runtime);
+    }
     if runtime.close_handoff.is_none() {
         if let Some(agent) = runtime.agent.as_ref() {
             if let Some(binding) = agent.snapshot.execution_binding.as_ref() {
@@ -15704,6 +15957,7 @@ fn owner_fixture(
         continue_work_waiters: HashMap::new(),
         first_message: None,
         deferred_readiness_closes: HashMap::new(),
+        binding_retries: HashMap::new(),
     };
     (state, receiver, handle)
 }
@@ -19387,6 +19641,7 @@ mod tests {
             _initial_prompt_file: None,
             registry_cleanup: None,
             close_handoff: None,
+            self_close: None,
             close_monitor_snapshot: None,
             pm_lifecycle: None,
             rollback_monitor_failure: None,
@@ -19482,6 +19737,7 @@ mod tests {
             continue_work_waiters: HashMap::new(),
             first_message: None,
             deferred_readiness_closes: HashMap::new(),
+            binding_retries: HashMap::new(),
         };
         let owner_thread = thread::spawn(move || run_fixture_owner(state, receiver));
         let (close_reply, close) = oneshot::channel();
@@ -21402,6 +21658,7 @@ mod drop_tests {
             current: Arc::new(AtomicBool::new(true)),
             registry_cleanup: None,
             close_handoff: None,
+            self_close: None,
             close_monitor_snapshot: None,
             pm_lifecycle: None,
             rollback_monitor_failure: None,
