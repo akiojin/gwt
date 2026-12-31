@@ -6089,11 +6089,11 @@ function when(value) {
   return Number.isNaN(at.getTime()) ? value : (0, import_time_format.dateOf)(at);
 }
 const Size = ({ row }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-size", children: row.bytes !== null && row.bytes !== void 0 ? (0, import_size_format.sizeInWords)(row.bytes) : row.unmeasured ? COPY.unmeasured : "" });
-function Row({ row, name, mono = true, detail }) {
+function Row({ row, name, mono = true, detail, code = false }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "repo-screen__row repo-screen__row--clearable", "data-clearable": row.key, "data-state": row.state, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__cell-name", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `repo-screen__name${mono ? " repo-screen__mono" : ""}`, children: name }),
-      detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `repo-screen__faint${mono ? " repo-screen__mono" : ""}`, children: detail }) : null
+      detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `repo-screen__faint${code ? " repo-screen__mono" : ""}`, children: detail }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Size, { row }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-state", "data-kept": row.state === "clear" ? void 0 : true, children: COPY.states[row.state] ?? row.reason })
@@ -6172,7 +6172,7 @@ function ClearableScreen({ store, actions }) {
         view,
         actions,
         lead: COPY.folders.lead(base),
-        row: (row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, name: row.place, detail: row.branch || COPY.folders.detached }, row.key),
+        row: (row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, name: row.place, code: true, detail: row.branch || COPY.folders.detached }, row.key),
         children: measurable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__more", "data-clearable-measure": true, onClick: actions.measureStaying, children: COPY.folders.measure }) : null
       }
     ),

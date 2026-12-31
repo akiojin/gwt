@@ -65,12 +65,13 @@ function when(value) {
 
 const Size = ({ row }) => <span className="repo-screen__cell-size">{row.bytes !== null && row.bytes !== undefined ? sizeInWords(row.bytes) : row.unmeasured ? COPY.unmeasured : ""}</span>;
 
-function Row({ row, name, mono = true, detail }) {
+// `code` marks what is a name in the repository rather than words.
+function Row({ row, name, mono = true, detail, code = false }) {
   return (
     <li className="repo-screen__row repo-screen__row--clearable" data-clearable={row.key} data-state={row.state}>
       <span className="repo-screen__cell-name">
         <span className={`repo-screen__name${mono ? " repo-screen__mono" : ""}`}>{name}</span>
-        {detail ? <span className={`repo-screen__faint${mono ? " repo-screen__mono" : ""}`}>{detail}</span> : null}
+        {detail ? <span className={`repo-screen__faint${code ? " repo-screen__mono" : ""}`}>{detail}</span> : null}
       </span>
       <Size row={row} />
       <span className="repo-screen__cell-state" data-kept={row.state === "clear" ? undefined : true}>{COPY.states[row.state] ?? row.reason}</span>
@@ -151,7 +152,7 @@ export function ClearableScreen({ store, actions }) {
       </header>
       <p className="repo-screen__summary" role="status" data-clearable-summary>{summaryOf(view)}</p>
       <Section id="folders" view={view} actions={actions} lead={COPY.folders.lead(base)}
-        row={row => <Row key={row.key} row={row} name={row.place} detail={row.branch || COPY.folders.detached} />}>
+        row={row => <Row key={row.key} row={row} name={row.place} code detail={row.branch || COPY.folders.detached} />}>
         {measurable ? <button type="button" className="repo-screen__more" data-clearable-measure onClick={actions.measureStaying}>{COPY.folders.measure}</button> : null}
       </Section>
       <Section id="saved" view={view} actions={actions} lead={COPY.saved.lead(base)}
