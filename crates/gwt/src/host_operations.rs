@@ -739,6 +739,11 @@ pub const OWNER_ONLY_VALUES: &[(&str, &str, &str)] = &[
     ),
     (
         "UpdateMachineSettings",
+        "bypass_answer",
+        "Only the person answers whether Claude Code may run without asking first, on gwt's Home.",
+    ),
+    (
+        "UpdateMachineSettings",
         "daily_tokens_millions",
         "Set Tell me when a day's tokens pass in gwt's Settings, under Measurement.",
     ),

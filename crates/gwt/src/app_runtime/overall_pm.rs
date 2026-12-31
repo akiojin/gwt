@@ -206,7 +206,9 @@ impl AppRuntime {
             .project_state_for_root(&root)
             .is_some_and(|state| !state.pending_pm_launches.is_empty());
         let first_start = std::mem::take(&mut self.overall_pm.first_start);
-        if running || starting {
+        // It starts with the answer it waits for.
+        let waits = self.pms_without_an_answer.tabs.contains(&tab_id);
+        if running || starting || waits {
             return Vec::new();
         }
         self.overall_pm.start_asked = Some(Instant::now());

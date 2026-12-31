@@ -1070,6 +1070,9 @@ for (const age of [300000, 60000, 0]) fs.appendFileSync(rollout, JSON.stringify(
           JSON.stringify({ claudeAiOauth: { accessToken: "fixture" } }));
         await writeFile(join(home, ".claude.json"),
           JSON.stringify({ oauthAccount: { accountUuid: "fixture-works-pm" } }));
+        // The person accepted its notice there; else gwt asks on Home first.
+        await writeFile(join(home, ".claude", "settings.json"),
+          JSON.stringify({ skipDangerousModePermissionPrompt: true }));
         // Seed five completed minutes of transcript coverage for every participant.
         provider = provider.replace("// Like the real provider,", `
 for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollout, JSON.stringify({

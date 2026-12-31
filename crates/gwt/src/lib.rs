@@ -35,6 +35,7 @@ pub mod boost_account;
 pub mod boost_round;
 pub mod branch_cleanup;
 pub mod branch_list;
+pub mod bypass_notice;
 pub mod cli;
 pub use cli::issue::validate_monitor_profiles_set;
 pub mod account_homes;

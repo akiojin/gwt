@@ -3404,6 +3404,8 @@ enum UserEvent {
         current_error: Option<String>,
         decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
     },
+    /// The person answered Claude Code's notice for an account.
+    BypassNoticeAnswered,
     /// The overall PM's switch and what waits for any PM (#8152).
     OverallPmObserved(app_runtime::overall_pm::OverallPmObservation),
     /// The decisions that wait for the person, for the menu bar.
@@ -6603,6 +6605,7 @@ mod tests {
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
             pm_tabs_without_a_tool: Vec::new(),
+            pms_without_an_answer: Default::default(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -13962,6 +13965,7 @@ fn main() -> std::io::Result<()> {
                     decisions,
                 }));
             }
+            Event::UserEvent(UserEvent::BypassNoticeAnswered) => clients.dispatch(app.bypass_notice_answered()),
             Event::UserEvent(UserEvent::OverallPmObserved(observed)) => {
                 clients.dispatch(app.overall_pm_observed(observed));
             }
