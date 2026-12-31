@@ -2243,6 +2243,14 @@ pub fn tell_tool_what_is_trusted(
         .then(|| gwt::pm_registry::ensure_pm_runtime_dir_for_pm_worktree(worktree))
         .transpose()
         .map_err(|error| error.to_string())?;
+    // From reading the person's answer until what is written for it is noted.
+    let answers = (room.is_none().then(|| crate::project_trust::hold(worktree)))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    // Such a yes is not the person's, so no other place takes it over.
+    if room.is_none() && crate::project_trust::is_left_in_a_tool(worktree) {
+        return Ok(false);
+    }
     match (&config.agent_id, room) {
         (gwt_agent::AgentId::ClaudeCode, room) => {
             let known = match &room {
@@ -2252,8 +2260,21 @@ pub fn tell_tool_what_is_trusted(
             };
             let folder = room.unwrap_or_else(|| worktree.to_path_buf());
             let state = claude_state_path(&folder, &config.env_vars, os_user_home)?;
-            crate::account_homes::tell_claude_what_is_trusted(&state, &folder, known.as_deref())
-                .map_err(|error| format!("{}: {error}", state.display()))
+            let failed = |error: std::io::Error| format!("{}: {error}", state.display());
+            let wrote = crate::account_homes::tell_claude_what_is_trusted(
+                &state,
+                &folder,
+                known.as_deref(),
+            )
+            .map_err(failed)?;
+            if let (true, Some(place), Some(answers)) = (wrote, known, &answers) {
+                let told = crate::project_trust::Told::Claude {
+                    state: state.clone(),
+                    place,
+                };
+                return answers.passed_on(worktree, told).map_err(failed);
+            }
+            Ok(wrote)
         }
         (gwt_agent::AgentId::Codex, Some(room)) => {
             let main_worktree_root = gwt_git::worktree::main_worktree_root(worktree)
@@ -2274,20 +2295,33 @@ pub fn tell_tool_what_is_trusted(
             .map_err(|error| error.to_string())
         }
         (gwt_agent::AgentId::Codex, None) => {
-            let folder = match worktree_of_trusted_project(worktree)? {
+            let trusted_here = worktree_of_trusted_project(worktree)?;
+            let by_the_person = trusted_here.is_some();
+            let folder = match trusted_here {
                 Some(folder) => folder,
                 None => match codex_worktree_trusted_before(worktree, config, os_user_home)? {
                     Some(folder) => folder,
                     None => return Ok(false),
                 },
             };
-            register_codex_managed_project_trust_for_resolved_launch(
+            let report = register_codex_managed_project_trust_for_resolved_launch(
                 profile_config_path,
                 &folder,
                 config,
                 None,
-            )
-            .map(|report| report.is_some())
+            )?;
+            match (report, &answers) {
+                (Some(report), Some(answers)) if by_the_person && report.changed => {
+                    let told = crate::project_trust::Told::Codex {
+                        config: report.config_path,
+                        folder: report.project_path,
+                    };
+                    answers
+                        .passed_on(worktree, told)
+                        .map_err(|error| error.to_string())
+                }
+                (report, _) => Ok(report.is_some()),
+            }
         }
         _ => Ok(false),
     }

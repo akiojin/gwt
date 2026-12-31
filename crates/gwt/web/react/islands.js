@@ -6676,8 +6676,32 @@ function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection
     ] }) : usage?.provider === "codex" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Read from the session files Codex keeps on this computer. When they are old, gwt asks Codex, at most once every 3 minutes. No model runs and nothing is taken from the plan." }) : null
   ] });
 }
+function WithoutAsking({ state, on, saving, onTakeBack }) {
+  const answered = typeof state.accepted === "boolean", at = answered && (0, import_time_labels.localTimeLabel)(state.answeredAt);
+  const when = at ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    " (",
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: state.answeredAt, children: at }),
+    ")"
+  ] }) : null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Running without asking first", "data-without-asking": answered ? state.accepted ? "yes" : "no" : state.inClaudeCode ? "claude-code" : "open", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Running without asking first" }),
+    answered ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: state.accepted ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        "You said yes",
+        when,
+        ". What gwt starts on this account changes files and runs commands without asking about each one."
+      ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        "You said no",
+        when,
+        ". Claude Code asks in its terminal, and the Project Manager and tasks wait there."
+      ] }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: state.inClaudeCode ? "You also accepted this in Claude Code itself. gwt does not change that, so Claude Code does not ask." : !on ? "Take your answer back and gwt asks again once this account is turned on." : "Take your answer back and gwt asks again on Home. Until you answer, it starts nothing by itself on this account. What runs now goes on." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: onTakeBack, children: "Take my answer back" }) })
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: state.inClaudeCode ? "You accepted this in Claude Code itself, so it does not ask. gwt does not change that." : !on ? "Not answered yet. gwt asks once this account is turned on." : "Not answered yet. gwt asks on Home, and starts nothing by itself on this account until you answer." })
+  ] });
+}
 function Detail({ model, row, headingRef, actions }) {
-  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
+  const { onTakeBackAnswer, onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
   const back = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => onNavigate("environments"), children: "← Accounts" });
   if (!row) {
     return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
@@ -6752,6 +6776,7 @@ function Detail({ model, row, headingRef, actions }) {
         onlyForPm ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "The Project Manager needs at least one tool." }) : null
       ] })
     ] }),
+    account?.withoutAsking ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WithoutAsking, { state: account.withoutAsking, on: place ? place.on : true, saving: model.saving, onTakeBack: () => onTakeBackAnswer(account.id) }) : null,
     account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UsageAndLimits, { usage, toolName: row.toolName, getAccountUsage, onSetUsageCollection }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountSessions, { sessions: model.activeSessions || [], rows: actions.rows, account: account?.id ?? row.id, saving: model.saving, onResume: actions.onResumeNextPoolAccount }),
     place ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AccountProjects, { id: place.id, on: place.on, projects: model.projectAccounts || [] }) : null,
@@ -6828,6 +6853,7 @@ function ExecutionEnvironments({
   onAddServer = nothing,
   onChangeServer = nothing,
   onDeletePoolAccount = nothing,
+  onTakeBackAnswer = nothing,
   onResumeNextPoolAccount = nothing,
   onMountLoginTerminal = nothing,
   onCloseLogin = nothing
@@ -6875,6 +6901,7 @@ function ExecutionEnvironments({
       onUpdate,
       onUse,
       onUseForPm,
+      onTakeBackAnswer,
       getAccountUsage,
       onSetUsageCollection,
       onResumeNextPoolAccount,
@@ -18343,6 +18370,7 @@ var import_focus = require("src/hosts/focus.js");
 var import_MountPoint = require("src/hosts/MountPoint.jsx");
 var import_useAwaitedAnswer = require("src/hosts/useAwaitedAnswer.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_time_labels = require("src/surfaces/time-labels.js");
 var import_settings_texts = require("src/surfaces/settings-texts.js");
 const selectState = (state) => state;
 const NOTHING = {};
@@ -18448,16 +18476,49 @@ function Mark({ side, store, pictures, actions }) {
     ] }) })
   ] });
 }
-const Place = ({ project, actions }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-settings-place": "", children: [
+function Trust({ store, root, actions }) {
+  const { root: of, trust, pending, error } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  if (of !== root || !trust && !error) return null;
+  const at = trust && (0, import_time_labels.localTimeLabel)(trust.at);
+  const when = at ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    " (",
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: trust.at, children: at }),
+    ")"
+  ] }) : null;
+  const left = trust?.left || [], own = trust?.own_yes || [];
+  const note = error || (left.length ? `gwt could not take your yes out of ${left.join(" and ")}, so a tool may not ask here.` : own.length ? `${own.join(" and ")} ${own.length === 1 ? "has a yes of its" : "have a yes of their"} own for this project, which gwt does not change, so ${own.length === 1 ? "it does" : "they do"} not ask here.` : "");
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_SettingsRow.SettingsRow,
+    {
+      title: "Files of this project",
+      "data-project-trust": trust ? trust.trusted ? "yes" : "taken-back" : "unknown",
+      help: !trust ? void 0 : trust.trusted ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        "You trust them",
+        when,
+        ", so settings, hooks and scripts in this project run without asking you first. Take it back and gwt also removes the yes that it wrote for Claude Code and Codex. What runs now goes on."
+      ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        "You took your yes back",
+        when,
+        ". A tool that asks waits in its own terminal for your answer. Codex and Antigravity CLI do not ask in the folders that gwt makes for tasks. To answer in gwt instead, choose this folder again under Open a project."
+      ] }),
+      details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { className: "settings-help settings-row-attention", role: "status", hidden: !note, children: note }),
+      children: trust?.trusted || left.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "take-back-trust", disabled: pending, onClick: actions.takeBackTrust, children: trust.trusted ? "Take it back" : "Try again" }) : null
+    }
+  );
+}
+const Place = ({ project, trust, actions }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-settings-place": "", children: [
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Place" }),
-  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-card", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Folder of this project", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "settings-value", children: project.root }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
-      "Where new projects go is chosen in ",
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsLink, { section: "general", actions, children: "gwt settings" }),
-      "."
-    ] })
-  ] }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsCopy, { text: project.root, onCopy: actions.copyText, "aria-label": "Copy the folder of this project" }) }) })
+  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Folder of this project", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "settings-value", children: project.root }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+        "Where new projects go is chosen in ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsLink, { section: "general", actions, children: "gwt settings" }),
+        "."
+      ] })
+    ] }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsCopy, { text: project.root, onCopy: actions.copyText, "aria-label": "Copy the folder of this project" }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trust, { store: trust, root: project.root, actions })
+  ] })
 ] });
 function ProjectManager({ store, actions }) {
   const { kind, text } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
@@ -18618,7 +18679,7 @@ function SettingsProject({ windowId, active, project, phone, reportsNote, stores
   const view = (0, import_react.useMemo)(() => ({ view: environments, error: environmentsError }), [environments, environmentsError]);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     project.root && !phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mark, { side: stores.side, store: stores.projectMark, pictures: stores.projectPictures, actions }) : null,
-    project.root && !phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { project, actions }) : null,
+    project.root && !phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { project, trust: stores.projectTrust, actions }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowWorkRuns, { active, project, phone, base: stores.projectBase, state, pmPaused: paused, pmStatus: stores.pmStatus, reportsNote, actions, mounts }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.standingHere, active: active && Boolean(project.root) }),
     phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.memory }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [

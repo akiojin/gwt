@@ -35,6 +35,20 @@ pub struct BypassAnswered {
     /// again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answered_at: Option<String>,
+}
+
+/// What the page of an account says about its notice.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct BypassStateView {
+    /// Accepted in Claude Code's own settings, which gwt never changes.
+    pub in_claude_code: bool,
+    /// What the person answered in gwt. Unset while it is still to be asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<String>,
 }
 
 /// The account gwt asks about now.
@@ -99,8 +113,26 @@ fn is_accepted(home: &Path) -> bool {
 
 /// The answer that holds for who is signed in to `account` now.
 fn said(store: &Store, account: &Account) -> Option<bool> {
+    answered(store, account).map(|answered| answered.accepted)
+}
+
+fn answered<'a>(store: &'a Store, account: &Account) -> Option<&'a BypassAnswered> {
     let answered = store.bypass_answers.get(&account.id)?;
-    (answered.owner == owner_of(account)).then_some(answered.accepted)
+    (answered.owner == owner_of(account)).then_some(answered)
+}
+
+/// Unset where there is nothing to ask: another tool, or nobody signed in.
+pub fn state_of(store: &Store, account: &Account) -> Option<BypassStateView> {
+    if account.tool != CLAUDE {
+        return None;
+    }
+    let answered = answered(store, account);
+    let state = BypassStateView {
+        in_claude_code: home_of(account).is_some_and(|home| is_accepted(&home)),
+        accepted: answered.map(|answered| answered.accepted),
+        answered_at: answered.and_then(|answered| answered.answered_at.clone()),
+    };
+    (answered.is_some() || !account_homes::files_show_no_sign_in(account)).then_some(state)
 }
 
 /// This is asked for every task that waits, and Claude Code keeps the name of
@@ -200,11 +232,22 @@ pub fn answer(answer: &BypassAnswer) -> io::Result<()> {
             let answered = BypassAnswered {
                 accepted: answer.accept,
                 owner,
+                answered_at: Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds()),
             };
             store
                 .bypass_answers
                 .insert(answer.account_id.clone(), answered);
         }
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+/// The person takes the answer back: gwt asks again before it starts something
+/// on this account by itself. What runs goes on.
+pub fn take_back(account_id: &str) -> io::Result<()> {
+    execution_environments::mutate(|store| {
+        store.bypass_answers.remove(account_id);
         Ok(())
     })
     .map(|_| ())
@@ -425,5 +468,41 @@ mod tests {
         })
         .unwrap();
         assert_eq!(answers(), 0);
+    }
+
+    /// agent-management FR-262: taken back, the question is open again for this
+    /// account alone, and no start passes the old answer on.
+    #[test]
+    fn an_answer_that_is_taken_back_is_asked_again() {
+        let home = tempfile::tempdir().unwrap();
+        let accounts = two_accounts(home.path());
+        let shown = |id: &str| {
+            let store = execution_environments::load().unwrap();
+            let state = state_of(&store, store.account(id).unwrap()).unwrap();
+            (state.accepted, state.answered_at.is_some())
+        };
+        assert_eq!(shown("claude"), (None, false));
+        say("claude", true).unwrap();
+        say("claude-2", true).unwrap();
+        assert_eq!(question(), None);
+        assert_eq!(shown("claude-2"), (Some(true), true));
+
+        take_back("claude-2").unwrap();
+        take_back("claude-9").unwrap();
+        assert_eq!(shown("claude-2"), (None, false));
+        assert_eq!(starts_on(), ["claude"]);
+        assert_eq!(question().unwrap().account_id, "claude-2");
+        assert!(!told(start(), "claude-2", &accounts.second));
+        assert!(told(start(), "claude", &accounts.usual));
+        say("claude-2", false).unwrap();
+        assert_eq!(shown("claude-2"), (Some(false), true));
+
+        // Accepted in Claude Code itself: that is said, and stays.
+        accept_in_claude_code(home.path());
+        take_back("claude").unwrap();
+        let store = execution_environments::load().unwrap();
+        let state = state_of(&store, store.account("claude").unwrap()).unwrap();
+        assert_eq!((state.in_claude_code, state.accepted), (true, None));
+        assert_eq!(question(), None);
     }
 }

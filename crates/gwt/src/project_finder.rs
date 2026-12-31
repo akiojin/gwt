@@ -69,6 +69,7 @@ pub fn project_folders(place: Option<PathBuf>, known: &[KnownProject]) -> Vec<Fo
                 name,
                 project_key: project.map(|(_, key, _)| key.clone()),
                 open: project.is_some_and(|(.., open)| *open),
+                asks_trust: project.is_some() && crate::project_trust::was_taken_back(&path),
                 path: crate::home_path::shown(&path),
                 updated_at: changed
                     .and_then(UtcTimestamp::from_unix_seconds)

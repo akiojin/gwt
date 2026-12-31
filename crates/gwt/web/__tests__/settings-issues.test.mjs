@@ -466,6 +466,44 @@ test("the branch changes are merged into can be chosen, and a refusal keeps what
   assert.deepEqual(sent.at(-1), { kind: "set_project_base_branch", branch: null });
 });
 
+// agent-management FR-263 and AC-1921-264.
+test("a yes about the files of the project can be taken back, and one that gwt never got is not shown", async () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  openTab(body, "issues");
+  surface.applyIssueSettingsStatus({ project_root: "/tmp/gwt", enabled: false });
+  assert.ok(sent.some(message => message.kind === "project_trust" && message.take_back === false));
+  const row = () => body.querySelector("[data-project-trust]"), button = () => row().querySelector("button");
+  surface.applyProjectTrust({});
+  await settle();
+  assert.equal(row(), null);
+  surface.applyProjectTrust({ trust: { trusted: true, at: "2026-12-31T03:00:00Z" } });
+  await settle();
+  assert.match(row().textContent, /You trust them \(Dec 31.*What runs now goes on/);
+  button().click();
+  assert.deepEqual(sent.at(-1), { kind: "project_trust", take_back: true });
+  await settle();
+  assert.equal(button().disabled, true, "one press, one request");
+  surface.applyProjectTrust({ trust: { trusted: false, at: "2026-12-31T04:00:00Z", left: ["~/.claude.json"] }, error: "The file is locked." });
+  await settle();
+  assert.match(row().textContent, /You took your yes back.*The file is locked/);
+  assert.equal(button().textContent, "Try again");
+  // Read again later, it still says what is left.
+  surface.applyProjectTrust({ trust: { trusted: false, at: "2026-12-31T04:00:00Z", left: ["~/.claude.json"] } });
+  await settle();
+  assert.match(row().textContent, /could not take your yes out of ~\/\.claude\.json/);
+  button().click();
+  assert.deepEqual(sent.at(-1), { kind: "project_trust", take_back: true });
+  surface.applyProjectTrust({ trust: { trusted: false, at: "2026-12-31T04:00:00Z", own_yes: ["Claude Code"] } });
+  await settle();
+  assert.match(row().textContent, /Claude Code has a yes of its own for this project/);
+  assert.equal(button(), null);
+  surface.applyProjectTrust({ trust: { trusted: false, at: "2026-12-31T04:00:00Z" } });
+  await settle();
+  assert.match(row().textContent, /choose this folder again under Open a project/);
+  assert.equal(button(), null);
+});
+
 test("a project's mark can be chosen, may not be another project's, and can go back to automatic", async () => {
   const mine = { key: "a", name: "gwt", icon: "GW", wideIcon: true, ownIcon: false, current: true };
   const sideStore = createUiStateStore({ projects: [mine, { key: "b", name: "game", icon: "GA", wideIcon: true, ownIcon: false, current: false }] });

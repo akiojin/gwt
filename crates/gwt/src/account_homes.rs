@@ -1585,18 +1585,42 @@ pub(crate) fn prepare_claude_home(home: &Path, folder: &Path) -> io::Result<()> 
 /// account, and the usual home is only read.
 fn take_over_given_answers(user_home: &Path, home: &Path, folder: &Path) -> io::Result<()> {
     let path = home.join(".claude.json");
-    let Some(usual) = read_json(&user_home.join(".claude.json")) else {
+    let usual_path = user_home.join(".claude.json");
+    // Nobody answers, and no other start passes an answer on, until this one
+    // is kept. Without that only the welcome is taken over.
+    let answers = crate::project_trust::hold(folder)
+        .inspect_err(|error| tracing::warn!(%error, "an added account may ask again"))
+        .ok()
+        .filter(|_| !crate::project_trust::is_left_in_a_tool(folder));
+    let gwt_wrote_it = crate::project_trust::told_claude(folder, &usual_path);
+    let Some(usual) = read_json(&usual_path) else {
         return Ok(());
     };
+    let trusts = std::cell::Cell::new(false);
     let take_over = |state: &mut serde_json::Map<String, Value>| {
         let welcome = skip_the_welcome_seen_before(&usual, state);
-        trust_what_was_trusted_before(&usual, state, folder) || welcome
+        trusts.set(answers.is_some() && trust_what_was_trusted_before(&usual, state, folder));
+        trusts.get() || welcome
+    };
+    // A yes from gwt goes from here as well when it is taken back
+    // (agent-management FR-263).
+    let note = || -> io::Result<()> {
+        let place = place_claude_trusts(folder).filter(|_| gwt_wrote_it && trusts.get());
+        if let (Some(place), Some(answers)) = (place, &answers) {
+            let state = path.clone();
+            let told = crate::project_trust::Told::Claude { state, place };
+            answers.passed_on(folder, told)?;
+        }
+        Ok(())
+    };
+    let may_ask_again = |error: io::Error| {
+        tracing::warn!(path = %path.display(), %error, "an added account may ask again");
     };
     if path.exists() {
         // Claude Code asks in the terminal what it is not told here. A file
         // that it can't read either is left to it.
-        if let Err(error) = change_claude_state(&path, take_over) {
-            tracing::warn!(path = %path.display(), %error, "an added account may ask again");
+        if let Err(error) = change_claude_state(&path, take_over).and_then(|_| note()) {
+            may_ask_again(error);
         }
         return Ok(());
     }
@@ -1605,7 +1629,11 @@ fn take_over_given_answers(user_home: &Path, home: &Path, folder: &Path) -> io::
         return Ok(());
     }
     let body = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
-    gwt_core::atomic_file::write_atomic_private(&path, &body)
+    gwt_core::atomic_file::write_atomic_private(&path, &body)?;
+    if let Err(error) = note() {
+        may_ask_again(error);
+    }
+    Ok(())
 }
 
 /// The welcome and the choice of a text style wait for a key.
@@ -1737,6 +1765,36 @@ pub(crate) fn tell_claude_what_is_trusted(
             None => claude_key(place).is_some_and(|key| write_trust(state, key)),
         }
     })
+}
+
+/// agent-management FR-263: take the yes for `place` out of this file again.
+/// Without an answer Claude Code asks, and an added account may still take over
+/// what the person answers in their usual home.
+pub(crate) fn forget_that_claude_trusts(path: &Path, place: &Path) -> io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    change_claude_state(path, |state| {
+        let mut changed = false;
+        while let Some((key, true)) =
+            answer_for(state.get("projects").and_then(Value::as_object), place)
+        {
+            let key = key.clone();
+            let Some(projects) = state.get_mut("projects").and_then(Value::as_object_mut) else {
+                break;
+            };
+            let Some(answers) = projects.get_mut(&key).and_then(Value::as_object_mut) else {
+                break;
+            };
+            answers.remove(TRUSTED);
+            if answers.is_empty() {
+                projects.remove(&key);
+            }
+            changed = true;
+        }
+        changed
+    })
+    .map(|_| ())
 }
 
 /// Change the file in which Claude Code keeps its answers, when `change` says
@@ -2109,6 +2167,68 @@ mod tests {
         fs::write(&own, "not json").unwrap();
         take_over_given_answers(user.path(), &home, user.path()).unwrap();
         assert_eq!(fs::read_to_string(&own).unwrap(), "not json");
+    }
+
+    /// agent-management FR-263: an added account takes over what gwt wrote in
+    /// the usual home, and that goes with it. What the person said there stays.
+    #[test]
+    fn a_yes_that_gwt_wrote_goes_from_the_added_accounts_that_took_it_over() {
+        use crate::project_trust::{answer, hold, noes_so_far, take_back, Told};
+        let passed_on = |folder: &Path, told| hold(folder).unwrap().passed_on(folder, told);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("gwt"));
+        let user = dunce::canonicalize(temp.path()).unwrap();
+        let project = user.join("project");
+        let homes = [user.join("one"), user.join("two")];
+        for folder in homes.iter().chain([&project]) {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let done = gwt_core::process::hidden_command("git")
+            .args(["init", "-q"])
+            .current_dir(&project)
+            .status();
+        assert!(done.unwrap().success());
+        let usual = user.join(".claude.json");
+        let files = homes.clone().map(|home| home.join(".claude.json"));
+        let key = claude_key(&project).unwrap();
+        let yes = serde_json::json!({"projects": {key: {"hasTrustDialogAccepted": true}}});
+        let trusts = |file: &Path| claude_trusts(file, &project) == Some(true);
+        let start = || {
+            for home in &homes {
+                take_over_given_answers(&user, home, &project).unwrap();
+            }
+        };
+        // The second account has the person's own yes.
+        fs::write(&files[1], yes.to_string()).unwrap();
+        answer(&project, true, noes_so_far()).unwrap();
+        fs::write(&usual, yes.to_string()).unwrap();
+        let told = || Told::Claude {
+            state: usual.clone(),
+            place: project.clone(),
+        };
+        assert!(passed_on(&project, told()).unwrap());
+        start();
+        assert!(files.iter().all(|file| trusts(file)));
+        take_back(&project).unwrap();
+        assert_eq!(files.clone().map(|file| trusts(&file)), [false, true]);
+        assert!(!trusts(&usual));
+
+        // One that could not be taken out is not handed on either.
+        answer(&project, true, noes_so_far()).unwrap();
+        fs::write(&usual, yes.to_string()).unwrap();
+        assert!(passed_on(&project, told()).unwrap());
+        let lock = user.join(".claude.json.lock");
+        fs::create_dir(&lock).unwrap();
+        assert!(take_back(&project).is_err());
+        start();
+        assert!(trusts(&usual) && !trusts(&files[0]));
+        fs::remove_dir(&lock).unwrap();
+        take_back(&project).unwrap();
+        assert!(!trusts(&usual));
+        // A start that was on its way is undone.
+        fs::write(&usual, yes.to_string()).unwrap();
+        assert!(!passed_on(&project, told()).unwrap());
+        assert!(!trusts(&usual));
     }
 
     #[test]

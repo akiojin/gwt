@@ -2853,6 +2853,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::UsePoolAccount { .. }
             | FrontendEvent::SetAccountOrder { .. }
             | FrontendEvent::SetAccountUsed { .. }
+            | FrontendEvent::TakeBackBypassAnswer { .. }
             | FrontendEvent::RenamePoolAccount { .. }
             | FrontendEvent::DeletePoolAccount { .. }
             | FrontendEvent::ResumeNextPoolAccount { .. }

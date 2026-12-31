@@ -228,6 +228,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UsePoolAccount` | 人だけ | — | サインイン済みのアカウントをプールの先頭に移す（Issue #7842）。 |
 | `SetAccountOrder` | 人だけ | — | この端末のアカウントを使う順を、保存した手元のモデルも含めた 1 列で保存する。どの契約を先に使うかが変わるため、人の画面操作に限る。 |
 | `SetAccountUsed` | 人だけ | — | この端末のアカウント 1 つを、端末全体で使うかどうかを保存する。ログインは消さない。どの契約を使うかが変わるため、人の画面操作に限る。 |
+| `TakeBackBypassAnswer` | 人だけ | — | Claude Code を確認なしで動かすことへの、アカウントごとの答えを取り消す。gwt はホームでもう 1 回聞く。答えた本人だけが取り消せる。 |
 | `RenamePoolAccount` | 人だけ | — | この端末の実行環境のうち、ツール自身のサインイン 1 件の名前を変える。人の画面操作に限る。 |
 | `DeletePoolAccount` | 人だけ | — | 確認画面を経て追加アカウントをプールから削除する（Issue #7842）。 |
 | `ResumeNextPoolAccount` | 人だけ | — | 対象のセッションのターン終了後に別のアカウントで再開する（Issue #7842）。使えなくなったアカウントからの切り替えは gwt が自分でする。どの契約を使うかは利用者が決めるので、早めに替える時は人がアカウントの画面から行う。 |
@@ -238,6 +239,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetProjectMark` | 対応 | `project.mark.set` | 左の案内に出すプロジェクトの印を変える。null で自動の印に戻す。利用者の確認が要る。画像は人が画面で選ぶ時だけ付くので、operation は受け取らない。 |
 | `GetProjectBaseBranch` | 対応 | `project.base_branch.read` | 作業を始める元のブランチと、選べるブランチを取得する。 |
 | `SetProjectBaseBranch` | 対応 | `project.base_branch.set` | 作業を始める元のブランチを変える。null で自動の決め方に戻す。タスクが動いている間は断る。利用者の確認が要る。 |
+| `ProjectTrust` | 人だけ | — | プロジェクトのファイルを信頼した答えを読み、または取り消す。取り消すと、gwt がツールの設定に書いた分も消す。答えた本人だけが取り消せる。 |
 | `ListProjectPictures` | 読み取り | — | プロジェクトの印に使える画像の候補を、リポジトリの Git の中身から読む。 |
 | `AddExecutionEnvironment` | 人だけ | — | アカウントと経由ツールの組をホストに登録する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `UpdateExecutionEnvironment` | 人だけ | — | 実行環境の名前と実行時指定を変更する。実行環境の画面からの操作に限る（Issue #7741）。 |

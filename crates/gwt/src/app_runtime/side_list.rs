@@ -357,6 +357,46 @@ impl AppRuntime {
         }
     }
 
+    /// What the person answered about the files of this project; with
+    /// `take_back` they take a yes back first (agent-management FR-263).
+    pub(super) fn project_trust_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        take_back: bool,
+    ) -> Vec<OutboundEvent> {
+        let (root, client) = (context.project_root.clone(), client_id.clone());
+        let proxy = self.proxy.for_project(context.clone());
+        let started = self.blocking_tasks.try_spawn(move || {
+            let taken = match take_back {
+                true => gwt::project_trust::take_back(&root),
+                false => Ok(()),
+            };
+            let trust = gwt::project_trust::view(&root);
+            let error = taken.err().or(trust
+                .as_ref()
+                .err()
+                .map(|error| std::io::Error::new(error.kind(), error.to_string())));
+            let event = BackendEvent::ProjectTrust {
+                trust: trust.unwrap_or_default(),
+                error: error.map(|error| error.to_string()),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client, event,
+            )]));
+        });
+        match started {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::ProjectTrust {
+                    trust: None,
+                    error: Some(error.to_string()),
+                },
+            )],
+        }
+    }
+
     fn save_project_mark(
         &mut self,
         key: &str,

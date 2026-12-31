@@ -395,8 +395,8 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     select: id => {
       const { source, results, own, folders } = state.read();
       const local = source === "folder";
-      const key = (local ? folders : [...(results || []), ...(own || [])]).find(row => (local ? row.path : row.full_name) === id)?.project_key;
-      if (key) onKnown(key);
+      const row = (local ? folders : [...(results || []), ...(own || [])]).find(row => (local ? row.path : row.full_name) === id);
+      if (row?.project_key && !row.asks_trust) onKnown(row.project_key);
       else if (local) inspectFolder(id);
       else inspectRepository(id);
     },

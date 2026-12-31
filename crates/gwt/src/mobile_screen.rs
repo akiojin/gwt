@@ -185,6 +185,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SetAutoApplyUpdates { .. } | F::SetUpdateHours { .. } | F::SetProjectMark { .. }
         | F::ModelServer { .. } | F::MovePoolAccount { .. }
         | F::UsePoolAccount { .. } | F::SetAccountOrder { .. } | F::SetAccountUsed { .. }
+        | F::TakeBackBypassAnswer { .. } | F::ProjectTrust { .. }
         | F::RenamePoolAccount { .. } | F::DeletePoolAccount { .. } | F::ResumeNextPoolAccount { .. }
         | F::SetProjectEnvironmentSet { .. } | F::AddExecutionEnvironment { .. }
         | F::UpdateExecutionEnvironment { .. } | F::DeleteExecutionEnvironment { .. }
@@ -405,7 +406,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::BugReport { .. } | B::DeveloperMode { .. } | B::Team { .. } | B::OwnMachines { .. }
         | B::UpdateRestartImpact { .. } | B::SystemSettings { .. } | B::MachineSettings { .. }
         | B::ProjectsFolderLook { .. } | B::BypassNotice { .. }
-        | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
+        | B::ProjectMark { .. } | B::ProjectTrust { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
         | B::SystemSettingsUpdated { .. } | B::SystemSettingsError { .. } | B::AutostartStatus { .. }
         | B::AutostartError { .. } | B::UiTraceSaved { .. } | B::UiTraceError { .. }
         | B::ReleaseNotesPayload { .. } | B::ReleaseNotesError { .. } => ForPhone::Held,

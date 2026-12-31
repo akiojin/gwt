@@ -195,9 +195,10 @@ test("folders beside the projects can be picked, and only a path is looked into"
   socket.deliver({ kind: "project_folders", folders: [
     { name: "recipe-box", path: "/home/dev/recipe-box", updated_at: new Date(Date.now() - 2 * 86_400_000).toISOString() },
     { name: "garden", path: "/home/dev/garden", project_key: KEY },
+    { name: "orchard", path: "/home/dev/orchard", project_key: KEY, asks_trust: true },
   ] });
   const rows = () => [...find("[data-open-results]").querySelectorAll("button")];
-  assert.deepEqual(rows().map(row => row.textContent), ["recipe-box/home/dev/recipe-box · changed 2 days ago", "gardenOn this computer/home/dev/garden"]);
+  assert.deepEqual(rows().map(row => row.textContent), ["recipe-box/home/dev/recipe-box · changed 2 days ago", "gardenOn this computer/home/dev/garden", "orchardOn this computer/home/dev/orchard"]);
   type("reci");
   assert.equal(last("inspect_project"), undefined);
   assert.equal(find("[data-open-submit]").disabled, true);
@@ -208,6 +209,10 @@ test("folders beside the projects can be picked, and only a path is looked into"
   type("");
   rows()[1].click();
   assert.deepEqual(assigned, [`/p/${KEY}?view=chat`]);
+  // The person took back that they trust this one: it is asked about first.
+  rows()[2].click();
+  assert.equal(last("inspect_project").path, "/home/dev/orchard");
+  assert.equal(assigned.length, 1);
 });
 
 // FR-050.

@@ -40,7 +40,7 @@ pub use codex_home::{
 };
 pub use codex_hook_trust::{
     codex_hook_trust_key_path, codex_project_is_trusted, collect_codex_managed_hook_trust_entries,
-    collect_codex_managed_hook_trust_entries_for_mode,
+    collect_codex_managed_hook_trust_entries_for_mode, forget_codex_project_trust,
     inspect_codex_managed_hook_trust_for_mode_with_expected_bin, register_codex_managed_hook_trust,
     register_codex_managed_hook_trust_for_mode,
     register_codex_managed_hook_trust_for_mode_with_expected_bin,

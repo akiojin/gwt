@@ -393,6 +393,26 @@ test("an account's own page has the tasks that use it, and names the account the
   screen.open("detail", "codex");
   await settle();
   assert.match(screen.element.querySelector('[data-account-session="two"]').textContent, /No other account of this tool is signed in\./);
+
+  // agent-management FR-262: the answer to the notice of Claude Code.
+  const part = () => screen.element.querySelector("[data-without-asking]");
+  assert.equal(part(), null, "another tool has no such notice");
+  const says = async bypass_notice => {
+    definitionsModel.update(state => ({ ...state, view: { ...state.view, accounts: state.view.accounts.map(account => account.id === "claude" ? { ...account, bypass_notice } : account) } }));
+    await settle();
+  };
+  screen.open("detail", "claude");
+  await says({ in_claude_code: false });
+  assert.equal(part().dataset.withoutAsking, "open");
+  assert.equal(part().querySelector("button"), null);
+  await says({ in_claude_code: false, accepted: false, answered_at: "2026-12-31T03:00:00Z" });
+  assert.match(part().textContent, /You said no \(Dec 31/);
+  await says({ in_claude_code: false, accepted: true });
+  assert.match(part().textContent, /You said yes\. What gwt starts/);
+  part().querySelector("button").click();
+  assert.deepEqual(sent.at(-1), { kind: "take_back_bypass_answer", account_id: "claude" });
+  await says({ in_claude_code: true });
+  assert.match(part().textContent, /You accepted this in Claude Code itself/);
 });
 
 // runtime-environment-model FR-042.

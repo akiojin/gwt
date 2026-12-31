@@ -201,6 +201,7 @@ test.describe("Machine settings", () => {
           { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" },
           { id: "python", state: "missing", reason: "not_installed", versions: "Python 3.10 to 3.14", install_command: "brew install python@3.13" },
         ] }),
+        project_trust: ({ take_back }) => ({ kind: "project_trust", trust: { trusted: !take_back, at: "2026-12-31T03:00:00Z" } }),
         get_project_base_branch: () => ({ kind: "project_base_branch", branch: baseBranch ?? "develop", automatic: "develop",
           branches: ["develop", "main", "release/next"] }),
         set_project_base_branch: ({ branch }) => {
@@ -265,6 +266,25 @@ test.describe("Machine settings", () => {
 
   const sent = (page, kind: string) => page.evaluate(kind =>
     (window as any).__settingsSent.filter((message: any) => message.kind === kind), kind);
+
+  // agent-management FR-263.
+  test("a yes about the files of this project is taken back where it is shown", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const row = page.locator("[data-project-trust]"), button = row.getByRole("button");
+    await expect(button).toHaveText("Take it back");
+    for (const state of ["yes", "taken-back"]) {
+      for (const [width, height] of WIDTHS) {
+        await page.setViewportSize({ width, height });
+        await row.scrollIntoViewIfNeeded();
+        expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+        await page.screenshot({ path: info.outputPath(`settings-trust-${state}-${width}.png`) });
+      }
+      if (state === "yes") await button.click();
+      await expect(row).toHaveAttribute("data-project-trust", "taken-back");
+      await expect(button).toHaveCount(0);
+    }
+    expect(await sent(page, "project_trust")).toContainEqual({ kind: "project_trust", take_back: true });
+  });
 
   test("each screen fits every width", async ({ page }, info) => {
     const settings = page.locator(".settings-root");

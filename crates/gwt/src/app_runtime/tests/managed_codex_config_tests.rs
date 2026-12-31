@@ -2543,6 +2543,105 @@ fn a_tool_is_told_what_the_person_trusted_in_gwt() {
     }
 }
 
+/// agent-management FR-263: a yes that is taken back leaves the files of the
+/// tools as they were before gwt wrote it, and nothing that the person said.
+#[test]
+fn a_yes_that_is_taken_back_goes_from_the_tools_too() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    init_repo_with_initial_commit(&project);
+    let added = temp.path().join("added");
+    fs::create_dir_all(&added).unwrap();
+    let tell = |agent, home: Option<&Path>| {
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(&project)
+            .build();
+        let user_home = temp.path().display().to_string();
+        config.env_vars.insert("HOME".into(), user_home);
+        if let Some(home) = home {
+            let home = home.display().to_string();
+            config.env_vars.insert("CLAUDE_CONFIG_DIR".into(), home);
+        }
+        let missing = temp.path().join("missing.toml");
+        super::super::tell_tool_what_is_trusted(&missing, &project, &config, Some(temp.path()))
+            .unwrap()
+    };
+    let place = dunce::canonicalize(&project).unwrap();
+    let key = place.to_str().unwrap().replace('\\', "/");
+    let usual = temp.path().join(".claude.json");
+    let second = added.join(".claude.json");
+    let codex = temp.path().join(".codex/config.toml");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    let read = |path: &Path| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    };
+    let before = serde_json::json!({"projects": {"/elsewhere": {"hasTrustDialogAccepted": true}, &key: {"allowedTools": []}}});
+    fs::write(&usual, before.to_string()).unwrap();
+    fs::write(&second, before.to_string()).unwrap();
+    fs::write(
+        &codex,
+        "[projects.\"/elsewhere\"]\ntrust_level = \"trusted\"\n",
+    )
+    .unwrap();
+    let codex_before: toml::Value = toml::from_str(&fs::read_to_string(&codex).unwrap()).unwrap();
+
+    assert_eq!(gwt::project_trust::view(&project).unwrap(), None);
+    let yes = || {
+        gwt::project_trust::answer(&project, true, gwt::project_trust::noes_so_far()).unwrap();
+    };
+    yes();
+    assert!(gwt::project_trust::view(&project).unwrap().unwrap().trusted);
+    assert!(tell(gwt_agent::AgentId::ClaudeCode, None));
+    assert!(tell(gwt_agent::AgentId::Codex, None));
+    assert!(tell(gwt_agent::AgentId::ClaudeCode, Some(&added)));
+    assert_ne!(read(&usual), before);
+
+    gwt::project_trust::take_back(&project).unwrap();
+    assert_eq!(read(&usual), before);
+    assert_eq!(read(&second), before);
+    let codex_after: toml::Value = toml::from_str(&fs::read_to_string(&codex).unwrap()).unwrap();
+    assert_eq!(codex_after, codex_before);
+    assert!(gwt::project_trust::was_taken_back(&project));
+    let left = || {
+        let view = gwt::project_trust::view(&project).unwrap().unwrap();
+        (view.left.len(), view.own_yes)
+    };
+    assert_eq!(left(), (0, vec![]));
+    assert!(gwt::project_trust::asks(&project, temp.path()));
+    for agent in [gwt_agent::AgentId::ClaudeCode, gwt_agent::AgentId::Codex] {
+        assert!(!tell(agent, None), "nothing is passed on any more");
+    }
+
+    // What the person said to a tool is not gwt's to take back.
+    let mut own = before.clone();
+    own["projects"][&key]["hasTrustDialogAccepted"] = true.into();
+    fs::write(&usual, own.to_string()).unwrap();
+    yes();
+    assert!(!gwt::project_trust::was_taken_back(&project));
+    assert!(!tell(gwt_agent::AgentId::ClaudeCode, None));
+    // One file that cannot be read keeps its place in the record.
+    assert!(tell(gwt_agent::AgentId::Codex, None));
+    let good = fs::read_to_string(&codex).unwrap();
+    fs::write(&codex, "not = [toml").unwrap();
+    assert!(gwt::project_trust::take_back(&project).is_err());
+    assert!(gwt::project_trust::was_taken_back(&project));
+    assert!(gwt::project_trust::asks(&project, temp.path()));
+    assert_eq!(left(), (1, vec!["Claude Code"]));
+    fs::write(&codex, good).unwrap();
+    gwt::project_trust::take_back(&project).unwrap();
+    let codex_after: toml::Value = toml::from_str(&fs::read_to_string(&codex).unwrap()).unwrap();
+    assert_eq!(codex_after, codex_before);
+    assert_eq!(read(&usual), own);
+    assert_eq!(left(), (0, vec!["Claude Code"]));
+
+    // "Not now" when they open it again leaves it at that.
+    yes();
+    gwt::project_trust::answer(&project, false, gwt::project_trust::noes_so_far()).unwrap();
+    assert!(gwt::project_trust::was_taken_back(&project));
+}
+
 #[test]
 fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     let temp = tempdir().expect("tempdir");
