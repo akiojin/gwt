@@ -544,8 +544,8 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     const HOW = "How is this project doing?";
     // Its folder is gwt's own, so Codex begins there without a question.
     await step("the PM goes to Codex too, and nobody is asked", async () => {
-      // On its way there it may take no words, and the person asks again.
-      await rig.until("the question is sent", async () => (await rig.tell(HOW)).ok, 120_000, 1000);
+      // gwt keeps what is said to it on its way there.
+      await rig.takes(HOW);
       await rig.until("Codex starts", () => codex(isPm).length === 1, 120_000);
     });
     await step("the PM answers the question it was asked before", async () => {
