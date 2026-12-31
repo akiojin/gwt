@@ -1350,6 +1350,10 @@ async fn an_ended_access_that_cannot_be_saved_stops_everything_until_it_is() {
     assert_eq!(view["enabled"], false);
     assert_eq!(view["stopped"]["unsaved"], "ended_access");
     assert!(!view["stopped"]["cause"].as_str().unwrap().is_empty());
+    assert!(
+        !stage.pc.stays_on(),
+        "a restart would let that phone in again"
+    );
     first_line.ended().await;
     second_line.ended().await;
 
@@ -1383,6 +1387,127 @@ async fn an_ended_access_that_cannot_be_saved_stops_everything_until_it_is() {
     assert!(stage.dial(&first).await.is_err());
     let mut line = stage.dial(&second).await.unwrap();
     line.authenticate(&second).await;
+}
+
+/// FR-063: what the person turned on is on again after an update, with the same
+/// phones and the same port, and what they turned off stays off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phone_connections_are_as_the_person_left_them_after_a_restart() {
+    let stage = stage(unix_now).await;
+    let status = || stage.pc.panel(json!({"action": "status"})).unwrap();
+    stage.pc.restart().await;
+    assert_eq!(status()["enabled"], false, "off until a person turns it on");
+
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (first, mut line) = stage.paired().await;
+    let (second, _second_line) = stage.paired().await;
+    stage
+        .pc
+        .panel(json!({"action": "fixed_port", "on": true}))
+        .unwrap();
+    let port = status()["link"]["udp_port"].clone();
+    assert!(port.is_u64());
+    stage.pc.restart().await;
+    line.ended().await;
+    let view = status();
+    assert_eq!(
+        [&view["enabled"], &view["resuming"], &view["unsaved_choice"]],
+        [&json!(true), &Value::Null, &Value::Null]
+    );
+    assert_eq!(
+        view["link"]["udp_port"], port,
+        "the router lets this one in"
+    );
+    let mut line = stage.dial(&first).await.unwrap();
+    line.authenticate(&first).await;
+
+    // Only the phones on the list come back.
+    stage.end_access(&second);
+    stage.pc.restart().await;
+    assert!(stage.dial(&second).await.is_err());
+
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    stage.pc.restart().await;
+    assert_eq!(status()["enabled"], false);
+    assert_eq!(status()["resuming"], Value::Null);
+}
+
+/// FR-063: gwt waits for the one before it, and gives up in words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_port_or_storage_that_is_taken_is_said_after_a_restart() {
+    let stage = stage(unix_now).await;
+    let status = || stage.pc.panel(json!({"action": "status"})).unwrap();
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    stage
+        .pc
+        .panel(json!({"action": "fixed_port", "on": true}))
+        .unwrap();
+    let port = status()["link"]["udp_port"].as_u64().unwrap() as u16;
+    stage.pc.end();
+    let taken = std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap();
+    stage.pc.start().await;
+    let view = status();
+    assert_eq!(view["enabled"], true, "phones at home still get in");
+    assert_eq!(view["link"]["udp_port"], port, "never another number");
+    assert_eq!(
+        view["link"]["udp_port_problem"],
+        "Another program on this computer uses this port."
+    );
+    drop(taken);
+
+    stage.pc.end();
+    // The storage of the phones cannot be used.
+    stage.pc.refuse_writes(true);
+    assert!(!stage.pc.resume(true), "no use to try that again");
+    let view = status();
+    assert_eq!(view["enabled"], false);
+    assert_eq!(view["resuming"]["again"], false);
+    assert!(!view["resuming"]["problem"].as_str().unwrap().is_empty());
+    stage.pc.refuse_writes(false);
+    stage.pc.turn_on().await;
+    assert_eq!(status()["resuming"], Value::Null);
+
+    // Another gwt holds the storage: this one waits, and goes by what the
+    // person chose there meanwhile.
+    let other = stage.pc.other_gwt();
+    stage.pc.end();
+    other.start().await;
+    assert!(stage.pc.resume(true), "it tries again");
+    assert_eq!(status()["resuming"]["again"], true);
+    other.panel(json!({"action": "disable"})).unwrap();
+    stage.pc.start_again().await;
+    assert_eq!(status()["enabled"], false);
+    assert_eq!(status()["resuming"], Value::Null);
+    stage.pc.turn_on().await;
+
+    // The person changes their mind while gwt still tries.
+    stage.pc.end();
+    stage.pc.refuse_writes(true);
+    stage.pc.resume(true);
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    stage.pc.refuse_writes(false);
+    stage.pc.restart().await;
+    assert_eq!(status()["enabled"], false);
+}
+
+/// B4 and FR-063: the list on disk still holds that phone, so gwt does not come
+/// back by itself, and the person's "Turn on" saves nothing it does not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_after_an_ended_access_was_not_saved_lets_nobody_in() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    stage.pc.refuse_writes(true);
+    stage.end_access(&phone);
+    line.ended().await;
+    stage.pc.end();
+    stage.pc.refuse_writes(false);
+    stage.pc.start().await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(
+        (&view["enabled"], &view["resuming"]),
+        (&json!(false), &Value::Null)
+    );
 }
 
 /// The access that could not be saved was ended once more, and saved, before

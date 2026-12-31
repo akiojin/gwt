@@ -2015,6 +2015,8 @@ async fn run_session(
     let mut project_open = false;
     let mut viewed_at = None;
     let mut view: Option<mpsc::Receiver<MobileProjectView>> = None;
+    let mut updating = hub.updating();
+    let mut said_updating = false;
     loop {
         if *stop.borrow_and_update() {
             return MobileSessionEnd::Stopped;
@@ -2037,6 +2039,16 @@ async fn run_session(
                 Ok(Some(id)) => renewal = Some((id, Instant::now())),
                 Ok(None) => {}
                 Err(end) => return end,
+            }
+        }
+        // The connection ends by it, and the page tells that from a fault.
+        let is_updating = *updating.borrow_and_update();
+        if is_updating != said_updating {
+            let word = serde_json::json!({ "type": "updating", "on": is_updating });
+            match peer.try_send_text(&word.to_string()) {
+                Ok(true) => said_updating = is_updating,
+                Ok(false) => {}
+                Err(_) => return MobileSessionEnd::PeerClosed,
             }
         }
         if first_word.is_some_and(|until| until <= Instant::now()) {
@@ -2272,6 +2284,7 @@ async fn run_session(
             }
             _ = queue.wait_ready() => {}
             _ = pump.screen.wait() => {}
+            Ok(()) = updating.changed() => {}
             Some(tab) = projected.recv() => {
                 if !pump.quiet {
                     let opened = pump.push_projection(&tab, &allows_pane).into_iter();
