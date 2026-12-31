@@ -4210,7 +4210,6 @@ var AddAccount_exports = {};
 __export(AddAccount_exports, {
   AddAccount: () => AddAccount,
   BY_HAND: () => BY_HAND,
-  CHOSEN_ONLY: () => CHOSEN_ONLY,
   CompanyUse: () => CompanyUse,
   ModelPicker: () => ModelPicker,
   ServerTools: () => ServerTools,
@@ -4221,7 +4220,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_AccountPool = require("src/surfaces/AccountPool.jsx");
 var import_ExecutionEnvironmentForms = require("src/surfaces/ExecutionEnvironmentForms.jsx");
-const CHOSEN_ONLY = "gwt does not start work with it by itself. Choose it under Account when you start an agent.";
+const EASY_TASKS_FIRST = "gwt gives this model easy tasks (Level 1) by itself. You can change that in its details.";
 const KEEPS_KEY = "gwt keeps the key in the credential store of this computer. The screen shows only its last 4 characters.";
 function Makers({ choices, onPick }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-env__choices gwt-account__makers", children: choices.map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-maker": choice.id, disabled: Boolean(choice.blockedReason), onClick: () => onPick(choice.id), children: [
@@ -4327,7 +4326,8 @@ function LocalFields({ look, onLook, onForgetLook }) {
     found ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       found.sends_in_clear ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__reason", children: "This connection is not encrypted. A key and the work sent to this server can be read on the way." }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ModelPicker, { id: `${id}-model`, models: found.models, value: model, onChange: setModel }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ServerTools, { tools: found.tools })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ServerTools, { tools: found.tools }),
+      found.tools.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: EASY_TASKS_FIRST }) : null
     ] }) : null
   ] });
 }
@@ -10604,6 +10604,21 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_AddAccount = require("src/surfaces/AddAccount.jsx");
 var import_ExecutionEnvironmentForms = require("src/surfaces/ExecutionEnvironmentForms.jsx");
+function OwnWork({ value = "asked", disabled, onChange }) {
+  const id = (0, import_react.useId)();
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "exec-env__field", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Tasks gwt gives it by itself" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { name: "own_work", value, disabled, "aria-describedby": id, onChange: (event) => onChange(event.target.value), children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "asked", children: "None. I choose it when I start an agent" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "level_1", children: "Easy tasks (Level 1)" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "level_2", children: "Level 1 and 2" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "level_3", children: "Every level" })
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", id, children: value === "asked" ? "Choose it under Account when you start an agent." : "The Project Manager does not use it, and it reviews work only when nothing else can. While its server does not answer, these tasks go to your other plans, never to an account that is billed for each use." })
+  ] });
+}
 function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange, children }) {
   const id = (0, import_react.useId)();
   const { server } = row;
@@ -10617,7 +10632,7 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange, child
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "exec-env__back", onClick: () => onNavigate("environments"), children: "← Accounts" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { ref: headingRef, tabIndex: -1, children: row.name }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__lead", "data-state": row.state.kind, children: server.not_ready || (company ? `API key of ${company.name}` : "Local model") })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__lead", "data-state": row.state.kind, children: server.not_ready || server.stopped || (company ? `API key of ${company.name}` : "Local model") })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.EnvironmentName, { name: server.name, onSave: (value) => change("rename", { name: value }) }, server.name),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Connection", children: [
@@ -10668,7 +10683,7 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange, child
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", checked: row.on, disabled: saving, onChange: () => onUse(row.id, !row.on) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Use this account on this computer" })
       ] }),
-      company ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.CompanyUse, { service: company.name, startsWith: server.starts_with }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: import_AddAccount.CHOSEN_ONLY })
+      company ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AddAccount.CompanyUse, { service: company.name, startsWith: server.starts_with }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OwnWork, { value: server.own_work, disabled: saving, onChange: (own_work) => change("choose_own_work", { own_work }) })
     ] }),
     children,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__status", role: "status", children: saving ? "Saving…" : model.saved ? "Saved" : "" }),

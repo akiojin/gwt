@@ -15,7 +15,7 @@ use gwt_core::usage::account_limits::{account_limits_path, read_account_limits, 
 use gwt_core::usage::{snapshot_store, ProviderUsage, UsageState};
 
 use crate::environment_choice::{room, Room};
-use crate::execution_environments::Store;
+use crate::execution_environments::{local_models, Store};
 
 type Stamp = (PathBuf, Option<SystemTime>, u64);
 type Stamps = [Option<Stamp>; 2];
@@ -82,6 +82,13 @@ pub(crate) struct AccountToStart<'a> {
     pub last_resort: bool,
 }
 
+/// Whether work of `model`'s level goes elsewhere because a local model does not
+/// answer. It takes a plan then where there is one.
+fn stands_in_for_a_local_model(model: &str) -> bool {
+    crate::launch_wizard::model_ranks::level_of_model(model)
+        .is_some_and(|level| local_models::one_is_stopped(level, |_| true))
+}
+
 /// The account of `tool` that `model` starts with by the order of the list: the
 /// first open one, and where none is open the one with the most left. `kept`
 /// says how many percent stay on an account.
@@ -113,7 +120,8 @@ pub(crate) fn account_for_work<'a>(
     if let Some(at) = pool.iter().position(|id| Some(*id) == last) {
         pool.rotate_left(at + 1);
     }
-    pool.sort_by_key(|id| store.is_last_resort(id));
+    let plans_first = stands_in_for_a_local_model(model);
+    pool.sort_by_key(|id| store.is_last_resort(id) || (plans_first && store.bills_each_use(id)));
     first_open(rows, store, tool, model, kept, pool, now)
 }
 

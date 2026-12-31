@@ -447,11 +447,18 @@ function companyState(server, usage) {
   return { state: rowState({ environment: { installed: server.tools.some(tool => tool.installed) }, signIn: SIGN_IN.unknown, usage }) };
 }
 
+// What a local model does by itself (tools-and-accounts FR-057).
+const OWN_WORK = {
+  asked: "Used only when you choose it", level_1: "Takes easy tasks (Level 1)",
+  level_2: "Takes tasks of Level 1 and 2", level_3: "Takes tasks of every level",
+};
+
 function serverState(server) {
+  const problem = server.not_ready || server.stopped;
   return {
     id: server.id, server,
     tools: server.tools.map(tool => ({ id: tool.tool, name: tool.name, installed: tool.installed })), usage: null,
-    state: server.not_ready ? { kind: "settings", label: server.not_ready } : { kind: "available", label: "Used only when you choose it" },
+    state: problem ? { kind: "settings", label: problem } : { kind: "available", label: OWN_WORK[server.own_work] || OWN_WORK.asked },
     canSignIn: false,
   };
 }

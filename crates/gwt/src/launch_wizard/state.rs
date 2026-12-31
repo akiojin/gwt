@@ -1601,11 +1601,13 @@ impl LaunchWizardState {
         self.sync_reasoning_state();
     }
 
-    /// Whether `model` is one of another company's key. It decides that the
-    /// work goes there (tools-and-accounts FR-046).
+    /// Whether `model` is one of another company's key, or stands for a local
+    /// model. It decides that the work goes there (tools-and-accounts FR-046
+    /// and FR-057).
     fn company_has(&self, model: &str) -> bool {
         let agent = self.effective_agent_id();
-        crate::execution_environments::companies::company_of(agent, Some(model)).is_some()
+        crate::execution_environments::local_models::is_local_model(model)
+            || crate::execution_environments::companies::company_of(agent, Some(model)).is_some()
     }
 
     fn apply_saved_model(&mut self, model: Option<&str>) {

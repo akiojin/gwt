@@ -128,10 +128,12 @@ fn previous_profile_from_session(session: gwt_agent::Session) -> LaunchWizardPre
     let codex_speed = session.codex_speed();
     // A model of another company runs only with that company's key, and the
     // next start names no account yet (tools-and-accounts FR-046).
-    let on_a_key = crate::execution_environments::companies::company_of_session(&session);
+    // Nor does one of a local model.
+    let on_a_server =
+        (session.execution_account.as_ref()).is_some_and(|account| account.is_model_server());
     LaunchWizardPreviousProfile {
         agent_id: session.agent_id.command().to_string(),
-        model: session.model.filter(|_| on_a_key.is_none()),
+        model: session.model.filter(|_| !on_a_server),
         reasoning: session.reasoning_level,
         session_mode: session.session_mode,
         skip_permissions: session.skip_permissions,

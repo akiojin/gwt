@@ -12,6 +12,7 @@ use gwt_agent::{model_connection::OtherCompany, AgentId, Session};
 use gwt_core::timestamp::UtcTimestamp;
 
 use super::{
+    local_models,
     model_servers::{self, ModelServer},
     Account, AccountOrigin, ExecutionEnvironment, RuntimeOptions, Store,
 };
@@ -26,8 +27,13 @@ impl ModelServer {
     }
 
     /// The models gwt starts work with by itself, weakest first. None for a
-    /// local model, and for a key whose models are all unknown to the table.
+    /// key whose models are all unknown to the table, and for a local model
+    /// that the person keeps for what they start themselves.
     pub fn models_by_itself(&self) -> Vec<String> {
+        if self.is_local() {
+            let ready = self.takes_work_by_itself() && self.not_ready().is_none();
+            return self.model.iter().filter(|_| ready).cloned().collect();
+        }
         if self.other_company().is_none() {
             return Vec::new();
         }
@@ -63,7 +69,8 @@ pub fn models_by_itself<'a>(models: impl Iterator<Item = &'a String> + Clone) ->
     found.map(Into::into).collect()
 }
 
-/// The keys work can start with by itself, in the order they were added.
+/// The keys and local models work can start with by itself, in the order they
+/// were added.
 fn in_use() -> Vec<ModelServer> {
     let servers = model_servers::list().unwrap_or_else(|error| {
         tracing::warn!(%error, "the keys of other companies could not be read");
@@ -74,14 +81,15 @@ fn in_use() -> Vec<ModelServer> {
     servers.into_iter().filter(usable).collect()
 }
 
-/// The ids of every key of another company, also of one that waits for the
-/// person's word before it takes work.
+/// The ids of what a project can choose next to the accounts of the tools:
+/// every key of another company, also one that waits for the person's word
+/// before it takes work, and the local models that take work by themselves.
 pub fn keys() -> Vec<String> {
     let servers = model_servers::list().unwrap_or_default();
-    let of_companies = servers
-        .into_iter()
-        .filter(|server| server.other_company().is_some());
-    of_companies.map(|server| server.id).collect()
+    let offered = servers.into_iter().filter(|server| {
+        server.other_company().is_some() || (server.is_local() && server.takes_work_by_itself())
+    });
+    offered.map(|server| server.id).collect()
 }
 
 /// The model of `company` for work of `level`, on any key of it.
@@ -95,8 +103,12 @@ pub(crate) fn model_for(company: OtherCompany, level: Proficiency) -> Option<Str
 }
 
 /// The tool Claude Code or Codex works for when it starts with `model`, a name
-/// only another company has. Every other launch is of the tool itself.
+/// only another company has or the id of a local model. Every other launch is
+/// of the tool itself.
 pub fn tool_of(agent_id: &str, model: Option<&str>) -> String {
+    if let Some(local) = model.filter(|model| local_models::is_local_model(model)) {
+        return local.to_owned();
+    }
     company_of(agent_id, model)
         .map_or_else(|| agent_id.to_owned(), |company| company.tool().to_owned())
 }
@@ -172,24 +184,42 @@ pub fn company_of_session(session: &Session) -> Option<OtherCompany> {
 /// The tool whose limits `session` uses, and which its work leaves when it
 /// goes on elsewhere.
 pub fn tool_of_session(session: &Session) -> String {
-    company_of_session(session).map_or_else(
-        || session.agent_id.command().to_owned(),
-        |company| company.tool().to_owned(),
-    )
+    let account = session.execution_account.as_ref();
+    let own = || session.agent_id.command().to_owned();
+    let Some(account) = account.filter(|account| account.is_model_server()) else {
+        return own();
+    };
+    let servers = model_servers::list().unwrap_or_default();
+    let server = servers
+        .iter()
+        .find(|server| server.id == account.account_id);
+    match server {
+        Some(server) if server.is_local() => server.id.clone(),
+        server => server
+            .and_then(ModelServer::other_company)
+            .map_or_else(own, |company| company.tool().to_owned()),
+    }
 }
 
-/// The key a launch that nobody started by hand takes for `model`, or `None`
-/// where that is no model of another company.
+/// The key or the local model a launch that nobody started by hand takes for
+/// `model`, or `None` where that is a model of the tool's own maker.
 pub(crate) fn key_for_launch(
     agent_id: &str,
     model: Option<&str>,
     project_root: Option<&Path>,
 ) -> Option<String> {
-    let company = company_of(agent_id, model)?;
+    let local = model.filter(|model| local_models::is_local_model(model));
+    let company = match local {
+        Some(_) => None,
+        None => Some(company_of(agent_id, model)?),
+    };
     let store = super::load_for_work().ok()?;
     let store = match project_root {
         Some(root) => store.for_project(root).ok()?,
         None => store.without_accounts_off(),
+    };
+    let Some(company) = company else {
+        return store.account(local?).map(|account| account.id.clone());
     };
     let kept = crate::usage_reading::kept_for_project_managers(company.tool());
     let (id, ()) = crate::account_turns::take(company.tool(), |last| {
@@ -212,6 +242,7 @@ pub(crate) fn key_for_launch(
 pub(crate) fn switch_notice(before: &str, now: &str) -> String {
     let name = |tool: &str| match OtherCompany::from_tool(tool) {
         Some(company) => company.full_name(),
+        None if local_models::is_local_model(tool) => local_models::name(tool),
         None => tool.to_owned(),
     };
     let notice = format!(
@@ -239,22 +270,22 @@ pub fn runner(store: &Store) -> &'static str {
 }
 
 /// What has to be installed and set up for `tool` to start: itself, or what
-/// runs on the key of a company.
+/// runs on the key of a company or on a local model.
 pub fn started_tool<'a>(store: &Store, tool: &'a str) -> &'a str {
     match OtherCompany::from_tool(tool) {
         Some(_) => runner(store),
+        None if local_models::is_local_model(tool) => local_models::runner(store, tool),
         None => tool,
     }
 }
 
 /// [`started_tool`] by the accounts this computer has now.
 pub(crate) fn started_now(tool: &str) -> String {
-    match OtherCompany::from_tool(tool) {
-        Some(_) => super::load()
-            .map_or("claude", |store| runner(&store))
-            .into(),
-        None => tool.to_owned(),
+    if !local_models::runs_on_a_server(tool) {
+        return tool.to_owned();
     }
+    let store = super::load().unwrap_or_default();
+    started_tool(&store, tool).to_owned()
 }
 
 /// When the person last did something for a key of the company `tool` stands
@@ -270,19 +301,20 @@ pub(crate) fn changed_at(tool: &str) -> Option<UtcTimestamp> {
 }
 
 impl Store {
-    /// The same accounts and the keys of other companies that take work.
+    /// The same accounts, and the keys of other companies and the local models
+    /// that take work.
     pub(super) fn with_companies(mut self) -> Self {
         for server in in_use() {
-            let Some(company) = server.other_company() else {
-                continue;
+            let (tool, name) = match server.other_company() {
+                Some(company) => (company.tool().to_owned(), company.full_name()),
+                None => (server.id.clone(), local_models::name(&server.id)),
             };
-            let tool = company.tool();
-            if self.environment_for_tool(tool).is_none() {
+            if self.environment_for_tool(&tool).is_none() {
                 self.environments.push(ExecutionEnvironment {
-                    id: tool.to_owned(),
-                    name: company.full_name(),
+                    id: tool.clone(),
+                    name,
                     account_id: server.id.clone(),
-                    via_tool: tool.to_owned(),
+                    via_tool: tool.clone(),
                     runtime: RuntimeOptions::default(),
                 });
             }
@@ -290,7 +322,7 @@ impl Store {
                 // The key is that of the server, not one of a tool's maker.
                 api_key_end: None,
                 id: server.id,
-                tool: tool.to_owned(),
+                tool,
                 name: server.name,
                 credential_home: None,
                 added_at: None,

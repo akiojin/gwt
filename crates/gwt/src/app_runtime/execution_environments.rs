@@ -303,6 +303,7 @@ fn model_server_view(
     server: model_servers::ModelServer,
     installed: &dyn Fn(&str) -> bool,
 ) -> ModelServerView {
+    let takes_work = server.takes_work_by_itself();
     ModelServerView {
         tools: model_server_tools(&server.tools(), installed),
         not_ready: server.not_ready().map(|reason| reason.to_string()),
@@ -311,6 +312,9 @@ fn model_server_view(
             .map(|company| other_company_view(company, installed)),
         given_name: server.has_given_name().then(|| server.name.clone()),
         starts_with: server.models_by_itself(),
+        own_work: server.is_local().then_some(server.own_work),
+        // Nobody asks one again that takes no work by itself.
+        stopped: server.stopped.filter(|_| takes_work),
         id: server.id,
         name: server.name,
         address: server.address,
@@ -345,6 +349,9 @@ fn change_model_server(
         )
         .map(|_| ()),
         Action::ChooseModel { id, model } => model_servers::choose_model(&id, &model).map(|_| ()),
+        Action::ChooseOwnWork { id, own_work } => {
+            model_servers::choose_own_work(&id, own_work).map(|_| ())
+        }
         Action::Refresh { id } => model_servers::refresh(keys, &id).map(|_| ()),
         Action::SetKey { id, key } => {
             model_servers::set_key(keys, &id, key.as_ref().map(SecretInput::expose)).map(|_| ())

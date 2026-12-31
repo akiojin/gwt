@@ -11,6 +11,7 @@
 
 pub mod api_key_accounts;
 pub mod companies;
+pub mod local_models;
 pub mod model_servers;
 
 use std::{
@@ -242,7 +243,7 @@ pub(crate) enum WorkIsPaid {
 
 /// Whether gwt gives this tool work without a person who starts it.
 pub(crate) fn takes_work(tool: &str) -> bool {
-    gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some()
+    local_models::runs_on_a_server(tool)
         || gwt_agent::resolve_agent_id(tool).is_some_and(|tool| {
             tool.supports_monitor_initial_prompt() && tool.retired_notice().is_none()
         })
@@ -325,6 +326,9 @@ fn tool_command(raw: &str) -> Option<String> {
 pub(crate) fn tool_name(tool: &str) -> String {
     if let Some(company) = gwt_agent::model_connection::OtherCompany::from_tool(tool) {
         return company.full_name();
+    }
+    if local_models::is_local_model(tool) {
+        return local_models::name(tool);
     }
     gwt_agent::resolve_agent_id(tool).map_or_else(
         || tool.to_string(),
@@ -676,6 +680,15 @@ impl Store {
             .filter(|id| known.contains(id) && seen.insert(*id))
             .cloned()
             .collect()
+    }
+
+    /// Whether each use of an account is billed, or may be: gwt does not tell
+    /// how the key of another company is paid (tools-and-accounts FR-043).
+    pub(crate) fn bills_each_use(&self, account_id: &str) -> bool {
+        self.account(account_id).is_some_and(|account| {
+            gwt_agent::model_connection::OtherCompany::from_tool(&account.tool).is_some()
+                || crate::account_homes::is_billed_by_api_key(account)
+        })
     }
 
     /// Before the person ordered the accounts, what is billed comes last.
@@ -1709,8 +1722,8 @@ pub fn load() -> io::Result<Store> {
     load_from(&path())
 }
 
-/// The same with the keys of other companies as tools of their own, for what
-/// decides where work starts. It is never saved.
+/// The same with the keys of other companies and the local models as tools of
+/// their own, for what decides where work starts. It is never saved.
 pub fn load_for_work() -> io::Result<Store> {
     Ok(load()?.with_companies())
 }
@@ -2106,23 +2119,32 @@ pub fn candidate_as_started(
         Some(&profile.agent_id),
     );
     let is_agent = profile.agent_member_id.is_some();
-    let model_is_chosen = is_agent || work.level_decided;
+    let mut model_is_chosen = is_agent || work.level_decided;
     if model_is_chosen {
         profile.model = match model_for(&profile.agent_id, work.level) {
             RankedModel::Model(model) => Some(model),
             // Selection skips an environment without the level's model, so only
             // a list that changed since then ends here, and the launch check
             // refuses it as stale.
-            RankedModel::ToolChooses | RankedModel::Unavailable { .. } => None,
+            RankedModel::ToolChooses
+            | RankedModel::Unavailable { .. }
+            | RankedModel::Stopped(_) => None,
         };
     }
     // From here on it is the tool that runs on the key of another company. Its
-    // model says whose key that is (tools-and-accounts FR-046).
-    let of_company = gwt_agent::model_connection::OtherCompany::from_tool(&profile.agent_id);
-    if of_company.is_some() {
+    // model says whose key that is (tools-and-accounts FR-046). A local model
+    // can have any name, so its id does (FR-057).
+    let on_a_server = local_models::runs_on_a_server(&profile.agent_id);
+    if on_a_server {
+        if local_models::is_local_model(&profile.agent_id) {
+            profile.model = Some(profile.agent_id.clone());
+            model_is_chosen = true;
+        }
         profile.agent_id = store
             .as_ref()
-            .map_or("claude", companies::runner)
+            .map_or("claude", |store| {
+                companies::started_tool(store, &profile.agent_id)
+            })
             .to_owned();
     }
     if is_agent || work.reasoning_decided || work.kind.is_some() {
@@ -2178,7 +2200,7 @@ pub fn candidate_as_started(
     if let Some(target) = prefs.runs_on {
         profile.runtime_target = target;
     }
-    if of_company.is_some() {
+    if on_a_server {
         // Its model has no faster speed of Claude Code or Codex.
         profile.fast_mode = false;
         profile.codex_speed = Default::default();

@@ -18,7 +18,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gwt::execution_environments::companies;
+use gwt::execution_environments::{companies, local_models, model_servers};
+use gwt::github_apps::keys::OsSecretStore;
 use gwt::{
     knowledge_launch_target_branch_name, KnowledgeKind, LaunchWizardCompletion,
     LaunchWizardContext, LaunchWizardHydration, LaunchWizardLaunchPath, LaunchWizardLaunchRequest,
@@ -1032,13 +1033,17 @@ fn scheduler_preparation_choice(
     codex_preflight: &mut SchedulerCodexPreflightMemo,
     auth_probe: fn(&str) -> gwt::scheduler::ProviderAuthState,
 ) -> Result<SchedulerLaunchProfileChoice, String> {
+    // Whether a local model takes part is known only from its server.
+    model_servers::look_at_local_models(&OsSecretStore::MODEL_KEYS);
+    let kept = local_model_that_keeps(request)?;
+    let elsewhere = |tool: &str| kept.as_deref().is_some_and(|kept| kept != tool);
     let choice = scheduler_owner_launch_profile_choice(
         cache,
         provider_usage_accounts,
         request,
         None,
         auth_probe,
-        None,
+        &elsewhere,
     )?;
     let preferred_profile = choice.profiles.preferred_profile();
     let config_error = codex_preflight.check(preferred_profile, || {
@@ -1053,8 +1058,71 @@ fn scheduler_preparation_choice(
         request,
         Some(&config_error),
         auth_probe,
-        None,
+        &elsewhere,
     )
+}
+
+/// The local model that this start is for alone, because the person put the
+/// work there (tools-and-accounts FR-059). An error says why it waits.
+fn local_model_that_keeps(
+    request: &super::DeferredSchedulerLaunch,
+) -> Result<Option<String>, String> {
+    use local_models::KeptWork;
+    let (root, number) = (&request.project_root, request.issue_number);
+    if request.launch_session_strategy == gwt::SchedulerLaunchSessionStrategy::ExplicitAlongside {
+        return Ok(None);
+    }
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(root);
+    let prefs = gwt::load_scheduler_prefs(&prefs_path).map_err(|error| error.to_string())?;
+    // A conversation can go on only where it is.
+    let goes_on = |tool: &str, reason: fn(&str) -> String| match local_models::why_stopped_now(
+        &OsSecretStore::MODEL_KEYS,
+        tool,
+    ) {
+        Some(why) => Err(gwt::scheduler::no_agent_ready_refusal(&reason(&why))),
+        None => Ok(None),
+    };
+    if let Some(tool) = local_models::answer_goes_to(number, &prefs) {
+        return goes_on(&tool, local_models::answer_wait_reason);
+    }
+    let Some(tool) = local_models::kept_on(root, number, &prefs) else {
+        return Ok(None);
+    };
+    match local_models::kept_work(&tool, number, &prefs) {
+        KeptWork::StartsThere => Ok(Some(tool)),
+        KeptWork::Waits(why) => Err(gwt::scheduler::no_agent_ready_refusal(&why)),
+        // Its conversation can go on there all the same.
+        KeptWork::IsThePersons(_)
+            if request.launch_session_strategy
+                == gwt::SchedulerLaunchSessionStrategy::ResumeIfSafe =>
+        {
+            goes_on(&tool, local_models::kept_wait_reason)
+        }
+        KeptWork::IsThePersons(why) => Err(gwt::scheduler::no_agent_ready_refusal(&why)),
+    }
+}
+
+/// Refuses a new conversation with `tool` for work that the person put on a
+/// local model, where its own conversation could not go on.
+fn refuse_to_leave_a_local_model(
+    project_root: &Path,
+    issue_number: u64,
+    tool: &str,
+) -> Result<(), String> {
+    use local_models::KeptWork;
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+    let prefs = gwt::load_scheduler_prefs(&prefs_path).map_err(|error| error.to_string())?;
+    let kept = local_models::kept_on(project_root, issue_number, &prefs);
+    let Some(kept) = kept.filter(|kept| kept != tool) else {
+        return Ok(());
+    };
+    match local_models::kept_work(&kept, issue_number, &prefs) {
+        // The next try chooses it.
+        KeptWork::StartsThere => Err(super::launch::SCHEDULER_SPAWN_ADMISSION_STALE.to_string()),
+        KeptWork::Waits(why) | KeptWork::IsThePersons(why) => {
+            Err(gwt::scheduler::no_agent_ready_refusal(&why))
+        }
+    }
 }
 
 /// Worker-only probe; preview selectors never execute provider commands.
@@ -1115,13 +1183,6 @@ fn unfinished_predecessor(
         .filter(|session| left_at_its_limit(prefs, session, issue_number, tool))
 }
 
-/// What was said on the user's own model server is told to no one else. The
-/// key of another company is no such server: work goes on from it and to it.
-fn runs_on_a_private_model(session: &gwt_agent::Session) -> bool {
-    (session.execution_account.as_ref()).is_some_and(|account| account.is_model_server())
-        && companies::company_of_session(session).is_none()
-}
-
 /// The tool a launch counts as: the company, where the model is one of its.
 fn tool_of_profile(profile: &gwt::LaunchWizardPreviousProfile) -> String {
     companies::tool_of(&profile.agent_id, profile.model.as_deref())
@@ -1134,7 +1195,7 @@ fn left_at_its_limit(
     tool: &str,
 ) -> bool {
     let before = companies::tool_of_session(session);
-    !runs_on_a_private_model(session)
+    !local_models::runs(session)
         && session.linked_issue_number == Some(issue_number)
         && !before.eq_ignore_ascii_case(tool.trim())
         && prefs
@@ -1338,6 +1399,13 @@ fn prepare_scheduler_launch(
     } else {
         Ok(PreparedSchedulerResumeAttempt::default())
     };
+    if request.launch_session_strategy != gwt::SchedulerLaunchSessionStrategy::ExplicitAlongside
+        && resume
+            .as_ref()
+            .is_ok_and(|attempt| attempt.resume.is_none())
+    {
+        refuse_to_leave_a_local_model(project_root, request.issue_number, &tool)?;
+    }
     record_scheduler_worker_phase("monitor_resume_facts", &mut phase_started);
     let hydration =
         resolve_launch_wizard_runtime_context_hydration(project_root, branch, cache.clone())?;
@@ -4158,7 +4226,7 @@ impl AppRuntime {
         is_review: bool,
     ) -> Result<SchedulerLaunchProfileChoice, String> {
         gwt::agent_names::read_project_roster(&request.project_root, &self.sessions_dir)?;
-        let choose = |avoid: Option<&str>| {
+        let choose = |avoid: &dyn Fn(&str) -> bool| {
             scheduler_owner_launch_profile_choice(
                 &self.launch_wizard_cache,
                 &self.provider_usage_accounts,
@@ -4173,10 +4241,25 @@ impl AppRuntime {
         let maker = is_review
             .then(|| gwt::work_results::last_tool(&request.project_root, request.issue_number))
             .flatten();
-        if let Some(choice) = maker.and_then(|maker| choose(Some(&maker)).ok()) {
-            return Ok(choice);
+        let is_maker = |tool: &str| maker.as_deref() == Some(tool);
+        if maker.is_some() {
+            if let Ok(choice) = choose(&|tool| is_maker(tool) || local_models::is_local_model(tool))
+            {
+                return Ok(choice);
+            }
         }
-        choose(None)
+        // To judge work asks more of a model than its level says, so a local one
+        // does it only where nothing else can (tools-and-accounts FR-057).
+        if is_review {
+            if let Ok(choice) = choose(&|tool| local_models::is_local_model(tool)) {
+                return Ok(choice);
+            }
+        }
+        if is_review {
+            return choose(&|_| false);
+        }
+        let kept = local_model_that_keeps(request)?;
+        choose(&|tool| kept.as_deref().is_some_and(|kept| kept != tool))
     }
 
     #[cfg(test)]
@@ -6474,6 +6557,7 @@ impl AppRuntime {
                 }
                 return Ok(Some(events));
             }
+            refuse_to_leave_a_local_model(&project_root, issue_number, &profile_tool)?;
             fresh_reason
         } else {
             None
@@ -6606,7 +6690,11 @@ impl AppRuntime {
         if let (Some(model), LaunchWizardLaunchRequest::Agent(config)) =
             (&review_model_override, &mut launch_request)
         {
-            config.model = Some(model.clone());
+            // A local model has no such model, and its id names its account.
+            let is_local = |model: &String| local_models::is_local_model(model);
+            if !config.model.as_ref().is_some_and(is_local) {
+                config.model = Some(model.clone());
+            }
         }
         // SPEC-3248 P8a: the independent review agent is subordinate to the
         // implementing session's execution — it must not take over (or be
@@ -8621,7 +8709,10 @@ pub(super) fn issue_plan_tools(
     let own = profile(None);
     let mut offered = prefs.tools_for_issue(issue_number);
     // One gwt no longer works with is no choice (tools-and-accounts FR-055).
-    offered.retain(|(tool, _)| !gwt::execution_environments::is_retired(tool));
+    // A person chooses a local model as the account of the start.
+    offered.retain(|(tool, _)| {
+        !gwt::execution_environments::is_retired(tool) && !local_models::is_local_model(tool)
+    });
     let mut tools = vec![gwt::LaunchWizardToolCandidate {
         tool: None,
         unavailable_reason: full.clone().or_else(|| {
@@ -9357,8 +9448,9 @@ fn scheduler_launch_provider_signed_out(
     profile: &gwt::LaunchWizardPreviousProfile,
     auth_probe: fn(&str) -> gwt::scheduler::ProviderAuthState,
 ) -> bool {
-    // The key of another company needs no sign-in of the tool that runs on it.
-    OtherCompany::from_tool(&tool_of_profile(profile)).is_none()
+    // The key of another company and a local model need no sign-in of the tool
+    // that runs on them.
+    !local_models::runs_on_a_server(&tool_of_profile(profile))
         && gwt::scheduler::tool_sign_in_is_missing(
             &profile.agent_id,
             profile.runtime_target,
@@ -9628,7 +9720,7 @@ mod execution_environment_choice_tests {
                 },
                 None,
                 auth_probe,
-                None,
+                &|_| false,
             )
         }
     }
@@ -9692,6 +9784,126 @@ mod execution_environment_choice_tests {
         assert_eq!(select(ExplicitAlongside).as_deref(), Some("idle"));
     }
 
+    /// tools-and-accounts AC-068: work the person put on a local model starts
+    /// there again or waits, also in a new conversation.
+    #[test]
+    fn work_put_on_a_local_model_starts_nowhere_else() {
+        use gwt::SchedulerLaunchSessionStrategy::{FreshRequired, ResumeIfSafe};
+        const DESK: &str = "model-server-desk";
+        let project = Project::with_saved_settings(serde_json::json!({
+            "launch_profiles": [{"agent_id": "claude", "agent_member_id": "one"}],
+            "agent_roster": {"schema_version": 1, "revision": 1, "members": [
+                {"agent_member_id": "one", "agent_id": "claude", "name": "A", "created_at": "now"},
+            ]},
+        }));
+        environments::mutate(|store| {
+            store.register_account("claude");
+            Ok(())
+        })
+        .unwrap();
+        gwt::mutate_scheduler_prefs(&project.prefs_path(), |prefs| {
+            let easy = serde_json::from_value(serde_json::json!({"level": "level_1"})).unwrap();
+            let by = gwt::scheduler::WorkSettingsAuthor::Pm;
+            prefs.set_issue_work_settings(42, easy, by).unwrap();
+        })
+        .unwrap();
+        let desk = |more: serde_json::Value| {
+            let mut server = serde_json::json!({
+                "id": DESK, "name": "desk", "address": "http://127.0.0.1:9",
+                "model": "qwen3-coder", "models": ["qwen3-coder"], "formats": ["anthropic_messages"],
+            });
+            for (key, value) in more.as_object().unwrap() {
+                server[key] = value.clone();
+            }
+            let file = gwt_core::paths::gwt_home().join("machine-state/model-servers.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let saved = serde_json::json!({"schema_version": 1, "servers": [server]});
+            std::fs::write(file, saved.to_string()).unwrap();
+        };
+        let ask = |strategy| super::super::DeferredSchedulerLaunch {
+            project_root: project.root(),
+            issue_number: 42,
+            linked_issue_kind: gwt::LinkedIssueKind::Issue,
+            delivery_id: None,
+            launch_session_strategy: strategy,
+            reservation_id: None,
+        };
+        let keeps = |strategy| local_model_that_keeps(&ask(strategy));
+        desk(serde_json::json!({}));
+        assert_eq!(keeps(FreshRequired), Ok(None), "nobody put it there");
+
+        let results = project.prefs_path().with_file_name("work-results.jsonl");
+        let line = serde_json::json!({
+            "issue_number": 42, "at": "2026-12-30T01:00:00Z", "event": "started",
+            "tool": DESK, "model": "qwen3-coder", "chosen": {"by": "hand"},
+        });
+        std::fs::write(results, format!("{line}\n")).unwrap();
+        assert_eq!(keeps(FreshRequired), Ok(Some(DESK.into())));
+        let choice = scheduler_owner_launch_profile_choice(
+            &project.cache,
+            &[],
+            &ask(FreshRequired),
+            None,
+            signed_in,
+            &|tool| tool != DESK,
+        )
+        .unwrap();
+        let profile = choice.profiles.preferred_profile().unwrap();
+        assert_eq!(tool_of_profile(profile), DESK);
+        let leaves = |tool| refuse_to_leave_a_local_model(&project.root(), 42, tool);
+        assert_eq!(leaves(DESK), Ok(()));
+        assert!(leaves("claude").is_err());
+
+        // The start itself asks for it, and goes nowhere while it is off.
+        desk(serde_json::json!({"has_answered": true}));
+        let start = |strategy| {
+            let profile_config = Ok(project.temp.path().join("profiles.toml"));
+            scheduler_preparation_choice(
+                &project.cache,
+                &[],
+                &ask(strategy),
+                &profile_config,
+                &mut Default::default(),
+                signed_in,
+            )
+        };
+        for strategy in [FreshRequired, ResumeIfSafe] {
+            let why = start(strategy).unwrap_err();
+            assert!(why.contains("Work starts there by itself"), "{why}");
+        }
+
+        // One that takes no work by itself goes on in its conversation only,
+        // and that waits for it too.
+        desk(serde_json::json!({"own_work": "asked"}));
+        let why = keeps(ResumeIfSafe).unwrap_err();
+        assert!(why.contains("Work starts there by itself"), "{why}");
+        let here = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", here.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in here.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let body = r#"{"data":[{"id":"qwen3-coder"}]}"#;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        desk(serde_json::json!({"own_work": "asked", "address": address}));
+        assert_eq!(keeps(ResumeIfSafe), Ok(None));
+        let why = keeps(FreshRequired).unwrap_err();
+        assert!(
+            why.contains("You gave this task to the local model desk"),
+            "{why}"
+        );
+        assert!(leaves("claude")
+            .unwrap_err()
+            .contains("the local model desk"));
+    }
+
     /// Issue #8950 AC-4: a nominated launch never falls back to another member.
     #[test]
     fn nominated_alongside_selects_only_the_named_member() {
@@ -9723,7 +9935,7 @@ mod execution_environment_choice_tests {
                 },
                 None,
                 signed_in,
-                None,
+                &|_| false,
             );
             match expected {
                 Some(member) => assert_eq!(
@@ -9930,7 +10142,7 @@ fn scheduler_owner_launch_profile_choice(
     request: &super::DeferredSchedulerLaunch,
     codex_config_error: Option<&str>,
     auth_probe: fn(&str) -> gwt::scheduler::ProviderAuthState,
-    avoid: Option<&str>,
+    avoid: &dyn Fn(&str) -> bool,
 ) -> Result<SchedulerLaunchProfileChoice, String> {
     use gwt::scheduler::ProviderAuthState;
 
@@ -9968,8 +10180,8 @@ fn scheduler_owner_launch_profile_choice(
         None => tool.to_owned(),
     };
     let auth_state = |tool: &str| {
-        // A key takes the place of a sign-in.
-        if OtherCompany::from_tool(tool).is_some() {
+        // A key takes the place of a sign-in, and so does a local model.
+        if local_models::runs_on_a_server(tool) {
             return ProviderAuthState::Authenticated;
         }
         let state = auth_probe(tool);
@@ -9989,7 +10201,7 @@ fn scheduler_owner_launch_profile_choice(
     let options = cache.agent_options();
     let usable = |tool: &str| {
         let started = started(tool);
-        avoid != Some(tool)
+        !avoid(tool)
             && gwt_agent::resolve_agent_id(&started)
                 .is_some_and(|agent| agent.supports_monitor_initial_prompt())
             && options
@@ -10133,11 +10345,16 @@ fn scheduler_launch_profile_choice(
                     (0, Vec::new())
                 }
             };
-            let profile = with_environment_runtime(
+            let mut profile = with_environment_runtime(
                 &prefs,
                 with_inherited_runtime(cache, project_root, pool[index].clone()),
                 issue_number,
             );
+            // This is what a person is offered for a start of their own, which
+            // names its account. Without one it is the tool's.
+            profile.model = profile
+                .model
+                .filter(|model| !local_models::is_local_model(model));
             return SchedulerLaunchProfileChoice {
                 profiles: gwt::LaunchWizardPreviousProfiles::from_profile(Some(
                     profile.clone().into(),
@@ -10239,7 +10456,14 @@ fn prepare_scheduler_resume(
     // its provider matches the Monitor's current launch profile. A
     // mismatched provider must fall through to a fresh launch on the
     // profile provider instead of re-binding the slot to the old CLI.
-    if !companies::tool_of_session(&session).eq_ignore_ascii_case(profile_tool.trim()) {
+    if !companies::tool_of_session(&session).eq_ignore_ascii_case(profile_tool.trim())
+        // The answer a person gave belongs to that very conversation. On a local
+        // model it goes on once the model answers.
+        && !(local_models::runs(&session) && (saved_switch || autonomous_handoff.is_some()))
+        && !prefs.as_ref().is_ok_and(|prefs| {
+            local_models::goes_on(&session, project_root, issue_number, prefs)
+        })
+    {
         if saved_switch {
             return Err("Saved Work source provider does not match the Monitor profile".into());
         }

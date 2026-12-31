@@ -1,8 +1,8 @@
 //! Persistent, localized Agent identities and exact project assignments.
 
 use crate::agent_registry::SessionMember;
+use crate::execution_environments::local_models::runs_on_a_server;
 use fs2::FileExt;
-use gwt_agent::model_connection::OtherCompany;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -827,8 +827,9 @@ fn synchronize_roster_tools(
             if observed.as_ref().is_some_and(|observed| {
                 observed != &fixed
                     && !listed.iter().any(|entry| {
-                        // Claude Code or Codex runs on another company's key.
-                        &entry.tool == observed || OtherCompany::from_tool(&entry.tool).is_some()
+                        // Claude Code or Codex runs on another company's key
+                        // and on a local model.
+                        &entry.tool == observed || runs_on_a_server(&entry.tool)
                     })
             }) {
                 return Err(format!(
@@ -2256,8 +2257,9 @@ fn reserve_project_member_inner(
     };
     let dead = dead_project_assignments(root, &path, sessions_dir)?;
     let (_, member) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
-        // No place of the roster is one of another company: only its key is.
-        let own_tool = requested_tool.as_deref().filter(|tool| OtherCompany::from_tool(tool).is_none());
+        // No place of the roster is one of another company or of a local model:
+        // only the account is.
+        let own_tool = requested_tool.as_deref().filter(|tool| !runs_on_a_server(tool));
         ensure_roster(root, prefs, &path, &seed, sessions_dir, own_tool).map_err(std::io::Error::other)?;
         use crate::scheduler::AgentSwitchStage;
         let resume = if let Some(intent) =

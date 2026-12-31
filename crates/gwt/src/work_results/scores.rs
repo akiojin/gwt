@@ -15,7 +15,13 @@ use std::{
 use serde::Serialize;
 
 use super::{append, path, read, read_file, Event, Line};
-use crate::{agent_names::Proficiency, execution_environments::companies::tool_of};
+use crate::{
+    agent_names::Proficiency,
+    execution_environments::{
+        companies::{tool_of, tool_of_session},
+        local_models,
+    },
+};
 
 /// With fewer pieces of finished work a tool is as likely as any other.
 pub const ENOUGH_WORK: usize = 10;
@@ -448,6 +454,14 @@ pub(super) fn worked_secs(project_root: &Path, issue_number: u64) -> Option<u64>
     )
 }
 
+/// The tool that did the work, whatever became of its key.
+fn worked_on(session: &gwt_agent::Session) -> String {
+    if local_models::runs(session) {
+        return tool_of_session(session);
+    }
+    tool_of(session.agent_id.command(), session.model.as_deref())
+}
+
 fn worked_in(
     sessions_dir: &Path,
     project_root: &Path,
@@ -471,7 +485,7 @@ fn worked_in(
             session.linked_issue_number == Some(issue_number)
                 && !session.review_dispatch
                 && session.worked_ms > 0
-                && tool_of(session.agent_id.command(), session.model.as_deref()) == tool
+                && worked_on(session) == tool
                 && path(&session.worktree_path) == project
         })
         .map(|session| session.worked_ms);

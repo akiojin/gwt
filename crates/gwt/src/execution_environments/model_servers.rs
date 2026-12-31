@@ -1,9 +1,9 @@
 //! Where a tool can work in place of its maker's service: local models, which
 //! are servers with an address of their own, and other companies whose API key
 //! the person has (tools-and-accounts FR-015 to FR-018 and FR-034,
-//! runtime-environment-model FR-035). gwt starts work with a local model only
-//! when the person chooses it. A key of another company takes work by itself
-//! (tools-and-accounts FR-042 and FR-043).
+//! runtime-environment-model FR-035). Both take work by themselves: a key of
+//! another company (tools-and-accounts FR-042 and FR-043), and a local model up
+//! to the level the person allows it (FR-057).
 //!
 //! The file keeps the address or the company, the models and the last four characters of a
 //! key. The key itself is only in the credential store of the OS, and no
@@ -25,7 +25,7 @@ use gwt_ai::{
 use gwt_core::usage::zai;
 use serde::{Deserialize, Serialize};
 
-use crate::github_apps::keys::SecretStore;
+use crate::{agent_names::Proficiency, github_apps::keys::SecretStore};
 
 const SCHEMA_VERSION: u32 = 1;
 /// Tells a server from an account of a maker wherever only the id is known,
@@ -35,6 +35,36 @@ pub(crate) const ID_PREFIX: &str = "model-server-";
 /// Whether the id is that of a local model or of a key of another company.
 pub(crate) fn is_server(id: &str) -> bool {
     id.starts_with(ID_PREFIX)
+}
+
+/// The work gwt gives a local model by itself (tools-and-accounts FR-057).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnWork {
+    /// None: only what the person starts with it.
+    Asked,
+    #[default]
+    #[serde(rename = "level_1")]
+    Level1,
+    #[serde(rename = "level_2")]
+    Level2,
+    #[serde(rename = "level_3")]
+    Level3,
+}
+
+impl OwnWork {
+    fn highest(self) -> Option<Proficiency> {
+        Some(match self {
+            Self::Asked => return None,
+            Self::Level1 => Proficiency::Level1,
+            Self::Level2 => Proficiency::Level2,
+            Self::Level3 => Proficiency::Level3,
+        })
+    }
+
+    fn is_the_first(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// One saved server.
@@ -66,6 +96,17 @@ pub struct ModelServer {
     /// work with such keys by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takes_work: bool,
+    /// How hard the work is that gwt gives a local model by itself. Without
+    /// meaning for a company.
+    #[serde(default, skip_serializing_if = "OwnWork::is_the_first")]
+    pub own_work: OwnWork,
+    /// Why a local model could start nothing when gwt last asked it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    /// Whether a local model has answered since gwt gives it work by itself. One
+    /// that the person gave up long ago holds nothing back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_answered: bool,
     /// When the person last did something for the key: entered it, turned it
     /// on, or read its models. What its company refused before is over then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,10 +128,30 @@ impl ModelServer {
         self.company.as_deref().and_then(OtherCompany::from_id)
     }
 
+    /// Whether it is a server of the person's own, and not a company's.
+    pub fn is_local(&self) -> bool {
+        self.company.is_none()
+    }
+
     /// Whether gwt may start work with it by itself: a key of a company, from
-    /// when the person added it or turned it on.
+    /// when the person added it or turned it on, and a local model unless the
+    /// person keeps it for what they start themselves.
     pub fn takes_work_by_itself(&self) -> bool {
-        self.other_company().is_some() && self.takes_work
+        if self.is_local() {
+            self.own_work.highest().is_some()
+        } else {
+            self.other_company().is_some() && self.takes_work
+        }
+    }
+
+    /// Whether gwt may give this local model work of `level` by itself.
+    pub(crate) fn takes_level(&self, level: Proficiency) -> bool {
+        self.is_local()
+            && self.not_ready().is_none()
+            && self
+                .own_work
+                .highest()
+                .is_some_and(|highest| level <= highest)
     }
 
     /// Whether it is a key from a gwt that used such keys only on request. An
@@ -335,6 +396,9 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
     }
     let mut server = ModelServer {
         takes_work: company.is_some(),
+        own_work: OwnWork::default(),
+        stopped: None,
+        has_answered: false,
         id: format!("{ID_PREFIX}{}", uuid::Uuid::new_v4()),
         name: String::new(),
         address,
@@ -467,7 +531,21 @@ pub fn set_key(keys: &dyn SecretStore, id: &str, key: Option<&str>) -> Result<Mo
 /// Chooses the model, from the list or typed.
 pub fn choose_model(id: &str, model: &str) -> Result<ModelServer> {
     let model = given(Some(model)).ok_or(ModelServerError::ModelName)?;
-    edit(id, |server| server.model = Some(model.to_owned()))
+    edit(id, |server| {
+        server.model = Some(model.to_owned());
+        // What stopped it may have been the model it had.
+        server.stopped = None;
+    })
+}
+
+/// Chooses which work gwt gives a local model by itself.
+pub fn choose_own_work(id: &str, own_work: OwnWork) -> Result<ModelServer> {
+    edit(id, |server| {
+        if server.is_local() {
+            server.own_work = own_work;
+            server.stopped = None;
+        }
+    })
 }
 
 /// The person turned the key of a company on.
@@ -515,6 +593,9 @@ pub fn key_of(keys: &dyn SecretStore, server: &ModelServer) -> Result<Option<Str
     }
 }
 
+/// What gwt says of a local model whose server is stopped.
+pub(crate) const DOES_NOT_ANSWER: &str = "does not answer";
+
 /// Why work can't start on the server now, or `None` when it can. A server
 /// that is stopped is told here, before a tool starts and fails in its own
 /// words. One that is slow or gives no clear answer is left to the tool,
@@ -532,12 +613,94 @@ pub(crate) fn not_answering(server: &ModelServer, key: Option<&str>) -> Option<S
             now.not_ready().map(|reason| reason.to_string())
         }
         Err(EndpointProblem::Unreachable) => Some(format!(
-            "The local model {name} does not answer. Start its server, then start this work again."
+            "The local model {name} {DOES_NOT_ANSWER}. Start its server."
         )),
         Err(problem @ (EndpointProblem::KeyNeeded | EndpointProblem::KeyRefused)) => Some(format!(
             "{problem} Change the key of the local model {name} in gwt's settings."
         )),
         Err(_) => None,
+    }
+}
+
+/// Whether `pause` went by since a local model was asked last. It counts as
+/// asked from then on.
+fn is_due(id: &str, pause: std::time::Duration) -> bool {
+    use std::{collections::BTreeMap, sync::Mutex, time::Instant};
+    static ASKED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    let mut asked = ASKED.lock().unwrap_or_else(|gone| gone.into_inner());
+    if asked.get(id).is_some_and(|at| at.elapsed() < pause) {
+        return false;
+    }
+    asked.insert(id.to_owned(), Instant::now());
+    true
+}
+
+/// Asks every local model that takes work by itself whether it can start any,
+/// and keeps the answers. It blocks for as long as one of them takes. One start
+/// is prepared in several steps, which share an answer.
+pub fn look_at_local_models(keys: &(dyn SecretStore + Sync)) {
+    let servers = list().unwrap_or_default();
+    const SHARED: std::time::Duration = std::time::Duration::from_secs(10);
+    let asked = |server: &&ModelServer| {
+        server.is_local()
+            && server.takes_work_by_itself()
+            && (cfg!(test) || is_due(&server.id, SHARED))
+    };
+    std::thread::scope(|scope| {
+        let looks: Vec<_> = servers
+            .iter()
+            .filter(asked)
+            .map(|server| (server, scope.spawn(move || why_stopped(keys, server))))
+            .collect();
+        for (server, look) in looks {
+            if let Ok(why) = look.join() {
+                note_answer(server, why);
+            }
+        }
+    });
+}
+
+pub(crate) fn why_stopped(keys: &dyn SecretStore, server: &ModelServer) -> Option<String> {
+    match key_of(keys, server) {
+        Ok(key) => not_answering(server, key.as_deref()),
+        Err(error) => Some(error.to_string()),
+    }
+}
+
+/// Keeps whether a local model could start work, for the next choice.
+pub(crate) fn note_answer(server: &ModelServer, why: Option<String>) {
+    let answers = why.is_none();
+    if !server.is_local() || (server.stopped == why && server.has_answered >= answers) {
+        return;
+    }
+    let noted = edit(&server.id, |server| {
+        server.stopped = why;
+        server.has_answered |= answers;
+    });
+    if let Err(error) = noted {
+        tracing::warn!(%error, "whether a local model answers could not be kept");
+    }
+}
+
+/// Asks a local model again that did not answer, at most once a minute and
+/// without waiting for it. Nothing else would notice that it is back while the
+/// work that needs it waits.
+pub(crate) fn look_again(server: &ModelServer) {
+    const PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
+    // A test has a home of its own, which another thread does not see.
+    if cfg!(test) || !is_due(&server.id, PAUSE) {
+        return;
+    }
+    let server = server.clone();
+    let look = move || {
+        use crate::github_apps::keys::OsSecretStore;
+        note_answer(&server, why_stopped(&OsSecretStore::MODEL_KEYS, &server));
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("local-model-look".into())
+        .spawn(look)
+    {
+        tracing::warn!(%error, "a local model could not be asked again");
     }
 }
 
@@ -564,6 +727,9 @@ fn end_of(key: &str) -> String {
 }
 
 fn take(server: &mut ModelServer, look: Look) {
+    // It just answered.
+    server.stopped = None;
+    server.has_answered = server.is_local();
     server.models = look.models;
     server.formats = look.formats;
 }
