@@ -628,23 +628,26 @@ export class Connection {
   /// sees of it; an open project is not opened twice.
   async isThere(ms = THERE_MS) {
     if (!this.peer.getStats) return true;
+    // Of each pair of addresses, as the browser forgets those it gave up.
     const received = async () => {
-      let bytes = 0;
-      for (const { type, bytesReceived = 0 } of (await this.peer.getStats()).values()) if (type === "candidate-pair") bytes += bytesReceived;
-      return bytes;
+      const stats = await Promise.race([this.peer.getStats(), pause(3 * LEFT_MS)]);
+      const pairs = [...(stats?.values() ?? [])].filter(({ type }) => type === "candidate-pair");
+      return new Map(pairs.map(({ id, bytesReceived = 0 }) => [id, bytesReceived]));
     };
-    const asked = (async () => {
-      // What had arrived before the page was stopped is no answer.
+    // What had arrived before the page was stopped is no answer.
+    await pause(LEFT_MS);
+    const before = await received();
+    this.send({ type: "project_open" });
+    let last = performance.now();
+    for (let waited = 0; waited < ms && !this.ended; ) {
       await pause(LEFT_MS);
-      const before = await received();
-      this.send({ type: "project_open" });
-      while (!this.ended) {
-        await pause(LEFT_MS);
-        if ((await received()) > before) return true;
-      }
-      return false;
-    })();
-    return Promise.race([asked, pause(ms).then(() => false)]);
+      for (const [id, bytes] of await received()) if (bytes > (before.get(id) ?? 0)) return true;
+      // A page that is stopped once more has not waited all that time.
+      const now = performance.now();
+      waited += Math.min(now - last, 4 * LEFT_MS);
+      last = now;
+    }
+    return false;
   }
 
   start() {

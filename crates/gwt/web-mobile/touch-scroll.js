@@ -10,7 +10,7 @@ const SLOWS_MS = 325;
 const STILL = 0.03;
 
 /// `move` moves by this many pixels, down the text with more than 0, and says
-/// whether anything moved. `at` is where the finger is.
+/// whether anything moved. `at` is where the finger is, or was when it `glides`.
 export function touchScroll(node, move) {
   let last = null;
   let trail = [];
@@ -25,7 +25,7 @@ export function touchScroll(node, move) {
       const passed = Math.max(0, now - before);
       before = now;
       const slower = speed * Math.exp(-passed / SLOWS_MS);
-      if (Math.abs(slower) < STILL || !move(((speed + slower) / 2) * passed, at)) return stop();
+      if (Math.abs(slower) < STILL || !move(((speed + slower) / 2) * passed, at, true)) return stop();
       speed = slower;
       turn = requestAnimationFrame(step);
     };

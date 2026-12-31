@@ -8,6 +8,7 @@ import { THERE } from "./device.js";
 import { fromBase64 } from "./link.js";
 import { classifyTerminalCopyKeyEvent } from "./terminal-copy-shortcut.js";
 import { createTerminalInputCommitGate } from "./terminal-input-commit.js";
+import { applicationScrollInputForWheel, hasNormalScrollback, isTerminalMouseTrackingActive } from "./terminal-wheel-scroll.js";
 import { touchScroll } from "./touch-scroll.js";
 
 /// The size a new terminal has until the PC's screen shows it. A smaller one
@@ -57,8 +58,14 @@ const isBlank = bytes =>
 const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.agent_name || pane.title;
 /// A window whose program ended still has its last screen.
 const ENDED = ["stopped", "error", "interrupted"];
+/// Of these nobody reads what is typed. An interrupted one can go on.
+const GONE = ["stopped", "error"];
+/// As in gwt's own screen: lines of these move, and nothing is told.
+const STILL = ["stopped", "interrupted"];
 /// A program with the mouse takes this many lines at a turn of the wheel.
 const WHEEL_LINES = 2;
+/// The finger goes this far for a page, as in gwt's own screen.
+const PAGE_PX = 48;
 /// Signs that a phone draws as colored pictures, though a terminal means the
 /// plain ones. `\uFE0E` asks for those; the round one has none on a phone.
 const SIGNS = /(?!\p{Emoji_Presentation})(?=\p{Emoji})[\u2000-\u3299]\uFE0F?/gu;
@@ -112,11 +119,15 @@ export class TerminalScreen {
       readOnly: true,
     });
     this.cameAt = -Infinity;
+    // Typed while it is being asked whether the computer is there.
+    this.held = [];
+    this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
     // They are about to write to the one they see.
     this.line.onfocus = () => this.shown && !this.justCame() && this.keep();
     this.line.oninput = () => {
       this.keep();
       this.kept.lines.set(this.shown, this.line.value);
+      this.problem.hidden = true;
     };
     const send = element("button", { className: "primary", type: "submit" }, "Send");
     const form = element("form", { className: "typing" }, this.line, send);
@@ -124,7 +135,13 @@ export class TerminalScreen {
       event.preventDefault();
       if (this.justCame()) return;
       endConversion(this.line);
-      this.type(`${this.line.value.replaceAll("\n", "\r")}\r`);
+      if (GONE.includes(this.pane()?.status)) {
+        this.problem.textContent = `This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`;
+        this.problem.hidden = false;
+        return;
+      }
+      // What did not go stays in the field.
+      if (!this.type(`${this.line.value.replaceAll("\n", "\r")}\r`, this.line.value)) return;
       this.line.value = "";
       this.kept.lines.delete(this.shown);
     };
@@ -135,7 +152,7 @@ export class TerminalScreen {
     });
     root.replaceChildren(
       this.view,
-      element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), form),
+      element("footer", { className: "session-foot", hidden: atDesk }, element("div", { className: "keys" }, ...keys), this.problem, form),
     );
     this.latest = element("button", { type: "button", className: "latest", hidden: true }, "↓ Latest");
     this.latest.onclick = () => {
@@ -145,7 +162,8 @@ export class TerminalScreen {
       this.moved();
     };
     this.view.after(this.latest);
-    this.halt = touchScroll(this.view, (by, at) => this.scroll(by, at));
+    this.halt = touchScroll(this.view, (by, at, glides) => this.scroll(by, at, glides));
+    this.view.addEventListener("touchstart", () => (this.part = 0), { passive: true });
     this.fit = () => this.resize();
     globalThis.addEventListener("resize", this.fit);
   }
@@ -174,14 +192,45 @@ export class TerminalScreen {
     if (this.atDesk) this.terminal?.focus();
   }
 
-  type(data) {
-    // A key pressed while the computer is away would arrive much later.
-    if (!this.shown || this.away) return this.refused?.();
-    // Meant for the screen that was here before this one came by itself.
-    if (this.justCame()) return;
+  /// Whether a key reaches the terminal that the person sees. One pressed while
+  /// the computer is away would arrive much later, or never. Another was meant
+  /// for the screen that was here before this one came by itself.
+  takesKeys() {
+    return Boolean(this.shown) && !this.away && !this.isUnsure?.() && !this.justCame();
+  }
+
+  /// Answers whether it is on its way. `line` is what it was in the field.
+  type(data, line = "") {
+    if (this.shown && !this.away && !this.justCame() && this.isUnsure?.()) {
+      this.held.push({ id: this.shown, data, line });
+      return true;
+    }
+    if (!this.takesKeys()) {
+      if (!this.shown || !this.justCame()) this.refused?.();
+      return false;
+    }
     this.keep();
     this.use();
     this.connection.input(this.shown, data);
+    return true;
+  }
+
+  /// The computer is there, or it is not. Then a line that was held goes back
+  /// to its field, and single keys are gone.
+  known(isThere) {
+    const held = this.held.splice(0);
+    if (isThere) {
+      for (const { id, data } of held) this.connection.input(id, data);
+      if (this.waitsToFit || held.length) this.use();
+      return;
+    }
+    for (const { id, line } of held) {
+      if (!line) continue;
+      const words = [line, this.kept.lines.get(id)].filter(Boolean).join("\n");
+      this.kept.lines.set(id, words);
+      if (id === this.shown) this.line.value = words;
+    }
+    if (held.length) this.refused?.();
   }
 
   /// Take what the person types into the terminal, with the copy keys of the
@@ -196,7 +245,6 @@ export class TerminalScreen {
       // After the terminal passed on what was converted.
       setTimeout(() => this.drawLate());
     });
-    terminal.onSelectionChange(() => setTimeout(() => this.drawLate()));
     terminal.onData(data => {
       const { forward, data: typed } = gate.accept(data);
       if (forward && !FOCUS.includes(typed)) this.type(typed);
@@ -224,7 +272,9 @@ export class TerminalScreen {
   /// A person uses the shown terminal on this phone: from now on it has this
   /// screen's size, until it is used on the computer.
   use() {
-    if (this.away) return;
+    // A size that a dead connection was asked for would not be asked for again.
+    this.waitsToFit = Boolean(this.isUnsure?.());
+    if (this.away || this.waitsToFit) return;
     this.kept.fits = true;
     clearTimeout(this.settling);
     this.askToFit();
@@ -350,8 +400,10 @@ export class TerminalScreen {
     this.tab = tab;
     const pm = this.pmOf?.() ?? { now: null, earlier: [] };
     const isEnded = ({ status }) => ENDED.includes(status);
-    // The screens of earlier PMs that ended are of no use to anybody.
-    this.panes = tab.workspace.windows.filter(pane => TERMINALS.includes(pane.preset) && !(isEnded(pane) && pm.earlier.includes(pane.id)));
+    // The screens of earlier PMs that ended are of no use to anybody, but none
+    // goes away under the person's eyes or with what they wrote for it.
+    const isKept = ({ id }) => id === this.shown || Boolean(this.kept.lines.get(id));
+    this.panes = tab.workspace.windows.filter(pane => TERMINALS.includes(pane.preset) && (!isEnded(pane) || !pm.earlier.includes(pane.id) || isKept(pane)));
     const known = new Set(this.panes.map(pane => pane.id));
     for (const id of this.content.keys()) {
       if (known.has(id)) continue;
@@ -374,6 +426,11 @@ export class TerminalScreen {
     this.picked = known.has(this.kept.terminal) && this.kept.picked === this.kept.terminal;
     this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
     if (!latest) this.note(`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
+  }
+
+  /// The window that is shown, as the computer told of it last.
+  pane() {
+    return this.panes.find(({ id }) => id === this.shown);
   }
 
   nameOf(pane) {
@@ -414,7 +471,7 @@ export class TerminalScreen {
         this.cameAt = performance.now();
         return this.show(other.id);
       }
-      const pane = this.panes.find(({ id }) => id === this.shown);
+      const pane = this.pane();
       this.note(`${pane ? this.nameOf(pane) : "This terminal"} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
     }, EMPTY_MS);
   }
@@ -441,6 +498,7 @@ export class TerminalScreen {
       this.line.value = words;
     }
     this.line.readOnly = !id;
+    this.problem.hidden = true;
     this.draw();
   }
 
@@ -470,7 +528,7 @@ export class TerminalScreen {
 
   /// Move what is shown by some pixels, as `touchScroll` asks. The part of a
   /// terminal that is higher than this screen comes before the lines above it.
-  scroll(by, at) {
+  scroll(by, at, glides = false) {
     const { terminal, view } = this;
     const height = view.querySelector(".xterm-screen")?.clientHeight;
     if (!terminal || !height) return false;
@@ -480,32 +538,43 @@ export class TerminalScreen {
       by -= view.scrollTop - before;
       return view.scrollTop !== before;
     };
-    if (by < 0 && outside()) return true;
+    const isOwn = STILL.includes(this.pane()?.status) || hasNormalScrollback(terminal);
+    // Below the last lines there is only the rest of a terminal that is higher.
+    if ((by < 0 || !isOwn || !this.isAbove()) && outside()) return true;
     const cell = height / terminal.rows;
     this.part = Math.sign(by) === Math.sign(this.part) ? this.part + by : by;
-    const { buffer, modes } = terminal;
-    const wheel = !["none", "x10"].includes(modes.mouseTrackingMode);
-    if (wheel || buffer.active.type === "alternate") {
-      const step = cell * (wheel ? WHEEL_LINES : 1);
-      const turns = Math.trunc(this.part / step);
-      this.part -= turns * step;
-      if (turns) this.turn(turns, at);
-      return true;
-    }
+    if (!isOwn) return this.scrollProgram(cell, at, glides);
     const lines = Math.trunc(this.part / cell);
     this.part -= lines * cell;
     if (!lines) return true;
-    const { viewportY } = buffer.active;
+    const { viewportY } = terminal.buffer.active;
     terminal.scrollLines(lines);
     this.moved();
-    return buffer.active.viewportY !== viewportY || (by > 0 && outside());
+    return terminal.buffer.active.viewportY !== viewportY;
+  }
+
+  /// A program that keeps its lines to itself is told, as by the wheel at the
+  /// computer: an agent that knows no mouse turns its pages, and none of them
+  /// takes the arrows for its own lines or for another choice.
+  scrollProgram(cell, at, glides) {
+    const { terminal } = this;
+    const page = applicationScrollInputForWheel({ deltaY: this.part }, { terminal, enabled: this.pane()?.preset !== "shell" });
+    // A page is much, so none turns once the finger is gone.
+    if (page && glides) return false;
+    const step = page ? PAGE_PX : cell * (isTerminalMouseTrackingActive(terminal) ? WHEEL_LINES : 1);
+    const turns = Math.trunc(this.part / step);
+    this.part -= turns * step;
+    if (turns && this.takesKeys()) {
+      if (page) this.connection.input(this.shown, page.repeat(Math.abs(turns)));
+      else this.turn(turns, at);
+    }
+    return true;
   }
 
   /// Turn the wheel of a mouse over a program that draws its own lines. The
   /// terminal knows what this program wants to hear of it.
   turn(times, { x, y }) {
     const { terminal } = this;
-    if (this.away || this.justCame()) return;
     const heard = [];
     const listener = this.atDesk ? null : terminal.onData(data => heard.push(data));
     if (listener) terminal.options.disableStdin = false;
@@ -561,6 +630,7 @@ export class TerminalScreen {
     });
     this.terminal.open(this.view);
     if (this.atDesk) this.listen(this.terminal);
+    this.terminal.onSelectionChange(() => setTimeout(() => this.drawLate()));
     this.terminal.onScroll(() => setTimeout(() => this.moved()));
     if (typing) this.focus();
     for (const part of parts) this.apply(part);

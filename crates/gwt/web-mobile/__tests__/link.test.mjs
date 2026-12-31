@@ -344,3 +344,17 @@ test("the page is plain files of one folder that may only talk to GitHub", async
     await rm(target, { recursive: true });
   }
 });
+
+test("a page that is looked at again asks whether its computer still answers", async () => {
+  const pairs = new Map([["old", 5_000], ["now", 100]]);
+  const peer = { getStats: async () => new Map([...pairs].map(([id, bytesReceived]) => [id, { id, type: "candidate-pair", bytesReceived }])), addEventListener() {}, close() {} };
+  let answer = () => {};
+  const sent = [];
+  const channel = { readyState: "open", send: text => { sent.push(JSON.parse(text).type); answer(); }, addEventListener() {}, close() {} };
+  const connection = new Connection(peer, channel, { follow() {} }, async () => {});
+  assert.equal(await connection.isThere(300), false, "nothing came");
+  // The browser forgets the addresses it gave up, with all that came over them.
+  answer = () => pairs.delete("old") && pairs.set("now", 140);
+  assert.equal(await connection.isThere(300), true);
+  assert.deepEqual(sent, ["project_open", "project_open"]);
+});

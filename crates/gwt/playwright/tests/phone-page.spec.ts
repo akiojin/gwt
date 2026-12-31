@@ -14,6 +14,7 @@ const SHARED: Record<string, string> = {
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
+  "terminal-wheel-scroll.js": "web/terminal-wheel-scroll.js",
 };
 const TYPES: Record<string, string> = { ".mjs": "text/javascript", ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
 
@@ -562,7 +563,7 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked)).toEqual([{ ask: "choose", question: "name", option: 0 }]);
 
   await tabs.getByRole("button", { name: "Tasks" }).click();
-  await expect(page.locator(".tasks > li > .task")).toHaveCount(2);
+  await expect(page.locator(".pane > .tasks > li > .task")).toHaveCount(2);
   await expect(page.getByText("Problem · #398")).toBeHidden();
   await shoot("tasks");
   await page.getByText("Not running: 3").click();
