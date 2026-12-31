@@ -118,7 +118,8 @@ The old configuration remains readable and is not rewritten or deleted on launch
 Migrations introduced after this floor remain supported, including Session schema
 5, PM scratch relocation, work-item projection rebuild v2 and ProjectKey migration.
 The usage `window_minutes` contract and the Workspace projection backfill associated
-with open SPEC #2359 are also retained. Old HOME / Workspace imports from
+with the Work and Session model (`specs/workspace/work-session-continuation.md`)
+are also retained. Old HOME / Workspace imports from
 `workspace/current.json`, `work_items.json` and `journal.jsonl` are retired. If their
 canonical replacements are missing, gwt refuses to load or publish Workspace state
 and shows the legacy path with upgrade guidance. The original files stay untouched.
