@@ -10,6 +10,7 @@ const SHARED: Record<string, string> = {
   "vendor/tokens.css": "web/styles/tokens.css",
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
+  "composer-files.js": "web/composer-files.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
@@ -529,9 +530,12 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
     };
     const asked: object[] = [];
     const ask = async (what: object) => void asked.push(what);
-    const screen = new ProjectScreen(element, { ask, kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
+    // The computer has the first file, and the other one is still on its way.
+    const upload = ({ name, size }: File) => new Promise(resolve => name === "shot.png" && resolve({ upload_id: "u1", filename: name, size }));
+    const screen = new ProjectScreen(element, { ask, upload, kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
     document.getElementById("page")!.replaceChildren(screen.node);
     screen.receive(view);
+    screen.offer([{ id: "specs", name: "Specs" }], true);
     Object.assign(window, { asked });
   }, VIEW);
 
@@ -553,6 +557,19 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
 
   await expect(page.getByText("The PM has reached its usage limit until")).toBeVisible();
   await shoot("pm");
+  // mobile-remote-access FR-054, AC-059
+  await expect(page.getByRole("button", { name: "Attach photos or files" })).toBeInViewport({ ratio: 1 });
+  const long = "A recording of the whole screen with a name that is much longer than a phone is wide.mov";
+  await page.locator('input[type="file"]').setInputFiles(["shot.png", long].map(name => ({ name, mimeType: "image/png", buffer: Buffer.from("x") })));
+  const chosen = page.getByRole("list", { name: "Files to send" });
+  await expect(chosen.getByRole("listitem")).toHaveCount(2);
+  await expect(chosen.getByText("Adding…")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+  await shoot("pm-files");
+  await page.getByRole("button", { name: `Remove ${long}` }).click();
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked.pop())).toEqual({ ask: "tell", text: "", files: [{ upload_id: "u1", filename: "shot.png", size: 1 }] });
+  await expect(chosen).toBeHidden();
 
   await tabs.getByRole("button", { name: "Needs you" }).click();
   await expect(tabs.getByRole("button", { name: "Needs you" })).toContainText("2");

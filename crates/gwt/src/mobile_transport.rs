@@ -190,6 +190,8 @@ struct Computer<'a> {
     quiet: bool,
     /// Which of its own screens it shows on a phone.
     screens: &'static [PhoneScreen],
+    /// Its PMs take files from a phone.
+    pm_files: bool,
 }
 
 #[derive(Serialize)]
@@ -771,6 +773,7 @@ impl MobileReadPump {
             os: std::env::consts::OS,
             quiet: true,
             screens: &SCREENS,
+            pm_files: true,
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {

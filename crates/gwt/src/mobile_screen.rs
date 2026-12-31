@@ -254,7 +254,7 @@ const LEAST_UPLOAD_BYTES: u64 = 64 * 1024;
 /// some were written.
 const UPLOAD_PARTS: usize = 16;
 
-/// A file that a phone sends to one of the pages, for an agent.
+/// A file that a phone sends for an agent.
 pub struct ScreenUpload {
     pub name: String,
     pub mime_type: Option<String>,
@@ -524,6 +524,8 @@ pub(crate) struct ScreenLane {
     ready: VecDeque<String>,
     /// These stay when the page starts anew: it asks for them first.
     file_parts: VecDeque<String>,
+    /// What became of the phone's own files. It does not end with a page.
+    upload_news: VecDeque<String>,
     next: u64,
     arriving: String,
     /// The rest of a request that is too long is not kept.
@@ -569,7 +571,6 @@ impl ScreenLane {
         self.arriving.clear();
         self.too_long = false;
         self.asked.clear();
-        self.upload = None;
     }
 
     /// Take one part of what the page asks. `Some` when gwt has to do it.
@@ -630,7 +631,9 @@ impl ScreenLane {
         matches!(reach, Reach::Read | Reach::Act | Reach::Question).then_some((client_id, event))
     }
 
-    /// A page is about to get a file. `Some` when it may come.
+    /// A file is about to come, for one of these pages or for the project's
+    /// PM. `Some` when it may. It does not end with the page: who sends it
+    /// takes it back.
     pub(crate) fn begin_upload(
         &mut self,
         id: u64,
@@ -638,9 +641,13 @@ impl ScreenLane {
         mime_type: Option<String>,
         size: u64,
     ) -> Option<ScreenUpload> {
-        self.client.as_ref()?;
         let all = self.uploaded.saturating_add(size.max(LEAST_UPLOAD_BYTES));
-        if self.upload.is_some() || size > MAX_UPLOAD_BYTES || all > MAX_UPLOADS_BYTES {
+        // The phone sends one after the other. It gave up on one that is still
+        // here, as an earlier page of it does without a word.
+        if let Some(given_up) = self.upload.take() {
+            self.uploaded(given_up.id, None);
+        }
+        if size > MAX_UPLOAD_BYTES || all > MAX_UPLOADS_BYTES {
             self.uploaded(id, None);
             return None;
         }
@@ -678,7 +685,7 @@ impl ScreenLane {
     }
 
     fn uploaded(&mut self, id: u64, upload_id: Option<&str>) {
-        self.ready
+        self.upload_news
             .extend(frame(&ScreenFrame::Uploaded { id, upload_id }));
     }
 
@@ -718,7 +725,10 @@ impl ScreenLane {
 
     /// What goes to the phone next. It is taken once it was sent.
     pub(crate) fn next_frame(&mut self) -> Option<&str> {
-        while self.file_parts.is_empty() && self.ready.is_empty() {
+        while [&self.file_parts, &self.upload_news, &self.ready]
+            .iter()
+            .all(|frames| frames.is_empty())
+        {
             match self.client.as_ref()?.queue.try_next()? {
                 DrainStep::Closed(_) => self.end(),
                 DrainStep::Message { payload, kind, .. } => {
@@ -728,12 +738,15 @@ impl ScreenLane {
                 }
             }
         }
-        let first = self.file_parts.front().or_else(|| self.ready.front());
-        first.map(String::as_str)
+        let first = self.file_parts.front();
+        let first = first.or_else(|| self.upload_news.front());
+        first.or_else(|| self.ready.front()).map(String::as_str)
     }
 
     pub(crate) fn sent(&mut self) {
-        if self.file_parts.pop_front().is_none() {
+        let sent = self.file_parts.pop_front();
+        let sent = sent.or_else(|| self.upload_news.pop_front());
+        if sent.is_none() {
             self.ready.pop_front();
         }
     }
@@ -796,7 +809,7 @@ impl ScreenLane {
 
     fn told(&mut self, id: u64, step: Option<UploadStep>) {
         if let Some(UploadStep::Written(written)) = step {
-            self.ready
+            self.upload_news
                 .extend(frame(&ScreenFrame::Upload { id, written }));
             return;
         }
@@ -1037,9 +1050,17 @@ mod tests {
         let hub = ClientHub::default();
         let project = ProjectKey::parse("0123456789abcdef").unwrap();
         let mut lane = ScreenLane::default();
-        assert!(lane.begin_upload(1, "a".into(), None, 1).is_none());
-        assert!(lane.next_frame().is_none(), "no page asked for it");
+        // One for the PM needs no page.
+        let upload = lane.begin_upload(1, "a".into(), None, 1).unwrap();
         lane.open(&hub, "phone", &project);
+        lane.sent();
+        lane.close();
+        assert!(
+            !upload.steps.is_closed(),
+            "a page that ends takes none along"
+        );
+        lane.upload_part(1, Vec::new());
+        assert!(upload.steps.is_closed());
         lane.sent();
         let told = |lane: &mut ScreenLane| {
             let frame = lane.next_frame().map(str::to_owned);
@@ -1052,8 +1073,9 @@ mod tests {
             .begin_upload(2, "a".into(), None, MAX_UPLOAD_BYTES + 1)
             .is_none());
         assert_eq!(told(&mut lane), failed(2));
+        let given_up = lane.begin_upload(4, "b".into(), None, 1).unwrap();
         let upload = lane.begin_upload(3, "a.txt".into(), None, 5).unwrap();
-        assert!(lane.begin_upload(4, "b".into(), None, 1).is_none());
+        assert!(given_up.steps.is_closed(), "the next one takes its place");
         assert_eq!(told(&mut lane), failed(4));
         lane.upload_part(4, vec![1]);
         lane.upload_part(3, b"wo".to_vec());
@@ -1063,6 +1085,9 @@ mod tests {
         }
         upload.steps.send(UploadStep::Written(5)).await.unwrap();
         lane.wait().await;
+        // A page that starts anew meanwhile does not take the news of it along.
+        lane.open(&hub, "phone", &project);
+        lane.close();
         assert_eq!(
             told(&mut lane),
             json!({"type": "screen_upload", "id": 3, "written": 5})
@@ -1096,7 +1121,7 @@ mod tests {
         lane.wait().await;
         assert_eq!(told(&mut lane), failed(8));
         let upload = lane.begin_upload(9, "a".into(), None, 20).unwrap();
-        lane.close();
-        assert!(upload.steps.is_closed());
+        drop(lane);
+        assert!(upload.steps.is_closed(), "the connection ended");
     }
 }

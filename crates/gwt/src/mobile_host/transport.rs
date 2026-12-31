@@ -2140,6 +2140,7 @@ mod tests {
             json!({
                 "kind": "computer", "name": name, "os": std::env::consts::OS, "quiet": true,
                 "screens": crate::mobile_screen::SCREENS,
+                "pm_files": true,
             })
         );
         let Some(MobileProjectRequest::View {
@@ -2182,7 +2183,13 @@ mod tests {
             }
         };
         assert_eq!((request.id, request.client_id.as_str()), (7, "phone"));
-        assert_eq!(request.ask, MobileAsk::Tell { text: "Hi".into() });
+        assert_eq!(
+            request.ask,
+            MobileAsk::Tell {
+                text: "Hi".into(),
+                files: Vec::new(),
+            }
+        );
         assert!(request.access.is_open(&authorization, LIVE_NOW));
         let result = |request_id| {
             OutboundEvent::reply(
