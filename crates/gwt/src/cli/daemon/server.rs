@@ -10608,6 +10608,8 @@ fn execute_scheduler_effect(
     };
     use gwt_github::IssueNumber;
 
+    // What an earlier version left to do ends under this computer's marker.
+    crate::process::current_claim_owner();
     match &effect.payload {
         crate::SchedulerEffectPayload::Unreadable { .. } => SchedulerEffectOutcome::VolatileDenied,
         crate::SchedulerEffectPayload::RerunFailedCi { target, .. } => {

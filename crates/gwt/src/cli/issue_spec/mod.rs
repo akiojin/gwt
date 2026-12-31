@@ -581,6 +581,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             run_spec_inspection_complete(env, out, number)?
         }
         IssueCommand::SpecRename { number, title } => {
+            let title = crate::process::public_text(&title);
             let snapshot = env.client().patch_title(IssueNumber(number), &title)?;
             Cache::new(env.cache_root()).write_snapshot(&snapshot)?;
             out.push_str(&format!(
@@ -1101,6 +1102,7 @@ fn create_spec_from_markdown<E: CliEnv>(
     theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
     let raw = &crate::process::public_text(raw);
+    let title = crate::process::public_text(&title);
     let parsed = gwt_github::extract_sections(raw)
         .map_err(|err| SpecOpsError::from(gwt_github::body::ParseError::Section(err)))?;
     let mut sections: BTreeMap<SectionName, String> = parsed
@@ -1209,6 +1211,7 @@ fn create_spec_from_structured_json<E: CliEnv>(
     theme_check: Option<crate::themes::IssueThemeCheck>,
 ) -> Result<i32, SpecOpsError> {
     let structured = parse_structured_spec_json(&public_json(raw_json))?;
+    let title = crate::process::public_text(&title);
     let spec = render_structured_spec(&normalize_spec_heading_from_title(&title), &structured);
     spec_validate::refuse_incomplete_spec(&spec, &title, &spec_validate::structured_rules())
         .map_err(SpecOpsError::Validation)?;

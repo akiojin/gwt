@@ -393,6 +393,7 @@ fn find(client: &dyn IssueClient, number: u64) -> Result<Found, ThemeRefusal> {
 }
 
 fn write_body(client: &dyn IssueClient, found: &Found, body: String) -> Result<(), ThemeRefusal> {
+    let body = crate::process::public_text(&body);
     // A theme known only by the Issues under it takes the label, or it could
     // not be found again once it is closed.
     let mut labels = found.labels.clone();

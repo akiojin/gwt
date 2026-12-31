@@ -150,11 +150,15 @@ fn hide(text: &str, home: Option<&str>, names: &LocalNames) -> String {
         }
     }
     let text = homes().replace_all(&text, |found: &Captures<'_>| {
-        let person = &found["person"];
+        let end = found.name("sep").map_or("", |separator| separator.as_str());
+        let person = found
+            .name("inner")
+            .or_else(|| found.name("last"))
+            .map_or("", |person| person.as_str());
         if NOBODY.iter().any(|name| person.eq_ignore_ascii_case(name)) {
             found[0].to_string()
         } else {
-            format!("{}~", &found["before"])
+            format!("{}~{end}", &found["before"])
         }
     });
     let mut text = text.into_owned();
@@ -198,41 +202,59 @@ const NOBODY: [&str; 14] = [
     "bob",
 ];
 
+/// What can stand before a folder: anything that does not make it the end of a
+/// longer path or word. Japanese puts no space there, so only the letters that
+/// addresses are made of count. An option as in `-I/…`, an escaped newline and
+/// `file://` belong to the text around the folder.
+const BEFORE_FOLDER: &str =
+    r"(?P<before>^|[^A-Za-z0-9_./~\\-]|(?:^|[^A-Za-z0-9_-])-[A-Za-z]|\\[nrt]|file://)";
+
 /// The folder of a person, in the ways macOS, Windows, WSL and Git Bash write
 /// it. The spelling counts: `/users/42` is an address, `/Users/hana` is not.
 fn homes() -> &'static Regex {
     static HOMES: OnceLock<Regex> = OnceLock::new();
     HOMES.get_or_init(|| {
-        Regex::new(concat!(
-            // Also behind an option as in `-I/Users/…` and an escaped newline.
-            r"(?P<before>^|[^\p{L}\p{N}_./~\\-]|-[A-Za-z]|\\[nrt])",
-            r"(?:(?:/System/Volumes/Data|(?:/mnt)?/[A-Za-z])?/Users/",
-            r"|\\\\wsl(?:\.localhost|\$)\\[^\\\s]+\\home\\",
-            r"|(?:\\\\[?.]\\)?[A-Za-z]:(?:\\{1,2}|/)(?i:Users)(?:\\{1,2}|/))",
-            r"(?P<person>[\p{L}\p{N}_][\p{L}\p{N}_.@-]*)",
+        Regex::new(&format!(
+            "{BEFORE_FOLDER}{}",
+            concat!(
+                r"(?:(?:/System/Volumes/Data|(?:/mnt)?/[A-Za-z])?/Users/",
+                r"|(?:\\{2,4}|//)wsl(?:\.localhost|\$)(?:\\{1,2}|/)[^\\/\s]+(?:\\{1,2}|/)home(?:\\{1,2}|/)",
+                r"|(?:\\\\[?.]\\)?[A-Za-z]:(?:\\{1,2}|/)(?i:Users)(?:\\{1,2}|/))",
+                // Where the path goes on, its next separator ends the name.
+                // Where it does not, a sentence can follow without a space.
+                r"(?:(?P<inner>[\p{L}\p{N}_][\p{L}\p{N}_.@-]*)(?P<sep>[\\/])",
+                r"|(?P<last>[A-Za-z0-9_](?:[A-Za-z0-9_.@-]*[A-Za-z0-9_-])?|[\p{L}\p{N}_-]+))",
+            )
         ))
         .expect("home folders")
     })
 }
 
+/// `folder` as `~`, unless it is only the beginning of another name.
 fn replace_folder(text: &str, folder: &str) -> String {
+    let Ok(places) = Regex::new(&format!(
+        "{BEFORE_FOLDER}(?P<folder>{})",
+        regex::escape(folder)
+    )) else {
+        return text.to_string();
+    };
     let mut result = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(folder) {
-        let end = at + folder.len();
-        let whole = !rest[end..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-            && !rest[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~'));
-        result.push_str(&rest[..at]);
-        result.push_str(if whole { "~" } else { folder });
-        rest = &rest[end..];
+    let mut copied = 0;
+    for found in places.captures_iter(text) {
+        let place = found.name("folder").expect("the folder");
+        let mut after = text[place.end()..].chars();
+        let goes_on = match after.next() {
+            Some('.') => after.next().is_some_and(|c| c.is_ascii_alphanumeric()),
+            Some(c) => c.is_ascii_alphanumeric() || matches!(c, '_' | '-'),
+            None => false,
+        };
+        if !goes_on {
+            result.push_str(&text[copied..place.start()]);
+            result.push('~');
+            copied = place.end();
+        }
     }
-    result + rest
+    result + &text[copied..]
 }
 
 /// Whether a name stands for this one computer or person. `macbook` or `dev`
@@ -259,11 +281,12 @@ const COMMON_NAMES: [&str; 8] = [
     "localhost.localdomain",
 ];
 
-/// `name` where it stands alone. After `@` or in an address it is an account
-/// on GitHub that happens to have the same name.
+/// `name` where it stands alone. In the path of an address or as a mention it
+/// is an account on GitHub that happens to have the same name; as in
+/// `someone@name` or `http://name:80` it is the computer.
 fn replace_word(text: &str, name: &str, with: &str) -> String {
     let Ok(word) = Regex::new(&format!(
-        r"(?i)(?P<before>^|[^\p{{L}}\p{{N}}_@/.-]){}(?P<after>[^\p{{L}}\p{{N}}_/-]|$)",
+        r"(?i)(?P<before>^|[^A-Za-z0-9_@/.-]|[\p{{L}}\p{{N}}_]@|://){}(?P<after>[^A-Za-z0-9_/-]|$)",
         regex::escape(name.trim())
     )) else {
         return text.to_string();
@@ -363,6 +386,45 @@ mod tests {
                 account: "hanako-t".into(),
                 ..LocalNames::default()
             };
+            assert_eq!(hide(text, None, &names), expected);
+        }
+    }
+
+    #[test]
+    fn a_folder_inside_a_japanese_sentence_goes_and_the_sentence_stays() {
+        let names = LocalNames {
+            computer: vec!["desk-win-125".into()],
+            account: "hanako-t".into(),
+        };
+        for (text, expected) in [
+            ("場所は/Users/hanako/work/a.rsです", "場所は~/work/a.rsです"),
+            ("/Users/hanakoで失敗した。", "~で失敗した。"),
+            (r"場所はC:\Users\花子\x", r"場所は~\x"),
+            ("場所は/home/hanako-t/xと/home/hanako-t。", "場所は~/xと~。"),
+            ("端末desk-win-125で失敗", "端末[a computer]で失敗"),
+        ] {
+            assert_eq!(hide(text, None, &names), expected);
+        }
+    }
+
+    #[test]
+    fn folders_and_names_go_in_commands_and_addresses_too() {
+        let names = LocalNames {
+            computer: vec!["desk-win-125".into()],
+            account: "hanako-t".into(),
+        };
+        for (text, expected) in [
+            ("cc -I/home/hanako-t/include", "cc -I~/include"),
+            (r#""a\n/home/hanako-t/x""#, r#""a\n~/x""#),
+            ("It is in /home/hanako-t.", "It is in ~."),
+            ("/home/hanako-t.old/x", "/home/hanako-t.old/x"),
+            ("file:///Users/taro/x", "file://~/x"),
+            ("//wsl.localhost/Ubuntu/home/taro/x", "~/x"),
+            (r"\\\\wsl.localhost\\Ubuntu\\home\\taro\\x", r"~\\x"),
+            ("taro@desk-win-125 ~ %", "taro@[a computer] ~ %"),
+            ("http://desk-win-125:8080/", "http://[a computer]:8080/"),
+            ("app-a/Users/list.md", "app-a/Users/list.md"),
+        ] {
             assert_eq!(hide(text, None, &names), expected);
         }
     }

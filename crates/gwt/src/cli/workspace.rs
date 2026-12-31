@@ -1599,7 +1599,7 @@ pub(super) fn run<E: CliEnv>(
                 observation: crate::observe_agent_runtime(env.repo_path())
                     .map_err(|error| string_error(error.to_string()))?,
                 primary_provider_session_id: native_primary_provider_session_id(),
-                reason,
+                reason: crate::process::public_text(&reason),
                 observed_done_event_id,
             };
             let receipt = if let Some(target) =

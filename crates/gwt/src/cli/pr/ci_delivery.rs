@@ -832,7 +832,7 @@ fn create<E: crate::cli::CliEnv>(
         env.create_pr(
             &request.base,
             Some(&request.head),
-            &request.title,
+            &crate::process::public_text(&request.title),
             &body,
             &request.labels,
             false,
