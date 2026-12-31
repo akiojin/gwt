@@ -1,12 +1,13 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { isPushed } from "./repository-screen.js";
+import { sizeInWords } from "./size-format.js";
 
-// What can be cleared (SPEC repository-browser-window FR-100 to FR-106):
-// folders of finished tasks, changes set aside before a cleanup, and records of
-// projects nobody uses anymore. Rendered by the React surface `ClearableScreen`.
+// What can be cleared (SPEC repository-browser-window FR-100 to FR-109):
+// folders of finished tasks, build caches, changes set aside before a cleanup,
+// and records of projects nobody uses anymore. Rendered by the React surface `ClearableScreen`.
 //
-// This host reads the three lists and then asks about one row at a time, so
+// This host reads the lists and then asks about one row at a time, so
 // closing the screen ends the reading with the row under way. Nothing is polled.
 // Rows can be picked and cleared only after a person switched that on; the
 // backend checks the switch and every row again.
@@ -24,6 +25,14 @@ const CLEARING_COPY = Object.freeze({
     `Once a day, gwt deletes the saved changes older than ${days} days in every project it runs tasks for on this computer.\nOnly those with everything already in the base branch go. The others stay, however old they are.`,
     { title: "Delete old saved changes by themselves?", action: "Turn on" },
   ],
+  builds: {
+    ask: (count, bytes) => [
+      `This deletes ${count === 1 ? "its target folder" : "their target folders"}${bytes ? ` and frees about ${sizeInWords(bytes)}` : ""}. The next build starts from nothing and takes longer.\nYour work stays, also what is not committed. gwt checks once more, and keeps any that is in use.`,
+      { title: `Delete ${plural(count, "build cache")}?`, action: "Delete" },
+    ],
+    done: (gone, bytes, kept) => `${plural(gone, "build cache")} deleted${bytes ? `, about ${sizeInWords(bytes)}` : ""}.${kept ? ` ${kept} ${kept === 1 ? "stays" : "stay"}, and the list says why.` : ""}`,
+    cut: "The connection was lost, so the rest was left as it is.",
+  },
   saved: {
     ask: (count, base) => [
       `Everything in ${count === 1 ? "it" : "them"} is in ${base ? `origin/${base}` : "the base branch"}.\ngwt checks once more, and keeps any that holds something else.`,
@@ -40,6 +49,8 @@ const CLEARING_COPY = Object.freeze({
   },
 });
 
+// A build cache is a row of its own beside the one of its folder.
+const buildKey = path => `build:${path}`;
 // Other screens count their requests from elsewhere on the same replies.
 const FIRST_REQUEST = 1_000_000_000;
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
@@ -51,13 +62,14 @@ const CONNECTION_LOST_WHILE_CHANGING = "The connection was lost before gwt answe
 // stays; `reason` says why it stays.
 const SECTION = Object.freeze({ rows: null, error: null });
 const INITIAL = Object.freeze({
-  base: null, folders: SECTION, saved: { ...SECTION, total: 0 }, projects: { ...SECTION, total: 0, bytes: 0 },
+  base: null, folders: SECTION, builds: { ...SECTION, freeBytes: null }, saved: { ...SECTION, total: 0 }, projects: { ...SECTION, total: 0, bytes: 0 },
   checking: false, interrupted: null, showAll: Object.freeze({}),
   // `clearing` is null until the setting was read. `everyProject`: also those
   // the listing had no room for.
   clearing: null, setting: Object.freeze({ saving: false, error: null }),
-  picked: Object.freeze({ folders: [], saved: [], projects: [] }), everyProject: false,
-  acting: null, done: Object.freeze({}),
+  picked: Object.freeze({ folders: [], builds: [], saved: [], projects: [] }), everyProject: false,
+  // `acting` names the section something goes from; `gone` of `going` are done.
+  acting: null, progress: null, done: Object.freeze({}),
 });
 
 export function createClearableScreen({ document, send, repliesModel, onBack, onCleanUp, confirm, scheduleFrame }) {
@@ -126,9 +138,25 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
   };
   const measureFolder = ({ key, path }) => () => {
     request({ action: "measure_folder", worktree: path },
-      ({ bytes }) => { patchRow("folders", key, { bytes }); next(); },
+      ({ size: { bytes, build_cache: buildBytes } }) => {
+        patchRow("folders", key, { bytes, buildBytes });
+        // The same reading told the size of its build cache.
+        if (model.read().builds.rows) patchRow("builds", buildKey(path), { bytes: buildBytes });
+        next();
+      },
       // Its size is all that is missing, and the row says so.
       () => { patchRow("folders", key, { bytes: null, unmeasured: true }); next(); });
+  };
+  const checkBuild = ({ key, path }) => () => {
+    const { folders, builds } = model.read();
+    const known = folders.rows?.find(row => row.path === path)?.buildBytes;
+    // It went, or was found in use, since this was put in the queue.
+    if (builds.rows?.find(row => row.key === key)?.state !== "waiting") { next(); return; }
+    patchRow("builds", key, { state: "checking" });
+    const measured = known !== undefined;
+    request({ action: "check_build_cache", worktree: path, measured },
+      ({ kept, bytes }) => { patchRow("builds", key, kept ? { state: "stays", reason: kept } : { state: "clear", bytes: measured ? known : bytes }); next(); },
+      reason => { patchRow("builds", key, { state: "stays", reason }); next(); });
   };
   const checkSaved = ({ key, commit }) => () => {
     patchRow("saved", key, { state: "checking" });
@@ -142,7 +170,8 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     ...state, picked: { ...state.picked, [section]: keys }, everyProject: section === "projects" ? everyProject : state.everyProject,
   }));
   // Rows that went leave the list, and one that stays after all says why.
-  function settleRows(section, gone, stayed) {
+  // The ticks are taken away, or only the one of `key`.
+  function settleRows(section, gone, stayed, key = null) {
     model.update(state => {
       const { rows } = state[section];
       if (!rows) return state;
@@ -153,7 +182,7 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
           const reason = stayed(row);
           return reason ? { ...row, state: "stays", reason } : row;
         }), total: (state[section].total ?? rows.length) - (rows.length - left.length) },
-        picked: { ...state.picked, [section]: [] },
+        picked: { ...state.picked, [section]: key === null ? [] : state.picked[section].filter(other => other !== key) },
       };
     });
   }
@@ -162,6 +191,8 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     const of = new Map(results.map(result => [result.branch, result]));
     settleRows("folders", row => ["success", "partial"].includes(of.get(row.branch)?.status),
       row => of.get(row.branch)?.status === "failed" && of.get(row.branch).message);
+    // The build cache went with its folder.
+    settleRows("builds", row => ["success", "partial"].includes(of.get(row.branch)?.status), () => null);
   }
 
   function saveSetting(changes) {
@@ -179,6 +210,31 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
       settleRows("saved", row => gone.includes(row.commit), row => reasons.get(row.commit));
       say("saved", CLEARING_COPY.saved.done(gone.length, kept.length));
     }, error => { patch({ acting: null }); say("saved", error, true); }, true);
+  }
+
+  // One folder at a time: a large cache takes a while, and what is left can
+  // still stay as it is.
+  function deleteBuilds(rows) {
+    let gone = 0;
+    let bytes = 0;
+    let kept = 0;
+    const finish = (text, failed = false) => { patch({ acting: null, progress: null }); say("builds", text, failed); };
+    const deleteNext = at => {
+      if (at === rows.length) { finish(CLEARING_COPY.builds.done(gone, bytes, kept)); return; }
+      const { key, path } = rows[at];
+      patch({ acting: "builds", progress: { at: at + 1, of: rows.length } });
+      request({ action: "clear_build_cache", worktree: path }, reply => {
+        bytes += reply.bytes;
+        if (reply.kept) kept += 1;
+        else gone += 1;
+        settleRows("builds", row => row.key === key && !reply.kept, row => row.key === key && reply.kept, key);
+        patchSection("builds", { freeBytes: reply.free_bytes });
+        model.update(state => (state.folders.rows ? { ...state, folders: { ...state.folders, rows: state.folders.rows.map(row => (
+          row.path === path && row.buildBytes !== undefined ? { ...row, bytes: Math.max(0, row.bytes - reply.bytes), buildBytes: Math.max(0, row.buildBytes - reply.bytes) } : row)) } } : state));
+        deleteNext(at + 1);
+      }, error => finish(gone ? `${CLEARING_COPY.builds.done(gone, bytes, kept)} ${error === CONNECTION_LOST_WHILE_CHANGING ? CLEARING_COPY.builds.cut : error}` : error, true), true);
+    };
+    deleteNext(0);
   }
 
   function moveProjects(choice) {
@@ -203,12 +259,27 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     } }), error => patchSection("projects", { rows: null, total: 0, bytes: 0, error }));
   }
 
+  // After the folders: their names come from there, and so does the size of a
+  // cache whose whole folder was measured.
+  function readBuilds() {
+    request({ action: "build_caches" }, ({ build_caches: { caches, free_bytes: freeBytes } }) => {
+      const folders = new Map(model.read().folders.rows.map(row => [row.key, row]));
+      const rows = caches.map(({ worktree, kept }) => {
+        const folder = folders.get(worktree);
+        return { key: buildKey(worktree), path: worktree, place: folder?.place ?? worktree, branch: folder?.branch ?? null,
+          state: kept ? "stays" : "waiting", reason: kept, bytes: folder?.buildBytes ?? null };
+      });
+      patch({ builds: { rows, error: null, freeBytes } });
+      add(rows.filter(row => row.state === "waiting").map(checkBuild));
+    }, error => patchSection("builds", { error }));
+  }
+
   function reload() {
     forgetReads();
     queue = [];
     interrupted = false;
     // What the last change came to stays: it says where things went.
-    model.update(({ showAll, setting, acting, done }) => ({ ...INITIAL, showAll, setting, acting, done }));
+    model.update(({ showAll, setting, acting, progress, done }) => ({ ...INITIAL, showAll, setting, acting, progress, done }));
     request({ action: "load" }, ({ view }) => {
       const rows = view.worktrees.map(row => {
         const reason = row.kept || (row.branch ? null : "No branch is checked out");
@@ -217,7 +288,8 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
       });
       patch({ base: view.base, folders: { rows: rows.map(row => ({ ...row, pushed: isPushed(view, row.branch) })), error: null } });
       add(rows.filter(row => row.state === "waiting").map(checkFolder));
-    }, error => patchSection("folders", { error }));
+      readBuilds();
+    }, error => { patchSection("folders", { error }); patchSection("builds", { error }); });
     request({ action: "saved_work" }, ({ saved_work: { total, copies } }) => {
       const rows = copies.map(copy => ({ key: `${copy.commit}:${copy.branch}:${copy.saved_at}`, commit: copy.commit, branch: copy.branch,
         savedAt: copy.saved_at, files: copy.files, fileCount: copy.file_count, state: "waiting", reason: null }));
@@ -255,9 +327,14 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
     pickNone: section => pick(section, []),
     clear: async section => {
       // As the person saw it: the lists may be read again behind the question.
-      const { picked, everyProject, folders, saved, projects, base } = model.read();
+      const { picked, everyProject, folders, builds, saved, projects, base } = model.read();
       if (section === "folders") {
         onCleanUp({ base, kept: [], ready: folders.rows.filter(row => picked.folders.includes(row.key)).map(({ branch, pushed }) => ({ branch, pushed })) });
+        return;
+      }
+      if (section === "builds") {
+        const rows = builds.rows.filter(row => picked.builds.includes(row.key));
+        if (await confirm(...CLEARING_COPY.builds.ask(rows.length, rows.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0)))) deleteBuilds(rows);
         return;
       }
       const commits = [...new Set((saved.rows ?? []).filter(row => picked.saved.includes(row.key)).map(row => row.commit))];

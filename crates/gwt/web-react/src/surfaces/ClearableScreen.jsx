@@ -2,9 +2,9 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { dateOf } from "../../../web/time-format.js";
 import { sizeInWords } from "../../../web/size-format.js";
 
-// What can be cleared on this computer: folders of finished tasks, changes set
-// aside before a cleanup, and records of projects nobody uses anymore
-// (specs/gui/repository-browser-window.md FR-100 to FR-106). The backend
+// What can be cleared on this computer: folders of finished tasks, build
+// caches, changes set aside before a cleanup, and records of projects nobody
+// uses anymore (specs/gui/repository-browser-window.md FR-100 to FR-109). The backend
 // decided every state and reason shown here, and the switch that lets a person
 // clear anything is off until they turn it on.
 const selectView = state => state;
@@ -27,6 +27,7 @@ const COPY = {
   found: (parts, one, bytes) => `${inWords(parts)} can be cleared.${bytes ? ` ${one ? "It takes" : "They take"} ${sizeInWords(bytes)}.` : ""}`,
   counted: {
     folders: count => plural(count, "folder"),
+    builds: count => plural(count, "build cache"),
     saved: count => plural(count, "saved change"),
     projects: count => `the records of ${plural(count, "project")}`,
   },
@@ -41,6 +42,9 @@ const COPY = {
   all: count => `Select all ${count}`,
   none: "Clear selection",
   acting: "Working…",
+  actingOn: ({ at, of }) => (of > 1 ? `Deleting ${at} of ${of}…` : "Deleting…"),
+  frees: (bytes, unknown) => `Frees about ${sizeInWords(bytes)}${unknown ? `, and ${unknown} more whose size is unknown` : ""}.`,
+  cachePart: bytes => `${sizeInWords(bytes)} build cache`,
   showAll: count => `Show all ${count}`,
   folders: {
     title: "Folders of finished tasks",
@@ -50,6 +54,13 @@ const COPY = {
     detached: "No branch",
     stay: count => `${plural(count, "folder")} ${count === 1 ? "stays" : "stay"}`,
     measure: "Measure them too",
+  },
+  builds: {
+    title: "Build caches",
+    lead: free => `What building with Cargo leaves in the target folder. Deleting it loses no work, even where changes are unfinished: only the next build there takes longer.${free === null ? "" : ` ${sizeInWords(free)} is free on this disk now.`}`,
+    clear: count => `Delete ${plural(count, "build cache")}…`,
+    empty: "No build cache can be deleted.",
+    stay: count => `${plural(count, "build cache")} ${count === 1 ? "stays" : "stay"}`,
   },
   saved: {
     title: "Changes saved before a cleanup",
@@ -80,7 +91,12 @@ function when(value) {
   return Number.isNaN(at.getTime()) ? value : dateOf(at);
 }
 
-const Size = ({ row }) => <span className="repo-screen__cell-size">{row.bytes !== null && row.bytes !== undefined ? sizeInWords(row.bytes) : row.unmeasured ? COPY.unmeasured : ""}</span>;
+const Size = ({ row }) => (
+  <span className="repo-screen__cell-size">
+    {row.bytes !== null && row.bytes !== undefined ? sizeInWords(row.bytes) : row.unmeasured ? COPY.unmeasured : ""}
+    {row.buildBytes ? <span className="repo-screen__cell-part">{COPY.cachePart(row.buildBytes)}</span> : null}
+  </span>
+);
 
 // `code` marks what is a name in the repository rather than words.
 function Row({ row, name, mono = true, detail, code = false, pick }) {
@@ -116,10 +132,14 @@ function Picked({ id, view, actions, clear }) {
   const all = id === "projects" ? view.projects.total : clear;
   const count = id === "projects" && view.everyProject ? all : view.picked[id].length;
   const busy = view.acting !== null;
+  // Moving records aside frees nothing, and saved changes are not measured.
+  const sizes = ["folders", "builds"].includes(id) ? view[id].rows.filter(({ key }) => view.picked[id].includes(key)).map(({ bytes }) => bytes) : [];
+  const unknown = sizes.filter(bytes => bytes === null || bytes === undefined).length;
   return (
     <div className="repo-screen__buttons" data-clearable-picked={id}>
+      {sizes.length ? <span className="repo-screen__faint" data-clearable-frees>{COPY.frees(sizes.reduce((sum, bytes) => sum + (bytes ?? 0), 0), unknown)}</span> : null}
       <button type="button" disabled={busy} onClick={() => (count ? actions.pickNone(id) : actions.pickAll(id))}>{count ? COPY.none : COPY.all(all)}</button>
-      {count ? <button type="button" className="repo-screen__primary" data-clearable-clear disabled={busy} onClick={() => actions.clear(id)}>{view.acting === id ? COPY.acting : COPY[id].clear(count)}</button> : null}
+      {count ? <button type="button" className="repo-screen__primary" data-clearable-clear disabled={busy} onClick={() => actions.clear(id)}>{view.acting === id ? view.progress ? COPY.actingOn(view.progress) : COPY.acting : COPY[id].clear(count)}</button> : null}
     </div>
   );
 }
@@ -198,27 +218,30 @@ function Retention({ view, actions }) {
 // What came out, once everything was looked at; until then, how far it is.
 function summaryOf(view) {
   if (view.interrupted) return view.interrupted;
-  const sections = ["folders", "saved", "projects"];
+  const sections = ["folders", "builds", "saved", "projects"];
   if (sections.some(id => !view[id].rows && !view[id].error)) return COPY.reading;
-  const judged = [...view.folders.rows ?? [], ...view.saved.rows ?? []];
+  const judged = [...view.folders.rows ?? [], ...view.builds.rows ?? [], ...view.saved.rows ?? []];
   const open = judged.filter(({ state }) => state === "waiting" || state === "checking").length;
   if (open) return COPY.progress(judged.length - open, judged.length);
   if (view.checking) return COPY.measuring;
   const clear = id => (view[id].rows ?? []).filter(({ state }) => state === "clear");
-  const counts = { folders: clear("folders").length, saved: clear("saved").length, projects: view.projects.total };
+  const counts = { folders: clear("folders").length, builds: clear("builds").length, saved: clear("saved").length, projects: view.projects.total };
   const found = sections.filter(id => counts[id]);
   const partly = sections.some(id => view[id].error);
   if (!found.length) return partly ? COPY.partly : COPY.nothing;
+  // A cache in a folder that can go as a whole is in the size of that folder.
+  const whole = new Set(clear("folders").map(({ path }) => path));
   const parts = found.map(id => COPY.counted[id](counts[id]));
   const words = COPY.found(parts, found.length === 1 && counts[found[0]] === 1,
-    clear("folders").reduce((sum, { bytes }) => sum + (bytes ?? 0), view.projects.bytes));
+    [...clear("folders"), ...clear("builds").filter(({ path }) => !whole.has(path))].reduce((sum, { bytes }) => sum + (bytes ?? 0), view.projects.bytes));
   return `${words[0].toUpperCase()}${words.slice(1)}${partly ? ` ${COPY.partly}` : ""}`;
 }
 
 export function ClearableScreen({ store, actions }) {
   const view = useStoreSelector(store, selectView);
-  const { folders, saved, projects, base } = view;
-  const measurable = !folders.measured && !view.checking;
+  const { folders, builds, saved, projects, base } = view;
+  const measurable = folders.rows && !folders.measured && !view.checking;
+  const measure = measurable ? <button type="button" className="repo-screen__more" data-clearable-measure onClick={actions.measureStaying}>{COPY.folders.measure}</button> : null;
   return (
     <section className="repo-screen" aria-label={COPY.title} aria-busy={view.checking}>
       <header className="repo-screen__header">
@@ -233,7 +256,11 @@ export function ClearableScreen({ store, actions }) {
       <Allow view={view} actions={actions} />
       <Section id="folders" view={view} actions={actions} lead={COPY.folders.lead(base)}
         row={(row, pick) => <Row key={row.key} row={row} pick={pick} name={row.place} code detail={row.branch || COPY.folders.detached} />}>
-        {measurable ? <button type="button" className="repo-screen__more" data-clearable-measure onClick={actions.measureStaying}>{COPY.folders.measure}</button> : null}
+        {measure}
+      </Section>
+      <Section id="builds" view={view} actions={actions} lead={COPY.builds.lead(builds.freeBytes)}
+        row={(row, pick) => <Row key={row.key} row={row} pick={pick} name={row.place} code detail={row.branch || COPY.folders.detached} />}>
+        {measure}
       </Section>
       <Section id="saved" view={view} actions={actions} lead={COPY.saved.lead(base)}
         note={saved.rows && saved.total > saved.rows.length ? COPY.saved.older(saved.rows.length, saved.total) : null}

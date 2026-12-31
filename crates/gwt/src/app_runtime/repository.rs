@@ -4,7 +4,7 @@
 //! Git and the file system are read off the event loop, and the answers go to
 //! the asking client only.
 
-use gwt::repository_screen::{self, BranchAgent, RepositoryReply, RepositoryRequest, RunningAgent};
+use gwt::repository_screen::{self, build_caches, BranchAgent, RepositoryReply, RepositoryRequest, RunningAgent};
 use gwt::worktree::saved_work;
 
 use super::*;
@@ -112,7 +112,31 @@ fn answer(
         ),
         RepositoryRequest::MeasureFolder { worktree } => reply(
             repository_screen::measure_folder(project_root, &worktree)
-                .map_or_else(refused, |bytes| RepositoryReply::FolderSize { bytes }),
+                .map_or_else(refused, |size| RepositoryReply::FolderSize { size }),
+        ),
+        RepositoryRequest::BuildCaches => reply(
+            build_caches::list(project_root, running)
+                .map_or_else(refused, |build_caches| RepositoryReply::BuildCaches {
+                    build_caches,
+                }),
+        ),
+        RepositoryRequest::CheckBuildCache { worktree, measured } => reply(
+            build_caches::check(project_root, &worktree, running, !measured).map_or_else(
+                |kept| RepositoryReply::BuildCacheCheck {
+                    kept: Some(kept),
+                    bytes: None,
+                },
+                |bytes| RepositoryReply::BuildCacheCheck { kept: None, bytes },
+            ),
+        ),
+        RepositoryRequest::ClearBuildCache { worktree } => reply(
+            build_caches::clear(project_root, &worktree, running).map_or_else(refused, |cleared| {
+                RepositoryReply::BuildCacheCleared {
+                    kept: cleared.kept,
+                    bytes: cleared.bytes,
+                    free_bytes: cleared.free_bytes,
+                }
+            }),
         ),
         RepositoryRequest::SavedWork => reply(
             repository_screen::saved_work(project_root).map_or_else(refused, |saved_work| {

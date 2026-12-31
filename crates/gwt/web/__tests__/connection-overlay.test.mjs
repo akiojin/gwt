@@ -207,7 +207,7 @@ test("the overlay leaves the chat alone, which tells of the outage itself", () =
 test("a press that replaces a record is not sent later, on what the person has not seen", () => {
   assert.equal(whileDisconnected({ kind: "restore_workspace_state_copy", copy_from: 1 }), "refuse-aloud");
   assert.equal(whileDisconnected({ kind: "retry_workspace_state_load" }), "wait");
-  for (const action of ["set_clearing", "clear_saved_work", "set_projects_aside"]) {
+  for (const action of ["set_clearing", "clear_saved_work", "clear_build_cache", "set_projects_aside"]) {
     assert.equal(whileDisconnected({ kind: "repository", action }), "refuse", "its screen says so");
   }
   assert.equal(whileDisconnected({ kind: "repository", action: "load" }), "wait");

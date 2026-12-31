@@ -1,7 +1,7 @@
 //! The Branches screen of a project: its local branches, its worktrees and a
 //! read-only look into their files (SPEC repository-browser-window
 //! FR-077 to FR-097, SPEC #7007), and the screen of what can be cleared
-//! (FR-100 to FR-106).
+//! (FR-100 to FR-109).
 //!
 //! Everything here reads, except the choice of the automatic cleanup, the
 //! check for new branches on GitHub, which fetches, and moving records of
@@ -21,6 +21,10 @@ use crate::cli::worktree_gc;
 use crate::project_store_maintenance::{self, UnusedProjects};
 use crate::worktree::cleanup::{self, AutoCleanup};
 use crate::worktree::saved_work::{allowed, Cleared, Clearing};
+
+use build_caches::{BuildCaches, FolderSize};
+
+pub mod build_caches;
 
 /// The owner id the cleanup of this screen reports under. The screen is not a
 /// backend window, so it has no window id.
@@ -83,6 +87,19 @@ pub enum RepositoryRequest {
     MeasureFolder {
         worktree: String,
     },
+    /// The worktrees with a build cache, as far as one listing tells.
+    BuildCaches,
+    /// Whether the build cache of one worktree can go, and what that frees.
+    CheckBuildCache {
+        worktree: String,
+        /// Leave its size out: the folder was measured already.
+        #[serde(default)]
+        measured: bool,
+    },
+    /// Delete the build cache of one worktree. It is judged again.
+    ClearBuildCache {
+        worktree: String,
+    },
     /// The changes set aside before a cleanup, more of them than a view has.
     SavedWork,
     /// Judge whether one of them holds anything the base branch does not.
@@ -137,7 +154,22 @@ pub enum RepositoryReply {
         auto_cleanup: AutoCleanup,
     },
     FolderSize {
+        size: FolderSize,
+    },
+    BuildCaches {
+        build_caches: BuildCaches,
+    },
+    /// `kept` is the reason the build cache would stay.
+    BuildCacheCheck {
+        kept: Option<String>,
+        bytes: Option<u64>,
+    },
+    BuildCacheCleared {
+        /// Why it stayed, or why a part of it did.
+        kept: Option<String>,
+        /// What went.
         bytes: u64,
+        free_bytes: Option<u64>,
     },
     SavedWork {
         saved_work: SavedCopies,
@@ -582,8 +614,8 @@ pub fn set_auto_cleanup(
 }
 
 /// How much one worktree of this project takes. Reads every folder in it.
-pub fn measure_folder(project_root: &Path, worktree: &str) -> Result<u64, String> {
-    worktree_root(project_root, worktree).map(|root| worktree_gc::directory_size(&root))
+pub fn measure_folder(project_root: &Path, worktree: &str) -> Result<FolderSize, String> {
+    worktree_root(project_root, worktree).map(|root| build_caches::size_of_folder(&root))
 }
 
 /// The changes set aside before a cleanup, the newest ones.

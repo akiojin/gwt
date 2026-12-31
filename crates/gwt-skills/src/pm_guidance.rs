@@ -2866,7 +2866,8 @@ quota:
   switched on `[worktree_cleanup]` in `~/.gwt/config.toml` (off by default).
   `scheduler.status` lists the results under `worktree_cleanup`. The same
   table holds `clear_from_list` and `saved_work_days`, which let the user clear
-  saved work from the screen "What can be cleared" (both off by default). Never
+  saved work and build caches from the screen "What can be cleared" (both off by
+  default). Never
   change any of them without the user's request.
 
 - Read the inventory with JSON operation `pr.list`. Do not call

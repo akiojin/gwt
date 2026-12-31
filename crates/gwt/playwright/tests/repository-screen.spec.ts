@@ -1,4 +1,4 @@
-/* SPEC #7007, SPEC repository-browser-window FR-077 to FR-097 — the
+/* SPEC #7007, SPEC repository-browser-window FR-077 to FR-109 — the
  * Branches screen of a project.
  *
  * AC-039: one screen holds branches, worktrees and files.
@@ -92,21 +92,23 @@ test.describe("Branches", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("what can be cleared is checked first and only shown (AC-056, AC-058, AC-059)", async ({ page }, info) => {
+  test("what can be cleared is checked first and only shown (AC-056, AC-058, AC-059, AC-062)", async ({ page }, info) => {
     const { screen, errors } = await open(page);
     await screen.getByRole("button", { name: "What can be cleared" }).click();
     const clearable = page.getByRole("region", { name: "What can be cleared" });
     await expect(clearable.locator("[data-clearable-summary]")).toHaveText(
-      "1 folder, 1 saved change and the records of 2 projects can be cleared. They take 4.8 GB.");
+      "1 folder, 2 build caches, 1 saved change and the records of 2 projects can be cleared. They take 16.2 GB.");
     await expect(page.locator('.project-screens [data-surface="branches"]')).toHaveAttribute("aria-current", "page");
     await expect(clearable.locator('[data-clearable="/fixture/work/issue-131"]')).toContainText("Can be cleared");
     await clearable.getByText("4 folders stay").click();
-    await clearable.getByRole("button", { name: "Measure them too" }).click();
+    await clearable.locator('[data-clearable-section="folders"]').getByRole("button", { name: "Measure them too" }).click();
     await expect(clearable.locator('[data-clearable="/fixture/work/issue-142"]')).toContainText("96.3 GB");
+    await clearable.getByText("2 build caches stay").click();
+    await expect(clearable.locator('[data-clearable="build:/fixture/work/issue-142"]')).toContainText("91.2 GB");
     await clearable.getByText("1 saved change stays").click();
     for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
       await page.setViewportSize({ width, height });
-      for (const part of ["folders", "saved", "projects"]) {
+      for (const part of ["folders", "builds", "saved", "projects"]) {
         await clearable.locator(`[data-clearable-section="${part}"]`).scrollIntoViewIfNeeded();
         const shot = info.outputPath(`clearable-${part}-${width}.png`);
         await page.screenshot({ path: shot });
@@ -119,14 +121,14 @@ test.describe("Branches", () => {
       expect(wide, `nothing is wider than its place at ${width}`).toEqual([]);
     }
     const asked = (await sentOf(page, "repository")).map(({ action }) => action);
-    expect(new Set(asked)).toEqual(new Set(["load", "list_files", "saved_work", "unused_projects", "clearing", "check_cleanup", "measure_folder", "check_saved_work"]));
+    expect(new Set(asked)).toEqual(new Set(["load", "list_files", "saved_work", "unused_projects", "clearing", "check_cleanup", "measure_folder", "build_caches", "check_build_cache", "check_saved_work"]));
     expect(await sentOf(page, "run_branch_cleanup"), "looking deletes nothing").toEqual([]);
     await clearable.getByRole("button", { name: "← Branches" }).click();
     await expect(screen.getByRole("heading", { level: 1, name: "Branches" })).toBeVisible();
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("once a person allows it, what they pick is cleared after a question (AC-060, AC-061, AC-059)", async ({ page }, info) => {
+  test("once a person allows it, what they pick is cleared after a question (AC-060, AC-061, AC-064, AC-059)", async ({ page }, info) => {
     const { screen, errors } = await open(page);
     await screen.getByRole("button", { name: "What can be cleared" }).click();
     const clearable = page.getByRole("region", { name: "What can be cleared", exact: true });
@@ -137,15 +139,18 @@ test.describe("Branches", () => {
     await allow.click();
     await sheet.getByRole("button", { name: "Allow" }).click();
     await expect(allow).toBeChecked();
-    await expect(clearable.locator(".repo-screen__check")).toHaveCount(4);
+    await expect(clearable.locator(".repo-screen__check")).toHaveCount(6);
 
     const saved = clearable.locator('[data-clearable-section="saved"]');
     await saved.getByRole("checkbox").check();
     const projects = clearable.locator('[data-clearable-section="projects"]');
     await projects.getByRole("button", { name: "Select all 2" }).click();
+    const builds = clearable.locator('[data-clearable-section="builds"]');
+    await builds.getByRole("checkbox", { name: "Select work/issue-138" }).check();
+    await expect(builds.locator("[data-clearable-frees]")).toHaveText("Frees about 11.4 GB.");
     for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
       await page.setViewportSize({ width, height });
-      for (const part of ["folders", "saved", "projects"]) {
+      for (const part of ["folders", "builds", "saved", "projects"]) {
         await clearable.locator(`[data-clearable-section="${part}"]`).scrollIntoViewIfNeeded();
         const shot = info.outputPath(`clearing-${part}-${width}.png`);
         await page.screenshot({ path: shot });
@@ -162,6 +167,10 @@ test.describe("Branches", () => {
     await saved.getByRole("button", { name: "Delete 1 saved change…" }).click();
     await sheet.getByRole("button", { name: "Delete" }).click();
     await expect(saved.locator("[data-clearable-done]")).toHaveText("1 saved change deleted.");
+    await builds.getByRole("button", { name: "Delete 1 build cache…" }).click();
+    await expect(sheet).toContainText("Your work stays, also what is not committed.");
+    await sheet.getByRole("button", { name: "Delete" }).click();
+    await expect(builds.locator("[data-clearable-done]")).toHaveText("1 build cache deleted, about 11.4 GB.");
     await projects.getByRole("button", { name: "Move the records of 2 projects aside…" }).click();
     await sheet.getByRole("button", { name: "Move aside" }).click();
     await expect(projects.locator("[data-clearable-done]")).toContainText("Nothing was deleted.");

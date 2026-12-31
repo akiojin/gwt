@@ -27,7 +27,7 @@ const LIVE_ONLY = new Set([
 // The screens of these say themselves that nothing was sent.
 const SAID_THERE = new Set(["start_by_hand", "restart_pm_agent", "start_overall_pm", "change_container", "run_branch_cleanup", "run_workspace_cleanup"]);
 // The same for what clears something from the list of what can be cleared.
-const CLEARS = new Set(["set_clearing", "clear_saved_work", "set_projects_aside"]);
+const CLEARS = new Set(["set_clearing", "clear_saved_work", "clear_build_cache", "set_projects_aside"]);
 export const NOT_SENT = "gwt is not connected, so nothing changed. Try again once it is connected.";
 
 // What to do with `message` on a lost connection: "refuse", "refuse-aloud"

@@ -1348,6 +1348,10 @@ Monitor が自律起動した Codex が作業途中に「Selected model is at ca
 場合のみ対象になります。稼働中の worktree、main worktree、呼び出し元の worktree、
 実行中の `gwtd` を置く worktree には、どのフラグを渡しても決して触れません。
 
+消すビルドキャッシュを自分で選ぶこともできます。ブランチの画面の **What can be cleared** に、worktree
+ごとの `target/` と空く見込みの容量が並び、その画面のスイッチをオンにした後に（既定はオフ）、選んだ物だけを
+消せます。同じ worktree の未コミットの変更と、使用中のキャッシュは残ります。
+
 worktree 自体を削除するには `worktree.remove_merged` を使います。HEAD が
 `origin/<base>` にマージ済みで、未コミット・未追跡の変更が無く、稼働中プロセスも
 live な gwt launch も無い `work/*` worktree を、そのローカルブランチごと削除します。

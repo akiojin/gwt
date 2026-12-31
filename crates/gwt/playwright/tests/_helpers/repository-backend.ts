@@ -1,5 +1,5 @@
 /* A stub backend for the Branches screen (SPEC repository-browser-window
- * FR-077 to FR-097). Installed in the page before the app loads, so it may only
+ * FR-077 to FR-109). Installed in the page before the app loads, so it may only
  * use what it is given.
  */
 export type RepositoryFixture = {
@@ -82,6 +82,14 @@ export function installRepositoryBackend({ fixture, appOrigin, theme }: { fixtur
     { id: "0000000000000001", folder: "~/Workspace/an-old-project-with-a-rather-long-folder-name", last_used: "2026-02-11T03:00:00Z", bytes: 398_000 },
     { id: "0000000000000002", folder: null, last_used: "2026-05-30T03:00:00Z", bytes: 14_000 },
   ];
+  // The one in issue-131 is in a folder that can go as a whole.
+  let buildCaches: { worktree: string; kept: string | null }[] = [
+    { worktree: "/fixture/develop", kept: "gwt works from this folder" },
+    { worktree: "/fixture/work/issue-142", kept: "In use by Hana" },
+    { worktree: "/fixture/work/issue-138", kept: null },
+    { worktree: "/fixture/work/issue-131", kept: null },
+  ];
+  const cacheBytes = (worktree: string) => worktree.endsWith("issue-131") ? 4_110_000_000 : worktree.endsWith("issue-138") ? 11_400_000_000 : 91_200_000_000;
   const projectKey = location.pathname.split("/")[2];
   class FixtureWebSocket extends EventTarget {
     static CONNECTING = 0;
@@ -135,7 +143,16 @@ export function installRepositoryBackend({ fixture, appOrigin, theme }: { fixtur
           unused = unused.filter(project => !moved.includes(project));
           reply({ reply: "projects_set_aside", moved: moved.length, folder: "~/.gwt/project-quarantine/2f1c6a0e-9d1b-4b7e-8a53-5f0d2c7b9e11" });
         }
-        if (message.action === "measure_folder") reply({ reply: "folder_size", bytes: message.worktree.endsWith("issue-131") ? 4_820_000_000 : 96_300_000_000 });
+        if (message.action === "measure_folder") reply({ reply: "folder_size", size: {
+          bytes: message.worktree.endsWith("issue-131") ? 4_820_000_000 : 96_300_000_000,
+          build_cache: buildCaches.some(({ worktree }) => worktree === message.worktree) ? cacheBytes(message.worktree) : 0,
+        } });
+        if (message.action === "build_caches") reply({ reply: "build_caches", build_caches: { caches: buildCaches, free_bytes: 38_600_000_000 } });
+        if (message.action === "check_build_cache") reply({ reply: "build_cache_check", kept: null, bytes: message.measured ? null : cacheBytes(message.worktree) });
+        if (message.action === "clear_build_cache") {
+          buildCaches = buildCaches.filter(({ worktree }) => worktree !== message.worktree);
+          reply({ reply: "build_cache_cleared", kept: null, bytes: cacheBytes(message.worktree), free_bytes: 50_000_000_000 });
+        }
         if (message.action === "saved_work") reply({ reply: "saved_work", saved_work: view.saved_work });
         if (message.action === "check_saved_work") reply({ reply: "saved_work_check",
           kept: message.commit.startsWith("0b1c") ? null : "Changes are only here: docs/資料.md, src/export/columns.ts, src/export/customers.ts" });

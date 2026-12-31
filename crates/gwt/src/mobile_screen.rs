@@ -118,7 +118,8 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         // What changes these is not on the phone so far.
         F::Repository { request: RepositoryRequest::SetAutoCleanup { .. }, .. } => Reach::Later,
         // The screen of what can be cleared, which also names other projects.
-        F::Repository { request: RepositoryRequest::MeasureFolder { .. } | RepositoryRequest::SavedWork
+        F::Repository { request: RepositoryRequest::MeasureFolder { .. } | RepositoryRequest::BuildCaches
+            | RepositoryRequest::CheckBuildCache { .. } | RepositoryRequest::ClearBuildCache { .. } | RepositoryRequest::SavedWork
             | RepositoryRequest::CheckSavedWork { .. } | RepositoryRequest::UnusedProjects | RepositoryRequest::Clearing
             | RepositoryRequest::SetClearing { .. } | RepositoryRequest::ClearSavedWork { .. } | RepositoryRequest::SetProjectsAside { .. }, .. } => Reach::Later,
         F::AgentRoster { action, .. } if !matches!(action, AgentRosterAction::Read) => Reach::Later,

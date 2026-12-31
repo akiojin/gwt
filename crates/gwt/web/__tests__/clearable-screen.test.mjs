@@ -1,4 +1,4 @@
-/* SPEC repository-browser-window FR-100 to FR-106 — what can be cleared: what
+/* SPEC repository-browser-window FR-100 to FR-109 — what can be cleared: what
  * the screen asks, one row at a time, and how the answers show. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -53,9 +53,10 @@ function fixture({ sendResult = "sent" } = {}) {
       repliesModel.update(() => ({ reply: { kind: "repository", request_id: request.request_id, ...reply } }));
       await settle();
     },
-    async open() {
+    async open(caches = []) {
       screen.setShown(true);
       await page.answer("load", { reply: "view", view: VIEW });
+      await page.answer("build_caches", { reply: "build_caches", build_caches: { caches, free_bytes: 21_000_000_000 } });
     },
     async click(selector) { document.querySelector(selector).click(); await settle(); },
   };
@@ -66,15 +67,15 @@ test("each folder is checked, then measured, and only the proven one is called c
   const page = fixture();
   assert.equal(page.sent.length, 0, "nothing is read before the screen opens");
   await page.open();
-  assert.deepEqual(page.actions(), ["load", "saved_work", "unused_projects", "clearing", "check_cleanup"]);
-  assert.deepEqual(page.sent.at(-1).branches, ["work/issue-12"], "one folder at a time, and none the listing already keeps");
+  assert.deepEqual(page.actions(), ["load", "saved_work", "unused_projects", "clearing", "check_cleanup", "build_caches"]);
+  assert.deepEqual(page.sent.at(-2).branches, ["work/issue-12"], "one folder at a time, and none the listing already keeps");
   assert.match(page.row("/p/work/12"), /Checking…/);
   assert.match(page.row("/p/work/13"), /Not checked yet/);
   assert.equal(page.document.querySelectorAll('[data-state="clear"]').length, 0);
 
   await page.answer("check_cleanup", { reply: "cleanup_check", branch: "work/issue-12", kept: null, index: 1, total: 1 });
   assert.deepEqual([page.sent.at(-1).action, page.sent.at(-1).worktree], ["measure_folder", "/p/work/12"]);
-  await page.answer("measure_folder", { reply: "folder_size", bytes: 1_250_000_000 });
+  await page.answer("measure_folder", { reply: "folder_size", size: { bytes: 1_250_000_000, build_cache: 0 } });
   assert.match(page.row("/p/work/12"), /1\.3 GBCan be cleared/);
   await page.answer("check_cleanup", { reply: "cleanup_check", branch: "work/issue-13", kept: "uncommitted changes: a.txt", index: 1, total: 1 });
   assert.equal(page.sent.at(-1).action, "check_cleanup", "a folder that stays is not measured unasked");
@@ -93,13 +94,13 @@ test("each folder is checked, then measured, and only the proven one is called c
 
   const asked = page.sent.length;
   await page.click("[data-clearable-measure]");
-  await page.answer("measure_folder", { reply: "folder_size", bytes: 90_000_000_000 });
+  await page.answer("measure_folder", { reply: "folder_size", size: { bytes: 90_000_000_000, build_cache: 0 } });
   assert.match(page.row("/p/develop"), /90\.0 GBgwt works from this folder/);
   await page.answer("measure_folder", { reply: "refused", message: "gone" });
   assert.match(page.row("/p/work/13"), /Size unknown/);
   assert.equal(page.sent.length, asked + 2);
   assert.equal(page.document.querySelector("[data-clearable-measure]"), null);
-  assert.deepEqual(new Set(page.actions()), new Set(["load", "saved_work", "unused_projects", "clearing", "check_cleanup", "measure_folder", "check_saved_work"]), "nothing here changes anything");
+  assert.deepEqual(new Set(page.actions()), new Set(["load", "saved_work", "unused_projects", "clearing", "check_cleanup", "build_caches", "measure_folder", "check_saved_work"]), "nothing here changes anything");
   await page.click("[data-clearable-back]");
   assert.equal(page.backs(), 1);
 });
@@ -150,7 +151,7 @@ const flip = (page, checked) => change(page, SWITCH, { checked });
 async function checked(page) {
   await page.open();
   await page.answer("check_cleanup", { reply: "cleanup_check", branch: "work/issue-12", kept: null, index: 1, total: 1 });
-  await page.answer("measure_folder", { reply: "folder_size", bytes: 1_000_000 });
+  await page.answer("measure_folder", { reply: "folder_size", size: { bytes: 1_000_000, build_cache: 0 } });
   await page.answer("check_cleanup", { reply: "cleanup_check", branch: "work/issue-13", kept: "uncommitted changes: a.txt", index: 1, total: 1 });
   await page.answer("saved_work", { reply: "saved_work", saved_work: SAVED });
   await page.answer("check_saved_work", { reply: "saved_work_check", kept: null });
@@ -237,4 +238,90 @@ test("what was picked goes after a question, and what stays says why", async () 
   await page.answer("set_projects_aside", { reply: "refused", message: "The records changed since they were listed" });
   assert.match(page.text('[data-clearable-section="projects"] [role="alert"]'), /changed since/);
   assert.equal(page.sent.at(-1).action, "unused_projects", "what is left is read after a failure too");
+});
+
+const CACHES = [
+  { worktree: "/p/develop", kept: "gwt works from this folder" },
+  { worktree: "/p/work/12", kept: null },
+  { worktree: "/p/work/13", kept: null },
+];
+const builds = '[data-clearable-section="builds"]';
+async function measured(page) {
+  await page.open(CACHES);
+  await page.answer("check_cleanup", { reply: "cleanup_check", branch: "work/issue-12", kept: null, index: 1, total: 1 });
+  await page.answer("measure_folder", { reply: "folder_size", size: { bytes: 5_000_000_000, build_cache: 4_000_000_000 } });
+  await page.answer("check_cleanup", { reply: "cleanup_check", branch: "work/issue-13", kept: "uncommitted changes: a.txt", index: 1, total: 1 });
+}
+
+test("a build cache is judged and measured one at a time, and counted once", async () => {
+  const page = fixture();
+  await measured(page);
+  assert.match(page.row("/p/work/12"), /5\.0 GB4\.0 GB build cache/);
+  assert.match(page.row("build:/p/develop"), /gwt works from this folder/);
+  assert.deepEqual([page.sent.at(-1).action, page.sent.at(-1).worktree, page.sent.at(-1).measured], ["check_build_cache", "/p/work/12", true], "its size is known from its folder");
+  await page.answer("check_build_cache", { reply: "build_cache_check", kept: null, bytes: null });
+  assert.match(page.row("build:/p/work/12"), /4\.0 GBCan be cleared/);
+  assert.deepEqual([page.sent.at(-1).worktree, page.sent.at(-1).measured], ["/p/work/13", false]);
+  assert.match(page.row("build:/p/work/13"), /Checking…/);
+  await page.answer("check_build_cache", { reply: "build_cache_check", kept: null, bytes: 7_000_000_000 });
+  assert.match(page.text(builds), /21\.0 GB is free on this disk now/);
+  await page.answer("saved_work", { reply: "saved_work", saved_work: { total: 0, copies: [] } });
+  await page.answer("unused_projects", { reply: "unused_projects", unused_projects: { total: 0, bytes: 0, manifest: "none", projects: [] } });
+  assert.equal(page.text("[data-clearable-summary]"), "1 folder and 2 build caches can be cleared. They take 12.0 GB.", "the cache in a folder that goes is in the size of that folder");
+  await page.answer("clearing", clearing(false));
+  assert.equal(page.document.querySelector(`${builds} input`), null, "nothing can be picked while it is off");
+
+  await page.click(`${builds} [data-clearable-measure]`);
+  await page.answer("measure_folder", { reply: "folder_size", size: { bytes: 90_000_000_000, build_cache: 80_000_000_000 } });
+  assert.match(page.row("build:/p/develop"), /80\.0 GB/, "one reading tells both sizes");
+});
+
+test("picked build caches go one after the other, and one that stays says why", async () => {
+  const page = fixture();
+  await measured(page);
+  await page.answer("check_build_cache", { reply: "build_cache_check", kept: null, bytes: null });
+  await page.answer("check_build_cache", { reply: "build_cache_check", kept: null, bytes: 7_000_000_000 });
+  await page.answer("clearing", clearing(true));
+  await page.click(`${builds} [data-clearable-picked] button`);
+  assert.equal(page.text(`${builds} [data-clearable-frees]`), "Frees about 11.0 GB.");
+  page.answers.confirm = false;
+  await page.click(`${builds} [data-clearable-clear]`);
+  assert.equal(page.actions().includes("clear_build_cache"), false);
+  page.answers.confirm = true;
+  await page.click(`${builds} [data-clearable-clear]`);
+  assert.equal(page.asked.at(-1).title, "Delete 2 build caches?");
+  assert.match(page.asked.at(-1).text, /frees about 11\.0 GB.*Your work stays/s);
+  assert.deepEqual(page.sent.filter(({ action }) => action === "clear_build_cache").map(({ worktree }) => worktree), ["/p/work/12"], "one at a time");
+  assert.match(page.text(`${builds} [data-clearable-clear]`), /Deleting 1 of 2…/);
+  await page.answer("clear_build_cache", { reply: "build_cache_cleared", kept: null, bytes: 4_000_000_000, free_bytes: 25_000_000_000 });
+  assert.equal(page.row("build:/p/work/12"), "");
+  assert.match(page.row("/p/work/12"), /1\.0 GBCan be cleared/, "its folder is smaller now");
+  assert.match(page.text(builds), /25\.0 GB is free/);
+  assert.equal(page.sent.at(-1).worktree, "/p/work/13");
+  await page.answer("clear_build_cache", { reply: "build_cache_cleared", kept: "In use by Hana", bytes: 0, free_bytes: 25_000_000_000 });
+  assert.match(page.text(`${builds} [data-clearable-done]`), /1 build cache deleted, about 4\.0 GB\. 1 stays, and the list says why/);
+  assert.match(page.text(`${builds} details`), /In use by Hana/);
+});
+
+test("a lost connection leaves the build caches that were not reached", async () => {
+  const page = fixture();
+  await measured(page);
+  await page.answer("check_build_cache", { reply: "build_cache_check", kept: null, bytes: null });
+  await page.answer("check_build_cache", { reply: "build_cache_check", kept: null, bytes: 7_000_000_000 });
+  await page.answer("clearing", clearing(true));
+  await page.click(`${builds} [data-clearable-picked] button`);
+  await page.click(`${builds} [data-clearable-clear]`);
+  page.screen.updateConnection(false);
+  await settle();
+  assert.match(page.text(`${builds} [data-clearable-done]`), /may or may not have happened/);
+  page.screen.updateConnection(true);
+  await settle();
+  assert.equal(page.actions().filter(action => action === "clear_build_cache").length, 1);
+
+  const left = fixture();
+  await measured(left);
+  await left.push({ kind: "branch_cleanup_result", id: "repository-screen", results: [{ branch: "work/issue-12", status: "success", message: "Deleted" }] });
+  assert.equal(left.row("build:/p/work/12"), "", "a cache goes with its folder");
+  await left.answer("check_build_cache", { reply: "refused", message: "gone" });
+  assert.deepEqual([left.sent.at(-1).action, left.sent.at(-1).worktree], ["check_build_cache", "/p/work/13"]);
 });

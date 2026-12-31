@@ -6053,6 +6053,7 @@ const COPY = {
   found: (parts, one, bytes) => `${inWords(parts)} can be cleared.${bytes ? ` ${one ? "It takes" : "They take"} ${(0, import_size_format.sizeInWords)(bytes)}.` : ""}`,
   counted: {
     folders: (count) => plural(count, "folder"),
+    builds: (count) => plural(count, "build cache"),
     saved: (count) => plural(count, "saved change"),
     projects: (count) => `the records of ${plural(count, "project")}`
   },
@@ -6067,6 +6068,9 @@ const COPY = {
   all: (count) => `Select all ${count}`,
   none: "Clear selection",
   acting: "Working…",
+  actingOn: ({ at, of }) => of > 1 ? `Deleting ${at} of ${of}…` : "Deleting…",
+  frees: (bytes, unknown) => `Frees about ${(0, import_size_format.sizeInWords)(bytes)}${unknown ? `, and ${unknown} more whose size is unknown` : ""}.`,
+  cachePart: (bytes) => `${(0, import_size_format.sizeInWords)(bytes)} build cache`,
   showAll: (count) => `Show all ${count}`,
   folders: {
     title: "Folders of finished tasks",
@@ -6076,6 +6080,13 @@ const COPY = {
     detached: "No branch",
     stay: (count) => `${plural(count, "folder")} ${count === 1 ? "stays" : "stay"}`,
     measure: "Measure them too"
+  },
+  builds: {
+    title: "Build caches",
+    lead: (free) => `What building with Cargo leaves in the target folder. Deleting it loses no work, even where changes are unfinished: only the next build there takes longer.${free === null ? "" : ` ${(0, import_size_format.sizeInWords)(free)} is free on this disk now.`}`,
+    clear: (count) => `Delete ${plural(count, "build cache")}…`,
+    empty: "No build cache can be deleted.",
+    stay: (count) => `${plural(count, "build cache")} ${count === 1 ? "stays" : "stay"}`
   },
   saved: {
     title: "Changes saved before a cleanup",
@@ -6104,7 +6115,10 @@ function when(value) {
   const at = new Date(value);
   return Number.isNaN(at.getTime()) ? value : (0, import_time_format.dateOf)(at);
 }
-const Size = ({ row }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-size", children: row.bytes !== null && row.bytes !== void 0 ? (0, import_size_format.sizeInWords)(row.bytes) : row.unmeasured ? COPY.unmeasured : "" });
+const Size = ({ row }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__cell-size", children: [
+  row.bytes !== null && row.bytes !== void 0 ? (0, import_size_format.sizeInWords)(row.bytes) : row.unmeasured ? COPY.unmeasured : "",
+  row.buildBytes ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-part", children: COPY.cachePart(row.buildBytes) }) : null
+] });
 function Row({ row, name, mono = true, detail, code = false, pick }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: `repo-screen__row repo-screen__row--clearable${pick ? " repo-screen__row--pickable" : ""}`, "data-clearable": row.key, "data-state": row.state, children: [
     pick ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "repo-screen__pick", children: row.state === "clear" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "repo-screen__check", "aria-label": COPY.select(name), checked: pick.on, disabled: pick.busy, onChange: pick.toggle }) : null }) : null,
@@ -6127,9 +6141,12 @@ function Picked({ id, view, actions, clear }) {
   const all = id === "projects" ? view.projects.total : clear;
   const count = id === "projects" && view.everyProject ? all : view.picked[id].length;
   const busy = view.acting !== null;
+  const sizes = ["folders", "builds"].includes(id) ? view[id].rows.filter(({ key }) => view.picked[id].includes(key)).map(({ bytes }) => bytes) : [];
+  const unknown = sizes.filter((bytes) => bytes === null || bytes === void 0).length;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "repo-screen__buttons", "data-clearable-picked": id, children: [
+    sizes.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", "data-clearable-frees": true, children: COPY.frees(sizes.reduce((sum, bytes) => sum + (bytes ?? 0), 0), unknown) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: busy, onClick: () => count ? actions.pickNone(id) : actions.pickAll(id), children: count ? COPY.none : COPY.all(all) }),
-    count ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__primary", "data-clearable-clear": true, disabled: busy, onClick: () => actions.clear(id), children: view.acting === id ? COPY.acting : COPY[id].clear(count) }) : null
+    count ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__primary", "data-clearable-clear": true, disabled: busy, onClick: () => actions.clear(id), children: view.acting === id ? view.progress ? COPY.actingOn(view.progress) : COPY.acting : COPY[id].clear(count) }) : null
   ] });
 }
 function Section({ id, view, actions, lead, row, note, setting, children }) {
@@ -6210,29 +6227,31 @@ function Retention({ view, actions }) {
 }
 function summaryOf(view) {
   if (view.interrupted) return view.interrupted;
-  const sections = ["folders", "saved", "projects"];
+  const sections = ["folders", "builds", "saved", "projects"];
   if (sections.some((id) => !view[id].rows && !view[id].error)) return COPY.reading;
-  const judged = [...view.folders.rows ?? [], ...view.saved.rows ?? []];
+  const judged = [...view.folders.rows ?? [], ...view.builds.rows ?? [], ...view.saved.rows ?? []];
   const open = judged.filter(({ state }) => state === "waiting" || state === "checking").length;
   if (open) return COPY.progress(judged.length - open, judged.length);
   if (view.checking) return COPY.measuring;
   const clear = (id) => (view[id].rows ?? []).filter(({ state }) => state === "clear");
-  const counts = { folders: clear("folders").length, saved: clear("saved").length, projects: view.projects.total };
+  const counts = { folders: clear("folders").length, builds: clear("builds").length, saved: clear("saved").length, projects: view.projects.total };
   const found = sections.filter((id) => counts[id]);
   const partly = sections.some((id) => view[id].error);
   if (!found.length) return partly ? COPY.partly : COPY.nothing;
+  const whole = new Set(clear("folders").map(({ path }) => path));
   const parts = found.map((id) => COPY.counted[id](counts[id]));
   const words = COPY.found(
     parts,
     found.length === 1 && counts[found[0]] === 1,
-    clear("folders").reduce((sum, { bytes }) => sum + (bytes ?? 0), view.projects.bytes)
+    [...clear("folders"), ...clear("builds").filter(({ path }) => !whole.has(path))].reduce((sum, { bytes }) => sum + (bytes ?? 0), view.projects.bytes)
   );
   return `${words[0].toUpperCase()}${words.slice(1)}${partly ? ` ${COPY.partly}` : ""}`;
 }
 function ClearableScreen({ store, actions }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
-  const { folders, saved, projects, base } = view;
-  const measurable = !folders.measured && !view.checking;
+  const { folders, builds, saved, projects, base } = view;
+  const measurable = folders.rows && !folders.measured && !view.checking;
+  const measure = measurable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__more", "data-clearable-measure": true, onClick: actions.measureStaying, children: COPY.folders.measure }) : null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "repo-screen", "aria-label": COPY.title, "aria-busy": view.checking, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "repo-screen__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
@@ -6252,7 +6271,18 @@ function ClearableScreen({ store, actions }) {
         actions,
         lead: COPY.folders.lead(base),
         row: (row, pick) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, pick, name: row.place, code: true, detail: row.branch || COPY.folders.detached }, row.key),
-        children: measurable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__more", "data-clearable-measure": true, onClick: actions.measureStaying, children: COPY.folders.measure }) : null
+        children: measure
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      Section,
+      {
+        id: "builds",
+        view,
+        actions,
+        lead: COPY.builds.lead(builds.freeBytes),
+        row: (row, pick) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, pick, name: row.place, code: true, detail: row.branch || COPY.folders.detached }, row.key),
+        children: measure
       }
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(

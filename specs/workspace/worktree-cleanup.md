@@ -3,7 +3,7 @@ id: worktree-cleanup
 title: "完了したタスクの worktree の片付け（消す条件・残す条件・記録の写し）"
 area: workspace
 version: 12
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-completion-settlement
@@ -35,7 +35,7 @@ supersedes_issues: []
 - リモートの作業ブランチの削除：#4130・#3970 の所掌。
 - 片付けの入口・確認画面・進捗・結果の表示：specs/gui/repository-browser-window.md の所掌。
 - 機能を有効にする前から溜まっている worktree の一括削除。`worktree.remove_merged` を人の指示で使う。
-- 占有量の一覧表示：repository-browser-window FR-100〜FR-104 で定める。生成物だけを選んで消す操作：#8807 に残す。
+- 占有量の一覧表示：repository-browser-window FR-100〜FR-104・FR-108 で定める。ビルドの控えだけを選んで消す操作：同じ仕様の FR-107・FR-109 で定める。Cargo の `target` ではない生成物は対象にしない。
 - 統合先に入ったことを Git の履歴で示せない作業（squash マージ、外部のリポジトリでだけ着地した作業）の worktree の削除、入れ子の worktree とサブモジュールの削除、低容量時の worktree 本体の回収：#5767 に残す。本仕様ではすべて残す。
 
 ## 用語
@@ -176,3 +176,4 @@ supersedes_issues: []
 - v10 r2（2026-12-27、#8069）：意味を変えない整理。取っておいた変更の画面での表示を repository-browser-window FR-099 で定めたので、対象外の行から外した。
 - v11 r1（2026-12-31、#8069、#8807）：意味変更。取っておいた変更が消せるかの条件（FR-026・AC-016）を加えた。日数だけで決めると、どこにも無い変更を消し得るためである。占有量の一覧の置き場を、対象外の行に書いた。
 - v12 r1（2026-12-31、#8069）：意味変更。取っておいた変更を消す条件（FR-027・AC-017・AC-018）と、残す日数（FR-028・AC-019）を加えた。どちらも既定はオフ。日数だけでは消さず、どこにも無い変更は残す。
+- v12 r2（2026-12-31、#8807）：意味を変えない整理。ビルドの控えだけを消す操作の定め先を、対象外の欄に書いた。

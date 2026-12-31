@@ -1475,6 +1475,11 @@ are kept by default because their rebuild lands on whoever opens them next.
 Running worktrees, the main worktree, the calling worktree, and the worktree
 hosting the running `gwtd` are never touched, whatever the flags say.
 
+You can also pick the build caches yourself: **What can be cleared** on the
+Branches screen lists the `target/` of each worktree with the space it frees,
+and deletes the ones you tick after you switch that on there (off by default).
+Your uncommitted work beside it stays, and so does any cache that is in use.
+
 To remove the worktrees themselves, use `worktree.remove_merged`. It removes
 each `work/*` worktree whose HEAD is merged into `origin/<base>`, that has no
 uncommitted or untracked changes, and that has neither a running process nor a
