@@ -2915,6 +2915,7 @@ fn scheduler_autonomous_record(
         review_passed: None,
         review_basis: None,
         review_stands: false,
+        review_tally: Default::default(),
         corrected_delivery: None,
         wait: None,
         wait_control: None,
