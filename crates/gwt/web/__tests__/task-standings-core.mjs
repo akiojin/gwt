@@ -12,7 +12,11 @@ export function standIn(TABLE) {
     const has = status => agents.includes(status), works = has("running") || has("starting");
     let state = row.monitor_state ?? null;
     if (state === "hold_excluded") state = "source_excluded";
-    if (String(row.state).toLowerCase() === "closed" && !works) return TABLE.released.nobody;
+    // A closed Issue is finished once no agent of it is left.
+    if (String(row.state).toLowerCase() === "closed" && !works && !["merged", "released"].includes(state)) {
+      return !["idle", "waiting", "error"].some(has) ? TABLE.released.nobody
+        : has("waiting") ? asked === null || asked === "waiting" ? TABLE.launched.asks : TABLE.launched.works : TABLE.launched.idle;
+    }
     if (!TABLE[state] || state === "queued") state = queued ? "queued" : "launched";
     const line = TABLE[state], said = row.error_message?.replace(/^stopped: /, "") || "";
     const beside = asked === "waiting" ? agents.includes("waiting") ? "asks" : "decision"
@@ -32,12 +36,13 @@ export function standIn(TABLE) {
 
   // Lets `surface` hear how its tasks stand whenever what gwt knows changed. `tell`
   // does the same at once, after a change in what `more` answers for a number.
-  // `sources` are the models whose change gwt hears of, too.
-  function withStandings(surface, more = () => ({}), sources = []) {
+  // `sources` are the models whose change gwt hears of, too, and `known` gives the
+  // numbers of tasks that gwt knows and this page has no row of.
+  function withStandings(surface, more = () => ({}), sources = [], known = () => []) {
     let told = "";
     const tell = () => {
       const { inboxByIssue, status } = surface.schedulerModel.read();
-      const rows = new Map();
+      const rows = new Map(known().map(number => [number, {}]));
       for (const state of surface.knowledgeBridgeStateMap.values()) for (const entry of state.baseEntries || state.entries || []) rows.set(entry.number, entry);
       for (const item of Object.values(inboxByIssue)) {
         rows.set(item.issue.number, { queue_position: rows.get(item.issue.number)?.queue_position, ...item, state: item.issue.state, monitor_state: item.state });

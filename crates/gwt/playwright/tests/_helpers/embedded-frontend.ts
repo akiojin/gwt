@@ -225,7 +225,7 @@ export function createKnowledgeKanbanSurface(deps) {
     const windows = getWorkspaceWindows?.() ?? [], detail = ids.map(id => waitingDetails[id]).find(Boolean) ?? null;
     return { detail, asked: globalThis.__gwtAsked?.[number] ?? (${WAITS}.test(detail ?? "") ? "paused" : null),
       agents: ids.map(id => runtimeStates[id] ?? windows.find(item => item.id === id)?.status ?? "running") };
-  }, [agentActivityModel, windowCatalogModel].filter(Boolean));
+  }, [agentActivityModel, windowCatalogModel].filter(Boolean), () => Object.keys(globalThis.__gwtAsked ?? {}).map(Number));
 }
 `;
 }
