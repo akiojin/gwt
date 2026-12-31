@@ -9,7 +9,7 @@ use super::{
     github::MobileApp,
     handshake::{PairingDesk, WaitingPhone},
     link::{Link, LinkSetup, LinkStatus, Pairing, Presence},
-    DeviceSummary, MobileHost, Stopped, UnsavedChange,
+    DeviceSummary, MobileHost, Resuming, Stopped, UnsavedChange,
 };
 use crate::mobile_transport::MobileSessionLauncher;
 use gwt_core::repo_hash::ProjectKey;
@@ -98,6 +98,10 @@ pub struct PanelView {
     pub enabled: bool,
     /// Why gwt itself cut every phone off.
     pub stopped: Option<Stopped>,
+    /// They were on when gwt ended, and are not on again.
+    pub resuming: Option<Resuming>,
+    /// Why gwt could not save whether they are on after a restart.
+    pub unsaved_choice: Option<String>,
     /// The address to open on the phone.
     pub page: Option<String>,
     pub pairing: Pairing,
@@ -135,7 +139,7 @@ impl MobileHost {
                 self.enable_link(context.launcher, context.home, (context.setup)(app))
                     .map_err(words)?;
             }
-            PanelAction::Disable {} => self.disable(),
+            PanelAction::Disable {} => self.turn_off(context.home),
             PanelAction::Pair {
                 project,
                 create_repository,
@@ -187,8 +191,13 @@ impl MobileHost {
             }
         }
         // Off, the phones stay listed, so that their access can be ended.
+        self.save_off(context.home);
         let off = self.while_off(context);
-        if let Some(link) = &off {
+        // That would hold the storage that gwt waits for to turn on again.
+        if let Some(link) = off
+            .as_ref()
+            .filter(|_| !self.resuming().is_some_and(|one| one.again))
+        {
             link.tidy_while_off(context.launcher);
         }
         let link = self.link().or(off.as_ref());
@@ -196,6 +205,8 @@ impl MobileHost {
             available: context.app.is_some(),
             enabled: self.link().is_some(),
             stopped: self.stopped().cloned(),
+            resuming: self.resuming().cloned(),
+            unsaved_choice: self.unsaved_choice().map(str::to_owned),
             page: context.app.as_ref().map(|app| app.page_origin.clone()),
             pairing: self.link().map(|link| link.pairing()).unwrap_or_default(),
             link: link.map(|link| link.status()).unwrap_or_default(),
@@ -210,7 +221,11 @@ impl MobileHost {
     fn remove_keys(&mut self, context: &PanelContext<'_>) -> Result<(), String> {
         let off = self.while_off(context);
         let Some(link) = off.or_else(|| self.link().cloned()) else {
-            return Ok(());
+            if self.resuming().is_none() {
+                return Ok(());
+            }
+            self.turn_off(context.home);
+            return Err("gwt could not open its list of allowed phones. No key was removed, and phone connections stay off.".to_owned());
         };
         link.cancel_pairing();
         for device in link.device_summaries().map_err(|error| error.to_string())? {
@@ -229,11 +244,18 @@ impl MobileHost {
 
     fn end_access(&mut self, device_id: &str, context: &PanelContext<'_>) -> Result<(), String> {
         if let Some(link) = self.while_off(context) {
-            return link
-                .revoke_while_off(device_id)
-                .map_err(|error| error.to_string());
+            let revoked = link.revoke_while_off(device_id);
+            if revoked.is_err() {
+                // The list on disk still lets that phone in.
+                self.turn_off(context.home);
+            }
+            return revoked.map_err(|error| error.to_string());
         }
         let device_id = Uuid::parse_str(device_id).map_err(|_| "Unknown phone.")?;
+        if self.resuming().is_some() {
+            self.turn_off(context.home);
+            return Err("gwt could not open its list of allowed phones. This phone is still on it, and phone connections stay off.".to_owned());
+        }
         let revoked = self.revoke_device(device_id);
         if self.stopped().is_none() {
             revoked.map_err(|error| error.to_string())?;

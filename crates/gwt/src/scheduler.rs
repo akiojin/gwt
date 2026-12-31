@@ -7346,6 +7346,10 @@ pub struct AutonomousSwitchHalt {
 pub struct AutonomousWorkFailure {
     pub failed_at: String,
     pub message: String,
+    /// Issue #9883: the Session that ended so, as long as nothing else starts.
+    /// Its pane may still be open and is not a running agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// One counted try that failed (task-conversation-screen FR-080).
@@ -12123,6 +12127,7 @@ impl SchedulerState {
         record.work_failure = work_failed.then(|| AutonomousWorkFailure {
             failed_at: now.to_string(),
             message: message.clone(),
+            session_id: None,
         });
         record.retry_not_before = if awaits_assignment {
             None
@@ -21595,7 +21600,10 @@ impl SchedulerState {
                         // Keep it in the head until a launch or runtime binds it.
                         (Self::is_in_flight_phase(record.phase)
                             && (record.phase != AutonomousPhase::Implementing
-                                || record.active_launch_id.is_some()
+                                // Issue #9883: a queued one that no launch
+                                // tracks keeps the id of an earlier launch.
+                                || (record.active_launch_id.is_some()
+                                    && !queue.contains(&record.issue_number))
                                 || record.pending_cancelled_claim_phase().is_some()
                                 || self.active_launches.contains(&record.issue_number)
                                 || self.has_observed_monitor_runtime(record.issue_number)))
@@ -22938,6 +22946,7 @@ impl SchedulerState {
             record.work_failure = Some(AutonomousWorkFailure {
                 failed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 message: "the independent review of the merged source failed".into(),
+                session_id: None,
             });
         }
         Some(passed)
@@ -26582,6 +26591,13 @@ impl SchedulerState {
             );
             // A cached idle verdict belongs to the predecessor, not this ACK.
             self.invalidate_idle_launch_observation(issue_number, &window_id);
+            if let Some(failure) = self
+                .autonomous_records
+                .get_mut(&issue_number)
+                .and_then(|record| record.work_failure.as_mut())
+            {
+                failure.session_id = None;
+            }
         }
         self.launching_claimed_at.remove(&issue_number);
         // Issue #4150: the refusals belonged to the launch this one replaces.
@@ -27505,6 +27521,7 @@ impl SchedulerState {
                     && matching_live_launch_owner(live_launch_owners, window_id)
                         == Some(*issue_number)
                     && self.window_observation_covers_launch(*issue_number, window_id, observed_at)
+                    && !self.launch_ended_in_window(*issue_number, window_id, observed_at)
             })
             .collect::<BTreeMap<_, _>>();
 
@@ -27554,6 +27571,47 @@ impl SchedulerState {
             );
         }
         readopted
+    }
+
+    /// Issue #9883: whether the pane belongs to a launch that ended, and only
+    /// waits to be closed. Its Session still names the task, so it looked like
+    /// an agent whose launch was lost.
+    fn launch_ended_in_window(
+        &self,
+        issue_number: u64,
+        window_id: &str,
+        observed_at: &str,
+    ) -> bool {
+        if self
+            .idle_pane_closes_requested
+            .iter()
+            .any(|closing| scheduler_window_ids_match(closing, window_id))
+        {
+            return true;
+        }
+        let Some(failure) = self
+            .autonomous_record(issue_number)
+            .and_then(|record| record.work_failure.as_ref())
+        else {
+            return false;
+        };
+        let ended_here = failure.session_id.is_some()
+            && failure.session_id.as_deref() == self.session_in_window(window_id);
+        ended_here
+            || parse_rfc3339_utc(&failure.failed_at)
+                .zip(parse_rfc3339_utc(observed_at))
+                .is_some_and(|(failed, observed)| observed <= failed)
+    }
+
+    /// The Session the last look at the windows saw in `window_id`.
+    fn session_in_window(&self, window_id: &str) -> Option<&str> {
+        self.window_snapshot
+            .as_ref()?
+            .windows
+            .iter()
+            .find(|window| scheduler_window_ids_match(&window.window_id, window_id))?
+            .session_id
+            .as_deref()
     }
 
     /// The park an earlier version put on the Issue of a live pane it did not
@@ -27827,6 +27885,9 @@ impl SchedulerState {
         self.queued_launch_session_strategies.remove(&issue_number);
         self.pending_review_dispatches
             .retain(|pending| pending.issue_number != issue_number);
+        if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
+            record.active_launch_id = None;
+        }
         // Issue #3844: ending active tracking also ends its launch-scoped wait.
         self.end_autonomous_wait(issue_number);
     }
@@ -31824,8 +31885,12 @@ impl SchedulerState {
         observation: &SchedulerExecutionObservation,
         now: &str,
     ) -> bool {
+        let ended = observation
+            .exited_holder_session_id
+            .clone()
+            .or_else(|| observation.held_holder_session_id.clone());
         if self.gave_up_on_remaining_work(number, observation)
-            && self.return_launch_to_pm(number, NO_ACTION_WITH_WORK_LEFT, now)
+            && self.return_launch_to_pm(number, NO_ACTION_WITH_WORK_LEFT, ended.clone(), now)
         {
             return false;
         }
@@ -31876,7 +31941,7 @@ impl SchedulerState {
                 false,
             );
         } else if settlement != SchedulerExecutionSettlement::Blocked
-            || !self.return_launch_to_pm(number, SETTLED_AS_BLOCKED, now)
+            || !self.return_launch_to_pm(number, SETTLED_AS_BLOCKED, ended, now)
         {
             self.terminal_queue_remove(&[number], now);
         }
@@ -31891,7 +31956,13 @@ impl SchedulerState {
     /// Returns false, changing nothing, when there is no such decision to make:
     /// no member can be assigned, the work is delivered or in review, or the
     /// Issue already ended or waits for a person.
-    fn return_launch_to_pm(&mut self, number: u64, message: &str, now: &str) -> bool {
+    fn return_launch_to_pm(
+        &mut self,
+        number: u64,
+        message: &str,
+        ended_session: Option<String>,
+        now: &str,
+    ) -> bool {
         let handed_over = self.merged_issues.contains(&number)
             || self.current_delivery_retires_failure(number)
             || self.autonomous_record(number).is_some_and(|record| {
@@ -31918,6 +31989,9 @@ impl SchedulerState {
             SchedulerFailureClass::Agent,
             now,
         );
+        if let Some(failure) = &mut self.autonomous_record_mut(number).work_failure {
+            failure.session_id = ended_session;
+        }
         true
     }
 
@@ -32116,23 +32190,24 @@ impl SchedulerState {
             .idle_windows
             .iter()
             .filter(|idle| idle.bound && idle.idle_kind == SchedulerIdleKind::ExecutionSettled)
-            .filter_map(|idle| idle.issue_number)
-            .filter(|number| outcome.released.contains(number))
-            .filter_map(|number| {
+            .filter_map(|idle| Some((idle.issue_number?, &idle.window_id)))
+            .filter(|(number, _)| outcome.released.contains(number))
+            .filter_map(|(number, window_id)| {
+                let ended = self.session_in_window(window_id).map(str::to_string);
                 let observation = settlements.get(&number)?;
                 if observation.holder_host_dead && !observation.process_held {
                     return None;
                 }
                 if observation.settlement == SchedulerExecutionSettlement::Blocked {
-                    Some((number, SETTLED_AS_BLOCKED))
+                    Some((number, SETTLED_AS_BLOCKED, ended))
                 } else {
                     self.gave_up_on_remaining_work(number, observation)
-                        .then_some((number, NO_ACTION_WITH_WORK_LEFT))
+                        .then_some((number, NO_ACTION_WITH_WORK_LEFT, ended))
                 }
             })
             .collect::<Vec<_>>();
-        for (number, message) in returned {
-            self.return_launch_to_pm(number, message, now);
+        for (number, message, ended) in returned {
+            self.return_launch_to_pm(number, message, ended, now);
         }
         self.prune_dead_terminal_launches(&mut outcome, settlements, now);
         outcome
@@ -34466,7 +34541,7 @@ mod tests {
         assert!(!targets.active.contains(&44));
         assert!(targets.head.contains(&44));
 
-        monitor.set_active_launch_id(44, Some("launch-44".into()));
+        monitor.readopt_live_launch(44, "tab-1::agent-44");
         let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
         let targets = reader
             .monitor_working_set_targets(&crate::process::current_hostname(), &BTreeSet::new());
@@ -65448,15 +65523,9 @@ mod tests {
             observed.get_mut(&42).unwrap().exited_holder_session_id = Some("holder".into());
             return monitor.reconcile_dead_terminal_launches(&observed, IDLE_NOW);
         }
-        monitor.record_window_snapshot(idle_snapshot(
-            IDLE_NOW,
-            vec![idle_observation(
-                "tab-1::agent-42",
-                Some(42),
-                WindowState::Idle,
-                false,
-            )],
-        ));
+        let mut pane = idle_observation("tab-1::agent-42", Some(42), WindowState::Idle, false);
+        pane.session_id = Some("member-42".into());
+        monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, vec![pane]));
         monitor.reconcile_idle_windows(&observed, IDLE_NOW)
     }
 
@@ -65523,6 +65592,104 @@ mod tests {
             );
             assert!(monitor.agent_schedule_launch_exclusion(42).is_some());
         }
+    }
+
+    /// Issue #9883: the scan that returned the task to the PM took its pane,
+    /// which was still being closed, for an agent whose launch was lost. The
+    /// task then named that pane for good, was read as running, and stood first
+    /// in the queue without ever starting.
+    #[test]
+    fn a_pane_that_is_being_closed_does_not_take_its_task_back() {
+        const LATER: &str = "2026-09-07T05:00:00Z";
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let window = "tab-1::agent-42";
+        let live = BTreeMap::from([(window.to_string(), 42)]);
+        for reloaded in [false, true] {
+            let mut monitor = launched_member_monitor();
+            assert_eq!(settle_member_as_blocked(&mut monitor, false).released, [42]);
+            let failure = monitor.autonomous_record(42).unwrap().work_failure.clone();
+            assert_eq!(failure.unwrap().session_id.as_deref(), Some("member-42"));
+            let mut observed_at = IDLE_NOW;
+            if reloaded {
+                // Opened again: only the settings are left, and the pane is
+                // still there in a later look.
+                observed_at = LATER;
+                let mut snapshot = monitor.window_snapshot.clone().unwrap();
+                snapshot.observed_at = LATER.into();
+                monitor = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+                monitor.record_window_snapshot(snapshot);
+            }
+            assert!(
+                monitor
+                    .readopt_live_launch_bindings(&live, observed_at)
+                    .is_empty(),
+                "reloaded={reloaded}"
+            );
+            assert_eq!(monitor.active_count(), 0, "reloaded={reloaded}");
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(
+                (record.phase, record.active_launch_id.as_deref()),
+                (AutonomousPhase::Idle, None),
+                "reloaded={reloaded}"
+            );
+            assert!(monitor.launch_ended_in_window(42, window, observed_at));
+            monitor.complete_active_launch(42, window.to_string());
+            assert!(!monitor.launch_ended_in_window(42, window, LATER));
+        }
+    }
+
+    /// Issue #9883: the settings that version left behind, as they were found:
+    /// queued first and decided again after the failure, but still named as
+    /// implementing in a pane that is gone. It comes first again by itself.
+    #[test]
+    fn a_queued_task_that_still_names_a_gone_pane_is_read_first() {
+        let host = crate::process::current_hostname();
+        let saved = serde_json::json!({
+            "enabled": true,
+            "autonomous_mode": true,
+            "max_active_agents": 3,
+            "autonomous_records": [{
+                "issue_number": 42,
+                "phase": "implementing",
+                "attempts": 1,
+                "active_launch_id": "tab-1::agent-42",
+                "work_failure": {
+                    "failed_at": "2026-12-31T08:20:34.280701Z",
+                    "message": SETTLED_AS_BLOCKED,
+                },
+            }],
+            "terminal_queues": {host.clone(): {"entries": [
+                {"number": 42, "queued_at": "2026-12-31T08:10:00Z", "queued_by": "pm"},
+                {"number": 43, "queued_at": "2026-12-31T08:11:00Z", "queued_by": "pm"},
+            ]}},
+            "launch_reservations": [{
+                "reservation_id": "0ca36e26",
+                "issue_number": 42,
+                "requested_at": "2026-12-31T08:27:04.660702Z",
+            }],
+            "agent_issue_schedule": {"revision": 1, "reservations": [], "starts": [{
+                "host_id": host,
+                "issue_number": 42,
+                "decided_by": "user",
+                "decided_at": "2026-12-31T08:27:04.661305Z",
+            }]},
+        });
+        let mut all = serde_json::to_value(SchedulerPrefs::default()).unwrap();
+        for (key, value) in saved.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        let prefs: SchedulerPrefs = serde_json::from_value(all).unwrap();
+        let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), prefs);
+        let targets = monitor.monitor_working_set_targets(&host, &BTreeSet::new());
+        assert_eq!(targets.head, [42, 43]);
+        assert_eq!(targets.active, Vec::<u64>::new());
+        assert!(monitor.start_is_decided(42));
+
+        // One that runs is still read as running.
+        monitor.readopt_live_launch(42, "tab-1::agent-42");
+        let targets = monitor.monitor_working_set_targets(&host, &BTreeSet::new());
+        assert_eq!((targets.head, targets.active), (vec![43], vec![42]));
     }
 
     /// Issue #7936: a member that found nothing to do used to be started again

@@ -111,6 +111,29 @@ const STOPPED = {
   removed_keys: "Stopped. Turn it on again and press “Remove all keys” once more. Until then, phones may be allowed again.",
 };
 
+/// What gwt could not save about on or off, which only shows after a restart.
+function Unsaved({ on, cause }) {
+  return <div className="phone-problem" role="alert">
+    <p>{on ? "gwt could not save that this is on, so it turns off when gwt restarts."
+      : "gwt could not save that this is off, so it may turn on again when gwt restarts."}</p>
+    <p>{cause}</p>
+  </div>;
+}
+
+/// It was on when gwt ended, and is not on again.
+function Resuming({ resuming: { problem, again }, actions }) {
+  return <>
+    {problem && <div className="phone-problem" role="alert">
+      <p>This was on before gwt restarted, but it could not turn on again.</p>
+      <p>{problem}</p>
+    </div>}
+    <Row title="Connect from your phone" help={again ? "Turning on again…" : "Off. Your phones cannot connect until you turn it on again."}>
+      <Press onClick={actions.turnOff}>Keep off</Press>
+      <Press primary onClick={actions.turnOn}>Turn on again</Press>
+    </Row>
+  </>;
+}
+
 /// gwt turned itself off, because a restart would go back to the saved phones.
 function Stopped({ stopped: { unsaved, cause }, actions }) {
   return <>
@@ -233,7 +256,7 @@ function Connections({ view, qr, now, actions }) {
     {link.repository && <Row title="GitHub repository" help={`${link.repository}, private. Your phone and this computer use it to find each other.`}>
       <Outside href={`https://github.com/${link.repository}`}>Open on GitHub</Outside>
     </Row>}
-    <Guarded title="Connect from your phone" help="On. It turns off when gwt restarts."
+    <Guarded title="Connect from your phone" help="On, also after gwt restarts or updates, until you turn it off."
       question="Turn this off? Every phone is disconnected until you turn it on again."
       label="Turn off" keep="Keep on" onConfirm={actions.turnOff} />
   </>;
@@ -243,12 +266,14 @@ export function PhoneConnection({ store, actions }) {
   const { view, qr, error, now } = useStoreSelector(store, selectState);
   return <div className="phone-connection">
     {error && <p className="phone-problem" role="alert">{error}</p>}
+    {view?.unsaved_choice && <Unsaved on={view.enabled} cause={view.unsaved_choice} />}
     {!view ? !error && <Help>Loading…</Help>
       : !view.available ? <Row title="Connect from your phone" help="Not available in this version of gwt yet." />
       : view.stopped ? <Stopped stopped={view.stopped} actions={actions} />
-      : !view.enabled ? <><Row title="Connect from your phone" help="Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.">
+      : !view.enabled ? <>{view.resuming ? <Resuming resuming={view.resuming} actions={actions} />
+        : <Row title="Connect from your phone" help="Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.">
           <Press primary onClick={actions.turnOn}>Turn on</Press>
-        </Row>
+        </Row>}
         {(view.devices.length > 0 || view.link.revocations_left > 0 || view.link.keys_resting > 0 || view.link.keys_unconfirmed > 0) && <Phones devices={view.devices} presence={view.presence} link={view.link} now={now} actions={actions} />}</>
       : <Connections view={view} qr={qr} now={now} actions={actions} />}
   </div>;

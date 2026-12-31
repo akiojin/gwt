@@ -2449,6 +2449,12 @@ mod tests {
         output("c2Vlbg==");
         assert_eq!(next().await["data_base64"], "c2Vlbg==");
 
+        // FR-064: the phone hears why its connection is about to end.
+        for on in [true, false] {
+            hub.set_updating(on);
+            assert_eq!(next().await, json!({"type": "updating", "on": on}));
+        }
+
         stop.send(true).unwrap();
         driver.await.unwrap();
     }

@@ -1313,6 +1313,35 @@ pub fn parse_protected_pm_delivery_prompt(prompt: &str) -> Option<(String, Strin
     Some((operation_id.to_string(), body_sha256.to_string()))
 }
 
+/// `text` without the deliveries of gwt that went out behind the words of a
+/// person. The mark of each tells what gwt wrote, so nothing else goes away.
+pub(crate) fn without_pm_deliveries(text: &str) -> std::borrow::Cow<'_, str> {
+    const MARK: &str = " [gwt-delivery:";
+    let mut left = String::new();
+    let mut rest = text;
+    let mut from = 0;
+    while let Some(mark) = rest[from..].find(MARK).map(|at| from + at) {
+        let end = rest[mark..].find(']').map(|at| mark + at + 1);
+        let Some(end) = end else { break };
+        let starts = rest[from..mark]
+            .match_indices("[gwt")
+            .map(|(at, _)| from + at);
+        let start = { starts }
+            .find(|start| parse_protected_pm_delivery_prompt(&rest[*start..end]).is_some());
+        if let Some(start) = start {
+            left.push_str(rest[..start].trim_end());
+            rest = &rest[end..];
+            from = 0;
+        } else {
+            from = end;
+        }
+    }
+    if left.is_empty() && rest.len() == text.len() {
+        return text.into();
+    }
+    (left + rest).into()
+}
+
 fn is_canonical_sha256(value: &str) -> bool {
     value.len() == 64
         && value
@@ -10626,6 +10655,37 @@ mod tests {
                 Some((operation_id.to_string(), pm_delivery_prompt_sha256(&body)))
             );
         }
+    }
+
+    /// pm-conversation-home FR-072: gwt can have typed behind words that waited in
+    /// the input line. The person reads their own words, and nothing of gwt.
+    #[test]
+    fn what_gwt_told_the_pm_goes_from_the_words_of_the_person() {
+        let id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+        let wake = |body: &str| {
+            let hash = pm_delivery_prompt_sha256(body);
+            format!("{body} [gwt-delivery:{id}:{hash}]")
+        };
+        let tick = wake(PM_PERIODIC_WAKE_INSTRUCTION);
+        let noted = wake("[gwt] Agent idle: [gwt] one. Look [here].");
+        let sent = protected_pm_delivery_prompt(id, "A report\nin two lines").unwrap();
+        for (text, words) in [
+            (format!("どこですか？{tick}"), "どこですか？"),
+            (format!("どこですか？\n{noted}"), "どこですか？"),
+            (format!("Where? {}", sent.trim_end()), "Where?"),
+            (format!("One{tick}, two{noted}, three"), "One, two, three"),
+            (format!("[gwt] is slow {tick}"), "[gwt] is slow"),
+            // What a person wrote about it stays, and so does what was changed.
+            (
+                "Where is [gwt-delivery:1:2]?".into(),
+                "Where is [gwt-delivery:1:2]?",
+            ),
+        ] {
+            assert_eq!(without_pm_deliveries(&text), words);
+        }
+        let changed = format!("What is {}", tick.replace("tick", "tock"));
+        assert_eq!(without_pm_deliveries(&changed), changed);
+        assert_eq!(without_pm_deliveries(&tick), "");
     }
 
     #[test]
