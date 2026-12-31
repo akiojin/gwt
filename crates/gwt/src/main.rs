@@ -4147,6 +4147,7 @@ mod tests {
             text: "Approve it".to_string(),
             request_id: 2,
             attachments: Vec::new(),
+            name: None,
         }));
         // Issue #7731: the first-run setup is read and saved from the Hub.
         assert!(hub_frontend_event_allowed(
@@ -12582,7 +12583,7 @@ fn main() -> std::io::Result<()> {
                 tracing::warn!(%error, "whether agents were registered here is not known yet");
             }
             loop {
-                std::thread::sleep(gwt::agent_capacity::CAPACITY_TICK_INTERVAL);
+                gwt::agent_capacity::wait_for_next_look();
                 // The number of this computer and its places (work-slots FR-007).
                 // While a project cannot be read it is tried again each minute.
                 if settle_at <= std::time::Instant::now() {

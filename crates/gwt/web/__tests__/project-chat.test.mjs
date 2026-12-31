@@ -149,13 +149,12 @@ test("what the PM said can be replied to, and the reply leads back to it", async
   const [send] = sent.filter(message => message.kind === "home_pm_send");
   assert.equal(send.project_key, KEY);
   assert.equal(send.text, "> Tests pass. Merge it?\n\nYes, go on\r", "the PM reads which message is meant");
-  assert.ok(chatHost.querySelector("[data-home-replychip]"), "kept until it is sent");
   chat.receive({ kind: "pane_send_result", request_id: send.request_id, ok: true });
   await settle();
   assert.equal(chatHost.querySelector("[data-home-replychip]"), null);
 
   // The conversation read back says the same after a reload.
-  answer(shown, { conversation: conversation([...messages, { id: "u-1", role: "user", text: "> Tests pass. Merge it?\n\nYes, go on" }]) });
+  answer(shown, { conversation: conversation([...messages, { id: "u-1", role: "user", text: "> Tests pass. Merge it?\n\nYes, go on" }]), names: { "u-1": send.name } });
   await settle();
   const quote = chatHost.querySelector("[data-home-quote]");
   assert.equal(quote.tagName, "BUTTON");

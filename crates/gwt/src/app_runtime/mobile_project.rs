@@ -1,7 +1,7 @@
 //! The project of a connected phone: its talk, questions and tasks, and what
 //! the person asks from there (Issue #6476, FR-034).
 use super::{
-    home_conversation::home_send_refusal,
+    home_conversation::{home_send_done, home_send_refusal},
     pm_chat::{decide, DecisionRequest},
     AppRuntime, OutboundEvent, UserEvent,
 };
@@ -296,7 +296,7 @@ impl AppRuntime {
         }
         if matches!(ask, MobileAsk::Tell { .. }) {
             return match ask.admit(&[]) {
-                Ok(MobileDeed::Tell { text, files }) => self.home_pm_send_events(
+                Ok(MobileDeed::Tell { text, files, name }) => self.home_pm_send_events(
                     client_id,
                     project.as_str(),
                     &format!("{text}\r"),
@@ -310,14 +310,26 @@ impl AppRuntime {
                             size: file.size,
                         })
                         .collect(),
-                    Some(FromPhone {
-                        device_id: phone,
-                        still_allowed: Box::new(still_allowed),
-                    }),
+                    (
+                        name,
+                        Some(FromPhone {
+                            device_id: phone,
+                            still_allowed: Box::new(still_allowed),
+                        }),
+                    ),
                 ),
                 Ok(_) => Vec::new(),
                 Err(refusal) => home_send_refusal(&client_id, id, &refusal.to_string()),
             };
+        }
+        if let MobileAsk::Forget { name } = &ask {
+            if let Some(words) = self.pm_words_for_key(project.as_str()) {
+                words
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .forget(name);
+            }
+            return vec![home_send_done(&client_id, id)];
         }
         let Some(root) = self.mobile_project_root(project) else {
             return home_send_refusal(&client_id, id, "This project is not open on your computer.");
@@ -331,7 +343,7 @@ impl AppRuntime {
                     (question, DecisionRequest::Answer(text))
                 }
                 Ok(MobileDeed::Later { question }) => (question, DecisionRequest::Defer),
-                Ok(MobileDeed::Tell { .. }) => return,
+                Ok(MobileDeed::Tell { .. } | MobileDeed::Forget { .. }) => return,
                 Err(refusal) => {
                     let reason = match (refusal, waiting) {
                         (MobileRefusal::Gone, None) => {

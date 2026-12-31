@@ -157,6 +157,7 @@ test("what is sent in the middle of a conversion is whole, and ends it before th
   const ask = ask => (asked.push([ask.text, converting]), new Promise(() => {}));
   const screen = new ProjectScreen(element, { ask, kept: keptWords() });
   document.body.append(screen.node);
+  screen.follows(true);
   screen.receive({ kind: "mobile_project", pm: { state: "ready" }, messages: [], problem: null, tasks: [],
     questions: [{ id: "q", question: "Which?", options: [], at: new Date().toISOString() }] });
   convert(screen.message, "進めて");

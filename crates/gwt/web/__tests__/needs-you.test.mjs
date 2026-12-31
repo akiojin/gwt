@@ -380,6 +380,20 @@ test("what gwt tells the PM by itself leaves the draft alone", async () => {
   assert.equal(draft().value, "Half a message");
 });
 
+test("what gwt tells the PM goes before the talk was read, and opens nothing", async () => {
+  const { document, window } = parseHTML('<!doctype html><html><body></body></html>');
+  Object.assign(window, { location: new URL(`http://localhost/p/${KEY}`), setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
+  Object.assign(globalThis, { document, window });
+  const sent = [], opened = [];
+  const chat = createProjectChat({ document, window, projectKey: KEY, send: message => { sent.push(message); return "sent"; },
+    onOpenThemes() {}, onDecisionsChange() {}, onOpenTask() {}, onAskPm: () => opened.push("chat") });
+  chat.connected();
+  chat.tell("I stopped the theme.");
+  await settle();
+  assert.deepEqual(sent.filter(({ kind }) => kind === "home_pm_send").map(({ project_key: key, text }) => [key, text]), [[KEY, "I stopped the theme.\r"]]);
+  assert.deepEqual(opened, []);
+});
+
 test("asking the PM opens the chat with the question in the draft, beside what was already typed", async () => {
   const { chat, card, press, type, host } = await page({ decisions: [question("a")] });
   const draft = () => host("chat").querySelector(".gwt-home__draft");
