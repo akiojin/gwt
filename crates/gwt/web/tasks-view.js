@@ -121,7 +121,9 @@ export function tasksView({ tasks, themes = [], filter = "open", query = "", pic
   if (unread && filter !== "finished") return { filters: filters.filter(item => item.key !== "unqueued" || item.current), list: null, sections: [], searchNote: "", empty: null };
   if (filter === "finished") return { filters, list: null, sections: [], searchNote: "", empty: null };
   const text = query.trim();
-  const inFilter = listed.filter(task => inGroups(task, filter, FILTERS.find(item => item.key === filter).groups));
+  // A search finds what is put away, too.
+  const { groups: wanted } = FILTERS.find(item => item.key === filter);
+  const inFilter = listed.filter(task => text ? wanted.includes(task.group) : inGroups(task, filter, wanted));
   // A search and one state are each one list, where rows can be selected.
   const flat = Boolean(text) || filter === "waiting" || filter === "unqueued";
   let list = null, groups = [];

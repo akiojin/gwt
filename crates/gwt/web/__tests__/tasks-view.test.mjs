@@ -148,6 +148,7 @@ test("what stopped days ago waits behind a button, and is not active", () => {
   assert.deepEqual(all.filters.map(({ key, count }) => [key, count]).slice(0, 2), [["open", 6], ["active", 2]]);
   assert.deepEqual(numbers(tasksView({ tasks, filter: "active" })), [4, 5]);
   assert.deepEqual(numbers(tasksView({ tasks, query: "task" })), [4, 5, 3, 6, 2, 1], "a search finds them");
+  assert.deepEqual(numbers(tasksView({ tasks, filter: "active", query: "task" })), [4, 5, 6, 2, 1], "also among the active ones");
   const windows = [1, 4, 0].map(number => ({ id: `w${number}`, session_id: `s${number}`, linked_issue_number: number, purpose_title: `Agent ${number}` }));
   const lines = isPastAgent => notResumedView({ windows, tasks, isPastAgent, issueOf: data => data.linked_issue_number, left: windows.map(({ session_id }) => ({ session_id, reason: "too_old", message: "why" })) }).rows.map(row => row.number);
   assert.deepEqual(lines(id => id === "w0"), [4]);
