@@ -1526,6 +1526,8 @@ CANONICAL_BLOB_BATCH_BYTES = 8 * 1024 * 1024
 FILE_INDEX_V2_VECTOR_BATCH = 16
 # Membership/document reads do not fetch vectors or run the model.
 INDEX_RECORD_READ_BATCH = 128
+# IDs alone are small, and every page costs one pass over the rows before it.
+INDEX_ID_READ_BATCH = 1024
 _FILE_INDEX_V2_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -3737,8 +3739,8 @@ def _file_member_ids(entries: Sequence[Dict[str, Any]], scope: str) -> List[str]
 
 
 def _file_members_exist(collection, ids: Sequence[str]) -> bool:
-    for start in range(0, len(ids), INDEX_RECORD_READ_BATCH):
-        batch = list(ids[start:start + INDEX_RECORD_READ_BATCH])
+    for start in range(0, len(ids), INDEX_ID_READ_BATCH):
+        batch = list(ids[start:start + INDEX_ID_READ_BATCH])
         if set(collection.get(ids=batch, include=[])["ids"]) != set(batch):
             return False
     return True
@@ -3746,8 +3748,8 @@ def _file_members_exist(collection, ids: Sequence[str]) -> bool:
 
 def _prune_unreferenced_record_block(collection, retained: set[str]) -> int:
     """Page ID reads while retaining the 16-ID delete boundary."""
-    for offset in range(0, collection.count(), INDEX_RECORD_READ_BATCH):
-        ids = collection.get(limit=INDEX_RECORD_READ_BATCH, offset=offset, include=[])["ids"]
+    for offset in range(0, collection.count(), INDEX_ID_READ_BATCH):
+        ids = collection.get(limit=INDEX_ID_READ_BATCH, offset=offset, include=[])["ids"]
         for start in range(0, len(ids), FILE_INDEX_V2_VECTOR_BATCH):
             unused = [
                 record_id for record_id in ids[start:start + FILE_INDEX_V2_VECTOR_BATCH]
@@ -9769,11 +9771,18 @@ def _index_issues_v2_locked(
     # Many cache changes touch nothing that is indexed: a closed Issue, a body
     # beyond the indexed text, a SPEC section other than spec.md. Pre-health
     # just verified every active record, so only acknowledge the new source.
-    if (not repair and manifest_valid and health.get("healthy")
+    # A manifest that disagrees was left by an interrupted publication.
+    if (not repair and health.get("healthy") and old_entries == new_entries
             and _active_issue_members(db_path) == members):
-        with acquire_lock(db_path, exclusive=True):
-            _write_issue_meta(db_path, issue_meta())
-        (db_path / "repair.json").unlink(missing_ok=True)
+        try:
+            with acquire_lock(db_path, exclusive=True):
+                _write_issue_meta(db_path, issue_meta())
+            (db_path / "repair.json").unlink(missing_ok=True)
+        except OSError as error:
+            # Nothing was built, so no repair stop: the next request tries again.
+            return {"ok": False, "scope": "issues", "error_code": "PUBLISH_FAILED",
+                    "error": f"failed to acknowledge the Issue source: {error}",
+                    "mode": mode, "retryable": True}
         emit_progress({"phase": "complete", "scope": "issues", "mode": mode,
                        "indexed": len(records), "total": len(records)})
         return {"ok": True, "scope": "issues", "unchanged": True, "indexed": len(records),

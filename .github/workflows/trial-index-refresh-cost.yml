@@ -25,6 +25,11 @@ jobs:
       - name: Measure
         shell: bash
         run: |
-          args="--runner before=.github/bench/before.py"
-          if [ -f .github/bench/after.py ]; then args="$args --runner after=.github/bench/after.py"; fi
-          python -u .github/bench/issue-refresh.py $args --repeat 5 --output cost.json
+          cp .github/bench/before.py .github/bench/before-again.py
+          python -u .github/bench/issue-refresh.py --runner before=.github/bench/before.py --runner before-again=.github/bench/before-again.py --runner after=.github/bench/after.py --repeat 5 --output cost.json
+      - name: Where the store spends its time
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          BENCH_STORE_CALLS: "1"
+        run: python -u .github/bench/issue-refresh.py --runner after=.github/bench/after.py --repeat 2 --output calls.json

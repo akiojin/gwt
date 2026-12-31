@@ -130,6 +130,22 @@ def worker(args):
                     phases[_name] += (time.perf_counter() - begin) * 1000
                     phases[_name + ".calls"] += 1
             setattr(runner, name, timed)
+        with_store = os.environ.get("BENCH_STORE_CALLS") == "1"
+        if with_store:
+            from chromadb.api.models.Collection import Collection
+            for name in ("get", "upsert", "delete", "count"):
+                function = getattr(Collection, name)
+
+                def store_call(*a, _function=function, _name=name, **k):
+                    label = "store." + _name + ("+vectors" if "embeddings" in (k.get("include") or ()) else "")
+                    begin, used = time.perf_counter(), time.process_time()
+                    try:
+                        return _function(*a, **k)
+                    finally:
+                        phases[label] += (time.perf_counter() - begin) * 1000
+                        phases[label + ".cpu"] += (time.process_time() - used) * 1000
+                        phases[label + ".calls"] += 1
+                setattr(Collection, name, store_call)
         before, cpu, wall = io_counters(), time.process_time(), time.perf_counter()
         result = runner.action_index_issues_v2(**arguments(home), qos=args.qos,
                                                respect_ttl=args.respect_ttl, mode="incremental")
@@ -184,8 +200,19 @@ def worker(args):
         assert found.get("ok"), found
         answers.append([[item.get("number"), item.get("spec_id"), item.get("title"), item.get("labels"),
                          round(item["distance"], 5)] for key in ("issueResults", "specResults") for item in found[key]])
+    import numpy
+    matrix = numpy.array([record[3] for record in records], dtype=float)
+    matrix /= numpy.linalg.norm(matrix, axis=1, keepdims=True)
+    is_issue = numpy.array([record[2]["record_kind"] == "issue" for record in records])
+    near = 0
+    for query, answer in zip(queries, answers):
+        vector = numpy.array(runner.E5EmbeddingFunction().embed_query(query)[0])
+        distance = 1 - matrix @ (vector / numpy.linalg.norm(vector))
+        for wanted, kind in ((is_issue, "number"), (~is_issue, "spec_id")):
+            limit = sorted(distance[wanted])[9]
+            near += sum(1 for item in answer if (item[0] if kind == "number" else item[1]) is not None and item[4] <= limit + 1e-4)
     health = runner._issue_status_v2(REPO, db_root=home / "index")
-    return {"records": hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest(),
+    return {"exact_hits": near, "exact_of": len(queries) * 20, "records": hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest(),
             "record_count": len(records), "answers": answers, "healthy": health["healthy"], "reason": health["reason"]}
 
 
@@ -267,9 +294,12 @@ def main():
             print("   ", json.dumps(last["phases"]))
             print("   ", json.dumps(last["changed_files"]))
     print("records", {name: (state["record_count"], state["records"][:16], state["healthy"]) for name, state in states.items()})
-    if len(states) > 1:
-        left, right = list(states.values())[:2]
+    names = list(states)
+    for one in range(len(names) - 1):
+        left, right = states[names[one]], states[names[-1]]
+        print(names[one], "and", names[-1])
         same = sum(one == other for one, other in zip(left["answers"], right["answers"]))
+        print("of the exact nearest records, found:", {name: f"{state['exact_hits']}/{state['exact_of']}" for name, state in states.items()})
         print(f"searches with the same answers in the same order: {same} of {len(left['answers'])}; "
               f"same records and vectors: {left['records'] == right['records']}")
     args.output.write_text(json.dumps(report, indent=1), encoding="utf-8")
