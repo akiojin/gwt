@@ -7951,6 +7951,7 @@ mod tests {
             json!({
                 "auto_apply_updates": null,
                 "auto_apply_updates_effective": false,
+                "update_channel": gwt_core::update::UpdateChannel::current(),
                 "update_drain": null,
                 "update_hours": "any",
             })
