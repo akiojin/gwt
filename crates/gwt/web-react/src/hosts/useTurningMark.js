@@ -1,18 +1,26 @@
 import { useEffect, useRef } from "react";
 
 // The mark of a running task turns slowly, the same way on every screen. Only
-// `transform` moves (components.css), a mark out of sight or in a hidden window
-// stands still, and the angle follows the clock, so redrawing never jumps.
-const TURN_MS = 3200;
+// `transform` moves (app.css), a mark out of sight or in a hidden window stands
+// still, and all marks go with the page's own time, so redrawing never jumps.
 const inSight = new Set();
 let observer = null;
 let watchedDocument = null;
 
+// Everything that goes round does so on one beat, however late it began: the
+// page is drawn once for all marks and figures, and rests in between. How often a
+// page is drawn costs more than how much moves on it.
+export function onOneBeat(element) {
+  for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
+    if (motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
+  }
+}
+
 function turn(element, on) {
   if (on) {
     inSight.add(element);
-    element.style.animationDelay = `${-(Date.now() % TURN_MS)}ms`;
     element.dataset.turning = "true";
+    onOneBeat(element);
   } else {
     inSight.delete(element);
     delete element.dataset.turning;

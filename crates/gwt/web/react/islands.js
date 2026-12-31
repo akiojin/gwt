@@ -3336,18 +3336,12 @@ function useHoverDetail() {
 define("src/hosts/useInSight.js", (module, require) => {
 var useInSight_exports = {};
 __export(useInSight_exports, {
-  onOneBeat: () => onOneBeat,
   useInSight: () => useInSight
 });
 module.exports = __toCommonJS(useInSight_exports);
 var import_react = require("react");
 var import_useTurningMark = require("src/hosts/useTurningMark.js");
 let observer = null;
-function onOneBeat(element) {
-  for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
-    if (motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
-  }
-}
 function useInSight(which = "") {
   const ref = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => {
@@ -3358,7 +3352,7 @@ function useInSight(which = "") {
     observer ??= new IntersectionObserver((entries) => {
       for (const { target, isIntersecting } of entries) {
         target.toggleAttribute("data-out-of-sight", !isIntersecting);
-        if (isIntersecting) onOneBeat(target);
+        if (isIntersecting) (0, import_useTurningMark.onOneBeat)(target);
         else for (const told of target.querySelectorAll("[data-told]")) {
           if (told.matches('.site-bit, [data-told="goes"]')) told.dataset.told = "over";
           else told.removeAttribute("data-told");
@@ -3369,7 +3363,7 @@ function useInSight(which = "") {
     return () => observer.unobserve(element);
   }, [which]);
   (0, import_react.useEffect)(() => {
-    if (ref.current && !ref.current.ownerDocument.hidden) onOneBeat(ref.current);
+    if (ref.current && !ref.current.ownerDocument.hidden) (0, import_useTurningMark.onOneBeat)(ref.current);
   });
   return ref;
 }
@@ -3637,20 +3631,25 @@ function useSteadyPress(order) {
 define("src/hosts/useTurningMark.js", (module, require) => {
 var useTurningMark_exports = {};
 __export(useTurningMark_exports, {
+  onOneBeat: () => onOneBeat,
   useTurningMark: () => useTurningMark,
   watchWindow: () => watchWindow
 });
 module.exports = __toCommonJS(useTurningMark_exports);
 var import_react = require("react");
-const TURN_MS = 3200;
 const inSight = /* @__PURE__ */ new Set();
 let observer = null;
 let watchedDocument = null;
+function onOneBeat(element) {
+  for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
+    if (motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
+  }
+}
 function turn(element, on) {
   if (on) {
     inSight.add(element);
-    element.style.animationDelay = `${-(Date.now() % TURN_MS)}ms`;
     element.dataset.turning = "true";
+    onOneBeat(element);
   } else {
     inSight.delete(element);
     delete element.dataset.turning;
