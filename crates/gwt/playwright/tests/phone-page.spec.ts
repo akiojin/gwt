@@ -8,6 +8,8 @@ const CRATE = path.join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT ?? path.resolve
 // Where `web-mobile/build.mjs` takes the files that are not the page's own.
 const SHARED: Record<string, string> = {
   "vendor/tokens.css": "web/styles/tokens.css",
+  "vendor/site.css": "web/styles/site.css",
+  "vendor/site-motions.css": "web/styles/site-motions.css",
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
   "composer-files.js": "web/composer-files.js",
@@ -64,6 +66,8 @@ async function serve(page: Page, script = "", atDesk = false) {
   await page.route(`${ORIGIN}/**`, async route => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     const file = path.join(CRATE, SHARED[name] ?? `web-mobile/${name}`);
+    // Where the style sheet lies on the computer. The build puts it beside it.
+    if (name === "site/people.png") return route.fulfill({ contentType: "image/png", body: await readFile(path.join(CRATE, "web/site/people.png")) });
     const body = await readFile(file, "utf8").catch(() => null);
     if (body === null) return route.fulfill({ status: 404 });
     return route.fulfill({

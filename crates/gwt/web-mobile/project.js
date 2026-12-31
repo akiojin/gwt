@@ -71,6 +71,18 @@ function signOf(path) {
   return svg;
 }
 
+/// The PM's face, drawn by the same style sheet as on the computer
+/// (task-site). It repeats what the words say, so nobody hears it.
+export function pmFace(element, stance = "still", told) {
+  const person = element("span", { className: "site-person" });
+  Object.assign(person.dataset, { trade: "foreman", does: stance === "still" ? "wait" : "work", ...(told && { told: "waves" }) });
+  const window = element("span", { className: "site-window pm-face" }, person);
+  window.setAttribute("aria-hidden", "true");
+  return window;
+}
+/// How long a message is new enough to be pointed at.
+const NEW_MS = 5000;
+
 const MAX_FRAME_BYTES = 16 * 1024;
 const ANSWER_MS = 30_000;
 /// How a file in the work folder names what was uploaded.
@@ -146,6 +158,8 @@ export class ProjectScreen {
     this.windows = [];
     // The messages as they were drawn last, by their ids.
     this.once = new Map();
+    // The messages at which the PM has waved.
+    this.pointed = new Set();
     this.busy = new Set();
     this.composing = false;
     this.missed = false;
@@ -199,7 +213,7 @@ export class ProjectScreen {
     const { element } = this;
     // Apart from the messages, which are drawn anew: it goes on moving.
     this.thinks = element("p", { className: "thinks", role: "status" });
-    this.thinking = element("div", { className: "said", hidden: true }, this.thinks);
+    this.thinking = element("div", { className: "said by-pm", hidden: true }, pmFace(element, "watch"), this.thinks);
     this.said = element("div", { className: "lines" });
     this.log = element("div", { className: "talk", tabIndex: -1 }, this.said, this.thinking);
     this.pm = element("p", { className: "note", role: "status", hidden: true });
@@ -465,9 +479,10 @@ export class ProjectScreen {
     const { items } = this.kept.outbox;
     const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     // One that both have is drawn once. What this phone knows of it is newer.
-    const messages = view.messages.map(message => {
+    const messages = view.messages.map((message, index) => {
       const item = items.find(({ seen }) => seen === message.id);
-      return item ? { item } : message;
+      // The PM shows its face where it begins to speak.
+      return item ? { item } : { ...message, begins: message.pm && !view.messages[index - 1]?.pm };
     });
     messages.push(...items.filter(item => !messages.some(message => message.item === item)).map(item => ({ item })));
     const asks = this.pmAsks(view);
@@ -511,14 +526,18 @@ export class ProjectScreen {
   /// One message with its time, and beside it what became of it.
   drawMessage(message) {
     if (message.item) return this.drawOwn(message.item);
-    const { pm, text, tree, about, at, waits, sent } = message;
+    const { id, pm, begins, text, tree, about, at, waits, sent } = message;
     const { element } = this;
     const time = [timeLabel(at, this.now()), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
     const head = about ? [element("p", { className: "about" }, about)] : [];
     if (pm) {
       // Plain words come without a tree, and an earlier gwt sends none at all.
       const said = this.block(...renderMarkdownTree(tree?.length ? tree : treeOf(text), this.maker()));
-      return element("div", { className: "said" }, ...head, said, ...this.when(at, time));
+      // Told once: a message is drawn anew when its time reads otherwise.
+      const isNew = this.now() - new Date(at) < NEW_MS && !this.pointed.has(id);
+      if (isNew) this.pointed.add(id);
+      const face = begins ? [pmFace(element, "still", isNew), element("p", { className: "about pm-name" }, this.view.pm.name ?? "PM")] : [];
+      return element("div", { className: "said by-pm" }, ...face, ...head, said, ...this.when(at, time));
     }
     const { text: words, files, places } = withoutFiles(text) ?? { text, files: [], places: [] };
     // An earlier gwt only sends what the PM read, or what waits for it.
@@ -800,7 +819,7 @@ export class ProjectScreen {
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
     const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
-    const body = [element("h2", {}, ...this.written(question)), element("small", {}, about)];
+    const body = [element("div", { className: "asked" }, pmFace(element, "question"), element("div", {}, element("h2", {}, ...this.written(question)), element("small", {}, about)))];
     if (why) body.push(element("p", {}, ...this.written(why)));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
     if (onComputer) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
