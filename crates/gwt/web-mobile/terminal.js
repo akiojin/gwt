@@ -231,7 +231,8 @@ export class TerminalScreen {
     // It is asked for once the computer is there again.
     if (!isThere && this.waitsToFit) this.kept.fits = true;
     this.waitsToFit = false;
-    for (const { id, line } of back) {
+    // The last one first, as each goes before what stands there.
+    for (const { id, line } of back.reverse()) {
       if (!line) continue;
       const words = [line, this.kept.lines.get(id)].filter(Boolean).join("\n");
       this.kept.lines.set(id, words);

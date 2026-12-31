@@ -361,9 +361,11 @@ test("a page that is looked at again asks whether its computer still answers", a
   // A browser that needs long to say what came: that is no answer yet.
   const { getStats } = peer;
   answer = () => {};
-  let asked = 0;
-  peer.getStats = async () => (await new Promise(resolve => setTimeout(resolve, ++asked === 2 ? 400 : 0)), getStats());
-  assert.equal(await connection.isThere(600), false);
+  for (const late of [1, 2]) {
+    let asked = 0;
+    peer.getStats = async () => (await new Promise(resolve => setTimeout(resolve, ++asked === late ? 400 : 0)), getStats());
+    assert.equal(await connection.isThere(600), false);
+  }
   peer.getStats = () => new Promise(() => {});
   assert.equal(await connection.isThere(300), true, "it says nothing at all");
 });

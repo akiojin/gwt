@@ -678,11 +678,13 @@ test("what is typed while the computer is asked for goes to it, or the line come
   learn(true);
   assert.deepEqual([sent, sizes, told], [[["a", "go on\r"], ["a", "\x1b"]], [["a", 45, 30]], 0]);
 
-  write("and then");
-  send();
+  for (const words of ["and", "then"]) {
+    write(words);
+    send();
+  }
   write("more");
   learn(false);
-  assert.deepEqual([sent.length, screen.line.value, told], [2, "and then\nmore", 1]);
+  assert.deepEqual([sent.length, screen.line.value, told], [2, "and\nthen\nmore", 1]);
 
   // The program ended meanwhile, or the person went to another computer.
   send();
@@ -690,11 +692,11 @@ test("what is typed while the computer is asked for goes to it, or the line come
   ended.workspace.tabs[0].workspace.windows[0].status = "stopped";
   screen.receive(ended);
   learn(true);
-  assert.deepEqual([sent.length, screen.line.value, screen.problem.hidden], [2, "and then\nmore", false]);
+  assert.deepEqual([sent.length, screen.line.value, screen.problem.hidden], [2, "and\nthen\nmore", false]);
   screen.receive(project("a"));
   send();
   screen.dispose();
-  assert.deepEqual([sent.length, screen.kept.lines.get("a"), told], [2, "and then\nmore", 1]);
+  assert.deepEqual([sent.length, screen.kept.lines.get("a"), told], [2, "and\nthen\nmore", 1]);
 });
 
 test("a line for a program that ended stays, and the person is told", () => {
