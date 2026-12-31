@@ -27,7 +27,7 @@ import uuid
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence
+from typing import Any, Callable, ContextManager, Dict, Iterable, Iterator, List, Optional, Sequence
 
 
 def emit(payload: dict) -> None:
@@ -5246,15 +5246,79 @@ def _issue_pool_kept_open(db_path: Path) -> Iterator[None]:
     client = None
     pool = _issue_record_pool(db_path)
     if (pool / "chroma.sqlite3").is_file() and not _unknown_issue_pointer_contract(db_path):
-        # An unreadable pool is reported by the step that needs it.
-        with contextlib.suppress(Exception):
-            import chromadb  # type: ignore
+        import chromadb  # type: ignore
+        try:
             client = chromadb.PersistentClient(path=_chroma_store_path(pool))
+        except Exception:
+            # An unreadable pool is reported by the step that needs it. A failed
+            # constructor leaves the path cached; a later repair needs it gone.
+            with contextlib.suppress(Exception):
+                from chromadb.api.shared_system_client import SharedSystemClient
+                SharedSystemClient._release_system(_chroma_store_path(pool))
     try:
         yield
     finally:
         if client is not None:
             _close_chroma_client(client)
+
+
+# While one search holds an Issue generation: its database path, members and
+# verified records.
+_HELD_ISSUE_GENERATION: Optional[Dict[str, Any]] = None
+
+
+@contextlib.contextmanager
+def _issue_generation_held(db_path: Path) -> Iterator[None]:
+    """Serve one search from a single load and a single check of the records.
+
+    Publishing and pruning need the exclusive scope lock. Under the shared one
+    the active members stay, and nothing rewrites a stored record to other
+    content (a repair can only put lost ones back), so a search over both
+    record kinds may reuse what its first step verified.
+    Loading a model takes long; do that before.
+    """
+    global _HELD_ISSUE_GENERATION
+    with acquire_lock(db_path, exclusive=False), _issue_pool_kept_open(db_path):
+        _HELD_ISSUE_GENERATION = {"db_path": db_path}
+        try:
+            yield
+        finally:
+            _HELD_ISSUE_GENERATION = None
+
+
+def _issue_generation_can_be_held(db_path: Path) -> bool:
+    """Whether a pool generation is published and served. Creates nothing."""
+    pointer = _read_active_pointer(db_path) if db_path.is_dir() else None
+    return (pointer is not None and pointer["schema_version"] == 2
+            and not (db_path / "cancel-requested").exists()
+            and not _read_issue_repair(db_path).get("failures", 0)
+            and (_issue_record_pool(db_path) / "chroma.sqlite3").is_file())
+
+
+def _forget_held_issue_records() -> None:
+    """Make the next step of this search verify the records again."""
+    if _HELD_ISSUE_GENERATION is not None:
+        _HELD_ISSUE_GENERATION.pop("members", None)
+
+
+def _scope_read_lock(db_path: Path) -> ContextManager[None]:
+    """The shared scope lock, which a held generation already has."""
+    held = _HELD_ISSUE_GENERATION
+    if held is not None and held["db_path"] == db_path:
+        return contextlib.nullcontext()
+    return acquire_lock(db_path, exclusive=False)
+
+
+def _verified_active_issue_members(
+    db_path: Path, collection, members: Dict[str, str],
+) -> Dict[str, Dict[str, Any]]:
+    """`_verified_issue_members` of the active generation, once per held one."""
+    held = _HELD_ISSUE_GENERATION
+    if held is None or held["db_path"] != db_path:
+        return _verified_issue_members(collection, members)
+    if held.get("members") != members:
+        held.update(records=_verified_issue_members(collection, members), members=members)
+    return held["records"]
 
 
 def _read_issue_membership(generation: Path) -> Dict[str, str]:
@@ -5554,7 +5618,9 @@ def _active_store_document_count(db_path: Path, scope: str) -> Optional[int]:
 
 
 def _replace_staging_generation(staging: Path, generation_dir: Path) -> None:
-    """Wait briefly for native SQLite workers to release a closed store.
+    """Replace a path, waiting briefly on Windows until nobody has it open.
+
+    Also used for a file that readers open without a lock.
 
     Chroma closes its Rust bindings before SQLx's SQLite worker threads have
     necessarily released their files. Windows cannot rename that directory
@@ -9211,7 +9277,7 @@ def _scope_document_count(
         # Acquiring the scope lock creates its directory; a status probe must not.
         if not db_path.is_dir():
             return False, 0
-        with acquire_lock(db_path, exclusive=False):
+        with _scope_read_lock(db_path):
             store = resolve_active_store(db_path)
             if (scope not in ("issues", "specs") or _active_issue_members(db_path) is None):
                 if not (store / "chroma.sqlite3").exists():
@@ -9239,7 +9305,8 @@ def _layered_document_count(
         try:
             unproven = {logical_id: record_id for logical_id, record_id in members.items()
                         if record_id not in proven_issue_ids}
-            verified = _verified_issue_members(collection, unproven)
+            verified = (_verified_issue_members(collection, unproven) if proven_issue_ids
+                        else _verified_active_issue_members(db_path, collection, members))
             if verified_issue_records is not None:
                 verified_issue_records.update(verified)
             if len(verified) != len(unproven) or not _file_members_exist(
@@ -9341,7 +9408,7 @@ def _query_active_layers(
     if members is not None:
         client, collection = _open_chroma_collection(_issue_record_pool(db_path), V2_ISSUES_COLLECTION)
         try:
-            verified = _verified_issue_members(collection, members)
+            verified = _verified_active_issue_members(db_path, collection, members)
             if len(verified) != len(members):
                 raise ValueError("missing Issue generation member")
             kind = "spec" if scope == "specs" else "issue"
@@ -11424,7 +11491,7 @@ def _search_scope_collection(
 ) -> Dict[str, Any]:
     """Query one verified scope store (no health gating, no auto-build)."""
     db_path = resolve_db_path(repo_hash, worktree_hash, scope, db_root=db_root)
-    with acquire_lock(db_path, exclusive=False):
+    with _scope_read_lock(db_path):
         fetch_n = _search_fetch_count(scope, n_results, match_mode)
         items, _ = _query_active_layers(
             db_path, scope, query, fetch_n, query_embedding=query_embedding,
@@ -11462,6 +11529,7 @@ def _search_failed_payload(
 
 
 def _action_search_multi_v2_pinned(
+    held: contextlib.ExitStack,
     repo_hash: str,
     worktree_hash: Optional[str],
     project_root: Optional[str],
@@ -11592,6 +11660,38 @@ def _action_search_multi_v2_pinned(
     scope_results: Dict[str, Any] = {}
     stale_scopes: List[str] = []
     query_embedding: Optional[List[float]] = None
+
+    def encode_query() -> List[float]:
+        if pinned_file_view is not None:
+            return timed(
+                "query_encode",
+                lambda: _encode_file_index_v2_query(pinned_file_view, query),
+            )
+        return timed(
+            "query_encode",
+            lambda: E5EmbeddingFunction().embed_query([query])[0],
+        )
+
+    def encoding_failed(error: Exception) -> Dict[str, Any]:
+        return finish(_search_failed_payload(
+            [candidate for candidate in scopes if candidate in valid_scopes],
+            "query embedding",
+            error,
+        ))
+
+    encoding_error: Optional[Exception] = None
+    issues_path = resolve_db_path(repo_hash, None, "issues", db_root=db_root)
+    if (any(scope in {"issues", "specs"} for scope in scopes)
+            and _issue_generation_can_be_held(issues_path)):
+        try:
+            query_embedding = encode_query()
+        except Exception as error:
+            # Scopes that no query can reach still report their own state.
+            encoding_error = error
+        else:
+            # Not held, every step works as it would alone and reports its own scope.
+            with contextlib.suppress(Exception):
+                timed("index_read", lambda: held.enter_context(_issue_generation_held(issues_path)))
     for scope in scopes:
         scope_worktree = worktree_hash if scope in WORKTREE_SCOPED else None
         is_v2_file_scope = (
@@ -11618,26 +11718,12 @@ def _action_search_multi_v2_pinned(
             }
             continue
         if query_embedding is None:
+            if encoding_error is not None:
+                return encoding_failed(encoding_error)
             try:
-                if pinned_file_view is not None:
-                    query_embedding = timed(
-                        "query_encode",
-                        lambda: _encode_file_index_v2_query(pinned_file_view, query),
-                    )
-                else:
-                    query_embedding = timed(
-                        "query_encode",
-                        lambda: E5EmbeddingFunction().embed_query([query])[0],
-                    )
+                query_embedding = encode_query()
             except Exception as error:
-                affected_scopes = [
-                    candidate for candidate in scopes if candidate in valid_scopes
-                ]
-                return finish(_search_failed_payload(
-                    affected_scopes,
-                    "query embedding",
-                    error,
-                ))
+                return encoding_failed(error)
         try:
             if is_v2_file_scope:
                 if pinned_file_view is not None:
@@ -11688,6 +11774,7 @@ def _action_search_multi_v2_pinned(
             # unsupported embedding scalar type) do not prove the verified
             # store is corrupt. Re-check the same canonical health source used
             # by status; only an actually missing/corrupt store enters repair.
+            _forget_held_issue_records()
             try:
                 current_state, current_health = timed(
                     "index_read",
@@ -11744,34 +11831,21 @@ def action_search_multi_v2(
     file_index_protocol: str = "legacy",
 ) -> Dict[str, Any]:
     has_v2_file_scope = any(scope in {"files", "files-docs"} for scope in scopes)
-    if file_index_protocol == "v2" and has_v2_file_scope and worktree_hash:
-        with _file_index_v2_reader_pin_if_present(
+    with contextlib.ExitStack() as held:
+        if file_index_protocol == "v2" and has_v2_file_scope and worktree_hash:
+            held.enter_context(_file_index_v2_reader_pin_if_present(repo_hash, worktree_hash, db_root))
+        return _action_search_multi_v2_pinned(
+            held,
             repo_hash,
             worktree_hash,
+            project_root,
+            query,
+            n_results,
+            scopes,
             db_root,
-        ):
-            return _action_search_multi_v2_pinned(
-                repo_hash,
-                worktree_hash,
-                project_root,
-                query,
-                n_results,
-                scopes,
-                db_root,
-                match_mode,
-                file_index_protocol,
-            )
-    return _action_search_multi_v2_pinned(
-        repo_hash,
-        worktree_hash,
-        project_root,
-        query,
-        n_results,
-        scopes,
-        db_root,
-        match_mode,
-        file_index_protocol,
-    )
+            match_mode,
+            file_index_protocol,
+        )
 
 
 # ---------------------------------------------------------------------
