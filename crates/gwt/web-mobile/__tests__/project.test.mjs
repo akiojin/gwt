@@ -403,3 +403,82 @@ test("beside other computers an answer stays with its own, whatever moves meanwh
   second.receive(same);
   assert.equal(press(), false);
 });
+
+const pane = (id, title, status) => ({ id, title, status });
+
+test("only what runs or waits is in the list, and the rest is one line", () => {
+  const { screen } = open();
+  const titles = node => [...node.children].filter(row => row.querySelector(":scope > .task")).map(row => row.querySelector("b").textContent);
+  screen.receive(view({ tasks: [
+    { issue: 1, title: "Waits", state: "waiting", window: null },
+    { issue: 2, title: "Works", state: "running", window: "w2" },
+    { issue: 3, title: "At its limit", state: "paused", window: "w3" },
+    { issue: 4, title: "Given up", state: "paused", window: null },
+    { issue: 5, title: "Failed", state: "error", window: "w5" },
+    { issue: 6, title: "Ended", state: "stopped", window: "w6" },
+    { issue: 7, title: "Rests", state: "idle", window: "w7" },
+  ] }));
+  assert.deepEqual(titles(screen.tasks), ["Waits", "Works", "At its limit"]);
+  const old = screen.tasks.querySelector("details");
+  assert.equal(old.querySelector("summary").textContent, "Not running: 4");
+  assert.deepEqual(titles(old.querySelector("ul")), ["Given up", "Failed", "Ended", "Rests"]);
+  screen.receive(view({ tasks: [{ issue: 6, title: "Ended", state: "stopped", window: "w6" }] }));
+  assert.equal(screen.tasks.querySelector(".none").textContent, "Nothing is running now.");
+  screen.receive(view({ tasks: [] }));
+  assert.equal(screen.tasks.textContent, "Nothing is running now.");
+});
+
+test("the windows of earlier PMs that an earlier gwt sends are no tasks", () => {
+  const { screen } = open();
+  screen.receive(view({ tasks: [
+    { issue: null, title: "pm/resident", state: "running", window: "old1" },
+    { issue: null, title: "Plan the week", state: "running", window: "old2" },
+    { issue: null, title: "A talk", state: "running", window: "w3" },
+    { issue: 9, title: "pm/resident", state: "running", window: "w4" },
+  ] }));
+  screen.sees([pane("old1", "pm/resident", "stopped"), pane("old2", "pm/resident", "stopped"), pane("w3", "Claude Code", "running")]);
+  assert.deepEqual([...screen.tasks.querySelectorAll("b")].map(node => node.textContent), ["A talk", "pm/resident"]);
+});
+
+test("a PM that waits in its terminal says so before anything is sent, and opens it", () => {
+  const opened = [];
+  const { screen, press } = open({ openTerminal: window => opened.push(window) });
+  assert.equal(screen.asks.hidden, true);
+  // A gwt that says it.
+  screen.receive(view({ messages: [], pm_asks: { window: "pm", detail: "Approval needed" } }));
+  assert.equal(screen.asks.hidden, false);
+  assert.match(screen.asks.textContent, /waits for your answer in its terminal.*It says: Approval needed/s);
+  assert.equal(screen.log.textContent, "", "it is not told to write first");
+  press("Open its terminal", screen.asks);
+  assert.equal(opened.at(-1), "pm");
+  assert.equal(screen.panes.terminal.hidden, false);
+  // The same gwt: it does not wait, whatever its window looks like.
+  screen.sees([pane("pm", "pm/resident", "waiting")]);
+  screen.receive(view({ pm_asks: null }));
+  assert.equal(screen.asks.hidden, true);
+  // An earlier gwt.
+  screen.receive(view({ messages: [], tasks: [{ issue: null, title: "pm/resident", state: "waiting", window: "old" }] }));
+  assert.equal(screen.asks.hidden, false);
+  screen.sees([pane("old", "pm/resident", "waiting"), pane("pm", "pm/resident", "running")]);
+  assert.equal(screen.asks.hidden, true, "an earlier PM is not the one that is asked");
+  assert.match(screen.log.textContent, /No messages yet/);
+  screen.sees([pane("pm", "pm/resident", "waiting")]);
+  screen.receive(view({ pm: { state: "limit", until: null } }));
+  assert.equal(screen.asks.hidden, true, "a limit has its own words");
+});
+
+test("an answer stands in the talk with its question", () => {
+  const { screen } = open({ view: view({ messages: [{ id: "answer:1", pm: false, text: "Rename", about: "Which name?", at: at(9) }] }) });
+  assert.equal(screen.log.querySelector(".about").textContent, "Which name?");
+  assert.equal(screen.log.querySelector(".words").textContent, "You: Rename");
+});
+
+test("what an earlier gwt cannot do is said", () => {
+  const { screen } = open();
+  assert.equal(screen.older.hidden, true, "not known yet");
+  screen.offer([]);
+  assert.equal(screen.older.hidden, false);
+  assert.match(screen.older.textContent, /need a newer gwt on your computer/);
+  screen.offer([{ id: "specs", name: "Specs" }]);
+  assert.equal(screen.older.hidden, true);
+});

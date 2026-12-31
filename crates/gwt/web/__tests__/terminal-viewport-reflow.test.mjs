@@ -27,6 +27,10 @@ import {
   decodeTerminalSnapshotBoundary,
   elementHasLayoutBox,
   gateTerminalInputForReadiness,
+  dropTypedEarly,
+  holdTypedEarly,
+  isOneAsciiByte,
+  takeTypedEarly,
   rearmRefreshOnVisible,
   runTerminalActivationSequence,
   viewportEligibleForRefresh,
@@ -2680,6 +2684,37 @@ test("gateTerminalInputForReadiness drops onData firings before the initial-fit 
     gateTerminalInputForReadiness({ runtime: { isReady: false }, data: "\x1b[C" }),
     { forward: false, reason: "runtime-not-ready" },
   );
+});
+
+test("a key typed before the first fit is held on its own terminal, sent once, and ends with it", () => {
+  const ended = { isReady: false }, next = { isReady: false };
+  for (const [runtime, letters] of [[ended, "ls"], [next, "a\r"]]) for (const data of letters) {
+    const gate = gateTerminalInputForReadiness({ runtime, data, typed: true });
+    assert.deepEqual(gate, { forward: false, hold: true, reason: "typed-before-ready" });
+    holdTypedEarly(runtime, data, 100);
+  }
+  // The first never became ready: what was typed there stays there.
+  assert.deepEqual(takeTypedEarly(next, 2_100), ["a", "\r"], "one by one, as a terminal that is ready sends them");
+  assert.deepEqual(takeTypedEarly(next, 2_100), []);
+  assert.deepEqual(takeTypedEarly({ isReady: false }), []);
+  // By now the program may ask something else. All of it goes, never a part.
+  holdTypedEarly(next, "y", 3_000);
+  holdTypedEarly(next, "\r", 4_900);
+  assert.deepEqual(takeTypedEarly(next, 5_001), []);
+  // Keys that only choose would answer a question that nobody has seen yet.
+  for (const data of ["\x1b[B", "\r"]) holdTypedEarly(next, data, 6_000);
+  assert.deepEqual(takeTypedEarly(next, 6_100), []);
+  // A paste is not held. "\r" after it is no answer of its own, nor "a" before it.
+  holdTypedEarly(next, "a", 7_000);
+  dropTypedEarly(next);
+  holdTypedEarly(next, "\r", 7_100);
+  assert.deepEqual(takeTypedEarly(next, 7_200), []);
+  // app.js holds it on that runtime alone, and sends it when it is ready.
+  assert.match(appSource, /if \(gate\.hold\) \{[^}]*if \(wsState === WebSocket\.OPEN\) holdTypedEarly\(current, settled\.data\);\s*else \{\s*dropTypedEarly\(current\);\s*connectionOverlay\.reportInputDropped\(\);\s*\}\s*return;/);
+  // So is what comes from a menu, a list of emoji or dictation. The contaminant is one byte.
+  assert.deepEqual(["\r", "a", "ab", "あ", "🙂"].map(isOneAsciiByte), [true, true, false, false, false]);
+  assert.match(appSource, /if \(commitGate\.pasting\(\) \|\| !isOneAsciiByte\(data\)\) dropTypedEarly\(current\);/);
+  assert.match(appSource, /runtime\.isReady = true;[\s\S]{0,300}const typed = takeTypedEarly\(runtime\);\s*if \(typed\.length && !runtime\.readOnly && !writeInConversation\(windowId, draftOfKeys\(typed\)\)\) \{\s*for \(const data of typed\) send\(\{ kind: "terminal_input", id: windowId, data \}\);/);
 });
 
 test("gateTerminalInputForReadiness forwards onData firings once the runtime is ready", () => {

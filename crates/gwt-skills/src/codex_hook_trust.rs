@@ -798,6 +798,22 @@ pub fn register_codex_project_trust_made_from(
     )
 }
 
+/// Whether the config names `folder` itself as `trusted`.
+pub fn codex_project_is_trusted(folder: &Path, config_path: &Path) -> io::Result<bool> {
+    let root = read_codex_config(config_path)?;
+    let folder = gwt_core::paths::normalize_windows_child_process_path(&fs::canonicalize(folder)?);
+    let folder = folder.to_string_lossy();
+    let answers: Vec<_> = root
+        .get("projects")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| codex_project_keys_equivalent(key, &folder))
+        .map(|(_, project)| project.get("trust_level").and_then(toml::Value::as_str))
+        .collect();
+    Ok(!answers.is_empty() && answers.iter().all(|answer| *answer == Some("trusted")))
+}
+
 /// Remove only the `trusted` value gwt owns for one managed worktree.
 ///
 /// This is deliberately narrower than registration: explicit `untrusted` and
