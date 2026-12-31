@@ -751,6 +751,7 @@ fn clone_project_start_refuses_registered_origin_before_clone_side_effects() {
                 kind: ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             }];
             if registration == "cached_recent" {
                 runtime.remember_recent_project_key(repo, key.clone());

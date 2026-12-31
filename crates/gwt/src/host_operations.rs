@@ -669,6 +669,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SetUpdateChannel",
         "Choose which versions this computer gets in gwt's settings, under General.",
     ),
+    (
+        "SetClosedProjectListed",
+        "Press Take off the list on the closed project on gwt's Home, or Undo to bring it back. Opening the project brings it back too.",
+    ),
     ("SignInPoolAccount", SIGN_IN),
     (
         "StandingInstructions",

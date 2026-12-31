@@ -147,6 +147,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ReapOrphanDaemon { .. } => {
             FrontendUserActionLog::new("reap_orphan_daemon", "project")
         }
+        FrontendEvent::SetClosedProjectListed { listed, .. } => {
+            FrontendUserActionLog::new("set_closed_project_listed", "project")
+                .mode(if *listed { "listed" } else { "off_list" })
+        }
         FrontendEvent::FrontendReady => FrontendUserActionLog::new("frontend_ready", "app"),
         FrontendEvent::RetryWorkspaceStateLoad => {
             FrontendUserActionLog::new("retry_workspace_state_load", "workspace")

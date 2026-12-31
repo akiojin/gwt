@@ -39,6 +39,13 @@ const repositories = new Map(PROJECTS.map((name, i) => [`${OWNER}/${name}`, {
   // What a check answers for a new head: "success", "failure" or "pending".
   checks: "success", protection: true, autoMergeAllowed: true,
 }]));
+// What the repositories held before, in a home of an older gwt.
+for (const [slug, row] of repositories) {
+  const file = path.join(HOME, `github-${slug.split("/")[1]}.json`);
+  if (!fs.existsSync(file)) continue;
+  const { issues, pulls, labels, nextNumber, nextComment, ids } = JSON.parse(fs.readFileSync(file, "utf8"));
+  Object.assign(row, { issues, pulls, nextNumber, nextComment, ids, labels: new Map(labels.map(name => [name, { id: `LA_${name}`, name, color: "ededed", description: "" }])) });
+}
 // Every answer is about one repository at a time, and is made in one go.
 let SLUG, REPO, bare, state;
 function enter(slug) {
