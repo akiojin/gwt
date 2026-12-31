@@ -23,6 +23,9 @@ pub(crate) struct Room {
     pub resets_at: Option<UtcTimestamp>,
 }
 
+/// The series that can have a limit of their own, by the word in their names.
+pub(crate) const SERIES_WITH_A_LIMIT: [&str; 3] = ["fable", "opus", "sonnet"];
+
 /// The series that has a weekly limit of its own, by the word in its name.
 fn applies_to(kind: WindowKind, model: &str) -> bool {
     match kind {

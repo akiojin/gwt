@@ -693,6 +693,9 @@ impl AppRuntime {
             return Vec::new();
         }
         let project_root = tab.project_root.clone();
+        if let Some(state) = self.project_state_for_root_mut(&project_root) {
+            state.pm_start_waits_until = None;
+        }
         if !matches!(
             trigger,
             PmEnsureTrigger::Restart(_)
@@ -813,10 +816,7 @@ impl AppRuntime {
         if trigger == PmEnsureTrigger::Automatic && !prefs.settings.auto_start {
             if let Some(deadline) = self
                 .project_state_for_root_mut(&project_root)
-                .and_then(|state| {
-                    state.pm_start_waits_until = None;
-                    state.startup_pm_wait_until.as_mut()
-                })
+                .and_then(|state| state.startup_pm_wait_until.as_mut())
             {
                 *deadline = std::time::Instant::now();
                 self.queue_gui_slice_continue();
@@ -881,7 +881,6 @@ impl AppRuntime {
         }
         if let Some(state) = self.project_state_for_root_mut(&project_root) {
             state.pm_fallback_restarts.deferred_source = None;
-            state.pm_start_waits_until = None;
         }
         Self::clear_pm_start_block(&project_root);
         let mut events = Vec::new();
@@ -940,23 +939,36 @@ impl AppRuntime {
         use pm_registry::ProjectManagerStart;
         match self.pm_start_now(project_root, prefs) {
             ProjectManagerStart::Now => None,
-            ProjectManagerStart::Elsewhere => self.move_pm_off_its_limit(project_root),
+            ProjectManagerStart::Elsewhere => {
+                // The window it had before gwt closed goes with the move.
+                let left = self.pm_window_left_open(tab_id, prefs);
+                if let (Some(window), Some(state)) =
+                    (&left, self.project_state_for_root_mut(project_root))
+                {
+                    state.failed_pm_windows.insert(window.clone());
+                }
+                let moved = self.move_pm_off_its_limit(project_root);
+                if let (None, Some(window), Some(state)) =
+                    (&moved, &left, self.project_state_for_root_mut(project_root))
+                {
+                    state.failed_pm_windows.remove(window);
+                }
+                moved
+            }
             // Nobody comes back to a PM that gwt does not start by itself.
             ProjectManagerStart::WaitsUntil(_) if !prefs.settings.auto_start => None,
             ProjectManagerStart::WaitsUntil(until) => {
                 let state = self.project_state_for_root_mut(project_root)?;
-                let is_new = state.pm_start_waits_until.replace(until).is_none();
+                state.pm_start_waits_until = Some(until);
                 // What the startup holds back for the PM does not wait for this.
                 if let Some(deadline) = state.startup_pm_wait_until.as_mut() {
                     *deadline = Instant::now();
                 }
-                if is_new {
-                    tracing::info!(
-                        project_root = %project_root.display(),
-                        until = %until.to_rfc3339(),
-                        "every account the Project Manager can use is at its usage limit; it starts when one is back"
-                    );
-                }
+                tracing::info!(
+                    project_root = %project_root.display(),
+                    until = %until.to_rfc3339(),
+                    "every account the Project Manager can use is at its usage limit; it starts when one is back"
+                );
                 if !self
                     .pending_pm_launch_retry_tabs
                     .iter()
@@ -970,15 +982,51 @@ impl AppRuntime {
         }
     }
 
+    fn pm_window_left_open(&self, tab_id: &str, prefs: &pm_registry::PmPrefs) -> Option<String> {
+        let session = &prefs.registration.as_ref()?.session_id;
+        self.project_window_of_session(self.project_key_for_tab(tab_id)?, session)
+    }
+
+    /// launch-resolver FR-039: a restore goes on with a Session just where it
+    /// was. Where that is known to be used up, the start of the Project Manager
+    /// comes instead, which looks for room first.
+    pub(super) fn pm_restore_is_left_to_its_start(
+        &mut self,
+        tab_id: &str,
+        session: &gwt_agent::Session,
+    ) -> bool {
+        let Some(root) = self.tab(tab_id).map(|tab| tab.project_root.clone()) else {
+            return false;
+        };
+        let prefs = pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root));
+        let is_its_own = |prefs: &pm_registry::PmPrefs| {
+            prefs.settings.auto_start
+                && prefs
+                    .registration
+                    .as_ref()
+                    .is_some_and(|registration| registration.session_id == session.id)
+        };
+        let Some(prefs) = prefs.ok().filter(is_its_own) else {
+            return false;
+        };
+        if self.pm_start_now(&root, &prefs) == pm_registry::ProjectManagerStart::Now {
+            return false;
+        }
+        if !self.pending_startup_pm_tabs.iter().any(|tab| tab == tab_id) {
+            self.pending_startup_pm_tabs.push(tab_id.to_owned());
+            self.queue_gui_slice_continue();
+        }
+        true
+    }
+
     fn pm_start_now(
         &self,
         project_root: &Path,
         prefs: &pm_registry::PmPrefs,
     ) -> pm_registry::ProjectManagerStart {
-        let conversation = prefs
-            .registration
-            .as_ref()
-            .and_then(|registration| Self::pm_runs_on(&self.sessions_dir, &registration.session_id));
+        let conversation = prefs.registration.as_ref().and_then(|registration| {
+            Self::pm_runs_on(&self.sessions_dir, &registration.session_id)
+        });
         pm_registry::project_manager_start(
             project_root,
             &prefs.settings.launch_profile_or_default().agent_id,
@@ -990,9 +1038,14 @@ impl AppRuntime {
     /// account is at its limit.
     pub(super) fn pm_start_waits(&self, project_root: &Path) -> Option<gwt::pm_limit::PmLimit> {
         let state = self.project_state_for_root(project_root)?;
+        let is_live = || {
+            self.pm_session_for_root(project_root)
+                .and_then(|session| self.live_pm_window_id(session))
+                .is_some()
+        };
         let returns_at = state
             .pm_start_waits_until
-            .filter(|_| !self.starts_a_pm(state));
+            .filter(|_| !self.starts_a_pm(state) && !is_live());
         returns_at.map(|at| gwt::pm_limit::PmLimit {
             returns_at: Some(at),
         })

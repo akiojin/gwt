@@ -450,7 +450,9 @@ pub fn project_manager_start(
     saved: &str,
     conversation: Option<&ProjectManagerRuns>,
 ) -> ProjectManagerStart {
-    let Some((_, places)) = places_of_project(project_root, saved, conversation) else {
+    // The queue holds a whole tool. Only what an account says of itself keeps a
+    // Project Manager from being tried there.
+    let Some((_, places)) = places_of_project(project_root, saved, conversation, false) else {
         return ProjectManagerStart::Now;
     };
     start_among(&places, conversation)
@@ -485,6 +487,7 @@ fn places_of_project(
     project_root: &Path,
     saved: &str,
     running: Option<&ProjectManagerRuns>,
+    with_holds: bool,
 ) -> Option<(
     crate::execution_environments::Store,
     Vec<ProjectManagerPlace>,
@@ -493,7 +496,9 @@ fn places_of_project(
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
             .unwrap_or_default();
-    let holds = prefs.holds_by_account(&store);
+    let holds = with_holds
+        .then(|| prefs.holds_by_account(&store))
+        .unwrap_or_default();
     let store = store.used_by(&prefs);
     let mut places = project_manager_places(&store, saved, &holds);
     leave_out_missing_tools(&mut places, running, tool_is_here);
@@ -505,7 +510,7 @@ fn project_manager_choice(
     saved: &str,
     running: Option<&ProjectManagerRuns>,
 ) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
-    let (store, mut places) = places_of_project(project_root, saved, running)?;
+    let (store, mut places) = places_of_project(project_root, saved, running, true)?;
     // A new start leaves out a sign-in its maker refused (scheduler FR-103), but
     // only for one that is there: alone it says best what is wrong.
     let mut refused: Option<ProjectManagerPlace> = None;

@@ -340,11 +340,7 @@ impl AppRuntime {
 
     /// The window of a PM on its way to another account. It has its next session
     /// already, and the agent of that session is not known yet.
-    fn pm_window_between_accounts(
-        &self,
-        tab: &ProjectTabRuntime,
-        session: &str,
-    ) -> Option<String> {
+    fn pm_window_between_accounts(&self, tab: &ProjectTabRuntime, session: &str) -> Option<String> {
         let window = self.project_window_of_session(self.project_key_for_tab(&tab.id)?, session)?;
         self.pm_waits_to_resume(&window).then_some(window)
     }

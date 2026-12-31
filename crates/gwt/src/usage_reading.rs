@@ -54,9 +54,9 @@ pub(crate) fn accounts() -> Arc<Vec<ProviderUsage>> {
 /// An account that was refused a moment ago is in no poll yet.
 fn add_limits(rows: &mut Vec<ProviderUsage>, limits: Vec<AccountLimit>) {
     for limit in limits {
-        let known = rows.iter_mut().find(|row| {
-            row.provider == limit.provider && row.pool_account() == limit.account_id
-        });
+        let known = rows
+            .iter_mut()
+            .find(|row| row.provider == limit.provider && row.pool_account() == limit.account_id);
         match known {
             Some(row) => row.last_limit = Some(limit.observation),
             None => rows.push(ProviderUsage {
@@ -200,7 +200,12 @@ fn room_of_account(row: &ProviderUsage, model: &str, now: UtcTimestamp) -> Optio
     // Tools that publish no numbers still say on their screen when a limit is
     // hit and when it ends.
     let hit = || {
-        let resets_at = row.last_limit.as_ref()?.resets_at?;
+        let limit = row.last_limit.as_ref()?;
+        let is_of_another = limit
+            .series
+            .as_ref()
+            .is_some_and(|series| !model.to_ascii_lowercase().contains(series));
+        let resets_at = limit.resets_at.filter(|_| !is_of_another)?;
         (resets_at.signed_duration_since(now).whole_seconds() > 0).then_some(Room {
             left: 0.0,
             resets_at: Some(resets_at),
@@ -230,6 +235,7 @@ mod tests {
             observation: LimitObservation {
                 detected_at: now(),
                 resets_at: Some(at("2026-12-25T02:00:00Z")),
+                series: None,
             },
         };
         let mut rows = vec![ProviderUsage {
@@ -245,6 +251,16 @@ mod tests {
         assert_eq!([left("seen"), left("new")], [Some(0.0); 2]);
         assert_eq!(left("open"), Some(90.0), "its numbers say more");
         assert_eq!(left("other"), None);
+
+        // Fable is used up, and the other series of the account go on.
+        let mut of_fable = limit("claude");
+        of_fable.provider = UsageProvider::ClaudeCode;
+        of_fable.observation.series = Some("fable".into());
+        let mut rows = Vec::new();
+        add_limits(&mut rows, vec![of_fable]);
+        let left = |model| room_of(&rows, "claude", "claude", model, now()).map(|room| room.left);
+        assert_eq!(left("claude-fable-5-2"), Some(0.0));
+        assert_eq!(left("claude-opus-5-6"), None);
     }
 
     fn row(account: &str, used: f32) -> ProviderUsage {
@@ -309,6 +325,7 @@ mod tests {
             row.last_limit = Some(LimitObservation {
                 detected_at: now(),
                 resets_at: Some(at(reset)),
+                series: None,
             });
             room_of_account(&row, "any", now()).map(|room| room.left)
         };
