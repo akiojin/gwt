@@ -117,7 +117,7 @@ pub(crate) fn current_hook_context(
     let child_pid = runtime.child_pid.filter(|p| *p > 0).ok_or(Missing)?;
     let child_started_at = runtime.child_started_at.ok_or(Missing)?;
     if runtime.execution_identity.as_ref() != Some(&identity)
-        || crate::process::host_process_start_time(host_pid) != Some(host_started_at)
+        || !owner_runs_or_is_replaced(host_pid, host_started_at, id.as_str(), child_pid)
         || crate::process::host_process_start_time(child_pid) != Some(child_started_at)
         || !crate::process::is_runtime_descendant_of(std::process::id(), child_pid)
     {
@@ -134,6 +134,20 @@ pub(crate) fn current_hook_context(
         },
         runtime,
     ))
+}
+
+/// The recorded owner runs, or its agent sits in a seat host and waits for the
+/// next one (seat-host FR-036). A turn that ends in between is recorded where
+/// that owner finds it. Once it took the agent over, the record has moved, and
+/// nothing at the old place is current any more.
+fn owner_runs_or_is_replaced(
+    host_pid: u32,
+    host_started_at: u64,
+    session_id: &str,
+    child_pid: u32,
+) -> bool {
+    crate::process::host_process_start_time(host_pid) == Some(host_started_at)
+        || crate::seat_host::holds_agent(session_id, child_pid)
 }
 
 /// The JSON shape the Branches tab polls from `$GWT_SESSION_RUNTIME_PATH`.
@@ -438,9 +452,14 @@ fn physical_hook_completion_context(path: &Path) -> Option<NativeHookCompletionC
         child_pid: runtime.child_pid.filter(|pid| *pid > 0)?,
         child_started_at: runtime.child_started_at?,
     };
-    if crate::process::host_process_start_time(host_pid) != Some(context.host_started_at)
-        || crate::process::host_process_start_time(context.child_pid)
-            != Some(context.child_started_at)
+    let session_id = path.file_stem()?.to_str()?;
+    if !owner_runs_or_is_replaced(
+        host_pid,
+        context.host_started_at,
+        session_id,
+        context.child_pid,
+    ) || crate::process::host_process_start_time(context.child_pid)
+        != Some(context.child_started_at)
         || (context.child_pid != std::process::id()
             && !crate::process::is_descendant_of(std::process::id(), context.child_pid)
                 .unwrap_or(false))
@@ -2405,6 +2424,41 @@ mod tests {
             capture_hook_completion(&worktree).is_none(),
             "a foreign process-start identity cannot publish completion"
         );
+        // Its owner is gone, but it sits in a seat host and gets another one.
+        let seat = |session_id: &str, child_pid: u32| {
+            let dir = gwt_core::paths::gwt_seats_dir().join("seat");
+            std::fs::create_dir_all(&dir).unwrap();
+            let record = gwt_terminal::seat_host::SeatRecord {
+                protocol: 1,
+                version: "test".into(),
+                seat_id: "seat".into(),
+                socket: dir.join("socket"),
+                token: "test".into(),
+                host_pid: 1,
+                child_pid,
+                started_at_ms: 1,
+                labels: [("session_id".to_string(), session_id.to_string())].into(),
+            };
+            let file = dir.join(gwt_terminal::seat_host::SeatRecord::FILE_NAME);
+            std::fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+            file
+        };
+        for (session_id, child_pid) in [("another", pid), (session.id.as_str(), pid + 1)] {
+            seat(session_id, child_pid);
+            assert!(
+                capture_hook_completion(&worktree).is_none(),
+                "another agent sits there"
+            );
+        }
+        let file = seat(&session.id, pid);
+        let stop = begin_hook_event(&worktree, "Stop", "{}").unwrap();
+        handle_with_input_owned("Stop", "{}", Some(&stop)).unwrap();
+        assert!(stop.runtime_was_published(), "the next owner hears of it");
+        stop.record(gwt_agent::session::HookCompletionOutcome::Normal);
+        let ended = SessionRuntimeState::load(&path).unwrap();
+        assert_eq!(ended.status, AgentStatus::Idle);
+        assert!(ended.last_completed_hook_event_at.is_some());
+        std::fs::remove_file(file).unwrap();
         runtime.host_started_at = Some(started_at);
         runtime.save(&path).unwrap();
         let revoked = capture_hook_completion(&worktree).unwrap();
