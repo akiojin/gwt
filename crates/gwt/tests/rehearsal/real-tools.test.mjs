@@ -18,10 +18,11 @@ import { lines, open, sleep } from "./rig.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TOOLS = { claude: process.env.GWT_REAL_CLAUDE, codex: process.env.GWT_REAL_CODEX };
+const WALKS = [["claude", "claude"], ["codex", "codex"], ["codex, whose terminal told no colors in time", "codex", true]];
 const LOOK = JSON.parse(readFileSync(join(here, "../looks/texts.json"), "utf8"));
 const RICH = "It is ready to look at: [the page](https://example.com/settings).\n\n- first\n- second\n\n| Task | State |\n| --- | --- |\n| #2 | merged |\n\n```sh\nnpm test\n```";
 
-async function walk(tool, body) {
+async function walk(name, tool, noColors, body) {
   // Codex keeps its helpers out of /tmp.
   const home = mkdtempSync("/var/tmp/gwt-rehearsal-"), at = name => join(home, name), passed = [];
   const model = spawn(process.execPath, [join(here, "model.mjs"), home], { stdio: "inherit" });
@@ -33,7 +34,7 @@ async function walk(tool, body) {
   const script = (name, body) => writeFileSync(at(`bin/${name}`), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   // Who is signed in is the one thing that the real ones can't say here.
   script("claude", `export ANTHROPIC_BASE_URL='${url}' CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 IS_SANDBOX=1\n[ "$1" = auth ] && exec '${process.execPath}' '${at("parts/claude.cjs")}' "$@"\nexec '${TOOLS.claude}' "$@"`);
-  script("codex", `[ "$1" = login ] && { echo "Logged in using ChatGPT"; exit 0; }\nexec '${TOOLS.codex}' "$@"`);
+  script("codex", `[ "$1" = login ] && { echo "Logged in using ChatGPT"; exit 0; }\n${noColors ? `[ -t 0 ] && [ -t 1 ] && [ "$1" != --version ] && exec python3 '${at("parts/no-colors.py")}' '${TOOLS.codex}' "$@"\n` : ""}exec '${TOOLS.codex}' "$@"`);
   const step = async (name, work) => { const from = Date.now(), value = await work(); passed.push(`${name} (${((Date.now() - from) / 1000).toFixed(1)}s)`); return value; };
   Object.assign(rig, {
     model: rule => writeFileSync(at("model.json"), JSON.stringify(rule)),
@@ -76,9 +77,9 @@ async function walk(tool, body) {
       await rig.until("the PM rests", () => rig.latest("terminal_status", key)?.status === "idle", 60_000);
     });
     await body(rig, step);
-    console.log([tool, ...passed].join("\n  "));
+    console.log([name, ...passed].join("\n  "));
   } catch (error) {
-    console.log([`${tool}: STOPPED: ${error.message}`, ...passed, `kept in ${home}`, "--- what the model was asked", ...lines(at("model.jsonl")).slice(-8).map(row => `${row.at} ${JSON.stringify(row.words.slice(0, 100))}`),
+    console.log([`${name}: STOPPED: ${error.message}`, ...passed, `kept in ${home}`, "--- what the model was asked", ...lines(at("model.jsonl")).slice(-8).map(row => `${row.at} ${JSON.stringify(row.words.slice(0, 100))}`),
       "--- what gwt said of the terminal", ...rig.messages.filter(said => ["terminal_status", "pane_send_result"].includes(said.kind)).slice(-8).map(said => JSON.stringify(said).slice(0, 300))].join("\n"));
     writeFileSync(at("messages.jsonl"), rig.messages.map(said => JSON.stringify(said)).join("\n"));
     throw error;
@@ -86,12 +87,12 @@ async function walk(tool, body) {
   rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
 }
 
-describe("the person and the PM, with the real tools", { concurrency: 2, timeout: 450_000 }, () => {
-  for (const tool of Object.keys(TOOLS)) test(tool, { skip: !TOOLS[tool] && "GWT_REAL_CLAUDE and GWT_REAL_CODEX name the tools" }, () => walk(tool, async (rig, step) => {
-    for (const [name, words] of Object.entries(LOOK)) await step(`a text (${name}) gets there, and its answer comes back`, async () => {
-      rig.model({ answers: [[words.slice(-30), `Read: ${name}`]] });
+describe("the person and the PM, with the real tools", { concurrency: 3, timeout: 450_000 }, () => {
+  for (const [name, tool, noColors] of WALKS) test(name, { skip: !TOOLS[tool] && "GWT_REAL_CLAUDE and GWT_REAL_CODEX name the tools" }, () => walk(name, tool, noColors, async (rig, step) => {
+    for (const [kind, words] of Object.entries(LOOK)) await step(`a text (${kind}) gets there, and its answer comes back`, async () => {
+      rig.model({ answers: [[words.slice(-30), `Read: ${kind}`]] });
       await rig.says(words);
-      await rig.gets(words, `Read: ${name}`);
+      await rig.gets(words, `Read: ${kind}`);
     });
     await step("two short ones while it works get there too", async () => {
       rig.model({ wait: 8 });
@@ -109,6 +110,20 @@ describe("the person and the PM, with the real tools", { concurrency: 2, timeout
       await rig.until("the last is answered", async () => (await rig.chat()).some(row => row.role === "assistant" && row.text === "Read: the last"), 60_000, 500);
       const chat = await rig.until("both are in the chat", async () => { const chat = await rig.chat(); return ["急ぎです", "And this"].every(words => chat.some(row => row.role === "user" && row.text.includes(words))) && chat; }, 30_000, 500);
       for (const words of ["急ぎです", "And this"]) assert.equal(chat.filter(row => row.role === "user").map(row => row.text).join("\n").split(words).length - 1, 1, `${words} was typed once`);
+    });
+    // On a PC words can stand there that a person has not sent. Once nothing but
+    // these could be sent from a phone any more, whatever it was.
+    await step("a draft in the PM's terminal keeps nothing back once it is cleared", async () => {
+      const terminal = await rig.until("the PM rests", () => { const now = rig.latest("terminal_status", rig.key); return now.status === "idle" && now; }, 30_000);
+      const type = data => rig.sendPage({ kind: "terminal_input", id: terminal.id, data });
+      type("A draft"); await sleep(1000);
+      const sent = await rig.tell("Behind it");
+      if (sent.ok) await rig.until("the PM reads it", () => rig.asked("Behind it").length, 30_000);
+      else { await sleep(1000); assert.equal(rig.asked("Behind it").length, 0, "refused, so the PM must not get it"); }
+      type("\x15"); await sleep(1000);
+      rig.model({ answers: [["Next one", "Read: next"]] });
+      await rig.says("Next one");
+      await rig.gets("Next one", "Read: next");
     });
     await step("a link, a list, a table and code come back as what they are", async () => {
       rig.model({ answers: [["Show me", RICH]] });
