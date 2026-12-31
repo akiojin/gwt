@@ -1712,8 +1712,8 @@ pub(crate) fn folder_before_the_layout_changed(common_dir: &Path) -> Option<Path
 /// agent-management FR-258, FR-259: tell Claude Code, in the file it reads, what
 /// need not be asked: the Project Manager's own folder (`made_by_gwt`), or the
 /// place of a repository that was trusted before gwt changed its layout. A file
-/// that is not there yet is left to Claude Code, and an answer that is there
-/// stays.
+/// that is not there yet is left to Claude Code, and an answer about a
+/// repository stays.
 pub(crate) fn tell_claude_what_is_trusted(
     path: &Path,
     folder: &Path,
@@ -1730,9 +1730,14 @@ pub(crate) fn tell_claude_what_is_trusted(
             return Ok(None);
         };
         let told = if made_by_gwt {
+            // Here `false` is only "not accepted yet": older versions wrote it
+            // before they asked, and a No is never saved.
             let folder = dunce::canonicalize(folder)?;
-            answer_for(before["projects"].as_object(), &folder).is_none()
-                && claude_key(&folder).is_some_and(|key| write_trust(&mut state, key))
+            match answer_for(before["projects"].as_object(), &folder) {
+                Some((_, true)) => false,
+                Some((key, false)) => write_trust(&mut state, key.clone()),
+                None => claude_key(&folder).is_some_and(|key| write_trust(&mut state, key)),
+            }
         } else {
             trust_what_was_trusted_before(&before, &mut state, folder)
         };
@@ -2223,7 +2228,8 @@ mod tests {
 
         said["projects"][&key] = serde_json::json!({"hasTrustDialogAccepted": false});
         fs::write(&file, said.to_string()).unwrap();
-        assert!(!tell().unwrap(), "an answer that is there stays");
+        assert!(tell().unwrap(), "asked before, and never accepted");
+        said["projects"][&key] = serde_json::json!({"hasTrustDialogAccepted": true});
         assert_eq!(read_json(&file), Some(said.clone()));
 
         // Another Claude Code is writing: its change is kept, and so is ours.
