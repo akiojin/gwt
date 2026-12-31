@@ -890,15 +890,21 @@ impl AppRuntime {
                 } else {
                     Vec::new()
                 };
-                // Only these say that nothing was written. After any other the
-                // PM may still read it.
+                // Only these say that no Enter was pressed for it. After any other
+                // the PM may still read it.
                 if let super::RemoteRuntimeCommandKind::Input {
                     reply_client: Some(client_id),
                     request_id: Some(request),
                 } = &kind
                 {
                     use gwt::project_runtime::events::{QUESTION_CAME_UP, QUESTION_ON_SCREEN};
-                    if ![QUESTION_ON_SCREEN, QUESTION_CAME_UP].contains(&error.as_str()) {
+                    use gwt_terminal::submit::{ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT};
+                    let is_held_back = [QUESTION_ON_SCREEN, QUESTION_CAME_UP]
+                        .contains(&error.as_str())
+                        || [ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT]
+                            .iter()
+                            .any(|why| error.contains(why));
+                    if !is_held_back {
                         self.with_pm_words(|words| words.lose_track(client_id, *request));
                     }
                 }

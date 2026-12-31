@@ -67,7 +67,8 @@ pub(crate) enum LeftBehind {
     /// It goes first, with this many keys.
     Other(usize),
     /// A wake of gwt that has more lines than its room, so gwt does not take it
-    /// away. It is for the agent, and goes first with Enter.
+    /// away, or a text whose Enter was lost. It is for the agent, and goes first
+    /// with Enter.
     Wake,
     /// Something else stands there with it.
     Mixed,
@@ -81,7 +82,7 @@ const WAKE_MARK: &str = " [gwt-delivery:";
 pub(crate) const A_WAKE_WENT_FIRST: &str = "An earlier wake of gwt was still in the agent's input line. gwt sent that one now, and the next one waits.";
 
 /// Why gwt types nothing behind words that wait in the input line.
-pub(crate) const WORDS_WAIT: &str = "The agent's input line holds text that was not sent, so gwt sent nothing and waits. Send or clear the text in its terminal: Enter sends it, and Ctrl+U or Ctrl+C clears it.";
+pub const WORDS_WAIT: &str = "The agent's input line holds text that was not sent, so gwt sent nothing and waits. Send or clear the text in its terminal: Enter sends it, and Ctrl+U or Ctrl+C clears it.";
 
 fn is_wake(text: &str) -> bool {
     text.trim_end().ends_with(']') && text.contains(WAKE_MARK)
@@ -114,7 +115,7 @@ impl TypedText {
             LeftBehind::Nothing
         } else if wrote || !waits || !(self.alone || is_end) {
             LeftBehind::Mixed
-        } else if self.whole == Self::new(next).whole {
+        } else if self.is_same(next) {
             LeftBehind::Same
         } else if !self.alone && self.is_wake {
             LeftBehind::Wake
@@ -137,6 +138,18 @@ impl TypedText {
     /// Whether the input line holds this text and nothing else.
     pub(crate) fn is_all_of(&self, words: &str) -> bool {
         !self.text.is_empty() && self.text == shape(words)
+    }
+
+    /// The same, or the mark of it as a long paste, or the end of a long text.
+    pub(crate) fn is_shown_by(&self, words: &str) -> bool {
+        let words = drawn(words);
+        let is_end =
+            || words.chars().count() >= TAIL && drawn(&self.whole).ends_with(words.as_str());
+        !self.text.is_empty() && (self.is_shown_as(&words) || is_end())
+    }
+
+    pub(crate) fn is_same(&self, next: &[u8]) -> bool {
+        self.whole == Self::new(next).whole
     }
 
     /// Whether the text left the input line, so that no later screen matters.
@@ -479,6 +492,92 @@ fn words_from(screen: &vt100::Screen, top: u16) -> Option<String> {
             .filter(|_| is_shell)
             .map_or(words.clone(), Into::into),
     )
+}
+
+/// What stands in the input line before its cursor: words that somebody typed
+/// and did not send. The hint of a tool stands behind it, however it is drawn.
+/// Nothing where the cursor is in no input line. A tool can draw its own.
+pub(crate) fn words_before_cursor(screen: &vt100::Screen) -> Option<String> {
+    let (row, col) = screen.cursor_position();
+    let has_cursor =
+        !screen.hide_cursor() || screen.cell(row, col).is_some_and(vt100::Cell::inverse);
+    let (height, width) = screen.size();
+    let is_word = |cell: &vt100::Cell| !is_faint(cell) && !unboxed(cell.contents()).is_empty();
+    // Most often the line is empty, and every output of every agent comes here.
+    let here = screen.row_contents(row).unwrap_or_default();
+    if unboxed(&here).starts_with(POINTERS) {
+        let cells = (0..col.min(width)).filter_map(|col| screen.cell(row, col));
+        // The first one is the pointer.
+        if cells.filter(|cell| is_word(cell)).nth(1).is_none() {
+            return Some(String::new());
+        }
+    }
+    let rows: Vec<String> = (0..height)
+        .map(|at| screen.row_contents(at).unwrap_or_default())
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(|row| unboxed(row)).collect();
+    // A tool can leave the cursor of the terminal below its input line, and draw
+    // what was said before with the same pointer. A row of the words can start
+    // like an input line too. Claude Code shows no cursor while the person is in
+    // another window, and still leaves it there, between its two lines.
+    let opens_a_box = |rows: &[&str]| rows.iter().any(|row| row.starts_with('╭'));
+    let is_inside = |at: usize| {
+        // Only Codex has an input line without a line above it.
+        let above = at.checked_sub(1).map_or("", |above| rows[above]);
+        let is_framed = ends_the_input(above) || above.starts_with('╭');
+        let is_of_codex = rows[at].starts_with(OF_CODEX);
+        if !is_of_codex && !is_framed || !has_cursor && (is_of_codex || is_numbered(rows[at])) {
+            return false;
+        }
+        let rows = &rows[at..];
+        let cursor = usize::from(row) - at;
+        if opens_a_box(&rows[..=cursor]) {
+            return false;
+        }
+        let end = end_of_input(rows, 0).or_else(|| one_row_below(rows, 0));
+        end.map_or_else(
+            || rows[0].starts_with(OF_CODEX) && rows[..cursor].iter().all(|row| !row.is_empty()),
+            |end| cursor < end,
+        )
+    };
+    // Of words that have more rows than its input line, Claude Code shows the
+    // last ones, without its pointer. It draws its cursor there itself.
+    let below_the_line = || {
+        let at = usize::from(row);
+        let top = 1 + rows[..=at].iter().rposition(|row| ends_the_input(row))?;
+        let end = line_below(&rows[top..], 0)?;
+        let is_there = screen.hide_cursor() && has_cursor && end >= 3;
+        (is_there && !opens_a_box(&rows[top..=at])).then_some(top)
+    };
+    let top = (0..=usize::from(row))
+        .rev()
+        .find(|at| rows[*at].starts_with(INPUT_MARKS) && is_inside(*at))
+        .or_else(below_the_line)?;
+    let top = u16::try_from(top).ok()?;
+    let before = (top..=row).flat_map(|at| {
+        let end = if at == row { col.min(width) } else { width };
+        (0..end).filter_map(move |col| screen.cell(at, col))
+    });
+    let words: String = before
+        .filter(|cell| is_word(cell))
+        .map(vt100::Cell::contents)
+        .collect();
+    // With `!` in its place the tool runs what comes next as a command.
+    let words = words.strip_prefix(POINTERS).unwrap_or(&words);
+    Some(without_pictures(words))
+}
+
+/// A picture is no words. gwt can put it there, and its text goes behind it.
+pub(crate) fn without_pictures(words: &str) -> String {
+    let mut parts = words.split("[Image#");
+    let mut left = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        match part.split_once(']') {
+            Some((number, rest)) if number.chars().all(|c| c.is_ascii_digit()) => left += rest,
+            _ => left = left + "[Image#" + part,
+        }
+    }
+    left
 }
 
 /// Whether the lowest pointer of the screen is on a numbered row.
@@ -1024,6 +1123,93 @@ mod tests {
             typed.left_behind(b"next", false, false),
             LeftBehind::Nothing
         );
+    }
+
+    /// agent-interruption-lifecycle FR-093
+    #[test]
+    fn the_words_before_the_cursor_wait_in_the_input_line() {
+        let read = |cols: u16, screen: &str| {
+            let mut parser = vt100::Parser::new(12, cols, 0);
+            parser.process(screen.replace('\n', "\r\n").as_bytes());
+            super::words_before_cursor(parser.screen())
+        };
+        for (screen, words) in [
+            // Where the hint is drawn like any words, the cursor tells.
+            ("› Ask anything\x1b[3G", Some("")),
+            ("› Go on", Some("Goon")),
+            // The words of the conversation are none of the input line.
+            ("› Go on\n\n• Well.\n\n› ", Some("")),
+            ("› Go on\n\n• Well.\n\n  > ", None),
+            ("❯ Go on\n• Well.", None),
+            // On a narrow screen they go on in the next row, and lines do too.
+            (
+                "› How far are we with\n  the green box?",
+                Some("Howfararewewiththegreenbox?"),
+            ),
+            ("› one\n\n  - two\n\n  a · b\x1b[2A", Some("one-two")),
+            ("› one\n\n  - two\n\n  a · b", None),
+            ("› 1. first", Some("1.first")),
+            // A row of the words looks like an input line, or like its end.
+            (
+                "› run this\n  ❯ cargo test\n\n  a · b\x1b[2A\x1b[15G",
+                Some("runthis❯cargotest"),
+            ),
+            (
+                "───\n› one\n  ───\n  two\n───\n  a · b\x1b[2A\x1b[6G",
+                Some("one───two"),
+            ),
+            // The cursor below the input line tells nothing.
+            ("› Go on\n\n• Well.\n\n› \n\n  a · b", None),
+            // Claude Code draws a cursor of its own.
+            (
+                "───\n❯ Go on\x1b[7m \x1b[m\n───\x1b[A\x1b[8G\x1b[?25l",
+                Some("Goon"),
+            ),
+            (
+                "───\n❯ \x1b[7mT\x1b[mry this\n───\x1b[A\x1b[3G\x1b[?25l",
+                Some(""),
+            ),
+            ("───\n! ls\n───\x1b[A\x1b[5G", Some("!ls")),
+            // What a person said before, behind the window that a tool opened.
+            ("❯ before │ Tell us\n\n╭───╮\n  ❯ \n╰───╯\x1b[1;14H", None),
+            ("───\n! \n───\x1b[A\x1b[3G", Some("!")),
+            ("› !", Some("!")),
+            // The box of another tool, with a pointer that gwt does not read.
+            ("❯ npm test\n\n╭───╮\n│ > \n╰───╯\x1b[A\x1b[5G", None),
+            (
+                "───\n  Well.\n╭───╮\n│ > \n╰───╯\x1b[A\x1b[5G\x1b[7m \x1b[m\x1b[D\x1b[?25l",
+                None,
+            ),
+            // It shows none while the person is in another window.
+            ("───\n❯ Go on\n───\x1b[A\x1b[8G\x1b[?25l", Some("Goon")),
+            // The first rows of long words are out of sight.
+            (
+                "───\n  two\n  three\n  four\x1b[7m \x1b[m\n───\x1b[A\x1b[7G\x1b[?25l",
+                Some("twothreefour"),
+            ),
+            (
+                "───\n  two\n  three\n  four\n───\x1b[A\x1b[7G\x1b[?25l",
+                None,
+            ),
+            ("───\n❯ Try this\n───\x1b[A\x1b[3G\x1b[?25l", Some("")),
+            ("───\n❯ 1. Yes\n  2. No\n───\x1b[?25l", None),
+            ("Which?\n\n❯ Yes\n  No\n\x1b[?25l", None),
+            ("╭───╮\n│ ❯ Go on │\n╰───╯\x1b[A\x1b[10G", Some("Goon")),
+            ("───\n❯ Go on\n───\n  status", None),
+            // A picture is no words, but what stands beside it is.
+            ("› [Image #1] ", Some("")),
+            ("› [Image #1] this [Image #2] one", Some("thisone")),
+            ("› [Image one]", Some("[Imageone]")),
+            // In a menu there is no cursor.
+            ("› 1. Yes\n  2. No\x1b[?25l", None),
+            ("no input line", None),
+            ("", None),
+        ] {
+            assert_eq!(read(30, screen).as_deref(), words, "{screen:?}");
+        }
+        // The line is full, and the cursor waits at its end.
+        let full = "x".repeat(28);
+        assert_eq!(read(30, &format!("› {full}")), Some(full));
     }
 
     #[test]

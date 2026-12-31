@@ -874,9 +874,11 @@ fn scan_records(
     Ok(complete_bytes)
 }
 
-/// A message without the marks that Claude Code puts round a pasted one.
+/// A message without the marks that Claude Code puts round a pasted one, and
+/// without what gwt told the PM in the same turn.
 pub(crate) fn as_written(text: String) -> String {
     let plain = crate::overall_pm::conversation::unwrapped(&text);
+    let plain = crate::pm_registry::without_pm_deliveries(&plain);
     if plain == text {
         return text;
     }
