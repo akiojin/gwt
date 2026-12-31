@@ -462,7 +462,9 @@ pub fn installed(
 }
 
 fn steps_of(steps: [String; 2]) -> String {
-    steps.map(|step| format!("<li>{}</li>", said(&step))).concat()
+    steps
+        .map(|step| format!("<li>{}</li>", said(&step)))
+        .concat()
 }
 
 fn page(title: &str, message: &str) -> Reply {

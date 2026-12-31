@@ -7,6 +7,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/project-execution-policy-model.test.mjs \
   crates/gwt/web/__tests__/time-format.test.mjs \
   crates/gwt/web/__tests__/say.test.mjs \
+  crates/gwt/web/__tests__/screen-words.test.mjs \
   crates/gwt/web/__tests__/project-page.test.mjs \
   crates/gwt/web/__tests__/socket-project-scope.test.mjs \
   crates/gwt/web/__tests__/frontend-route.test.mjs \
