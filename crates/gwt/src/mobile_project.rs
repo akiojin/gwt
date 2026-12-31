@@ -285,7 +285,7 @@ fn answer(given: &AnsweredDecision) -> MobileMessage {
         pm: false,
         text: shortened(words),
         about: Some(shortened(&given.question)),
-        at: Some(given.answer.answered_at.to_string()),
+        at: Some(given.answer.answered_at.to_rfc3339_seconds()),
         waits: false,
     }
 }
@@ -348,14 +348,20 @@ fn question(item: &DecisionItem) -> MobileQuestion {
         .flatten()
         .find(|text| !text.is_empty())
         .unwrap_or(&item.materials);
+    let why = if *why == item.question {
+        String::new()
+    } else {
+        why.clone()
+    };
+    // As the card on the computer says it.
+    let why = match item.asked_days_ago {
+        Some(days) => format!("Asked {days} days ago. It may not matter any more. {why}"),
+        None => why,
+    };
     MobileQuestion {
         id: opening(item),
         question: item.question.clone(),
-        why: if *why == item.question {
-            String::new()
-        } else {
-            shortened(why)
-        },
+        why: shortened(why.trim_end()),
         issue: item.issue,
         at: item.created_at,
         options: options(item),
@@ -543,6 +549,7 @@ mod tests {
             issue_number: Some(number),
             title: format!("Task {number}"),
             state: SideTaskState::Waiting,
+            recent: true,
             started_at_ms: None,
             window_id: None,
         }

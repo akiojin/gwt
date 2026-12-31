@@ -783,7 +783,10 @@ impl Link {
     fn awaits_one_back(&self) -> bool {
         let now = self.setup.github_waits.now();
         locked(&self.presence).phones.values().any(|phone| {
-            phone.connected == 0 && phone.last.is_some_and(|last| now < last + COMES_BACK)
+            phone.connected == 0
+                && (phone.last)
+                    .and_then(|last| now.checked_sub(last))
+                    .is_some_and(|away| away < COMES_BACK)
         })
     }
 
@@ -2359,6 +2362,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let link = link(home.path());
         let now = 1_800_000_000;
+        locked(&link.stored).phones.push(Phone {
+            slot: new_key_slot(),
+            token: Token(Zeroizing::new("key".into())),
+            device_id: Some("one".into()),
+        });
         assert!(!link.awaits_one_back(), "no phone was here");
         link.joined("one", now);
         assert!(!link.awaits_one_back());

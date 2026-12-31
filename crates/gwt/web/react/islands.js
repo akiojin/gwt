@@ -11496,6 +11496,7 @@ const COPY = {
   unrecordedHint: "The PM or the agent writes an answer into the task's Issue or the spec, so that later work finds it.",
   takenBack: "Taken back by the PM",
   deferred: "Decide later",
+  old: (days) => `Asked ${days} days ago. It may not matter any more.`,
   own: "Answer in your own words",
   ownLabel: "Your answer",
   send: "Send answer",
@@ -11601,6 +11602,7 @@ function Answer({ card, busy, onAsk, actions }) {
   };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "need-card__body", children: [
     card.deferred && !card.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "need-pill", children: COPY.deferred }) : null,
+    card.askedDaysAgo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", "data-need-old": true, children: COPY.old(card.askedDaysAgo) }) : null,
     card.rule ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RuleAsked, { rule: card.rule }) : null,
     card.lead ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", children: card.lead }) : null,
     card.changes?.times > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", children: COPY.times(card.changes.times) }) : null,

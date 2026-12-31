@@ -12,17 +12,42 @@ use super::*;
 /// first ones of all projects together.
 const NEXT: usize = 3;
 
+/// How long something that ended is shown without being asked for.
+const RECENT_MS: u64 = 3 * 24 * 60 * 60 * 1000;
+
+/// Whether an agent worked when the list was read last, and when it came to
+/// rest after that. One that rested from the start has no time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AgentRest {
+    works: bool,
+    pub(crate) since_ms: Option<u64>,
+}
+
+impl AgentRest {
+    fn after(before: Option<&Self>, works: bool, now_ms: u64) -> Self {
+        let since_ms = match before {
+            _ if works => None,
+            Some(before) if before.works => Some(now_ms),
+            Some(before) => before.since_ms,
+            None => None,
+        };
+        Self { works, since_ms }
+    }
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(gwt_core::timestamp::UtcTimestamp::now().timestamp_millis()).unwrap_or(0)
+}
+
+fn is_recent(at_ms: Option<u64>, now_ms: u64) -> bool {
+    at_ms.is_some_and(|at| at.saturating_add(RECENT_MS) > now_ms)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SideList {
     projects: Vec<SideProjectView>,
     tasks: Vec<SideTaskView>,
     pm: Option<SidePmState>,
-}
-
-/// Whether a PM worked in this window, also one that another took over from. An
-/// agent's window is named after its branch, and this one is the PM's alone.
-fn of_the_pm(window: &gwt::PersistedWindowState) -> bool {
-    window.linked_issue_number.is_none() && window.title == gwt::pm_registry::PM_WORKTREE_BRANCH
 }
 
 /// `asks` is whether a window that waits asks the person for something.
@@ -45,11 +70,26 @@ fn stopped_on_purpose(item: &gwt::SchedulerInboxItem) -> bool {
         .is_some_and(|reason| reason.starts_with("stopped: "))
 }
 
+/// The window of an earlier Project Manager, which no record names any more:
+/// it worked on the branch that only a Project Manager has.
+fn was_a_pm(window: &gwt::PersistedWindowState) -> bool {
+    [Some(&window.title), window.dynamic_title_detail.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|name| name == gwt::pm_registry::PM_WORKTREE_BRANCH)
+}
+
 /// What an Issue without an agent waits for, when it needs a look.
 fn held_state(item: &gwt::SchedulerInboxItem) -> Option<SideTaskState> {
     match item.state {
         _ if item.own_checks > 0 => Some(SideTaskState::Waiting),
-        MonitorInboxState::NeedsHuman if stopped_on_purpose(item) => Some(SideTaskState::Stopped),
+        MonitorInboxState::NeedsHuman
+        | MonitorInboxState::LaunchFailed
+        | MonitorInboxState::AgentFailed
+            if stopped_on_purpose(item) =>
+        {
+            Some(SideTaskState::Stopped)
+        }
         // gwt gave it up. The Project Manager looks at it first, and the person
         // only once a question is registered (decision-queue FR-019).
         MonitorInboxState::NeedsHuman => Some(SideTaskState::Paused),
@@ -58,6 +98,30 @@ fn held_state(item: &gwt::SchedulerInboxItem) -> Option<SideTaskState> {
         }
         _ => None,
     }
+}
+
+/// What a task at rest is told as. A failure, or a task that gwt gave up, asks
+/// for a look while it is new, or while the project starts tasks by itself and
+/// gwt or its Project Manager goes on with it. After that it only stands still,
+/// like one that somebody stopped (project-per-browser-tab FR-051).
+fn at_rest(state: SideTaskState, held: bool, starts_tasks: bool, recent: bool) -> SideTaskState {
+    match state {
+        SideTaskState::Error | SideTaskState::Paused if !recent && !(held && starts_tasks) => {
+            SideTaskState::Stopped
+        }
+        state => state,
+    }
+}
+
+/// What the rules above need to know of a row beside what it shows.
+#[derive(Default)]
+struct RowFacts {
+    /// An agent of it runs, waits or is ready for more.
+    live: bool,
+    /// The queue holds it: it failed or was given up.
+    held: bool,
+    /// Something happened to it lately.
+    recent: bool,
 }
 
 impl SideList {
@@ -303,7 +367,8 @@ impl AppRuntime {
     /// The change since the last one, for every page: each has a Hub connection
     /// of its own. Runs with the aggregates' paced refresh, so it adds no timer.
     pub(super) fn side_list_change(&mut self) -> Option<OutboundEvent> {
-        let now = self.side_list();
+        let (now, rests) = self.read_side_list(now_ms());
+        self.agent_rests = rests;
         let change = match &self.sent_side_list {
             Some(before) => now.since(before),
             None => Some(now.whole()),
@@ -333,6 +398,12 @@ impl AppRuntime {
     }
 
     fn side_list(&self) -> SideList {
+        self.read_side_list(now_ms()).0
+    }
+
+    /// The list, and when each agent it saw came to rest.
+    fn read_side_list(&self, now_ms: u64) -> (SideList, HashMap<String, AgentRest>) {
+        let mut rests = HashMap::with_capacity(self.agent_rests.len());
         let mut list = SideList {
             pm: self.overall_pm_now().map(|(state, window)| {
                 let limit = window.is_some_and(|window| self.window_quota_wait(&window).is_some());
@@ -367,6 +438,8 @@ impl AppRuntime {
             }
             let decided = self.waiting_decisions.tasks.get(&tab.project_root);
             let mut rows = HashMap::new();
+            let mut facts: Vec<RowFacts> = Vec::new();
+            let (starts_tasks, stops) = self.queue_and_stops(tab);
             let mut places = 0;
             let mut limits = Vec::new();
             for window in &tab.workspace.persisted().windows {
@@ -379,9 +452,8 @@ impl AppRuntime {
                     pm_error |= status == WindowProcessStatus::Error;
                     continue;
                 }
-                // A PM whose place another conversation took keeps its window.
-                // It is no task, and nobody has to do anything about it.
-                if of_the_pm(window) {
+                // After the PM of now: it runs on the same branch.
+                if was_a_pm(window) {
                     continue;
                 }
                 // The scheduler gives the place of a reviewer that is done to
@@ -398,10 +470,21 @@ impl AppRuntime {
                 }
                 let state = state_of(status, || self.window_asks_the_person(&id));
                 let started = window.runtime_started_at_ms;
+                let works = matches!(
+                    status,
+                    WindowProcessStatus::Running
+                        | WindowProcessStatus::Starting
+                        | WindowProcessStatus::Waiting
+                );
+                let rest = AgentRest::after(self.agent_rests.get(&id), works, now_ms);
+                let recent = works || is_recent(rest.since_ms.max(started), now_ms);
+                rests.insert(id.clone(), rest);
+                let live = works || state == SideTaskState::Idle;
                 let number = window.linked_issue_number;
                 let issue = number.and_then(|number| issues.get(&number));
-                // The agent of a task that landed ended; nothing was stopped.
-                if state == SideTaskState::Stopped
+                // The agent of a task that landed ended; nothing was stopped,
+                // and how the agent ended says nothing about the task.
+                if matches!(state, SideTaskState::Stopped | SideTaskState::Error)
                     && issue.is_some_and(|item| {
                         use MonitorInboxState::{Merged, Released};
                         matches!(item.state, Merged | Released)
@@ -411,6 +494,9 @@ impl AppRuntime {
                 }
                 if let Some(row) = number.and_then(|number| rows.get(&number)) {
                     let task: &mut SideTaskView = &mut list.tasks[*row];
+                    let own: &mut RowFacts = &mut facts[*row - first];
+                    own.live |= live;
+                    own.recent |= recent;
                     // Two agents at rest: the later one says how the task
                     // ended. One stopped earlier said "stopped" for good.
                     let rests =
@@ -430,6 +516,11 @@ impl AppRuntime {
                 if let Some(number) = number {
                     rows.insert(number, list.tasks.len());
                 }
+                facts.push(RowFacts {
+                    live,
+                    held: false,
+                    recent,
+                });
                 list.tasks.push(SideTaskView {
                     id: match number {
                         Some(number) => format!("{key}:{number}"),
@@ -445,22 +536,42 @@ impl AppRuntime {
                             .unwrap_or_else(|| window.title.clone()),
                     },
                     state,
+                    recent,
                     started_at_ms: started,
                     window_id: Some(id),
                 });
             }
+            let stopped_lately = |item: &gwt::SchedulerInboxItem| {
+                is_recent(stops.get(&item.issue.number).copied(), now_ms)
+            };
             for item in inbox {
                 let Some(state) = held_state(item) else {
                     continue;
                 };
                 if let Some(row) = rows.get(&item.issue.number) {
-                    // gwt gave it up, and the window of its agent stays open.
+                    // The queue knows how the task stands, and the window of
+                    // its agent stays open: a stop also ends the agent, which
+                    // then reads as an error.
                     let task = &mut list.tasks[*row];
-                    if state == SideTaskState::Paused && task.state > state {
+                    let own: &mut RowFacts = &mut facts[*row - first];
+                    own.held = state != SideTaskState::Stopped;
+                    own.recent |= stopped_lately(item);
+                    let failed = task.state == SideTaskState::Error && !own.live;
+                    let says_more = match state {
+                        SideTaskState::Paused => task.state > state || failed,
+                        SideTaskState::Stopped => failed,
+                        _ => false,
+                    };
+                    if says_more {
                         task.state = state;
                     }
                     continue;
                 }
+                facts.push(RowFacts {
+                    live: false,
+                    held: state != SideTaskState::Stopped,
+                    recent: stopped_lately(item),
+                });
                 rows.insert(item.issue.number, list.tasks.len());
                 list.tasks.push(SideTaskView {
                     id: format!("{key}:{}", item.issue.number),
@@ -468,14 +579,23 @@ impl AppRuntime {
                     issue_number: Some(item.issue.number),
                     title: item.issue.title.clone(),
                     state,
+                    recent: false,
                     started_at_ms: None,
                     window_id: None,
                 });
+            }
+            for (task, own) in list.tasks[first..].iter_mut().zip(&facts) {
+                if !own.live {
+                    task.state = at_rest(task.state, own.held, starts_tasks, own.recent);
+                }
+                let rests = matches!(task.state, SideTaskState::Stopped | SideTaskState::Idle);
+                task.recent = own.recent || !rests;
             }
             // A decision waits for the person whatever the agent does meanwhile.
             for number in decided.into_iter().flatten() {
                 if let Some(row) = rows.get(number) {
                     list.tasks[*row].state = SideTaskState::Waiting;
+                    list.tasks[*row].recent = true;
                     continue;
                 }
                 let Some(item) = issues.get(number) else {
@@ -487,6 +607,7 @@ impl AppRuntime {
                     issue_number: Some(*number),
                     title: item.issue.title.clone(),
                     state: SideTaskState::Waiting,
+                    recent: true,
                     started_at_ms: None,
                     window_id: None,
                 });
@@ -519,7 +640,29 @@ impl AppRuntime {
                 next,
             });
         }
-        list
+        (list, rests)
+    }
+
+    /// Whether this project starts tasks by itself, and when each of its
+    /// stopped tasks was stopped. Reads no file: what is not known yet is no.
+    fn queue_and_stops(&self, tab: &ProjectTabRuntime) -> (bool, HashMap<u64, u64>) {
+        let status = self
+            .project_state_for_tab(&tab.id)
+            .map(|state| state.scheduler_status_cache.borrow());
+        let Some(status) = status.as_deref().and_then(Option::as_ref) else {
+            return Default::default();
+        };
+        let at = |stop: &gwt::scheduler::TaskStopView| {
+            let at = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(stop.at.as_deref()?)?;
+            Some((
+                stop.issue_number,
+                u64::try_from(at.timestamp_millis()).ok()?,
+            ))
+        };
+        (
+            status.enabled,
+            status.task_stops.iter().filter_map(at).collect(),
+        )
     }
 
     /// The first tasks in this project's line, while it starts tasks by

@@ -120,6 +120,7 @@ fn home_answers_and_defers_through_the_queue_without_a_pm() {
                 reason: None,
                 session_id: Some("waiting-agent".into()),
                 from_pm: false,
+                ask_for_the_whole: false,
             },
         )
         .unwrap()
@@ -348,6 +349,7 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
                 reason: None,
                 session_id: Some("waiting-agent".into()),
                 from_pm: false,
+                ask_for_the_whole: false,
             },
         )
         .unwrap();
@@ -419,6 +421,7 @@ fn an_agent_that_asks_in_its_terminal_waits_for_the_person() {
             reason: None,
             session_id: Some("asked-the-queue".into()),
             from_pm: false,
+            ask_for_the_whole: false,
         },
     )
     .unwrap();
@@ -546,6 +549,7 @@ fn a_phone_reads_and_answers_only_its_own_project() {
                 against: Some("Links to the old name break.".into()),
                 unknowns: Some("None".into()),
                 from_pm: false,
+                ask_for_the_whole: false,
             },
         )
         .unwrap()
@@ -674,6 +678,7 @@ fn the_menu_bar_counts_the_waiting_decisions_with_no_page_open() {
             unknowns: Some("None found".into()),
             session_id: Some("waiting-agent".into()),
             from_pm: false,
+            ask_for_the_whole: false,
         };
         queue::register(root, &registration).unwrap();
     };
