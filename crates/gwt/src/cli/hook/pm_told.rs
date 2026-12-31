@@ -87,9 +87,9 @@ pub(super) fn gave(session: Option<&str>, name: &str, text: &str, in_full: bool)
 /// version reads like the present (common-pm-per-terminal FR-037).
 pub(super) fn running_gwt(session: Option<&str>, version: &str) -> Option<String> {
     let text = format!(
-        "gwt {version} is running now. An earlier version in this conversation is out of date, \
-         and so is what was read before the update: agents and screens start again with it. Read \
-         again before you answer about them."
+        "gwt {version} is running now. When this conversation names another version, gwt was \
+         updated since, and agents and screens may have started again. Read their state again \
+         before you answer about it."
     );
     if holds(session, RUNNING_GWT, &text) {
         return None;

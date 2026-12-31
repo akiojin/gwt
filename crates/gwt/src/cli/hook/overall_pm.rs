@@ -114,6 +114,18 @@ pub(super) fn answer_of(input: &Value, session: &str) -> io::Result<String> {
     }
 }
 
+/// Whether the user has an answer of this turn: words that gwt shows. What
+/// cannot be read counts as none.
+pub(super) fn has_answered(input: &str, session: Option<&str>) -> bool {
+    let input: Value = serde_json::from_str(input).unwrap_or_default();
+    session
+        .and_then(|session| answer_of(&input, session).ok())
+        .is_some_and(|answer| {
+            let answer = answer.trim();
+            !answer.is_empty() && answer != gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE
+        })
+}
+
 /// Whether the provider took `text` into the conversation after it was handed
 /// to the pane, by its own transcript.
 fn is_in_conversation(session: &str, text: &str, handed: UtcTimestamp) -> bool {

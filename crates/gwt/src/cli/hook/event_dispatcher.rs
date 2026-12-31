@@ -1062,7 +1062,7 @@ fn handle_stop(
     ];
     let mut stop_warnings = Vec::new();
     let mut stop_reasons = Vec::new();
-    let mut is_between_gwt_and_the_pm = false;
+    let mut between_gwt_and_the_pm = 0;
     for (handler, check) in stop_checks {
         // The PM loop continues a turn that has nothing left to settle, and
         // counts that continuation. It never joins another reason.
@@ -1073,10 +1073,10 @@ fn handle_stop(
             HookOutput::SystemMessage(warning) => stop_warnings.push(warning),
             HookOutput::StopBlock { reason } => {
                 stop_reasons.push(reason);
-                is_between_gwt_and_the_pm |= matches!(
+                between_gwt_and_the_pm += usize::from(matches!(
                     handler,
                     "pm-reporting-stop-check" | "pm-theme-stop-check" | "board-read-stop-check"
-                );
+                ));
             }
             _ => {}
         }
@@ -1089,6 +1089,7 @@ fn handle_stop(
     }
     // Some tools report a turn that is over whatever gwt answers. Holding it
     // would leave a finished pane marked Running.
+    let held_by = stop_reasons.len();
     let held = combined_stop_reason(stop_reasons).filter(|_| {
         let can_be_held = super::provider_event::stop_can_be_held(input);
         if !can_be_held {
@@ -1097,8 +1098,11 @@ fn handle_stop(
         can_be_held
     });
     if let Some(mut reason) = held {
-        if is_between_gwt_and_the_pm {
-            reason.push_str(&super::pm_reporting::nothing_for_the_user());
+        if between_gwt_and_the_pm > 0 {
+            reason.push_str(&super::pm_reporting::nothing_for_the_user(
+                super::overall_pm::has_answered(input, current_session),
+                between_gwt_and_the_pm == held_by,
+            ));
         }
         run_step(event, "blocked-stop-runtime-state", || {
             crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
@@ -1429,13 +1433,17 @@ fn append_pm_standing_context(
         output
     };
     let session = crate::cli::pm::ambient_session_id();
+    // It is given once, so only where it is shown.
     let running = matches!(
-        event,
-        IntentBoundaryEvent::SessionStart | IntentBoundaryEvent::UserPromptSubmit
+        (event, &output),
+        (
+            IntentBoundaryEvent::SessionStart | IntentBoundaryEvent::UserPromptSubmit,
+            HookOutput::Silent | HookOutput::HookSpecificAdditionalContext { .. }
+        )
     )
     .then(|| super::pm_told::running_gwt(session.as_deref(), env!("CARGO_PKG_VERSION")))
     .flatten();
-    let output = append_additional_context(output, event, running);
+    let output = with_rules(output, event, running);
     super::pm_request_intake::settle(event, worktree_root, session.as_deref());
     let current = session
         .filter(|_| event == IntentBoundaryEvent::UserPromptSubmit)

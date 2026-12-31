@@ -754,14 +754,24 @@ pub(crate) fn acknowledge_qa(repo: &Path, turn: &QaTurn, report_id: &str) -> io:
     })
 }
 
-/// What a held turn of the PM says next is one more message to the user, whose
-/// answer is there already (common-pm-per-terminal FR-038).
-pub(super) fn nothing_for_the_user() -> String {
+/// What a held turn of the PM says next is one more message to the user, who
+/// does not see the check (common-pm-per-terminal FR-038). `alone` where no
+/// other check asks for words to the user.
+pub(super) fn nothing_for_the_user(answered: bool, alone: bool) -> String {
+    let next = match (answered, alone) {
+        (false, _) => "If the user's message has no answer yet, answer it now.".to_owned(),
+        (true, false) => {
+            "Write only what another check above asks you to tell the user.".to_owned()
+        }
+        (true, true) => format!(
+            "The user has your answer already. Unless there is something new for the user, end \
+             the turn with exactly `{}` as the whole message, which gwt does not show.",
+            gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE
+        ),
+    };
     format!(
-        "\n\nThe user has your answer already and does not see this check. Do not mention it, \
-         what you recorded or why you recorded nothing. Unless there is something new for the \
-         user, end the turn with exactly `{}`, which gwt does not show.",
-        gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE
+        "\n\nThe user does not see the report, theme or Board check. Do not mention it, what you \
+         recorded or why you recorded nothing. {next}"
     )
 }
 
@@ -1821,7 +1831,28 @@ mod tests {
             panic!("the theme decision is asked for");
         };
         assert!(reason.contains("theme decision"), "{reason}");
-        assert_eq!(reason.matches(&nothing_for_the_user()).count(), 1);
+        assert!(
+            reason.ends_with(&nothing_for_the_user(true, true)),
+            "{reason}"
+        );
+
+        // Another check has something for the user, or nothing was said yet.
+        for (said, answered) in [("今日出しますか、待ちますか？", true), ("", false)]
+        {
+            hook(
+                "UserPromptSubmit",
+                serde_json::json!({"prompt": "今の版は？"}),
+            );
+            let said = serde_json::json!({"last_assistant_message": said});
+            let HookOutput::StopBlock { reason } = hook("Stop", said) else {
+                panic!("the theme decision is asked for");
+            };
+            assert!(
+                reason.contains(&nothing_for_the_user(answered, !answered)),
+                "{reason}"
+            );
+            assert!(!reason.contains("[gwt] Reports only"), "{reason}");
+        }
     }
 
     #[test]
