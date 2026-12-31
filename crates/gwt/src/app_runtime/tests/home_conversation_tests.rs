@@ -639,7 +639,10 @@ fn a_phone_reads_and_answers_only_its_own_project() {
         (
             5,
             &project,
-            MobileAsk::Tell { text: "Hi".into() },
+            MobileAsk::Tell {
+                text: "Hi".into(),
+                files: Vec::new(),
+            },
             "No Project Manager",
         ),
     ] {

@@ -10,15 +10,18 @@ const PREVIEWED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]
 const reasonOf = error => error?.status === 413 ? "This file is too large." : "This file could not be added.";
 
 // `read` and `write` hold the files of one session's composer. `write` ignores
-// a session that is no longer on the screen.
+// a session that is no longer on the screen. `upload` gets a signal, which
+// says that nobody wants the file any more.
 export function createComposerFiles({ upload, read, write, urls = globalThis.URL }) {
   let last = 0;
   const originals = new Map();
   const patch = (sessionId, id, change) => write(sessionId, files => files.map(file => file.id === id ? { ...file, ...change } : file));
   async function add(sessionId, id) {
     patch(sessionId, id, { state: "adding", error: "", uploaded: null });
+    const original = originals.get(id);
+    original.stop = new AbortController();
     try {
-      const uploaded = await upload(originals.get(id).file);
+      const uploaded = await upload(original.file, original.stop.signal);
       patch(sessionId, id, { state: "ready", uploaded });
     } catch (error) {
       patch(sessionId, id, { state: "failed", error: reasonOf(error) });
@@ -48,7 +51,8 @@ export function createComposerFiles({ upload, read, write, urls = globalThis.URL
     // Lets go of every file that no composer holds any more: sent or taken out.
     sweep(held) {
       const ids = new Set(held.map(file => file.id));
-      for (const [id, { preview }] of originals) if (!ids.has(id)) {
+      for (const [id, { preview, stop }] of originals) if (!ids.has(id)) {
+        stop?.abort();
         if (preview) urls.revokeObjectURL(preview);
         originals.delete(id);
       }

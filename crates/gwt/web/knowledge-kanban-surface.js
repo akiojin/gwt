@@ -3641,9 +3641,10 @@ export function createKnowledgeKanbanSurface({
         const unwatched = group === "active" && work?.managed_hook_health?.status === "degraded";
         // The state the list has no word for says what holds the task.
         const cause = ["needs", "error", "stopped", "queued"].includes(group) && !["Queued", TASK_GROUPS[group].label].includes(primary.label) ? primary.label : "";
+        const idle = group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting", "waiting"].includes(status));
         return {
           number: entry.number, title: entry.title || `Issue #${entry.number}`, group, position: entry.queue_position ?? null,
-          halted, paused, idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting", "waiting"].includes(status)),
+          halted, paused, idle, past: (idle || ["stopped", "error"].includes(group)) && Boolean(taskAsked.past?.(entry.number)),
           // How it goes back into the queue, when a person can put it there.
           putBack: ["requeue-issue", "queue-push"].find(action => issueRowActionAvailable(action, { entry, work })) ?? null,
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),
@@ -3675,7 +3676,7 @@ export function createKnowledgeKanbanSurface({
           running, queued, doneToday: completedToday,
           held: Boolean(held),
           note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held, tasksOn: autonomy?.monitor_enabled === true }),
-          waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind) : null,
+          waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind, { enabled: status.enabled }) : null,
           githubStop: githubStop()?.title ?? "",
           limit: counts.maxActive ? `Tasks at once: ${counts.maxActive}` : "Settings",
           limitTitle: [status.launch_profile_source === "saved" ? `Agent settings Saved: ${status.launch_profile_summary}` : "Tasks start with your accounts, in the order of Tools and accounts.",
@@ -3701,15 +3702,16 @@ export function createKnowledgeKanbanSurface({
         const themes = issueThemes(), { status, statusObserved } = schedulerModel.read();
         const unread = state.loading && !tasks.length && knowledgeEntriesAreEmpty(state);
         const split = state.viewMode === "split";
-        const loose = looseWork({ windows, filter: state.issueListFilter, query: state.query, toolOf: data => windowRoleBadgeLabel?.(data) || data.agent_id, issueOf: windowIssue });
+        const loose = looseWork({ windows, filter: state.issueListFilter, query: state.query, toolOf: data => windowRoleBadgeLabel?.(data) || data.agent_id, issueOf: windowIssue,
+          isPastAgent: taskAsked.pastAgent, all: Boolean(state.tasksShown.pastAgents) });
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
           ready: !state.loading && !state.error, unread, searchGap: state.semanticGap });
-        const left = split || state.query.trim() || !["open", "active"].includes(state.issueListFilter) ? null : notResumedView({ tasks, windows, issueOf: windowIssue,
+        const left = split || state.query.trim() || !["open", "active"].includes(state.issueListFilter) ? null : notResumedView({ tasks, windows, issueOf: windowIssue, isPastAgent: taskAsked.pastAgent,
           left: windowCatalogModel?.read().catalog.appState.tabs.flatMap(tab => tab.workspace?.not_resumed || []),
           busy: isKnowledgeRelatedResumePending, shown: state.tasksShown.left });
         const asked = split || state.viewMode === "results" ? null : askedView({ ...requests(), filter: state.issueListFilter, query: state.query, folded: state.taskFolds.asked, shown: state.tasksShown.asked });
-        return { ...list, loose, asked, notResumed: left, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
+        return { ...list, loose, asked, notResumed: left, empty: loose.agents.length || loose.past || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           // A task keeps its place in line while its agent works, asks or waits for its limit; it no longer waits to start.
           run: issueRunView(queue.filter(number => !tasks.some(task => task.number === number && task.group !== "queued")).length, tasks.filter(task => task.group === "active" && !task.idle).length),

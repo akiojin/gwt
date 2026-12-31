@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { formatClockTime } from "./time-format.js";
+import { isPast } from "./recent.js";
 
 // A route key can also arrive as the title when project metadata is incomplete.
 export function projectDisplayName(project, fallback = "Untitled project") {
@@ -107,8 +108,9 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
 
 // The tasks that wait for the PM's decision (launch-resolver FR-006). gwt never
 // decides for the PM, so while the PM is not running they stay where they are.
+// While the project starts nothing by itself, days-old ones are not told.
 export function decisionWaitsView(waits, pmKind, options) {
-  if (!waits?.count) return null;
+  if (!waits?.count || (options?.enabled === false && isPast(waits.newest || waits.since))) return null;
   const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
   const one = waits.count === 1, at = formatClockTime(waits.since, options);
   const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";
