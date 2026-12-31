@@ -2194,6 +2194,8 @@ fn daemon_status_runs_the_pm_wake_check_with_the_inbox_already_held() {
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     let inbox = vec![pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
     runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
+    // The overall PM is off here, and the check still sees what is held.
+    assert_eq!(runtime.inbox_for_pm_tick(&repo), Some(inbox.clone()));
     let context = runtime.test_context();
     let checked = |runtime: &AppRuntime| {
         runtime

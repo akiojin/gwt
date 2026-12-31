@@ -460,25 +460,41 @@ pub fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Result<Opt
             },
         )
     });
-    let is_one_round = serde_json::from_str::<serde_json::Value>(input)
-        .ok()
-        .and_then(|input| Some(input.get("prompt")?.as_str()?.to_owned()))
-        .is_some_and(|prompt| prompt.starts_with(pm_registry::PM_AGAIN_WAKE_INSTRUCTION));
     handle_user_prompt_submit_at(
         worktree,
         &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
-        is_one_round,
+        input,
     );
     Ok(refresh_context)
 }
 
-fn handle_user_prompt_submit_at(worktree: &Path, now: &str, is_one_round: bool) {
+/// Whether this prompt is a round of supervision that gwt spaces out. `None`
+/// for the notice of a background task, which goes on with what was asked.
+fn is_one_round(input: &str) -> Option<bool> {
+    let input = serde_json::from_str::<serde_json::Value>(input).unwrap_or_default();
+    let prompt = input["prompt"].as_str().unwrap_or_default();
+    if prompt.trim_start().starts_with("<task-notification>") {
+        return None;
+    }
+    // Claude Code wraps what was pasted. Words behind it are a person's.
+    let text = pm_registry::split_provider_paste_envelope(prompt)
+        .filter(|(_, rest)| rest.trim().is_empty())
+        .map_or(prompt, |(pasted, _)| pasted);
+    let is_again = |line: &str| line.starts_with(pm_registry::PM_AGAIN_WAKE_INSTRUCTION);
+    let mut lines = text.trim().lines();
+    Some(lines.next().is_some_and(is_again) && lines.next().is_none())
+}
+
+fn handle_user_prompt_submit_at(worktree: &Path, now: &str, input: &str) {
     if !super::is_resident_pm_worktree(worktree) {
         return;
     }
     let Some(state_path) = pm_registry::pm_loop_state_path_for_pm_worktree(worktree) else {
         return;
     };
+    let is_one_round = is_one_round(input).unwrap_or_else(|| {
+        pm_registry::load_pm_loop_state(&state_path).is_ok_and(|state| state.is_one_round)
+    });
     let _ = pm_registry::save_pm_loop_state(
         &state_path,
         &PmLoopState {
@@ -1411,7 +1427,15 @@ mod tests {
         };
         let again = crate::pm_quiet::Reason::Again.instruction();
         assert!(stops(&format!("{again} Read the plan too.")));
+        let pasted =
+            format!("\n\n<pasted_content id=\"c676\">\n{again}\n</pasted_content id=\"c676\">\n");
+        let notice = "<task-notification>\n<status>completed</status>\n</task-notification>";
+        assert!(!stops(&format!("{pasted}How is it going?")));
+        assert!(stops(&pasted));
+        assert!(stops(notice), "it goes on with that round");
         assert!(!stops(&crate::pm_quiet::Reason::Round.instruction()));
+        assert!(!stops(notice));
+        assert!(stops(&pasted));
         assert!(!stops("How is it going?"));
     }
 
@@ -2618,7 +2642,7 @@ mod tests {
             ),
             HookOutput::StopBlock { .. }
         ));
-        handle_user_prompt_submit_at(&worktree, "2026-08-08T00:00:30Z", false);
+        handle_user_prompt_submit_at(&worktree, "2026-08-08T00:00:30Z", "{}");
 
         let state_path =
             pm_registry::pm_loop_state_path_for_pm_worktree(&worktree).expect("pm loop state path");
