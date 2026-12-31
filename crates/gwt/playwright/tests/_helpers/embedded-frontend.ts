@@ -44,6 +44,7 @@ const ROOT_MODULES = new Set([
   "task-sessions.js",
   "task-answers.js",
   "composer-files.js",
+  "outbox.js",
   "side-list.js",
   "screen-history.js",
   "project-picture.js",

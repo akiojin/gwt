@@ -6,35 +6,64 @@
 // An `h.text(words)` may draw plain words its own way; the words of a link and
 // of code are never handed to it.
 
+// "#42" in the words of a PM is that task. A pull request has a number of the
+// same kind, and "#1a2b3c" is none.
+export const TASK_NUMBER = /(?<!(?:PRs?|pull requests?) )(?<![\w#/&])#([1-9]\d*)(?![\w-])/i;
+
 const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
 
-function inlines(nodes, h) {
+// An address that stands in the words as it is. It ends before Japanese words
+// and before the mark that ends the sentence.
+const BARE_ADDRESS = /(?<![\w/])(https?:\/\/(?:[\w\-.~:/?#[\]@!$&'*+,;=%]|\([\w\-.~:/?#@!$&'*+,;=%]*\))*(?:[\w/~#=&%+-]|\([\w\-.~:/?#@!$&'*+,;=%]*\)))/i;
+
+const link = (href, h, ...words) =>
+  h("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...words);
+
+function inlines(nodes, h, inLink = false) {
   return (nodes || [])
-    .map((node) => inline(node, h))
+    .map((node, index) => inline(node, h, inLink, nodes[index + 1]))
+    .flat()
     .filter((child) => child !== null);
 }
 
-function inline(node, h) {
+// Whether the address goes on in what follows it, so that its first part alone
+// would open another page: "…/wiki/京都", or "__init__" that was read as bold.
+const MARKED = ["strong", "emphasis", "strikethrough"];
+const goesOn = (part, rest, next) =>
+  rest
+    ? part.endsWith("/") && /^[\p{Script=Han}\p{Script=Katakana}]/u.test(rest)
+    : MARKED.includes(next?.type);
+
+function words(text, h, inLink, next) {
+  if (inLink) return text;
+  const plain = (part) => (h.text && part ? h.text(part) : part);
+  return text
+    .split(BARE_ADDRESS)
+    .map((part, index, all) =>
+      index % 2 && !goesOn(part, all[index + 1], next)
+        ? link(part, h, part)
+        : plain(part),
+    )
+    .filter((part, _, all) => part !== "" || all.length === 1);
+}
+
+function inline(node, h, inLink, next) {
   switch (node?.type) {
     case "text":
-      return h.text ? h.text(node.text ?? "") : node.text ?? "";
+      return words(node.text ?? "", h, inLink, next);
     case "code":
       return h("code", null, node.text ?? "");
     case "strong":
-      return h("strong", null, ...inlines(node.children, h));
+      return h("strong", null, ...inlines(node.children, h, inLink));
     case "emphasis":
-      return h("em", null, ...inlines(node.children, h));
+      return h("em", null, ...inlines(node.children, h, inLink));
     case "strikethrough":
-      return h("del", null, ...inlines(node.children, h));
+      return h("del", null, ...inlines(node.children, h, inLink));
     case "link":
       // The host already limits schemes; keep the same rule here.
       return typeof node.href === "string" && SAFE_HREF.test(node.href)
-        ? h(
-            "a",
-            { href: node.href, target: "_blank", rel: "noopener noreferrer" },
-            ...inlines(node.children, h.text ? (...element) => h(...element) : h),
-          )
-        : h("span", null, ...inlines(node.children, h));
+        ? link(node.href, h, ...inlines(node.children, h, true))
+        : h("span", null, ...inlines(node.children, h, inLink));
     case "soft_break":
       return "\n";
     case "hard_break":
@@ -134,6 +163,11 @@ function block(node, h) {
     default:
       return null;
   }
+}
+
+/** Map one run of inline nodes to elements built by `h`. */
+export function renderInlines(nodes, h) {
+  return inlines(nodes, h);
 }
 
 /** Map a host Markdown tree to elements built by `h`. */

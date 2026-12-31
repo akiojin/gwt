@@ -247,7 +247,7 @@ fn one_of_each(
 }
 
 /// The kind of picture the content is; a Git LFS pointer, for one, is none.
-fn kind_of(content: &[u8]) -> Option<&'static str> {
+pub(crate) fn kind_of(content: &[u8]) -> Option<&'static str> {
     match content {
         [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
         [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),

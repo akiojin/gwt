@@ -1082,11 +1082,11 @@ function Viewer({ pictures, index, onShow, onClose, document }) {
     document.body
   );
 }
-function Pictures({ pictures }) {
+function Pictures({ pictures, onGone }) {
   const [shown, setShown] = (0, import_react.useState)(null);
   const list = (0, import_react.useRef)(null);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-pictures", "aria-label": "Pictures", "data-one": pictures.length === 1 || void 0, ref: list, children: pictures.map(({ id, name, preview }, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-picture": name, "aria-label": COPY.open(name), title: name, onClick: () => setShown(index), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { src: preview, alt: name }) }) }, id)) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-pictures", "aria-label": "Pictures", "data-one": pictures.length === 1 || void 0, ref: list, children: pictures.map(({ id, name, preview }, index, all) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-picture": name, "aria-label": COPY.open(name), title: name, onClick: () => setShown(index), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { src: preview, alt: name, onError: () => onGone?.(all[index]) }) }) }, id)) }),
     shown !== null && pictures[shown] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Viewer, { pictures, index: shown, onShow: setShown, onClose: () => setShown(null), document: list.current.ownerDocument }) : null
   ] });
 }
@@ -1669,9 +1669,8 @@ var import_markdown_tree = require("src/hosts/markdown-tree.js");
 function reactElement(tag, attrs, ...children) {
   return (0, import_react.createElement)(tag, attrs, ...children);
 }
-const TASK_NUMBER = /(?<!(?:PRs?|pull requests?) )(?<![\w#/&])#([1-9]\d*)(?![\w-])/i;
 function withTaskNumbers(words, openTask, label) {
-  const parts = words.split(TASK_NUMBER);
+  const parts = words.split(import_markdown_tree.TASK_NUMBER);
   if (parts.length === 1) return words;
   return (0, import_react.createElement)(import_react.Fragment, null, ...parts.map((part, index) => index % 2 ? (0, import_react.createElement)("button", { type: "button", className: "text-button", "data-task-number": part, "aria-label": label(part), onClick: () => openTask(Number(part)) }, `#${part}`) : part));
 }
@@ -2318,32 +2317,42 @@ function showLiveView(element, place) {
 define("src/hosts/markdown-tree.js", (module, require) => {
 var markdown_tree_exports = {};
 __export(markdown_tree_exports, {
+  TASK_NUMBER: () => TASK_NUMBER,
   domElementFactory: () => domElementFactory,
+  renderInlines: () => renderInlines,
   renderMarkdownTree: () => renderMarkdownTree
 });
 module.exports = __toCommonJS(markdown_tree_exports);
+const TASK_NUMBER = /(?<!(?:PRs?|pull requests?) )(?<![\w#/&])#([1-9]\d*)(?![\w-])/i;
 const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
-function inlines(nodes, h) {
-  return (nodes || []).map((node) => inline(node, h)).filter((child) => child !== null);
+const BARE_ADDRESS = /(?<![\w/])(https?:\/\/(?:[\w\-.~:/?#[\]@!$&'*+,;=%]|\([\w\-.~:/?#@!$&'*+,;=%]*\))*(?:[\w/~#=&%+-]|\([\w\-.~:/?#@!$&'*+,;=%]*\)))/i;
+const link = (href, h, ...words2) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...words2);
+function inlines(nodes, h, inLink = false) {
+  return (nodes || []).map((node, index) => inline(node, h, inLink, nodes[index + 1])).flat().filter((child) => child !== null);
 }
-function inline(node, h) {
+const MARKED = ["strong", "emphasis", "strikethrough"];
+const goesOn = (part, rest, next) => rest ? part.endsWith("/") && /^[\p{Script=Han}\p{Script=Katakana}]/u.test(rest) : MARKED.includes(next?.type);
+function words(text, h, inLink, next) {
+  if (inLink) return text;
+  const plain = (part) => h.text && part ? h.text(part) : part;
+  return text.split(BARE_ADDRESS).map(
+    (part, index, all) => index % 2 && !goesOn(part, all[index + 1], next) ? link(part, h, part) : plain(part)
+  ).filter((part, _, all) => part !== "" || all.length === 1);
+}
+function inline(node, h, inLink, next) {
   switch (node?.type) {
     case "text":
-      return h.text ? h.text(node.text ?? "") : node.text ?? "";
+      return words(node.text ?? "", h, inLink, next);
     case "code":
       return h("code", null, node.text ?? "");
     case "strong":
-      return h("strong", null, ...inlines(node.children, h));
+      return h("strong", null, ...inlines(node.children, h, inLink));
     case "emphasis":
-      return h("em", null, ...inlines(node.children, h));
+      return h("em", null, ...inlines(node.children, h, inLink));
     case "strikethrough":
-      return h("del", null, ...inlines(node.children, h));
+      return h("del", null, ...inlines(node.children, h, inLink));
     case "link":
-      return typeof node.href === "string" && SAFE_HREF.test(node.href) ? h(
-        "a",
-        { href: node.href, target: "_blank", rel: "noopener noreferrer" },
-        ...inlines(node.children, h.text ? (...element) => h(...element) : h)
-      ) : h("span", null, ...inlines(node.children, h));
+      return typeof node.href === "string" && SAFE_HREF.test(node.href) ? link(node.href, h, ...inlines(node.children, h, true)) : h("span", null, ...inlines(node.children, h, inLink));
     case "soft_break":
       return "\n";
     case "hard_break":
@@ -2431,6 +2440,9 @@ function block(node, h) {
     default:
       return null;
   }
+}
+function renderInlines(nodes, h) {
+  return inlines(nodes, h);
 }
 function renderMarkdownTree(nodes, h) {
   return Array.isArray(nodes) ? blocks(nodes, h) : [];
@@ -7678,7 +7690,12 @@ const selectView = (state) => state;
 const COPY = {
   conversation: "Conversation with the Project Manager",
   you: "You",
-  replyWaiting: "Project Manager is replying",
+  replyWaiting: "The Project Manager is thinking",
+  replyWaitsFor: "Still at work. It reads your message next.",
+  marks: { sending: "Sending", arrived: "Arrived", read: "Read" },
+  sendAgain: "Send again",
+  dismiss: "Dismiss",
+  edit: "Edit",
   to: (project) => `to ${project}`,
   asks: { decision: "Needs you", approval: "Needs your approval", changed: "Changed first" },
   putOff: "You put this off:",
@@ -7825,7 +7842,11 @@ const TaskLink = ({ topic, actions }) => topic.issue && topic.projectKey ? /* @_
     children: `#${topic.issue}`
   }
 ) : null;
-function Message({ side = "pm", avatar, name, about = null, at = null, tools = null, quote = null, words = null, continued = false, highlighted = false, place, children, ...box }) {
+const MARKS = { sending: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 5v3.2l2 1.3", arrived: "m3.5 8.5 3 3 6-7" };
+function Mark({ is }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__mark", "data-home-mark": is, title: COPY.marks[is], role: MARKS[is] ? "img" : void 0, "aria-label": MARKS[is] ? COPY.marks[is] : void 0, children: MARKS[is] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: MARKS[is] }) }) : COPY.marks[is] });
+}
+function Message({ side = "pm", avatar, name, about = null, at = null, tools = null, quote = null, words = null, files = null, mark = null, continued = false, highlighted = false, place, children, ...box }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     "article",
     {
@@ -7847,7 +7868,16 @@ function Message({ side = "pm", avatar, name, about = null, at = null, tools = n
             tools ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__tools", children: tools }) : null
           ] }),
           quote,
-          words ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-home__words", children: words }) : null,
+          mark ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__own", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+              words ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-home__words", children: words }) : null,
+              files
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mark, { is: mark })
+          ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+            words ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-home__words", children: words }) : null,
+            files
+          ] }),
           children
         ] })
       ]
@@ -7949,10 +7979,12 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
   ] });
 }
 function Attachments({ attachments }) {
+  const [gone, setGone] = (0, import_react.useState)([]);
   if (!attachments?.length) return null;
-  const pictures = attachments.filter(({ preview }) => preview), others = attachments.filter(({ preview }) => !preview);
+  const isPicture = ({ preview }) => preview && !gone.includes(preview);
+  const pictures = attachments.filter(isPicture), others = attachments.filter((file) => !isPicture(file));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    pictures.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pictures.Pictures, { pictures }) : null,
+    pictures.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Pictures.Pictures, { pictures, onGone: ({ preview }) => setGone((all) => [...all, preview]) }) : null,
     others.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-home__attachments", "aria-label": "Attachments", children: others.map(({ name, id }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: name }, id)) }) : null
   ] });
 }
@@ -8027,7 +8059,7 @@ function NothingNew({ topic, view, highlighted, place, actions, onReply }) {
     topic.said.map((said, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Said, { topic: said, view, continued: continues(topic.said[index - 1], said), highlighted: false, actions, onReply }, said.id))
   ] });
 }
-function Said({ topic, view, continued, highlighted, place, actions, onReply, onJump }) {
+function Said({ topic, view, continued, highlighted, place, actions, onReply, onJump, onEdit }) {
   const [asking, setAsking] = (0, import_react.useState)(false);
   const { route } = topic, fromPm = topic.kind === "pm-message";
   const onTask = fromPm && topic.projectKey ? (number) => actions.openTask(topic.projectKey, number) : void 0;
@@ -8050,7 +8082,9 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
       continued,
       highlighted,
       place,
-      "data-home-sent": topic.status ? topic.id : void 0,
+      "data-home-sent": topic.name || topic.status ? topic.id : void 0,
+      mark: topic.mark,
+      files: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attachments, { attachments: topic.attachments }),
       tools: fromPm ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReplyButton, { id: topic.id, label: COPY.replyMessage, onReply }) : route?.cancellable && !asking ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "button",
         {
@@ -8065,13 +8099,17 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
       quote: topic.quote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Quote, { quote: topic.quote, onJump }) : null,
       words: topic.textTree?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: topic.textTree, fallback: topic.lines[0], onTask, taskLabel: COPY.openTask }) : topic.lines.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lines, { lines: topic.lines, onTask }) : null,
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attachments, { attachments: topic.attachments }),
         asking && route.cancellable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ConfirmCancel, { passedTo: route.passedTo, busy: view.busy, onKeep: () => setAsking(false), onCancel: cancel }) : null,
         route ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageRoute, { topic, projects: view.routes, latest: topic.id === view.latestRoute, busy: view.busy, actions }) : null,
         topic.sourceUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "text-button gwt-home__source", "data-home-source": true, href: topic.sourceUrl, children: COPY.report(topic.project) }) : null,
         topic.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status", role: "status", children: topic.status }) : null,
         topic.held ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-held-cancel": true, disabled: view.busy, onClick: () => actions.cancelMessage(topic.held, true), children: COPY.cancelMessage }) : null,
-        topic.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status gwt-home__status--error", role: "alert", children: topic.error }) : null
+        topic.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status gwt-home__status--error", role: "alert", children: topic.error }) : null,
+        topic.again ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__again", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-send-again": true, onClick: () => actions.sendAgain(topic.id), children: COPY.sendAgain }),
+          topic.edit ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-edit": true, onClick: () => onEdit(topic.id), children: COPY.edit }) : null,
+          topic.dismiss ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-dismiss": true, onClick: () => actions.dismiss(topic.id), children: COPY.dismiss }) : null
+        ] }) : null
       ]
     }
   );
@@ -8233,6 +8271,12 @@ function HomeConversation({ store, actions, drafts }) {
     actions.reply(id);
     (0, import_focus.focusElement)(draftRef.current);
   };
+  const edit = (id) => {
+    const words = actions.takeBack(id);
+    if (words === null) return;
+    setDraft((typed) => [typed, words].filter(Boolean).join("\n\n"));
+    (0, import_focus.focusElement)(draftRef.current);
+  };
   const projects = composer.projects;
   const mentioned = mentionProject(draft, projects);
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);
@@ -8246,7 +8290,10 @@ function HomeConversation({ store, actions, drafts }) {
   const drop = (0, import_useFileDrop.useFileDrop)(actions.addFiles);
   const submit = (event) => {
     event?.preventDefault();
-    if (canSend) actions.submit(draft, target.key);
+    if (!canSend) return;
+    following.current = true;
+    setWindowEnd(null);
+    actions.submit(draft, target.key);
   };
   const onDraftKeyDown = (event) => {
     if ((0, import_keys.sendsOnEnter)(event)) submit(event);
@@ -8313,15 +8360,18 @@ function HomeConversation({ store, actions, drafts }) {
         Message,
         {
           role: "status",
-          "aria-label": COPY.replyWaiting,
+          "aria-label": topic.waits ? COPY.replyWaitsFor : COPY.replyWaiting,
           avatar: view.pm.avatar,
           name: view.pm.name,
           continued: true,
           "data-home-replying": "",
-          words: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-home__dots", "aria-hidden": "true", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {}),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {}),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {})
+          words: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-home__thinking", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-home__dots", "aria-hidden": "true", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {}),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {}),
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {})
+            ] }),
+            topic.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: COPY.replyWaitsFor }) : null
           ] })
         },
         topic.id
@@ -8335,7 +8385,8 @@ function HomeConversation({ store, actions, drafts }) {
           place: place(topic.id),
           actions,
           onReply: reply,
-          onJump: jumpTo
+          onJump: jumpTo,
+          onEdit: edit
         },
         topic.id
       )),
@@ -12684,9 +12735,9 @@ const moment = (unix, now) => day(unix) === day(now) ? clockTime(unix) : `${day(
 const waitOver = (unix, now) => unix > now ? moment(Math.ceil(unix / 60) * 60, now) : "";
 const Outside = ({ href, children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "phone-link", href, target: "_blank", rel: "noopener noreferrer", children });
 const Press = ({ primary = false, onClick, children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button${primary ? " primary" : ""}`, onClick, ...rest, children });
-function Guarded({ title, help, question, label, keep, onConfirm }) {
+function Guarded({ title, name = title, help, question, label, keep, onConfirm }) {
   const [asking, setAsking] = (0, import_react.useState)(false);
-  if (!asking) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title, help, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(true), "aria-label": `${label}: ${title}`, children: label }) });
+  if (!asking) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title, help, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(true), "aria-label": `${label}: ${name}`, children: label }) });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title, help: question, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => setAsking(false), children: keep }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, autoFocus: true, onClick: () => {
@@ -12861,26 +12912,37 @@ function Keys({ allowed, link, actions }) {
     }
   );
 }
+function Phone({ device, presence, shared, now, actions }) {
+  const added = device.added_at ? moment(device.added_at, now) : "";
+  const which = shared && added ? `the ${device.name} you added ${day(device.added_at) === day(now) ? "at" : "on"} ${added}` : "";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    Guarded,
+    {
+      name: which || device.name,
+      title: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        device.name,
+        presence?.connected ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "phone-now", children: "Connected now" }) : null
+      ] }),
+      help: `${added && `Added ${added}. `}${presenceOf(presence, now)}Access ends on ${day(device.expires_at)}.`,
+      question: `End ${which ? `the access of ${which}` : "this phone’s access"}?${which && presence?.connected ? " It is connected now." : ""} It is cut off at once and needs a new code to connect again.`,
+      label: "End access",
+      keep: "Keep",
+      onConfirm: () => actions.endAccess(device.device_id)
+    }
+  );
+}
 function Phones({ devices, presence, link, enabled = false, now, actions }) {
-  const allowed = devices.filter((device) => !device.revoked);
+  const allowed = devices.filter((device) => !device.revoked).sort((one, other) => (other.added_at || 0) - (one.added_at || 0));
+  const named = (name) => allowed.filter((device) => device.name === name).length;
+  const twice = allowed.some((device) => named(device.name) > 1);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h4", { children: [
       "Allowed phones (",
       allowed.length,
       ")"
     ] }),
-    allowed.map((device) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      Guarded,
-      {
-        title: device.name,
-        help: `${presenceOf(presence?.[device.device_id], now)}Access ends on ${day(device.expires_at)}.`,
-        question: "End this phone’s access? It is cut off at once and needs a new code to connect again.",
-        label: "End access",
-        keep: "Keep",
-        onConfirm: () => actions.endAccess(device.device_id)
-      },
-      device.device_id
-    )),
+    twice && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "A phone is here once for each time you added it, also for another project. You can end the access of a line that you no longer use." }),
+    allowed.map((device) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { device, presence: presence?.[device.device_id], shared: named(device.name) > 1, now, actions }, device.device_id)),
     allowed.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Withdrawals, { link, enabled, now }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Keys, { allowed: allowed.length, link, actions }),
@@ -17988,7 +18050,8 @@ __export(SettingsMachine_exports, {
   SettingsBoard: () => SettingsBoard,
   SettingsMeasurement: () => SettingsMeasurement,
   SettingsSystem: () => SettingsSystem,
-  SettingsWork: () => SettingsWork
+  SettingsWork: () => SettingsWork,
+  TasksAtOnce: () => TasksAtOnce
 });
 module.exports = __toCommonJS(SettingsMachine_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
@@ -18021,9 +18084,9 @@ const EarlierText = ({ name, text, onCopy }) => /* @__PURE__ */ (0, import_jsx_r
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: text }),
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsCopy, { text, onCopy, "aria-label": `Copy the text of ${name}` })
 ] });
-function Slots({ stores, project, save }) {
+function TasksAtOnce({ stores, project, save }) {
   const state = (0, import_useStoreSelector.useStoreSelector)(stores.machine, selectState);
-  const { draft, loaded } = state, known = state.workerCount !== null;
+  const { draft } = state, known = state.workerCount !== null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       import_SettingsRow.SettingsRow,
@@ -18057,7 +18120,14 @@ function Slots({ stores, project, save }) {
         checked: draft.lower_when_busy ?? state.lowerWhenBusy,
         onSwitch: (on) => save({ lower_when_busy: on })
       }
-    ) }),
+    ) })
+  ] });
+}
+function Slots({ stores, project, save }) {
+  const state = (0, import_useStoreSelector.useStoreSelector)(stores.machine, selectState);
+  const { draft, loaded } = state;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TasksAtOnce, { stores, project, save }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Speed", details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-machine-setting": "speed-help", children: SPEED_HELP[state.speed] || SPEED_HELP.normal }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSegment, { label: "Speed", "data-machine-setting": "speed", choices: SPEEDS, value: state.speed, disabled: !loaded, onChoose: (speed) => save({ speed }) }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Use speeds that cost extra", help: "Claude charges for Fast on top of the plan. It applies only while the speed above is Fast or Ultra Fast.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       import_SettingsControls.SettingsSwitch,
@@ -18338,6 +18408,7 @@ var import_focus = require("src/hosts/focus.js");
 var import_MountPoint = require("src/hosts/MountPoint.jsx");
 var import_useAwaitedAnswer = require("src/hosts/useAwaitedAnswer.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_SettingsMachine = require("src/surfaces/SettingsMachine.jsx");
 var import_settings_texts = require("src/surfaces/settings-texts.js");
 const selectState = (state) => state;
 const NOTHING = {};
@@ -18561,7 +18632,7 @@ function HowWorkRuns({ active, project, phone, base, state, pmPaused, pmStatus, 
           }
         )
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Tasks at once", help: (0, import_settings_texts.projectCapacityNote)(status), "data-project-capacity": "", children: phone ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-work-settings", onClick: actions.openWork, children: "Change the limit" }) }),
+      phone ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Tasks at once", help: (0, import_settings_texts.projectCapacityNote)(status), "data-project-capacity": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-work-settings", onClick: actions.openWork, children: "Change the limit" }) }),
       status?.delivery_limits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DeliveryLimits, { limits: status.delivery_limits, actions }) : null,
       project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BaseBranch, { store: base, root: project.root, actions }) : null,
       project.root && !phone && mounts.cleanup ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.cleanup, active }) : null
@@ -18612,6 +18683,10 @@ function SettingsProject({ windowId, active, project, phone, reportsNote, stores
   const { environments = null, environmentsError = null } = state;
   const view = (0, import_react.useMemo)(() => ({ view: environments, error: environmentsError }), [environments, environmentsError]);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "The whole computer" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-card", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsMachine.TasksAtOnce, { stores, project, save: actions.saveMachine }) })
+    ] }) : null,
     project.root && !phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mark, { side: stores.side, store: stores.projectMark, pictures: stores.projectPictures, actions }) : null,
     project.root && !phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { project, actions }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowWorkRuns, { active, project, phone, base: stores.projectBase, state, pmPaused: paused, pmStatus: stores.pmStatus, reportsNote, actions, mounts }),
@@ -18687,12 +18762,16 @@ function Heading({ screen, project, phone, actions }) {
   const other = (text) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-settings-switch": "", onClick: () => actions.openScreen(screen === "project" ? "machine" : "project"), children: text });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "settings-toolbar", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "settings-heading", children: screen === "project" ? "Project settings" : "gwt settings" }),
-    screen === "project" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-scope", children: [
+    screen === "project" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-scope", children: phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      "The settings of ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: project.name }),
+      ". The rest is set on the computer."
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       "These apply only to ",
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: project.name }),
       ". ",
-      phone ? "The rest is set on the computer." : other("gwt settings")
-    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-scope", children: [
+      other("gwt settings")
+    ] }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-scope", children: [
       "These apply to every project on this computer. ",
       project.root ? other("Project settings") : null
     ] })

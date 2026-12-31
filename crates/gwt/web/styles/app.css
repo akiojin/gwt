@@ -7762,11 +7762,65 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   height: 6px;
   border-radius: var(--radius-pill);
   background: var(--color-text-muted);
-  animation: index-search-loading 1200ms ease-in-out infinite;
+  animation: gwt-home-dots 1200ms ease-in-out infinite;
 }
+
+@keyframes gwt-home-dots {
+  0%, 80%, 100% { opacity: 0.35; transform: translateY(2px); }
+  40% { opacity: 1; transform: translateY(-4px); }
+}
+
+@keyframes gwt-home-dots-fade { 50% { opacity: 0.3; } }
 
 .gwt-home__dots i:nth-child(2) { animation-delay: 160ms; }
 .gwt-home__dots i:nth-child(3) { animation-delay: 320ms; }
+
+.gwt-home__thinking {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+
+/* What became of the person's own message, beside it (FR-072). */
+.gwt-home__own {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-end;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+
+.gwt-home__own > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+}
+
+.gwt-home__mark {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: var(--type-2xs);
+  line-height: 1.4;
+}
+
+.gwt-home__mark svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+}
+
+.gwt-home__again {
+  display: flex;
+  gap: var(--space-3);
+  margin-top: var(--space-1);
+}
 
 .gwt-home__loading {
   display: grid;
@@ -7784,7 +7838,10 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-home__loading i:last-child { width: 60%; }
 
 @media (prefers-reduced-motion: reduce) {
-  .gwt-home__dots i { animation: none; }
+  /* No movement for who asked for less, but still a sign that the PM is at work. */
+  .gwt-home__dots i { animation: gwt-home-dots-fade 2400ms ease-in-out infinite; }
+  .gwt-home__dots i:nth-child(2) { animation-delay: 300ms; }
+  .gwt-home__dots i:nth-child(3) { animation-delay: 600ms; }
 }
 
 /* An answered question, and one that was put off: one line of the chat. */
@@ -8067,6 +8124,9 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   height: 7rem;
   object-fit: cover;
 }
+
+/* As wide as the picture in it: a share of the whole says nothing of its width. */
+.gwt-pictures[data-one] button { max-width: calc(17.5rem + 2px); }
 
 .gwt-pictures[data-one] img {
   width: auto;
@@ -8549,6 +8609,17 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   color: var(--color-text-strong);
   font-size: var(--type-sm);
   font-weight: 600;
+}
+
+.phone-now {
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: var(--color-success-soft);
+  color: var(--color-state-success);
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .phone-connection .settings-help {

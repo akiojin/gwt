@@ -39,6 +39,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/github-apps.test.mjs \
   crates/gwt/web-mobile/__tests__/link.test.mjs \
   crates/gwt/web-mobile/__tests__/page.test.mjs \
+  crates/gwt/web-mobile/__tests__/pictures.test.mjs \
   crates/gwt/web-mobile/__tests__/project.test.mjs \
   crates/gwt/web-mobile/__tests__/screen-frame.test.mjs \
   crates/gwt/web-mobile/__tests__/store.test.mjs \
