@@ -4051,7 +4051,7 @@ summary.profile-group-title:focus-visible {
   }
   .notification-center__mark-read,
   .notification-center__clear,
-  .notification-center__earlier,
+  .text-button.notification-center__earlier,
   .notification-center__open {
     min-height: 44px;
   }

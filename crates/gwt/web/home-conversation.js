@@ -740,7 +740,7 @@ function overallView(state) {
       const decisionId = topicId(key, decision.id);
       if (shown.has(decisionId)) continue;
       shown.add(decisionId);
-      if (decision.withdrawal && wasOld(decision)) continue;
+      if (decision.withdrawal && wasOld(decision) && !open.has(decisionId)) continue;
       const item = decisionItemFromQueue(decision);
       const about = { id: decisionId, project: title(key) ?? name, projectKey: key, createdAt: message.at, issue: key === state.own?.key ? null : decision.issue ?? null };
       entries.push({ at: message.at, topic: open.get(decisionId)

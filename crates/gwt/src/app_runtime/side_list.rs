@@ -25,24 +25,41 @@ pub(crate) struct AgentRest {
     pub(crate) since_ms: Option<u64>,
     /// The Session it was of. Another one in the same window has its own time.
     session_id: Option<String>,
-    /// The agent rested before this gwt saw it work, so the record of its
-    /// Session says when. False once somebody went to read it.
-    ask_record: bool,
+    record: RestRecord,
+}
+
+/// An agent that rested before this gwt saw it work: the record of its Session
+/// says since when. It is read once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestRecord {
+    ToRead,
+    Asked,
+    /// Its time is known, or nobody can say it.
+    Settled,
 }
 
 impl AgentRest {
     fn after(before: Option<&Self>, works: bool, session_id: Option<&str>, now_ms: u64) -> Self {
-        let since_ms = match before {
-            _ if works => None,
-            Some(before) if before.works => Some(now_ms),
-            Some(before) if before.session_id.as_deref() == session_id => return before.clone(),
-            _ => None,
+        let (since_ms, record) = match before {
+            _ if works => (None, RestRecord::Settled),
+            Some(before) if before.works => (Some(now_ms), RestRecord::Settled),
+            Some(before) if session_id.is_none() || before.session_id.as_deref() == session_id => {
+                return before.clone()
+            }
+            // Until the record of another Session answers, the old time holds.
+            before => (
+                before.and_then(|before| before.since_ms),
+                match session_id {
+                    Some(_) => RestRecord::ToRead,
+                    None => RestRecord::Settled,
+                },
+            ),
         };
         Self {
             works,
             since_ms,
             session_id: session_id.map(str::to_string),
-            ask_record: !works && since_ms.is_none() && session_id.is_some(),
+            record,
         }
     }
 }
@@ -407,8 +424,11 @@ impl AppRuntime {
     /// worked last: what failed an hour before a restart is still new.
     fn ask_records_for_rests(&mut self) {
         let asked = (self.agent_rests.iter_mut())
-            .filter(|(_, rest)| std::mem::take(&mut rest.ask_record))
-            .filter_map(|(id, rest)| Some((id.clone(), rest.session_id.clone()?)))
+            .filter(|(_, rest)| rest.record == RestRecord::ToRead)
+            .filter_map(|(id, rest)| {
+                rest.record = RestRecord::Asked;
+                Some((id.clone(), rest.session_id.clone()?))
+            })
             .collect::<Vec<_>>();
         if asked.is_empty() {
             return;
@@ -436,10 +456,8 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         for (id, (session, at)) in since {
             if let Some(rest) = self.agent_rests.get_mut(&id) {
-                if !rest.works
-                    && rest.since_ms.is_none()
-                    && rest.session_id.as_ref() == Some(&session)
-                {
+                if rest.record == RestRecord::Asked && rest.session_id.as_ref() == Some(&session) {
+                    rest.record = RestRecord::Settled;
                     rest.since_ms = Some(at);
                 }
             }
