@@ -8,9 +8,10 @@
 // - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
 import { createUiStateStore } from "/ui-state-store.js";
 import { createIslandContainer, mountIsland, removeIslandContainer } from "/react/islands.js";
+import { say, said } from "./say.js";
 
 const PROFILE_ENV_KEY_TAKEN =
-  "Another variable in this set already has this name. Choose a different name.";
+  say`Another variable in this set already has this name. Choose a different name.`;
 
 const NO_ROWS = Object.freeze({ variables: [], notPassed: [], computer: [] });
 const EMPTY = Object.freeze({
@@ -259,14 +260,16 @@ export function createProfileWindowSurface({ send, confirm, focusWindowLocally, 
     send(message);
   }
 
-  const notOpened = ({ profile_name: chosen, name = chosen }) =>
-    ` "${name}" was not opened, so your change is still here.`;
+  const notOpened = (reason, { profile_name: chosen, name = chosen }) =>
+    `${/[.。]$/.test(reason) ? reason : say`${reason}.`} ${say`"${name}" was not opened, so your change is still here.`}`;
 
   async function deleteProfile(windowId, name) {
     const set = readProfileState(windowId).snapshot?.profiles?.find(profile => profile.name === name);
     const known = set?.assigned_projects || [], others = (set?.assigned_project_count || 0) - known.length;
-    const users = known.length ? ` (${known.join(", ")}${others > 0 ? ` and ${others} more` : ""})` : "";
-    if (!await confirm(`Delete "${name}"?\nProjects that use it${users} will have no set assigned. Its values are gone too.`, { title: "Delete this set", action: "Delete" })) {
+    const users = others > 0 ? say`${known.join(", ")} and ${others} more` : known.join(", ");
+    const question = known.length ? say`Delete "${name}"?\nProjects that use it (${users}) will have no set assigned. Its values are gone too.`
+      : say`Delete "${name}"?\nProjects that use it will have no set assigned. Its values are gone too.`;
+    if (!await confirm(question, { title: say`Delete this set`, action: say`Delete` })) {
       return;
     }
     if (name === readProfileState(windowId).selectedProfile) clearSaveTimer(windowId);
@@ -432,7 +435,7 @@ export function createProfileWindowSurface({ send, confirm, focusWindowLocally, 
     const keepRows = editing.has(reply.id);
     if (reply.kind === "profile_error") {
       const next = { ...state, loading: false, saving, leaving: false, leave: null,
-        error: state.leave ? `${reply.message.replace(/\.?$/, ".")}${notOpened(state.leave)}` : reply.message };
+        error: state.leave ? notOpened(said(reply.message), state.leave) : said(reply.message) };
       change(reply.id, () => settle(next, true, keepRows));
       return;
     }

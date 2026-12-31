@@ -3371,8 +3371,10 @@ They work only from the registered PM session. Read `status` in the reply:
   `settings.board_provider.set {board_provider}`,
   `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
   `settings.machine.set {terminal_shell?, projects_folder?, open_screen?,
-  measurement_enabled?, measurement_retention_days?, worker_count?,
-  lower_when_busy?, speed?}` (`worker_count` is how many tasks run at once on
+  screen_language?, measurement_enabled?, measurement_retention_days?,
+  worker_count?, lower_when_busy?, speed?}` (`screen_language` is the language
+  of gwt's own screens, `en`, `ja` or `zh-Hans`, and an empty text follows this
+  computer; `worker_count` is how many tasks run at once on
   this computer; `speed` is `normal`, `fast` or `fastest`. Never ask to raise
   either on your own: only when the user wants it),
   `settings.notifications.set {settings}`,

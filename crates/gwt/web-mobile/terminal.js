@@ -10,6 +10,7 @@ import { classifyTerminalCopyKeyEvent } from "./terminal-copy-shortcut.js";
 import { createTerminalInputCommitGate } from "./terminal-input-commit.js";
 import { applicationScrollInputForWheel, hasNormalScrollback, isTerminalMouseTrackingActive } from "./terminal-wheel-scroll.js";
 import { touchScroll } from "./touch-scroll.js";
+import { say } from "./say.js";
 
 /// The size a new terminal has until the PC's screen shows it. A smaller one
 /// here would push the first lines out of view.
@@ -97,7 +98,7 @@ export class TerminalScreen {
     // The computer is away: what is pressed waits for it.
     this.away = false;
     /// For the head of the page, which names the computer and the project.
-    this.choose = element("select", { ariaLabel: "Terminal" });
+    this.choose = element("select", { ariaLabel: say`Terminal` });
     this.choose.onchange = () => {
       this.pick(this.choose.value);
       this.use();
@@ -110,8 +111,8 @@ export class TerminalScreen {
     };
     this.line = element("textarea", {
       rows: 1,
-      placeholder: "Type here",
-      ariaLabel: "Text to send",
+      placeholder: say`Type here`,
+      ariaLabel: say`Text to send`,
       autocapitalize: "off",
       autocomplete: "off",
       spellcheck: false,
@@ -129,7 +130,7 @@ export class TerminalScreen {
       this.kept.lines.set(this.shown, this.line.value);
       this.problem.hidden = true;
     };
-    const send = element("button", { className: "primary", type: "submit" }, "Send");
+    const send = element("button", { className: "primary", type: "submit" }, say`Send`);
     const form = element("form", { className: "typing" }, this.line, send);
     form.onsubmit = event => {
       event.preventDefault();
@@ -216,7 +217,7 @@ export class TerminalScreen {
   }
 
   tellEnded() {
-    this.problem.textContent = `This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`;
+    this.problem.textContent = say`This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`;
     this.problem.hidden = false;
   }
 
@@ -425,7 +426,7 @@ export class TerminalScreen {
     const isFirst = pane => pane.id === pm.now;
     this.choose.replaceChildren(
       ...[...now.filter(isFirst), ...now.filter(pane => !isFirst(pane))].map(option),
-      ...(before.length ? [this.element("optgroup", { label: "Not running" }, ...before.map(option))] : []),
+      ...(before.length ? [this.element("optgroup", { label: say`Not running` }, ...before.map(option))] : []),
     );
     this.choose.hidden = this.panes.length < 2;
     if (known.has(this.shown)) return;
@@ -435,7 +436,7 @@ export class TerminalScreen {
     const latest = [...this.panes].sort((a, b) => b.z_index - a.z_index)[0];
     this.picked = known.has(this.kept.terminal) && this.kept.picked === this.kept.terminal;
     this.show(known.has(this.kept.terminal) ? this.kept.terminal : (latest?.id ?? null));
-    if (!latest) this.note(`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
+    if (!latest) this.note(say`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
   }
 
   /// The window that is shown, as the computer told of it last.
@@ -482,7 +483,9 @@ export class TerminalScreen {
         return this.show(other.id);
       }
       const pane = this.pane();
-      this.note(`${pane ? this.nameOf(pane) : "This terminal"} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
+      this.note(pane
+        ? say`${this.nameOf(pane)} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`
+        : say`This terminal has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
     }, EMPTY_MS);
   }
 

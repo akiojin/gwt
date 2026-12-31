@@ -3,36 +3,37 @@
 // themes. Nothing here reads or draws anything.
 
 import { AGENT_STATES } from "./task-sessions.js";
+import { say } from "./say.js";
 
 // `rank` puts what needs a person first. A queued task adds its position.
 export const TASK_GROUPS = Object.freeze({
-  needs: { label: "Needs you", mark: "waiting", rank: 0,
-    help: "Work that waits for a person: a decision, an agent that asked for input, or a merged change that only a person can check." },
-  error: { label: "Error", mark: "error", rank: 1, help: "The agent could not be started or did not complete the task." },
-  active: { label: "Running", mark: "running", rank: 2, help: "An agent on this computer works on this task." },
-  stopped: { label: "Stuck", mark: "stopped", rank: 3, help: "This task cannot move on yet. Its row says what it waits for." },
-  done: { label: "Finished", mark: "done", rank: 4, help: "The work is merged and the issue is still open on GitHub." },
-  queued: { label: "Queued", mark: "queued", rank: 1e3, help: "This task starts by itself when its turn comes." },
-  backlog: { label: "Not queued", mark: "idle", rank: 2e5, help: "This task is open and does not start until it is in the queue." },
+  needs: { label: say`Needs you`, mark: "waiting", rank: 0,
+    help: say`Work that waits for a person: a decision, an agent that asked for input, or a merged change that only a person can check.` },
+  error: { label: say`Error`, mark: "error", rank: 1, help: say`The agent could not be started or did not complete the task.` },
+  active: { label: say`Running`, mark: "running", rank: 2, help: say`An agent on this computer works on this task.` },
+  stopped: { label: say`Stuck`, mark: "stopped", rank: 3, help: say`This task cannot move on yet. Its row says what it waits for.` },
+  done: { label: say`Finished`, mark: "done", rank: 4, help: say`The work is merged and the issue is still open on GitHub.` },
+  queued: { label: say`Queued`, mark: "queued", rank: 1e3, help: say`This task starts by itself when its turn comes.` },
+  backlog: { label: say`Not queued`, mark: "idle", rank: 2e5, help: say`This task is open and does not start until it is in the queue.` },
 });
 
 // Stopped on purpose, which is no trouble to look at.
-const STOPPED = Object.freeze({ label: "Stopped", help: "This task was stopped. It does not start again until it is put back in the queue." });
+const STOPPED = Object.freeze({ label: say`Stopped`, help: say`This task was stopped. It does not start again until it is put back in the queue.` });
 
 const FILTERS = [
-  { key: "open", label: "All", groups: Object.keys(TASK_GROUPS) },
-  { key: "active", label: "Active", groups: ["needs", "error", "active", "stopped"] },
-  { key: "waiting", label: "Queued", groups: ["queued"] },
-  { key: "unqueued", label: "Not queued", groups: ["backlog"], optional: true },
+  { key: "open", label: say`All`, groups: Object.keys(TASK_GROUPS) },
+  { key: "active", label: say`Active##filter`, groups: ["needs", "error", "active", "stopped"] },
+  { key: "waiting", label: say`Queued`, groups: ["queued"] },
+  { key: "unqueued", label: say`Not queued`, groups: ["backlog"], optional: true },
   // Read from the records when it is chosen, so it has no count.
-  { key: "finished", label: "Finished", groups: null },
+  { key: "finished", label: say`Finished`, groups: null },
 ];
 
 // `past` says that it stopped, or that its agent rests, since days ago (project-per-browser-tab FR-052).
 const inGroups = (task, key, groups) => groups.includes(task.group) && !(key === "active" && task.past);
 
 const NO_THEME = "none";
-const THEME_PILLS = { almost_done: "Almost done", stopped: "Stopped", finished: "Finished" };
+const THEME_PILLS = { almost_done: say`Almost done`, stopped: say`Stopped`, finished: say`Finished` };
 const ENDED = ["stopped", "finished"];
 const WAITING_SHOWN = 4;
 const PAGE = 50;
@@ -47,7 +48,7 @@ function taskRow(task, { theme = "", selectable = false, checked = false }) {
   const group = TASK_GROUPS[task.group];
   return {
     number: task.number, title: task.title, group: task.group, mark: task.idle ? "idle" : group.mark, help: task.halted ? STOPPED.help : group.help,
-    state: task.idle ? "Idle" : task.halted ? STOPPED.label : task.group === "queued" && task.position ? `Queued · ${task.position}` : group.label,
+    state: task.idle ? say`Idle` : task.halted ? STOPPED.label : task.group === "queued" && task.position ? say`Queued · ${task.position}` : group.label,
     who: task.who, notes: theme ? [{ key: "theme", text: theme }, ...task.notes] : task.notes, reason: task.reason, failed: task.group === "error",
     pills: task.pills, selectable, checked,
   };
@@ -75,10 +76,10 @@ function sections({ tasks, themes, filter, folds, shown }) {
     const rest = Math.max(0, waiting.length - limit);
     const folded = folds[id] ?? finished;
     return {
-      id: String(id), title: theme?.title ?? (themes.length ? "Tasks without a theme" : "Tasks"), number: theme?.number ?? null, purpose: (theme?.purpose || "").split("\n")[0],
+      id: String(id), title: theme?.title ?? (themes.length ? say`Tasks without a theme` : say`Tasks`), number: theme?.number ?? null, purpose: (theme?.purpose || "").split("\n")[0],
       progress: theme ? { done: theme.completed, total: theme.total, percent: theme.percent } : null,
       pill, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit), ...(pastShown ? past : [])].map(task => taskRow(task, {})),
-      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are finished." : theme && !theme.total ? "The PM is planning this theme. Its tasks appear here." : "No tasks are left here.",
+      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? say`All of its tasks are finished.` : theme && !theme.total ? say`The PM is planning this theme. Its tasks appear here.` : say`No tasks are left here.`,
       more: folded || !rest ? null : { rest, next: limit + PAGE },
       less: !folded && !rest && waiting.length > WAITING_SHOWN,
       past: folded ? 0 : past.length, pastShown,
@@ -93,19 +94,19 @@ function sections({ tasks, themes, filter, folds, shown }) {
 }
 
 // Rows found by exact words alone must not pass for the whole answer.
-const SEARCH_UNAVAILABLE = "Searching by meaning is not working, so only an exact number, title or label is found. " +
-  "Ask the Project Manager on Home to check the search index.";
+const SEARCH_UNAVAILABLE = [say`Searching by meaning is not working, so only an exact number, title or label is found.`,
+  say`Ask the Project Manager on Home to check the search index.`].join(" ");
 
 function emptyView({ query, filter, total, closed, searchGap }) {
-  if (query) return { kind: "search", title: "No tasks match", action: "Clear search",
+  if (query) return { kind: "search", title: say`No tasks match`, action: say`Clear search`,
     text: searchGap === "unavailable" ? SEARCH_UNAVAILABLE
-      : searchGap === "waiting" ? "Searching by meaning is not ready yet, and no title or number matches exactly. This list updates by itself when it is ready."
-        : `No open task matches “${query}”${closed ? ". Closed tasks open from their theme, Search or a link" : ""}.` };
-  if (total) return { kind: "filter", title: filter === "active" ? "No task is active" : "No tasks here",
-    text: filter === "active" ? "Queued tasks start as places open." : "No tasks are in this state.", action: "Show all tasks" };
-  if (closed) return { kind: "closed", title: "No open tasks", text: "Closed tasks open from their theme, Search or a link.", action: "Go to Home" };
-  return { kind: "none", title: "No tasks yet",
-    text: "Tell the Project Manager what you want done. It sorts the work into themes and tasks that appear here.", action: "Talk to the PM" };
+      : searchGap === "waiting" ? say`Searching by meaning is not ready yet, and no title or number matches exactly. This list updates by itself when it is ready.`
+        : closed ? say`No open task matches “${query}”. Closed tasks open from their theme, Search or a link.` : say`No open task matches “${query}”.` };
+  if (total) return { kind: "filter", title: filter === "active" ? say`No task is active` : say`No tasks here`,
+    text: filter === "active" ? say`Queued tasks start as places open.` : say`No tasks are in this state.`, action: say`Show all tasks` };
+  if (closed) return { kind: "closed", title: say`No open tasks`, text: say`Closed tasks open from their theme, Search or a link.`, action: say`Go to Home` };
+  return { kind: "none", title: say`No tasks yet`,
+    text: say`Tell the Project Manager what you want done. It sorts the work into themes and tasks that appear here.`, action: say`Talk to the PM` };
 }
 
 export function tasksView({ tasks, themes = [], filter = "open", query = "", picked = new Set(),
@@ -153,10 +154,10 @@ export function selectionView({ tasks, picked, queue }) {
   const inside = chosen.filter(number => queue.includes(number)), outside = chosen.filter(number => !queue.includes(number));
   const front = [...queue.filter(number => inside.includes(number)), ...queue.filter(number => !inside.includes(number))];
   return { count: chosen.length, actions: [
-    { id: "bulk-queue-push", label: "Add to queue", enabled: outside.length > 0, message: { kind: "issue_monitor_queue_push", issue_numbers: outside } },
-    { id: "bulk-queue-front", label: "Move to front", enabled: front.some((number, index) => number !== queue[index]),
+    { id: "bulk-queue-push", label: say`Add to queue`, enabled: outside.length > 0, message: { kind: "issue_monitor_queue_push", issue_numbers: outside } },
+    { id: "bulk-queue-front", label: say`Move to front`, enabled: front.some((number, index) => number !== queue[index]),
       message: { kind: "reorder_issue_monitor_issues", issue_numbers: front } },
-    { id: "bulk-queue-remove", label: "Remove from queue", enabled: inside.length > 0, message: { kind: "issue_monitor_queue_remove", issue_numbers: inside } },
+    { id: "bulk-queue-remove", label: say`Remove from queue`, enabled: inside.length > 0, message: { kind: "issue_monitor_queue_remove", issue_numbers: inside } },
   ] };
 }
 
@@ -165,17 +166,18 @@ export function selectionView({ tasks, picked, queue }) {
 export function otherNameNotes(held = []) {
   return held.filter(({ issue_numbers: numbers }) => numbers?.length).map(({ name, issue_numbers: numbers }) => ({
     name, change: { kind: "issue_monitor_queue_adopt", terminal: name },
-    text: `${numbers.length === 1 ? `Task #${numbers[0]} is` : `${numbers.length} tasks are`} queued under another computer name, “${name}”, and ${numbers.length === 1 ? "does" : "do"} not start here.`,
+    text: numbers.length === 1 ? say`Task #${numbers[0]} is queued under another computer name, “${name}”, and does not start here.`
+      : say`${numbers.length} tasks are queued under another computer name, “${name}”, and do not start here.`,
   }));
 }
 
 // The one line under "Run automatically".
 export function runNote({ state, agents = 0, queued = 0, held = "", tasksOn = false }) {
-  if (state === "unknown") return "Waiting for the state of this project.";
-  if (state === "stop_pending") return `Stopping. ${agents} ${agents === 1 ? "agent finishes its" : "agents finish their"} work first.`;
-  if (state === "partial" && tasksOn) return "Tasks start, but the PM is stopped. Turn it on to start the PM too.";
-  if (state === "stopped" || state === "partial") return queued ? "Stopped. Turn it on, and the queue goes on from the top." : "Stopped. Nothing starts by itself.";
-  return held || (queued ? "Tasks start in the PM's order as places open." : "Tasks start in the PM's order. Nothing is queued now.");
+  if (state === "unknown") return say`Waiting for the state of this project.`;
+  if (state === "stop_pending") return agents === 1 ? say`Stopping. 1 agent finishes its work first.` : say`Stopping. ${agents} agents finish their work first.`;
+  if (state === "partial" && tasksOn) return say`Tasks start, but the PM is stopped. Turn it on to start the PM too.`;
+  if (state === "stopped" || state === "partial") return queued ? say`Stopped. Turn it on, and the queue goes on from the top.` : say`Stopped. Nothing starts by itself.`;
+  return held || (queued ? say`Tasks start in the PM's order as places open.` : say`Tasks start in the PM's order. Nothing is queued now.`);
 }
 
 const ONE_OFF_MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", idle: "idle", ready: "idle" };
@@ -187,8 +189,8 @@ export function looseWork({ windows, filter = "open", query = "", issueOf, toolO
   if (query.trim() || !["open", "active"].includes(filter)) return { agents: [], past: 0, pastShown: all, terminals: [] };
   const titleOf = data => data.purpose_title || data.title || "";
   const agents = windows.filter(data => isLooseAgent(data, issueOf)).map(data => {
-    const tool = toolOf(data) || "Agent";
-    return { id: data.id, mark: ONE_OFF_MARKS[data.status] ?? "stopped", state: AGENT_STATES[data.status] ?? "Unknown", title: titleOf(data) || tool, meta: [tool, data.branch].filter(Boolean) };
+    const tool = toolOf(data) || say`Agent`;
+    return { id: data.id, mark: ONE_OFF_MARKS[data.status] ?? "stopped", state: AGENT_STATES[data.status] ?? say`Unknown`, title: titleOf(data) || tool, meta: [tool, data.branch].filter(Boolean) };
   });
   // What ended days ago waits until a person asks for it.
   const past = new Set(agents.filter(({ id, mark }) => ["idle", "stopped", "error"].includes(mark) && isPastAgent(id)));
@@ -196,7 +198,7 @@ export function looseWork({ windows, filter = "open", query = "", issueOf, toolO
     agents: filter === "active" ? agents.filter(agent => !past.has(agent) && !["idle", "stopped"].includes(agent.mark)) : all ? agents : agents.filter(agent => !past.has(agent)),
     past: filter === "active" ? 0 : past.size, pastShown: all,
     terminals: filter === "active" ? [] : windows.filter(data => data.preset === "shell")
-      .map(data => ({ id: data.id, title: titleOf(data) || "Terminal", meta: data.branch || "" })),
+      .map(data => ({ id: data.id, title: titleOf(data) || say`Terminal`, meta: data.branch || "" })),
   };
 }
 
@@ -212,16 +214,16 @@ export function notResumedView({ left = [], windows, tasks, issueOf, isPastAgent
     if (!data || (number ? !task || GOES_ON.has(task.group) : false)) continue;
     // What stopped days ago is no news. The task stays in the list, and says why.
     if (task ? task.past : isPastAgent(data.id)) continue;
-    rows.set(number || data.id, { key: String(number || data.id), number: number || null, windowId: data.id, title: task?.title || data.purpose_title || data.title || "One-off task", reason: message,
+    rows.set(number || data.id, { key: String(number || data.id), number: number || null, windowId: data.id, title: task?.title || data.purpose_title || data.title || say`One-off task`, reason: message,
       resume: RESUMABLE.has(reason) ? { session, busy: Boolean(busy(session)) } : null, putBack: task?.putBack ?? null });
   }
   const all = [...rows.values()];
   if (!all.length) return null;
-  return { title: `${all.length === 1 ? "1 task" : `${all.length} tasks`} did not go on when gwt was opened again`, rows: all.slice(0, shown),
+  return { title: all.length === 1 ? say`1 task did not go on when gwt was opened again` : say`${all.length} tasks did not go on when gwt was opened again`, rows: all.slice(0, shown),
     more: all.length > shown ? { rest: all.length - shown, next: shown + PAGE } : null };
 }
 
-const REQUEST_STATES = { pending: "Not started", in_progress: "In progress", waiting: "Waiting", completed: "Done", cancelled: "Cancelled" };
+const REQUEST_STATES = { pending: say`Not started`, in_progress: say`In progress`, waiting: say`Waiting`, completed: say`Done`, cancelled: say`Cancelled` };
 const requestOpen = request => !["completed", "cancelled"].includes(request.status);
 
 // What the person asked the PM (FR-083), from the PM's own record: the open
@@ -235,13 +237,13 @@ export function askedView({ overview, problem = null, filter = "open", query = "
   const rows = [...matching.filter(requestOpen), ...matching.filter(request => !requestOpen(request))];
   const open = rows.filter(requestOpen).length, total = overview?.total ?? 0;
   return {
-    title: "What you asked the PM", folded: text ? false : folded, problem, pending,
-    tally: [`${open} open`, rows.length > open ? `${rows.length - open} ended` : ""].filter(Boolean).join(" · "),
+    title: say`What you asked the PM`, folded: text ? false : folded, problem, pending,
+    tally: [say`${open} open`, rows.length > open ? say`${rows.length - open} ended` : ""].filter(Boolean).join(" · "),
     rows: rows.slice(0, shown).map(({ key, title, status, wait_reason: wait, next_action: next, review_required: review, child_progress: parts }) => ({
-      key, title: title || "Untitled request", state: REQUEST_STATES[status] ?? "",
-      notes: [requestOpen({ status }) ? wait || next : "", review ? "The PM checks it again" : "", parts ? `${parts.completed} of ${parts.total} parts done` : ""].filter(Boolean),
+      key, title: title || say`Untitled request`, state: REQUEST_STATES[status] ?? "",
+      notes: [requestOpen({ status }) ? wait || next : "", review ? say`The PM checks it again` : "", parts ? say`${parts.completed} of ${parts.total} parts done` : ""].filter(Boolean),
     })),
     more: rows.length > shown ? { rest: rows.length - shown, next: shown + PAGE } : null,
-    unlisted: total > all.length && !text ? `Only the first ${all.length} of ${total} requests are listed.` : "",
+    unlisted: total > all.length && !text ? say`Only the first ${all.length} of ${total} requests are listed.` : "",
   };
 }

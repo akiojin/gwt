@@ -209,6 +209,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createWorkspaceWindow } from "/workspace-window.js";
       import { createFooterInfo } from "/footer-info.js";
       import { providePage } from "/project-page.js";
+      import { say, said } from "/say.js";
 
       // SPEC-2356 Operator Design System — boot the chrome shell as soon as the
       // module loads so the theme toggle, hotkey overlay,
@@ -1088,7 +1089,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const { receive: applyUiTraceReceiveEvent, ...uiTraceWiring } = createUiTraceWiring({
         profiler: uiTraceProfiler,
         send,
-        alert: message => alertsToasts.push({ id: "ui-trace", level: "info", title: "UI trace", message, dismissible: true, timeoutMs: 0 }),
+        alert: message => alertsToasts.push({ id: "ui-trace", level: "info", title: say`UI trace`, message, dismissible: true, timeoutMs: 0 }),
         log: (message) => console.info(message),
       });
       const traceUi = uiTraceWiring.traceUi;
@@ -1176,10 +1177,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onInputDropped: (reconnected) => alertsToasts.push({
           id: "terminal-input-dropped",
           level: "warn",
-          title: reconnected ? "Connection restored" : "Input not sent",
+          title: reconnected ? say`Connection restored` : say`Input not sent`,
           message: reconnected
-            ? "Input typed while disconnected was discarded and was not resent. Retype it when ready."
-            : "Input typed while disconnected was discarded. Retype it after reconnecting.",
+            ? say`Input typed while disconnected was discarded and was not resent. Retype it when ready.`
+            : say`Input typed while disconnected was discarded. Retype it after reconnecting.`,
         }),
       });
 
@@ -1796,7 +1797,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function presetLabel(preset) {
-        if (preset === "profile") return "Environment variables";
+        if (preset === "profile") return say`Environment variables`;
         return preset
           .split("_")
           .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
@@ -1805,25 +1806,27 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function presetRoleLabel(preset) {
         const labels = {
-          shell: "Shell",
+          shell: say`Shell`,
           claude: "Claude",
           codex: "Codex",
-          agent: "Agent",
-          branches: "Branches",
-          settings: "Settings",
-          profile: "Environment variables",
-          logs: "Logs",
-          agent_kanban: "Agent Kanban",
+          agent: say`Agent`,
+          branches: say`Branches`,
+          settings: say`Settings`,
+          profile: say`Environment variables`,
+          logs: say`Logs`,
+          agent_kanban: say`Agent Kanban`,
           // SPEC-3671 FR-014: these three presets share the Knowledge surface but
           // are different faces. Collapsing them to one label made an open
           // window's title unable to say which face it was.
-          issue: "Tasks",
-          issue_monitor: "Scheduler",
+          issue: say`Tasks`,
+          issue_monitor: say`Scheduler`,
+          board: say`Board`,
+          index: say`Index`,
           spec: "SPEC",
           // SPEC-3671 FR-015: the wire preset is `work` (`workspace` is only a
           // legacy deserialization alias), and the surface lists Works.
-          work: "Tasks",
-          workspace: "Tasks",
+          work: say`Tasks`,
+          workspace: say`Tasks`,
         };
         return labels[preset] || presetLabel(preset);
       }
@@ -1873,13 +1876,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // without an explicit identity its chrome reads "Claude Code / Execution
       // / Claude Code" — indistinguishable from a worker (observed in review,
       // 2026-08-05). The role name leads; the PM's own focus follows it.
-      const PM_WINDOW_TITLE = "Project Manager";
+      const PM_WINDOW_TITLE = say`Project Manager`;
       const PM_ROLE_BADGE = "PM";
 
       function windowDisplayTitle(windowData) {
         if (windowData?.preset === "profile") return presetRoleLabel("profile");
         // A window saved by an earlier version still holds the old name.
-        if (windowData?.preset === "index") return "Search";
+        if (windowData?.preset === "index") return say`Search`;
         const candidates = [
           windowData?.dynamic_title,
           windowData?.purpose_title,
@@ -1892,22 +1895,22 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           // can change its title. Worker purpose, reports and chat stay out.
           const activity = {
             __proto__: null,
-            starting: "Starting",
-            reconciling: "Reconciling",
-            driving_pr: "Driving PRs",
-            registering_issue: "Registering issues",
-            deciding: "Making a decision",
-            waiting: "Waiting for work",
-            stalled: "Not receiving wakes",
-            words_wait: "Send or clear the text in its terminal",
-          }[windowData.pm_activity] || "Starting";
+            starting: say`Starting`,
+            reconciling: say`Reconciling`,
+            driving_pr: say`Driving PRs`,
+            registering_issue: say`Registering issues`,
+            deciding: say`Making a decision`,
+            waiting: say`Waiting for work`,
+            stalled: say`Not receiving wakes`,
+            words_wait: say`Send or clear the text in its terminal`,
+          }[windowData.pm_activity] || say`Starting`;
           return `${PM_WINDOW_TITLE} — ${activity}`;
         }
         for (const value of candidates) {
           const title = String(value || "").trim();
           if (title) return title;
         }
-        return "Window";
+        return say`Window`;
       }
 
       function windowTitleTooltip(windowData) {
@@ -2198,7 +2201,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           oldHubSocket?.close();
           openPage(HUB_URL_PATH);
         },
-        onError: message => alertsToasts.push({ id: "close-project", level: "error", title: "Project not closed", message, dismissible: true, timeoutMs: 0 }),
+        onError: message => alertsToasts.push({ id: "close-project", level: "error", title: say`Project not closed`, message: said(message), dismissible: true, timeoutMs: 0 }),
       });
       placeIslandContainer(closeProjectController.modal, document.body);
       document.getElementById("close-project-button")?.addEventListener("click", () => closeProjectController.request(routeProjectKey), { signal });
@@ -2790,7 +2793,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else if (id === "pm-terminal") requestWindowFrame(windowId, { terminal: true });
           else if (id === "pm-accounts") openExecutionEnvironments();
           else if (id === "pm-settings") openToolSettings("pm");
-          else if (id === "pm-start" && send({ kind: "restart_pm_agent" }) === "unavailable") refused("This page is not connected to gwt. Try again once it is.");
+          else if (id === "pm-start" && send({ kind: "restart_pm_agent" }) === "unavailable") refused(say`This page is not connected to gwt. Try again once it is.`);
         },
         onDecisionsChange: () => requestDecisionCounts(),
       }) : null;
@@ -2881,13 +2884,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       function agentStatusLabel(state) {
         switch (String(state || "").toLowerCase()) {
           case "active":
-            return "Running";
+            return say`Running`;
           case "blocked":
-            return "Blocked";
+            return say`Blocked`;
           case "idle":
-            return "Idle";
+            return say`Idle`;
           case "done":
-            return "Done";
+            return say`Done`;
           default:
             return "";
         }
@@ -2951,16 +2954,18 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             recomputeOperatorTelemetry();
             const label = windowRuntimeLabel(runtimeState);
             const runtimeDescription = windowRuntimeDescription(runtimeState, windowData?.preset);
+            // What a waiting agent asks is its own words.
+            const shownDetail = runtimeState === "waiting" ? effectiveDetail : said(effectiveDetail);
             const statusTitle = effectiveDetail
-              ? `${runtimeDescription}: ${effectiveDetail}`
+              ? say`${runtimeDescription}: ${shownDetail}`
               : runtimeDescription;
             windowViews.get(windowId)?.set({
               agentState: mapAgentTelemetryState(runtimeState),
               restart: windowCanRestart(windowData, runtimeState),
               // A waiting agent asks in its terminal, which a line above would resize.
-              reason: HALTED_RUNTIME_STATES.has(runtimeState) ? effectiveDetail : "",
+              reason: HALTED_RUNTIME_STATES.has(runtimeState) ? shownDetail : "",
               status: { state: runtimeState, label, title: statusTitle, shown: shouldShowRuntimeStatus(windowData),
-                name: statusTitle === label ? statusTitle : `${label}: ${statusTitle}` },
+                name: statusTitle === label ? statusTitle : say`${label}: ${statusTitle}` },
             });
           },
         );
@@ -3102,7 +3107,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         send,
         captureAttachmentTarget,
         reportAttachmentNotice: ({ windowId, operationId, message }) => alertsToasts.push({
-          id: `attachment-${windowId}-${operationId}`, level: "warn", title: "Attachment status",
+          id: `attachment-${windowId}-${operationId}`, level: "warn", title: say`Attachment status`,
           message, dismissible: true, timeoutMs: 0,
         }),
         dismissAttachmentNotice: (windowId, operationId) => {
@@ -3167,7 +3172,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           .trim();
         return (
           resolved ||
-          '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+          "\"JetBrains Mono Variable\", \"JetBrains Mono\", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
         );
       }
 
@@ -3185,7 +3190,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       ) {
         const readOnly = options.readOnly === true;
         terminalContainer.title =
-          "Scroll to review history. Hold Shift+drag to select text (Option+drag on macOS).";
+          say`Scroll to review history. Hold Shift+drag to select text (Option+drag on macOS).`;
         const useHere = () => phoneGrids.use(windowId);
         if (!readOnly) for (const kind of ["pointerdown", "keydown"]) terminalContainer.addEventListener(kind, useHere, true);
         const copyCleanup = installTerminalCopyHandlers(windowId, terminalContainer, terminal);
@@ -4028,8 +4033,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
                 alertsToasts.push({
                   id: `workspace-resume-error-${event.operation_id || Date.now()}`,
                   level: "error",
-                  title: "Resume failed",
-                  message: event?.message || "Failed to resume the selected session.",
+                  title: say`Resume failed`,
+                  message: said(event?.message) || say`Failed to resume the selected session.`,
                   dismissible: true,
                   timeoutMs: 0,
                 });
@@ -4129,12 +4134,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function showForceStopResult(message) {
         const id = "force-stop-not-sent";
-        if (message) alertsToasts.push({ id, level: "error", title: "Force stop", message, dismissible: true, timeoutMs: 0 });
+        if (message) alertsToasts.push({ id, level: "error", title: say`Force stop`, message: said(message), dismissible: true, timeoutMs: 0 });
         else alertsToasts.dismiss(id);
       }
 
       function reportNotSent() {
-        alertsToasts.push({ id: "not-sent", level: "warn", title: "Not sent", message: NOT_SENT });
+        alertsToasts.push({ id: "not-sent", level: "warn", title: say`Not sent`, message: NOT_SENT });
       }
 
       function sendProjectAutonomy(running, force_stop, automatic, now) {
@@ -4177,8 +4182,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const windows = (catalog.appState?.tabs || []).find(tab => tab.id === catalog.appState.active_tab_id)?.workspace?.windows || [];
         const pm = windows.find(data => data.is_pm && data.session_id);
         const waiting = pm && catalog.runtimeStates?.[pm.id] === "waiting";
+        const detail = waiting && catalog.waitingDetails?.[pm.id];
         return JSON.stringify({ windowId: pm?.id || "",
-          waiting: waiting ? `Waiting for input${catalog.waitingDetails?.[pm.id] ? ` · ${waitInWords(catalog.waitingDetails[pm.id]) || catalog.waitingDetails[pm.id]}` : ""}` : "" });
+          waiting: waiting ? [say`Waiting for input`, detail && (waitInWords(detail) || detail)].filter(Boolean).join(" · ") : "" });
       }, terminal => pmSettingsPanel.applyTerminal(JSON.parse(terminal)));
 
       const pmRestartRejection = createUiStateStore(null);
@@ -4918,7 +4924,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Every page hears it. This one asks without an id, so an answer that
         // has one is about what the open screen of another page asked for.
         if (!error || error.request_id) return;
-        projectError = error.message;
+        projectError = said(error.message);
         frontendUnits.projectWorkspaceShell.renderProjectPicker();
         frontendUnits.projectWorkspaceShell.renderProjectOnboarding(
           frontendUnits.projectWorkspaceShell.activeProjectTab(),
@@ -5273,7 +5279,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }));
             break;
           case "project_start_refused":
-            alertsToasts.push({ id: "project-start-refused", level: "error", title: "This project did not start", message: event.message,
+            alertsToasts.push({ id: "project-start-refused", level: "error", title: say`This project did not start`, message: said(event.message),
               dismissible: true, timeoutMs: 0, ...(event.needs_account && { onActivate: openExecutionEnvironments }) });
             break;
           case "window_command_error":
@@ -5658,13 +5664,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const terminalActions = {
         async copyOutput(id) {
           const copied = await copyTerminalOutput(id, lastOutput?.id === id ? lastOutput.terminal : undefined);
-          alertsToasts.push({ id: "terminal-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
-            message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
+          alertsToasts.push({ id: "terminal-copy", level: copied ? "info" : "warn", title: copied ? say`Copied` : say`Nothing was copied`,
+            message: copied ? "" : say`The clipboard did not take the text.`, timeoutMs: 2000 });
         },
         // Only where the browser lets a page read the clipboard at all.
         pasteText: navigator.clipboard?.readText ? async id => {
-          if (!await pasteIntoTerminal(id)) alertsToasts.push({ id: "terminal-paste", level: "warn", title: "Nothing was pasted",
-            message: "The clipboard is empty, or the browser did not let gwt read it.", timeoutMs: 4000 });
+          if (!await pasteIntoTerminal(id)) alertsToasts.push({ id: "terminal-paste", level: "warn", title: say`Nothing was pasted`,
+            message: say`The clipboard is empty, or the browser did not let gwt read it.`, timeoutMs: 4000 });
         } : null,
         // On a phone the page around gwt has the terminal.
         openElsewhere: window.gwtPhone ? id => window.gwtPhone.openTerminal(id) : null,
@@ -5785,7 +5791,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
       function requestAgentSchedule(action = { kind: "read" }) {
         if (action.kind !== "read" && action.expected_roster_revision !== rosterModel.read().revision) {
-          applyAgentScheduleError({ project_key: routeProjectKey, message: "Members changed. Refresh plans before reassigning." });
+          applyAgentScheduleError({ project_key: routeProjectKey, message: say`Members changed. Refresh plans before reassigning.` });
           return;
         }
         if (beginAgentScheduleRequest(action)) send({ kind: "agent_schedule", action });
@@ -5886,7 +5892,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onAskProjectManager: projectChat && (theme => projectChat.ask(theme)),
         onClose: ({ deleted }) => {
           openSurface("issues");
-          if (deleted) alertsToasts.push({ id: "theme-deleted", level: "info", title: `Theme #${deleted} was deleted`, message: "", timeoutMs: 4000 });
+          if (deleted) alertsToasts.push({ id: "theme-deleted", level: "info", title: say`Theme #${deleted} was deleted`, message: "", timeoutMs: 4000 });
         },
       });
       loadIssueThemes = projectThemes.loadHierarchy;

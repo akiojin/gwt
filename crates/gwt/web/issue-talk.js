@@ -4,8 +4,9 @@
 // is on record about it and the question that waits (FR-076).
 import { createTaskAnswers } from "./task-answers.js";
 import { notesOf, questionFrom } from "./task-sessions.js";
+import { say, said } from "./say.js";
 
-const DISCONNECTED = "Not connected to gwt. Try again when the connection is back.";
+const DISCONNECTED = say`Not connected to gwt. Try again when the connection is back.`;
 const NOBODY = Object.freeze({ number: null, notes: [], question: null, answered: null });
 
 // `project` is the page's own key: a question is answered in its queue.
@@ -71,7 +72,7 @@ export function createIssueTalk({ send, project, repliesModel, isShown = () => t
     const { question } = record;
     if (!question || question.busy) return;
     const requestId = ask({ ...(value ? { kind: "answer_decision", answer: value } : { kind: "defer_decision" }), id: project, decision_id: question.id });
-    mark(requestId ? { reply: value?.replace(/^\d+\. /, ""), busy: true, status: value ? "Sending your answer…" : null, error: null, requestId }
+    mark(requestId ? { reply: value?.replace(/^\d+\. /, ""), busy: true, status: value ? say`Sending your answer…` : null, error: null, requestId }
       : { busy: false, status: null, error: DISCONNECTED });
   }
   function takeBack() {
@@ -83,7 +84,7 @@ export function createIssueTalk({ send, project, repliesModel, isShown = () => t
   function takeDecision(event) {
     const { question, answered } = record, mine = event.id === project;
     if (mine && question?.busy && event.request_id === question.requestId) {
-      if (!event.ok) mark({ busy: false, status: null, error: event.error || "The answer was not recorded." });
+      if (!event.ok) mark({ busy: false, status: null, error: said(event.error) || say`The answer was not recorded.` });
       else if (event.action === "defer") mark({ busy: false, status: null, error: null, deferred: true });
       else {
         settled = question.id;
@@ -92,7 +93,7 @@ export function createIssueTalk({ send, project, repliesModel, isShown = () => t
       }
     } else if (mine && answered?.busy && event.request_id === answered.requestId) {
       if (event.ok) settled = null;
-      change({ answered: event.ok ? null : { ...answered, busy: false, error: event.error || "The answer could not be taken back." } });
+      change({ answered: event.ok ? null : { ...answered, busy: false, error: said(event.error) || say`The answer could not be taken back.` } });
     }
     // Answered somewhere else, it is not asked here any more either.
     read();
@@ -102,7 +103,7 @@ export function createIssueTalk({ send, project, repliesModel, isShown = () => t
   function follows(event) {
     if (!event) return;
     if (event.kind === "stop_task_result" && stopping.requestId && event.request_id === stopping.requestId) {
-      stopping = { ...stopping, requestId: null, error: event.error || "" };
+      stopping = { ...stopping, requestId: null, error: said(event.error) || "" };
       onChange(stopping.number);
     } else if (event.kind === "task_notes" && reading && event.request_id === reading) takeNotes(event);
     else if (event.kind === "task_notes_changed") read();

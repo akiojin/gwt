@@ -1,29 +1,39 @@
 import { createLaunchOperationId } from './launch-pending-controller.js';
 import { createUiStateStore } from './ui-state-store.js';
+import { say, said } from "./say.js";
 
 // Only adapt diagnostics from the request-task protocol. Titles, history,
 // user input and transport keys are passed through unchanged.
 function requestWords(message) {
   if (typeof message !== 'string') return message;
-  return message.replace(/\bRequest task details\b/g, 'The request')
-    .replace(/\bRequest tasks\b/g, 'Requests')
+  const read = said(message);
+  if (read !== message) return read;
+  return message.replace(/\bRequest task details\b/g, "The request")
+    .replace(/\bRequest tasks\b/g, "Requests")
     .replace(/\brequest task\b/g, 'request')
     .replace(/\btask(?= (?:store|snapshot|changed)\b)/g, 'request');
 }
+
+// The cards that gwt writes itself: what a PM operation changed, an exact step
+// to allow, a rule, a report, a finding. Every other question is in the words of
+// a PM or an agent, and those are shown as they are.
+const OWN_CARD = /^(?:pm-operation|pm-confirm|feedback|pm-audit):/;
+export const cardWords = ({ target, confirms, rule }) => (confirms || rule || OWN_CARD.test(target ?? '') ? said : text => text);
 
 // One decision of the gwtd decision queue (Issue #7742), in the one shape
 // every surface that draws it reads: the Decide queue, this conversation and
 // the Home conversation. Options become numbered choices; a decision without
 // options keeps the free-form reply and carries its text.
 export function decisionItemFromQueue(item) {
+  const words = cardWords(item);
   return {
     id: String(item.id),
-    question: item.question || 'Decision needed',
+    question: words(item.question) || say`Decision needed`,
     result: item.materials || null,
     impact: item.impact ?? null,
-    owner: item.owner || (item.issue != null ? `Issue #${item.issue}` : null),
+    owner: item.owner || (item.issue != null ? say`Issue #${item.issue}` : null),
     recommendation: item.recommendation ?? null,
-    reason: item.reason ?? null,
+    reason: words(item.reason ?? null),
     against: item.against ?? null,
     unknowns: item.unknowns ?? null,
     options: item.options?.length ? [...item.options] : null,
@@ -52,10 +62,11 @@ export function decisionItemFromQueue(item) {
 export function changeLines({ effect, older = 0, changes = [] }) {
   const [newest] = changes, times = changes.length + older;
   return [
-    effect,
-    ...(newest?.rows || []).map(({ label, before, after }) => `${label}: ${before != null && before !== after ? `${before} → ` : ''}${after}`),
-    newest?.reason ? `Why: ${newest.reason}` : null,
-    times > 1 ? `Changed ${times} times. Needs you shows each change.` : null,
+    said(effect),
+    // A value that somebody chose stands in quotes, so gwt's words are its own.
+    ...(newest?.rows || []).map(({ label, before, after }) => `${said(label)}: ${before != null && before !== after ? `${said(before)} → ` : ''}${said(after)}`),
+    newest?.reason ? say`Why: ${newest.reason}` : null,
+    times > 1 ? say`Changed ${times} times. Needs you shows each change.` : null,
   ].filter(Boolean);
 }
 
@@ -67,15 +78,15 @@ export function decisionMessageLines(item) {
   // The question says the rule already.
   if (item.rule) {
     const [rule, ...rows] = item.changed?.changes[0]?.rows || [];
-    const old = item.rule.rule && rule?.before ? [`In place of: ${rule.before}`] : [];
-    return [item.question, ...old, ...rows.slice(0, -1).map(({ label, after }) => `${label}: ${after}`)];
+    const old = item.rule.rule && rule?.before ? [say`In place of: ${rule.before}`] : [];
+    return [item.question, ...old, ...rows.slice(0, -1).map(({ label, after }) => `${said(label)}: ${said(after)}`)];
   }
   return [
     ...(item.changed ? changeLines(item.changed) : [item.result && item.result !== item.question ? item.result : null]),
     item.question,
-    item.recommendation ? `I recommend: ${item.recommendation}.${item.reason ? ` ${item.reason}` : ''}` : item.changed ? null : item.reason,
-    item.against ? `Speaks against it: ${item.against}` : null,
-    item.unknowns ? `Still unknown: ${item.unknowns}` : null,
+    item.recommendation ? item.reason ? say`I recommend: ${cardWords(item)(item.recommendation)}. ${item.reason}` : say`I recommend: ${cardWords(item)(item.recommendation)}.` : item.changed ? null : item.reason,
+    item.against ? say`Speaks against it: ${item.against}` : null,
+    item.unknowns ? say`Still unknown: ${item.unknowns}` : null,
     item.impact,
   ].filter(Boolean);
 }
@@ -163,15 +174,15 @@ export function createPmWindowModel() {
         const taskOverview = event.current?.request_tasks;
         // A newer reports envelope can carry an older TaskStore snapshot.
         let taskError = null;
-        if (!taskOverview) taskError = event.error || 'Your requests to the PM are unavailable. Reload this page to try again.';
+        if (!taskOverview) taskError = said(event.error) || say`Your requests to the PM are unavailable. Reload this page to try again.`;
         else if (taskOverview.state === 'error') taskError = requestWords(taskOverview.message);
         else if (taskOverview.state === 'ready' && (!Number.isSafeInteger(taskOverview.revision)
           || taskOverview.revision < (previous.requestTasks?.revision ?? 0))) {
-          taskError = 'The list of requests is older than what was read before. It is read again by itself.';
+          taskError = say`The list of requests is older than what was read before. It is read again by itself.`;
         }
         // A Current-card failure fences only that card; decisions still apply (#6950).
         const currentFailed = Boolean(event.error || event.current_error);
-        next = { ...next, reportsVersion: event.version, error: event.error || event.current_error || null, loaded: true,
+        next = { ...next, reportsVersion: event.version, error: said(event.error || event.current_error) || null, loaded: true,
           requestTasks: taskError ? previous.requestTasks : (taskOverview || null),
           requestTasksError: taskError,
           tasksUpdatedAt: taskError ? previous.tasksUpdatedAt : Date.now(),
@@ -193,7 +204,7 @@ export function createPmWindowModel() {
         next = { ...next,
           ...decisionSnapshot(previous, event.decisions),
           decisionRequest: { ...request, status: event.ok ? 'ok' : 'failed',
-            error: event.ok ? null : event.error || 'The decision queue refused the request.' } };
+            error: event.ok ? null : said(event.error) || say`The decision queue refused the request.` } };
       } else if (event.kind === 'pm_request_task') {
         const mutation = previous?.taskMutation;
         const selected = previous?.taskDetail;
@@ -205,7 +216,7 @@ export function createPmWindowModel() {
           if (!recorded && result?.state !== 'error') return state;
           next = { ...next, taskMutation: { ...mutation, status: recorded ? 'recorded' : 'error',
             receiptRevision: recorded ? result.receipt.revision : null,
-            error: recorded ? null : requestWords(result.message) || 'The change was not confirmed. Read the request again before you try once more.' },
+            error: recorded ? null : requestWords(result.message) || say`The change was not confirmed. Read the request again before you try once more.` },
             taskDetail: selected?.key === mutation.key ? { ...selected, stale: true } : selected };
           return { ...state, windows: { ...state.windows, [event.id]: { ...next, revision: next.revision + 1 } }, changedWindowId: event.id };
         }
@@ -218,14 +229,14 @@ export function createPmWindowModel() {
           if (!Number.isSafeInteger(result.revision)
             || result.revision < Math.max(previous.requestTasks?.revision || 0, selected.revision || 0, receiptRevision || 0)) {
             next = { ...next, taskDetail: { ...selected, status: 'error', stale: true,
-              error: 'The request changed while it was read.' } };
+              error: say`The request changed while it was read.` } };
           } else {
             next = { ...next, taskDetail: { ...selected, status: 'ready', stale: false,
               updatedAt: Date.now(), revision: result.revision, data: result.detail, error: null } };
           }
         } else if (result?.state === 'error') {
           next = { ...next, taskDetail: { ...selected, status: 'error', stale: Boolean(selected.data),
-            error: requestWords(result.message) || 'The request could not be read.' } };
+            error: requestWords(result.message) || say`The request could not be read.` } };
         } else return state;
       } else if (event.kind === 'pm_conversation') {
         // The host already resolved the session's native record and drops reads
@@ -263,13 +274,13 @@ export function createPmWindowModel() {
         if (receiptWindow) {
           next = { ...state, windows: { ...state.windows, [receiptId]: { ...receiptWindow,
             paneResult: { receipt: ++paneResultSequence, ok: Boolean(event.ok),
-              error: event.ok ? null : event.error || 'The PM pane refused the message.' },
+              error: event.ok ? null : said(event.error) || say`The PM pane refused the message.` },
             revision: receiptWindow.revision + 1 } }, changedWindowId: receiptId };
         }
         const pending = correlatedId != null ? next.windows[correlatedId] : undefined;
         if (pending?.chatSend?.status !== 'pending') return next;
         const chatSend = { sequence: pending.chatSend.sequence, status: event.ok ? 'sent' : 'failed',
-          error: event.ok ? null : event.error || 'The PM pane refused the message.' };
+          error: event.ok ? null : said(event.error) || say`The PM pane refused the message.` };
         return { ...next, windows: { ...next.windows, [correlatedId]: { ...pending, chatSend,
           revision: pending.revision + 1 } }, changedWindowId: correlatedId };
       } else if (event.kind === 'terminal_output' || event.kind === 'terminal_snapshot') {
@@ -305,9 +316,9 @@ export function createPmWindowModel() {
       { sequence: current?.sequence, status: 'failed', error });
   }
   const markPmChatSendUnavailable = windowId => failPendingChatSend(windowId,
-    'The PM connection is not connected. Reconnect, then send again.');
+    say`The PM connection is not connected. Reconnect, then send again.`);
   const expirePmChatSend = (windowId, sequence = null) => failPendingChatSend(windowId,
-    'Delivery was not confirmed. Check the execution log before sending again.', sequence);
+    say`Delivery was not confirmed. Check the execution log before sending again.`, sequence);
   // Answers and deferrals go to the gwtd decision queue, never through the
   // PM pane. One decision request is in flight per window.
   function requestPmDecision(windowId, decisionId, action, answer) {
@@ -333,9 +344,9 @@ export function createPmWindowModel() {
     return true;
   }
   const markPmDecisionUnavailable = windowId => failPendingDecisionRequest(windowId,
-    'The connection is not available. Reconnect, then try again.');
+    say`The connection is not available. Reconnect, then try again.`);
   const expirePmDecision = (windowId, requestId = null) => failPendingDecisionRequest(windowId,
-    'The decision queue did not confirm the request. Reload, then check the decision before trying again.', requestId);
+    say`The decision queue did not confirm the request. Reload, then check the decision before trying again.`, requestId);
   function requestPmConversation(windowId) {
     return model.read().windows[windowId]?.sessionId ? { kind: 'load_pm_conversation', id: windowId } : null;
   }
@@ -357,7 +368,7 @@ export function createPmWindowModel() {
     if (selected?.status !== 'loading' || (requestId !== null && requestId !== selected.requestId)) return;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
       taskDetail: { ...selected, status: 'error', stale: Boolean(selected.data),
-        error: 'gwt did not answer in time.' },
+        error: say`gwt did not answer in time.` },
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
   }
   function requestPmTaskMutation(windowId, reason, action, evidence = null) {
@@ -393,7 +404,7 @@ export function createPmWindowModel() {
     const previous = model.read().windows[windowId], mutation = previous?.taskMutation;
     if (mutation?.status !== 'pending' || mutation.requestId !== requestId) return;
     model.update(state => ({ ...state, windows: { ...state.windows, [windowId]: { ...previous,
-      taskMutation: { ...mutation, status: 'error', error: 'gwt did not answer, so it is not known whether the change was recorded. Read the request again before you try once more.' },
+      taskMutation: { ...mutation, status: 'error', error: say`gwt did not answer, so it is not known whether the change was recorded. Read the request again before you try once more.` },
       taskDetail: previous.taskDetail?.key === mutation.key ? { ...previous.taskDetail, stale: true } : previous.taskDetail,
       revision: previous.revision + 1 } }, changedWindowId: windowId }));
   }

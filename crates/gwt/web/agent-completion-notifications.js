@@ -1,5 +1,6 @@
 import { projectDisplayName } from "./project-page-metadata.js";
 import { focusPage } from "./react/islands.js";
+import { say, said } from "./say.js";
 
 // Issue #3922: a notice names its project so pages stay distinguishable. The
 // name stands beside the issue number (notification-toast-center FR-025), not
@@ -16,8 +17,8 @@ function defaultDesktopPermission(windowRef) {
 }
 
 function defaultDesktopNotification(windowRef, notice, onActivate) {
-  const notification = new windowRef.Notification(notice.title, {
-    body: notice.body,
+  const notification = new windowRef.Notification(said(notice.title), {
+    body: said(notice.body),
     tag: `gwt-notification-${notice.transition_id}`,
     // notification-toast-center FR-031: only a waiting question makes a sound.
     silent: notice.silent === true,
@@ -60,7 +61,7 @@ function closedWindow(raw) {
 
 // The text names inner values and a command for agents. The same words, and the
 // same one cause, as in notices.rs.
-const RECORD_CONFLICT = "gwt found that its record of this project was changed outside of gwt, so nothing starts in it. Open the project to put it right.";
+const RECORD_CONFLICT = say`gwt found that its record of this project was changed outside of gwt, so nothing starts in it. Open the project to put it right.`;
 
 function isRecordConflict(raw) {
   return ["Agent mirror conflict", "Agent recovery floor conflict"].some(conflict => raw.includes(conflict));
@@ -84,15 +85,15 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
   const phase = (!stalled && stage) || raw.match(/scan failed at ([\w-]+) stage:/)?.[1] || "monitor";
   const source = stalled ? "scan_stall" : kind || (phase === "monitor" ? "monitor" : "scan_failure");
   const reason = plainReason(raw);
-  let problem = reason ? `Something gwt did for the tasks failed: ${reason}`
-    : "Something gwt did for the tasks failed. Open the details to see what went wrong.";
+  let problem = reason ? say`Something gwt did for the tasks failed: ${said(reason)}`
+    : say`Something gwt did for the tasks failed. Open the details to see what went wrong.`;
   const closed = closedWindow(raw);
-  if (closed) problem = closed;
-  else if (stalled) problem = "gwt has not checked the tasks for a while. The task list may be out of date.";
-  else if (source === "scan_failure" || /\bscan failed\b/i.test(raw)) problem = "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.";
+  if (closed) problem = said(closed);
+  else if (stalled) problem = say`gwt has not checked the tasks for a while. The task list may be out of date.`;
+  else if (source === "scan_failure" || /\bscan failed\b/i.test(raw)) problem = say`gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.`;
   return { key: `issue-monitor:${JSON.stringify([source, phase, identity, issue_number || null])}`,
     message: source === "needs_human"
-      ? "gwt stopped work on it and does not start it again by itself. The Project Manager looks at it. Open the task to see why."
+      ? say`gwt stopped work on it and does not start it again by itself. The Project Manager looks at it. Open the task to see why.`
       : problem,
     details: raw, stalled };
 }

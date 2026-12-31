@@ -6,43 +6,44 @@
 import { createComposerFiles, withoutFiles } from "./composer-files.js";
 import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
+import { locale, said, say } from "./say.js";
 
 const TABS = [
   ["pm", "PM"],
-  ["questions", "Needs you"],
-  ["tasks", "Tasks"],
-  ["terminal", "Terminal"],
-  ["more", "More"],
+  ["questions", say`Needs you`],
+  ["tasks", say`Tasks`],
+  ["terminal", say`Terminal`],
+  ["more", say`More`],
 ];
 const TASKS = {
-  waiting: ["Needs you", "–"],
-  error: ["Problem", "×"],
-  running: ["Working", "●"],
-  paused: ["Stuck", "‖"],
-  stopped: ["Stopped", "‖"],
-  idle: ["Ready", "○"],
+  waiting: [say`Needs you`, "–"],
+  error: [say`Problem`, "×"],
+  running: [say`Working`, "●"],
+  paused: [say`Stuck`, "‖"],
+  stopped: [say`Stopped`, "‖"],
+  idle: [say`Ready`, "○"],
 };
 /// What is at work, or waits for the person. The rest is folded away.
 const isNow = ({ state, window }) => state === "waiting" || state === "running" || (state === "paused" && Boolean(window));
 /// The branch that is the PM's alone. A window is named after its branch.
 const PM_BRANCH = "pm/resident";
 /// The words for a send whose answer never came. It is never sent again by itself.
-const UNSURE = `The connection ended before ${THERE} confirmed this. Check before you send it again.`;
+const UNSURE = say`The connection ended before ${THERE} confirmed this. Check before you send it again.`;
 
 /// A time as the phone writes it: the hour today, the day before that.
 export function timeLabel(iso, now = new Date()) {
   const at = new Date(iso ?? NaN);
   if (Number.isNaN(at.getTime())) return "";
   return at.toDateString() === now.toDateString()
-    ? at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
-    : at.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    ? at.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
+    : at.toLocaleDateString(locale, { month: "short", day: "numeric" });
 }
 
 export function pmNote(pm, now) {
-  if (pm.state === "stopped") return `The PM is not running. Start it on ${THERE}.`;
+  if (pm.state === "stopped") return say`The PM is not running. Start it on ${THERE}.`;
   if (pm.state !== "limit") return "";
   const until = timeLabel(pm.until, now);
-  return `The PM has reached its usage limit${until ? ` until ${until}` : ""}.`;
+  return until ? say`The PM has reached its usage limit until ${until}.` : say`The PM has reached its usage limit.`;
 }
 
 const MAX_FRAME_BYTES = 16 * 1024;
@@ -61,7 +62,7 @@ export class Asks {
   ask(ask) {
     const frame = { type: "project_ask", id: ++this.last, ask };
     if (new TextEncoder().encode(JSON.stringify(frame)).length > MAX_FRAME_BYTES) {
-      return Promise.reject(refusal("This is too long to send from here."));
+      return Promise.reject(refusal(say`This is too long to send from here.`));
     }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.settle(frame.id, new Error("no answer")), this.waitMs);
@@ -71,7 +72,7 @@ export class Asks {
   }
 
   receive({ id, error }) {
-    this.settle(id, error == null ? null : refusal(error));
+    this.settle(id, error == null ? null : refusal(said(error)));
   }
 
   settle(id, error) {
@@ -155,12 +156,12 @@ export class ProjectScreen {
     const { element } = this;
     this.log = element("div", { className: "talk", tabIndex: -1 });
     this.pm = element("p", { className: "note", role: "status", hidden: true });
-    this.asks = element("section", { className: "pm-asks", ariaLabel: "The PM waits for you", hidden: true });
+    this.asks = element("section", { className: "pm-asks", ariaLabel: say`The PM waits for you`, hidden: true });
     this.older = element("p", { className: "note", hidden: true });
     this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
-    this.message = element("textarea", { rows: 1, ariaLabel: "Message to the PM", placeholder: "Message the PM", value: this.kept.message });
+    this.message = element("textarea", { rows: 1, ariaLabel: say`Message to the PM`, placeholder: say`Message the PM`, value: this.kept.message });
     this.message.oninput = () => (this.kept.message = this.message.value);
-    this.send = element("button", { type: "submit", className: "primary" }, "Send");
+    this.send = element("button", { type: "submit", className: "primary" }, say`Send`);
     // It stays in the page: a phone can lose one that is nowhere.
     this.picker = element("input", { type: "file", multiple: true, hidden: true });
     this.picker.onchange = () => {
@@ -168,9 +169,9 @@ export class ProjectScreen {
       this.picker.value = "";
       if (chosen.length) this.note("message", this.kept.composer.choose(null, chosen));
     };
-    this.attach = element("button", { type: "button", className: "attach", ariaLabel: "Attach photos or files", hidden: true }, "+");
+    this.attach = element("button", { type: "button", className: "attach", ariaLabel: say`Attach photos or files`, hidden: true }, "+");
     this.attach.onclick = () => this.picker.click();
-    this.files = element("ul", { className: "files", ariaLabel: "Files to send", hidden: true });
+    this.files = element("ul", { className: "files", ariaLabel: say`Files to send`, hidden: true });
     const form = element("form", { className: "typing" }, this.attach, this.message, this.send, this.picker);
     form.onsubmit = event => {
       event.preventDefault();
@@ -196,13 +197,13 @@ export class ProjectScreen {
     this.others = new Set();
     this.more = element("ul", { className: "tasks" });
     // The terminals draw themselves in here.
-    this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
+    this.terminal = element("section", { className: "pane", ariaLabel: say`Terminal` });
     this.panes = {
       pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, this.files, form)),
-      questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
-      tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
+      questions: element("section", { className: "pane", ariaLabel: say`Needs you` }, this.questions),
+      tasks: element("section", { className: "pane", ariaLabel: say`Tasks` }, this.tasks, this.screens),
       terminal: this.terminal,
-      more: element("section", { className: "pane", ariaLabel: "More" }, this.more),
+      more: element("section", { className: "pane", ariaLabel: say`More` }, this.more),
     };
     this.tabs = TABS.map(([key, label]) => {
       const count = element("span", { className: "count", hidden: true });
@@ -211,11 +212,11 @@ export class ProjectScreen {
       return { key, tab, count };
     });
     // Whose work this is stays in sight on every screen.
-    this.back = element("button", { type: "button", className: "back quiet", ariaLabel: "Your computers" }, "‹");
+    this.back = element("button", { type: "button", className: "back quiet", ariaLabel: say`Your computers` }, "‹");
     this.back.onclick = () => this.leave?.();
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.head = element("header", { className: "session-head" }, this.back, this.title);
-    this.nav = element("nav", { className: "tabs", ariaLabel: "Screens", hidden: true }, ...this.tabs.map(({ tab }) => tab));
+    this.nav = element("nav", { className: "tabs", ariaLabel: say`Screens`, hidden: true }, ...this.tabs.map(({ tab }) => tab));
     this.node = element("div", { className: "project" }, this.head, ...Object.values(this.panes), this.nav);
     this.note("message", this.kept.notes.get("message"));
     this.drawFiles();
@@ -267,7 +268,7 @@ export class ProjectScreen {
   offer(screens, pmTakesFiles = false) {
     this.others = new Set(screens.map(({ id }) => id));
     this.more.replaceChildren(...screens.map(({ id, name }) => {
-      const row = this.element("button", { type: "button", className: "screen" }, name);
+      const row = this.element("button", { type: "button", className: "screen" }, said(name));
       row.onclick = () => this.openOther(id);
       return this.element("li", {}, row);
     }));
@@ -276,7 +277,9 @@ export class ProjectScreen {
     this.attach.hidden = !pmTakesFiles;
     // An earlier gwt has less, and what is missing is not left unsaid.
     this.older.hidden = pmTakesFiles && Boolean(screens.length);
-    this.older.textContent = `${screens.length ? "Photos and files for the PM" : "Photos, files and gwt's other screens"} need a newer gwt on ${THERE}.`;
+    this.older.textContent = screens.length
+      ? say`Photos and files for the PM need a newer gwt on ${THERE}.`
+      : say`Photos, files and gwt's other screens need a newer gwt on ${THERE}.`;
     this.drawSend();
   }
 
@@ -285,14 +288,14 @@ export class ProjectScreen {
     const { element, kept } = this;
     const busy = this.busy.has("message");
     this.files.replaceChildren(...kept.files.map(({ id, name, state, error }) => {
-      const drop = element("button", { type: "button", className: "quiet", ariaLabel: `Remove ${name}`, disabled: busy }, "×");
+      const drop = element("button", { type: "button", className: "quiet", ariaLabel: say`Remove ${name}`, disabled: busy }, "×");
       drop.onclick = () => {
         kept.composer.drop(null, id);
         kept.composer.sweep(kept.files);
       };
-      const again = element("button", { type: "button", className: "quiet" }, "Try again");
+      const again = element("button", { type: "button", className: "quiet" }, say`Try again`);
       again.onclick = () => kept.composer.retry(null, id);
-      const now = { adding: "Adding…", failed: error }[state];
+      const now = { adding: say`Adding…`, failed: error }[state];
       return element("li", {}, element("span", {}, element("b", {}, name), ...(now ? [element("small", { role: "status" }, now)] : [])), ...(state === "failed" ? [again] : []), drop);
     }));
     this.files.hidden = !kept.files.length;
@@ -322,11 +325,11 @@ export class ProjectScreen {
   receive(view) {
     const last = list => list?.at(-1)?.id;
     const atEnd = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 80;
-    const said = last(this.view?.messages) !== last(view.messages);
+    const spoke = last(this.view?.messages) !== last(view.messages);
     const first = !this.view;
     this.view = view;
     this.drawTalk();
-    if (atEnd && said) this.toEnd();
+    if (atEnd && spoke) this.toEnd();
     this.drawQuestions();
     this.drawTasks();
     const { count } = this.tabs[1];
@@ -402,18 +405,18 @@ export class ProjectScreen {
     const messages = view.messages.map(({ pm, text, about, at, waits }) => {
       const sent = pm ? null : withoutFiles(text);
       const words = sent ? sent.text : text;
-      const time = [timeLabel(at, now), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
+      const time = [timeLabel(at, now), waits && say`The PM reads this when it is back`].filter(Boolean).join(" · ");
       return element(
         "div",
         { className: pm ? "said" : "said mine" },
         ...(about ? [element("p", { className: "about" }, about)] : []),
-        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), ...(pm ? this.written(words) : [words]),
+        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : `${say`You:`} `), ...(pm ? this.written(words) : [words]),
           ...(sent ? sent.files.map(name => element("small", { className: "file" }, name)) : [])),
         ...(time ? [element("time", { dateTime: at }, time)] : []),
       );
     });
     const asks = this.pmAsks(view);
-    const none = asks ? [] : [this.empty("No messages yet", "Tell the PM what you want to get done.")];
+    const none = asks ? [] : [this.empty(say`No messages yet`, say`Tell the PM what you want to get done.`)];
     this.log.replaceChildren(...(messages.length ? messages : none));
     this.drawAsks(asks);
     const note = pmNote(view.pm, now);
@@ -427,14 +430,14 @@ export class ProjectScreen {
     const { element } = this;
     this.asks.hidden = !asks;
     if (!asks) return this.asks.replaceChildren();
-    const open = element("button", { type: "button", className: "primary" }, "Open its terminal");
+    const open = element("button", { type: "button", className: "primary" }, say`Open its terminal`);
     open.onclick = () => {
       this.show("terminal");
       this.openTerminal?.(asks.window);
     };
     this.asks.replaceChildren(
-      element("h2", {}, "The PM waits for your answer in its terminal"),
-      element("p", {}, asks.detail ? `It says: ${asks.detail}` : "Answer it there first. Then the PM reads what you send here."),
+      element("h2", {}, say`The PM waits for your answer in its terminal`),
+      element("p", {}, asks.detail ? say`It says: ${asks.detail}` : say`Answer it there first. Then the PM reads what you send here.`),
       open,
     );
   }
@@ -485,7 +488,7 @@ export class ProjectScreen {
 
   redraw() {
     this.message.readOnly = this.busy.has("message");
-    this.send.textContent = this.busy.has("message") ? "Sending…" : "Send";
+    this.send.textContent = this.busy.has("message") ? say`Sending…` : say`Send`;
     this.drawFiles();
     if (!this.view) return;
     this.drawTalk();
@@ -532,8 +535,8 @@ export class ProjectScreen {
     const heights = () => [...this.questions.children].map(({ offsetHeight }) => offsetHeight).join();
     const before = heights();
     const cards = shown.map(question => this.card(question));
-    if (view.problem) cards.unshift(element("p", { className: "note bad" }, "Some questions could not be read, so this list may be incomplete."));
-    else if (!cards.length) cards.push(this.empty("Nothing needs you", "When the PM or an agent needs your decision, it appears here."));
+    if (view.problem) cards.unshift(element("p", { className: "note bad" }, say`Some questions could not be read, so this list may be incomplete.`));
+    else if (!cards.length) cards.push(this.empty(say`Nothing needs you`, say`When the PM or an agent needs your decision, it appears here.`));
     if (shown.length < all.length) cards.push(this.rest(all.length - shown.length));
     const first = !this.questions.childElementCount;
     this.questions.replaceChildren(...cards);
@@ -556,7 +559,7 @@ export class ProjectScreen {
 
   /// The questions after the first one, until the person asks for them.
   rest(count) {
-    const button = this.element("button", { type: "button", className: "rest" }, `Show ${count} more`);
+    const button = this.element("button", { type: "button", className: "rest" }, say`Show ${count} more`);
     button.onclick = () => {
       this.unfolded = true;
       this.drawQuestions();
@@ -568,11 +571,14 @@ export class ProjectScreen {
     const { element } = this;
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
-    const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
-    const body = [element("h2", {}, ...this.written(question)), element("small", {}, about)];
-    if (why) body.push(element("p", {}, ...this.written(why)));
+    const about = [issue && say`Task #${issue}`, timeLabel(at, this.now()), later && say`Decide later`].filter(Boolean).join(" · ");
+    // The questions that only the computer takes an answer to are gwt's own.
+    // The others are in the words of the PM or an agent.
+    const [asked, reason] = onComputer ? [said(question), said(why)] : [question, why];
+    const body = [element("h2", {}, ...this.written(asked)), element("small", {}, about)];
+    if (reason) body.push(element("p", {}, ...this.written(reason)));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
-    if (onComputer) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
+    if (onComputer) body.push(element("p", { className: "note" }, say`Answer this one on ${THERE}.`));
     else {
       const button = (label, act, className = "") => {
         const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));
@@ -583,7 +589,7 @@ export class ProjectScreen {
         button(
           [
             element("b", {}, ...this.written(label)),
-            ...(recommended ? [element("span", { className: "pill" }, "Recommended")] : []),
+            ...(recommended ? [element("span", { className: "pill" }, say`Recommended`)] : []),
             ...(effect ? [element("small", {}, ...this.written(effect))] : []),
           ],
           () => this.run(id, { ask: "choose", question: id, option }),
@@ -594,9 +600,9 @@ export class ProjectScreen {
       if (!options.length || this.kept.answers.has(id)) body.push(this.ownAnswer(id, busy));
       const others = [];
       if (options.length && !this.kept.answers.has(id)) {
-        others.push(button("Answer in your own words", () => this.write(id), "quiet"));
+        others.push(button(say`Answer in your own words`, () => this.write(id), "quiet"));
       }
-      if (!later) others.push(button("Decide later", () => this.run(id, { ask: "later", question: id }), "quiet"));
+      if (!later) others.push(button(say`Decide later`, () => this.run(id, { ask: "later", question: id }), "quiet"));
       if (others.length) body.push(element("div", { className: "others" }, ...others));
     }
     const card = element("article", { className: "card" }, ...body);
@@ -614,10 +620,10 @@ export class ProjectScreen {
 
   ownAnswer(id, busy) {
     const { element } = this;
-    const field = element("textarea", { rows: 2, ariaLabel: "Your answer", value: this.kept.answers.get(id) ?? "", readOnly: busy });
+    const field = element("textarea", { rows: 2, ariaLabel: say`Your answer`, value: this.kept.answers.get(id) ?? "", readOnly: busy });
     field.dataset.question = id;
     field.oninput = () => this.kept.answers.set(id, field.value);
-    const form = element("form", { className: "typing" }, field, element("button", { type: "submit", className: "primary", disabled: busy }, "Send"));
+    const form = element("form", { className: "typing" }, field, element("button", { type: "submit", className: "primary", disabled: busy }, say`Send`));
     form.onsubmit = event => {
       event.preventDefault();
       const text = field.value;
@@ -650,9 +656,9 @@ export class ProjectScreen {
     const all = this.tasksOf(view);
     const rows = all.filter(isNow).map(row);
     const rest = all.filter(task => !isNow(task));
-    if (!rows.length) rows.push(element("li", {}, element("p", { className: "none" }, "Nothing is running now.")));
+    if (!rows.length) rows.push(element("li", {}, element("p", { className: "none" }, say`Nothing is running now.`)));
     if (rest.length) {
-      const old = element("details", { open: Boolean(this.unfoldedTasks) }, element("summary", {}, `Not running: ${rest.length}`), element("ul", { className: "tasks" }, ...rest.map(row)));
+      const old = element("details", { open: Boolean(this.unfoldedTasks) }, element("summary", {}, say`Not running: ${rest.length}`), element("ul", { className: "tasks" }, ...rest.map(row)));
       old.ontoggle = () => (this.unfoldedTasks = old.open);
       rows.push(element("li", {}, old));
     }

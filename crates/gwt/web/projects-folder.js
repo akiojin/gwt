@@ -1,19 +1,20 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createIslandContainer, mountIsland } from "./react/islands.js";
+import { say, said } from "./say.js";
 
 // Where new projects go on this computer (settings-and-profiles FR-036). The
 // first setup and Settings show the same value with the same surface,
 // `ProjectsFolder`; this host owns the state and every string.
 
 const COPY = {
-  title: "Where projects go",
-  change: "Change", label: "Folder", choose: "Choose folder…", choosing: "Choosing folder…",
-  save: "Put projects here", saving: "Saving…", cancel: "Cancel",
-  inside_title: "What gwt makes inside, for example",
+  title: say`Where projects go`,
+  change: say`Change`, label: say`Folder`, choose: say`Choose folder…`, choosing: say`Choosing folder…`,
+  save: say`Put projects here`, saving: say`Saving…`, cancel: say`Cancel`,
+  inside_title: say`What gwt makes inside, for example`,
 };
 const HELP = {
-  setup: "New projects are made in this folder. You can change this later in Settings.",
-  settings: "New projects are made in this folder. Projects you already have stay where they are.",
+  setup: say`New projects are made in this folder. You can change this later in Settings.`,
+  settings: say`New projects are made in this folder. Projects you already have stay where they are.`,
 };
 
 // The folders one project brings, under the chosen one.
@@ -21,16 +22,16 @@ function insideOf(folder) {
   const parts = folder.trim().split(/[/\\]+/).filter(Boolean);
   return [
     [0, `${parts.at(-1) || folder.trim()}/`, ""],
-    [1, "my-project/", "One for each project"],
-    [2, "my-project.git/", "The record of changes"],
-    [2, "work/issue-41/", "One for each task, named after its branch"],
+    [1, "my-project/", say`One for each project`],
+    [2, "my-project.git/", say`The record of changes`],
+    [2, "work/issue-41/", say`One for each task, named after its branch`],
   ].map(([depth, name, note]) => ({ depth, name, note }));
 }
 
 function viewOf(state) {
   const { path, draft, saving, choosing, connected } = state;
   return {
-    ...COPY, help: HELP, path, note: state.note, error: state.error || state.look?.error || "", draftNote: state.look?.note || "",
+    ...COPY, help: HELP, path, note: said(state.note), error: said(state.error || state.look?.error || ""), draftNote: said(state.look?.note || ""),
     editing: draft !== null, draft: draft ?? "",
     inside: (draft ?? path).trim() ? insideOf(draft ?? path) : [],
     choose: choosing ? COPY.choosing : COPY.choose,

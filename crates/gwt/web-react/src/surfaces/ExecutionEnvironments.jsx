@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
@@ -11,6 +11,7 @@ import { LocalModel } from "./LocalModel.jsx";
 import { AGENT_TOOLS, AgentTool, MoreTools } from "./AgentTools.jsx";
 import { EnvironmentName, EnvironmentRuntime, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
 import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow, ReplaceSignIn } from "./AccountPool.jsx";
+import { say, said } from "../../../web/say.js";
 
 // The accounts of this computer (tools-and-accounts FR-004 and FR-020). One
 // column in the order of use, one row each; what is left of its plan and its
@@ -26,7 +27,7 @@ function ProviderUsage({ rows }) {
   if (!rows?.length) return null;
   return (
     <details className="exec-env__providers">
-      <summary>Usage of every tool</summary>
+      <summary>{say`Usage of every tool`}</summary>
       <ul className="exec-env__provider-list">
         {rows.map(row => {
           const reset = row.na ? null : localTimeLabel(row.resetsAt);
@@ -38,7 +39,7 @@ function ProviderUsage({ rows }) {
               <span className="exec-env__provider-name">{row.name}</span>
               <span className="exec-env__provider-usage">
                 {row.usage}
-                {reset ? <>{" · resets "}<time dateTime={row.resetsAt}>{reset}</time></> : null}
+                {reset ? <>{" · "}{say`resets ${<time key="reset" dateTime={row.resetsAt}>{reset}</time>}`}</> : null}
               </span>
             </li>
           );
@@ -55,16 +56,10 @@ function LastLimit({ usage }) {
   if (!limit) return null;
   const detected = localTimeLabel(limit.detectedAt);
   const reset = localTimeLabel(limit.resetsAt);
+  const hit = <time key="hit" dateTime={limit.detectedAt}>{detected}</time>;
   return (
     <p className="exec-env__meta" data-last-limit="">
-      {"Last limit hit "}
-      <time dateTime={limit.detectedAt}>{detected}</time>
-      {reset ? (
-        <>
-          {" · resets "}
-          <time dateTime={limit.resetsAt}>{reset}</time>
-        </>
-      ) : " · reset time not given"}
+      {reset ? say`Last limit hit ${hit} · resets ${<time key="reset" dateTime={limit.resetsAt}>{reset}</time>}` : say`Last limit hit ${hit} · reset time not given`}
     </p>
   );
 }
@@ -76,31 +71,29 @@ function Accounts({ model, headingRef, actions }) {
     <>
       <div className="gwt-env__top">
         <div className="exec-env__header">
-          <h1 ref={headingRef} tabIndex={-1}>Accounts</h1>
-          <p className="exec-env__lead">
-            The numbers are the order in which the Project Manager uses them.
-          </p>
+          <h1 ref={headingRef} tabIndex={-1}>{say`Accounts`}</h1>
+          <p className="exec-env__lead">{say`The numbers are the order in which the Project Manager uses them.`}</p>
           <p className="exec-env__hint" data-same-chance="">{SAME_CHANCE}</p>
           <details className="gwt-env__moves">
-            <summary>When the Project Manager moves to another account</summary>
+            <summary>{say`When the Project Manager moves to another account`}</summary>
             <p className="exec-env__hint">{PM_MOVES}</p>
           </details>
           <details className="gwt-env__moves">
-            <summary>When a task reaches a limit</summary>
+            <summary>{say`When a task reaches a limit`}</summary>
             <p className="exec-env__hint">{TASK_MOVES}</p>
           </details>
           {(model.projectAccounts || []).some(project => project.url) ? <p className="exec-env__hint" data-account-projects>
-            {"A project can use only some of them. Choose in the settings of "}
-            {model.projectAccounts.filter(project => project.url).map((project, index) => <span key={project.id}>{index ? ", " : ""}<a href={project.url}>{project.title}</a></span>)}.
+            {say`A project can use only some of them. Choose in the settings of ${<Fragment key="projects">{model.projectAccounts.filter(project => project.url)
+              .map((project, index) => <span key={project.id}>{index ? ", " : ""}<a href={project.url}>{project.title}</a></span>)}</Fragment>}.`}
           </p> : null}
         </div>
-        <button type="button" className="exec-env__primary" onClick={() => onNavigate("add")}>Add account</button>
+        <button type="button" className="exec-env__primary" onClick={() => onNavigate("add")}>{say`Add account`}</button>
       </div>
       {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
       {column.length === 0 ? (
         <div className="exec-env__empty">
-          <h2>{model.loaded ? "No accounts yet" : "Loading accounts…"}</h2>
-          {model.loaded ? <p>The Project Manager and the tasks need at least one to work.</p> : null}
+          <h2>{model.loaded ? say`No accounts yet` : say`Loading accounts…`}</h2>
+          {model.loaded ? <p>{say`The Project Manager and the tasks need at least one to work.`}</p> : null}
         </div>
       ) : (
         <AccountColumn column={column} saving={model.saving} onOpen={id => onNavigate("detail", id)} onSignIn={onSignIn} onMove={onMove} onUse={onUse} />
@@ -114,14 +107,14 @@ function Accounts({ model, headingRef, actions }) {
 // launch-profile-candidate-pool FR-4153: which file, where, and what to do.
 function SettingsProblem({ tool, problem, saving, onCheckAgain }) {
   return (
-    <section className="exec-env__detail" aria-label="Settings file" data-settings-problem>
-      <h2>{`${tool} cannot read its settings file`}</h2>
+    <section className="exec-env__detail" aria-label={say`Settings file`} data-settings-problem>
+      <h2>{say`${tool} cannot read its settings file`}</h2>
       <dl className="exec-env__facts">
-        <div><dt>File</dt><dd><code>{problem.path}</code></dd></div>
-        <div><dt>What is wrong</dt><dd>{problem.line ? `${problem.reason} Look at line ${problem.line}.` : problem.reason}</dd></div>
+        <div><dt>{say`File`}</dt><dd><code>{problem.path}</code></dd></div>
+        <div><dt>{say`What is wrong`}</dt><dd>{said(problem.reason)}{problem.line ? ` ${say`Look at line ${problem.line}.`}` : ""}</dd></div>
       </dl>
-      <p className="exec-env__hint">Open the file, correct it and save it. gwt does not change it.</p>
-      <div className="exec-env__actions"><button type="button" disabled={saving} onClick={onCheckAgain}>Check again</button></div>
+      <p className="exec-env__hint">{say`Open the file, correct it and save it. gwt does not change it.`}</p>
+      <div className="exec-env__actions"><button type="button" disabled={saving} onClick={onCheckAgain}>{say`Check again`}</button></div>
     </section>
   );
 }
@@ -132,37 +125,32 @@ function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection
   // What is left is told by nobody, but this computer may know what was used.
   const used = usage && !usageKnown ? getAccountUsage(usage.provider, usage.poolAccountId)?.consumption : null;
   return (
-    <section className="exec-env__detail" aria-label="Usage and limits">
-      <h2>Usage and limits</h2>
+    <section className="exec-env__detail" aria-label={say`Usage and limits`}>
+      <h2>{say`Usage and limits`}</h2>
       {usageKnown ? (
         <div className="exec-env__usage-slot" data-usage-slot={`${usage.provider}:${usage.poolAccountId}`}>
           <ProviderUsageCard {...getAccountUsage(usage.provider, usage.poolAccountId)} />
         </div>
       ) : (
         <>
-          <p className="exec-env__hint">{`${used ? `${toolName} does not say how much is left` : usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.`}</p>
+          <p className="exec-env__hint">{used ? say`${toolName} does not say how much is left.` : say`${usage?.status.label || say`Usage unknown`}.`} {say`gwt notices a limit only when a session reaches it.`}</p>
           {used ? <div className="exec-env__usage-slot" data-tokens-used=""><Consumption data={used} /></div> : null}
         </>
       )}
       {usage?.windows.some(window => window.forecast) ? (
-        <p className="exec-env__hint">
-          The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one.
-        </p>
+        <p className="exec-env__hint">{say`The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one.`}</p>
       ) : null}
       <LastLimit usage={usage} />
       {usage?.provider === "claude_code" ? (
         <>
           <label className="settings-toggle">
             <input type="checkbox" className="settings-checkbox settings-switch" checked={usage.collectionEnabled} onChange={() => onSetUsageCollection(usage.provider, !usage.collectionEnabled)} />
-            <span>Read how much of the Claude plan is left</span>
+            <span>{say`Read how much of the Claude plan is left`}</span>
           </label>
-          <p className="exec-env__hint">
-            Applies to every Claude sign-in. gwt asks Claude Code on this computer, at most once every 3 minutes. No model runs and nothing is taken from the plan.
-            While this is off, gwt does not ask, and learns of a limit only when a session reaches it.
-          </p>
+          <p className="exec-env__hint">{say`Applies to every Claude sign-in. gwt asks Claude Code on this computer, at most once every 3 minutes. No model runs and nothing is taken from the plan. While this is off, gwt does not ask, and learns of a limit only when a session reaches it.`}</p>
         </>
       ) : usage?.provider === "codex" ? (
-        <p className="exec-env__hint">Read from the session files Codex keeps on this computer. When they are old, gwt asks Codex, at most once every 3 minutes. No model runs and nothing is taken from the plan.</p>
+        <p className="exec-env__hint">{say`Read from the session files Codex keeps on this computer. When they are old, gwt asks Codex, at most once every 3 minutes. No model runs and nothing is taken from the plan.`}</p>
       ) : null}
     </section>
   );
@@ -170,13 +158,13 @@ function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection
 
 function Detail({ model, row, headingRef, actions }) {
   const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
-  const back = <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Accounts</button>;
+  const back = <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>{say`← Accounts`}</button>;
   if (!row) {
     return (
       <div className="exec-env__header">
         {back}
-        <h1 ref={headingRef} tabIndex={-1}>Account</h1>
-        <p className="exec-env__lead">{model.loaded ? "This account no longer exists." : "Loading account…"}</p>
+        <h1 ref={headingRef} tabIndex={-1}>{say`Account`}</h1>
+        <p className="exec-env__lead">{model.loaded ? say`This account no longer exists.` : say`Loading account…`}</p>
       </div>
     );
   }
@@ -200,46 +188,46 @@ function Detail({ model, row, headingRef, actions }) {
         <SettingsProblem tool={row.toolName} problem={environment.settingsProblem} saving={model.saving} onCheckAgain={onCheckAgain} />
       ) : null}
       <EnvironmentName key={`${row.id}:${place ? place.named : row.name}`} name={place ? place.named || "" : row.name} automatic={place?.who} onSave={name => onRename(row.id, name)} />
-      <section className="exec-env__detail" aria-label="Tool and connection">
+      <section className="exec-env__detail" aria-label={say`Tool and connection`}>
         <dl className="exec-env__facts">
           <div>
-            <dt>Tool</dt>
+            <dt>{say`Tool`}</dt>
             <dd>
               {[row.toolName, environment.toolVersion].filter(Boolean).join(" ")}
               {environment.updateAvailable || row.state.kind === "not_installed" ? (
-                <> <button type="button" onClick={() => onNavigate(row.state.kind === "not_installed" ? "tools" : "tool", row.tool)}>{environment.updateAvailable ? "Tool update available" : "Install the tool"}</button></>
+                <> <button type="button" onClick={() => onNavigate(row.state.kind === "not_installed" ? "tools" : "tool", row.tool)}>{environment.updateAvailable ? say`Tool update available` : say`Install the tool`}</button></>
               ) : null}
             </dd>
           </div>
-          {row.hookNote ? <div data-without-hooks><dt>Safety checks</dt><dd>{row.hookNote}</dd></div> : null}
-          <div><dt>Connects to</dt><dd>{row.connection}</dd></div>
-          {account ? <div><dt>Sign-in</dt><dd>{[account.signIn.label, account.signInIdentity || usage?.accountLabel, usage?.plan].filter(Boolean).join(" · ")}</dd></div> : null}
+          {row.hookNote ? <div data-without-hooks><dt>{say`Safety checks`}</dt><dd>{row.hookNote}</dd></div> : null}
+          <div><dt>{say`Connects to`}</dt><dd>{row.connection}</dd></div>
+          {account ? <div><dt>{say`Sign-in`}</dt><dd>{[account.signIn.label, account.signInIdentity || usage?.accountLabel, usage?.plan].filter(Boolean).join(" · ")}</dd></div> : null}
           {!place && environment.projects.length ? (
-            <div><dt>Used by</dt><dd data-used-by>{environment.projects.map(project => project.title).join(", ")}</dd></div>
+            <div><dt>{say`Used by`}</dt><dd data-used-by>{environment.projects.map(project => project.title).join(", ")}</dd></div>
           ) : null}
         </dl>
         {account ? (
           <div className="exec-env__actions">
-            {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.replacesSignIn ? "Sign in with another account" : account.signedIn ? "Sign in again" : "Sign in"}</button> : null}
-            {place?.planPage ? <a className="wizard-button" href={place.planPage} target="_blank" rel="noopener noreferrer" data-plan-page>{place.kind === "api_key" ? "See its cost" : "Open the plan's page"}</a> : null}
+            {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.replacesSignIn ? say`Sign in with another account` : account.signedIn ? say`Sign in again` : say`Sign in`}</button> : null}
+            {place?.planPage ? <a className="wizard-button" href={place.planPage} target="_blank" rel="noopener noreferrer" data-plan-page>{place.kind === "api_key" ? say`See its cost` : say`Open the plan's page`}</a> : null}
           </div>
         ) : null}
         {place ? (
           <>
             <label className="settings-toggle">
               <input type="checkbox" className="settings-checkbox settings-switch" checked={place.on} disabled={place.onlyOne || model.saving} onChange={() => onUse(place.id, !place.on)} />
-              <span>Use this account on this computer</span>
+              <span>{say`Use this account on this computer`}</span>
             </label>
-            {place.note ? <p className="exec-env__hint" data-only-new-work>{place.note}.</p> : null}
-            {place.onlyOne ? <p className="exec-env__hint">Keep at least one account on. Nothing could start without it.</p> : null}
+            {place.note ? <p className="exec-env__hint" data-only-new-work>{say`${place.note}.`}</p> : null}
+            {place.onlyOne ? <p className="exec-env__hint">{say`Keep at least one account on. Nothing could start without it.`}</p> : null}
           </>
         ) : (
           <>
             <label className="settings-toggle">
               <input type="checkbox" className="settings-checkbox settings-switch" checked={row.listed} disabled={onlyForPm || model.saving} onChange={() => onUseForPm(row.id, !row.listed)} />
-              <span>The Project Manager uses this</span>
+              <span>{say`The Project Manager uses this`}</span>
             </label>
-            {onlyForPm ? <p className="exec-env__hint">The Project Manager needs at least one tool.</p> : null}
+            {onlyForPm ? <p className="exec-env__hint">{say`The Project Manager needs at least one tool.`}</p> : null}
           </>
         )}
       </section>
@@ -250,17 +238,17 @@ function Detail({ model, row, headingRef, actions }) {
       {place ? <AccountProjects id={place.id} on={place.on} projects={model.projectAccounts || []} /> : null}
       {environment.readOnlyReason ? <ToolSettings environment={environment} /> : null}
       <details className="exec-env__detail">
-        <summary>Advanced</summary>
+        <summary>{say`Advanced`}</summary>
         {environment.readOnlyReason ? null : (
           <EnvironmentRuntime environment={environment} model={model} onSave={save} />
         )}
         <WhereItRuns runtime={environment.runtime || {}} shellSupported={Boolean(model.definitions?.windows_shell_supported)} onSave={save} />
       </details>
-      <p className="exec-env__status" role="status">{model.saving ? "Saving…" : model.saved ? "Saved" : ""}</p>
+      <p className="exec-env__status" role="status">{model.saving ? say`Saving…` : model.saved ? say`Saved` : ""}</p>
       {model.error ? <p className="exec-env__error" role="alert">{model.error}</p> : null}
       <div className="exec-env__actions">
         <button type="button" className="exec-env__danger" disabled={Boolean(row.deleteBlockedReason) || model.saving}
-          aria-describedby={row.deleteBlockedReason ? "exec-env-delete-reason" : undefined} onClick={() => onDelete(row)}>Delete</button>
+          aria-describedby={row.deleteBlockedReason ? "exec-env-delete-reason" : undefined} onClick={() => onDelete(row)}>{say`Delete`}</button>
         {row.deleteBlockedReason ? <p className="exec-env__reason" id="exec-env-delete-reason">{row.deleteBlockedReason}</p> : null}
       </div>
     </>
@@ -268,14 +256,14 @@ function Detail({ model, row, headingRef, actions }) {
 }
 
 // What turning an account on means for tasks (monitor/launch-resolver FR-030 and FR-038).
-const SAME_CHANCE = "For each new task, gwt picks one of the tools at random. At first all are equally likely, also one that is billed for each use. Later, good and fast work makes a tool more likely.";
+const SAME_CHANCE = say`For each new task, gwt picks one of the tools at random. At first all are equally likely, also one that is billed for each use. Later, good and fast work makes a tool more likely.`;
 
 // monitor/launch-resolver FR-026, in the words of the list.
-const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
+const PM_MOVES = say`It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.`;
 
 // monitor/launch-resolver FR-024 and FR-030, and tools-and-accounts FR-043, in the words
 // of the list.
-const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, gwt picks another tool at random that has a model of the task's level. That one starts a new conversation and receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. Of two keys of the same one, the second does not take over. When every tool of that level is at its limit, the task waits. The task stays where it went. Once the limit is over, the tool is drawn again.";
+const TASK_MOVES = say`It goes on in the same conversation with another account of the same tool. When none is left, gwt picks another tool at random that has a model of the task's level. That one starts a new conversation and receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. Of two keys of the same one, the second does not take over. When every tool of that level is at its limit, the task waits. The task stays where it went. Once the limit is over, the tool is drawn again.`;
 
 // Projects that chose this account and no other.
 const onlyIn = (projects = [], id) => projects.filter(project => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
@@ -283,15 +271,17 @@ const onlyIn = (projects = [], id) => projects.filter(project => !project.same &
 // Which open projects use the account, and why (tools-and-accounts FR-032).
 function AccountProjects({ id, on, projects }) {
   if (!projects.length) return null;
-  const used = on ? "so it is used" : "but the account is turned off on this computer";
+  const why = project => !project.same && !project.accounts.includes(id) ? say`Not chosen, so it is not used`
+    : project.same ? on ? say`Same as this computer, so it is used` : say`Same as this computer, but the account is turned off on this computer`
+      : on ? say`Chosen, so it is used` : say`Chosen, but the account is turned off on this computer`;
   return (
-    <section className="exec-env__detail" aria-label="Projects">
-      <h2>Projects</h2>
+    <section className="exec-env__detail" aria-label={say`Projects`}>
+      <h2>{say`Projects`}</h2>
       <ul className="gwt-env__choices gwt-account__tools">
         {projects.map(project => (
           <li key={project.id} data-project={project.id}>
-            <span><b>{project.title}</b><span>{project.same ? `Same as this computer, ${used}` : project.accounts.includes(id) ? `Chosen, ${used}` : "Not chosen, so it is not used"}</span></span>
-            {project.url ? <a className="wizard-button" href={project.url} aria-label={`Change the accounts of ${project.title}`}>Change</a> : null}
+            <span><b>{project.title}</b><span>{why(project)}</span></span>
+            {project.url ? <a className="wizard-button" href={project.url} aria-label={say`Change the accounts of ${project.title}`}>{say`Change`}</a> : null}
           </li>
         ))}
       </ul>
@@ -338,7 +328,7 @@ export function ExecutionEnvironments({
   const signIn = item => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id })
     : item.account?.replacesSignIn ? setDialog({ kind: "replace", id: item.id }) : onSignInPoolAccount(item.id);
   return (
-    <section className="exec-env" aria-label={inTools ? "Tools" : "Accounts"} data-view={view.name}>
+    <section className="exec-env" aria-label={inTools ? say`Tools` : say`Accounts`} data-view={view.name}>
       <ToolNavigation current={inTools ? "tools" : "envs"} attention={(model.tools || []).filter(needsAttention).length} detail={!["environments", "tools"].includes(view.name)}
         actions={{ ...toolActions, tools: () => onNavigate("tools"), envs: () => onNavigate("environments") }} />
       {view.name === "add" ? (

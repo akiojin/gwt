@@ -1,27 +1,29 @@
+import { say } from "./say.js";
+
 const WORKTREE_FORM_VIEWS = {
   ephemeral: {
     form: "ephemeral",
-    label: "Ephemeral",
-    shortLabel: "Ephemeral",
+    label: say`Ephemeral`,
+    shortLabel: say`Ephemeral`,
     symbol: "Ø",
-    ariaLabel: "Ephemeral branchless worktree",
-    title: "Ephemeral branchless worktree",
+    ariaLabel: say`Ephemeral branchless worktree`,
+    title: say`Ephemeral branchless worktree`,
   },
   "branch-backed": {
     form: "branch-backed",
-    label: "Branch-backed",
-    shortLabel: "Branch-backed",
+    label: say`Branch-backed`,
+    shortLabel: say`Branch-backed`,
     symbol: "B",
-    ariaLabel: "Branch-backed worktree",
-    title: "Branch-backed worktree",
+    ariaLabel: say`Branch-backed worktree`,
+    title: say`Branch-backed worktree`,
   },
   unknown: {
     form: "unknown",
-    label: "Unknown worktree form",
+    label: say`Unknown worktree form`,
     shortLabel: "?",
     symbol: "?",
-    ariaLabel: "Unknown worktree form",
-    title: "Unknown worktree form",
+    ariaLabel: say`Unknown worktree form`,
+    title: say`Unknown worktree form`,
   },
 };
 
@@ -56,7 +58,7 @@ export function windowWorktreeBadgeView(windowData) {
     WORKTREE_FORM_VIEWS.unknown;
   const name = [windowData?.agent_name, windowData?.dynamic_title, windowData?.purpose_title,
     windowData?.title, windowData?.branch, windowData?.agent_id]
-    .map(value => String(value || "").trim()).find(Boolean) || "Agent";
+    .map(value => String(value || "").trim()).find(Boolean) || say`Agent`;
   return {
     ...view,
     shortLabel: name,

@@ -4,69 +4,70 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
 import { Action, Dialog } from "./ProjectThemes.jsx";
 import { localTimeLabel } from "./time-labels.js";
+import { say } from "../../../web/say.js";
 
 // One thing the person asked the project's PM (issue-window-sole-work-surface
 // FR-084 and FR-085), opened from the Tasks screen. It has the form of a theme.
 const selectState = state => state;
 
-export const REQUEST_STATES = { pending: "Not started", in_progress: "In progress", waiting: "Waiting", completed: "Done", cancelled: "Cancelled" };
+export const REQUEST_STATES = { pending: say`Not started`, in_progress: say`In progress`, waiting: say`Waiting`, completed: say`Done`, cancelled: say`Cancelled` };
 const BADGES = { in_progress: "in_progress", completed: "completed" };
 const ACTIONS = {
-  capture: "Received", decompose: "Recorded", import_history: "Recorded from an earlier conversation", add_child: "A part was added", update: "Corrected",
-  progress: "Progress", complete: "Marked as done", reopen: "Opened again", reassess: "Checked again", cancel: "Cancelled",
+  capture: say`Received`, decompose: say`Recorded`, import_history: say`Recorded from an earlier conversation`, add_child: say`A part was added`, update: say`Corrected`,
+  progress: say`Progress`, complete: say`Marked as done`, reopen: say`Opened again`, reassess: say`Checked again`, cancel: say`Cancelled`,
 };
-const BY = { user: "You", pm: "PM", intake: "gwt" };
+const BY = { user: say`You`, pm: "PM", intake: "gwt" };
 
 const COPY = {
-  back: "Tasks",
-  kind: "What you asked the PM",
-  loading: "Reading the request…",
-  gone: "This request cannot be read now.",
-  retry: "Try again",
-  asked: "What you wrote",
-  inConversation: "Show in the conversation",
-  earlier: "This is from an earlier conversation. gwt did not see it being written, so check the words before you rely on them.",
-  noWords: "This was recorded from an earlier conversation, and the words you wrote were not kept.",
-  tasks: "Its tasks",
+  back: say`Tasks`,
+  kind: say`What you asked the PM`,
+  loading: say`Reading the request…`,
+  gone: say`This request cannot be read now.`,
+  retry: say`Try again`,
+  asked: say`What you wrote`,
+  inConversation: say`Show in the conversation`,
+  earlier: say`This is from an earlier conversation. gwt did not see it being written, so check the words before you rely on them.`,
+  noWords: say`This was recorded from an earlier conversation, and the words you wrote were not kept.`,
+  tasks: say`Its tasks`,
   taskNumber: number => `#${number}`,
-  about: "How the PM understood it",
-  doneWhen: "Done when",
-  edit: "Correct this",
-  notEditable: "This record is too long to be corrected here. Tell the PM what to change.",
-  now: "Now",
-  assignee: name => `With ${name}`,
-  part: title => (title ? `Part of “${title}”` : "Part of another request"),
-  parts: "Parts of this request",
-  checkAgain: "The PM checks this again before it can be marked as done.",
-  shown: "What shows that it is done",
-  history: count => `History (${count})`,
-  partial: (shown, total) => `Showing ${shown} of ${total}.`,
-  actions: "Change this request",
-  only: "These change the PM's record. No agent, task or pull request is stopped or changed.",
-  title: "Title",
-  purpose: "What it is for",
-  condition: index => `Condition ${index + 1}`,
-  addCondition: "Add a condition",
-  emptyCondition: "An empty condition is left out.",
-  why: "Why you correct it",
-  otherWords: "The PM changed these words while you were writing. Saving puts yours in their place.",
-  save: "Save",
-  saving: "Saving…",
-  cancel: "Cancel",
-  sending: "Recording…",
+  about: say`How the PM understood it`,
+  doneWhen: say`Done when`,
+  edit: say`Correct this`,
+  notEditable: say`This record is too long to be corrected here. Tell the PM what to change.`,
+  now: say`Now`,
+  assignee: name => say`With ${name}`,
+  part: title => (title ? say`Part of “${title}”` : say`Part of another request`),
+  parts: say`Parts of this request`,
+  checkAgain: say`The PM checks this again before it can be marked as done.`,
+  shown: say`What shows that it is done`,
+  history: count => say`History (${count})`,
+  partial: (shown, total) => say`Showing ${shown} of ${total}.`,
+  actions: say`Change this request`,
+  only: say`These change the PM's record. No agent, task or pull request is stopped or changed.`,
+  title: say`Title`,
+  purpose: say`What it is for`,
+  condition: index => say`Condition ${index + 1}`,
+  addCondition: say`Add a condition`,
+  emptyCondition: say`An empty condition is left out.`,
+  why: say`Why you correct it`,
+  otherWords: say`The PM changed these words while you were writing. Saving puts yours in their place.`,
+  save: say`Save`,
+  saving: say`Saving…`,
+  cancel: say`Cancel`,
+  sending: say`Recording…`,
 };
 
 const CHANGES = {
-  complete: { title: "Mark as done", lead: "When the work is there but the PM has not closed the request.", button: "Mark as done…",
-    question: "Mark this request as done?", body: "The PM stops following it. You can open it again.", field: "What shows that it is done", confirm: "Mark as done" },
-  reopen: { title: "Open it again", lead: "When something is still missing. The PM follows it again.", button: "Open again…",
-    question: "What is still missing?", body: "The PM reads this and takes the request up again.", field: "What is missing", confirm: "Open again" },
-  cancel: { title: "Cancel this request", lead: "When you no longer want it. The record stays.", button: "Cancel request…", danger: true,
-    question: "Cancel this request?", body: "The PM stops following it. Work that already runs for it goes on until it is stopped by itself.", field: "Why", confirm: "Cancel request" },
+  complete: { title: say`Mark as done`, lead: say`When the work is there but the PM has not closed the request.`, button: say`Mark as done…`,
+    question: say`Mark this request as done?`, body: say`The PM stops following it. You can open it again.`, field: say`What shows that it is done`, confirm: say`Mark as done` },
+  reopen: { title: say`Open it again`, lead: say`When something is still missing. The PM follows it again.`, button: say`Open again…`,
+    question: say`What is still missing?`, body: say`The PM reads this and takes the request up again.`, field: say`What is missing`, confirm: say`Open again` },
+  cancel: { title: say`Cancel this request`, lead: say`When you no longer want it. The record stays.`, button: say`Cancel request…`, danger: true,
+    question: say`Cancel this request?`, body: say`The PM stops following it. Work that already runs for it goes on until it is stopped by itself.`, field: say`Why`, confirm: say`Cancel request` },
 };
 
 // A cancelled request has nothing missing: it is wanted again.
-const WANTED_AGAIN = { lead: "When you want it after all. The PM follows it again.", question: "Open this request again?", field: "Why you want it after all" };
+const WANTED_AGAIN = { lead: say`When you want it after all. The PM follows it again.`, question: say`Open this request again?`, field: say`Why you want it after all` };
 const changeCopy = (change, status) => (change === "reopen" && status === "cancelled" ? { ...CHANGES.reopen, ...WANTED_AGAIN } : CHANGES[change]);
 
 const Texts = ({ items, total }) => (
@@ -185,7 +186,7 @@ function Body({ view, form, problem, actions }) {
         <section className="project-themes__group" data-request-tasks>
           <h2>{COPY.tasks}</h2>
           <div className="project-themes__actions">{data.issue_numbers.map(number => (
-            <button type="button" key={number} data-request-task={number} aria-label={`Open task ${COPY.taskNumber(number)}`} onClick={() => actions.openIssue(number)}>{COPY.taskNumber(number)}</button>
+            <button type="button" key={number} data-request-task={number} aria-label={say`Open task #${number}`} onClick={() => actions.openIssue(number)}>{COPY.taskNumber(number)}</button>
           ))}</div>
         </section>
       ) : null}

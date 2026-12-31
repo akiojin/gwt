@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { say, said } from "./say.js";
 
 // First-run setup (Issue #7731, SPEC #7007 slice N-4). Rendered by the React
 // surface `FirstRunSetup` (crates/gwt/web-react); this host owns the state
@@ -18,61 +19,61 @@ const SETUP_STEPS = Object.freeze(["welcome", "tools", "pm", "project", "done"])
 export const firstRunSetupUrlPath = step => `/?view=setup&step=${step}`;
 
 const COPY = {
-  heading: "First-run setup",
-  lead: "Get this computer ready for agents. Every step stays available from Settings.",
-  loading: "Reading this computer's setup…",
-  disconnected: "Setup is not connected. It continues when the connection is back.",
-  steps: { welcome: "Welcome", tools: "Tools", pm: "Project Manager", project: "Project", done: "Done" },
-  back: "Back",
+  heading: say`First-run setup`,
+  lead: say`Get this computer ready for agents. Every step stays available from Settings.`,
+  loading: say`Reading this computer's setup…`,
+  disconnected: say`Setup is not connected. It continues when the connection is back.`,
+  steps: { welcome: say`Welcome`, tools: say`Tools`, pm: say`Project Manager`, project: say`Project`, done: say`Done` },
+  back: say`Back`,
   welcome: {
-    title: "Welcome to gwt",
-    group: "What you will set up",
+    title: say`Welcome to gwt`,
+    group: say`What you will set up`,
     rows: [
-      { title: "A tool (required)", detail: "At least one agent tool is registered, so agents can run on this computer." },
-      { title: "The Project Manager (required)", detail: "Name the dedicated Project Manager for this computer." },
-      { title: "A project (optional)", detail: "Open your first project now, or any time later." },
+      { title: say`A tool (required)`, detail: say`At least one agent tool is registered, so agents can run on this computer.` },
+      { title: say`The Project Manager (required)`, detail: say`Name the dedicated Project Manager for this computer.` },
+      { title: say`A project (optional)`, detail: say`Open your first project now, or any time later.` },
     ],
-    next: "Start — Tools",
+    next: say`Start — Tools`,
   },
   tools: {
-    title: "Register a tool",
-    lead: "Agents run with the agent tools installed on this computer. gwt registers each supported tool it finds.",
-    registered: "Registered",
-    notInstalled: "Not installed",
-    noneTitle: "No tool is registered yet",
-    noneDetail: "Install a supported agent tool, such as Claude Code or Codex, and sign in to it. Then choose Check again.",
-    retry: "Check again",
-    next: "Next — Project Manager",
-    blocked: "Next is unavailable because no tool is registered on this computer.",
+    title: say`Register a tool`,
+    lead: say`Agents run with the agent tools installed on this computer. gwt registers each supported tool it finds.`,
+    registered: say`Registered`,
+    notInstalled: say`Not installed`,
+    noneTitle: say`No tool is registered yet`,
+    noneDetail: say`Install a supported agent tool, such as Claude Code or Codex, and sign in to it. Then choose Check again.`,
+    retry: say`Check again`,
+    next: say`Next — Project Manager`,
+    blocked: say`Next is unavailable because no tool is registered on this computer.`,
   },
   pm: {
-    title: "Project Manager",
-    lead: "One dedicated Project Manager serves every project on this computer.",
-    row: "Project Manager",
-    rowDetail: "Enter a name for the Project Manager.",
-    name: "Name of the new agent",
-    namePlaceholder: "Name",
-    next: "Next — Project",
-    saving: "Saving…",
-    needName: "Next becomes available once the new agent has a name.",
+    title: say`Project Manager`,
+    lead: say`One dedicated Project Manager serves every project on this computer.`,
+    row: say`Project Manager`,
+    rowDetail: say`Enter a name for the Project Manager.`,
+    name: say`Name of the new agent`,
+    namePlaceholder: say`Name`,
+    next: say`Next — Project`,
+    saving: say`Saving…`,
+    needName: say`Next becomes available once the new agent has a name.`,
   },
   project: {
-    title: "Open a project",
-    lead: "Open your first project (optional).",
-    openFolder: { label: "Open Folder…", detail: "Use a folder on this computer as a project." },
-    clone: { label: "Clone from GitHub…", detail: "Pick a repository or paste a Git URL. It is cloned, then opened." },
-    next: "Next — Done",
-    note: "You can continue without opening a project.",
+    title: say`Open a project`,
+    lead: say`Open your first project (optional).`,
+    openFolder: { label: say`Open Folder…`, detail: say`Use a folder on this computer as a project.` },
+    clone: { label: say`Clone from GitHub…`, detail: say`Pick a repository or paste a Git URL. It is cloned, then opened.` },
+    next: say`Next — Done`,
+    note: say`You can continue without opening a project.`,
   },
   done: {
-    title: "You are ready",
-    lead: "Setup is complete. The Project Manager starts when a project opens, and you talk to it on Home.",
-    tools: count => `${count} tool${count === 1 ? "" : "s"} registered.`,
-    pm: name => `${name} serves as Project Manager.`,
-    project: "Open one any time with Open a project, under Projects at the left.",
-    doneBadge: "Done",
-    laterBadge: "Any time",
-    home: "Go to Home",
+    title: say`You are ready`,
+    lead: say`Setup is complete. The Project Manager starts when a project opens, and you talk to it on Home.`,
+    tools: count => (count === 1 ? say`1 tool registered.` : say`${count} tools registered.`),
+    pm: name => say`${name} serves as Project Manager.`,
+    project: say`Open one any time with Open a project, under Projects at the left.`,
+    doneBadge: say`Done`,
+    laterBadge: say`Any time`,
+    home: say`Go to Home`,
   },
 };
 
@@ -118,7 +119,7 @@ function firstRunSetupView(state) {
     heading: COPY.heading,
     lead: COPY.lead,
     status: !state.loaded ? (state.connected ? COPY.loading : COPY.disconnected) : !state.connected ? COPY.disconnected : "",
-    error: state.error,
+    error: said(state.error),
     loaded: state.loaded,
     step: reached,
     steps: SETUP_STEPS.map((step, at) => ({
@@ -215,7 +216,7 @@ export function createFirstRunSetup({ document, send, onAddProject, onHome, onRe
       return true;
     }
     if (event?.kind === "first_run_setup_error") {
-      if (state.read().pending) set({ pending: null, error: event.message || "Setup could not be saved." });
+      if (state.read().pending) set({ pending: null, error: event.message || say`Setup could not be saved.` });
       return true;
     }
     return false;

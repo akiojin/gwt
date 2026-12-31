@@ -6,8 +6,9 @@
 
 import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
-const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
+const NOT_CONNECTED = say`Not connected to gwt. Try again once the connection is back.`;
 
 /** `replies` holds gwt's latest answer; the socket only writes it there. */
 export function createDeveloperMode({

@@ -1,7 +1,8 @@
 import { keepKeyboardOnScreen, mountIsland, nameMain, parkLiveView, showLiveView } from "./react/islands.js";
 import { surfaceForWindow } from "./surface-rail.js";
+import { say } from "./say.js";
 
-const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", request: "What you asked the PM", task: "Task", issues: "Tasks", agent: "Agent", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
+const SURFACES = { chat: "PM", needs: say`Needs you`, themes: say`Themes`, request: say`What you asked the PM`, task: say`Task`, issues: say`Tasks`, agent: say`Agent`, agents: say`Agent history`, specs: say`Specs`, settings: say`Settings`, environments: say`Environments`, branches: say`Branches`, updates: say`gwt updates`, notifications: say`Notifications` };
 const PRESETS = { issues: "issue", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
 const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "request", "specs", "branches", "updates", "notifications"];
@@ -78,7 +79,7 @@ export function createSplitSurfaces({
     nameMain(document, SURFACES[active]);
     draw({
       surface: active, catalogVersion: catalog.version,
-      message: !missing ? "" : active === "pm" ? "PM is not running. Open PM from App tools." : `Opening ${SURFACES[active]}…`,
+      message: !missing ? "" : active === "pm" ? say`PM is not running. Open PM from App tools.` : say`Opening ${SURFACES[active]}…`,
     });
     // Before the project is read, a window that is there looks missing too.
     if (missing && active !== "pm" && !requested.has(active) && isRead(catalog)) {

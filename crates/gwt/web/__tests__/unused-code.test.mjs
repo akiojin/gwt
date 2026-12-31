@@ -74,7 +74,8 @@ test("typed Playwright browser imports preserve test seams without keeping orpha
 test("shipped web modules have no unused modules or exports (Issue #5601)", () => {
   const modules = readWebModules(new URL("../", import.meta.url));
   // app.js is inserted by frontend-bootstrap as a module script on Project routes.
-  assert.deepEqual(auditModules(modules, ["frontend-bootstrap.js", "app.js"]), {
+  // index.html reads words.js as a plain script before every module.
+  assert.deepEqual(auditModules(modules, ["frontend-bootstrap.js", "app.js", "words.js"]), {
     unusedModules: [], unusedExports: [],
   });
 });

@@ -6,6 +6,8 @@
 // challenges only when every field matches this phone's own connection. It
 // touches no page element, so that the tests can run it without a browser.
 
+import { say } from "./say.js";
+
 const API = "https://api.github.com";
 const STUN = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
 const GATHER_MS = 4_000;
@@ -139,7 +141,8 @@ export function addressKinds(sdp) {
     // A name the browser made up for an address it keeps to itself.
     if (!address.endsWith(".local")) kinds.add(address.includes(":") ? "IPv6" : "IPv4");
   }
-  return [...kinds].sort().join(" and ") || "no address";
+  if (kinds.size > 1) return say`IPv4 and IPv6`;
+  return [...kinds][0] ?? say`no address`;
 }
 
 /// One phone's place in the person's repository.

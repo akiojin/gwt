@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gwt_config::{OpenScreen, PerfConfig, Settings, WorktreeCleanupMode};
+use gwt_config::{OpenScreen, PerfConfig, ScreenLanguage, Settings, WorktreeCleanupMode};
 use serde::{Deserialize, Serialize};
 
 use crate::{agent_names::TraitSpeed, protocol::BackendEvent};
@@ -42,6 +42,10 @@ pub struct MachineSettingsChange {
     /// What gwt shows when it is opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_screen: Option<OpenScreen>,
+    /// The language of gwt's own screens: `en`, `ja` or `zh-Hans`, or an empty
+    /// string to follow this computer (screen-languages FR-002).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +124,8 @@ pub enum MachineSettingsError {
     NotAFolder,
     #[error("gwt cannot write there; choose another folder")]
     NotWritable,
+    #[error("gwt has no words for this language")]
+    UnknownLanguage,
     #[error("keep measurements for 1 to {MAX_RETENTION_DAYS} days")]
     InvalidRetention,
     #[error("choose a number from 1 to {MAX_WORKERS}")]
@@ -315,6 +321,16 @@ pub fn apply_change(
             gwt_config::home::user_home().as_deref(),
         )?)),
     };
+    let language = match change.screen_language.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(tag) => Some(Some(
+            ScreenLanguage::from_tag(tag)
+                .ok_or(MachineSettingsError::UnknownLanguage)?
+                .tag()
+                .to_string(),
+        )),
+    };
     change.check_numbers()?;
     Settings::update_at_path(path, |settings| {
         if let Some(shell) = shell {
@@ -325,6 +341,9 @@ pub fn apply_change(
         }
         if let Some(screen) = change.open_screen {
             settings.open_screen = screen;
+        }
+        if let Some(language) = language {
+            settings.screen_language = language;
         }
         if let Some(enabled) = change.measurement_enabled {
             settings.perf.enabled = enabled;
@@ -420,6 +439,7 @@ fn snapshot(
             .and_then(|folder| folder_note(folder, home.as_deref())),
         projects_folder: folder.map(|folder| crate::home_path::shown(&folder)),
         open_screen: settings.open_screen,
+        screen_language: settings.screen_language,
         terminal_shell: settings.terminal.shell,
         terminal_shells: shells,
         measurement_enabled: settings.perf.enabled,
@@ -613,6 +633,34 @@ mod tests {
             saved.worktree_cleanup.mode_for(Some("owner/kept")),
             WorktreeCleanupMode::Off
         );
+    }
+
+    #[test]
+    fn the_language_of_the_screens_is_a_choice_that_gwt_has_words_for() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config.toml");
+        let choose = |language: &str| {
+            let change = MachineSettingsChange {
+                screen_language: Some(language.into()),
+                ..Default::default()
+            };
+            apply_change(&config, &change, &shells())
+        };
+        let saved = || Settings::load_from_path(&config).unwrap();
+        choose("zh-hans").unwrap();
+        assert_eq!(saved().screen_language.as_deref(), Some("zh-Hans"));
+        assert_eq!(
+            choose("fr").unwrap_err(),
+            MachineSettingsError::UnknownLanguage
+        );
+        assert_eq!(
+            saved().shown_language(),
+            ScreenLanguage::SimplifiedChinese,
+            "a refused choice changes nothing"
+        );
+        choose("").unwrap();
+        assert_eq!(saved().screen_language, None);
+        assert_eq!(saved().ai.language, Settings::default().ai.language);
     }
 
     #[test]

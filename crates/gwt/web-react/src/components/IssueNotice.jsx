@@ -1,9 +1,10 @@
 import { Component } from "react";
+import { say } from "../../../web/say.js";
 
 // The cause is read in the notification center, which this opens.
 export function IssueNotice({ notice, onOpen }) {
   return <button type="button" className="knowledge-row-badge knowledge-notification-badge" data-tone="blocked" aria-haspopup="dialog"
-    onClick={() => onOpen(notice)}>{`${notice.label} · Details`}</button>;
+    onClick={() => onOpen(notice)}>{say`${notice.label} · Details`}</button>;
 }
 
 // A part that cannot be drawn says so in its place, until its next view.

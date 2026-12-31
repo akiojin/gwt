@@ -2,10 +2,12 @@
 // FR-046). The page draws it, so every format the browser knows works, and an
 // SVG stays an image: no script in it runs and nothing outside it is loaded.
 
+import { say } from "./say.js";
+
 const SIDE = 128;
 const MOST_BYTES = 10 * 1024 * 1024;
 const KINDS = ["png", "jpg", "jpeg", "svg", "webp", "gif", "ico"];
-const UNREADABLE = "This file could not be read as an image. Choose another one.";
+const UNREADABLE = say`This file could not be read as an image. Choose another one.`;
 
 const light = value => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
 
@@ -73,8 +75,8 @@ async function draw(window, image) {
 export async function drawPicture(window, source) {
   let address = source;
   if (typeof source !== "string") {
-    if (!KINDS.includes(source.name.split(".").at(-1).toLowerCase())) throw new Error("Choose a PNG, JPEG, SVG, WebP, GIF or ICO file.");
-    if (source.size > MOST_BYTES) throw new Error("This file is larger than 10 MB. Choose a smaller one.");
+    if (!KINDS.includes(source.name.split(".").at(-1).toLowerCase())) throw new Error(say`Choose a PNG, JPEG, SVG, WebP, GIF or ICO file.`);
+    if (source.size > MOST_BYTES) throw new Error(say`This file is larger than 10 MB. Choose a smaller one.`);
     address = await readAsAddress(window, source);
   }
   const image = await load(window, address);

@@ -1,4 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
+import { say, said } from "./say.js";
 
 export const UI_TRACE_EVENT = Object.freeze({
   applyStatus: "apply_status",
@@ -58,9 +59,9 @@ export function createUiTraceWiring({
   saveResultModel.subscribe(result => result, result => {
     if (!result) return;
     if (result.kind === "ui_trace_saved") {
-      alert(`UI trace saved\n${result.path}\nentries: ${result.entries}`);
+      alert(say`UI trace saved\n${result.path}\nentries: ${result.entries}`);
     } else {
-      alert(`UI trace error: ${result.message}`);
+      alert(say`UI trace error: ${said(result.message)}`);
     }
   });
 
@@ -105,7 +106,7 @@ export function createUiTraceWiring({
   function stop() {
     const trace = profiler.stop();
     if (!trace) {
-      alert("UI trace is not running.");
+      alert(say`UI trace is not running.`);
       return null;
     }
     const payload = createUiTraceSavePayload(trace);

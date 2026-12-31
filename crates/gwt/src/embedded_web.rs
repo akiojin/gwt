@@ -74,6 +74,8 @@ root_js_modules! {
     // Issue #4538 — route bootstrap: `/` loads the Hub, `/p/<repo-hash>`
     // loads /app.js. index.html's only module script is the bootstrap.
     "frontend-bootstrap.js" => "bootFrontendRoute",
+    // SPEC screen-languages: every module with words of its own imports it.
+    "say.js" => "createWords",
     "frontend-route.js" => "parseFrontendRoute",
     "hub-app.js" => "createHubApp",
     "startup-metrics.js" => "createStartupMetrics",
@@ -354,6 +356,26 @@ pub struct StaticAsset {
     pub body: AssetBody,
 }
 
+const WORDS_ROUTE: &str = "/words.js";
+const ENGLISH_WORDS: &str = include_str!("../web/words.js");
+
+/// The words of gwt's own screens in one language.
+fn words_in(language: gwt_config::ScreenLanguage) -> &'static str {
+    use gwt_config::ScreenLanguage as Language;
+    match language {
+        Language::English => ENGLISH_WORDS,
+        Language::Japanese => include_str!("../web/words/ja.js"),
+        Language::SimplifiedChinese => include_str!("../web/words/zh-Hans.js"),
+    }
+}
+
+/// Read with each page: a new choice shows once the page is loaded again.
+fn language_now() -> gwt_config::ScreenLanguage {
+    gwt_config::Settings::load()
+        .map(|settings| settings.shown_language())
+        .unwrap_or_default()
+}
+
 /// Non-root-module asset manifest: entrypoints, vendor JS/CSS, stylesheets,
 /// and fonts. One entry per served route.
 pub const STATIC_ASSETS: &[StaticAsset] = &[
@@ -368,6 +390,14 @@ pub const STATIC_ASSETS: &[StaticAsset] = &[
         content_type: JS_CONTENT_TYPE,
         cache_control: Some(MUTABLE_CACHE_CONTROL),
         body: AssetBody::Text(include_str!("../web/app.js")),
+    },
+    // SPEC screen-languages: read before every module. What is served is
+    // `words_now`; this is the English page's, which needs no words.
+    StaticAsset {
+        route: WORDS_ROUTE,
+        content_type: JS_CONTENT_TYPE,
+        cache_control: Some(MUTABLE_CACHE_CONTROL),
+        body: AssetBody::Text(ENGLISH_WORDS),
     },
     StaticAsset {
         route: "/favicon.ico",
@@ -529,6 +559,9 @@ pub fn app_js() -> &'static str {
 /// Builds the response for one [`StaticAsset`] manifest entry.
 pub fn static_asset_response(asset: &'static StaticAsset, request: &HeaderMap) -> Response {
     let bytes = match asset.body {
+        AssetBody::Text(_) if asset.route == WORDS_ROUTE => {
+            words_in(language_now()).as_bytes()
+        }
         AssetBody::Text(text) => text.as_bytes(),
         AssetBody::Bytes(bytes) => bytes,
     };
@@ -620,21 +653,32 @@ pub fn project_not_found_response() -> Response {
 }
 
 /// The text files of both tables as one download for a paired phone, packed
-/// once per process. Fonts and pictures stay here: a phone has its own fonts.
+/// once for each language. Fonts and pictures stay here: a phone has its own
+/// fonts.
 pub fn screen_files() -> std::io::Result<Arc<gwt::mobile_screen::ScreenFiles>> {
-    static FILES: OnceLock<Arc<gwt::mobile_screen::ScreenFiles>> = OnceLock::new();
-    if let Some(files) = FILES.get() {
+    type Packed = HashMap<gwt_config::ScreenLanguage, Arc<gwt::mobile_screen::ScreenFiles>>;
+    static FILES: OnceLock<Mutex<Packed>> = OnceLock::new();
+    let language = language_now();
+    let mut packed = FILES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(files) = packed.get(&language) {
         return Ok(files.clone());
     }
     let modules = ROOT_JS_MODULE_ASSETS
         .iter()
         .map(|asset| (asset.path, asset.source));
     let texts = STATIC_ASSETS.iter().filter_map(|asset| match asset.body {
+        AssetBody::Text(_) if asset.route == WORDS_ROUTE => {
+            Some((asset.route, words_in(language)))
+        }
         AssetBody::Text(text) => Some((asset.route, text)),
         AssetBody::Bytes(_) => None,
     });
     let files = Arc::new(gwt::mobile_screen::ScreenFiles::new(modules.chain(texts))?);
-    Ok(FILES.get_or_init(|| files).clone())
+    packed.insert(language, files.clone());
+    Ok(files)
 }
 
 /// Builds the response for one [`RootJsModuleAsset`] manifest entry

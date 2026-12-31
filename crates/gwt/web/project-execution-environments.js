@@ -1,13 +1,13 @@
 import { accountColumn, accountPools, accountRows, connectionRows, environmentRows } from "./execution-environments.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // Which accounts a project uses (tools-and-accounts FR-031): the same as this
 // computer, or only the ones chosen for it. Accounts are added in one place
 // only, and their order is always this computer's.
 
 const NOT_NOW = new Set(["not_installed", "settings", "signed_out"]);
-const some = (count, what) => `${count} ${what}${count === 1 ? "" : "s"}`;
 
 // What the choice looks like. `chosen` is null while the project uses the same
 // accounts as this computer; `before` is what it had chosen earlier. A model
@@ -19,7 +19,7 @@ export function accountChoice(view, chosen, before = null) {
     const usable = row.on && !NOT_NOW.has(row.state.kind);
     return {
       id: row.id, product: [row.maker, row.product].filter(Boolean).join(" "), name: row.name, title: row.title, usable,
-      reason: !row.on ? "Turned off on this computer" : usable ? "" : row.state.label,
+      reason: !row.on ? say`Turned off on this computer` : usable ? "" : row.state.label,
       on: same ? row.on : chosen.includes(row.id),
     };
   });
@@ -35,11 +35,11 @@ export function accountChoice(view, chosen, before = null) {
     })),
     // What choosing starts with: what was chosen before, or all that is used.
     start: (earlier.length ? earlier : on.length ? on : rows).map(row => row.id),
-    summary: same ? `Same as this computer · ${some(on.length - waiting, "account")}`
-      : `${on.length} chosen${waiting ? ` · ${waiting} cannot be used now` : ""}`,
+    summary: same ? on.length - waiting === 1 ? say`Same as this computer · 1 account` : say`Same as this computer · ${on.length - waiting} accounts`
+      : waiting ? say`${on.length} chosen · ${waiting} cannot be used now` : say`${on.length} chosen`,
     warning: same || waiting < on.length ? ""
-      : on.length ? "None of the chosen accounts can be used now. Until one can, the Project Manager and the tasks do not run."
-        : "The chosen accounts are gone. Until you choose again, the Project Manager and the tasks do not run.",
+      : on.length ? say`None of the chosen accounts can be used now. Until one can, the Project Manager and the tasks do not run.`
+        : say`The chosen accounts are gone. Until you choose again, the Project Manager and the tasks do not run.`,
   };
 }
 
@@ -75,10 +75,10 @@ function placeOf({ runs_on: target, docker_services: services = [] }) {
   const docker = services.length > 0;
   return {
     value: target ?? "", docker,
-    text: !docker ? "This project has no Docker setup, so its tasks run on this computer."
-      : target === "Docker" ? "The tasks that gwt starts here run in this project's Docker setup."
-        : target ? "The tasks that gwt starts here run on this computer itself."
-          : "Its accounts were set up differently before. Choose one for all of them.",
+    text: !docker ? say`This project has no Docker setup, so its tasks run on this computer.`
+      : target === "Docker" ? say`The tasks that gwt starts here run in this project's Docker setup.`
+        : target ? say`The tasks that gwt starts here run on this computer itself.`
+          : say`Its accounts were set up differently before. Choose one for all of them.`,
   };
 }
 

@@ -13,7 +13,13 @@
 //   `branch:<branch name>`     — Branches-row resume
 //   `close:<work id>`          — Done / Discard of one Work
 
+import { say, said } from "./say.js";
+
 export const LAUNCH_PENDING_TIMEOUT_MS = 20000;
+
+const timedOut = label => say`${label} request timed out; check the connection and retry.`;
+const CLOSE_KEY = "close:";
+const CLOSE_TIMED_OUT = say`Close work request timed out; check the connection and retry.`;
 
 function defaultContinueWorkOperationId() {
   return createLaunchOperationId("continue");
@@ -50,7 +56,8 @@ export function createLaunchPendingController({
     if (!key || pending.has(key) || correlations.has(key)) return false;
     const timer = setTimeoutFn(() => {
       if (!pending.delete(key)) return;
-      timeoutNotice = `${label || "Launch"} request timed out; check the connection and retry.`;
+      timeoutNotice = key.startsWith(CLOSE_KEY) ? CLOSE_TIMED_OUT
+        : label ? timedOut(label) : say`Launch request timed out; check the connection and retry.`;
       notify();
     }, LAUNCH_PENDING_TIMEOUT_MS);
     pending.set(key, {
@@ -70,7 +77,7 @@ export function createLaunchPendingController({
       if (retained === correlation) {
         retained.timer = null;
       }
-      timeoutNotice = `${correlation.label || "Continue work"} request timed out; check the connection and retry.`;
+      timeoutNotice = timedOut(correlation.label || say`Continue work`);
       notify();
     }, LAUNCH_PENDING_TIMEOUT_MS);
     correlation.timer = timer;
@@ -230,12 +237,12 @@ export function createLaunchPendingController({
   };
 }
 
-export const workClosePendingKey = workId => `close:${workId}`;
+export const workClosePendingKey = workId => `${CLOSE_KEY}${workId}`;
 
 /// What the page says when a Work was not closed.
 export function workCloseNotice(event) {
-  const message = typeof event?.error === "string" ? event.error.trim() : "";
-  return message ? { level: "error", title: "The work is not closed", message } : null;
+  const message = typeof event?.error === "string" ? said(event.error.trim()) : "";
+  return message ? { level: "error", title: say`The work is not closed`, message } : null;
 }
 
 export function launchTimeoutNotice(message) {
@@ -243,7 +250,7 @@ export function launchTimeoutNotice(message) {
   if (!value) return null;
   return {
     level: "error",
-    title: value.startsWith("Close work ") ? "No answer yet" : "Launch timed out",
+    title: value === CLOSE_TIMED_OUT ? say`No answer yet` : say`Launch timed out`,
     message: value,
   };
 }
@@ -257,39 +264,39 @@ export function isStrongContinueWorkSuccess(event) {
 }
 
 export function continueWorkOutcomeNotice(event) {
-  const message = typeof event?.message === "string" ? event.message.trim() : "";
+  const message = typeof event?.message === "string" ? said(event.message.trim()) : "";
   switch (event?.outcome) {
     case "focused_existing":
       return {
         level: "info",
-        title: "Work already active",
-        message: message || "Focused the existing active conversation.",
+        title: say`Work already active`,
+        message: message || say`Focused the existing active conversation.`,
       };
     case "continued_conversation":
       return {
         level: "done",
-        title: "Work continued",
-        message: message || "The existing conversation is ready in a new execution generation.",
+        title: say`Work continued`,
+        message: message || say`The existing conversation is ready in a new execution generation.`,
       };
     case "started_with_handoff":
       return {
         level: "info",
-        title: "Work continued",
+        title: say`Work continued`,
         message: message
-          || "The previous conversation was unavailable, so a new conversation started with handoff context.",
+          || say`The previous conversation was unavailable, so a new conversation started with handoff context.`,
       };
     case "conflict_unknown":
       return {
         level: "warn",
-        title: "Continue work needs attention",
-        message: message || "The current owner could not be verified. No state was changed.",
+        title: say`Continue work needs attention`,
+        message: message || say`The current owner could not be verified. No state was changed.`,
       };
     case "failed": {
-      const base = message || "The continuation could not be committed.";
+      const base = message || say`The continuation could not be committed.`;
       return {
         level: "error",
-        title: "Continue work failed",
-        message: event?.retryable ? `${base} You can try again.` : base,
+        title: say`Continue work failed`,
+        message: event?.retryable ? say`${base} You can try again.` : base,
       };
     }
     default:
@@ -328,7 +335,7 @@ export function createContinueWorkDispatcher({
             key,
             operationId,
             workId,
-            "Continue work",
+            say`Continue work`,
           );
         })();
     if (!armed) {

@@ -1,11 +1,12 @@
 import { createUiStateStore } from "./ui-state-store.js";
+import { locale, say } from "./say.js";
 
 // What the list of projects says about all of them (project-list-screen
 // FR-009, FR-010): what this computer did today and how many tasks it runs.
 // What today finished is read when the list shows and when a task leaves the
 // navigation meanwhile, never on a timer. A number nobody knows is left out.
 
-const AMOUNT = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+const AMOUNT = new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 });
 
 // The readable projects are a minimum of the whole.
 const atLeast = ({ count, unread_projects: unread }) => unread ? (count ? `${count}+` : null) : String(count);
@@ -26,8 +27,8 @@ function hoursOf(consumption) {
   if (!most) return null;
   const busiest = sums.indexOf(most);
   return {
-    label: `Tokens by hour. Most were used from ${clock(busiest)} to ${clock(busiest + 1)}.`,
-    bars: sums.map((sum, hour) => ({ share: Math.round(sum / most * 100), label: `${clock(hour)} to ${clock(hour + 1)}: ${AMOUNT.format(sum)} tokens` })),
+    label: say`Tokens by hour. Most were used from ${clock(busiest)} to ${clock(busiest + 1)}.`,
+    bars: sums.map((sum, hour) => ({ share: Math.round(sum / most * 100), label: say`${clock(hour)} to ${clock(hour + 1)}: ${AMOUNT.format(sum)} tokens` })),
   };
 }
 
@@ -37,10 +38,11 @@ function nowView({ tokens, hours, daily, today, limit, running, places }) {
   const taken = Math.max(count, places);
   return {
     hours,
+    // The number stands before its words.
     today: [
-      ["tokens", tokens, daily ? `of ${AMOUNT.format(daily * 1_000_000)} tokens` : "tokens"],
-      ["finished", today && atLeast(today.finished), today?.finished.count === 1 && !today.finished.unread_projects ? "task finished" : "tasks finished"],
-      ["landed", today && atLeast(today.landed), today?.landed.count === 1 && !today.landed.unread_projects ? "pull request merged" : "pull requests merged"],
+      ["tokens", tokens, daily ? say`of ${AMOUNT.format(daily * 1_000_000)} tokens##after a number` : say`tokens##after a number`],
+      ["finished", today && atLeast(today.finished), today?.finished.count === 1 && !today.finished.unread_projects ? say`task finished##after a number` : say`tasks finished##after a number`],
+      ["landed", today && atLeast(today.landed), today?.landed.count === 1 && !today.landed.unread_projects ? say`pull request merged##after a number` : say`pull requests merged##after a number`],
     ].filter(([, value]) => value !== null).map(([kind, value, label]) => ({ kind, value, label })),
     atOnce: running === null || limit === null ? null
       : { running: count, limit, taken, free: Math.max(0, limit - taken) },
