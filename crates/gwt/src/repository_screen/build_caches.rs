@@ -473,7 +473,7 @@ fn frees(metadata: &std::fs::Metadata, linked: &mut HashMap<(u64, u64), u64>) ->
 // Reading the number of names opens every file there, so each name counts.
 #[cfg(not(unix))]
 fn frees(metadata: &std::fs::Metadata, _: &mut HashMap<(u64, u64), u64>) -> Option<u64> {
-    metadata.is_file().then(|| metadata.len())
+    metadata.is_file().then_some(metadata.len())
 }
 
 #[cfg(test)]
