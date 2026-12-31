@@ -12,33 +12,47 @@ export const TASK_NUMBER = /(?<!(?:PRs?|pull requests?) )(?<![\w#/&])#([1-9]\d*)
 
 const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
 
-function inlines(nodes, h) {
+// An address that stands in the words as it is. It ends before Japanese words
+// and before the mark that ends the sentence.
+const BARE_ADDRESS = /(?<![\w/])(https?:\/\/(?:[\w\-.~:/?#[\]@!$&'*+,;=%]|\([\w\-.~:/?#@!$&'*+,;=%]*\))*(?:[\w/~#=&%+-]|\([\w\-.~:/?#@!$&'*+,;=%]*\)))/i;
+
+const link = (href, h, ...words) =>
+  h("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...words);
+
+function inlines(nodes, h, inLink = false) {
   return (nodes || [])
-    .map((node) => inline(node, h))
+    .map((node) => inline(node, h, inLink))
+    .flat()
     .filter((child) => child !== null);
 }
 
-function inline(node, h) {
+function words(text, h, inLink) {
+  if (inLink) return text;
+  return text
+    .split(BARE_ADDRESS)
+    .map((part, index) =>
+      index % 2 ? link(part, h, part) : h.text && part ? h.text(part) : part,
+    )
+    .filter((part, _, all) => part !== "" || all.length === 1);
+}
+
+function inline(node, h, inLink) {
   switch (node?.type) {
     case "text":
-      return h.text ? h.text(node.text ?? "") : node.text ?? "";
+      return words(node.text ?? "", h, inLink);
     case "code":
       return h("code", null, node.text ?? "");
     case "strong":
-      return h("strong", null, ...inlines(node.children, h));
+      return h("strong", null, ...inlines(node.children, h, inLink));
     case "emphasis":
-      return h("em", null, ...inlines(node.children, h));
+      return h("em", null, ...inlines(node.children, h, inLink));
     case "strikethrough":
-      return h("del", null, ...inlines(node.children, h));
+      return h("del", null, ...inlines(node.children, h, inLink));
     case "link":
       // The host already limits schemes; keep the same rule here.
       return typeof node.href === "string" && SAFE_HREF.test(node.href)
-        ? h(
-            "a",
-            { href: node.href, target: "_blank", rel: "noopener noreferrer" },
-            ...inlines(node.children, h.text ? (...element) => h(...element) : h),
-          )
-        : h("span", null, ...inlines(node.children, h));
+        ? link(node.href, h, ...inlines(node.children, h, true))
+        : h("span", null, ...inlines(node.children, h, inLink));
     case "soft_break":
       return "\n";
     case "hard_break":
@@ -138,6 +152,11 @@ function block(node, h) {
     default:
       return null;
   }
+}
+
+/** Map one run of inline nodes to elements built by `h`. */
+export function renderInlines(nodes, h) {
+  return inlines(nodes, h);
 }
 
 /** Map a host Markdown tree to elements built by `h`. */

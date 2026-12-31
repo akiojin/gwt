@@ -9,6 +9,10 @@ import { withoutFiles } from "./composer-files.js";
 const nameOfItsOwn = () => crypto.randomUUID?.()
   ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 
+/// Words of gwt's own insides, which help nobody. After such an error the PM may
+/// have the message all the same.
+export const isUnsure = why => /^(?:PTY I\/O error|Input delivery is uncertain|gwt could not tell)/.test(why ?? "");
+
 /// How long one may be without any word of gwt before the person is
 /// told and decides.
 const PATIENCE_MS = 30_000;
@@ -137,7 +141,9 @@ export class Outbox {
   /// out not to go, and until the list says so too it is not known to be there.
   settle(item) {
     const { name, sent } = item.there;
-    if (item.state === "asked" || (item.state === "not" && item.sure && sent !== "unsure")) return;
+    if (item.state === "asked") return;
+    // What the PM read did get there, whatever was said before.
+    if (item.state === "not" && item.sure && name && !["unsure", "read"].includes(sent)) return;
     if (!name) this.found.add(item.seen);
     this.done(item);
   }
@@ -192,7 +198,8 @@ export class Outbox {
       if (this.once) this.watch(item);
       if (item.there && !["sending", "refused", "lost"].includes(item.there.sent)) this.settle(item);
     } catch (error) {
-      if (error?.refused) this.fail(item, error.message, true);
+      if (error?.refused && isUnsure(error.message)) this.fail(item, "Look at the PM's terminal before you send it again.", false);
+      else if (error?.refused) this.fail(item, error.message, true);
       else if (this.connection === connection) this.fail(item, "", false);
       else {
         item.state = "lost";

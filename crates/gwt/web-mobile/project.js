@@ -6,9 +6,10 @@
 import { createComposerFiles, withoutFiles } from "./composer-files.js";
 import { endConversion } from "./conversion.js";
 import { THERE } from "./device.js";
-import { TASK_NUMBER, domElementFactory, renderMarkdownTree } from "./markdown-tree.js";
+import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } from "./markdown-tree.js";
 import { Outbox } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
+import { treeOf, wordsOf } from "./plain-words.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -72,8 +73,6 @@ function signOf(path) {
 
 const MAX_FRAME_BYTES = 16 * 1024;
 const ANSWER_MS = 30_000;
-/// The marks a PM writes for a name or a weight, as the PC's screens show them.
-const MARKS = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
 const refusal = message => Object.assign(new Error(message), { refused: true });
 
 /// The asks on their way to the PC. Each settles once: by the PC's own word, or
@@ -487,7 +486,8 @@ export class ProjectScreen {
     const time = [timeLabel(at, this.now()), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
     const head = about ? [element("p", { className: "about" }, about)] : [];
     if (pm) {
-      const said = tree?.length ? this.block(...this.drawn(tree)) : element("p", { className: "words" }, this.who("PM: "), ...this.written(text));
+      // Plain words come without a tree, and an earlier gwt sends none at all.
+      const said = this.block(...renderMarkdownTree(tree?.length ? tree : treeOf(text), this.maker()));
       return element("div", { className: "said" }, ...head, said, ...this.when(at, time));
     }
     const { text: words, files, places } = withoutFiles(text) ?? { text, files: [], places: [] };
@@ -505,12 +505,11 @@ export class ProjectScreen {
       ...this.when(at, timeLabel(at, this.now()), isOut ? null : state === "given" ? "arrived" : "sending"));
     if (!isOut) return node;
     const { outbox } = this.kept;
-    const words = [sure ? "Not sent." : outbox.once ? "Not confirmed." : UNSURE, why].filter(Boolean).join(" ");
+    const words = [sure ? "Not sent." : outbox.once || why ? "Not confirmed." : UNSURE, why].filter(Boolean).join(" ");
     // Only a computer that knows its name gives one to the PM once.
     const again = sure || outbox.once ? [["Send again", () => outbox.resend(name)]] : [];
     const edit = sure || !outbox.once ? [["Edit", () => this.edit(item)]] : [];
-    const dismiss = !sure && outbox.once ? [["Dismiss", () => this.dismiss(name)]] : [];
-    node.append(this.trouble(words, [...again, ...edit, ...dismiss]));
+    node.append(this.trouble(words, [...again, ...edit, ["Dismiss", () => this.dismiss(name)]]));
     return node;
   }
 
@@ -539,7 +538,7 @@ export class ProjectScreen {
   /// The computer shows it no more either. If it does not hear of this, it says
   /// so again and the person can say it again.
   forgetMessage(name) {
-    this.ask({ ask: "forget", name }).catch(() => {});
+    if (this.kept.outbox.once) this.ask({ ask: "forget", name }).catch(() => {});
     this.view = { ...this.view, messages: this.view.messages.filter(message => message.name !== name || message.sent === "read") };
   }
 
@@ -565,7 +564,7 @@ export class ProjectScreen {
       picture.setAttribute("aria-label", name);
       return picture;
     });
-    return element("div", { className: "words" }, this.who("You: "), words, ...drawn);
+    return element("div", { className: "words" }, this.who("You: "), ...renderInlines([{ type: "text", text: words }], this.maker()), ...drawn);
   }
 
   /// The time of a message, and in the same line what became of it.
@@ -595,10 +594,11 @@ export class ProjectScreen {
     this.thinks.replaceChildren(...(isOn ? [element("span", { className: "dots", ariaHidden: "true" }, element("i"), element("i"), element("i")), waits ? element("small", {}, words) : this.who(words)] : []));
   }
 
-  /// The PM's words with their lists, names and links.
-  drawn(tree) {
+  /// Makes the parts of what the PM wrote. All words stay text: nothing in them
+  /// can become a part of the page.
+  maker() {
     const make = domElementFactory(document);
-    return renderMarkdownTree(tree, Object.assign((...parts) => make(...parts), { text: words => this.element("span", {}, ...this.numbered(words)) }));
+    return Object.assign((...parts) => make(...parts), { text: words => this.element("span", {}, ...this.numbered(words)) });
   }
 
   block(...parts) {
@@ -634,16 +634,9 @@ export class ProjectScreen {
     );
   }
 
-  /// What the PM or an agent wrote, with its `names` and **weights** drawn. All
-  /// of it stays text: nothing in it can become a part of the page.
+  /// One line that the PM or an agent wrote, with its marks drawn.
   written(text) {
-    const parts = [];
-    let end = 0;
-    for (const { 0: whole, 1: name, 2: weight, index } of text.matchAll(MARKS)) {
-      parts.push(...this.numbered(text.slice(end, index)), name === undefined ? this.element("b", {}, weight) : this.element("code", {}, name));
-      end = index + whole.length;
-    }
-    return [...parts, ...this.numbered(text.slice(end))].filter(part => part !== "");
+    return renderInlines(wordsOf(text), this.maker());
   }
 
   empty(title, text) {

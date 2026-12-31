@@ -44,7 +44,7 @@ use crate::{
     },
     mobile_screen::{PhoneScreen, ScreenLane, SCREENS},
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
-    persistence::WindowPlacement,
+    persistence::{WindowPlacement, WindowState},
     project_runtime::agent_dispatch::collect_running_agents,
     project_transport::{
         ClientHub, ClientProjectBinding, ClientQueue, ClientScope, DrainStep, TransportState,
@@ -75,6 +75,13 @@ pub fn build_mobile_snapshot(
         .iter()
         // gwt's own screens, such as Settings, are for the computer alone.
         .filter(|pane| pane.preset.requires_process() && allows_pane(&pane.id))
+        // One that ended has nothing to read there and takes no input.
+        .filter(|pane| {
+            !matches!(
+                pane.status,
+                WindowState::Stopped | WindowState::Error | WindowState::Interrupted
+            )
+        })
         .cloned()
         .map(|mut pane| {
             pane.placement = WindowPlacement::Surface;
@@ -2280,6 +2287,22 @@ mod tests {
         assert!(
             build_mobile_snapshot("1.0.0", &foreign_tab, &project, &project, allows_pane).is_none()
         );
+        // One whose program ended is no terminal for a phone any more.
+        for ended in [
+            WindowState::Stopped,
+            WindowState::Error,
+            WindowState::Interrupted,
+        ] {
+            let mut tab = tab.clone();
+            tab.workspace.windows[0].status = ended;
+            let event =
+                build_mobile_snapshot("1.0.0", &tab, &project, &project, allows_pane).unwrap();
+            let BackendEvent::WorkspaceState { workspace } = event else {
+                panic!("expected a workspace snapshot");
+            };
+            assert!(workspace.tabs[0].workspace.windows.is_empty());
+        }
+
         let event = build_mobile_snapshot("1.0.0", &tab, &project, &project, allows_pane).unwrap();
         assert!(allows_backend_event(
             &event,

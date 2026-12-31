@@ -447,7 +447,7 @@ test("one that did not go says so, goes again under its name, or comes back into
   app.home.actions.submit("Go on", alpha.project_key);
   socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: false, error: "No Project Manager is running for this project." });
   await settle();
-  assert.deepEqual(own(home), [{ text: "Go on", mark: null, note: "Not sent. No Project Manager is running for this project.", ways: ["Send again", "Edit"] }]);
+  assert.deepEqual(own(home), [{ text: "Go on", mark: null, note: "Not sent. No Project Manager is running for this project.", ways: ["Send again", "Edit", "Dismiss"] }]);
   await click(home().querySelector("[data-home-send-again]"));
   assert.deepEqual([sends().length, sends()[1].name], [2, sends()[0].name]);
   socket.deliver({ kind: "pane_send_result", request_id: sends()[1].request_id, ok: false, error: "gone" });

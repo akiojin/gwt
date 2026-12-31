@@ -2307,32 +2307,37 @@ var markdown_tree_exports = {};
 __export(markdown_tree_exports, {
   TASK_NUMBER: () => TASK_NUMBER,
   domElementFactory: () => domElementFactory,
+  renderInlines: () => renderInlines,
   renderMarkdownTree: () => renderMarkdownTree
 });
 module.exports = __toCommonJS(markdown_tree_exports);
 const TASK_NUMBER = /(?<!(?:PRs?|pull requests?) )(?<![\w#/&])#([1-9]\d*)(?![\w-])/i;
 const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
-function inlines(nodes, h) {
-  return (nodes || []).map((node) => inline(node, h)).filter((child) => child !== null);
+const BARE_ADDRESS = /(?<![\w/])(https?:\/\/(?:[\w\-.~:/?#[\]@!$&'*+,;=%]|\([\w\-.~:/?#@!$&'*+,;=%]*\))*(?:[\w/~#=&%+-]|\([\w\-.~:/?#@!$&'*+,;=%]*\)))/i;
+const link = (href, h, ...words2) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...words2);
+function inlines(nodes, h, inLink = false) {
+  return (nodes || []).map((node) => inline(node, h, inLink)).flat().filter((child) => child !== null);
 }
-function inline(node, h) {
+function words(text, h, inLink) {
+  if (inLink) return text;
+  return text.split(BARE_ADDRESS).map(
+    (part, index) => index % 2 ? link(part, h, part) : h.text && part ? h.text(part) : part
+  ).filter((part, _, all) => part !== "" || all.length === 1);
+}
+function inline(node, h, inLink) {
   switch (node?.type) {
     case "text":
-      return h.text ? h.text(node.text ?? "") : node.text ?? "";
+      return words(node.text ?? "", h, inLink);
     case "code":
       return h("code", null, node.text ?? "");
     case "strong":
-      return h("strong", null, ...inlines(node.children, h));
+      return h("strong", null, ...inlines(node.children, h, inLink));
     case "emphasis":
-      return h("em", null, ...inlines(node.children, h));
+      return h("em", null, ...inlines(node.children, h, inLink));
     case "strikethrough":
-      return h("del", null, ...inlines(node.children, h));
+      return h("del", null, ...inlines(node.children, h, inLink));
     case "link":
-      return typeof node.href === "string" && SAFE_HREF.test(node.href) ? h(
-        "a",
-        { href: node.href, target: "_blank", rel: "noopener noreferrer" },
-        ...inlines(node.children, h.text ? (...element) => h(...element) : h)
-      ) : h("span", null, ...inlines(node.children, h));
+      return typeof node.href === "string" && SAFE_HREF.test(node.href) ? link(node.href, h, ...inlines(node.children, h, true)) : h("span", null, ...inlines(node.children, h, inLink));
     case "soft_break":
       return "\n";
     case "hard_break":
@@ -2420,6 +2425,9 @@ function block(node, h) {
     default:
       return null;
   }
+}
+function renderInlines(nodes, h) {
+  return inlines(nodes, h);
 }
 function renderMarkdownTree(nodes, h) {
   return Array.isArray(nodes) ? blocks(nodes, h) : [];

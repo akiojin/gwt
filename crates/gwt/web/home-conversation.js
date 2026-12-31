@@ -10,7 +10,7 @@ import { agentAvatar } from "./agent-avatar.js";
 import { formatClockTime } from "./time-format.js";
 import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
-import { Outbox } from "./outbox.js";
+import { Outbox, isUnsure } from "./outbox.js";
 import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
@@ -542,7 +542,7 @@ function homeConversationView(state, route) {
     return { id: `sent-${item.name}`, kind: "message", projectKey: item.projectKey, project: item.project, createdAt: item.at, name: item.name, lines: [item.text].filter(Boolean),
       attachments: item.files.map(({ id, name, preview }) => ({ id, name, preview })),
       mark: item.state === "not" ? null : item.state === "given" ? "arrived" : "sending",
-      ...(item.state === "not" && { error: item.sure ? COPY.notSent(item.why) : COPY.unknown, again: { name: item.name }, edit: item.sure, dismiss: !item.sure }) };
+      ...(item.state === "not" && { error: item.sure ? COPY.notSent(item.why) : COPY.unknown, again: { name: item.name }, edit: item.sure, dismiss: true }) };
   });
   const ownNames = new Set(outbox.map(({ name }) => name));
   const answered = state.settled.map(entry => answeredTopic(state, { ...entry, answeredAt: isoTime(entry.answeredAt),
@@ -1209,7 +1209,7 @@ export function createHomeConversation({
     for (const outcome of outcomes) {
       if (known.has(outcome)) continue;
       known.add(outcome);
-      const refused = () => Object.assign(new Error(COPY.refusedOf(outcome.error)), { refused: true });
+      const refused = () => Object.assign(new Error(isUnsure(outcome.error) ? outcome.error : COPY.refusedOf(outcome.error)), { refused: true });
       if (settleAsked(outcome.request, ({ resolve, reject }) => (outcome.ok ? resolve() : reject(refused())))) requestDecisions();
     }
   });
@@ -1367,11 +1367,11 @@ export function createHomeConversation({
     onAskPm();
   }
 
-  // Sent at once, without opening the chat.
+  // Sent at once, without opening the chat. The talk may not be read yet.
   function tell(text) {
-    const project = state.read().projects.find(({ key }) => key === projectKey);
-    if (!project || state.read().offline) return ask(text);
-    sendToPm(project, text);
+    const { projects, offline } = state.read();
+    if (offline) return ask(text);
+    sendToPm(projects.find(({ key }) => key === projectKey) ?? { key: projectKey, title: "" }, text);
   }
 
   return { element: container, receive, receiveSession, receiveCatalog, show, ask, tell, connected, connectionLost, pmStartRefused, dispose, actions };
