@@ -1273,6 +1273,50 @@ fn hosted_agents_without_an_owner_can_be_stopped_by_a_person_only() {
     });
 }
 
+/// Issue #9844: the previous owner can have ended before it wrote down that its
+/// agent went on in another execution generation.
+#[test]
+fn the_next_owner_follows_an_agent_that_carried_on() {
+    use gwt::project_runtime::events::OwnerCommand;
+    let mut fixture = RealOwnerFixture::start_with_settings(None, SEAT_HOST_SETTINGS);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let agent = HostedAgent::launch(&fixture).await;
+        agent.say(&fixture, "before").await;
+        fixture.child.0.kill().unwrap();
+        fixture.child.0.wait().unwrap();
+        let mut record = gwt_agent::SessionRuntimeState::load(&agent.runtime_path).unwrap();
+        let current = record.execution_identity.clone().unwrap();
+        let earlier = record.execution_identity.as_mut().unwrap();
+        earlier.execution_binding.identity.generation_id = "an-earlier-generation".into();
+        record.save(&agent.runtime_path).unwrap();
+
+        fixture.restart(None);
+        agent.shows(&fixture, "heard:before").await;
+        let taken = gwt_agent::runtime_takeover::moved_runtime_state_path(&agent.runtime_path)
+            .expect("the seat has a new owner");
+        while gwt_agent::SessionRuntimeState::load(&taken)
+            .unwrap()
+            .execution_identity
+            != Some(current.clone())
+        {
+            fixture
+                .wait("the record names the present generation")
+                .await;
+        }
+        agent.say(&fixture, "after").await;
+        let client = fixture.client().await;
+        client
+            .command(OwnerCommand::Close {
+                id: agent.id.clone(),
+                incarnation: agent.incarnation,
+            })
+            .await
+            .unwrap();
+        assert!(!gwt::process::is_process_alive(agent.child_pid));
+    });
+}
+
 #[test]
 fn a_hosted_agent_that_cannot_report_to_the_next_owner_is_ended() {
     let mut fixture = RealOwnerFixture::start_with_settings(None, SEAT_HOST_SETTINGS);

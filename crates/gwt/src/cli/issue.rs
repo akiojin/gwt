@@ -5195,13 +5195,60 @@ fn run_monitor_failover<E: CliEnv>(
     let project_root = scheduler_project_root(env, project_root)?;
     let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+    // Issue #9844: the Issue can only start again once its old agent has ended.
+    // Name that exact process first, outside the shared prefs lock.
+    let mut observed = crate::SchedulerState::with_prefs(
+        crate::SchedulerConfig::default(),
+        crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?,
+    );
+    let observed_identity = observed.launch_identity(number);
+    let runtime_stop_request = if observed_identity.active
+        && matches!(
+            observed.failover_restart(&target, reason, &now),
+            crate::SchedulerFailoverOutcome::Restarting { .. }
+        ) {
+        let window_id = observed_identity.window_id.as_deref();
+        // The saved canvas can lag behind; the execution holder names the runtime.
+        let session = monitor_target_session(&project_root, number, window_id)
+            .ok()
+            .flatten();
+        crate::monitor_duplicate_runtime::capture_stop_request(
+            &project_root,
+            number,
+            window_id.unwrap_or_default(),
+            session.as_deref(),
+            &now,
+        )
+    } else {
+        Ok(None)
+    };
+    // An agent whose launch is not complete yet, or records that are left over,
+    // name no exact process. The work still goes on elsewhere, and the answer
+    // says that the window has to be closed first.
+    let (runtime_stop_request, unknown_process) = match runtime_stop_request {
+        Ok(request) => (request, None),
+        Err(error) => {
+            tracing::warn!(target: "gwt.monitor.runtime", issue_number = number, %error, "failover can't name the process it replaces");
+            (None, Some(error.to_string()))
+        }
+    };
     let (prefs, (outcome, identity)) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         let mut monitor =
             crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         let identity = monitor.launch_identity(number);
         let outcome = monitor.failover_restart(&target, reason, &now);
         if matches!(outcome, crate::SchedulerFailoverOutcome::Restarting { .. }) {
+            if identity != observed_identity {
+                return Err(io::Error::other(
+                    "Monitor launch identity changed during failover inspection; refresh the snapshot before retrying",
+                ));
+            }
             *prefs = monitor.prefs();
+            if let Some(request) = &runtime_stop_request {
+                if !prefs.monitor_runtime_stop_requests.contains(request) {
+                    prefs.monitor_runtime_stop_requests.push(request.clone());
+                }
+            }
         }
         Ok((outcome, identity))
     })
@@ -5241,7 +5288,19 @@ fn run_monitor_failover<E: CliEnv>(
             "scan_requested": delivery.scan_requested,
             "scan_delivery": delivery.scan_delivery,
             "scan_error": delivery.scan_error,
-            "pane_teardown": if stopped_window_id.is_some() {
+            "runtime_stop": if runtime_stop_request.is_some() {
+                "requested"
+            } else if unknown_process.is_some() {
+                "unknown_process"
+            } else {
+                "not_requested"
+            },
+            "runtime_stop_detail": unknown_process,
+            "pane_teardown": if runtime_stop_request.is_some() {
+                "the owning host ends the old agent's exact process, which frees its slot; the pane that is left can be closed separately"
+            } else if unknown_process.is_some() {
+                "gwt could not tell which process the old agent is: close its window with pane.close, since the slot stays taken until that process ends"
+            } else if stopped_window_id.is_some() {
                 "close the returned window with pane.close — it is no longer bound to the issue, so the close cannot requeue it"
             } else {
                 "none"

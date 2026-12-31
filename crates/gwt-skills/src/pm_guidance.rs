@@ -2075,6 +2075,11 @@ things:
   out of quota the work is fine and the account is not, and charging
   that to the issue's budget would eventually hand healthy work to a
   human over someone else's billing cycle.
+  gwt ends the old agent's process by itself, also when that agent
+  carried on in another execution generation, and its slot is free then.
+  Closing the pane that is left is only tidying up. Only when the answer
+  says `runtime_stop: unknown_process` does the slot stay taken until you
+  close that window with `pane.close`.
 
 - `scheduler.launch_now` says **run this next**. It moves the issue
   to the head of `priority_order` and also drops any `retry_hold_reason`

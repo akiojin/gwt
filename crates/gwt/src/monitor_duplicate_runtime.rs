@@ -729,6 +729,58 @@ fn runtime_proof(entry: &RegisteredMonitorRuntime) -> io::Result<MonitorDuplicat
     })
 }
 
+/// A stop that waits for one exact process still means that process after its
+/// agent went on in another generation. `runtime` is the record of the process,
+/// which names `current` now. A saved agent switch checks its own proof and
+/// keeps it.
+pub(crate) fn carry_stop_requests(
+    project_root: &Path,
+    current: &gwt_agent::SessionExecutionIdentity,
+    runtime: &gwt_agent::SessionRuntimeState,
+) -> io::Result<()> {
+    let names_this_process = |request: &crate::scheduler::SchedulerRuntimeStopRequest| {
+        let then = gwt_agent::SessionRuntimeState {
+            execution_identity: Some(request.execution_identity.clone()),
+            ..runtime.clone()
+        };
+        request.matches_runtime(&current.session_id, std::process::id(), &then)
+    };
+    let missing = |prefs: &crate::SchedulerPrefs| {
+        let mut missing = Vec::new();
+        for request in &prefs.monitor_runtime_stop_requests {
+            if request.execution_identity == *current
+                || !names_this_process(request)
+                || prefs
+                    .agent_switch_intents
+                    .values()
+                    .any(|intent| intent.runtime_stop.as_ref() == Some(request))
+            {
+                continue;
+            }
+            let carried = crate::scheduler::SchedulerRuntimeStopRequest {
+                execution_identity: current.clone(),
+                ..request.clone()
+            };
+            if !prefs.monitor_runtime_stop_requests.contains(&carried)
+                && !missing.contains(&carried)
+            {
+                missing.push(carried);
+            }
+        }
+        missing
+    };
+    let path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    if missing(&crate::load_scheduler_prefs(&path)?).is_empty() {
+        return Ok(());
+    }
+    crate::try_mutate_scheduler_prefs(&path, |prefs| {
+        let mut missing = missing(prefs);
+        prefs.monitor_runtime_stop_requests.append(&mut missing);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
 #[doc(hidden)]
 pub fn stop_requested_runtimes(
     project_root: &Path,
@@ -2373,6 +2425,154 @@ mod stop_tests {
                 std::thread::sleep(Duration::from_millis(100));
             }
             assert!(!is_process_alive(*child_pid));
+        });
+    }
+
+    /// pm-agent FR-030, Issue #9844: a failover ends the exact process it
+    /// replaces. When it can't tell which one that is, it says what is left to do.
+    #[test]
+    fn a_failover_ends_the_runtime_it_replaces() {
+        with_stop_fixture(|fixture| {
+            let StopFixture {
+                project,
+                sessions,
+                session,
+                runtime,
+                entry,
+                ..
+            } = fixture;
+            let root = project.path().to_path_buf();
+            let path = crate::scheduler_prefs_path_for_repo_path(&root);
+            let saved = crate::SchedulerPrefs {
+                enabled: true,
+                launched_issues: vec![crate::scheduler::SchedulerLaunchedIssue {
+                    issue_number: 4168,
+                    window_id: "closed-tab::holder".into(),
+                }],
+                ..Default::default()
+            };
+            crate::save_scheduler_prefs(&path, &saved).unwrap();
+            let failover = || {
+                crate::cli::run_collect(
+                    &mut crate::cli::TestEnv::new(root.clone()),
+                    crate::cli::CliCommand::Issue(crate::cli::IssueCommand::MonitorFailover {
+                        project_root: Some(root.clone()),
+                        number: 4168,
+                        reason: "the provider is at its limit".into(),
+                        claim_id: None,
+                        delivery_id: None,
+                        window_id: None,
+                    }),
+                )
+            };
+            let record = gwt_agent::runtime_state_path(sessions, &session.id);
+            let mut unknown = runtime.clone();
+            unknown
+                .execution_identity
+                .as_mut()
+                .unwrap()
+                .execution_binding
+                .capability_generation += 1;
+            unknown.save(&record).unwrap();
+            let (code, output) = failover().unwrap();
+            assert_eq!(code, 0, "{output}");
+            let answer: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+            assert_eq!(answer["status"], "restarting");
+            assert_eq!(answer["runtime_stop"], "unknown_process");
+            assert!(answer["pane_teardown"]
+                .as_str()
+                .unwrap()
+                .contains("pane.close"));
+            let prefs = crate::load_scheduler_prefs(&path).unwrap();
+            assert!(prefs.monitor_runtime_stop_requests.is_empty());
+
+            crate::save_scheduler_prefs(&path, &saved).unwrap();
+            runtime.save(&record).unwrap();
+            let (code, output) = failover().unwrap();
+            assert_eq!(code, 0, "{output}");
+            let answer: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+            assert_eq!(answer["status"], "restarting");
+            assert_eq!(answer["runtime_stop"], "requested");
+            let prefs = crate::load_scheduler_prefs(&path).unwrap();
+            assert!(prefs.launched_issues.is_empty());
+            assert_eq!(prefs.monitor_runtime_stop_requests.len(), 1);
+            assert!(entry.handle.try_wait().unwrap().is_none());
+            assert!(super::stop_requested_runtimes(&root, std::slice::from_ref(entry)).unwrap());
+            assert!(entry.handle.try_wait().unwrap().is_some());
+        });
+    }
+
+    /// Issue #9844: a waiting stop follows its process into the next
+    /// generation, except the one that a saved agent switch proves by itself.
+    #[test]
+    fn a_waiting_stop_follows_its_process_into_the_next_generation() {
+        with_stop_fixture(|fixture| {
+            let StopFixture {
+                project,
+                session,
+                runtime,
+                ..
+            } = fixture;
+            let root = project.path().to_path_buf();
+            let path = crate::scheduler_prefs_path_for_repo_path(&root);
+            let request = super::capture_stop_request(
+                &root,
+                4168,
+                "closed-tab::holder",
+                Some(&session.id),
+                "2026-12-31T00:00:00Z",
+            )
+            .unwrap()
+            .unwrap();
+            let mut current = request.execution_identity.clone();
+            current.execution_binding.capability_generation += 1;
+            let mut record = runtime.clone();
+            record.execution_identity = Some(current.clone());
+            let carried = |saved: crate::SchedulerPrefs| {
+                crate::save_scheduler_prefs(&path, &saved).unwrap();
+                super::carry_stop_requests(&root, &current, &record).unwrap();
+                super::carry_stop_requests(&root, &current, &record).unwrap();
+                crate::load_scheduler_prefs(&path)
+                    .unwrap()
+                    .monitor_runtime_stop_requests
+            };
+            let waits = crate::SchedulerPrefs {
+                monitor_runtime_stop_requests: vec![request.clone()],
+                ..Default::default()
+            };
+            assert_eq!(
+                carried(waits.clone()),
+                [
+                    request.clone(),
+                    crate::scheduler::SchedulerRuntimeStopRequest {
+                        execution_identity: current.clone(),
+                        ..request.clone()
+                    }
+                ]
+            );
+            let mut other = request.clone();
+            other.runtime_incarnation += 1;
+            assert_eq!(
+                carried(crate::SchedulerPrefs {
+                    monitor_runtime_stop_requests: vec![other.clone()],
+                    ..Default::default()
+                }),
+                [other],
+                "another process of the same Session"
+            );
+            let intent = serde_json::from_value(serde_json::json!({
+                "request": {"operation_id":"switch","member_id":"member","expected_roster_revision":1,"target_issue_number":4169},
+                "source": {"assignment":{"reservation_id":"reservation","session_id":request.session_id,"issue_number":4168,"host_id":crate::process::current_hostname(),"host_pid":request.host_pid,"host_started_at":request.host_started_at},
+                    "window_id":request.window_id,"claim_id":"claim","confirmation":{"window_id":request.window_id,"claim_id":"claim","confirmed_at":"2026-10-25T00:00:00Z"}},
+                "stage":"stopping_current", "runtime_stop":request,
+                "checkpoint":{"verified_head":"1111111111111111111111111111111111111111","work_id":"work","board_entry_id":"board"}
+            }))
+            .unwrap();
+            let switching = crate::SchedulerPrefs {
+                agent_switch_intents: [("switch".to_string(), intent)].into(),
+                ..waits
+            };
+            assert_eq!(carried(switching), [request.clone()]);
         });
     }
 
