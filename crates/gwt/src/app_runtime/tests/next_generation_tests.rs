@@ -364,7 +364,10 @@ fn a_failover_ends_the_agent_that_carried_on() {
     let answer = String::from_utf8_lossy(&env.stdout).into_owned();
     assert_eq!(code, 0, "{answer}");
     assert!(answer.contains("restarting"), "{answer}");
-    assert!(answer.contains("requested"), "{answer}");
+    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let answer: serde_json::Value =
+        serde_json::from_str(answer["output"].as_str().unwrap()).unwrap();
+    assert_eq!(answer["runtime_stop"], "requested");
     seat.assert_put_away("failed over");
     let monitor = owner_monitor_read(&seat.root, ISSUE);
     assert_eq!(

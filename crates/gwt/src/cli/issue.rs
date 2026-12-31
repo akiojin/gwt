@@ -5242,6 +5242,24 @@ fn run_monitor_failover<E: CliEnv>(
             session.as_deref(),
             &now,
         )
+        .and_then(|request| {
+            // A person can have carried the Issue on in a window of their own.
+            if let (None, Some(request)) = (&session, &request) {
+                let workspace = crate::persistence::load_workspace_state(
+                    &crate::persistence::workspace_state_path(&project_root),
+                )?;
+                if workspace
+                    .windows
+                    .iter()
+                    .any(|window| window.session_id.as_ref() == Some(&request.session_id))
+                {
+                    return Err(io::Error::other(
+                        "the agent that holds the Issue works in another window",
+                    ));
+                }
+            }
+            Ok(request)
+        })
     } else {
         Ok(None)
     };
