@@ -18836,6 +18836,8 @@ impl AppRuntime {
         };
         let mut pm_restart_retry = None;
         let mut pm_restore_retry = None;
+        // The start of gwt brought the PM back, which no ensure marked as its own.
+        let mut restored_pm = false;
         // Without its tool a new PM never ran: its pane holds nothing to keep,
         // and one more would stay after every start of gwt
         // (clean-environment-bootstrap AC-004).
@@ -19060,6 +19062,7 @@ impl AppRuntime {
                             let changed = self.pm_session_for_root(&context.project_root)
                                 != Some(&registration.session_id);
                             self.sync_pm_session_cache(&context.project_root, Some(registration));
+                            restored_pm = true;
                             changed
                         }
                         _ => false,
@@ -19357,7 +19360,7 @@ impl AppRuntime {
             ));
         } else if let Some(trigger) = pm_restore_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
-        } else if pm_launch {
+        } else if pm_launch || restored_pm {
             if let Some(window_id) = pm_that_never_ran {
                 wizard_events.extend(self.close_window_events(&window_id));
             }

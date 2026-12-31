@@ -10,6 +10,7 @@ import { describe, test } from "node:test";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
+import { layOlderHome } from "./older-home.mjs";
 import { open, sleep } from "./rig.mjs";
 
 const ASKED = "Please make it say goodbye as well as hello.", TITLE = "Say goodbye as well as hello";
@@ -20,7 +21,9 @@ const NUMBER = 2; // The theme is #1.
 let started = Promise.resolve();
 const afterTheOthers = work => { const own = started.then(work); started = own.catch(() => {}); return own; };
 
-async function walk(options, body) {
+async function walk({ older, ...options }, body) {
+  // The home of a person who used that version before.
+  if (older) options.home = layOlderHome(older);
   const rig = await open(options), passed = [], began = Date.now();
   const step = async (name, work) => { const from = Date.now(); const value = await work(); passed.push(`${((Date.now() - began) / 1000).toFixed(0)}s  ${name} (${((Date.now() - from) / 1000).toFixed(1)}s)`); return value; };
   try {
@@ -29,11 +32,13 @@ async function walk(options, body) {
       // The first one is opened last, so it is the page the person looks at.
       for (const name of (options.projects ?? ["rehearsal"]).toReversed()) {
         const key = await rig.openProject(name);
-        const found = await rig.until("the project is looked at", () => rig.latest("migration_detected", key));
-        rig.sendPage({ kind: "start_migration", tab_id: found.tab_id });
-        await rig.until("the project is ready", () => rig.latest("migration_done", key), 120_000);
+        if (!older) {
+          const found = await rig.until("the project is looked at", () => rig.latest("migration_detected", key));
+          rig.sendPage({ kind: "start_migration", tab_id: found.tab_id });
+          await rig.until("the project is ready", () => rig.latest("migration_done", key), 120_000);
+        }
         await rig.until("the PM runs", () => rig.latest("pm_status", key)?.is_running, 120_000);
-        rig.sendPage({ kind: "set_project_autonomy", running: true, automatic: true });
+        if (!older) rig.sendPage({ kind: "set_project_autonomy", running: true, automatic: true });
       }
     }));
     await body(watching(rig), step);
@@ -640,6 +645,59 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.until("it ends", () => !rig.pms().includes(overall), 60_000);
       assert.deepEqual(kept(), before);
       assert.equal(await rig.all(), undefined);
+    });
+  }));
+
+  // Nobody but this knows what gwt meets on a PC that has used it: records of
+  // the version before, and tools that were answered there. Whatever is asked
+  // here, by a tool or by gwt, is asked on each of those PCs after the update.
+  test("after the update from the version before: a task is done, and nobody is asked", { skip: process.platform === "win32" && "the records name folders as Unix does" }, () => walk({ older: "9.187.0", projects: ["greeter", "clock"], pace: 12, codex: () => "", codexWorks: true }, async (rig, step) => {
+    const HOW = "How is this project doing?", [clock, greeter] = Object.keys(rig.pages), OLD = [5, 6, 7];
+    const json = file => JSON.parse(readFileSync(rig.at(file), "utf8")), state = `.gwt/projects/${greeter}/project-state`;
+    const conversation = async key => (await rig.homeView()).projects.find(project => project.project_key === key).conversation.messages;
+    const told = async key => (await conversation(key)).filter(row => row.role === "assistant" && /and I changed nothing\.$/.test(row.text)).length;
+    // A task that was stopped before gwt started stands in no list, so what gwt
+    // says of the queue is read.
+    const stopped = () => (rig.latest("issue_monitor_status", greeter)?.status.task_stops ?? []).filter(row => row.state === "stopped" && row.by === "person").map(row => row.issue_number);
+    // Who was started, and where. The PMs are not told here.
+    const started = () => [...new Set([...rig.lines("claude-starts.jsonl"), ...rig.lines("codex-starts.jsonl")].map(row => row.cwd.replace(rig.home, "~")))].filter(cwd => !isPm(cwd));
+    await step("the tasks and the conversations of before are there", async () => {
+      await rig.until("the tasks that the person stopped", () => stopped().length === OLD.length, 60_000);
+      assert.deepEqual(stopped(), OLD);
+      assert.ok((await conversation(greeter)).some(row => row.text === "Please make it say goodbye in three ways."));
+    });
+    await step("both PMs answer", async () => {
+      for (const key of [greeter, clock]) {
+        const before = await told(key);
+        assert.ok((await rig.tell(HOW, key)).ok);
+        await rig.until("the PM answers", async () => await told(key) > before, 120_000, 1000);
+      }
+    });
+    const pulls = (await rig.github()).pulls.length;
+    const task = await step("a new task starts, and its agent asks how to do it", async () => {
+      const last = Math.max(...(await rig.github()).issues.map(issue => issue.number));
+      assert.ok((await rig.tell(ASKED)).ok);
+      const question = await rig.until("the agent asks", async () => (await rig.homePage()).decisions.find(row => row.issue > last), 180_000, 1500);
+      rig.answer(question); return question.issue;
+    });
+    await step("it is merged and closed", async () => {
+      await rig.until("the pull request is merged", async () => (await rig.github()).pulls.slice(pulls).some(pull => pull.state === "MERGED" || pull.merged), 300_000, 2000);
+      await rig.until("the task is closed", async () => (await rig.github()).issues.find(issue => issue.number === task).state === "CLOSED", 180_000, 2000);
+    });
+    await step("the PC starts gwt again, and both PMs still answer", async () => {
+      rig.quit(); await rig.gwt.over; rig.startedAgain = true;
+      await rig.start(); for (const name of ["clock", "greeter"]) { const key = await rig.openProject(name); await rig.until("the PM runs", () => rig.latest("pm_status", key)?.is_running, 120_000); }
+      for (const key of [greeter, clock]) { const before = await told(key); await rig.until("the PM takes it", async () => (await rig.tell(HOW, key)).ok, 60_000, 1000); await rig.until("the PM answers", async () => await told(key) > before, 120_000, 1000); }
+    });
+    await step("nobody else was started, and what was stopped stays stopped", () => {
+      assert.deepEqual(started().sort(), ["~/work/greeter/.intake", `~/work/greeter/work/issue-${task}`], "one agent, and the one that reviewed it");
+      assert.deepEqual(stopped(), OLD);
+    });
+    await step("beside the person's own answers, only folders that gwt made are trusted", () => {
+      const trusted = Object.entries(json(".claude.json").projects).filter(([, row]) => row.hasTrustDialogAccepted).map(([folder]) => folder.replace(rig.home, "~"));
+      assert.deepEqual(trusted.sort(), [`~/.gwt/projects/${greeter}/pm/runtime`, "~/work/clock", "~/work/greeter", "~/work/greeter/greeter.git"]);
+      const codex = [...readFileSync(rig.at(".codex/config.toml"), "utf8").matchAll(/^\[projects\."(.*)"\]$/gm)].map(([, folder]) => folder.replace(rig.home, "~"));
+      assert.deepEqual(codex, [`~/.gwt/projects/${clock}/pm/runtime`]);
     });
   }));
 });
