@@ -777,13 +777,18 @@ impl Pane {
             });
         self.pty.set_points_at_a_choice(pointed);
         let may_have_deleted = self.pty.may_have_deleted();
-        let words = (self.may_have_recalled || may_have_deleted)
+        let words = (self.may_have_recalled || may_have_deleted || self.pty.may_hold_a_draft())
             .then(|| crate::submit::words_in_input_line(self.parser.screen()))
             .flatten();
         if words.is_some() {
             self.pty.note_input_line_seen();
         }
         let is_empty = words.as_ref().is_some_and(String::is_empty);
+        self.pty.set_input_line_shown_empty(
+            words
+                .as_ref()
+                .is_some_and(|words| words.is_empty() || *words == self.own_hint),
+        );
         let may_have_cleared = self.pty.may_have_cleared();
         // Stopped, a tool can put back what gwt typed. gwt takes that away itself.
         let is_of_gwt = may_have_cleared
@@ -2056,6 +2061,47 @@ mod tests {
         }
         assert!(pty.has_unsent_user_input());
         let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-091: a tool draws nothing when Ctrl+U finds
+    /// nothing to clear, so what it showed before has to do.
+    #[test]
+    fn ctrl_u_on_an_empty_line_holds_nothing_back() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        // Each key, and what the line shows then.
+        let ways: [&[(&str, &str)]; 3] = [
+            &[("\x1b", "")],
+            &[("\x1b[A", "old"), ("\x1b[B", "")],
+            &[
+                ("ab", "ab"),
+                ("\x1b[D", "ab"),
+                ("\x7f", "b"),
+                ("\x1b[3~", ""),
+            ],
+        ];
+        for keys in ways {
+            let mut pane = test_pane("test-ctrl-u-on-empty", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pane.process_bytes(line("").as_bytes());
+            for (key, then) in keys {
+                pty.write_input(key.as_bytes()).unwrap();
+                pane.process_bytes(line(then).as_bytes());
+            }
+            for _ in 0..2 {
+                pty.write_input(b"\x15").unwrap();
+                assert!(!pty.has_unsent_user_input(), "{keys:?}");
+            }
+            // Where words stand, only the screen says what is left of them.
+            pty.write_input(b"\x1b[A").unwrap();
+            pane.process_bytes(line("old").as_bytes());
+            assert!(pty.has_unsent_user_input(), "{keys:?}");
+            pty.write_input(b"\x15").unwrap();
+            assert!(pty.has_unsent_user_input(), "{keys:?}, not drawn yet");
+            pane.process_bytes(line("").as_bytes());
+            assert!(!pty.has_unsent_user_input(), "{keys:?}");
+            let _ = pane.kill();
+        }
     }
 
     /// agent-interruption-lifecycle FR-085, FR-091: what gwt typed and a person

@@ -540,6 +540,8 @@ struct InputLine {
     is_untold: AtomicBool,
     /// What stands there came back, and gwt typed all of it.
     holds_text_of_gwt: AtomicBool,
+    /// The last output left no words in it.
+    was_shown_empty: AtomicBool,
 }
 
 /// Only bracketed-paste framing is retained; this is not a composer model.
@@ -1479,6 +1481,12 @@ impl PtyHandle {
     /// the answer to that key said again that something can stand there.
     pub fn shows_deleted_anew(&self) -> bool {
         self.shows_deleted() && self.input_line.is_untold.swap(false, Ordering::AcqRel)
+    }
+
+    pub(crate) fn set_input_line_shown_empty(&self, is_empty: bool) {
+        self.input_line
+            .was_shown_empty
+            .store(is_empty, Ordering::Release);
     }
 
     pub(crate) fn set_holds_text_of_gwt(&self, holds: bool) {
@@ -2818,6 +2826,9 @@ impl PtyInputState {
 
     fn note_keys(&mut self, data: &[u8]) {
         if self.leaves_it_to_the_screen(data) {
+            if data == b"\x15" {
+                self.may_have_recalled.store(false, Ordering::Release);
+            }
             self.note_recalling_key(data);
             return;
         }
@@ -2878,6 +2889,14 @@ impl PtyInputState {
         let is_over =
             !self.unsent_user_input && matches!(draft, Draft::Letters(_) | Draft::Unknown);
         self.set_draft(if is_over { Draft::None } else { draft });
+        // Ctrl+U on an empty line changes nothing, so a tool may draw nothing
+        // that tells. Ctrl+C can still bring words back.
+        if cleared
+            && !last.contains(&0x03)
+            && self.input_line.was_shown_empty.load(Ordering::Acquire)
+        {
+            self.input_line.is_empty.store(true, Ordering::Release);
+        }
         if last
             .iter()
             .any(|byte| matches!(byte, b'\r' | b'\n' | 0x03 | 0x15))
