@@ -13641,7 +13641,8 @@ impl OwnerState {
                     // agent-interruption-lifecycle FR-086: the answer to the key
                     // came before the screen could tell.
                     let deleted = runtime.pty.shows_deleted();
-                    if std::mem::replace(&mut runtime.told_deleted, deleted) != deleted {
+                    let is_new = runtime.pty.shows_deleted_anew();
+                    if std::mem::replace(&mut runtime.told_deleted, deleted) != deleted || is_new {
                         let _ = self.events.send(OwnerEvent::Invalidated);
                     }
                     runtime.output_bytes = runtime.output_bytes.saturating_add(data.len() as u64);
