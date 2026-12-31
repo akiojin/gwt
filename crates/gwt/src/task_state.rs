@@ -233,7 +233,7 @@ impl<'a> TaskAgent<'a> {
     }
 
     /// The one that says most, whatever the order in which they were seen.
-    fn first<'b>(agents: &'b [Self], is: impl Fn(&Self) -> bool) -> Option<&'b Self> {
+    fn first(agents: &[Self], is: impl Fn(&Self) -> bool) -> Option<&Self> {
         (agents.iter().filter(|agent| is(agent)))
             .min_by_key(|agent| (agent.detail.is_none(), agent.detail.as_deref()))
     }
