@@ -606,8 +606,9 @@ impl AppRuntime {
                 let live = works || state == SideTaskState::Idle;
                 let number = window.linked_issue_number;
                 // A reviewer reads the work and commits nothing of its own.
+                let commits_itself = !self.scheduler_review_dispatch_windows.contains(&id);
                 let own_commits = (window.session_id.as_deref())
-                    .filter(|_| !self.scheduler_review_dispatch_windows.contains(&id))
+                    .filter(|_| commits_itself)
                     .and_then(|session| self.task_sites.commits_of(key, session));
                 let issue = number.and_then(|number| issues.get(&number));
                 // The agent of a task that landed ended; nothing was stopped,
@@ -640,8 +641,9 @@ impl AppRuntime {
                         task.agent_id = window.agent_id.clone();
                     }
                     task.started_at_ms = task.started_at_ms.max(started);
-                    let turn = Some((live, started));
-                    if own_commits.is_some() && turn > own.counted {
+                    // What is not known of this one is not told of another.
+                    let turn = Some((works, started));
+                    if commits_itself && turn > own.counted {
                         (task.commits, own.counted) = (own_commits, turn);
                     }
                     continue;
@@ -653,7 +655,7 @@ impl AppRuntime {
                     live,
                     held: false,
                     recent,
-                    counted: own_commits.map(|_| (live, started)),
+                    counted: commits_itself.then_some((works, started)),
                 });
                 list.tasks.push(SideTaskView {
                     id: match number {

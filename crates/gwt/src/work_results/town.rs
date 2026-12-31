@@ -53,13 +53,8 @@ struct Look {
     seen: Option<Seen>,
     /// Merged tasks whose Issue was open: they are finished once it is closed.
     open: Vec<u64>,
-    /// How often a house without a name is still looked up. The Issues may be
-    /// read only after the first look, and one may never come.
-    names_awaited: u8,
     town: Option<Arc<Town>>,
 }
-
-const NAME_LOOKS: u8 = 20;
 
 /// What `Look::town` was counted from.
 #[derive(Debug, PartialEq)]
@@ -86,7 +81,6 @@ impl TownLooks {
                 cache: PathBuf::new(),
                 seen: None,
                 open: Vec::new(),
-                names_awaited: 0,
                 town: None,
             });
             match look.again(root, day) {
@@ -108,10 +102,28 @@ impl TownLooks {
 }
 
 impl Look {
-    /// Whether one of the houses still has no name.
-    fn nameless(&self) -> bool {
-        let town = self.town.as_ref();
-        town.is_some_and(|town| town.latest.iter().any(|task| task.title.is_empty()))
+    /// Whether a house without a name has one now. The Issues of a project may be
+    /// read only after the first look.
+    fn named(&mut self) -> bool {
+        let cache = &self.cache;
+        let Some(town) = self.town.as_mut() else {
+            return false;
+        };
+        let nameless = town.latest.iter().enumerate();
+        let found: Vec<_> = nameless
+            .filter(|(_, task)| task.title.is_empty())
+            .filter_map(|(at, task)| {
+                Some((at, title_and_labels_in_cache(cache, task.issue_number)?))
+            })
+            .collect();
+        if found.is_empty() {
+            return false;
+        }
+        let town = Arc::make_mut(town);
+        for (at, (title, labels)) in found {
+            (town.latest[at].title, town.latest[at].labels) = (title, labels);
+        }
+        true
     }
 
     /// Whether the town is another one now.
@@ -120,19 +132,16 @@ impl Look {
             std::fs::metadata(&self.file).and_then(|file| Ok((file.len(), file.modified()?)));
         let file = stamp.ok();
         let seen = Some(Seen { file, day });
-        let settled = self.open.is_empty() && !(self.names_awaited > 0 && self.nameless());
-        if self.seen == seen && settled {
-            return Ok(false);
+        if self.seen == seen && self.open.is_empty() {
+            return Ok(self.named());
         }
         if self.seen != seen {
             self.cache = issue_cache_root_for_repo_path_or_detached(project_root);
-            self.names_awaited = NAME_LOOKS;
         }
         let is_closed = closed_in(&self.cache);
-        let unnamed = self.names_awaited > 0 && self.nameless();
-        self.names_awaited -= u8::from(unnamed);
-        if self.seen == seen && !unnamed && !self.open.iter().any(|number| is_closed(*number)) {
-            return Ok(false);
+        if self.seen == seen && !self.open.iter().any(|number| is_closed(*number)) {
+            drop(is_closed);
+            return Ok(self.named());
         }
         let open = RefCell::new(Vec::new());
         let tasks = finished(&read(project_root)?, &|number| {
@@ -248,11 +257,7 @@ mod tests {
         cached(&root, listed[1], json!({"title": "feat: y"}));
         let town = look(&looks, &root).unwrap().unwrap();
         assert_eq!(town.latest[1].title, "feat: y");
-        for _ in 0..NAME_LOOKS {
-            assert_eq!(look(&looks, &root), None);
-        }
-        cached(&root, listed[2], json!({"title": "late"}));
-        assert_eq!(look(&looks, &root), None, "it does not look for ever");
+        assert_eq!(look(&looks, &root), None);
     }
 
     #[test]
