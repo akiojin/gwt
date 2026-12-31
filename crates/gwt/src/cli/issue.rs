@@ -12240,6 +12240,80 @@ mod tests {
         (code, state_result(&out))
     }
 
+    /// Issue #9047 AC-2: the PM can ask for a review of the head that merged,
+    /// and of nothing else.
+    #[test]
+    #[cfg(unix)]
+    fn a_merged_source_review_takes_only_the_head_that_merged_in_the_named_pr() {
+        let (tmp, _home, _pm, mut env) = settle_env("## Acceptance Criteria\n- [x] AC-1: saves\n");
+        env.github_writer = Some(crate::session_launch::GithubWriter {
+            name: String::new(),
+            detail: "host-a".into(),
+            role: crate::session_launch::GithubWriterRole::Pm,
+            session_id: "pm-session".into(),
+            phase: "write".into(),
+            project: None,
+            pm_session_id: None,
+        });
+        let head = |digit: &str| digit.repeat(40);
+        // #8 merged after a fix, #9 is another merged PR, #10 is still open.
+        let bin = tmp.path().join("bin");
+        gwt_core::test_support::write_fake_program(
+            &bin.join("gh"),
+            &format!(
+                r#"#!/bin/sh
+case " $* " in
+  *" view 8 "*) printf '%s' '{{"state":"MERGED","headRefOid":"{}"}}' ;;
+  *" view 9 "*) printf '%s' '{{"state":"MERGED","headRefOid":"{}"}}' ;;
+  *" view 10 "*) printf '%s' '{{"state":"OPEN","headRefOid":"{}"}}' ;;
+  *) exit 1 ;;
+esac
+"#,
+                head("b"),
+                head("c"),
+                head("d"),
+            ),
+        );
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &gwt_core::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .unwrap();
+        let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", path);
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
+        let ask = |env: &mut crate::cli::TestEnv, pr_number, digit| {
+            run(
+                env,
+                IssueCommand::MonitorReviewMergedEvidence {
+                    issue_number: 7,
+                    pr_number,
+                    reviewed_sha: head(digit),
+                    evidence_revision: "comment:1".into(),
+                },
+                &mut String::new(),
+            )
+            .expect_err("no review starts here")
+            .to_string()
+        };
+        let before = fetched(&env, 7);
+        for (pr_number, digit, what) in [
+            (8, "a", "the head that failed, before the fix"),
+            (8, "c", "the head of another PR"),
+            (10, "d", "a head that did not merge"),
+            (11, "b", "a PR that cannot be read"),
+        ] {
+            let refused = ask(&mut env, pr_number, digit);
+            assert!(
+                refused.contains("PR is not merged at the requested HEAD"),
+                "{what}: {refused}"
+            );
+        }
+        // The merged head passes that check. This repository has no origin to
+        // read its source from, so the request ends right after it.
+        let accepted = ask(&mut env, 8, "b");
+        assert!(accepted.contains("could not be materialized"), "{accepted}");
+        assert_eq!(fetched(&env, 7), before, "no refusal writes to the Issue");
+    }
+
     /// issue-completion-settlement FR-011 / AC-008: the PM's word alone does
     /// not complete an ordinary criterion.
     #[test]
