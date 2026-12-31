@@ -138,6 +138,32 @@ def worker(args):
         return {"wall_ms": wall * 1000, "cpu_ms": cpu * 1000,
                 **{key: after[key] - before[key] for key in before},
                 "phases": {key: round(value, 1) for key, value in phases.items()}, "result": result}
+    if args.worker == "probe":
+        db = runner.resolve_db_path(REPO, None, "issues", home / "index")
+        ids = list(runner._active_issue_members(db).values())
+        client, collection = runner._open_chroma_collection(runner._issue_record_pool(db), "issues")
+
+        def read(size, include):
+            for start in range(0, len(ids), size):
+                collection.get(ids=ids[start:start + size], include=include)
+
+        def pages(size):
+            for offset in range(0, collection.count(), size):
+                collection.get(limit=size, offset=offset, include=[])
+        probes = {"count": collection.count, "all ids at once": lambda: collection.get(include=[]),
+                  **{f"id pages of {size}": lambda size=size: pages(size) for size in (128, 1024)},
+                  **{f"{'ids' if not include else 'texts'} by {size} ids": lambda size=size, include=include: read(size, include)
+                     for include in ([], ["documents", "metadatas"]) for size in (128, 1024, 4096)}}
+        report = {}
+        for name, probe in probes.items():
+            costs = []
+            for _ in range(3):
+                begin, cpu = time.perf_counter(), time.process_time()
+                probe()
+                costs.append((round((time.perf_counter() - begin) * 1000), round((time.process_time() - cpu) * 1000)))
+            report[name] = sorted(costs)[1]
+        runner._close_chroma_client(client)
+        return report
     # What readers get: the records with their vectors, and the answers to searches.
     db = runner.resolve_db_path(REPO, None, "issues", args.home / "index")
     members = runner._active_issue_members(db)
@@ -226,6 +252,7 @@ def main():
                 run["changed_files"] = changed
                 run["json_bytes"] = sum(size for key, size in changed.items() if key.endswith(".json"))
                 report["versions"][name][case].append(run)
+    print("probe (wall ms, cpu ms)", json.dumps(child(next(iter(runners.values())), first, "probe")), flush=True)
     states = {name: child(path, homes[name], "state") for name, path in runners.items()}
     report["states"] = states
     for case in CASES:
