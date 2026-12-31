@@ -322,9 +322,12 @@ If the topic is already there, wait on it with `decision.attach`
 
 `issue`, `kind`, `target`, `question` and `materials` are always required.
 `kind` is `product` or `scope` (these reach the user and also require at
-least two `options`, a `recommendation`, `against` and `unknowns`;
-`option_effects` says in one line each what choosing that option changes) or `technical` or `process`
-(the PM closes these). `against` is what speaks against your own
+least two `options`, `option_effects`, a `recommendation`, its `reason`,
+`against` and `unknowns`) or `technical` or `process`
+(the PM closes these). `option_effects` says in one line each what choosing
+that option changes, `reason` why it has to be decided now and what waits
+until it is. The user reads it later, without your session: use the words on
+the screen, not names from the code. `against` is what speaks against your own
 recommendation, `unknowns` what is not known yet: look for both, and when you
 found nothing, write that. A registration missing a required field is
 refused. Registering the same issue, kind and target again returns the
@@ -419,7 +422,7 @@ withheld intake with no worker or send authority. Auto uses existing GH_TOKEN/GI
 only; a GitHub CLI login alone leaves feedback unsent.
 No extra opt-in is required; Auto capacity is unrelated. Manual mode (missing/false preferences)
 waits for the user's Send answer on a Decide card for external projects (a
-withheld report also appears there) and keeps the actual
+withheld report asks nobody and stays in Report a gwt bug > History) and keeps the actual
 gwt repository's synchronous exemption. Raw Manual receipts never become Auto
 reports. JSON/env/repository flags cannot grant Auto authority. Continue project
 work independently of feedback; an unanswered or declined card retains Manual reports.
@@ -429,6 +432,10 @@ never automatically resend an
 uncertain outcome. Use the Board separately for local blockers/coordination.
 
 ## Work (current state)
+
+Work that a person started without an Issue has no record here. gwt names it,
+and refuses `pane.name`, `workspace.ensure` and `workspace.update` each time:
+skip this section, run none of them, and do not report that as a problem.
 
 The Board is history; Work is current state. Update Work with a JSON
 envelope when the current task, summary, next action, or focus changes:
@@ -965,8 +972,10 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 
 `issue` / `kind` / `target` / `question` / `materials` は常に必須です。
 `kind` は `product` / `scope`（ユーザーへ上がる。`options` 2 件以上と
-`recommendation`、`against`、`unknowns` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
-1 行で書く）または `technical` / `process`（PM が閉じる）です。`against` には自分の推奨に
+`option_effects`、`recommendation`、`reason`、`against`、`unknowns` も必須）または
+`technical` / `process`（PM が閉じる）です。`option_effects` には、選ぶと何が変わるかを
+選択肢ごとに 1 行で、`reason` には、なぜ今決める必要があり、決まるまで何が待つかを書きます。
+ユーザーは後から、この session を見ずに読みます。コードの中の名前ではなく、画面の言葉で書きます。`against` には自分の推奨に
 反対する材料、`unknowns` にはまだ分かっていないことを書きます。どちらも探し、
 見つからなかったときは、見つからなかったと書きます。
 必須項目が欠けた登録は拒否されます。同じ issue・kind・target の再登録は
@@ -1052,7 +1061,7 @@ dialog/browser/console は開かず、設定失効・読取不能は safe job �
 欠落/正常 false は Manual を維持し、I/O/decode 失敗は worker/送信権限のない安全な保留だけにします。
 Auto は既存 GH_TOKEN/GITHUB_TOKEN だけを使い、GitHub CLI ログインだけでは未送信になります。
 追加 opt-in は不要で、容量 Auto とは別です。設定欠落/false の Manual では外部 project の
-Decide カードでの利用者の Send 回答を待ち（withheld も Decide に表示）、実 gwt の同期送信免除を維持します。原文 receipt を
+Decide カードでの利用者の Send 回答を待ち（withheld は誰にも聞かず、Report a gwt bug の History に残る）、実 gwt の同期送信免除を維持します。原文 receipt を
 Auto へ昇格しません。JSON/env/repository flag は Auto 権限になりません。
 feedback の受付・送信とは独立して本作業を続けてください。
 未回答や送信しない回答でも報告は保全されます。request id を保持し、必要時に
@@ -1062,6 +1071,10 @@ failed/withheld だけ `feedback.retry` で再試行し、uncertain は自動再
 別途 Board を使ってください。
 
 ## Work (current state)
+
+人が課題なしで始めた作業には、この記録がありません。題名は gwt が付け、
+`pane.name`、`workspace.ensure`、`workspace.update` はいつも断られます。
+この節は飛ばし、どれも実行せず、断られることを報告に書かないでください。
 
 Board が history なら Work は current state です。現在の task、
 summary、next action、focus が変わったら JSON envelope で必ず更新します:

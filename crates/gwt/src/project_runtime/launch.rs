@@ -449,6 +449,15 @@ pub fn prepare_agent_launch(
                     message: "Trusted the gwt-managed Codex worktree.".to_string(),
                 });
             }
+        } else if pm_launch {
+            // Codex asks in the terminal when gwt cannot tell it.
+            if let Err(error) = trust_pm_room_for_codex(
+                Path::new(&project_root),
+                &config,
+                gwt_core::paths::home_dir().as_deref(),
+            ) {
+                tracing::warn!(%error, "the Project Manager's own folder was not trusted");
+            }
         }
         if let Some(repository) = configure_grok_repository_trust(&mut config, &worktree_path)? {
             tracing::info!(
@@ -2194,6 +2203,41 @@ pub fn hand_started_codex_worktree(
         path: folder,
         made_from: vec![project_root.to_path_buf(), main_worktree_root],
     })
+}
+
+/// agent-management FR-258: the Project Manager runs in a folder that gwt makes
+/// for the project and nobody chooses, so Codex need not ask about it. Only that
+/// folder is named, in the config this Codex reads, as for the hooks in it.
+pub fn trust_pm_room_for_codex(
+    project_root: &Path,
+    config: &gwt_agent::LaunchConfig,
+    os_user_home: Option<&Path>,
+) -> Result<Option<gwt_skills::CodexProjectTrustReport>, String> {
+    let worktree = config.working_dir.as_deref().filter(|worktree| {
+        config.agent_id == gwt_agent::AgentId::Codex
+            && config.runtime_target == gwt_agent::LaunchRuntimeTarget::Host
+            && gwt::pm_registry::is_canonical_pm_worktree(worktree)
+    });
+    let Some(worktree) = worktree else {
+        return Ok(None);
+    };
+    let room = gwt::pm_registry::ensure_pm_runtime_dir_for_pm_worktree(worktree)
+        .map_err(|error| error.to_string())?;
+    let main_worktree_root =
+        gwt_git::worktree::main_worktree_root(worktree).map_err(|error| error.to_string())?;
+    let codex_config_path = effective_host_codex_config_path(
+        &room,
+        &config.env_vars,
+        HostEnvKeySemantics::native(),
+        os_user_home,
+    )?;
+    gwt_skills::register_codex_project_trust_made_from(
+        &room,
+        &[project_root.to_path_buf(), main_worktree_root, room.clone()],
+        &codex_config_path,
+    )
+    .map(Some)
+    .map_err(|error| error.to_string())
 }
 
 pub fn register_codex_managed_project_trust_for_resolved_launch(
