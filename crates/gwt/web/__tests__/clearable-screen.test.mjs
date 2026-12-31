@@ -298,9 +298,9 @@ test("picked build caches go one after the other, and one that stays says why", 
   assert.match(page.row("/p/work/12"), /1\.0 GBCan be cleared/, "its folder is smaller now");
   assert.match(page.text(builds), /25\.0 GB is free/);
   assert.equal(page.sent.at(-1).worktree, "/p/work/13");
-  await page.answer("clear_build_cache", { reply: "build_cache_cleared", kept: "In use by Hana", bytes: 0, free_bytes: 25_000_000_000 });
-  assert.match(page.text(`${builds} [data-clearable-done]`), /1 build cache deleted, about 4\.0 GB\. 1 stays, and the list says why/);
-  assert.match(page.text(`${builds} details`), /In use by Hana/);
+  await page.answer("clear_build_cache", { reply: "build_cache_cleared", kept: "A part of it could not be deleted: in use", bytes: 2_000_000_000, free_bytes: 27_000_000_000 });
+  assert.match(page.text(`${builds} [data-clearable-done]`), /1 build cache deleted, about 6\.0 GB\. 1 stays, and the list says why/);
+  assert.match(page.row("build:/p/work/13"), /5\.0 GBA part of it could not be deleted: in use/, "what is left of it");
 });
 
 test("a lost connection leaves the build caches that were not reached", async () => {
@@ -324,4 +324,18 @@ test("a lost connection leaves the build caches that were not reached", async ()
   assert.equal(left.row("build:/p/work/12"), "", "a cache goes with its folder");
   await left.answer("check_build_cache", { reply: "refused", message: "gone" });
   assert.deepEqual([left.sent.at(-1).action, left.sent.at(-1).worktree], ["check_build_cache", "/p/work/13"]);
+});
+
+test("a folder that is being measured is not read on once the screen was left", async () => {
+  const page = fixture();
+  await page.open(CACHES);
+  page.screen.setShown(false);
+  assert.equal(page.actions().includes("stop_measuring"), false, "nothing was being measured yet");
+  await page.open(CACHES);
+  await page.answer("check_cleanup", { reply: "cleanup_check", branch: "work/issue-12", kept: null, index: 1, total: 1 });
+  const measuring = page.sent.at(-1);
+  assert.equal(measuring.action, "measure_folder");
+  page.screen.setShown(false);
+  assert.equal(page.sent.at(-1).action, "stop_measuring");
+  assert.ok(page.sent.at(-1).request_id > measuring.request_id, "it names what came before it");
 });

@@ -4,10 +4,23 @@
 //! Git and the file system are read off the event loop, and the answers go to
 //! the asking client only.
 
-use gwt::repository_screen::{self, build_caches, BranchAgent, RepositoryReply, RepositoryRequest, RunningAgent};
+use gwt::repository_screen::{
+    self, build_caches, BranchAgent, RepositoryReply, RepositoryRequest, RunningAgent,
+};
 use gwt::worktree::saved_work;
 
 use super::*;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+/// The last request of each client before it left the screen that measures.
+/// What it asked for up to then ends (repository-browser-window FR-108).
+static LEFT: Mutex<BTreeMap<ClientId, u64>> = Mutex::new(BTreeMap::new());
+
+fn is_wanted(client_id: &ClientId, request_id: u64) -> bool {
+    let left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+    left.get(client_id).is_none_or(|left| request_id > *left)
+}
 
 impl AppRuntime {
     pub(super) fn repository_events(
@@ -17,6 +30,11 @@ impl AppRuntime {
         request_id: u64,
         request: RepositoryRequest,
     ) -> Vec<OutboundEvent> {
+        if request == RepositoryRequest::StopMeasuring {
+            let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+            left.insert(client_id, request_id);
+            return Vec::new();
+        }
         let project_root = context.project_root.clone();
         let running: Vec<RunningAgent> = self
             .active_agent_sessions
@@ -42,11 +60,22 @@ impl AppRuntime {
             )
         };
         let reply_client = client_id.clone();
-        let spawn = self.blocking_tasks.try_spawn(move || {
-            answer(&project_root, &running, request, |reply| {
+        let measures = matches!(
+            request,
+            RepositoryRequest::MeasureFolder { .. } | RepositoryRequest::CheckBuildCache { .. }
+        );
+        let task = move || {
+            let wanted = || is_wanted(&reply_client, request_id);
+            answer(&project_root, &running, request, &wanted, |reply| {
                 proxy.send(UserEvent::Dispatch(vec![event(&reply_client, reply)]));
             });
-        });
+        };
+        // gwt does not wait for a size when it ends.
+        let spawn = if measures {
+            self.blocking_tasks.try_spawn_reading(task)
+        } else {
+            self.blocking_tasks.try_spawn(task)
+        };
         match spawn {
             Ok(()) => Vec::new(),
             Err(error) => vec![event(
@@ -63,6 +92,7 @@ fn answer(
     project_root: &Path,
     running: &[RunningAgent],
     request: RepositoryRequest,
+    wanted: &dyn Fn() -> bool,
     mut reply: impl FnMut(RepositoryReply),
 ) {
     let refused = |message| RepositoryReply::Refused { message };
@@ -111,17 +141,16 @@ fn answer(
                 }),
         ),
         RepositoryRequest::MeasureFolder { worktree } => reply(
-            repository_screen::measure_folder(project_root, &worktree)
+            repository_screen::measure_folder(project_root, &worktree, wanted)
                 .map_or_else(refused, |size| RepositoryReply::FolderSize { size }),
         ),
         RepositoryRequest::BuildCaches => reply(
-            build_caches::list(project_root, running)
-                .map_or_else(refused, |build_caches| RepositoryReply::BuildCaches {
-                    build_caches,
-                }),
+            build_caches::list(project_root, running).map_or_else(refused, |build_caches| {
+                RepositoryReply::BuildCaches { build_caches }
+            }),
         ),
         RepositoryRequest::CheckBuildCache { worktree, measured } => reply(
-            build_caches::check(project_root, &worktree, running, !measured).map_or_else(
+            build_caches::check(project_root, &worktree, !measured, wanted).map_or_else(
                 |kept| RepositoryReply::BuildCacheCheck {
                     kept: Some(kept),
                     bytes: None,
@@ -129,6 +158,8 @@ fn answer(
                 |bytes| RepositoryReply::BuildCacheCheck { kept: None, bytes },
             ),
         ),
+        // Answered where it came in.
+        RepositoryRequest::StopMeasuring => {}
         RepositoryRequest::ClearBuildCache { worktree } => reply(
             build_caches::clear(project_root, &worktree, running).map_or_else(refused, |cleared| {
                 RepositoryReply::BuildCacheCleared {

@@ -31,7 +31,7 @@ const CLEARING_COPY = Object.freeze({
       { title: `Delete ${plural(count, "build cache")}?`, action: "Delete" },
     ],
     done: (gone, bytes, kept) => `${plural(gone, "build cache")} deleted${bytes ? `, about ${sizeInWords(bytes)}` : ""}.${kept ? ` ${kept} ${kept === 1 ? "stays" : "stay"}, and the list says why.` : ""}`,
-    cut: "The connection was lost, so the rest was left as it is.",
+    cut: "The connection was lost: the one under way may still go, and the rest was left as it is.",
   },
   saved: {
     ask: (count, base) => [
@@ -51,6 +51,8 @@ const CLEARING_COPY = Object.freeze({
 
 // A build cache is a row of its own beside the one of its folder.
 const buildKey = path => `build:${path}`;
+// What the backend may read a folder for.
+const MEASURES = new Set(["measure_folder", "check_build_cache"]);
 // Other screens count their requests from elsewhere on the same replies.
 const FIRST_REQUEST = 1_000_000_000;
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
@@ -93,7 +95,7 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
   function request(message, onReply, onFail, change = false) {
     lastRequest += 1;
     const requestId = lastRequest;
-    waiting.set(requestId, { onReply, onFail, change });
+    waiting.set(requestId, { onReply, onFail, change, measures: MEASURES.has(message.action) });
     if (send({ kind: "repository", request_id: requestId, ...message }) === "unavailable") {
       waiting.delete(requestId);
       onFail(NOT_CONNECTED);
@@ -113,7 +115,16 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
   });
 
   const forgetReads = () => {
-    for (const [id, { change }] of waiting) if (!change) waiting.delete(id);
+    let measuring = false;
+    for (const [id, { change, measures }] of waiting) {
+      measuring ||= measures;
+      if (!change) waiting.delete(id);
+    }
+    // A large folder is read for a while; nobody waits for its size anymore.
+    if (measuring) {
+      lastRequest += 1;
+      send({ kind: "repository", request_id: lastRequest, action: "stop_measuring" });
+    }
   };
 
   // One question at a time: each reads folders or the history of the project.
@@ -229,6 +240,9 @@ export function createClearableScreen({ document, send, repliesModel, onBack, on
         else gone += 1;
         settleRows("builds", row => row.key === key && !reply.kept, row => row.key === key && reply.kept, key);
         patchSection("builds", { freeBytes: reply.free_bytes });
+        const { bytes: listed } = model.read().builds.rows?.find(row => row.key === key) ?? {};
+        // What stays in part is smaller now.
+        if (listed) patchRow("builds", key, { bytes: Math.max(0, listed - reply.bytes) });
         model.update(state => (state.folders.rows ? { ...state, folders: { ...state.folders, rows: state.folders.rows.map(row => (
           row.path === path && row.buildBytes !== undefined ? { ...row, bytes: Math.max(0, row.bytes - reply.bytes), buildBytes: Math.max(0, row.buildBytes - reply.bytes) } : row)) } } : state));
         deleteNext(at + 1);

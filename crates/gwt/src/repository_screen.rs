@@ -96,6 +96,9 @@ pub enum RepositoryRequest {
         #[serde(default)]
         measured: bool,
     },
+    /// The screen was left: what this client asked to be measured is not
+    /// waited for anymore.
+    StopMeasuring,
     /// Delete the build cache of one worktree. It is judged again.
     ClearBuildCache {
         worktree: String,
@@ -614,8 +617,14 @@ pub fn set_auto_cleanup(
 }
 
 /// How much one worktree of this project takes. Reads every folder in it.
-pub fn measure_folder(project_root: &Path, worktree: &str) -> Result<FolderSize, String> {
-    worktree_root(project_root, worktree).map(|root| build_caches::size_of_folder(&root))
+/// Ends without an answer once `wanted` says nobody waits for it.
+pub fn measure_folder(
+    project_root: &Path,
+    worktree: &str,
+    wanted: &dyn Fn() -> bool,
+) -> Result<FolderSize, String> {
+    build_caches::size_of_folder(&worktree_root(project_root, worktree)?, wanted)
+        .ok_or_else(|| "The screen was left before it was measured.".to_string())
 }
 
 /// The changes set aside before a cleanup, the newest ones.

@@ -44,11 +44,11 @@ fn a_picked_build_cache_goes_and_unfinished_work_stays() {
     assert_eq!(caches.caches.len(), 2, "only what has a cache: {caches:?}");
     assert_eq!(kept(&caches, &listed), None);
     assert!(caches.free_bytes.is_some_and(|free| free > 0));
-    let frees = check(&fixture.repo, &listed, &[], true)
+    let frees = check(&fixture.repo, &listed, true, &|| true)
         .expect("can go")
         .expect("measured");
     assert!(frees >= APP as u64, "{frees}");
-    assert_eq!(check(&fixture.repo, &listed, &[], false), Ok(None));
+    assert_eq!(check(&fixture.repo, &listed, false, &|| true), Ok(None));
 
     let refused = clear(&fixture.repo, &listed, &[]).unwrap_err();
     assert!(refused.contains("switched off"), "{refused}");
@@ -142,7 +142,7 @@ fn a_build_cache_in_use_or_in_doubt_stays() {
         .is_none());
 
     let outside = fixture.tmp.path().display().to_string();
-    assert!(check(&fixture.repo, &outside, &[], true).is_err());
+    assert!(check(&fixture.repo, &outside, true, &|| true).is_err());
 }
 
 /// FR-107: a process that works in the folder keeps its cache.
@@ -151,19 +151,22 @@ fn a_build_cache_in_use_or_in_doubt_stays() {
 fn a_build_cache_under_a_running_process_stays() {
     let fixture = fixture();
     let (worktree, listed) = built(&fixture, "work/issue-61");
-    let mut shell = std::process::Command::new("sleep")
+    set_clearing(Some(true), None).expect("allowed");
+    let mut shell = gwt_core::process::hidden_command("sleep")
         .arg("600")
         .current_dir(&worktree)
         .spawn()
         .expect("a process");
     let caches = list(&fixture.repo, &[]);
-    let checked = check(&fixture.repo, &listed, &[], true);
+    let cleared = clear(&fixture.repo, &listed, &[]);
     shell.kill().expect("stopped");
     shell.wait().expect("stopped");
     let reason = kept(&caches.expect("listed"), &listed).expect("stays");
     assert!(reason.starts_with("active process: "), "{reason}");
-    assert!(checked.unwrap_err().starts_with("active process: "));
-    assert!(check(&fixture.repo, &listed, &[], false).is_ok());
+    let reason = cleared.expect("answered").kept.expect("stays");
+    assert!(reason.starts_with("active process: "), "{reason}");
+    assert!(worktree.join("target/debug/app").exists());
+    assert_eq!(kept(&list(&fixture.repo, &[]).unwrap(), &listed), None);
 }
 
 /// FR-108: a file with two names counts once, and one that is also elsewhere
@@ -175,16 +178,101 @@ fn a_size_is_what_deleting_the_folder_frees() {
     let (worktree, _) = built(&fixture, "work/issue-71");
     let root = canonical(&worktree);
     let cache = root.join("target");
-    let before = size_of(&cache, Pace::Full);
+    let before = size_of(&cache, Pace::Full).unwrap();
     std::fs::hard_link(cache.join("debug/app"), cache.join("debug/app-1a2b")).unwrap();
-    assert_eq!(size_of(&cache, Pace::Full), before, "one file, two names");
+    assert_eq!(
+        size_of(&cache, Pace::Full).unwrap(),
+        before,
+        "one file, two names"
+    );
     write(fixture.tmp.path().join("elsewhere"), vec![1; APP]);
     std::fs::hard_link(fixture.tmp.path().join("elsewhere"), cache.join("shared")).unwrap();
     std::os::unix::fs::symlink(fixture.tmp.path(), cache.join("link")).unwrap();
-    let after = size_of(&cache, Pace::Full).bytes;
+    let after = size_of(&cache, Pace::Full).unwrap().bytes;
     assert!(after < before.bytes + APP as u64, "{after}");
 
-    let folder = size_of_folder(&root);
+    let folder = size_of_folder(&root, &|| true).unwrap();
     assert_eq!(folder.build_cache, after);
     assert!(folder.bytes > folder.build_cache, "{folder:?}");
+}
+
+/// FR-107: the branch work lands in is shared, whatever its name is, and a
+/// window nobody can read leaves every cache where it is, with the reason.
+#[test]
+fn a_shared_base_and_an_unreadable_window_keep_the_cache() {
+    let fixture = fixture();
+    git(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/trunk", "HEAD"],
+    );
+    git(
+        &fixture.repo,
+        &["update-ref", "-d", "refs/remotes/origin/develop"],
+    );
+    git(
+        &fixture.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ],
+    );
+    let (_, shared) = built(&fixture, "trunk");
+    let (_, listed) = built(&fixture, "work/issue-81");
+    let caches = list(&fixture.repo, &[]).expect("listed");
+    assert!(kept(&caches, &shared).expect("stays").contains("shared"));
+    assert_eq!(kept(&caches, &listed), None);
+
+    write(crate::workspace_state_path(&fixture.repo), "{ not json");
+    let caches = list(&fixture.repo, &[]).expect("listed all the same");
+    let reason = kept(&caches, &listed).expect("stays");
+    assert!(reason.contains("Nothing tells"), "{reason}");
+}
+
+/// FR-109: a deletion that ends half way leaves what is still known as a build
+/// cache, and takes everything else.
+#[test]
+fn a_part_that_cannot_go_can_be_picked_again() {
+    let fixture = fixture();
+    let (worktree, _) = built(&fixture, "work/issue-91");
+    let cache = canonical(&worktree).join("target");
+    write(cache.join("release/app"), vec![7; APP]);
+    write(cache.join("tmp/x"), "");
+    let error = remove(&cache, |path, kind| {
+        if path.ends_with("debug") {
+            return Err(std::io::Error::other("in use"));
+        }
+        delete_entry(path, kind)
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "in use");
+    assert!(cache.join("debug/app").exists());
+    assert!(!cache.join("release").exists() && !cache.join("tmp").exists());
+    assert_eq!(not_made_by_cargo(&cache), None, "still a build cache");
+    remove(&cache, delete_entry).expect("all of it");
+    assert!(!cache.exists());
+}
+
+/// FR-107: the lock of a build is found where a tool or another platform puts
+/// its folder, and not looked for among the files a build makes.
+#[test]
+fn a_running_build_is_found_in_a_folder_of_its_own() {
+    let fixture = fixture();
+    let (worktree, _) = built(&fixture, "work/issue-92");
+    let cache = canonical(&worktree).join("target");
+    for folder in ["debug/build", "tool/x86_64-unknown-linux-gnu/release"] {
+        write(cache.join(folder).join(".cargo-lock"), "");
+    }
+    let hold = |folder: &str| {
+        let lock = std::fs::File::open(cache.join(folder).join(".cargo-lock")).unwrap();
+        fs2::FileExt::lock_exclusive(&lock).unwrap();
+        lock
+    };
+    let other = hold("debug/build");
+    assert!(!cargo_builds_in(&cache).unwrap());
+    let build = hold("tool/x86_64-unknown-linux-gnu/release");
+    assert!(cargo_builds_in(&cache).unwrap());
+    drop((other, build));
+    assert!(!cargo_builds_in(&cache).unwrap());
+    assert!(cargo_builds_in(&cache.join("gone")).is_err());
 }

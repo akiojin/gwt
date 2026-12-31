@@ -63,6 +63,14 @@ impl Place {
     }
 }
 
+/// The project whose worktrees are looked at.
+struct Project {
+    /// Every worktree of it.
+    roots: Vec<PathBuf>,
+    /// The branch its work lands in.
+    base: Option<String>,
+}
+
 /// Who may be at work in the worktrees, read once for all of them.
 struct InUse {
     protected: Vec<worktree_gc::ProtectedRoot>,
@@ -71,12 +79,15 @@ struct InUse {
 }
 
 /// The worktrees of the project, and those of them with a build cache.
-fn places(project_root: &Path) -> Result<(Vec<PathBuf>, Vec<Place>), String> {
+fn places(project_root: &Path) -> Result<(Project, Vec<Place>), String> {
     let git_root = worktree_gc::git_root_for(&canonical(project_root));
     let listed = gwt_git::WorktreeManager::new(&git_root)
         .list()
         .map_err(|error| error.to_string())?;
-    let roots = listed.iter().map(|info| canonical(&info.path)).collect();
+    let project = Project {
+        roots: listed.iter().map(|info| canonical(&info.path)).collect(),
+        base: gwt_git::known_integration_base_branch(&git_root),
+    };
     let places = listed
         .into_iter()
         .enumerate()
@@ -89,7 +100,7 @@ fn places(project_root: &Path) -> Result<(Vec<PathBuf>, Vec<Place>), String> {
         })
         .filter(|place| std::fs::symlink_metadata(place.cache()).is_ok())
         .collect();
-    Ok((roots, places))
+    Ok((project, places))
 }
 
 fn in_use(project_root: &Path, places: &[&Place]) -> Result<InUse, String> {
@@ -104,17 +115,26 @@ fn in_use(project_root: &Path, places: &[&Place]) -> Result<InUse, String> {
 /// Why the build cache of `place` stays, from what is known without asking Git.
 fn why_it_stays(
     place: &Place,
-    roots: &[PathBuf],
+    project: &Project,
     running: &[RunningAgent],
-    in_use: &InUse,
+    in_use: &Result<InUse, String>,
 ) -> Option<String> {
-    let agents = agents_in(running, place.branch.as_deref(), &place.root);
     if place.main {
         return Some("The repository's main folder".to_string());
     }
-    if place.branch.as_deref().is_some_and(is_pm_branch) {
+    let branch = place.branch.as_deref();
+    if branch.is_some_and(is_pm_branch) {
         return Some("The PM works from this folder".to_string());
     }
+    let agents = agents_in(running, branch, &place.root);
+    if !agents.is_empty() {
+        let names: Vec<&str> = agents.iter().map(|agent| agent.name.as_str()).collect();
+        return Some(format!("In use by {}", names.join(", ")));
+    }
+    let in_use = match in_use {
+        Ok(in_use) => in_use,
+        Err(error) => return Some(in_doubt(error)),
+    };
     if in_use
         .protected
         .iter()
@@ -122,34 +142,33 @@ fn why_it_stays(
     {
         return Some("gwt works from this folder".to_string());
     }
-    if !agents.is_empty() {
-        let names: Vec<&str> = agents.iter().map(|agent| agent.name.as_str()).collect();
-        return Some(format!("In use by {}", names.join(", ")));
-    }
     if let Some(reason) = in_use.live.get(&place.root) {
         return Some(reason.clone());
     }
     if in_use.windows.contains(&place.root) {
         return Some("An agent's window is still open for it".to_string());
     }
-    if place
-        .branch
-        .as_deref()
-        .is_some_and(gwt_git::is_protected_branch)
-    {
+    if branch.is_some_and(|branch| {
+        gwt_git::is_protected_branch(branch) || project.base.as_deref() == Some(branch)
+    }) {
         return Some("A shared branch: others build here too".to_string());
     }
     let cache = place.cache();
-    if !std::fs::symlink_metadata(&cache).is_ok_and(|metadata| metadata.is_dir()) {
-        return Some("Its target is not a folder of its own".to_string());
-    }
-    if !removal::is_cargo_target(&cache) {
-        return Some("Its target folder has no mark of Cargo".to_string());
-    }
-    if roots.iter().any(|root| root.starts_with(&cache)) {
+    if project.roots.iter().any(|root| root.starts_with(&cache)) {
         return Some("Another worktree is inside it".to_string());
     }
-    None
+    not_made_by_cargo(&cache)
+}
+
+fn in_doubt(error: impl std::fmt::Display) -> String {
+    format!("Nothing tells whether it is in use: {error}")
+}
+
+fn not_made_by_cargo(cache: &Path) -> Option<String> {
+    if !std::fs::symlink_metadata(cache).is_ok_and(|metadata| metadata.is_dir()) {
+        return Some("Its target is not a folder of its own".to_string());
+    }
+    (!removal::is_cargo_target(cache)).then(|| "Its target folder has no mark of Cargo".to_string())
 }
 
 /// Whether Git ignores all of the cache and tracks nothing in it.
@@ -169,40 +188,50 @@ fn only_a_cache_to_git(root: &Path) -> Result<(), String> {
 /// Every worktree with a build cache. One reading of the processes and of the
 /// open windows, whatever their count; nothing is measured.
 pub fn list(project_root: &Path, running: &[RunningAgent]) -> Result<BuildCaches, String> {
-    let (roots, places) = places(project_root)?;
-    let in_use = in_use(project_root, &places.iter().collect::<Vec<_>>())?;
+    let (project, places) = places(project_root)?;
+    let in_use = in_use(project_root, &places.iter().collect::<Vec<_>>());
     Ok(BuildCaches {
         caches: places
             .iter()
             .map(|place| BuildCache {
                 worktree: place.listed.clone(),
-                kept: why_it_stays(place, &roots, running, &in_use),
+                kept: why_it_stays(place, &project, running, &in_use),
             })
             .collect(),
         free_bytes: free_bytes(project_root),
     })
 }
 
-/// Judge the build cache of one worktree and, with `measure`, tell what
-/// deleting it frees. Reads only. Fails with the reason it stays.
+/// Ask Git about the build cache of one worktree and, with `measure`, tell
+/// what deleting it frees. Fails with the reason it stays. Who uses it was
+/// read by `list` for all of them at once, and is read again by `clear`.
+/// `None` when `wanted` ended the reading.
 pub fn check(
     project_root: &Path,
     worktree: &str,
-    running: &[RunningAgent],
     measure: bool,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<Option<u64>, String> {
-    let place = judged(project_root, worktree, running)?;
-    Ok(measure.then(|| size_of(&place.cache(), Pace::Gentle).bytes))
+    let root = super::worktree_root(project_root, worktree)?;
+    let cache = root.join(BUILD_ARTIFACT_DIR);
+    if let Some(reason) = not_made_by_cargo(&cache) {
+        return Err(reason);
+    }
+    only_a_cache_to_git(&root)?;
+    Ok(measure
+        .then(|| size_of(&cache, Pace::Gentle(wanted)))
+        .flatten()
+        .map(|size| size.bytes))
 }
 
 fn judged(project_root: &Path, worktree: &str, running: &[RunningAgent]) -> Result<Place, String> {
-    let (roots, places) = places(project_root)?;
+    let (project, places) = places(project_root)?;
     let place = places
         .into_iter()
         .find(|place| place.listed == worktree)
         .ok_or_else(|| "Its build cache is no longer there".to_string())?;
-    let in_use = in_use(project_root, &[&place])?;
-    if let Some(reason) = why_it_stays(&place, &roots, running, &in_use) {
+    let in_use = in_use(project_root, &[&place]);
+    if let Some(reason) = why_it_stays(&place, &project, running, &in_use) {
         return Err(reason);
     }
     only_a_cache_to_git(&place.root)?;
@@ -241,80 +270,116 @@ fn delete(
     running: &[RunningAgent],
 ) -> Result<u64, (u64, String)> {
     let stays = |reason: String| (0, reason);
-    // Judged before anything is locked, so that a cache which stays disturbs
-    // nobody who is about to use it.
+    // Judged and measured before anything is locked: a cache that stays
+    // disturbs nobody, and reading a large one takes a while.
     let place = judged(project_root, worktree, running).map_err(stays)?;
     let cache = place.cache();
+    let before = whole_size(&cache);
     // Held until the cache is gone: a verification and a launch wait for them.
     let _verifications_excluded = match worktree_gc::try_lock_gc_build_artifacts(&cache) {
         Ok(GcArtifactAccess::Available(guard)) => guard,
         Ok(GcArtifactAccess::Busy(_)) => {
             return Err(stays("A verification uses it right now".to_string()))
         }
-        Err(error) => {
-            return Err(stays(format!(
-                "Nothing tells whether it is in use: {error}"
-            )))
-        }
+        Err(error) => return Err(stays(in_doubt(error))),
     };
     let _launches_excluded =
         match crate::launch_runtime::exclude_launches_from_worktree(&place.root) {
             Ok(Some(guard)) => guard,
             Ok(None) => return Err(stays("An agent is being started in it".to_string())),
-            Err(error) => {
-                return Err(stays(format!(
-                    "Nothing tells whether it is in use: {error}"
-                )))
-            }
+            Err(error) => return Err(stays(in_doubt(error))),
         };
+    // It may have been switched off while the size was read. What follows is
+    // the last look, with nothing slow between it and the deletion.
+    allowed().map_err(stays)?;
     let place = judged(project_root, worktree, running).map_err(stays)?;
     let cache = place.cache();
-    if cargo_is_building_in(&cache) {
-        return Err(stays("A build is running in it".to_string()));
+    match cargo_builds_in(&cache) {
+        Ok(false) => {}
+        Ok(true) => return Err(stays("A build is running in it".to_string())),
+        Err(error) => return Err(stays(in_doubt(error))),
     }
-    let before = size_of(&cache, Pace::Full).bytes;
-    // It may have been switched off while the size was read.
-    allowed().map_err(stays)?;
-    match std::fs::remove_dir_all(&cache) {
-        Ok(()) => Ok(before),
-        Err(error) => {
-            let left = size_of(&cache, Pace::Full).bytes;
-            Err((
-                before.saturating_sub(left),
+    remove(&cache, delete_entry)
+        .map(|()| before)
+        .map_err(|error| {
+            (
+                before.saturating_sub(whole_size(&cache)),
                 format!("A part of it could not be deleted: {error}"),
-            ))
-        }
-    }
+            )
+        })
 }
 
-/// Whether Cargo holds the lock of one of its build directories:
-/// `target/<profile>/.cargo-lock`, or one level down for another platform.
-/// It finds a build that was started from a folder elsewhere.
-fn cargo_is_building_in(cache: &Path) -> bool {
-    fn folders(of: &Path) -> Vec<PathBuf> {
-        std::fs::read_dir(of)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-            .map(|entry| entry.path())
-            .collect()
+/// Delete `cache` with the marks of Cargo last. What is left when this ends
+/// half way is still known as a build cache, and can be picked again.
+fn remove(
+    cache: &Path,
+    delete: impl Fn(&Path, std::fs::FileType) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut failed = None;
+    let mut marks = Vec::new();
+    for entry in std::fs::read_dir(cache)? {
+        let entry = entry?;
+        let path = entry.path();
+        if removal::CARGO_MARKS
+            .iter()
+            .any(|mark| entry.file_name() == *mark)
+        {
+            marks.push(path);
+            continue;
+        }
+        if let Err(error) = delete(&path, entry.file_type()?) {
+            failed.get_or_insert(error);
+        }
     }
-    let profiles = folders(cache);
-    let platforms: Vec<PathBuf> = profiles.iter().flat_map(|folder| folders(folder)).collect();
-    std::iter::once(cache.to_path_buf())
-        .chain(profiles)
-        .chain(platforms)
-        .any(|folder| {
-            [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"]
-                .iter()
-                .filter_map(|name| std::fs::File::open(folder.join(name)).ok())
-                .any(|lock| {
-                    fs2::FileExt::try_lock_exclusive(&lock).is_err_and(|error| {
-                        error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
-                    })
-                })
-        })
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    for mark in marks {
+        std::fs::remove_file(mark)?;
+    }
+    // Something that was written meanwhile goes too, or keeps the folder.
+    std::fs::remove_dir_all(cache)
+}
+
+fn delete_entry(path: &Path, kind: std::fs::FileType) -> std::io::Result<()> {
+    if kind.is_dir() {
+        return std::fs::remove_dir_all(path);
+    }
+    // Windows deletes a link to a folder as a folder.
+    std::fs::remove_file(path).or_else(|error| std::fs::remove_dir(path).map_err(|_| error))
+}
+
+/// Whether Cargo holds the lock of one of its build directories, such as
+/// `target/<profile>/.cargo-lock`, or deeper for another platform or a tool
+/// with a folder of its own. It finds a build that was started elsewhere.
+fn cargo_builds_in(cache: &Path) -> std::io::Result<bool> {
+    const LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+    // What a build fills. No build directory is in there, only many files.
+    const FILLED: [&str; 5] = ["deps", "build", "incremental", ".fingerprint", "examples"];
+    const DEPTH: usize = 3;
+    let mut folders = vec![(cache.to_path_buf(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if entry.file_type()?.is_dir() {
+                if depth < DEPTH && !FILLED.iter().any(|filled| name == *filled) {
+                    folders.push((entry.path(), depth + 1));
+                }
+            } else if LOCKS.iter().any(|lock| name == *lock) {
+                match fs2::FileExt::try_lock_exclusive(&std::fs::File::open(entry.path())?) {
+                    Ok(()) => {}
+                    Err(error)
+                        if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                    {
+                        return Ok(true)
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn free_bytes(project_root: &Path) -> Option<u64> {
@@ -322,10 +387,11 @@ fn free_bytes(project_root: &Path) -> Option<u64> {
 }
 
 /// How fast a folder is read.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pace {
-    /// Mostly resting, for a size that a person only looks at.
-    Gentle,
+#[derive(Clone, Copy)]
+enum Pace<'a> {
+    /// Mostly resting, for a size that a person only looks at, and only as
+    /// long as they do.
+    Gentle(&'a dyn Fn() -> bool),
     Full,
 }
 
@@ -336,17 +402,25 @@ const AT_REST: Duration = Duration::from_millis(40);
 /// One size is read at a time, however many screens ask.
 static READING: Mutex<()> = Mutex::new(());
 
-pub(super) fn size_of_folder(root: &Path) -> FolderSize {
-    size_of(root, Pace::Gentle)
+pub(super) fn size_of_folder(root: &Path, wanted: &dyn Fn() -> bool) -> Option<FolderSize> {
+    size_of(root, Pace::Gentle(wanted))
+}
+
+fn whole_size(cache: &Path) -> u64 {
+    size_of(cache, Pace::Full).map_or(0, |size| size.bytes)
 }
 
 /// What `folder` takes on the disk, following no links. Cargo gives many files
 /// two names: such a file counts once, and only when all its names are in
 /// here, since deleting the folder frees nothing otherwise. What cannot be
-/// read counts as nothing.
-fn size_of(folder: &Path, pace: Pace) -> FolderSize {
-    let _one_at_a_time =
-        (pace == Pace::Gentle).then(|| READING.lock().unwrap_or_else(PoisonError::into_inner));
+/// read counts as nothing. `None` when nobody waits for it anymore.
+fn size_of(folder: &Path, pace: Pace<'_>) -> Option<FolderSize> {
+    let _one_at_a_time = matches!(pace, Pace::Gentle(_))
+        .then(|| READING.lock().unwrap_or_else(PoisonError::into_inner));
+    let unwanted = || matches!(pace, Pace::Gentle(wanted) if !wanted());
+    if unwanted() {
+        return None;
+    }
     let cache = folder.join(BUILD_ARTIFACT_DIR);
     let mut size = FolderSize::default();
     // Files with more names than one: how many are left to be found.
@@ -355,8 +429,11 @@ fn size_of(folder: &Path, pace: Pace) -> FolderSize {
     let mut since = Instant::now();
     while let Some((current, in_cache)) = open.pop() {
         for entry in std::fs::read_dir(&current).into_iter().flatten().flatten() {
-            if pace == Pace::Gentle && since.elapsed() >= AT_WORK {
+            if matches!(pace, Pace::Gentle(_)) && since.elapsed() >= AT_WORK {
                 std::thread::sleep(AT_REST);
+                if unwanted() {
+                    return None;
+                }
                 since = Instant::now();
             }
             let Ok(metadata) = entry.metadata() else {
@@ -374,7 +451,7 @@ fn size_of(folder: &Path, pace: Pace) -> FolderSize {
             }
         }
     }
-    size
+    Some(size)
 }
 
 #[cfg(unix)]
@@ -393,6 +470,7 @@ fn frees(metadata: &std::fs::Metadata, linked: &mut HashMap<(u64, u64), u64>) ->
     Some(metadata.blocks() * 512)
 }
 
+// Reading the number of names opens every file there, so each name counts.
 #[cfg(not(unix))]
 fn frees(metadata: &std::fs::Metadata, _: &mut HashMap<(u64, u64), u64>) -> Option<u64> {
     metadata.is_file().then(|| metadata.len())

@@ -365,10 +365,13 @@ fn classify(
     Ok(())
 }
 
+/// What Cargo puts at the top of its build directory.
+pub(crate) const CARGO_MARKS: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
+
 /// A Cargo build directory: named by convention and marked by Cargo.
 pub(crate) fn is_cargo_target(dir: &Path) -> bool {
     dir.file_name().is_some_and(|name| name == "target")
-        && (dir.join("CACHEDIR.TAG").is_file() || dir.join(".rustc_info.json").is_file())
+        && CARGO_MARKS.iter().any(|mark| dir.join(mark).is_file())
 }
 
 fn summarize(names: &[String]) -> String {

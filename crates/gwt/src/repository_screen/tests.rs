@@ -129,15 +129,19 @@ fn what_can_be_cleared_is_measured_and_judged_without_changing_it() {
     let worktree = fixture.worktree("work/issue-31");
     write(worktree.join("notes.txt"), "not committed\n");
     let shown = fixture.listed(&worktree);
-    let before = measure_folder(&fixture.repo, &shown).expect("measured");
+    let before = measure_folder(&fixture.repo, &shown, &|| true).expect("measured");
     assert_eq!(before.build_cache, 0);
     write(worktree.join("target/CACHEDIR.TAG"), "");
     write(worktree.join("target/debug/app"), vec![7; 64 * 1024]);
-    let built = measure_folder(&fixture.repo, &shown).expect("measured");
+    let built = measure_folder(&fixture.repo, &shown, &|| true).expect("measured");
     assert!(built.build_cache >= 64 * 1024, "{built:?}");
     assert_eq!(built.bytes, before.bytes + built.build_cache);
+    assert!(
+        measure_folder(&fixture.repo, &shown, &|| false).is_err(),
+        "FR-108: it ends once the screen was left"
+    );
     let outside = fixture.tmp.path().display().to_string();
-    assert!(measure_folder(&fixture.repo, &outside).is_err());
+    assert!(measure_folder(&fixture.repo, &outside, &|| true).is_err());
 
     std::fs::remove_dir_all(worktree.join("target")).expect("the build output");
     gwt_git::WorktreeManager::new(&fixture.repo)
