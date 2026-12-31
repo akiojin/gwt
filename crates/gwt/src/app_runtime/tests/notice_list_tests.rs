@@ -136,3 +136,24 @@ fn the_end_of_the_older_board_copy_is_told_in_its_project_once() {
         assert!(lists(&runtime.collect_project_notifications(&clients).0).is_empty());
     }
 }
+
+/// notification-toast-center AC-059.
+#[test]
+fn what_no_page_was_told_of_yet_is_kept_when_gwt_closes() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let path = temp.path().join("notices.json");
+    runtime.notices = gwt::notices::NoticeList::open(path.clone());
+    let clients = crate::ClientHub::default().collecting_notice_signals();
+    clients.dispatch(vec![OutboundEvent::global_update_notice(
+        "info",
+        "Host update ready",
+    )]);
+    runtime.keep_last_notices(&clients);
+    let kept = gwt::notices::NoticeList::open(path);
+    let [row] = kept.rows() else {
+        panic!("one notice: {:?}", kept.rows());
+    };
+    assert_eq!(row.message, "Host update ready");
+}

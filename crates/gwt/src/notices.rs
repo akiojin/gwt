@@ -1473,6 +1473,9 @@ impl Unwritten {
         let Some(notices) = newest else { return };
         if let Err(error) = save(&self.path, &notices) {
             tracing::warn!(%error, "the notices could not be kept");
+            // The next write takes them along, at the latest when gwt closes.
+            let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+            newest.get_or_insert(notices);
         }
     }
 }

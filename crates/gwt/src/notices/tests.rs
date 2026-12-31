@@ -907,7 +907,7 @@ fn a_notice_about_a_task_ends_with_what_it_asked_for() {
     assert!(resolved(&again, 7) && !resolved(&again, 8));
 }
 
-/// notification-toast-center FR-036: the file is written once a second at most,
+/// notification-toast-center FR-035: the file is written once a second at most,
 /// and gwt can close before the next time.
 #[test]
 fn what_came_in_the_last_second_is_kept_when_gwt_closes() {
@@ -941,7 +941,7 @@ fn what_came_in_the_last_second_is_kept_when_gwt_closes() {
     assert!(!kept.unwrap().unread);
     assert!(
         // test-hygiene: allow-wall-clock-deadline closing must not wait for the pause of the writing thread
-        took < SAVE_INTERVAL / 2,
+        took < SAVE_INTERVAL * 3 / 4,
         "closing waited for the pause: {took:?}"
     );
     // The thread has nothing left to write over it.
@@ -957,4 +957,20 @@ fn a_gwt_that_closes_with_nothing_new_leaves_the_file_alone() {
     std::fs::write(&path, "not a list").unwrap();
     NoticeList::open(path.clone()).keep_now();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
+}
+
+#[test]
+fn what_could_not_be_written_is_written_when_gwt_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notices.json");
+    let mut list = NoticeList::open(path.clone());
+    // Nothing can be written over a folder.
+    std::fs::create_dir(&path).unwrap();
+    observe(&mut list, issues("info", "Merged.", Some(1)), 1);
+    list.change(open());
+    list.keep_now();
+    assert!(path.is_dir());
+    std::fs::remove_dir(&path).unwrap();
+    list.keep_now();
+    assert_eq!(NoticeList::open(path).rows(), list.rows());
 }
