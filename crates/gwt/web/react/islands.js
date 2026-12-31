@@ -20194,7 +20194,8 @@ const COPY = {
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: (rest) => `Show more (${rest} left)`,
-  past: (count) => `Show ${count} that ended more than 3 days ago`
+  past: (count) => `Show ${count} from more than 3 days ago`,
+  hidePast: "Hide the older ones"
 };
 const Chevron = ({ open }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "task-chevron", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4" }) });
 function RunBar({ run, autonomy, actions }) {
@@ -20354,6 +20355,10 @@ const Row = (0, import_react.memo)(function Row2({ row, current, actions }) {
   ] });
 });
 const orderOf = (rows) => rows.map((row) => row.number).join();
+const PastButton = ({ of: { past, pastShown }, action, onShow }) => past ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "task-more", "data-action": action, "aria-expanded": pastShown, onClick: () => onShow(pastShown ? 0 : 1), children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: !pastShown }),
+  pastShown ? COPY.hidePast : COPY.past(past)
+] }) : null;
 function Section({ section, selected, scene, onPress, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": section.id, "data-theme-section": section.number ?? void 0, "aria-label": section.title, onPointerDownCapture: onPress, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-section__head", children: [
@@ -20386,7 +20391,8 @@ function Section({ section, selected, scene, onPress, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: true }),
         COPY.waiting(section.more.rest)
       ] }) : null,
-      section.less ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-more", "data-action": "show-fewer", onClick: () => actions.show(section.id), children: COPY.fewer }) : null
+      section.less ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-more", "data-action": "show-fewer", onClick: () => actions.show(section.id), children: COPY.fewer }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PastButton, { of: section, action: "show-past-tasks", onShow: (shown) => actions.show(`past:${section.id}`, shown) })
     ] })
   ] });
 }
@@ -20462,20 +20468,7 @@ function LooseWork({ loose, actions }) {
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: agent.state })
         ] }) }, agent.id)),
-        loose.past ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-          "button",
-          {
-            type: "button",
-            className: "task-more",
-            "data-action": "show-past-agents",
-            "aria-expanded": loose.pastShown,
-            onClick: () => actions.show("pastAgents", loose.pastShown ? 0 : 1),
-            children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: !loose.pastShown }),
-              loose.pastShown ? COPY.fewer : COPY.past(loose.past)
-            ]
-          }
-        ) : null
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PastButton, { of: loose, action: "show-past-agents", onShow: (shown) => actions.show("pastAgents", shown) })
       ] })
     ] }) : null,
     loose.terminals.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "terminals", "aria-label": COPY.terminals, children: [

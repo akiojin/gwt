@@ -50,7 +50,8 @@ const COPY = {
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: rest => `Show more (${rest} left)`,
-  past: count => `Show ${count} that ended more than 3 days ago`,
+  past: count => `Show ${count} from more than 3 days ago`,
+  hidePast: "Hide the older ones",
 };
 
 const Chevron = ({ open }) => (
@@ -164,6 +165,12 @@ const Row = memo(function Row({ row, current, actions }) {
 
 const orderOf = rows => rows.map(row => row.number).join();
 
+// What ended days ago is behind this (project-per-browser-tab FR-052).
+const PastButton = ({ of: { past, pastShown }, action, onShow }) => past ? (
+  <button type="button" className="task-more" data-action={action} aria-expanded={pastShown} onClick={() => onShow(pastShown ? 0 : 1)}>
+    <Chevron open={!pastShown} />{pastShown ? COPY.hidePast : COPY.past(past)}</button>
+) : null;
+
 function Section({ section, selected, scene, onPress, actions }) {
   return (
     <section className="task-section" data-task-section={section.id} data-theme-section={section.number ?? undefined} aria-label={section.title} onPointerDownCapture={onPress}>
@@ -191,6 +198,7 @@ function Section({ section, selected, scene, onPress, actions }) {
           {section.more ? <button type="button" className="task-more" data-action="show-waiting" onClick={() => actions.show(section.id, section.more.next)}>
             <Chevron open />{COPY.waiting(section.more.rest)}</button> : null}
           {section.less ? <button type="button" className="task-more" data-action="show-fewer" onClick={() => actions.show(section.id)}>{COPY.fewer}</button> : null}
+          <PastButton of={section} action="show-past-tasks" onShow={shown => actions.show(`past:${section.id}`, shown)} />
         </MovingRows>
       )}
     </section>
@@ -248,9 +256,7 @@ function LooseWork({ loose, actions }) {
                 </button>
               </div>
             ))}
-            {loose.past ? <button type="button" className="task-more" data-action="show-past-agents" aria-expanded={loose.pastShown}
-              onClick={() => actions.show("pastAgents", loose.pastShown ? 0 : 1)}>
-              <Chevron open={!loose.pastShown} />{loose.pastShown ? COPY.fewer : COPY.past(loose.past)}</button> : null}
+            <PastButton of={loose} action="show-past-agents" onShow={shown => actions.show("pastAgents", shown)} />
           </div>
         </section>
       ) : null}

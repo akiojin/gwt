@@ -67,7 +67,9 @@ function sections({ tasks, themes, filter, folds, shown }) {
   const owner = new Map(themes.flatMap(theme => theme.issues.filter(issue => issue.inRepository).map(issue => [issue.number, theme.number])));
   const build = (id, theme) => {
     const own = tasks.filter(task => (owner.get(task.number) ?? NO_THEME) === id);
-    const moving = own.filter(task => !isWaiting(task) && !task.past), waiting = own.filter(task => isWaiting(task) || task.past);
+    const moving = own.filter(task => !isWaiting(task) && !task.past), waiting = own.filter(isWaiting), past = own.filter(task => task.past);
+    // What ended days ago waits until a person asks for it (project-per-browser-tab FR-052).
+    const pastShown = Boolean(shown[`past:${id}`]);
     const pill = THEME_PILLS[theme?.status] ?? "", finished = Boolean(pill);
     const limit = shown[id] ?? WAITING_SHOWN;
     const rest = Math.max(0, waiting.length - limit);
@@ -75,10 +77,11 @@ function sections({ tasks, themes, filter, folds, shown }) {
     return {
       id: String(id), title: theme?.title ?? (themes.length ? "Tasks without a theme" : "Tasks"), number: theme?.number ?? null, purpose: (theme?.purpose || "").split("\n")[0],
       progress: theme ? { done: theme.completed, total: theme.total, percent: theme.percent } : null,
-      pill, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit)].map(task => taskRow(task, {})),
+      pill, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit), ...(pastShown ? past : [])].map(task => taskRow(task, {})),
       empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are finished." : theme && !theme.total ? "The PM is planning this theme. Its tasks appear here." : "No tasks are left here.",
       more: folded || !rest ? null : { rest, next: limit + PAGE },
       less: !folded && !rest && waiting.length > WAITING_SHOWN,
+      past: folded ? 0 : past.length, pastShown,
       rank: ENDED.includes(theme?.status) ? 3e6 : finished ? 2e6 : own.length ? Math.min(...own.map(rankOf)) : 1e6,
     };
   };

@@ -267,11 +267,11 @@ test("agents that ended days ago stand behind one button that opens and folds th
   t.after(page.close);
   page.show([]);
   const button = () => page.action("show-past-agents"), names = () => [...page.body.querySelectorAll('[data-task-section="one-off"] .task-row__title')].map(node => node.textContent);
-  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [[], "Show 1 that ended more than 3 days ago", "false"]);
+  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [[], "Show 1 from more than 3 days ago", "false"]);
   assert.doesNotMatch(page.body.textContent, /No tasks yet/, "there is work, only old");
   const press = async () => { button().click(); await new Promise(setImmediate); };
   await press();
-  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [["Try a font"], "Show fewer", "true"]);
+  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [["Try a font"], "Hide the older ones", "true"]);
   await press();
   assert.deepEqual([names(), button().getAttribute("aria-expanded")], [[], "false"]);
 });
@@ -282,6 +282,9 @@ test("a task whose agent rests since days ago is not among the active ones", asy
     surface: { taskAsked: { of: () => null, subscribe: null, past: number => number === 7, pastAgent: () => false } } });
   t.after(page.close);
   page.show([issue(7, "launched"), issue(8, "launched"), issue(9)]);
+  assert.deepEqual(page.rows().map(([number]) => number), [8, 9]);
+  page.action("show-past-tasks").click();
+  await new Promise(setImmediate);
   assert.deepEqual(page.rows().map(([number]) => number), [8, 9, 7]);
   assert.match(page.filter("active").textContent, /1/);
 });

@@ -139,11 +139,12 @@ test("agents that did not go on are one line for each task, with only the ways o
 });
 
 // project-per-browser-tab FR-052.
-test("what stopped days ago stands behind what waits, and is not active", () => {
+test("what stopped days ago waits behind a button, and is not active", () => {
   const tasks = [task(1, "stopped", { past: true, halted: true }), task(2, "error", { past: true }), task(3, "queued", { position: 1 }), task(4, "error"), task(5, "active"), task(6, "active", { idle: true, past: true })];
   const numbers = view => (view.list ? view.list.rows : view.sections.flatMap(section => section.rows)).map(row => row.number);
   const all = tasksView({ tasks });
-  assert.deepEqual(numbers(all), [4, 5, 3, 6, 2, 1]);
+  assert.deepEqual([numbers(all), all.sections[0].past, all.sections[0].count], [[4, 5, 3], 3, 6]);
+  assert.deepEqual(numbers(tasksView({ tasks, shown: { "past:none": 1 } })), [4, 5, 3, 6, 2, 1]);
   assert.deepEqual(all.filters.map(({ key, count }) => [key, count]).slice(0, 2), [["open", 6], ["active", 2]]);
   assert.deepEqual(numbers(tasksView({ tasks, filter: "active" })), [4, 5]);
   assert.deepEqual(numbers(tasksView({ tasks, query: "task" })), [4, 5, 3, 6, 2, 1], "a search finds them");
