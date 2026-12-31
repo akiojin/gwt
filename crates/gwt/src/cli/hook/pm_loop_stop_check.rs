@@ -468,13 +468,19 @@ pub fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Result<Opt
     Ok(refresh_context)
 }
 
-/// Whether this prompt is a round of supervision that gwt spaces out. `None`
-/// for the notice of a background task, which goes on with what was asked.
-fn is_one_round(input: &str) -> Option<bool> {
+/// Whether this prompt is a round of supervision that gwt spaces out.
+fn is_one_round(input: &str, before: &PmLoopState) -> bool {
     let input = serde_json::from_str::<serde_json::Value>(input).unwrap_or_default();
     let prompt = input["prompt"].as_str().unwrap_or_default();
-    if prompt.trim_start().starts_with("<task-notification>") {
-        return None;
+    if prompt.trim().is_empty() {
+        // Some tools name no text. The first prompt after a wake is the wake.
+        return before.is_one_round && before.last_wake_at.is_some();
+    }
+    // The notice of a background task goes on with what was asked.
+    if prompt.trim_start().starts_with("<task-notification>")
+        && crate::pm_conversation::internal_prompt(prompt)
+    {
+        return before.is_one_round;
     }
     // Claude Code wraps what was pasted. Words behind it are a person's.
     let text = pm_registry::split_provider_paste_envelope(prompt)
@@ -482,7 +488,7 @@ fn is_one_round(input: &str) -> Option<bool> {
         .map_or(prompt, |(pasted, _)| pasted);
     let is_again = |line: &str| line.starts_with(pm_registry::PM_AGAIN_WAKE_INSTRUCTION);
     let mut lines = text.trim().lines();
-    Some(lines.next().is_some_and(is_again) && lines.next().is_none())
+    lines.next().is_some_and(is_again) && lines.next().is_none()
 }
 
 fn handle_user_prompt_submit_at(worktree: &Path, now: &str, input: &str) {
@@ -492,9 +498,8 @@ fn handle_user_prompt_submit_at(worktree: &Path, now: &str, input: &str) {
     let Some(state_path) = pm_registry::pm_loop_state_path_for_pm_worktree(worktree) else {
         return;
     };
-    let is_one_round = is_one_round(input).unwrap_or_else(|| {
-        pm_registry::load_pm_loop_state(&state_path).is_ok_and(|state| state.is_one_round)
-    });
+    let before = pm_registry::load_pm_loop_state(&state_path).unwrap_or_default();
+    let is_one_round = is_one_round(input, &before);
     let _ = pm_registry::save_pm_loop_state(
         &state_path,
         &PmLoopState {
@@ -1429,14 +1434,27 @@ mod tests {
         assert!(stops(&format!("{again} Read the plan too.")));
         let pasted =
             format!("\n\n<pasted_content id=\"c676\">\n{again}\n</pasted_content id=\"c676\">\n");
-        let notice = "<task-notification>\n<status>completed</status>\n</task-notification>";
+        let notice = "<task-notification>\n<task-id>1</task-id>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>";
         assert!(!stops(&format!("{pasted}How is it going?")));
         assert!(stops(&pasted));
         assert!(stops(notice), "it goes on with that round");
         assert!(!stops(&crate::pm_quiet::Reason::Round.instruction()));
         assert!(!stops(notice));
         assert!(stops(&pasted));
+        assert!(!stops(&format!("{notice}\nHow is it going?")));
+        assert!(stops(&pasted));
         assert!(!stops("How is it going?"));
+
+        // A tool that names no text: the wake itself said which round it is.
+        let woken = PmLoopState {
+            last_wake_at: Some("2026-08-08T00:00:00Z".into()),
+            is_one_round: true,
+            ..PmLoopState::default()
+        };
+        let path = pm_registry::pm_loop_state_path_for_pm_worktree(&worktree).unwrap();
+        pm_registry::save_pm_loop_state(&path, &woken).unwrap();
+        assert!(stops(""));
+        assert!(!stops(""), "the next prompt is a person's");
     }
 
     /// FR-012: a stopping PM is turned around into the next cycle while the

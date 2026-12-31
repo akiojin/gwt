@@ -1551,12 +1551,19 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
         .write_snapshot(&super::sample_issue_snapshot(44, "New", &[], "", ""))
         .unwrap();
     assert!(woken(&monitor, "23:01"));
+    let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
+    let is_one_round = || {
+        let state = gwt::pm_registry::load_pm_loop_state(&loop_path);
+        state.expect("loop state").is_one_round
+    };
+    assert!(!is_one_round());
 
     gwt::overall_pm::set_enabled(false).unwrap();
     assert!(
         woken(&monitor, "23:05"),
         "off, it looks on its own after a while"
     );
+    assert!(is_one_round());
     assert!(!woken(&monitor, "23:06"), "and less often after each look");
     assert!(woken(&monitor, "23:07"));
 
