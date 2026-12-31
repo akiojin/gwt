@@ -25,8 +25,10 @@ pub const STILL_SECS: i64 = 30 * 60;
 pub const STILL_MAX_SECS: i64 = 2 * 60 * 60;
 
 /// How long a request to the PM that it was told of is no news, also when it
-/// went away and came back: any sign of life of the agent ends one.
+/// went away and came back: any sign of life of the agent ends one. It counts
+/// from when the request was last there, noted at most every hour.
 const ASKED_SECS: i64 = 4 * 60 * 60;
+const ASKED_NOTED_SECS: i64 = 60 * 60;
 
 /// How many due plans one wake names, and how much of each name.
 const DUE_NAMES: usize = 3;
@@ -64,7 +66,7 @@ struct Seen {
     /// Looks since the last change.
     #[serde(default)]
     still_looks: u32,
-    /// The requests the PM was told of, with the last time.
+    /// The requests the PM was told of, with the time they were last there.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     asked: BTreeMap<String, String>,
     /// The runs of planned work the PM was told of.
@@ -203,6 +205,9 @@ fn observe(
 /// count, a time, or the id an error gives each attempt.
 fn asked(record: &AutonomousIssueRecord) -> Option<String> {
     let reason = &record.steering.as_ref()?.reason;
+    // A review that could not run gives its commit up, and keeps it here.
+    let tried = || Some(&record.review_attempts.as_ref()?.reviewed_sha);
+    let commit = record.reviewed_sha.as_ref().or_else(tried);
     let of_a_word = |c: char| c.is_ascii_alphanumeric() || "-_:.".contains(c);
     let words: String = reason
         .split_inclusive(|c| !of_a_word(c))
@@ -210,7 +215,7 @@ fn asked(record: &AutonomousIssueRecord) -> Option<String> {
         .collect();
     Some(crate::pm_registry::pm_delivery_prompt_sha256(&format!(
         "{}:{:?}:{:?}:{words}",
-        record.issue_number, record.pr_number, record.reviewed_sha
+        record.issue_number, record.pr_number, commit
     )))
 }
 
@@ -303,7 +308,13 @@ impl Tick {
             return Some(Reason::Due(names));
         }
         match &self.observation {
-            Some(observation) => reason(&seen, observation, now),
+            Some(observation) => {
+                let reason = reason(&seen, observation, now);
+                if reason.is_none() {
+                    still_asked(project_root, seen, observation, now);
+                }
+                reason
+            }
             None => Some(Reason::Round),
         }
     }
@@ -339,8 +350,7 @@ impl Tick {
                     _ if seen.snapshot.as_ref() == Some(&observation.snapshot) => seen.still_looks,
                     _ => 0,
                 };
-                seen.asked
-                    .retain(|_, told| seconds_between(told, now).is_some_and(|s| s < ASKED_SECS));
+                seen.asked.retain(|_, told| is_known(told, now));
                 let told = observation.asked.iter().cloned();
                 seen.asked.extend(told.map(|asked| (asked, now.into())));
                 seen.snapshot = Some(observation.snapshot.clone());
@@ -380,8 +390,32 @@ fn seconds_between(before: &str, now: &str) -> Option<i64> {
     Some(now.whole_seconds_since(before))
 }
 
+/// Also where the clock was set back a little since.
+fn is_known(told: &str, now: &str) -> bool {
+    seconds_between(told, now).is_some_and(|since| since.abs() < ASKED_SECS)
+}
+
+/// Note that the requests the PM was told of are there, so that one that comes
+/// and goes between two looks stays known.
+fn still_asked(project_root: &Path, mut seen: Seen, observation: &Observation, now: &str) {
+    let mut is_old = false;
+    for asked in &observation.asked {
+        if let Some(told) = seen.asked.get_mut(asked) {
+            if seconds_between(told, now).is_none_or(|since| since.abs() >= ASKED_NOTED_SECS) {
+                *told = now.to_owned();
+                is_old = true;
+            }
+        }
+    }
+    if is_old {
+        if let Err(error) = save(project_root, &seen) {
+            tracing::warn!(%error, "what the PM was asked could not be noted");
+        }
+    }
+}
+
 fn reason(seen: &Seen, observation: &Observation, now: &str) -> Option<Reason> {
-    let new = |asked: &String| !seen.asked.contains_key(asked);
+    let new = |asked: &String| !seen.asked.get(asked).is_some_and(|told| is_known(told, now));
     if seen.snapshot.as_deref() != Some(&observation.snapshot) || observation.asked.iter().any(new)
     {
         return Some(Reason::Round);
@@ -406,8 +440,14 @@ pub fn missed(project_root: &Path) {
         return;
     }
     let mut seen = load(project_root);
-    for run in std::mem::take(&mut seen.telling) {
-        seen.told.remove(&run);
+    let due = std::mem::take(&mut seen.telling);
+    for run in &due {
+        seen.told.remove(run);
+    }
+    // What was asked at that wake was not heard either.
+    if due.is_empty() {
+        let woken_at = seen.woken_at.clone();
+        seen.asked.retain(|_, told| Some(&*told) != woken_at.as_ref());
     }
     seen.snapshot = None;
     if let Err(error) = save(project_root, &seen) {
@@ -562,7 +602,7 @@ mod tests {
         let still = looks("still", &|_| quiet.clone());
         assert_eq!(looks("stands", &|_| first.clone()), still);
         // One that keeps coming and going is one news.
-        for every in [1, 5, 40] {
+        for every in [1, 5, 10, 14, 21, 32, 40, 59] {
             let comes_and_goes = |minute| [&quiet, &first][(minute / every) as usize % 2].clone();
             let looks = looks(&format!("every {every}"), &comes_and_goes);
             assert_eq!(looks, still + 1, "every {every} minutes");
@@ -608,11 +648,51 @@ mod tests {
             (1, "b", ""),
             (2, "a", "Fixed 3 of 3 times")
         ])));
+        // Nor was the PM told of what is gone by the time it is woken again.
+        missed(&project);
+        assert!(wakes(&asks(&[(1, "b", ""), (2, "a", "")])));
+        assert!(wakes(&asks(&[
+            (1, "b", ""),
+            (2, "a", "Fixed 3 of 3 times")
+        ])));
+        // A clock that is set back a little makes no news, and one that is set
+        // back a day hides none.
+        let known = asks(&[(1, "b", ""), (2, "a", "Fixed 3 of 3 times")]);
+        assert_eq!(known.reason(&project, &at(0)), None);
+        let yesterday = known.reason(&project, "2026-12-30T00:00:00Z");
+        assert_eq!(yesterday, Some(Reason::Round));
         // Told again while it stands, it is remembered; gone for four hours, it is not.
         assert!(!load(&project).asked.is_empty());
         look(&project, &quiet, &at(5 * 60));
         assert!(load(&project).asked.is_empty());
         assert_eq!(look(&project, &first, &at(5 * 60 + 1)), Some(Reason::Round));
+    }
+
+    /// FR-026: a review that cannot run gives its commit up, and asks the PM.
+    /// The same trouble with the next commit is another request.
+    #[test]
+    fn a_review_that_cannot_run_on_the_next_commit_is_another_request() {
+        let root = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(root.path().join("home"));
+        let given_up = |sha: &str| {
+            let record = serde_json::from_value(serde_json::json!({
+                "issue_number": 1, "phase": "reviewing", "pr_number": 70, "reviewed_sha": sha,
+                "review_attempts": {"reviewed_sha": sha, "count": 2, "last_error": "",
+                    "last_failed_at": "", "not_before": ""}
+            }));
+            let prefs = crate::SchedulerPrefs {
+                autonomous_records: vec![record.unwrap()],
+                ..Default::default()
+            };
+            let mut monitor = SchedulerState::with_prefs(Default::default(), prefs);
+            monitor.record_review_failure(1, "it did not start", "2026-12-31T00:00:00Z");
+            let none = Default::default();
+            observe(root.path(), &monitor, &[], &none, Default::default()).asked
+        };
+        let first = given_up("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1");
+        assert_eq!(first.len(), 1, "it asks");
+        assert_eq!(given_up("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"), first);
+        assert_ne!(given_up("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"), first);
     }
 
     #[test]
