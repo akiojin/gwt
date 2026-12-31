@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { accountPools, accountRows, environmentRows, providerRows, usagePoolAccountId } from "../execution-environments.js";
+import { accountPools, accountRows, environmentRows, providerRows, toolRows, toolVersion, usagePoolAccountId, accountColumn, addChoices, connectionRows, moveRequest } from "../execution-environments.js";
+import { NO_SUPPORTED_AGENTS, agentVersionsListed, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "../supported-agents.js";
 
 // Issue #7648 (SPEC #7007 T-030): rows of the Execution environments screen
 // are derived from the provider usage snapshot and the tool catalog.
@@ -37,6 +38,7 @@ const PROVIDERS = [
   descriptor("openclaw", "OpenClaw", "OW", "none", "openclaw"),
   descriptor("hermes", "Hermes Agent", "HA", "none", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "none", "gh"),
+  descriptor("muse_code", "Muse Code", "MC", "none", "muse"),
 ];
 const agents = [
   { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },
@@ -259,4 +261,388 @@ test("a new provider is listed without display changes", () => {
     accounts: [{ provider: "test_dummy", state: { kind: "ok" }, limit_reached: false, windows: [] }] });
   assert.equal(row.name, "Test Dummy");
   assert.equal(row.poolAccountId, "dummy");
+});
+
+const pooled = () => {
+  const account = (id, tool, name, service_name) => ({ id, tool, name, service_name, tool_name: name.replace(/ \d$/, ""), sign_in: "signed_in" });
+  const environment = (id, account_id, via_tool, kind = "set") => ({ id, name: id, kind, account_id, account_name: account_id, via_tool, via_tool_name: via_tool, tool_installed: true });
+  const view = {
+    accounts: [account("claude", "claude", "Claude Code 1", "Claude"), account("claude-2", "claude", "Claude Code 2", "Claude"), account("codex", "codex", "Codex 1", "ChatGPT")],
+    environments: [environment("claude", "claude", "claude"), environment("codex", "codex", "codex"), environment("codex:hermes", "codex", "hermes", "via")],
+    pm: { entries: ["codex", "claude"].map(environment_id => ({ environment_id })) },
+    pool_providers: [{ tool: "claude", tool_name: "Claude Code", service_name: "Claude" }],
+  };
+  return { view, rows: connectionRows(view, accountPools(view, []), environmentRows(view, { accounts: [] }, null)) };
+};
+
+test("each sign-in and each other tool on its plan has its own details", () => {
+  const { rows } = pooled();
+  assert.deepEqual(rows.map(row => [row.id, row.name, row.connection, row.listed]), [
+    ["codex", "codex", "ChatGPT sign-in", true],
+    ["claude", "Claude Code 1", "Claude sign-in", true],
+    ["claude-2", "Claude Code 2", "Claude sign-in", true],
+    ["codex:hermes", "codex:hermes", "ChatGPT plan, set up in hermes", false],
+  ]);
+});
+
+// tools-and-accounts FR-020 and FR-021
+const inOrder = (extra = {}) => {
+  const { view } = pooled();
+  const server = {
+    id: "model-server-1", name: "192.168.0.20:1234", address: "http://192.168.0.20:1234", model: "qwen3-coder", key_end: "9c1d",
+    tools: [{ tool: "claude", name: "Claude Code", installed: true }], not_ready: null,
+  };
+  const key = { id: "claude-3", tool: "claude", name: "API key", tool_name: "Claude Code", service_name: "Claude", sign_in: "signed_in", key_end: "4f2a" };
+  const whole = {
+    ...view, accounts: [...view.accounts, key], model_servers: [server],
+    account_order: ["claude", "codex", "claude-2", "claude-3", "model-server-1"], accounts_off: [], ...extra,
+  };
+  return { whole, column: accountColumn(whole, connectionRows(whole, accountPools(whole, []), environmentRows(whole, { accounts: [] }, null))) };
+};
+
+test("every account is one row in the order of use, whatever its tool or its maker", () => {
+  const { column } = inOrder();
+  assert.deepEqual(column.map(row => [row.place, row.id, row.maker, row.product, row.name, row.tools.map(tool => tool.id)]), [
+    [1, "claude", "Anthropic", "Claude", "Claude Code 1", ["claude"]],
+    [2, "codex", "OpenAI", "ChatGPT", "Codex 1", ["codex", "hermes"]],
+    [3, "claude-2", "Anthropic", "Claude", "Claude Code 2", ["claude"]],
+    [4, "claude-3", "Anthropic", "API", "API key ••••4f2a", ["claude"]],
+    [5, "model-server-1", "", "Local model", "192.168.0.20:1234", ["claude"]],
+  ]);
+  assert.equal(column.at(-1).detail, "qwen3-coder · API key ••••9c1d");
+  assert.deepEqual(column.map(row => [row.canMoveUp, row.canMoveDown]), [[false, true], [true, true], [true, true], [true, true], [true, false]]);
+  assert.deepEqual(accountColumn(null, []), [], "nothing is shown before the backend answers");
+});
+
+// launch-resolver FR-038: the order is the Project Manager's
+test("only the accounts the Project Manager uses are numbered", () => {
+  const numbers = extra => inOrder(extra).column.map(row => [row.place, row.number]);
+  assert.deepEqual(numbers({ pm_tools: ["claude"] }), [[1, 1], [2, null], [3, 2], [4, 3], [5, null]]);
+  assert.deepEqual(numbers({ pm_tools: ["claude", "codex"] }).map(([, number]) => number), [1, 2, 3, 4, null]);
+});
+
+// tools-and-accounts FR-043
+test("two sign-ins that look the same are told apart", () => {
+  const { whole } = inOrder();
+  const details = extra => {
+    const accounts = whole.accounts.map(account => account.key_end ? account : { ...account, email: "dev@example.com", ...extra[account.id] });
+    return inOrder({ accounts }).column.slice(0, 3).map(row => [row.title, row.detail]);
+  };
+  assert.deepEqual(details({}), [["Claude dev@example.com", "Claude Code 1"], ["ChatGPT dev@example.com", ""], ["Claude dev@example.com", "Claude Code 2"]]);
+  assert.deepEqual(details({ claude: { given_name: "Night" } })[0], ["Claude Night", "dev@example.com"]);
+  assert.deepEqual(details({ claude: { email: "team@example.com" } }).map(([, detail]) => detail), ["", "", ""]);
+});
+
+// tools-and-accounts FR-034, FR-042 to FR-044
+test("a key of another company is a row of that company, used like the other accounts", () => {
+  const { whole } = inOrder();
+  const company = { id: "zai", name: "Z.ai", product: "GLM", tools: [] };
+  const key = { id: "model-server-2", name: "Z.ai …77aa", address: "", company, key_end: "77aa", model: "glm-5.4", tools: [{ tool: "claude", name: "Claude Code", installed: true }] };
+  const rowOf = server => inOrder({ model_servers: [...whole.model_servers, server], account_order: [...whole.account_order, server.id] }).column.at(-1);
+  const row = rowOf(key);
+  assert.deepEqual([row.maker, row.product, row.name, row.detail, row.title, row.state.label], ["Z.ai", "GLM", "API key ••••77aa", "glm-5.4", "GLM API key ••••77aa", "Used only when you choose it"], "gwt knows the strength of none of its models");
+  const usage = [{ poolAccountId: key.id, status: { kind: "ok" }, limitReached: true }];
+  const automatic = { ...key, starts_with: ["glm-5.3"] };
+  const read = accountColumn({ ...whole, model_servers: [automatic], account_order: [key.id] }, [], usage)[0];
+  assert.deepEqual([read.detail, read.state.label, read.usage], ["glm-5.3", "Limit reached", usage[0]]);
+  const waiting = accountColumn({ ...whole, model_servers: [automatic], account_order: [key.id], accounts_off: [key.id] }, [])[0];
+  assert.equal(waiting.on, false, "a key from an earlier gwt waits for the switch");
+  const named = rowOf({ ...key, given_name: "Night", company: { ...company, name: "DeepSeek", product: "DeepSeek" }, not_ready: "Choose a model." });
+  assert.deepEqual([named.maker, named.title, named.detail, named.state.label], ["", "DeepSeek Night", "API key ••••77aa · glm-5.4", "Choose a model."]);
+  const choices = addChoices({ pool_providers: [], other_companies: [{ ...company, tools: key.tools }] });
+  assert.deepEqual(choices.map(item => [item.id, item.maker, item.product, item.toolName, item.ways.map(way => way.kind)]),
+    [["company:zai", "Z.ai", "GLM", "Claude Code", ["company"]], ["local", "", "Local model", "", ["local"]]]);
+});
+
+test("an account goes by its mail address, or by the name the person gave it", () => {
+  const { whole } = inOrder();
+  const accounts = whole.accounts.map(account => account.id === "claude" ? { ...account, email: "one@example.test" }
+    : account.id === "claude-2" ? { ...account, email: "two@example.test", given_name: "Night work" } : account);
+  const { column } = inOrder({ accounts });
+  assert.deepEqual([column[0], column[2]].map(row => [row.name, row.detail]), [["one@example.test", ""], ["Night work", "two@example.test"]]);
+  assert.deepEqual(column.map(row => row.title), ["Claude one@example.test", "Codex 1", "Claude Night work", "API key ••••4f2a", "Local model 192.168.0.20:1234"]);
+});
+
+// tools-and-accounts FR-036.
+test("an account's own page has the tasks that use it, and names the account they go on with", async () => {
+  const { parseHTML } = await import("linkedom");
+  const { document, window } = parseHTML("<main></main>");
+  Object.assign(globalThis, { document, window, requestAnimationFrame: run => setImmediate(run), cancelAnimationFrame: () => {} });
+  const { createExecutionEnvironments } = await import("../execution-environments.js");
+  const { createUiStateStore } = await import("../ui-state-store.js");
+  const definitionsModel = createUiStateStore({ view: null, look: null, refusal: null });
+  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const store = value => ({ read: () => value, subscribe: () => () => {} });
+  const sent = [];
+  const screen = createExecutionEnvironments({
+    document, definitionsModel, usageModel: store({ providers: PROVIDERS, accounts: [] }), getAccountUsage: () => ({}), send: message => { sent.push(message); },
+    taskUrl: (key, issue) => `/p/${key}?issue=${issue}`, scheduleFrame: run => run(),
+  });
+  const session = (id, account, next) => ({ id, title: `Task of ${id}`, is_pm: false, execution_account: { account_id: account }, account_switches: [], issue_number: 7, project_key: "0123456789abcdef", ...(next && { other_account_ids: [next] }) });
+  definitionsModel.update(state => ({ ...state, view: { ...pooled().view, active_sessions: [session("one", "claude", "claude-2"), session("two", "codex", null)] } }));
+  document.querySelector("main").append(screen.element);
+  screen.open("detail", "claude");
+  await settle();
+  const rows = [...screen.element.querySelectorAll("[data-account-session]")];
+  assert.deepEqual(rows.map(row => row.dataset.accountSession), ["one"], "only the tasks of this account");
+  assert.equal(rows[0].querySelector("a").getAttribute("href"), "/p/0123456789abcdef?issue=7");
+  const button = rows[0].querySelector("button");
+  assert.match(button.textContent, /^Go on with .*Claude Code 2/);
+  button.click();
+  assert.deepEqual(sent.at(-1), { kind: "resume_next_pool_account", id: "one", account_id: "claude-2" });
+  screen.open("detail", "codex");
+  await settle();
+  assert.match(screen.element.querySelector('[data-account-session="two"]').textContent, /No other account of this tool is signed in\./);
+});
+
+// runtime-environment-model FR-042.
+test("where tasks run is chosen on the project, and what an account kept from before can only be cleared", async () => {
+  const { parseHTML } = await import("linkedom");
+  const { document, window } = parseHTML("<main></main>");
+  Object.assign(globalThis, { document, window, requestAnimationFrame: run => setImmediate(run), cancelAnimationFrame: () => {} });
+  const { renderProjectExecutionEnvironments } = await import("../project-execution-environments.js");
+  const { createExecutionEnvironments } = await import("../execution-environments.js");
+  const { createUiStateStore } = await import("../ui-state-store.js");
+  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const main = document.querySelector("main");
+  const sent = [];
+  const { view } = pooled();
+  const show = async project => {
+    renderProjectExecutionEnvironments(main, { send: message => sent.push(message), view: { ...view, project: { project_root: "/w", same: true, accounts: ["claude"], ...project } } });
+    await settle();
+    return main.querySelector('select[aria-label="Runs on"]');
+  };
+  const entries = [{ environment_id: "claude", tool: "claude", tool_name: "Claude Code", name: "Claude Code 1" }];
+  assert.equal((await show({ entries, runs_on: "Docker" })).disabled, true, "nothing to run in");
+  assert.match(main.querySelector("[data-runs-on-note]").textContent, /no Docker setup/);
+  const place = await show({ entries, docker_services: ["app"], runs_on: "Host" });
+  assert.deepEqual([place.disabled, place.value], [false, "Host"]);
+  assert.equal(main.querySelector('[aria-label="Docker"]'), null, "its services wait until it runs there");
+  // linkedom only reads the value of a select.
+  Object.defineProperty(place, "value", { value: "Docker", configurable: true });
+  place.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.deepEqual(sent.at(-1), { kind: "set_project_runs_on", target: "Docker" });
+  delete place.value;
+  await show({ entries, docker_services: ["app"], runs_on: "Docker" });
+  assert.ok(main.querySelector('[aria-label="Docker service for Claude Code 1"]'));
+  assert.equal((await show({ entries, docker_services: ["app"] })).value, "", "its accounts differ");
+
+  const environments = view.environments.map(item => item.id === "claude" ? { ...item, runtime: { model: null, skip_permissions: false, fast_mode: false, runtime_target: "Docker" } } : item);
+  const store = value => ({ read: () => value, subscribe: () => () => {} });
+  const screen = createExecutionEnvironments({
+    document, definitionsModel: createUiStateStore({ view: { ...view, environments }, look: null, refusal: null }), usageModel: store({ providers: PROVIDERS, accounts: [] }),
+    getAccountUsage: () => ({}), send: message => { sent.push(message); }, scheduleFrame: run => run(),
+  });
+  main.replaceChildren(screen.element);
+  screen.open("detail", "claude");
+  await settle();
+  assert.equal(screen.element.querySelector("[data-plan-page]").getAttribute("href"), "https://claude.ai/settings/usage");
+  const earlier = screen.element.querySelector("[data-runs-on-earlier]");
+  assert.match(earlier.textContent, /runs on Docker/);
+  earlier.nextElementSibling.click();
+  assert.equal(sent.at(-1).kind, "update_execution_environment");
+  assert.equal(sent.at(-1).runtime.runtime_target ?? null, null);
+});
+
+test("the last account that can start work by itself stays on", () => {
+  const { column } = inOrder({ accounts_off: ["codex", "claude-2", "claude-3"] });
+  assert.deepEqual(column.map(row => [row.on, row.onlyOne]), [[true, true], [false, false], [false, false], [false, false], [true, false]],
+    "a local model is used only when it is chosen, so it does not count");
+});
+
+// tools-and-accounts FR-008
+test("a key gwt found is off until it is turned on, and says which key it is", () => {
+  const row = extra => inOrder({ accounts_found_on_a_key: { codex: "9f3e" }, ...extra }).column.find(item => item.id === "codex");
+  const read = extra => [row(extra).on, row(extra).title, row(extra).detail, row(extra).note];
+  assert.deepEqual(read({ accounts_off: ["codex"] }), [false, "Codex API key ••••9f3e", "", ""]);
+  assert.deepEqual(read(), [true, "Codex API key ••••9f3e", "", ""]);
+  assert.equal(row({ accounts_found_on_a_key: { codex: "" } }).name, "Codex 1", "its key cannot be read");
+  assert.match(row({ accounts_only_new_work_takes: ["codex"] }).note, /^Tasks start here only when nothing else has room/);
+  assert.equal(row({ accounts_only_new_work_takes: ["codex"] }).detail, "Tasks use it only when nothing else has room");
+  assert.deepEqual(inOrder({ accounts_found_on_a_key: { codex: "" }, accounts_off: ["codex", "claude-2", "claude-3"] }).column[0].onlyOne, true);
+});
+
+// tools-and-accounts FR-051
+test("a sign-in that gwt only found says so until it is turned on", () => {
+  const detail = extra => inOrder({ accounts_found: ["codex"], ...extra }).column.filter(row => row.id === "codex").map(row => [row.on, row.detail])[0];
+  assert.deepEqual(detail({ accounts_off: ["codex"] }), [false, "Signed in outside gwt, so gwt uses it only after you turn it on"]);
+  assert.deepEqual(detail(), [true, ""]);
+});
+
+test("a move sends the whole order", () => {
+  const { column } = inOrder();
+  assert.deepEqual(moveRequest(column, "claude-2", 0), { kind: "set_account_order", account_ids: ["claude-2", "claude", "codex", "claude-3", "model-server-1"] });
+  assert.deepEqual(moveRequest(column, "claude", 4).account_ids, ["codex", "claude-2", "claude-3", "model-server-1", "claude"]);
+  for (const [id, to] of [["claude", 0], ["claude", -1], ["claude", 5], ["gone", 1]]) assert.equal(moveRequest(column, id, to), null);
+});
+
+test("adding offers each maker with its ways, and a local model last", () => {
+  const { view } = pooled();
+  const pool_providers = [
+    { ...view.pool_providers[0], api_key: { service: "Anthropic" } },
+    { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" },
+    { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", blocked_reason: "Install it first." },
+  ];
+  assert.deepEqual(addChoices({ ...view, pool_providers }).map(item => [item.maker, item.product, item.ways.map(way => way.kind), item.blockedReason]), [
+    ["Anthropic", "Claude", ["sign_in", "api_key"], null],
+    ["", "GitHub Copilot", ["token"], null],
+    ["", "Google", ["sign_in"], "Install it first."],
+    ["", "Local model", ["local"], null],
+  ]);
+  assert.deepEqual(addChoices(null), []);
+});
+
+test("a tool gwt's hooks do not reach says so where it is chosen and where it is shown", () => {
+  const { view } = pooled();
+  assert.ok(addChoices(view).every(choice => !choice.note));
+  const id = view.environments[0].via_tool;
+  const marked = { ...view, tools_without_hooks: [id] };
+  const notes = addChoices(marked).filter(tool => tool.note).map(tool => tool.id);
+  assert.ok(notes.every(tool => tool === id));
+  const rows = connectionRows(marked, accountPools(marked, []), environmentRows(marked, { accounts: [] }, null));
+  assert.deepEqual([...new Set(rows.filter(row => row.hookNote).map(row => row.tool))], [id]);
+  assert.match(rows.find(row => row.hookNote).hookNote, /cannot stop a forbidden command/);
+});
+
+// tools-and-accounts FR-028: one row per tool, its name and its buttons only.
+const plan = { command: "npm install -g opencode-ai", source: "npm", may_edit_shell_startup: false };
+const catalog = {
+  autoUpdate: false, maintenanceByAgent: {},
+  agents: [
+    { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", available_version: "2.1.3", up_to_date: true, update_available: false },
+    { id: "codex", name: "Codex", installed: true, installed_version: "0.164.0", available_version: "0.165.0", up_to_date: false, update_available: true },
+    { id: "opencode", name: "OpenCode", installed: false, install: plan },
+    { id: "gh", name: "GitHub Copilot", installed: false, install: plan, needs_node: true },
+    { id: "other", name: "Other CLI", installed: false },
+  ],
+};
+const used = [{ id: "claude", title: "me@example.test", name: null, state: { kind: "available", label: "" }, tools: [{ id: "claude" }] }];
+const canAdd = [{ id: "claude", tool: "claude" }, { id: "codex", tool: "codex" }];
+const kinds = row => row.actions.map(action => action.kind);
+const tool = (rows, id) => rows.find(row => row.id === id);
+
+test("a tool's row holds its name and what can be done with it", () => {
+  const rows = toolRows(catalog, used, canAdd);
+  assert.deepEqual(rows.map(row => [row.name, row.accounts?.label ?? null, row.actions.map(action => action.label)]), [
+    ["Claude Code", "1 account", ["Add account"]],
+    ["Codex", null, ["Update", "Add account"]],
+    ["OpenCode", null, ["Install"]],
+    ["GitHub Copilot", null, ["Install"]],
+    ["Other CLI", null, ["How to install"]],
+  ]);
+  assert.ok(rows.every(row => !row.help && !row.command && !row.error && !row.detail), "nothing else until a press");
+  assert.deepEqual(tool(toolRows(catalog, used, canAdd, { accounts: "claude" }), "claude").accounts.names.map(item => item.title), ["me@example.test"]);
+});
+
+test("installing says what it does first, and offers no command that would fail", () => {
+  const open = toolRows(catalog, used, canAdd, { plan: "opencode" });
+  assert.deepEqual(kinds(tool(open, "opencode")), ["cancelPlan", "install"]);
+  assert.equal(tool(open, "opencode").command, plan.command);
+  assert.match(tool(open, "opencode").help, /It comes from npm\./);
+  const node = tool(toolRows(catalog, used, canAdd, { plan: "gh" }), "gh");
+  assert.deepEqual(kinds(node), ["cancelPlan"]);
+  assert.match(node.help, /needs Node\.js/);
+  assert.equal(node.command, undefined);
+  const byHand = tool(toolRows(catalog, used, canAdd, { plan: "other" }), "other");
+  assert.deepEqual(kinds(byHand), ["cancelPlan"]);
+  assert.match(byHand.help, /Install it yourself\./);
+});
+
+test("FR-039: a tool follows the choice for all tools until it has its own", () => {
+  const agents = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, auto_update: false }
+    : agent.id === "claude" ? { ...agent, auto_update_refusal: "Claude Code updates itself." } : agent);
+  const of = (id, extra = {}) => tool(toolRows({ ...catalog, agents, ...extra }, used, canAdd), id).autoUpdate;
+  assert.deepEqual(of("codex", { autoUpdate: true }), { own: false, on: false, refusal: null });
+  assert.deepEqual(of("opencode", { autoUpdate: true }), { own: null, on: true, refusal: null });
+  assert.deepEqual(of("opencode", { autoUpdate: true, autoUpdateDraft: false }), { own: null, on: false, refusal: null });
+  assert.equal(of("claude").refusal, "Claude Code updates itself.");
+  // A press shows before the answer, also when it takes the choice away.
+  assert.equal(of("codex", { autoUpdate: true, toolAutoUpdateDrafts: { codex: null } }).own, null);
+  assert.equal(of("codex", { toolAutoUpdateDrafts: { codex: true } }).own, true);
+});
+
+test("FR-040: a kept version is shown, and an update of it is only said", () => {
+  const agents = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, kept_version: "0.164.0" }
+    : agent.id === "claude" ? { ...agent, keep_refusal: "No way back." } : agent);
+  const of = (id, extra = {}) => tool(toolRows({ ...catalog, agents, ...extra }, used, canAdd), id);
+  assert.equal(of("codex").keep.kept, "0.164.0");
+  assert.equal(of("codex").keep.lost, false);
+  assert.equal(of("codex").updateAvailable, true);
+  assert.deepEqual(kinds(of("codex")), ["addAccount"], "no Update while it is kept");
+  assert.equal(of("claude").keep.refusal, "No way back.");
+  assert.equal(of("claude").keep.kept, null);
+  const gone = catalog.agents.map(agent => agent.id === "codex" ? { ...agent, kept_version: "0.150.0" } : agent);
+  assert.equal(tool(toolRows({ ...catalog, agents: gone }, used, canAdd), "codex").keep.lost, true);
+  assert.equal(of("codex", { maintenanceByAgent: { codex: { pending: true, keep: true } } }).busy, "Changing the version");
+});
+
+test("FR-040: the versions to choose from are asked for, and old once one is kept", () => {
+  let state = { ...NO_SUPPORTED_AGENTS };
+  const sent = [];
+  const model = { update: change => { state = change(state); }, read: () => state };
+  const agents = createSupportedAgents({ send: message => sent.push(message), model });
+  const read = () => toolRows({ ...state, agents: catalog.agents }, used, canAdd).find(row => row.id === "codex").keep;
+  agents.send({ kind: "list_agent_versions", agent_id: "codex" });
+  assert.equal(read().reading, true);
+  model.update(current => agentVersionsListed(current, { agent_id: "codex", versions: [{ version: "0.163.0", published: "" }] }));
+  assert.deepEqual([read().reading, read().choices.length], [false, 1]);
+  agents.send({ kind: "keep_agent_version", agent_id: "codex", version: "0.163.0" });
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: true, message: "" }));
+  assert.equal(toolRows({ ...state, agents: catalog.agents }, used, canAdd).find(row => row.id === "codex").busy, "Changing the version");
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: false, success: false, message: "No." }));
+  assert.equal(read().choices.length, 1, "a failure leaves the choice");
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: false, success: true, message: "" }));
+  assert.equal(read().choices, null);
+  agents.send({ kind: "list_agent_versions", agent_id: "codex" });
+  model.update(current => supportedAgentsListed(current, { agents: catalog.agents }));
+  assert.equal(read().reading, false, "an answer lost with the connection does not wait forever");
+  assert.equal(sent.length, 3);
+});
+
+test("FR-041: two copies are not updated, and the switch says what it does", () => {
+  const copies = [{ path: "/usr/local/bin/codex", version: "codex-cli 0.164.0", by: "npm", official: false }, { path: "/home/me/.local/bin/codex", official: true }];
+  const agents = shown => catalog.agents.map(agent => agent.id === "codex" ? { ...agent, copies: shown } : agent);
+  const of = (shown, extra = {}) => tool(toolRows({ ...catalog, agents: agents(shown), ...extra }, used, canAdd), "codex");
+  assert.ok(kinds(of(copies.slice(0, 1))).includes("update"), "one goes on as it is");
+  assert.equal(of(copies.slice(0, 1)).copies.updates, true);
+  assert.ok(!kinds(of(copies)).includes("update"));
+  assert.deepEqual(of(copies).copies.items.map(item => [item.version, item.way]), [["0.164.0", "npm"], ["does not run", "its maker's installer"]]);
+  assert.equal(of([]).copies, null);
+
+  let state = { ...NO_SUPPORTED_AGENTS };
+  const sent = [];
+  const model = { update: change => { state = change(state); }, read: () => state };
+  createSupportedAgents({ send: message => sent.push(message), model }).send({ kind: "use_official_agent", agent_id: "codex" });
+  model.update(current => supportedAgentMaintained(current, { agent_id: "codex", pending: true, message: "" }));
+  assert.equal(of(copies, { maintenanceByAgent: state.maintenanceByAgent }).busy, "Switching to the official one");
+  assert.deepEqual(sent, [{ kind: "use_official_agent", agent_id: "codex" }]);
+});
+
+test("what is left to do after an install, and what gwt could not repair, are said on the tool's row", () => {
+  const maintenanceByAgent = { codex: { pending: false, success: true, message: "Installed Codex.\nAdd it to your terminal's PATH." } };
+  const problems = { claude: "gwt cannot follow this tool in this project.", codex: "Later.", opencode: "Not installed, so nothing to follow." };
+  const rows = toolRows({ ...catalog, maintenanceByAgent }, used, canAdd, {}, { problems });
+  assert.match(tool(rows, "codex").help, /terminal's PATH/);
+  assert.equal(tool(rows, "claude").error, problems.claude);
+  assert.equal(tool(rows, "opencode").error, "");
+  const failed = toolRows({ ...catalog, maintenanceByAgent: { claude: { pending: false, success: false, message: "In use." } } }, used, canAdd, {}, { problems });
+  assert.equal(tool(failed, "claude").error, "In use.", "the answer to what was just pressed comes first");
+});
+
+test("Issue #5594: a version is shown without the name and the build beside it", () => {
+  const shown = { "2.1.301 (Claude Code)": "2.1.301", "codex-cli 0.162.1": "0.162.1", "grok 1.0.46 (2765805b9442) [stable]": "1.0.46",
+    "OpenClaw 2026.3.23-2 (7ffe7e4)": "2026.3.23-2", "Unknown (version unavailable)": null, "v1.2.3+build.5": "1.2.3" };
+  for (const [raw, version] of Object.entries(shown)) assert.equal(toolVersion(raw), version, raw);
+  assert.equal(toolVersion(null), null);
+});
+
+test("one tool is installed at a time and a failure stays on its row", () => {
+  const pending = toolRows({ ...catalog, maintenanceByAgent: { opencode: { pending: true, message: "" } } }, used, canAdd, { plan: "opencode" });
+  assert.equal(tool(pending, "opencode").busy, "Installing");
+  assert.equal(tool(pending, "codex").actions.find(action => action.kind === "update").disabled, true);
+  assert.equal(tool(pending, "codex").actions.find(action => action.kind === "addAccount").disabled, false, "adding an account does not wait");
+  const failed = toolRows({ ...catalog, maintenanceByAgent: { opencode: { pending: false, success: false, message: "Registry unavailable." } } }, used, canAdd);
+  assert.deepEqual(failed.filter(row => row.error).map(row => row.id), ["opencode"]);
+  assert.equal(tool(failed, "opencode").actions[0].label, "Try again");
+  assert.equal(tool(failed, "opencode").command, plan.command);
 });

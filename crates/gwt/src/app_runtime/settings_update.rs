@@ -27,8 +27,8 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    save_ui_trace_to_log_dir, AppRuntime, BackendEvent, ClientId, OutboundEvent, UiTracePayload,
-    UserEvent,
+    save_ui_trace_to_log_dir, AppRuntime, BackendEvent, ClientId, OutboundEvent, ProjectContext,
+    UiTracePayload, UserEvent,
 };
 
 fn restart_impact_lease_ids(
@@ -166,7 +166,7 @@ fn open_url_with_os_default(url: &str) -> Result<(), std::io::Error> {
     let child = gwt_core::process::hidden_command(program)
         .args(&args)
         .spawn()?;
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-open-url", move || {
         let mut child = child;
         let _ = child.wait();
     });
@@ -195,7 +195,7 @@ fn open_path_with_os_default(path: &str) -> Result<(), std::io::Error> {
         cmd.arg(path);
         cmd.spawn()?
     };
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-open-path", move || {
         let mut child = child;
         let _ = child.wait();
     });
@@ -269,7 +269,7 @@ impl AppRuntime {
             let client_id_owned = client_id.clone();
             let id_owned = id.clone();
             let focus_version_owned = focus_version.clone();
-            self.blocking_tasks.spawn(move || {
+            self.blocking_tasks.spawn_reading(move || {
                 let manager = gwt_core::update::UpdateManager::new();
                 let event = match focus_version_owned.as_deref() {
                     Some(version) => match manager.fetch_release_notes_entry(version) {
@@ -323,7 +323,7 @@ impl AppRuntime {
         let request = std::sync::Arc::new(());
         self.pending_update_version_resolutions
             .insert((client_id.clone(), version.clone()), request.clone());
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let manager = gwt_core::update::UpdateManager::new();
             let current_exe = std::env::current_exe().ok();
             let result = manager.resolve_state_for_version(&version, current_exe.as_deref());
@@ -437,7 +437,7 @@ impl AppRuntime {
         client_id: ClientId,
         project_root: String,
     ) -> Vec<OutboundEvent> {
-        let event = self.project_board_config_event(&project_root, None);
+        let event = project_board_config_event(Path::new(&project_root), None);
         vec![OutboundEvent::reply(client_id, event)]
     }
 
@@ -454,10 +454,16 @@ impl AppRuntime {
         tenant: Option<String>,
     ) -> Vec<OutboundEvent> {
         let path = std::path::Path::new(&project_root);
+        if let Some(Err(error)) = provider
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty() && raw.trim() != "inherit")
+            .map(gwt::system_settings::validate_board_provider)
+        {
+            let event = project_board_config_event(path, Some(error.to_string()));
+            return vec![OutboundEvent::reply(client_id, event)];
+        }
         let provider_arg = provider.map(|raw| match raw.trim().to_ascii_lowercase().as_str() {
             "local" => Some(gwt_config::BoardProviderKind::Local),
-            "slack" => Some(gwt_config::BoardProviderKind::Slack),
-            "teams" => Some(gwt_config::BoardProviderKind::Teams),
             // "" / "inherit" / unknown → clear the override (inherit global).
             _ => None,
         });
@@ -472,32 +478,8 @@ impl AppRuntime {
                 "Failed to save project Board configuration: {error}"
             )),
         };
-        let event = self.project_board_config_event(&project_root, message);
+        let event = project_board_config_event(path, message);
         vec![OutboundEvent::reply(client_id, event)]
-    }
-
-    /// Build a [`BackendEvent::ProjectBoardConfig`] from a repo's `board.toml`
-    /// override and its resolved routing.
-    fn project_board_config_event(
-        &self,
-        project_root: &str,
-        message: Option<String>,
-    ) -> BackendEvent {
-        let path = std::path::Path::new(project_root);
-        let work_dir = gwt_core::paths::gwt_repo_local_work_dir(path);
-        let project = gwt_config::ProjectBoardConfig::load_from_work_dir(&work_dir);
-        let routing = gwt::board_provider::routing_for(path);
-        BackendEvent::ProjectBoardConfig {
-            project_root: project_root.to_string(),
-            provider: project.provider.map(|kind| kind.as_str().to_string()),
-            channel: project.channel,
-            tenant: project.tenant,
-            resolved_provider: routing.provider,
-            resolved_source: routing.provider_source.to_string(),
-            resolved_channel: routing.channel,
-            signed_in: routing.signed_in,
-            message,
-        }
     }
 
     /// SPEC-2963 FR-005: persist the fixed OAuth callback port, then reply with
@@ -523,38 +505,73 @@ impl AppRuntime {
         self.board_auth_status_events(client_id, message)
     }
 
-    /// SPEC-2963: begin OAuth sign-in for a remote Board provider by opening the
-    /// browser to the authorize URL (redirect back to the embedded server).
+    /// Save the canonical Board's switch and category, then reply with what it
+    /// means for the project the settings were opened in.
+    pub(super) fn board_discussions_update_events(
+        &self,
+        client_id: ClientId,
+        project_root: Option<&Path>,
+        enabled: Option<bool>,
+        category: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let failed = match gwt_config::Settings::global_config_path() {
+            None => Some("the home folder is unknown".to_string()),
+            Some(path) => gwt::system_settings::write_board_discussions(&path, enabled, category)
+                .err()
+                .map(|error| error.to_string()),
+        }
+        .map(|error| format!("The setting was not saved: {error}"));
+        let Some(root) = project_root else {
+            return self.board_auth_status_events(client_id, failed);
+        };
+        let event = project_board_config_event(root, failed);
+        vec![OutboundEvent::reply(client_id, event)]
+    }
+
+    /// Ask GitHub again now (board-remote-discussion-sync FR-027). The answer
+    /// follows when the round has ended.
+    pub(super) fn retry_board_sharing_events(
+        &self,
+        client_id: ClientId,
+        context: &ProjectContext,
+        allow_public: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let root = context.project_root.clone();
+        self.answer_off_the_loop(
+            client_id,
+            context,
+            move |root| {
+                if let Some(repository) = allow_public {
+                    if let Err(error) = gwt::board_discussions::allow_public(root, &repository) {
+                        return project_board_config_event(root, Some(error));
+                    }
+                }
+                // Only gwtd can write with the App.
+                if gwt::github_apps::identity::writer_for(root, true)
+                    .map_or(true, |writer| writer.is_some())
+                {
+                    gwt::board_discussions::retry_in_gwtd(root);
+                } else if let Some(report) = gwt::board_discussions::sync_now(root, true) {
+                    super::board::publish_board_change(root, report.received);
+                }
+                project_board_config_event(root, None)
+            },
+            |error| project_board_config_event(&root, Some(error)),
+        )
+    }
+
+    /// board-remote-discussion-sync FR-018: Slack and Teams are no longer Board
+    /// sources, so a screen that still asks gets the reason instead of a sign-in.
     pub(super) fn board_provider_sign_in_events(
         &self,
         client_id: ClientId,
         provider: &str,
     ) -> Vec<OutboundEvent> {
-        let kind = match provider.trim().to_ascii_lowercase().as_str() {
-            "slack" => gwt_config::BoardProviderKind::Slack,
-            "teams" => gwt_config::BoardProviderKind::Teams,
-            other => {
-                return self.board_auth_status_events(
-                    client_id,
-                    Some(format!("Unknown provider '{other}'")),
-                );
-            }
+        let message = match gwt::system_settings::validate_board_provider(provider) {
+            Ok(_) => "The Board on this computer needs no sign-in.".to_string(),
+            Err(error) => error.to_string(),
         };
-        // The OAuth redirect uses a fixed loopback callback port (from
-        // settings.board.oauth_redirect_port), not the embedded server's
-        // ephemeral URL, so sign-in works regardless of how the GUI server
-        // bound. The dedicated callback listener is started at server boot.
-        let settings = gwt_config::Settings::load().unwrap_or_default();
-        let message = match gwt::board_remote::signin::begin_signin(kind, &settings) {
-            Ok(authorize_url) => match open_url_with_os_default(&authorize_url) {
-                Ok(()) => Some(format!(
-                    "Opened the browser to sign in to {provider}. Complete it, then Refresh."
-                )),
-                Err(error) => Some(format!("Failed to open browser: {error}")),
-            },
-            Err(reason) => Some(reason),
-        };
-        self.board_auth_status_events(client_id, message)
+        self.board_auth_status_events(client_id, Some(message))
     }
 
     /// SPEC-2963: clear stored credentials for a remote Board provider.
@@ -594,11 +611,10 @@ impl AppRuntime {
     pub(super) fn system_settings_update_events(
         &self,
         client_id: ClientId,
-        language: String,
+        language: Option<String>,
         codex_trust_managed_hooks: Option<bool>,
         board_provider: Option<String>,
         agent_resource: Option<gwt::protocol::AgentResourceSettings>,
-        works_preview_lines: Option<u32>,
     ) -> Vec<OutboundEvent> {
         let path = gwt_core::paths::gwt_config_path();
         vec![OutboundEvent::reply(
@@ -609,9 +625,72 @@ impl AppRuntime {
                 codex_trust_managed_hooks,
                 board_provider,
                 agent_resource,
-                works_preview_lines,
             ),
         )]
+    }
+
+    /// Read off the event loop: the shell list touches the disk, and a
+    /// shortened retention removes old measurement files.
+    pub(super) fn machine_settings_events(
+        &self,
+        client_id: ClientId,
+        change: Option<gwt::machine_settings::MachineSettingsChange>,
+    ) -> Vec<OutboundEvent> {
+        let path = gwt_core::paths::gwt_config_path();
+        let last_used = self.last_used_project();
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn(move || {
+            let last_used = last_used.as_deref();
+            let answered = change
+                .as_ref()
+                .is_some_and(|change| change.bypass_answer.is_some());
+            let event = match change {
+                Some(change) => gwt::machine_settings::update_event(&path, last_used, &change),
+                None => gwt::machine_settings::get_event(&path, last_used),
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client_id, event,
+            )]));
+            if answered {
+                proxy.send(UserEvent::BypassNoticeAnswered);
+            }
+        });
+        Vec::new()
+    }
+
+    /// Every open screen shows what the person is asked now, also where the
+    /// accounts changed outside gwt.
+    pub(super) fn bypass_question_events(&mut self) -> Vec<OutboundEvent> {
+        let question = gwt::bypass_notice::question();
+        if self.pms_without_an_answer.asked == question {
+            return Vec::new();
+        }
+        self.show_bypass_question(question)
+    }
+
+    pub(super) fn show_bypass_question(
+        &mut self,
+        question: Option<gwt::bypass_notice::BypassQuestion>,
+    ) -> Vec<OutboundEvent> {
+        self.pms_without_an_answer.asked.clone_from(&question);
+        vec![OutboundEvent::broadcast(BackendEvent::BypassNotice {
+            question,
+        })]
+    }
+
+    pub(super) fn projects_folder_look_events(
+        &self,
+        client_id: ClientId,
+        folder: String,
+    ) -> Vec<OutboundEvent> {
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn(move || {
+            let event = gwt::machine_settings::look_at_folder(folder);
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client_id, event,
+            )]));
+        });
+        Vec::new()
     }
 
     pub(super) fn autostart_status_events(&self, client_id: ClientId) -> Vec<OutboundEvent> {
@@ -687,7 +766,7 @@ impl AppRuntime {
         api_key: String,
     ) {
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let event = gwt::custom_agents_dispatch::test_connection_event(&base_url, &api_key);
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 client_id, event,
@@ -702,7 +781,7 @@ impl AppRuntime {
         let config_path = self.profile_config_path();
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let proxy = self.proxy.clone();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let event = match config_path {
                 Ok(path) => {
                     cache.refresh_agent_options_for_profile(&path, &cwd);
@@ -722,12 +801,12 @@ impl AppRuntime {
         if !self.update_check_in_flight {
             self.update_check_in_flight = true;
             let proxy = self.proxy.clone();
-            self.blocking_tasks.spawn(move || {
+            self.blocking_tasks.spawn_reading(move || {
                 let current_exe = std::env::current_exe().ok();
                 let result = gwt_core::update::UpdateManager::new()
                     .check_manual_for_executable(current_exe.as_deref());
                 let previous_failure =
-                    gwt_core::update::load_update_apply_result().filter(|result| {
+                    gwt_core::update::load_own_update_apply_result().filter(|result| {
                         result.outcome == gwt_core::update::UpdateApplyOutcome::Failure
                     });
                 proxy.send(UserEvent::ManualUpdateChecked {
@@ -771,7 +850,8 @@ impl AppRuntime {
         previous_failure: Option<gwt_core::update::UpdateApplyResult>,
     ) -> Vec<OutboundEvent> {
         self.update_check_in_flight = false;
-        let mut offer_update = self.update_download_in_flight.is_none();
+        let mut offer_update = self.update_download_in_flight.is_none()
+            && gwt_core::update::update_awaiting_os_restart().is_none();
         let mut events = Vec::new();
         // Keep an active download's identity intact. Discovery can discard an
         // obsolete stage, but explicit Update still owns download admission.
@@ -862,6 +942,13 @@ impl AppRuntime {
     /// Issue #4801: discovery enters the same staging path as the Update
     /// button when an open project opted into unattended updates.
     pub(crate) fn start_automatic_update_download(&mut self) {
+        self.start_automatic_update_download_at(gwt_core::timestamp::UtcTimestamp::now());
+    }
+
+    pub(super) fn start_automatic_update_download_at(
+        &mut self,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) {
         let Some(gwt_core::update::UpdateState::Available {
             latest,
             asset_url: Some(_),
@@ -879,13 +966,37 @@ impl AppRuntime {
             );
             return;
         }
-        if let Some(reason) = self.automatic_update_skip_reason() {
+        // The settings are read here anyway, a few times an hour.
+        self.update_hours.learn(gwt::update_settings::hours());
+        let skipped = self
+            .automatic_update_skip_reason()
+            .or_else(|| (!self.update_hours.is_open(now)).then_some("outside_update_hours"));
+        if let Some(reason) = skipped {
             gwt_core::update::log_update_event(
                 "auto_apply_skipped",
                 &[("version", latest), ("reason", reason)],
             );
         } else {
             self.apply_update_start_events(super::UPDATE_AUTO_APPLY_CLIENT_ID);
+        }
+    }
+
+    /// Start the automatic download again once its wait is over, unless a
+    /// cancel, a success, a newer failure or another version replaced it.
+    pub(crate) fn retry_automatic_update_download(
+        &mut self,
+        retry: &crate::update_front_door::AutomaticDownloadRetry,
+    ) {
+        let still_pending = matches!(
+            self.pending_update.as_ref(),
+            Some(gwt_core::update::UpdateState::Available { latest, .. })
+                if latest == retry.version()
+        );
+        if still_pending
+            && self.update_download_in_flight.is_none()
+            && self.automatic_update_retry.as_ref() == Some(retry)
+        {
+            self.start_automatic_update_download();
         }
     }
 
@@ -906,7 +1017,7 @@ impl AppRuntime {
         }
         let mut unreadable = false;
         let autonomous = self.project_contexts().iter().any(|context| {
-            match gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+            match gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
                 &context.project_root,
             )) {
                 Ok(prefs) => prefs.autonomous_mode,
@@ -936,19 +1047,26 @@ impl AppRuntime {
                     auto_apply_updates: configured,
                     auto_apply_updates_effective: configured.unwrap_or(false),
                     update_drain: None,
-                    last_apply_result: gwt_core::update::load_update_apply_result(),
+                    last_apply_result: gwt_core::update::load_own_update_apply_result(),
+                    staged_update: gwt::update_settings::staged_update(),
+                    awaiting_os_restart: gwt::update_settings::awaiting_os_restart(),
+                    update_hours: gwt::update_settings::hours(),
+                    history: gwt_core::update::load_own_update_history(
+                        gwt::update_settings::HISTORY_ROWS,
+                    ),
                 })
             }
         };
         match status {
             Ok(mut status) => {
+                status.last_apply_result = gwt_core::update::load_own_update_apply_result();
                 if let Some(drain) = status.update_drain.as_mut() {
                     if drain.blocking.is_empty() {
                         if let Some(cached) = project_root
                             .and_then(|root| self.project_state_for_root(root))
                             .and_then(|state| {
                                 state
-                                    .issue_monitor_status_cache
+                                    .scheduler_status_cache
                                     .borrow()
                                     .as_ref()
                                     .and_then(|status| status.update_drain.clone())
@@ -971,6 +1089,35 @@ impl AppRuntime {
                 message: error.to_string(),
             },
         }
+    }
+
+    /// The next drain tick acts on the new hours.
+    pub(super) fn set_update_hours_events(
+        &mut self,
+        client_id: &str,
+        hours: gwt::update_settings::UpdateHours,
+    ) -> Vec<OutboundEvent> {
+        if let Err(error) = gwt::update_settings::set_hours(hours) {
+            return vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::SystemSettingsError {
+                    message: error.to_string(),
+                },
+            )];
+        }
+        self.update_hours.learn(hours);
+        let mut events: Vec<_> = self
+            .project_contexts()
+            .into_iter()
+            .map(|context| {
+                OutboundEvent::project(
+                    context.project_key,
+                    self.update_settings_event(Some(&context.project_root)),
+                )
+            })
+            .collect();
+        events.push(OutboundEvent::hub(self.update_settings_event(None)));
+        events
     }
 
     pub(super) fn set_global_auto_apply_updates_events(
@@ -998,7 +1145,7 @@ impl AppRuntime {
                                 &prefs.config_token(),
                             )
                             .unwrap_or_else(|error| {
-                                self.issue_monitor_control_error_events(
+                                self.scheduler_control_error_events(
                                     Some(&context.project_root),
                                     None,
                                     error,
@@ -1010,12 +1157,12 @@ impl AppRuntime {
                     }
                 }
             }
-            if let Ok(prefs) = gwt::load_issue_monitor_prefs(
-                &gwt::issue_monitor_prefs_path_for_repo_path(&context.project_root),
-            ) {
+            if let Ok(prefs) = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
+                &context.project_root,
+            )) {
                 let monitor =
-                    gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-                events.extend(self.issue_monitor_snapshot_events_without_wake(
+                    gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
+                events.extend(self.scheduler_snapshot_events_without_wake(
                     None,
                     Some(&context.project_root),
                     monitor,
@@ -1104,6 +1251,13 @@ impl AppRuntime {
             matches!(state, gwt_core::update::UpdateState::Available { latest, .. } if *latest == version)
         }) {
             self.update_download_retry = None;
+        }
+        if self
+            .automatic_update_retry
+            .as_ref()
+            .is_some_and(|retry| retry.version() == version)
+        {
+            self.automatic_update_retry = None;
         }
         if active.as_ref() == Some(&version) {
             if let Some(cancel) = &self.update_download_cancel {
@@ -1210,6 +1364,7 @@ impl AppRuntime {
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
         let mut issue_numbers = std::collections::BTreeSet::new();
         let mut unresolved_sessions = Vec::new();
+        let mut running_sessions = Vec::new();
         for pane in panes.iter().filter(|pane| {
             !pane.resident_pm
                 && matches!(
@@ -1218,6 +1373,12 @@ impl AppRuntime {
                         | gwt::persistence::WindowState::Starting
                 )
         }) {
+            // An agent that is still starting cannot be handed over yet.
+            if pane.state == gwt::persistence::WindowState::Running {
+                if let Some(active) = self.active_agent_sessions.get(&pane.window_id) {
+                    running_sessions.push(active.session_id.clone());
+                }
+            }
             let issue = self
                 .active_agent_sessions
                 .get(&pane.window_id)
@@ -1244,7 +1405,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let client_id = client_id.to_string();
         let request_id = request_id.to_string();
-        self.blocking_tasks.spawn(move || {
+        self.blocking_tasks.spawn_reading(move || {
             let result = (|| -> Result<BackendEvent, String> {
                 let mut blocking = Vec::new();
                 let pool =
@@ -1262,18 +1423,18 @@ impl AppRuntime {
                 // Host activity still matters when no project is open.
                 let mut monitors = Vec::new();
                 for context in contexts {
-                    let prefs = gwt::load_issue_monitor_prefs(
-                        &gwt::issue_monitor_prefs_path_for_repo_path(&context.project_root),
+                    let prefs = gwt::load_scheduler_prefs(
+                        &gwt::scheduler_prefs_path_for_repo_path(&context.project_root),
                     )
                     .map_err(|error| error.to_string())?;
-                    monitors.push(gwt::IssueMonitorState::with_prefs(
-                        gwt::IssueMonitorConfig::default(),
+                    monitors.push(gwt::SchedulerState::with_prefs(
+                        gwt::SchedulerConfig::default(),
                         prefs,
                     ));
                 }
                 if monitors.is_empty() {
-                    monitors.push(gwt::IssueMonitorState::with_prefs(
-                        gwt::IssueMonitorConfig::default(),
+                    monitors.push(gwt::SchedulerState::with_prefs(
+                        gwt::SchedulerConfig::default(),
                         Default::default(),
                     ));
                 }
@@ -1303,10 +1464,15 @@ impl AppRuntime {
                         }
                     }
                 }
+                let hosted = gwt::seat_host::hosted_sessions();
                 Ok(BackendEvent::UpdateRestartImpact {
                     request_id: request_id.clone(),
                     blocking,
                     issue_numbers: issue_numbers.into_iter().collect(),
+                    continuing_agents: running_sessions
+                        .iter()
+                        .filter(|session| hosted.contains(*session))
+                        .count(),
                     error: None,
                 })
             })();
@@ -1314,6 +1480,7 @@ impl AppRuntime {
                 request_id,
                 blocking: Vec::new(),
                 issue_numbers: Vec::new(),
+                continuing_agents: 0,
                 error: Some(reason),
             });
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
@@ -1338,8 +1505,8 @@ impl AppRuntime {
             let projects = contexts
                 .into_iter()
                 .map(|context| {
-                    let prefs = gwt::load_issue_monitor_prefs(
-                        &gwt::issue_monitor_prefs_path_for_repo_path(&context.project_root),
+                    let prefs = gwt::load_scheduler_prefs(
+                        &gwt::scheduler_prefs_path_for_repo_path(&context.project_root),
                     )
                     .map_err(|error| error.to_string())?;
                     Ok((context, prefs))
@@ -1427,6 +1594,26 @@ impl AppRuntime {
             }
         }
         vec![]
+    }
+}
+
+/// A repo's `board.toml` override, its resolved routing, and how its Board is
+/// shared.
+fn project_board_config_event(root: &Path, message: Option<String>) -> BackendEvent {
+    let work_dir = gwt_core::paths::gwt_repo_local_work_dir(root);
+    let project = gwt_config::ProjectBoardConfig::load_from_work_dir(&work_dir);
+    let routing = gwt::board_provider::routing_for(root);
+    BackendEvent::ProjectBoardConfig {
+        project_root: root.to_string_lossy().into_owned(),
+        provider: project.provider.map(|kind| kind.as_str().to_string()),
+        channel: project.channel,
+        tenant: project.tenant,
+        resolved_provider: routing.provider,
+        resolved_source: routing.provider_source.to_string(),
+        resolved_channel: None,
+        signed_in: false,
+        message,
+        sharing: gwt::board_discussions::settings_view(root),
     }
 }
 

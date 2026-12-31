@@ -25,6 +25,23 @@ test("exited fixture PIDs skip inspection without hiding live or uncertain proce
   assert.equal(queries, 2);
 });
 
+test("a Linux PID reaped while its stat is read counts as absent, not as an unknown identity", async () => {
+  // Issue #8581: the daemon owner exiting during the post-GUI wait made the
+  // /proc read fail with ESRCH, which the wait reported as a missed reap.
+  const { readLinuxProcessStat } = await import("../crates/gwt/playwright/tests/_helpers/process-inspection.mjs");
+  const stat = "13255 (gwtd) S 1 13255 13255 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 4242 0 0";
+  let failure;
+  const read = async (file) => {
+    assert.equal(file, "/proc/13255/stat");
+    if (failure) throw Object.assign(new Error("proc read"), { code: failure });
+    return stat;
+  };
+  assert.deepEqual(await readLinuxProcessStat(13255, read), { parent: 1, birth: 4242 });
+  for (failure of ["ENOENT", "ESRCH"]) assert.equal(await readLinuxProcessStat(13255, read), null);
+  failure = "EACCES";
+  await assert.rejects(readLinuxProcessStat(13255, read), /proc read/);
+});
+
 test("Windows fixture process queries outlast a saturated runner's CIM startup", async () => {
   // Issue #7270: Get-CimInstance took the whole old 10 s budget (10 055 ms
   // observed) and failed the cold-restart owner capture with ETIMEDOUT.

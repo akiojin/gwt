@@ -535,7 +535,7 @@ fn project_picker_selected_error_and_stale_results_preserve_request_identity() {
     assert_eq!(selected.len(), 1);
     assert!(
         matches!(&selected[0].event, BackendEvent::PickerSelected { purpose, path, .. }
-        if purpose == "clone_parent" && path == &temp.path().display().to_string())
+        if purpose == "clone_parent" && path == "~")
     );
     let next = runtime.open_project_dialog_events("client");
     let BackendEvent::PickerStarted {
@@ -637,6 +637,38 @@ fn project_prepare_open_loads_window_restore_plan_in_the_worker() {
     );
 }
 
+/// `gwt open` reads this answer, so a project that did not open must say so.
+#[test]
+fn project_open_that_cannot_commit_answers_its_caller_with_the_error() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    let (mut runtime, recorded_events) = sample_runtime_with_events(temp.path(), Vec::new(), None);
+    let (blocking_tasks, queued_tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = blocking_tasks;
+    let config = gwt_core::paths::gwt_config_path();
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "not = [valid").unwrap();
+
+    let (reply, mut answer) = super::super::ProjectOpenReply::channel();
+    assert!(runtime
+        .control_project_open_events(project, reply)
+        .is_empty());
+    drain_queued_blocking_tasks(&queued_tasks);
+    let prepared = take_project_navigation_completion(&recorded_events);
+    let events = runtime.handle_project_navigation_prepared(prepared);
+
+    assert!(runtime.tabs.is_empty(), "nothing was opened: {events:?}");
+    assert!(
+        matches!(
+            answer.try_recv(),
+            Ok(Err(super::super::ProjectOpenControlFailure::Rejected(_)))
+        ),
+        "the caller must not hear that the project opened"
+    );
+}
+
 #[test]
 fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
     let temp = tempdir().expect("tempdir");
@@ -661,7 +693,11 @@ fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
     runtime.blocking_tasks = blocking_tasks;
 
     assert!(runtime
-        .open_project_path_with_request_events(existing, Some("client-open-1".to_string()))
+        .open_project_path_with_request_events(
+            existing,
+            Some("client-open-1".to_string()),
+            Default::default()
+        )
         .is_empty());
     drain_queued_blocking_tasks(&queued_tasks);
     let prepared = take_project_navigation_completion(&recorded_events);
@@ -688,6 +724,70 @@ fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
             .is_empty(),
         "a completion is single-use"
     );
+}
+
+/// project-data-directory AC-020: `~/Workspace` leads to another disk.
+#[test]
+fn a_project_opens_from_the_home_folder_as_the_same_one_as_from_its_real_place() {
+    let temp = tempdir().expect("tempdir");
+    let place = dunce::canonicalize(temp.path()).expect("real place");
+    // `mklink` takes a `/` for the start of a switch.
+    let (home, disk) = (place.join("home"), place.join("disk").join("Workspace"));
+    let project = disk.join("shop");
+    fs::create_dir_all(&home).expect("home folder");
+    fs::create_dir_all(&project).expect("project");
+    gwt_core::test_support::link_folder(&disk, &home.join("Workspace"));
+    let _gwt_home = ScopedGwtHome::set(&home);
+    let (mut runtime, recorded_events) = sample_runtime_with_events(&home, Vec::new(), None);
+    let (blocking_tasks, queued_tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = blocking_tasks;
+
+    for written in [
+        "~/Workspace/shop",
+        "~\\Workspace\\shop",
+        project.to_str().unwrap(),
+    ] {
+        runtime.handle_frontend_event_in_scope(
+            "client-1".to_string(),
+            FrontendEvent::ReopenRecentProject {
+                path: written.to_string(),
+                request_id: None,
+                accounts: None,
+                base_branch: None,
+                stopped: false,
+                trusts_files: None,
+            },
+            &ClientScope::Hub,
+        );
+        drain_queued_blocking_tasks(&queued_tasks);
+        let prepared = take_project_navigation_completion(&recorded_events);
+        runtime.handle_project_navigation_prepared(prepared);
+
+        let roots: Vec<_> = runtime.tabs.iter().map(|tab| &tab.project_root).collect();
+        assert_eq!(
+            roots,
+            [&project],
+            "one project at its real place: {written}"
+        );
+        let recent: Vec<_> = runtime
+            .recent_projects
+            .iter()
+            .map(|entry| &entry.path)
+            .collect();
+        assert_eq!(recent, [&project], "{written}");
+    }
+    let hub = runtime.hub_state_view();
+    let shown: Vec<_> = hub
+        .projects
+        .iter()
+        .map(|open| open.path.as_str())
+        .chain(
+            hub.recent_projects
+                .iter()
+                .map(|recent| recent.path.as_str()),
+        )
+        .collect();
+    assert_eq!(shown, ["~/Workspace/shop", "~/Workspace/shop"]);
 }
 
 #[test]
@@ -850,8 +950,11 @@ fn project_prepare_spawn_failure_is_visible_for_open_and_switch() {
     let mut runtime = sample_runtime(temp.path(), tabs, Some("tab-first"));
     runtime.blocking_tasks = BlockingTaskSpawner::failing("worker unavailable");
 
-    let open_events =
-        runtime.open_project_path_with_request_events(pending, Some("client-open-2".to_string()));
+    let open_events = runtime.open_project_path_with_request_events(
+        pending,
+        Some("client-open-2".to_string()),
+        Default::default(),
+    );
     assert!(open_events.iter().any(|event| matches!(
         &event.event,
         BackendEvent::ProjectOpenError { message, request_id } if message == "worker unavailable" && request_id.as_deref() == Some("client-open-2")
@@ -1015,6 +1118,7 @@ fn project_navigation_commit_rejects_a_foreign_project_key_payload() {
             tab_id: "tab-second".to_string(),
             project_key: gwt_core::paths::resolve_project_scope(&second).hash,
         })),
+        folder: None,
     };
     runtime.handle_project_navigation_prepared(prepared);
     assert!(
@@ -1916,6 +2020,96 @@ fn app_runtime_start_work_parent_root_preserves_saved_host_while_showing_runtime
     );
 }
 
+/// launch-wizard FR-192 (AC-127): one press goes to the launch itself.
+#[test]
+fn app_runtime_start_by_hand_launches_after_one_press_and_says_why_it_cannot() {
+    use gwt::start_by_hand::{StartByHandAsk, StartByHandTarget};
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let workspace_home = temp.path().join("workspace");
+    init_managed_workspace_with_develop_worktree(&workspace_home);
+    fs::create_dir_all(temp.path().join("sessions")).expect("create sessions dir");
+    let tab = sample_project_tab(
+        "tab-1",
+        "Repo",
+        workspace_home.clone(),
+        ProjectKind::Git,
+        &[WindowPreset::Branches],
+    );
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let ask = |target| StartByHandAsk {
+        target,
+        issue_number: None,
+        request: String::new(),
+        tool: None,
+        branch: None,
+        docker: false,
+        from_queue: false,
+    };
+
+    let refused = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::StartByHand {
+            ask: ask(StartByHandTarget::OneOff),
+        },
+    );
+    assert!(
+        matches!(&refused[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { title, message }, .. }]
+            if title == "Start by hand" && message.contains("Write what the agent should do")),
+        "{refused:?}"
+    );
+
+    let started = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::StartByHand {
+            ask: ask(StartByHandTarget::Terminal),
+        },
+    );
+    assert!(
+        started.iter().any(|outbound| matches!(&outbound.event,
+            BackendEvent::LaunchWizardState { wizard: Some(view) } if view.one_go && view.runtime_resolution_pending)),
+        "{started:?}"
+    );
+    let again = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::StartByHand {
+            ask: ask(StartByHandTarget::Terminal),
+        },
+    );
+    assert!(
+        matches!(&again[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { message, .. }, .. }]
+            if message.contains("still in progress")),
+        "{again:?}"
+    );
+
+    let resolved = |event: &UserEvent| {
+        matches!(
+            recorded_project_payload(event),
+            UserEvent::LaunchWizardRuntimeResolved { .. }
+        )
+    };
+    wait_for_recorded_event("start by hand", &recorded_events, |events| {
+        events.iter().any(resolved)
+    });
+    let event = {
+        let mut events = recorded_events.lock().expect("event log");
+        let index = events.iter().position(resolved).expect("resolved");
+        events.remove(index)
+    };
+    let UserEvent::LaunchWizardRuntimeResolved { wizard_id, result } = event else {
+        unreachable!("matched above")
+    };
+    runtime.handle_launch_wizard_runtime_resolved(wizard_id, *result);
+    let confirming = runtime
+        .project_state(&runtime.test_context())
+        .expect("test project state")
+        .launch_wizard
+        .as_ref()
+        .is_some_and(|session| !session.wizard.is_starting());
+    assert!(!confirming, "nothing asks for a second press");
+}
+
 #[test]
 fn app_runtime_launch_wizard_continue_falls_back_to_host_without_resolved_docker_context() {
     let temp = tempdir().expect("tempdir");
@@ -2706,18 +2900,18 @@ fn app_runtime_supported_agents_lists_catalog_and_distinguishes_missing_versions
 }
 
 #[test]
-fn issue_monitor_error_notification_keeps_project_in_ledger() {
+fn scheduler_error_notification_keeps_project_in_ledger() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let root = temp.path().join("repo");
     let tab = sample_project_tab("tab-1", "Repo", root.clone(), ProjectKind::NonRepo, &[]);
     let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-    let event = BackendEvent::IssueMonitorLaunchFailed {
+    let event = BackendEvent::SchedulerLaunchFailed {
         issue_number: 4735,
         message: "project notification failure".into(),
     };
     let outbound = runtime
-        .issue_monitor_project_notification(Some(&root), event)
+        .scheduler_project_notification(Some(&root), event)
         .unwrap();
     gwt::error_report::record_backend_event_with_origin(
         &outbound.event,
@@ -2940,6 +3134,7 @@ fn issue6682_owner_status_is_shared_with_hub_when_gui_inventory_lags() {
         1,
         Some(identity.clone()),
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Healthy,
@@ -3217,6 +3412,7 @@ fn issue6682_unconfirmed_stop_retains_views_and_reconciliation_intent() {
         1,
         Some(identity.clone()),
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Healthy,
@@ -3419,6 +3615,146 @@ fn issue6682_view_receipt_is_single_use_and_client_bound() {
     );
 }
 
+#[test]
+fn issue8115_gui_and_physical_owner_require_the_same_viewless_launch_authority() {
+    use gwt::project_runtime::{events::OwnerCommand, launch_payload::OwnerLaunchMetadata};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (root, owner, delivery) = owner_monitor_fixture_with_prefs(
+        temp.path(),
+        42,
+        true,
+        &["pane-contract-fixture"],
+        gwt_core::deadline_budget::HANG_GUARD,
+        |prefs| prefs.autonomous_mode = true,
+    );
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent",
+        root.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Starting,
+    );
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").unwrap();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .project_views
+        .clear_fixture_views();
+    let _ = fs::remove_file(gwt::project_execution_policy::observation_path(&root));
+    assert!(!gwt::project_execution_policy::actual_open(&root).unwrap());
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut config = pane_control_tests::control_launch_config(&root, 42);
+    let mut feedback = scheduler_feedback(42);
+    feedback.scheduler_project_root = Some(root.clone());
+    feedback.scheduler_session_mode = Some(config.session_mode);
+    feedback.scheduler_delivery_id = delivery;
+    let metadata = OwnerLaunchMetadata {
+        launch_feedback_context: Some(feedback),
+        ..Default::default()
+    };
+    let queue = |runtime: &mut AppRuntime, config: &gwt_agent::LaunchConfig| {
+        runtime.queue_project_owner_launch(
+            &context,
+            "tab-1::agent".into(),
+            Some(1),
+            Box::new(config.clone()),
+            Box::new(metadata.clone()),
+        )
+    };
+    let deny = |runtime: &mut AppRuntime, config: &gwt_agent::LaunchConfig, reason: &str| {
+        assert!(queue(runtime, config).is_err_and(|error| error.contains(reason)));
+        let command = OwnerCommand::LaunchAgent {
+            id: owner.pane_id("other"),
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            tab_id: context.project_key.to_string(),
+            config: Box::new(config.clone()),
+            metadata: Box::new(metadata.clone()),
+            cols: 80,
+            rows: 24,
+        };
+        assert!(owner_fixture_block_on(owner.command(command))
+            .is_err_and(|error| error.contains(reason)));
+    };
+    config.launch_route = gwt_agent::LaunchRoute::Manual;
+    deny(&mut runtime, &config, "selection_pending");
+    config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    queue(&mut runtime, &config).unwrap();
+    // Deliver the GUI's exact queued command through the physical owner's mailbox.
+    let pending = &runtime.pending_launch_completions["tab-1::agent"];
+    let command = match &pending.cancel_ack.blocking_lock().request {
+        super::super::RemoteLaunchRequestProof::Captured(request) => {
+            serde_json::from_value(request.clone()).unwrap()
+        }
+        _ => panic!("missing queued launch"),
+    };
+    let receipt = owner_fixture_block_on(owner.command(command)).unwrap();
+    assert!(receipt["incarnation"].is_u64(), "{receipt}");
+    gwt_core::project_execution_policy::choose(
+        &root,
+        &gwt_core::project_execution_policy::ChoiceRequest {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            expected_revision: 0,
+            generation: 1,
+            choice: gwt_core::project_execution_policy::Choice::Stop,
+            consent_source_id: "human-stop".into(),
+            actor: "human".into(),
+            authorized_work_lineage: vec![],
+        },
+    )
+    .unwrap();
+    deny(&mut runtime, &config, "user_stop");
+}
+
+#[test]
+fn issue8115_viewless_monitor_delivery_starts_preparation_without_opening_other_work() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let tab = sample_project_tab("tab-1", "Repo", temp.path().into(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").unwrap();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .project_views
+        .clear_fixture_views();
+    let root = &context.project_root;
+    let _ = std::fs::remove_file(gwt::project_execution_policy::observation_path(root));
+    let (spawner, _queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut monitor = test_monitor_with_prefs(
+        Default::default(),
+        gwt::SchedulerPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            ..Default::default()
+        },
+    );
+    let now = "2026-11-29T05:14:00Z";
+    monitor.terminal_queue_push(&[42], "operator", now);
+    monitor.record_candidate(owner_monitor_issue(42));
+    assert!(monitor.apply_confirmed_claim(42, "claim", "host/session", "effect", now));
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(root),
+        &monitor.prefs(),
+    )
+    .unwrap();
+    runtime.auto_launch_scheduler_delivery_events_for_project(
+        root,
+        42,
+        LinkedIssueKind::Issue,
+        monitor.pending_launch_delivery_id(42),
+        gwt::SchedulerLaunchSessionStrategy::ResumeIfSafe,
+    );
+    assert_eq!(runtime.scheduler_launch_preparations.len(), 1);
+    assert!(runtime
+        .project_execution_admission(&context, &["issue:42".into()])
+        .is_err());
+    assert!(!gwt::project_execution_policy::actual_open(root).unwrap());
+}
+
 /// Issue #7665: a Monitor launch that arrives before the Project view is
 /// registered used to be dropped, leaving its claim `launching` with no window.
 #[test]
@@ -3438,15 +3774,15 @@ fn issue7665_monitor_launch_withheld_without_a_view_resumes_when_the_view_regist
     ));
     let (spawner, _queued) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    let withheld = runtime.auto_launch_issue_monitor_delivery_events_for_project(
+    let withheld = runtime.auto_launch_scheduler_delivery_events_for_project(
         &context.project_root,
         7303,
         LinkedIssueKind::Issue,
         Some("delivery-7303".into()),
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::SchedulerLaunchSessionStrategy::ResumeIfSafe,
     );
     assert!(withheld.is_empty());
-    assert!(runtime.issue_monitor_launch_preparations.is_empty());
+    assert!(runtime.scheduler_launch_preparations.is_empty());
 
     let scope = ClientScope::Project(context.project_key.clone());
     let hydrated =
@@ -3465,7 +3801,7 @@ fn issue7665_monitor_launch_withheld_without_a_view_resumes_when_the_view_regist
     );
     assert!(gwt::project_execution_policy::actual_open(&context.project_root).unwrap());
     assert_eq!(
-        runtime.issue_monitor_launch_preparations.len(),
+        runtime.scheduler_launch_preparations.len(),
         1,
         "the withheld delivery starts once the view admits it"
     );
@@ -3781,6 +4117,7 @@ fn issue6682_owner_health_failure_keeps_cached_running_work_unknown() {
         1,
         Some(identity),
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Healthy,
@@ -3798,6 +4135,7 @@ fn issue6682_owner_health_failure_keeps_cached_running_work_unknown() {
         2,
         None,
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Degraded,
@@ -3848,6 +4186,7 @@ fn issue6682_continued_work_stays_observed_running_after_last_view_detaches() {
         1,
         Some(identity),
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Healthy,
@@ -3971,6 +4310,7 @@ fn issue6682_reopened_running_work_becomes_selection_pending_on_raw_detach() {
         1,
         Some(identity),
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Healthy,
@@ -4075,4 +4415,96 @@ fn issue6682_backend_context_publishes_its_current_generation_without_an_open_gr
         .unwrap()
         .pending_pm_launches
         .is_empty());
+}
+
+/// workspace-initialization FR-070 and AC-057: the settings answer with what
+/// holds, and a branch does not change under tasks that were told where to
+/// deliver.
+#[test]
+fn the_base_branch_of_a_project_changes_only_while_no_task_runs() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let git = |dir: &Path, args: &[&str]| {
+        let run = gwt_core::process::hidden_command("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(run.success(), "git {args:?}");
+    };
+    let remote = temp.path().join("remote");
+    fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "develop"]);
+    git(&remote, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&remote, &["branch", "trunk"]);
+    git(temp.path(), &["clone", "-q", "remote", "repo"]);
+    let repo = temp.path().join("repo");
+    let prefs = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (blocking_tasks, queued) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = blocking_tasks;
+    let mut ask = |event: FrontendEvent| {
+        recorded.lock().unwrap().clear();
+        assert!(runtime
+            .handle_frontend_event("client-1".into(), event)
+            .is_empty());
+        drain_queued_blocking_tasks(&queued);
+        let recorded = recorded.lock().unwrap();
+        recorded
+            .iter()
+            .find_map(|event| match recorded_project_payload(event) {
+                UserEvent::Dispatch(events) => {
+                    Some(serde_json::to_value(&events[0].event).unwrap())
+                }
+                _ => None,
+            })
+            .expect("an answer")
+    };
+
+    let answer = ask(FrontendEvent::GetProjectBaseBranch);
+    assert_eq!(
+        answer,
+        serde_json::json!({ "kind": "project_base_branch", "branch": "develop",
+            "automatic": "develop", "branches": ["develop", "trunk"], "tasks_running": false })
+    );
+    let set = |branch: Option<&str>| FrontendEvent::SetProjectBaseBranch {
+        branch: branch.map(str::to_owned),
+    };
+    let answer = ask(set(Some("trunk")));
+    assert_eq!(
+        (&answer["branch"], &answer["error"]),
+        (&"trunk".into(), &serde_json::Value::Null)
+    );
+    let answer = ask(set(Some("nowhere")));
+    assert_eq!(answer["branch"], "trunk");
+    assert_eq!(
+        answer["error"],
+        "This repository has no branch named nowhere."
+    );
+
+    gwt::save_scheduler_prefs(
+        &prefs,
+        &gwt::SchedulerPrefs {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
+                issue_number: 7,
+                window_id: "tab-1::agent-7".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let answer = ask(set(None));
+    assert_eq!(
+        (&answer["branch"], &answer["tasks_running"]),
+        (&"trunk".into(), &true.into())
+    );
+    assert!(answer["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("Tasks are running"));
 }

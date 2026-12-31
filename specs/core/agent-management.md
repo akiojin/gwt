@@ -2,7 +2,7 @@
 id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
-version: 1
+version: 16
 revision: 2
 status: current
 depends_on: []
@@ -2534,13 +2534,13 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ### Functional Requirements
 
-- **FR-001**: Built-in agent identity, detection, version-cache keys, and Launch Wizard options must include OpenCode, OpenClaw, and Hermes Agent alongside Claude Code, Codex, Gemini, and GitHub Copilot.
+- **FR-001**: Built-in agent identity, detection, version-cache keys, and Launch Wizard options must include OpenCode, OpenClaw, and Hermes Agent alongside Claude Code, Codex, Gemini, and GitHub Copilot.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **FR-002**: OpenCode launch must scope its config to the active worktree via a gwt-managed OpenCode config directory and install a project-local plugin bridge for provider-native hook events.
+- **FR-002**: OpenCode launch must scope its config to the active worktree via a gwt-managed OpenCode config directory and install a project-local plugin bridge for provider-native hook events.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **FR-003**: OpenClaw launch must use local TUI mode, scope config to the active worktree through the gwt-managed OpenClaw config path, and load a gwt-managed plugin bridge from that config.
+- **FR-003**: OpenClaw launch must use local TUI mode, scope config to the active worktree through the gwt-managed OpenClaw config path, and load a gwt-managed plugin bridge from that config.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **FR-004**: Hermes Agent launch must scope HERMES_HOME to the active worktree, accept managed shell hooks non-interactively, and route Hermes shell-hook payloads through the canonical gwt provider-event adapter.
+- **FR-004**: Hermes Agent launch must scope HERMES_HOME to the active worktree, accept managed shell hooks non-interactively, and route Hermes shell-hook payloads through the canonical gwt provider-event adapter.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
 - **FR-005**: The provider-event hook adapter must normalize OpenCode, OpenClaw, and Hermes Agent native hook event names into the existing canonical gwt events without duplicating runtime-state, workflow-policy, Board reminder, or skill stop-check logic.
 
@@ -2564,7 +2564,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **FR-085**: The composed state rule MUST be: (1) if the PTY status is `Stopped` or `Error`, that PTY status wins regardless of hook history; (2) if the PTY is alive, the window has an agent preset, and at least one hook event has been received for this window, the hook-derived state (`Running` / `Waiting`) wins; (3) if the PTY is alive, the window has an agent preset, and no hook event has been received, fall back to `Running`; (4) if the window is a non-agent preset (shell, etc.), always use the PTY-derived state and never emit `Waiting`.
 
-- **FR-086**: Auto-close on clean exit MUST remain the current behavior. An agent window whose PTY exits with code 0 AND has an active agent session entry MUST be scheduled for auto-close via the existing `should_auto_close_agent_window` helper. As a consequence, `Stopped` MUST NOT be emitted for agent windows to downstream consumers. `Error` (non-zero exit) MUST be emitted and the window MUST remain visible for the user to inspect.
+- **FR-086**: Auto-close on clean exit MUST remain the current behavior. An agent window whose PTY exits with code 0 AND has an active agent session entry MUST be scheduled for auto-close via the existing `should_auto_close_agent_window` helper. As a consequence, `Stopped` MUST NOT be emitted for agent windows to downstream consumers. `Error` (non-zero exit) MUST be emitted and the window MUST remain visible for the user to inspect.（一部置き換え、2026-12-27 に明記：自動で閉じるのは、応答を終えた後の正常終了だけにする。作業の途中で正常終了した担当は、Interrupted として窓を残す。正本は specs/core/agent-interruption-lifecycle.md の FR-075）
 
 - **FR-087**: The WindowState propagation path from hook receipt to UI broadcast MUST reuse the existing `daemon_runtime::emit_live_event` / `GWT_HOOK_FORWARD_URL_ENV` transport defined by SPEC-2022. The gwt backend MUST consume the forwarded `RuntimeHookEvent`, recompute the composed WindowState via FR-085, and broadcast the single resulting value through the existing WebSocket `BackendEvent` surface (new `WindowState` variant plus the existing `TerminalStatus` payload) so any UI consumer (Canvas workspace, Branches tab, Board) receives one coherent state value without implementing its own composition logic.
 
@@ -3215,7 +3215,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Functional requirements
 
-- **FR-1921-L1** バージョン選択 UI とその状態を撤去し、`Installed`（解決済み実行ファイルの直接起動）のみを起動方式とする。`version_cache` の `latest` / キャッシュ列挙とその UI 経路を削除する。
+- **FR-1921-L1** バージョン選択 UI とその状態を撤去し、`Installed`（解決済み実行ファイルの直接起動）のみを起動方式とする。`version_cache` の `latest` / キャッシュ列挙とその UI 経路を削除する。（2026-12-29 追記：起動ごとに版を選ぶ画面は戻していない。不具合の時にツールの版を 1 つに固定する決まりは、tools-and-accounts の FR-040 にある。）
 
 - **FR-1921-L2** bunx / npx 経由の起動経路と、それを案内する診断文言（`launch_errors.rs`）を削除する。
 
@@ -3319,7 +3319,31 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - FR-7496-1: Successful catalog installations must explain that gwt's executable detection does not verify the user's terminal PATH. If the command is not found, show the detected executable directory and actionable persistent PATH setup for bash/zsh, fish, or Windows, plus a new-terminal version check. Reuse the existing maintenance result surface for all catalog agents.
 
-- FR-7496-2: Preserve installation/version detection and update behavior. Do not edit user startup files, infer external-shell PATH from gwt's hydrated PATH, or run interactive startup files to probe availability. Quote the detected absolute installation directory safely, independently of the terminal HOME. Keep raw installer/version redaction unchanged, protect trusted path guidance with process-console patterns and secret-env classification, and omit runnable placeholders when the directory contains protected data.
+- FR-7496-2: Preserve installation/version detection and update behavior. Do not edit user startup files, infer external-shell PATH from gwt's hydrated PATH, or run interactive startup files to probe availability. Quote the detected absolute installation directory safely, independently of the terminal HOME. Keep raw installer/version redaction unchanged, protect trusted path guidance with process-console patterns and secret-env classification, and omit runnable placeholders when the directory contains protected data.（一部置き換え、2026-12-26 に明記：ツールを入れた時は、足す行を入れる前に見せてから、利用者の起動ファイルへ PATH を 1 行足す。後継は specs/core/tools-and-accounts.md。画面の PATH から外のシェルの PATH を推し量らないことは変わらない。削除せず明記して残す）
+
+### 2026-12-27 起動の前に端末が問いを出した時（#1921）
+
+- **FR-248**: gwt が Codex を始める時は、新規、再開、保存済みの引数のどれでも、更新の案内を出さない設定（`check_for_update_on_startup=false`）を起動の引数で渡す。利用者の設定ファイルは書き換えない。この設定を知らない古い Codex は、その引数を無視して始まる。ツールの更新は「Tools and accounts」で行う。
+- **FR-249**: 担当と PM が、始まった事を hook で知らせる前に、端末で選ぶ問い（更新、フォルダーの信頼、hook の確認など）を出したまま 20 秒たったら、状態を Starting から Waiting に変え、「〈ツール〉 asks something in its terminal. Answer it there; gwt does not answer it.」と出す。Codex のフォルダーの信頼の問いは、待たずにそう出す（課題のタスクは、FR-232 の通り人に渡す）。gwt は答えない。問いが端末から消えたら Starting に戻し、hook が届いたらその状態にする。始まった後の問いと、利用上限やサインインの問いは、これまでの決まりのままにする。（2026-12-29 追記：始まった後に担当が自分の道具で出す質問は FR-255）hook を持たないツールは始まった事を知らせないので、いつの問いでもこう出す。
+- **FR-250**: Codex のフォルダーの信頼の問いは、Codex 0.156 からの文面（「Folder access」、フォルダー、「Trust this folder?」、「1. Trust and continue」「2. Quit」）でも見分ける。課題のタスクでの扱いは FR-232 と FR-233 のままで、文面だけが増える。（2026-12-29 追加：人が `untrusted` としたプロジェクトでの問い（「Config, hooks, and exec policies from untrusted folders stay disabled.」「1. Open restricted」）と、Codex 0.180 の2つ目の選択「2. Back to Agent Command Center」も、同じ問いとして見分ける。配布物の文字列から取った文面で、0.180 の画面では確かめていない）
+- **FR-251**: Codex は最初の hook を最初の番と一緒に出す。そのため、することを渡さずに開いた会話（止めてあるプロジェクトの PM の再開など）は、始まった後も hook が届かない。Codex が入力欄で 20 秒休んでいて、作業も問いも出ていない時は、Starting ではなく Idle と出す。hook が届かないまま作業を始めたら、Starting に戻す。hook が届いたら、その状態にする。課題のタスクと、始まった事の確かめを待っている起動には使わない。
+- **FR-252**: 手で始めた担当でも、gwt が名前を決めて作った作業フォルダーだけは、Codex を始める前にフォルダーの信頼を登録する。次の全部がそろった時だけである。gwt がその枝の名前を予約した記録がある。この開始が、その枝を新しく作る（元の枝の指定があり、手元にも、手元が知る GitHub にも、まだその枝が無い。作った後に見直しても、GitHub に同じ名前の枝が現れていない）。Git がその枝をその場所に知っている。その場所が、gwt がその枝を置く場所と同じである。Host で始める。人が選んだ枝、人が作ったフォルダー、プロジェクト自身、上のフォルダー、PM の部屋は対象にしない。前からある枝を開いた時も対象にしない。人が `untrusted` とした物は変えない。プロジェクト自身か、その上のフォルダーのどれかが `untrusted` なら、作ったフォルダーも登録しない。確かめられない時と、登録できない時は、始めるのを止めず、Codex の問いを人に見せる（FR-249）。信頼した Codex は、そのフォルダーの `.codex/` の設定と hook も読む。FR-231 の「manual は no-op」を、この範囲だけ置き換える。
+- **FR-254**: Issues から始めた Codex の担当で、フォルダーの信頼を登録するのは、FR-227 の確かめを通り、かつ、gwt が作業フォルダーを置く場所（枝の名前の場所と、そこが埋まっている時の 2 からの番号付きの場所）にあるフォルダーと、検証用の使い捨てのフォルダーだけとする。それ以外の場所では、始めるのを止めずに登録だけしない。Codex の問いは FR-232 で人の番になる。前に登録された信頼は変えない。FR-227 の「証明を作れない時は始める前に止める」を、置き場所の違いについてだけ置き換える。
+- **FR-253**: Antigravity CLI の担当も、gwt が自分で作った作業フォルダーだけは、フォルダーの信頼を聞かれずに始める。対象は、課題のタスクが使う gwt の作業フォルダーと検証用のフォルダー（FR-254 の範囲の物）、手で始めた担当の FR-252 のフォルダーだけである。人が選んだ枝、人が作ったフォルダー、プロジェクト自身、上のフォルダー、PM の部屋、Docker は対象にしない。渡し方は、その回の起動だけに効く `--settings '{"trustedWorkspaces": [〈そのフォルダー〉]}'` とし、本人の設定のファイルには書かない。本人が起動の引数で `--settings` を渡している時は、足さずに本人の物を使う。信頼すると、そのフォルダーの設定、フック、命令が確認なしで動く。（オーナー決定 2026-12-29「信頼してよい」）
+- **FR-255**: 始まった担当が、人に聞くための自分の道具（Claude Code の `AskUserQuestion`、Codex の `request_user_input` など）を呼び、端末にその選択の画面が出ている間は、状態を Running ではなく Waiting にし、「〈ツール〉 asks you something.」と出す。「Needs you」の件数にも数える。道具を呼んだという hook と画面の両方がそろった時だけにし、会話の中の番号付きの一覧や、断られた呼び出しでは変えない。下で働く補助の担当の hook では、待っている事を消さない。画面から選択が消えるか、道具が終わったと hook が知らせたら、Running に戻す。gwt は答えを選ばない。人が会話で答える形は [[task-conversation-screen]] FR-089。
+- **FR-256**: 起動の時の自動の更新は、まず全部のツールの版を同時に確かめる。新しい版の出たツールが無ければ、確かめた所で終わり、待たせていた PM と担当の開始を通す。新しい版があれば、そのツールの更新が終わるまで待たせる。待たせる相手は FR-257 で決める（FR-1921-L14 の「起動を止めない」の具体化）。
+- **FR-257**: 起動の時の自動の更新の間も、gwt が更新しないツール（Claude Code など）で動く PM と、戻す担当は、待たせずに始める。gwt が更新するツールで動く物は、どのツールを更新するかが決まるまで待ち、そのツールに更新が無いと分かった所で始める。更新するツールで動く物は、そのツールの更新が終わるか失敗した所で始め、ほかのツールの更新は待たない。どのツールで動くか gwt に分からない物は、全部の更新が終わってから始める。Issue の新しい担当の開始は、更新するツールを選ぶ事があるので、今までどおり全部の更新が終わるまで待つ。更新の途中に開いたプロジェクトも、同じ決まりに従う。更新を始めた事、更新するツール、終わった事を、かかった時間と一緒に記録に残す。
+- **FR-258**: Host で始める PM の部屋（gwt がプロジェクトごとに自分で作り、PM のツールを動かすフォルダー）は、人に聞かずに信頼する（オーナー決定 2026-12-31「この3つで進めて」）。PM のツールが Codex と Claude Code の時は、その部屋 1 つだけを、始める直前に、そのツールがその回に読む設定に書く。Codex は `projects` の `trust_level`、Claude Code は `.claude.json` の `projects` の `hasTrustDialogAccepted` である。PM の作業コピー、プロジェクト自身、上のフォルダー、使わないアカウントの設定、Docker は対象にしない。Codex にもうある答えは変えない。Claude Code の `false` は、断った答えではなく「まだ受けていない」印なので（断っても保存されず、フォルダーのほかの設定と一緒に書かれる事がある）、部屋の分だけは信頼に変える。Codex で、部屋、プロジェクト自身、それらの上のフォルダーのどれかが `untrusted` なら、登録しない。Claude Code の設定は、Claude Code と同じ錠を取り、読み直してから書く。設定がまだ無い時は作らない。確かめられない時と、書けない時は、PM を始めるのを止めず、ツールの問いを人に見せる（FR-249）。確認なしで動かす時の注意は FR-261 に従う。FR-252 の「PM の部屋は対象にしない」を、この範囲だけ置き換える。
+- **FR-259**: 人が前に信頼したリポジトリは、gwt が置き方を変えて Git の本体を〈名前〉.git へ移した後も、同じ答えで始める（オーナー決定 2026-12-31「この3つで進めて」）。gwt が移した記録（`.gwt/project.toml` の `migrated_from = "normal"` と本体の名前）が、本体のすぐ上のフォルダーにあり、そのフォルダーそのものを人が信頼していた時だけとする。Claude Code では、本体の場所の答えとして写す。足したアカウントには、いつもの家の答えから同じ決まりで写す。Codex では、Git が知っている作業フォルダーのうち、始めるもの 1 つだけを登録する。本体や作業フォルダーにもう答えがある時は、その答えのままにする。Claude Code の `false` も答えとして扱うので、移した後に `false` が書かれていた時は引き継がず、ツールが 1 回聞く（specs/core/tools-and-accounts.md FR-038 と同じ）。足したアカウントの設定も、FR-258 と同じ錠を取って書き、書けない時も始めるのを止めない。信頼していない、または断っているリポジトリには何も書かない。FR-252 の「人が選んだ枝は対象にしない」を、この範囲だけ置き換える。
+- **FR-260**: 人が gwt の画面で信頼すると答えたリポジトリ（[[first-run-setup]] FR-052）では、Host で始める直前に、その回に始まるツールにだけ、その答えを伝える（オーナー決定 2026-12-31「この3つで進めて」）。始めるフォルダーが、答えたリポジトリの本体か、Git が知っているその作業フォルダーの時だけとする。答えは、同じ GitHub のリポジトリでも、場所ごとに分ける。答えた時に、リポジトリの Git の設定に印を 1 つ残し、印が合う時だけ使う。同じ場所に別のリポジトリが置かれた時は、前の答えを使わない（ツールの設定にもう書かれた答えは、そのツールの物なので gwt は消さない）。リポジトリの場所が、人のホームか、その上のフォルダーになる時は、覚えず、伝えない。gwt が置き方を変えた後は、FR-259 と同じ記録で同じリポジトリと確かめる。Claude Code は、その回のアカウントの `.claude.json` に、リポジトリの場所 1 つを書く。Codex は、その作業フォルダー 1 つを登録し、`untrusted` があれば変えない（FR-258 と同じ）。Antigravity CLI には、その回だけの設定で渡す（FR-253 と同じ）。ほかのリポジトリ、上のフォルダー、使わないアカウント、Docker には書かない。答えの記録が読めない時は、ツールの問いを人に見せる。FR-252 の「人が選んだ枝、人が作ったフォルダー、プロジェクト自身は対象にしない」を、この範囲だけ置き換える。
+- **FR-261**: Host で、確認なしで動かす Claude Code を gwt が自分から始める時（PM、課題のタスク）は、Claude Code が最初に出す注意（「WARNING: Claude Code running in Bypass Permissions mode」）を、アカウントごとに 1 回だけ、gwt の画面で人に聞く（オーナー決定 2026-12-31「1回だけ聞く」。画面は [[first-run-setup]] FR-053）。
+  - 「はい」の時は、そのアカウントで始める Claude Code に、その回だけ効く `--settings` で `skipDangerousModePermissionPrompt` を渡す。Claude Code の設定のファイルには書かない。足したアカウントは、いつもの家の `settings.json` を共有するので（specs/core/tools-and-accounts.md）、書くと 1 つの「はい」がほかのアカウントにも、gwt の外にも効いてしまう。
+  - 「いいえ」の時は、何も渡さずに始める。Claude Code が自分の端末で聞き、人がそこで答える。
+  - まだ答えていない間は、そのアカウントを、使った分の支払いに「はい」を待つアカウント（specs/core/tools-and-accounts.md FR-008）と同じに扱う。gwt は、そのアカウントでは自分から始めず、上限の時の移り先にもしない。答えが要らないアカウントや、ほかのツールがあれば、そちらで始める（サインアウトしているアカウントと、PM では、この端末に入っていないツールを除く）。無ければ、理由を示して待つ。課題のタスクは、GitHub で担当を取らずに待つ。待った PM は、始められるアカウントができた時（gwt で答えた、Claude Code の端末で受けた、アカウントを変えた）に始まり、前の会話も手放さない。
+  - 聞くのは、サインインしていて、オンの、Claude Code のアカウントだけとする。人が Claude Code の端末でもう受けていた時（そのアカウントの `settings.json` に同じ印がある時）は、聞かず、何も渡さない。画面で聞いていないものを、答え待ちにしない。
+  - 人が手で始めたものと、ほかのツールは、今までどおりにする。課題のタスクは、確認しながら動かす設定でも、答えるまで待つ。プロファイルの環境変数で自分のサインインを渡しているもの、ほかの会社のキーや手元のモデルで動かす Claude Code、Docker の中の Claude Code には「はい」を渡さず、注意が出れば今までどおり端末で人が答える。
+  - 答えは、この端末のアカウントの一覧と一緒に、だれがサインインしていたかの指紋を付けて残す。同じ場所に別の人がサインインしたら、前の答えは使わず、もう 1 回聞く。先の答えを、後の答えで変えない。アカウントを消すと、答えも消える。
+  - 答えられるのは、画面を見ている人だけとする。PM と担当の操作、スマホの画面では答えられない。
 
 ## 受け入れ基準
 
@@ -3327,9 +3351,9 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 ### Success Criteria
 
-- **SC-001**: OpenCode, OpenClaw, and Hermes Agent appear in built-in launch options with stable colors and command identity.
+- **SC-001**: OpenCode, OpenClaw, and Hermes Agent appear in built-in launch options with stable colors and command identity.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
-- **SC-002**: Managed asset refresh creates worktree-local OpenCode, OpenClaw, and Hermes hook bridge files and excludes them from git tracking.
+- **SC-002**: Managed asset refresh creates worktree-local OpenCode, OpenClaw, and Hermes hook bridge files and excludes them from git tracking.（2026-12-25 のオーナー決定で廃止：Hermes Agent、OpenClaw、OpenCode を対応ツールから外した。後継は specs/core/tools-and-accounts.md の FR-055）
 
 - **SC-003**: Focused agent launch, Launch Wizard, settings-local, and provider-event adapter tests pass, and broad build/test/clippy verification remains clean.
 
@@ -3337,24 +3361,24 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Success Criteria (additional)
 
-- **SC-015**: After a fresh `cargo run -p gwt` launch, a Claude Code / Codex agent window transitions `Running` -> `Waiting` -> `Running` across one full turn, a clean `/exit` removes the window through auto-close, and an induced crash leaves the window visible with `Error`. A shell window transitions `Running` -> `Stopped` on `exit` and never emits `Waiting`. Both transitions are observable through the broadcast WindowState without the consumer polling the legacy JSON file directly.
+- **SC-015**: After a fresh `cargo run -p gwt` launch, a Claude Code / Codex agent window transitions `Running` -> `Waiting` -> `Running` across one full turn, a clean `/exit` removes the window through auto-close, and an induced crash leaves the window visible with `Error`. A shell window transitions `Running` -> `Stopped` on `exit` and never emits `Waiting`. Both transitions are observable through the broadcast WindowState without the consumer polling the legacy JSON file directly.（一部置き換え、2026-12-27 に明記：番が終わって次の入力を待つ間の表示は `Waiting` ではなく `Idle` とし、`Waiting` は許可の確認など外からの答えを待つ時に使う。specs/core/agent-interruption-lifecycle.md AC-004・FR-020）
 
 - **SC-016**: GUI launch entrypoints expose built-in plus config-backed custom agents end-to-end. `command`, `path`, and `bunx` custom agents all appear after the built-ins, unavailable custom agents stay visible but cannot launch, and Quick Start / relaunch preserve the stored custom agent id while reconstructing launch semantics from the latest config.
 
-- **SC-017**: On a Host environment where `bunx @anthropic-ai/claude-code@latest --version` fails but `npx --yes @anthropic-ai/claude-code@latest --version` succeeds, launching the `Claude Code (OpenAI-compat backend)` preset still starts the agent successfully and the persisted session records `launch_command = "npx"` plus `launch_args = ["--yes", "@anthropic-ai/claude-code@latest", ...]`.
+- **SC-017**: On a Host environment where `bunx @anthropic-ai/claude-code@latest --version` fails but `npx --yes @anthropic-ai/claude-code@latest --version` succeeds, launching the `Claude Code (OpenAI-compat backend)` preset still starts the agent successfully and the persisted session records `launch_command = "npx"` plus `launch_args = ["--yes", "@anthropic-ai/claude-code@latest", ...]`.（廃止、2026-12-27 に明記：組み込みのエージェントは `bunx`／`npx` を使わず、導入済みの実行ファイルで直接起動するので、別の起動方法へ切り替える動きは無い。FR-1921-L1・FR-1921-L2）
 
 #### Success Criteria (additional)
 
 - **SC-018**: Focused launch-builder tests prove Codex normal/resume/continue
   argv includes `--enable goals`, non-Codex argv omits it, and the preset
-  canonical-args regression remains unchanged.
+  canonical-args regression remains unchanged.（一部置き換え、2026-12-27 に明記：Codex の起動には、どのモードでも goals の指定を付けない（Codex がこの指定を廃止し、付けると起動できないため）が、ほかのエージェントに付けないことと既定の引数を変えないことは有効。#4127）
 
 #### US-15 Follow-up: Aggregate agent surfaces show WindowState runtime labels (P1)
 
 - **SC-019**: A Claude Code or Codex agent that reaches prompt-input wait is
   shown as `Waiting` in the window chrome, `gwtd pane list`, Active Work, and
   Launch Wizard live-session rows without adding `Waiting` to
-  `WorkspaceStatusCategory`.
+  `WorkspaceStatusCategory`.（一部置き換え、2026-12-27 に明記：入力待ちになった Claude Code と Codex の表示は `Idle` とし、`Waiting` は許可の確認など外からの答えを待つ時に使うが、どの一覧でも同じ状態を出すことは有効。specs/core/agent-interruption-lifecycle.md AC-004・FR-020）
 
 ### 2026-05-18 Amendment: External Agent vs Backend Override 概念分離
 
@@ -3375,7 +3399,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
   (idempotent). The legacy row no longer appears in `Custom Agents`. A
   persisted session that originally referenced
   `AgentId::Custom("claude-code-openai")` relaunches into Claude Code with
-  the migrated backend profile.
+  the migrated backend profile.（廃止、2026-12-27 に明記：古い backend の設定の行は自動で移さず、設定ファイルを変えないまま、もう一度登録するよう案内して起動を断る。#4825（本仕様の「2026-10-02 Amendment」））
 
 - **SC-023**: External Agent validation at save time rejects entries whose
   `command` equals a built-in agent's package name (e.g.,
@@ -3388,7 +3412,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-024**: Focused tests prove Gemini descriptor package name,
   package-runner argv, External Agent impersonation validation, and Launch
-  Wizard model list ordering all match US-18.
+  Wizard model list ordering all match US-18.（廃止、2026-12-27 に明記：Gemini CLI は組み込みのエージェントから外したので、パッケージ名、起動の引数、モデルの一覧を持たない。#4660）
 
 ### 2026-06-19 Amendment: Antigravity CLI Built-in and Gemini Legacy
 
@@ -3398,14 +3422,14 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-026**: Launch Wizard and Web tests prove built-in agent order/labels and absence of Antigravity model/version picker.
 
-- **SC-027**: README.md and README.ja.md mention Antigravity installation and Gemini legacy availability.
+- **SC-027**: README.md and README.ja.md mention Antigravity installation and Gemini legacy availability.（一部置き換え、2026-12-27 に明記：README には、Gemini CLI を使えることではなく、組み込みから外したことを書くが、Antigravity CLI の入れ方を書くことは有効。#4660）
 
 ### 2026-07-10 Amendment: Codex 5.6 Model and Reasoning Slider Snapshot
 
 #### US-20: Select current Codex models with model-specific reasoning (P1)
 
 - **SC-028**: Focused Launch Wizard tests prove the seven-model snapshot,
-  descriptions, defaults, and 4/5/6-stop capability sets.
+  descriptions, defaults, and 4/5/6-stop capability sets.（一部置き換え、2026-12-27 に明記：Codex のモデルの一覧、並び、説明、既定は、固定の 7 つではなく端末の `models_cache.json` に従い、読めない時だけ同梱の一覧を使うが、モデルごとに選べる推論の段を持つことは有効。#6933）
 
 - **SC-029**: State and restore tests prove preserve/clamp behavior and prevent
   invalid saved model-effort pairs from reaching launch.
@@ -3421,7 +3445,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
   ladders taken from the CLI's own `supported_reasoning_levels` /
   `default_reasoning_level`, and the retired-model fallback with its visible
   notice; a frontend contract test proves the notice renders beside the Model
-  field through the shared non-blocking style rather than the error banner.
+  field through the shared non-blocking style rather than the error banner.（一部置き換え、2026-12-27 に明記：Codex のモデルの一覧と既定は、固定の 7 つではなく端末の `models_cache.json` に従い、使えなくなった保存済みのモデルは別のモデルへ置き換えずに残して知らせるが、推論の段を Codex の一覧から取ることと、使えないモデルを目に見える形で知らせることは有効。#6933）
 
 ### 2026-07-15 更新: #3290 Safe Agent Process Resolution
 
@@ -3437,35 +3461,35 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Success Criteria
 
-- **SC-034**: Fault-injection tests cover every durability boundary from Recovery Record creation through handoff, Board acknowledgement, snapshotting, and content purge, and observe only a complete old or complete new generation.
+- **SC-034**: Fault-injection tests cover every durability boundary from Recovery Record creation through handoff, Board acknowledgement, snapshotting, and content purge, and observe only a complete old or complete new generation.（一部置き換え、2026-12-27 に明記：会話全体の復旧の記録を作り、引き継ぎ、写し、消す仕組みは持たないが、途中で落ちても古い記録か新しい記録のどちらかが完全に残ることは、Board へ届けるまでの記録について有効。本仕様の「2026-08-09 Amendment」の Scope Boundary、SC-071・SC-072）
 
-- **SC-035**: Current legacy Intake candidates on the reporter's machine are all discoverable; authoritative candidates auto-resume and ambiguous candidates remain individually selectable.
+- **SC-035**: Current legacy Intake candidates on the reporter's machine are all discoverable; authoritative candidates auto-resume and ambiguous candidates remain individually selectable.（廃止、2026-12-27 に明記：Intake という作業の種類を廃止し、古い Intake の候補を探して再開する処理も持たない。#3245、本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-036**: Host and container Codex contract tests prove root/subagent isolation, checkpoint-before-forward ordering, exact version pinning, token secrecy, and fail-closed cleanup.
+- **SC-036**: Host and container Codex contract tests prove root/subagent isolation, checkpoint-before-forward ordering, exact version pinning, token secrecy, and fail-closed cleanup.（廃止、2026-12-27 に明記：Codex とのやり取りの間に gwt の中継を置いて会話を記録する仕組みは、ホストでもコンテナでも持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
 - **SC-037**: Existing normal Execution exact restore and #2942 non-agent restore tests remain green.
 
-- **SC-038**: Recovery Center and Board tests prove multiple candidates, attention-only opening, deterministic milestone idempotency, and immediate content purge with 30-day tombstones.
+- **SC-038**: Recovery Center and Board tests prove multiple candidates, attention-only opening, deterministic milestone idempotency, and immediate content purge with 30-day tombstones.（一部置き換え、2026-12-27 に明記：Recovery Center の画面、復旧の記録の消去、30 日残す控えは作らないが、同じ節目を Board に二重に載せないことは有効。#7007 項目151、SC-071）
 
-- **SC-039**: Fault and cold-start tests prove provider readiness is atomic, historical Ready records require matching supervisor-stop proof plus dedicated claims, and every claim/Ready failure stops the spawned provider before another recovery attempt.
+- **SC-039**: Fault and cold-start tests prove provider readiness is atomic, historical Ready records require matching supervisor-stop proof plus dedicated claims, and every claim/Ready failure stops the spawned provider before another recovery attempt.（廃止、2026-12-27 に明記：復旧の記録が持つ「準備できた」の状態と、再開の権利の取り合いは持たず、中断した会話の再開は保存した Session で判断する。本仕様の「2026-08-09 Amendment」の Scope Boundary、specs/core/agent-interruption-lifecycle.md FR-005・FR-010）
 
-- **SC-040**: Successor and purge fault tests cover every prepare/link/Ready/tombstone/content-removal boundary and prove retry converges on one semantic successor without a blank or duplicate provider launch.
+- **SC-040**: Successor and purge fault tests cover every prepare/link/Ready/tombstone/content-removal boundary and prove retry converges on one semantic successor without a blank or duplicate provider launch.（廃止、2026-12-27 に明記：会話の復旧の記録と後継の結び付け、控え、中身の消去は持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-041**: Hostile-filesystem and legacy-import tests prove global scan budgets, bounded no-follow reads, attachment caps, and zero transcript-content ingestion while preserving actionable attention diagnostics.
+- **SC-041**: Hostile-filesystem and legacy-import tests prove global scan budgets, bounded no-follow reads, attachment caps, and zero transcript-content ingestion while preserving actionable attention diagnostics.（廃止、2026-12-27 に明記：会話の復旧の記録のために、古い記録や添付をまとめて探して取り込む処理は持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-042**: Cold-start tests cover `SpawnRequested`, `ProcessSpawned`, `ProviderBound`, classified Attention, and unclassified Attention, proving only matching same-Session supervisor-stop evidence can cross the relaunch barrier and stale reason/generation writes fail closed.
+- **SC-042**: Cold-start tests cover `SpawnRequested`, `ProcessSpawned`, `ProviderBound`, classified Attention, and unclassified Attention, proving only matching same-Session supervisor-stop evidence can cross the relaunch barrier and stale reason/generation writes fail closed.（廃止、2026-12-27 に明記：復旧の記録の段階（`SpawnRequested`、`ProcessSpawned`、`ProviderBound`、要対応）は持たず、中断した会話の再開は保存した Session で判断する。本仕様の「2026-08-09 Amendment」の Scope Boundary、specs/core/agent-interruption-lifecycle.md FR-005・FR-010）
 
-- **SC-043**: Legacy migration tests prove a stale persisted repository hash is repaired only from a measured canonical path in the current project and that cross-project collisions remain rejected.
+- **SC-043**: Legacy migration tests prove a stale persisted repository hash is repaired only from a measured canonical path in the current project and that cross-project collisions remain rejected.（廃止、2026-12-27 に明記：復旧の記録へ取り込むために、保存済みのリポジトリの識別を直す処理は持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-044**: Claude hook tests prove canonical-store loading, exact provider Session and recovery-environment matching, the deterministic legacy exception, one-shot TTL/replay rejection, and secret-free Debug/audit rendering.
+- **SC-044**: Claude hook tests prove canonical-store loading, exact provider Session and recovery-environment matching, the deterministic legacy exception, one-shot TTL/replay rejection, and secret-free Debug/audit rendering.（廃止、2026-12-27 に明記：Claude の会話の要約を復旧の記録へ書くための、1 回だけの許可は発行しない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
 ### 2026-07-17 Completion hardening: lane parity and bounded authorities
 
-- **SC-045**: Cold-start and same-process tests cover Intake and Execution across ProcessSpawned, ProviderBound, Ready, natural stop, explicit Stop, restart, and manual recovery, proving no stale history is auto-launched and no explicit Stop reopens a window.
+- **SC-045**: Cold-start and same-process tests cover Intake and Execution across ProcessSpawned, ProviderBound, Ready, natural stop, explicit Stop, restart, and manual recovery, proving no stale history is auto-launched and no explicit Stop reopens a window.（一部置き換え、2026-12-27 に明記：Intake と Execution の区別と、復旧の記録が持つ起動の段階は無いが、古い記録から自動で始めないことと、人が止めた窓を開き直さないことは、すべての作業で有効。#3245、本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-046**: Parser adversarial tests prove a single structured operation is authoritative, duplicate/misleading operation text is rejected, and compatibility matching cannot be triggered from arbitrary payload text.
+- **SC-046**: Parser adversarial tests prove a single structured operation is authoritative, duplicate/misleading operation text is rejected, and compatibility matching cannot be triggered from arbitrary payload text.（廃止、2026-12-27 に明記：復旧の記録に要約を書く操作が無いので、その操作の名前を読み取って許可する処理も持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-047**: Ingress tests prove oversized declared and streamed attachments are rejected before publication with no temporary artifact, while bounded valid attachments remain recoverable.
+- **SC-047**: Ingress tests prove oversized declared and streamed attachments are rejected before publication with no temporary artifact, while bounded valid attachments remain recoverable.（廃止、2026-12-27 に明記：会話の復旧のために添付を写す処理は持たず、画面からの添付は大きさの上限で断らずに、進み具合と失敗を出す。本仕様の「2026-08-09 Amendment」の Scope Boundary、specs/core/frontend-protocol.md FR-068・FR-069）
 
 - **SC-048**: Docker/Podman contract tests prove managed-file ownership, user-override preservation, actual compose-file order, runtime host aliases, project+Session capability isolation, and secret-free debug/argv rendering.
 
@@ -3477,7 +3501,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-050**: Quick Start tests prove imported launches are visible without auto-launch and pass the exact legacy provider session id only after explicit user selection.
 
-- **SC-051**: Cold-start tests apply the same explicit-close, known-interruption, and unknown-legacy matrix to Intake and Execution, including reconcile-before-prune and Intake worktree protection.
+- **SC-051**: Cold-start tests apply the same explicit-close, known-interruption, and unknown-legacy matrix to Intake and Execution, including reconcile-before-prune and Intake worktree protection.（一部置き換え、2026-12-27 に明記：Intake と Execution の区別は廃止し、すべての作業に同じ決まりを当てるが、閉じた時、中断した時、分からない時の扱いと、続きに使う作業場所を消さないことは有効。#3245）
 
 - **SC-052**: The accepted implementation is present on current develop-derived code; completion evidence from an unmerged historical branch does not satisfy this amendment.
 
@@ -3495,17 +3519,17 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-055**: RED fixtures reproduce Codex spaced/hash prompt splitting, Claude
   placeholder/native-bin failure, runner-only probe false success, version
-  drift, timeout continuation, and unreachable repair before implementation.
+  drift, timeout continuation, and unreachable repair before implementation.（一部置き換え、2026-12-27 に明記：組み込みのエージェントは `npx` を使わず導入済みの実行ファイルで起動するので、パッケージの確認、版のずれ、時間切れ、修復の部分は対象が無いが、空白や `#` を含む依頼を 1 つの引数のまま渡すことは有効。FR-1921-L1・FR-1921-L2）
 
 - **SC-056**: The deterministic real-npx matrix passes 128 spawning cases (32
   semantic route states × two providers × two selectors) and 12 no-spawn cases
   (six route states × two providers), with registry, PTY, hook, provenance, and
-  lifecycle receipts proving the intended path.
+  lifecycle receipts proving the intended path.（廃止、2026-12-27 に明記：組み込みのエージェントは `npx` を使わず導入済みの実行ファイルで起動するので、`npx` の経路の組み合わせは確かめない。FR-1921-L1・FR-1921-L2）
 
 - **SC-057**: A layered failure matrix covers metadata, npx resolution, package
   probe, timeout cleanup, verified repair success/failure, route transaction
   rollback, dormant-source exclusion, and compatibility boundaries without an
-  unnecessary full route-by-failure Cartesian product.
+  unnecessary full route-by-failure Cartesian product.（廃止、2026-12-27 に明記：組み込みのエージェントは `npx` を使わず導入済みの実行ファイルで起動するので、パッケージの取得、確認、修復の失敗は起きない。FR-1921-L1・FR-1921-L2）
 
 - **SC-058**: Four authenticated official-provider local smokes pass fresh
   minimal no-tools prompt plus same-Session resume and record exact package
@@ -3586,7 +3610,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-SPF-02**: Existing positive baselines for Branch latest, Board origin,
   linked Continue, and startup restore remain green, and false-valued human
-  launches remain unchanged.
+  launches remain unchanged.（一部置き換え、2026-12-27 に明記：許可の確認を飛ばす設定は、人が始める起動ではいつも有効とし、保存された無効の値も有効と読み替えるが、起動の経路ごとに保存した内容で始められることは有効。FR-1921-L3・FR-1921-L8）
 
 - **SC-SPF-03**: A fresh isolated browser-check shows Resume/Continue manual
   setup with the editable toggle, the summary matches its value, and the user
@@ -3602,7 +3626,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-073**: Local exact deliveryとSlack/Teams/unconfigured zero-mutation fail-closed testsがPASSする。
 
-- **SC-074**: Recovery Centerのpublic-safe projection、worktree-form/state filters、acknowledged Board deep-link、shared modal/ARIA/token contractのfrontend・Playwright testsとuser verificationがPASSする。
+- **SC-074**: Recovery Centerのpublic-safe projection、worktree-form/state filters、acknowledged Board deep-link、shared modal/ARIA/token contractのfrontend・Playwright testsとuser verificationがPASSする。（廃止、2026-12-27 に明記：Recovery Center の画面は作らず、起動や投稿の復旧は自動で行い、人の判断が要る物だけを判断キューに出す。#7007 項目151、specs/gui/gui-full-refresh.md「対象外」）
 
 - **SC-075**: current merged commitでSPEC #1921 / #3384 / #1974のcanonical readback、full affected verification、coverage 90%以上、commit/push/PR/CI/review evidenceが揃う。
 
@@ -3636,7 +3660,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-084**: RED/GREEN tests prove Grok model/effort argv presence and omission across Normal/Continue/Resume, free-text model persistence, common effort selection, and existing-agent regression.
 
-- **SC-085**: PM backend/frontend tests prove Grok picker visibility, profile persistence/readback, accurate pending restart state, explicit restart application, and Claude-compatible `$gwt-pm` materialization without a native `.grok` duplicate.
+- **SC-085**: PM backend/frontend tests prove Grok picker visibility, profile persistence/readback, accurate pending restart state, explicit restart application, and Claude-compatible `$gwt-pm` materialization without a native `.grok` duplicate.（一部置き換え、2026-12-27 に明記：PM のツールとモデルは gwt がアカウントの並びから決めるので、選ぶ欄は出さないが、起動し直すまで変更が反映されないことの表示、人が選んだ時に起動し直すこと、Claude と共通の `$gwt-pm` を使うことは有効。specs/monitor/launch-resolver.md FR-025、specs/core/settings-and-profiles.md FR-037）
 
 - **SC-086**: Full Rust/frontend verification, build/fmt/clippy, repository coverage at least 90%, isolated headed Chromium dark/light checks, app console/page error checks, and explicit user verification pass before PR mutation.
 
@@ -3644,7 +3668,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Success criteria
 
-- **SC-087**: Focused RED/GREEN launch-builder tests cover Normal / Continue / Resume, exact-once single-token config, strict-pair absence, and non-Codex isolation.
+- **SC-087**: Focused RED/GREEN launch-builder tests cover Normal / Continue / Resume, exact-once single-token config, strict-pair absence, and non-Codex isolation.（廃止、2026-12-27 に明記：Codex の起動には、始める時も続ける時も goals の指定を付けない（Codex がこの指定を廃止し、付けると起動できないため）。#4127）
 
 - **SC-088**: Real CLI probes show Codex 0.116.0 and 0.149.1 both accept the tolerant config, while 0.116.0 reproduces the original strict-flag error.
 
@@ -3687,6 +3711,22 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - **SC-102**: Integration tests prove every gwt-owned worktree deletion path invokes the locked revocation/removal transaction, blocks deletion on revocation failure, preserves missing/prunable recovery, leaves retained/dirty worktrees untouched, and performs no project trust write for profile-supplied arbitrary `CODEX_HOME`.
 
 - **SC-103**: A fresh isolated HOME/CODEX_HOME smoke proves register → managed delete returns project-entry count to baseline while hook trust independence remains intact; affected/full Cargo, fmt, clippy, coverage 90%以上、tool-recorded verification、commit/push、user/PR gate evidenceを揃える。
+
+- **AC-1921-248**: Codex の新規、再開、保存済みの引数の起動すべてで、引数に `--config=check_for_update_on_startup=false` が1つだけある（FR-248）。
+- **AC-1921-249**: 始まる前の担当の端末に更新の案内が 20 秒立っていたら、状態は Waiting になり、答える場所を出す。それより前に消えた問いは出さない。答えた後は Starting に戻り、始まった後の同じ画面では変わらない（FR-249）。
+- **AC-1921-250**: 新しい文面の信頼の問いは、選択の位置や折り返しが変わっても同じ問いと見分ける。途中までの画面、文章の中の言葉、答えた後の画面、ほかのツールの画面は見分けない（FR-250）。
+- **AC-1921-251**: 入力欄で 20 秒休んだ Codex は Idle になる。途中で作業や問いが出た時は、数え直す。hook が届いた後と、ほかのツールと、確かめを待つ起動では変わらない（FR-251）。
+- **AC-1921-252**: 手で始めた担当は、gwt が予約した枝の、gwt が置く場所のフォルダーだけが信頼の対象になる。ほかの場所、プロジェクト自身、上のフォルダー、Git が知らないフォルダー、Docker は対象にならない。前からある枝を開いた時も、プロジェクトかその上のフォルダーが `untrusted` の時も、登録しない（FR-252）。
+- **AC-1921-253**: Antigravity CLI の起動の引数に、gwt が作った作業フォルダー 1 つだけが `trustedWorkspaces` として入る。プロジェクト自身、上のフォルダー、課題の物でないフォルダー、Docker では入らない。本人の設定のファイルは作られず、変わらない。本人の `--settings` がある時は足さない（FR-253）。
+- **AC-1921-254**: Issues から始めた担当では、gwt の置き場所と、番号付きの置き場所のフォルダーだけが信頼の対象になる。プロジェクト自身と、ほかの場所のフォルダーでは、登録せずに始まる（FR-254）。
+- **AC-1921-255**: 質問の道具を呼んだ担当は、選択の画面が出たら Waiting になり、補助の担当がほかの道具を使っても Waiting のままで、画面が消えるか道具が終わると Running に戻る。道具を呼んでいない担当の画面に同じ形があっても変わらない（FR-255）。
+- **AC-1921-256**: 新しい版の無い起動では、1 つのツールの新しい版を 1 回だけ尋ね、入れ直しをせず、待たせていた開始が通る。新しい版のあるツールは、今までどおり更新してから開始が通る。（検証方法：自動テスト。FR-256）
+- **AC-1921-257**: Codex だけに新しい版がある起動では、Claude Code の PM と担当は版の確かめも待たずに、Grok の担当は確かめの後に始まる。Codex の PM と担当は、更新が終わってから 1 回だけ始まる。（検証方法：自動テスト。FR-257）
+- **AC-1921-258**: PM を始めると、Codex では `config.toml` に、Claude Code ではその回のアカウントの `.claude.json` に、PM の部屋 1 つだけが入る。部屋がまだ無い最初の起動でも、続きからの起動でも同じになる。作業コピー、プロジェクト自身、ほかのアカウント、Docker では何も書かない。Codex の `untrusted` は変わらず、Claude Code の、部屋の `false` だけが変わる。ほかの Claude Code が書いている間は待ち、その変更も残る。（検証方法：自動テスト。FR-258）
+- **AC-1921-259**: 前に信頼したリポジトリの置き方を gwt が変えた後、Claude Code と Codex は聞かずに始まる。gwt の記録が無い、別の本体、上のフォルダーだけの信頼、断った答えでは、何も書かない。（検証方法：自動テスト。FR-259）
+- **AC-1921-260**: 信頼すると答えたリポジトリでは、Claude Code と Codex が、本体でも作業フォルダーでも、置き方を変えた後でも、聞かずに始まる。答えていないリポジトリと、`untrusted` のあるリポジトリでは、何も書かない。（検証方法：自動テスト。FR-260）
+- **AC-1921-261**: 答えていないアカウントでは、gwt は PM もタスクも始めず、担当も取らず、ほかのアカウントが使えればそちらで始める。「はい」の後は、そのアカウントの Claude Code だけが注意を出さずに始まり、`settings.json` は 1 文字も変わらず、ほかのアカウントと、同じ場所に入り直した別の人は、また聞かれる。「いいえ」の後は、何も渡されずに始まる。答えると、待っていた PM が 1 回だけ始まる。Claude Code で受けていた時、オフの時、サインインしていない時は、聞かず、答えを待たない。手で始めたものは待たない。（検証方法：自動テスト。注意が出ないことは、本物の Claude Code 2.1.358 でも見た。FR-261）
+- **AC-1921-262**: 前の版で使っていた PC を新しい版で開くと、前に答えた問いも、前に信頼したプロジェクトの問いも出ず、PM の返事から、新しいタスクの取り込み、gwt の開き直しまで進む。人が止めたタスクは止まったままで、頼んでいない担当は始まらない。信頼は、gwt が自分で作った所のほかに増えない（検証方法：前の版が残した家を開く `crates/gwt/tests/rehearsal`。家は版ごとに `older-home.mjs` で作り直す）（FR-258、FR-259）。
 
 ## 非機能要件
 
@@ -3825,3 +3865,20 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - v1 r1（2026-12-07、#8149）：Issue #1921 から転記。原典はコメント格納型（`artifact:spec` 6 分割、2026-11-17）で、index マップが指す版を現行形とした。原典の節を保ったまま、項目を ID の種類で固定見出しへ機械的に振り分けた。現行との食い違い 6 件を差異注記として記録し、内容は原文どおりとした。
 - v1 r2（2026-12-10、#8149）：位置づけを明記した（オーナー裁定：本ファイルは移行元の記録、正本は新仕様）。条文は変えていない。
+- v2 r1（2026-12-26、#8149）：意味変更。FR-7496-2 に、起動ファイルへの PATH の追記の置き換えを明記した。文面は変えていない。
+- v3 r1（2026-12-27、#8149）：意味変更。FR-086 に、作業の途中で正常終了した担当は窓を残すことを明記した。
+- v3 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 30 件に、廃止または置き換えの印を付けた（SC-015、SC-017、SC-018、SC-019、SC-022、SC-024、SC-027、SC-028、SC-100、SC-034、SC-035、SC-036、SC-038、SC-039、SC-040、SC-041、SC-042、SC-043、SC-044、SC-045、SC-046、SC-047、SC-051、SC-055、SC-056、SC-057、SC-SPF-02、SC-074、SC-085、SC-087）。
+- v4 r1（2026-12-27、#1921）：意味変更。始まる前に端末で止まる問いの決まりを足した（FR-248〜FR-251、AC-1921-248〜251）。フォルダーの信頼を自動で登録する範囲（FR-231）は変えていない。
+- v5 r1（2026-12-27、#1921）：意味変更。手で始めた担当のうち、gwt が作った作業フォルダーだけを信頼の登録の対象にした（FR-252、AC-1921-252。FR-231 をその範囲で置き換え）。
+- v6 r1（2026-12-29、#1921）：意味変更。`untrusted` のプロジェクトでの Codex の問いと、Codex 0.180 の文面も、フォルダーの信頼の問いと見分けることにした（FR-250）。
+- v7 r1（2026-12-29、#1921）：意味変更。Issues から始めた担当の信頼の範囲を、gwt の置き場に限った（FR-254、AC-1921-254）。
+- v8 r1（2026-12-29、#1921）：意味変更。Antigravity CLI にも、gwt が作った作業フォルダーだけを、その回の起動に限って信頼させることにした（FR-253、AC-1921-253）。
+- v9 r1（2026-12-30、#1921）：意味変更。更新するツールが無い起動では、版を確かめた所で PM と担当の開始を通すことにした（FR-256、AC-1921-256）。
+- v10 r1（2026-12-29、#7007）：意味変更。始まった後に担当が自分の道具で質問して待つ間を Waiting と出し、「Needs you」に数えることにした（FR-255、AC-1921-255）。Running のままで、待っている事に気付けなかった。
+- v11 r1（2026-12-30、オーナー決定 2026-12-25）：意味変更。Hermes Agent、OpenClaw、OpenCode を候補に出す決まりを廃止とした。FR-1921-L1 に、版の固定（specs/core/tools-and-accounts.md の FR-040）への案内を足した。
+- v12 r1（2026-12-30、#1921）：意味変更。更新するツールがある起動でも、更新しないツールで動く PM と担当は待たせないことにした（FR-257、AC-1921-257）。新しい版があった日に、PM の開始が 80 秒ほど後になっていた。
+- v13 r1（2026-12-31、#1921）：意味変更。Codex で動く PM の部屋も、始める前に信頼を登録することにした（FR-258、AC-1921-258。FR-252 の対象外をその範囲で置き換え）。新しいプロジェクトの最初の PM が、人が答えるまで始まらなかった。
+- v14 r1（2026-12-31、オーナー決定）：意味変更。Claude Code で動く PM の部屋も聞かずに信頼し、gwt が置き方を変えたリポジトリには前の答えを引き継ぐことにした（FR-258 の改定、FR-259、AC-1921-258 の改定、AC-1921-259。FR-252 をその範囲で置き換え）。PM と担当が、人が端末で答えるまで始まらなかった。
+- v15 r1（2026-12-31、オーナー決定）：意味変更。初めてのプロジェクトを開く時に人が gwt の画面で答えた信頼を、始めるツールに伝えることにした（FR-260、AC-1921-260。FR-252 をその範囲で置き換え）。
+- v16 r1（2026-12-31、オーナー決定）：意味変更。Claude Code の、確認なしで動かす時の注意を、アカウントごとに 1 回だけ gwt の画面で聞き、「はい」の時だけ起動の時に伝えることにした（FR-261、AC-1921-261。FR-258 の「gwt は答えない」を置き換え）。まだ答えていないアカウントでは、PM と担当が、人が端末で答えるまで始まらなかった。
+- v16 r2（2026-12-31、#7007）：文面整備。前の版から上げた PC で何も聞かれない事の検証を足した（AC-1921-262）。決まりは変えていない。

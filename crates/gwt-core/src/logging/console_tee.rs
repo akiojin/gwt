@@ -28,7 +28,9 @@ use std::fmt::Write;
 use tracing::{Event, Subscriber};
 use tracing_subscriber::{layer::Context, registry::LookupSpan, Layer};
 
-use crate::process_console::{ProcessConsoleHub, ProcessKind, ProcessLine, ProcessStream};
+use crate::process_console::{
+    ProcessConsoleHub, ProcessKind, ProcessLine, ProcessLinePart, ProcessStream,
+};
 
 /// Tee gwt-domain tracing events into the global `ProcessConsoleHub`
 /// after mapping `target` to a `ProcessKind`. Intentionally cheap: the
@@ -74,14 +76,17 @@ where
 }
 
 fn push_to_hub(hub: &ProcessConsoleHub, kind: ProcessKind, message: &str) {
-    hub.push(ProcessLine::new(
-        kind,
-        0, // tee events share spawn_id 0 — the frontend renders them
-        //    as plain lines (no header) because the prefix is `[target]`
-        //    rather than `$ ` / `[stage] ` / `→ `.
-        ProcessStream::Stdout,
-        message.to_string(),
-    ));
+    hub.push(
+        ProcessLine::new(
+            kind,
+            0, // tee events share spawn_id 0 — the frontend renders them
+            //    as plain lines (no header) because the prefix is `[target]`
+            //    rather than `$ ` / `[stage] ` / `→ `.
+            ProcessStream::Stdout,
+            message.to_string(),
+        )
+        .with_part(ProcessLinePart::Note),
+    );
 }
 
 /// Map a tracing `target` to a `ProcessKind`. Returns `None` when the

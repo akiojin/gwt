@@ -122,7 +122,7 @@ fn a_producing_launch_with_no_saved_preference_is_forced_prompt_free() {
         let decision = decide(
             &agent_id,
             None,
-            PermissionLaunchSource::SilentIssueMonitor,
+            PermissionLaunchSource::SilentScheduler,
             None,
             true,
         );
@@ -150,7 +150,7 @@ fn an_unsupported_provider_is_blocked_before_the_launch_with_a_recovery_action()
     let decision = decide(
         &AgentId::OpenClaw,
         None,
-        PermissionLaunchSource::SilentIssueMonitor,
+        PermissionLaunchSource::SilentScheduler,
         None,
         true,
     );
@@ -193,7 +193,7 @@ fn an_unsupported_provider_is_blocked_before_the_launch_with_a_recovery_action()
     let custom_decision = decide(
         &AgentId::Custom("house-agent".to_string()),
         Some(&custom),
-        PermissionLaunchSource::SilentIssueMonitor,
+        PermissionLaunchSource::SilentScheduler,
         None,
         true,
     );
@@ -213,7 +213,7 @@ fn a_supported_launch_leaves_no_gate_decision_and_nothing_is_refused() {
     let decision = decide(
         &AgentId::Codex,
         None,
-        PermissionLaunchSource::SilentIssueMonitor,
+        PermissionLaunchSource::SilentScheduler,
         None,
         true,
     );
@@ -244,7 +244,7 @@ fn a_dropped_skip_flag_blocks_and_captures_a_work_note() {
     let decided = decide(
         &AgentId::Codex,
         None,
-        PermissionLaunchSource::SilentIssueMonitor,
+        PermissionLaunchSource::SilentScheduler,
         None,
         true,
     );
@@ -278,11 +278,11 @@ fn a_dropped_skip_flag_blocks_and_captures_a_work_note() {
 fn no_surface_can_keep_a_producing_launch_interactive() {
     let surfaces = [
         PermissionLaunchSource::StartWork,
-        PermissionLaunchSource::IssueMonitorProfile,
+        PermissionLaunchSource::SchedulerProfile,
         PermissionLaunchSource::LaunchWizardLastSettings,
         PermissionLaunchSource::ResumeOrAdopt,
         PermissionLaunchSource::PhaseLaunchPacket,
-        PermissionLaunchSource::SilentIssueMonitor,
+        PermissionLaunchSource::SilentScheduler,
         PermissionLaunchSource::GwtExecute,
     ];
 
@@ -313,7 +313,7 @@ fn skip_permissions_does_not_exempt_the_pr_or_verification_gates() {
     let decision = decide(
         &AgentId::Codex,
         None,
-        PermissionLaunchSource::SilentIssueMonitor,
+        PermissionLaunchSource::SilentScheduler,
         None,
         true,
     );
@@ -416,11 +416,12 @@ fn the_permission_gate_precedes_the_window_on_every_managed_launch_route() {
         monitor_gate < spawn,
         "both Monitor intents must refuse before their shared window adapter"
     );
-    assert!(wizard[monitor_gate..spawn]
-        .contains("issue_monitor_review_dispatch: review_prompt.is_some()"));
+    assert!(
+        wizard[monitor_gate..spawn].contains("scheduler_review_dispatch: review_prompt.is_some()")
+    );
 
     // AC-2's half of the same ordering: above the GitHub claim, not below it.
-    let monitor = read_source(&root, "crates/gwt/src/issue_monitor.rs");
+    let monitor = read_source(&root, "crates/gwt/src/scheduler.rs");
     let block = monitor
         .find("self.permission_readiness_block_for_launch(")
         .expect("the claim loop must consult the permission gate");

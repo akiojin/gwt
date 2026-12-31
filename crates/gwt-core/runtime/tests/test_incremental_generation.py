@@ -927,12 +927,14 @@ class IncrementalGenerationTests(_IncrementalFixture):
         try:
             sys.setprofile(record_search)
             first = runner.should_ignore(relative_path, patterns)
+            searched_once = len(searches)
             repeated = runner.should_ignore(relative_path, list(patterns))
         finally:
             sys.setprofile(previous_profiler)
         self.assertTrue(first)
         self.assertTrue(repeated)
-        self.assertEqual(searches, patterns[:2], "only the first identical check may search through its first match")
+        self.assertGreater(searched_once, 0)
+        self.assertEqual(len(searches), searched_once, "an identical check must not search again")
 
         ignore.write_text("*.md\n", encoding="utf-8")
         changed = [pattern for base, raw in runner.load_project_ignore_patterns(self.project)

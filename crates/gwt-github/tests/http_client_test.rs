@@ -90,7 +90,7 @@ fn red_50_fetch_posts_graphql_with_auth() {
     transport.enqueue(ok_body(
         r#"{"data":{"repository":{"issue":{
             "number":2001,"author":{"login":"OriginalCreator"},"title":"T","body":"B","state":"OPEN","updatedAt":"2026-04-08T00:00:00Z",
-            "labels":{"nodes":[{"name":"gwt-spec"},{"name":"phase/review"}]},
+            "labels":{"nodes":[{"name":"design"},{"name":"category-review"}]},
             "comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}
         }}}}"#,
     ));
@@ -129,7 +129,7 @@ fn red_50_fetch_posts_graphql_with_auth() {
             assert_eq!(snap.title, "T");
             assert_eq!(snap.state, IssueState::Open);
             assert_eq!(snap.updated_at, UpdatedAt::new("2026-04-08T00:00:00Z"));
-            assert_eq!(snap.labels, vec!["gwt-spec", "phase/review"]);
+            assert_eq!(snap.labels, vec!["design", "category-review"]);
         }
         _ => panic!("expected Updated"),
     }
@@ -360,10 +360,10 @@ fn red_55_create_comment_posts_to_issue_comments() {
 fn red_56_create_issue_posts_with_labels() {
     let transport = FakeTransport::new();
     transport.enqueue(created(
-        r#"{"number":99,"user":{"login":"OriginalCreator"},"title":"T","body":"B","state":"open","updated_at":"t","labels":[{"name":"gwt-spec"},{"name":"phase/draft"}]}"#,
+        r#"{"number":99,"user":{"login":"OriginalCreator"},"title":"T","body":"B","state":"open","updated_at":"t","labels":[{"name":"design"},{"name":"category-draft"}]}"#,
     ));
     let client = client_with(transport);
-    let labels = vec!["gwt-spec".to_string(), "phase/draft".to_string()];
+    let labels = vec!["design".to_string(), "category-draft".to_string()];
     let snap = client.create_issue("T", "B", &labels).unwrap();
 
     let reqs = client.transport().recorded();
@@ -373,8 +373,8 @@ fn red_56_create_issue_posts_with_labels() {
         serde_json::from_str(reqs[0].body.as_deref().unwrap()).unwrap();
     assert_eq!(payload["title"], "T");
     assert_eq!(payload["body"], "B");
-    assert_eq!(payload["labels"][0], "gwt-spec");
-    assert_eq!(payload["labels"][1], "phase/draft");
+    assert_eq!(payload["labels"][0], "design");
+    assert_eq!(payload["labels"][1], "category-draft");
     assert_eq!(snap.number, IssueNumber(99));
     assert_eq!(snap.author_login.as_deref(), Some("OriginalCreator"));
     assert_eq!(snap.labels, labels);
@@ -387,10 +387,10 @@ fn red_56_create_issue_posts_with_labels() {
 fn red_57_set_labels_patches_labels_only() {
     let transport = FakeTransport::new();
     transport.enqueue(ok_body(
-        r#"{"number":5,"title":"T","body":"B","state":"open","updated_at":"t","labels":[{"name":"gwt-spec"},{"name":"phase/done"}]}"#,
+        r#"{"number":5,"title":"T","body":"B","state":"open","updated_at":"t","labels":[{"name":"design"},{"name":"category-done"}]}"#,
     ));
     let client = client_with(transport);
-    let labels = vec!["gwt-spec".to_string(), "phase/done".to_string()];
+    let labels = vec!["design".to_string(), "category-done".to_string()];
     let snap = client.set_labels(IssueNumber(5), &labels).unwrap();
 
     let reqs = client.transport().recorded();
@@ -398,7 +398,7 @@ fn red_57_set_labels_patches_labels_only() {
     let payload: serde_json::Value =
         serde_json::from_str(reqs[0].body.as_deref().unwrap()).unwrap();
     assert!(payload.get("body").is_none());
-    assert_eq!(payload["labels"][0], "gwt-spec");
+    assert_eq!(payload["labels"][0], "design");
     assert_eq!(snap.labels, labels);
 }
 
@@ -499,17 +499,13 @@ fn red_59_list_spec_issues_graphql_single_call() {
     let transport = FakeTransport::new();
     transport.enqueue(ok_body(
         r#"{"data":{"repository":{"issues":{"nodes":[
-            {"number":3,"title":"c","state":"OPEN","updatedAt":"t3","labels":{"nodes":[{"name":"gwt-spec"},{"name":"phase/implementation"}]}},
-            {"number":2,"title":"b","state":"OPEN","updatedAt":"t2","labels":{"nodes":[{"name":"gwt-spec"},{"name":"phase/done"}]}},
-            {"number":1,"title":"a","state":"OPEN","updatedAt":"t1","labels":{"nodes":[{"name":"gwt-spec"},{"name":"phase/draft"}]}}
+            {"number":3,"title":"c","body":"<!-- gwt-spec id=3 version=1 -->","state":"OPEN","updatedAt":"t3","labels":{"nodes":[]}},
+            {"number":2,"title":"b","body":"ordinary","state":"OPEN","updatedAt":"t2","labels":{"nodes":[]}}
         ],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}"#,
     ));
     let client = client_with(transport);
     let list = client
-        .list_spec_issues(&SpecListFilter {
-            phase: Some("implementation".to_string()),
-            state: None,
-        })
+        .list_spec_issues(&SpecListFilter { state: None })
         .unwrap();
 
     let reqs = client.transport().recorded();
@@ -519,6 +515,30 @@ fn red_59_list_spec_issues_graphql_single_call() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].number, IssueNumber(3));
     assert_eq!(list[0].title, "c");
+}
+
+#[test]
+fn spec_list_paginates_past_plain_issues_and_ignores_quoted_headers() {
+    let transport = FakeTransport::new();
+    let mut plain = owner_issue(1, &[]);
+    plain["body"] = serde_json::json!("Example: <!-- gwt-spec id=1 version=1 -->");
+    transport.enqueue(owner_page(vec![plain], true, Some("next")));
+    let mut spec = owner_issue(3, &[]);
+    spec["body"] = serde_json::json!("<!-- GWT_SPEC_ID:#3 -->");
+    transport.enqueue(owner_page(vec![spec], false, None));
+    let client = client_with(transport);
+    let list = client
+        .list_spec_issues(&SpecListFilter {
+            state: Some(IssueState::Open),
+        })
+        .unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].number, IssueNumber(3));
+    let requests = client.transport().recorded();
+    let query: serde_json::Value =
+        serde_json::from_str(requests[1].body.as_deref().unwrap()).unwrap();
+    assert_eq!(query["variables"]["after"], "next");
+    assert_eq!(query["variables"]["states"][0], "OPEN");
 }
 
 // -----------------------------------------------------------------------
@@ -620,11 +640,9 @@ fn owner_list_issues_reads_every_page_and_uses_issue_only_connection() {
         true,
         Some("cursor-100"),
     ));
-    transport.enqueue(owner_page(
-        vec![owner_issue(101, &["gwt-spec"])],
-        false,
-        None,
-    ));
+    let mut spec = owner_issue(101, &[]);
+    spec["body"] = serde_json::json!("<!-- gwt-spec id=101 version=1 -->");
+    transport.enqueue(owner_page(vec![spec], false, None));
     let client = client_with(transport);
     let collection = client
         .list_issues(&RepositoryIdentity::gwt_upstream(), &owner_deadline())
@@ -651,7 +669,7 @@ fn owner_list_issues_reads_every_page_and_uses_issue_only_connection() {
 
 #[test]
 fn owner_issue_generation_is_stable_and_tracks_corpus_content() {
-    let baseline = owner_issue(1, &["gwt-spec"]);
+    let baseline = owner_issue(1, &["design"]);
     let identical = baseline.clone();
     let mut body_changed = baseline.clone();
     body_changed["body"] = serde_json::json!("changed body");
@@ -660,7 +678,7 @@ fn owner_issue_generation_is_stable_and_tracks_corpus_content() {
     let mut label_membership_changed = baseline.clone();
     label_membership_changed["labels"]["totalCount"] = serde_json::json!(2);
     label_membership_changed["labels"]["nodes"] =
-        serde_json::json!([{"name":"gwt-spec"},{"name":"bug"}]);
+        serde_json::json!([{"name":"design"},{"name":"bug"}]);
 
     let transport = FakeTransport::new();
     for issue in [
@@ -693,7 +711,7 @@ fn owner_issue_generation_is_stable_and_tracks_corpus_content() {
 #[test]
 fn owner_issue_listing_rejects_truncated_nested_labels() {
     let transport = FakeTransport::new();
-    let mut issue = owner_issue(1, &["gwt-spec"]);
+    let mut issue = owner_issue(1, &["design"]);
     issue["labels"]["totalCount"] = serde_json::json!(101);
     transport.enqueue(owner_page(vec![issue], false, None));
     let client = client_with(transport);
@@ -709,7 +727,7 @@ fn owner_issue_listing_rejects_truncated_nested_labels() {
 fn owner_issue_listing_preserves_completed_pages_for_truncated_nested_labels() {
     let transport = FakeTransport::new();
     transport.enqueue(owner_page(vec![owner_issue(1, &[])], true, Some("next")));
-    let mut truncated = owner_issue(2, &["gwt-spec"]);
+    let mut truncated = owner_issue(2, &["design"]);
     truncated["labels"]["totalCount"] = serde_json::json!(2);
     transport.enqueue(owner_page(vec![truncated], false, None));
     let client = client_with(transport);
@@ -1833,7 +1851,7 @@ fn issue_labels_use_directional_single_requests() {
         .add_labels_mutation(IssueNumber(42), &["new".into()])
         .unwrap();
     client
-        .remove_label_mutation(IssueNumber(42), "phase/review #1")
+        .remove_label_mutation(IssueNumber(42), "category/review #1")
         .unwrap();
     let requests = client.transport().recorded();
     assert_eq!(requests.len(), 2);
@@ -1846,7 +1864,7 @@ fn issue_labels_use_directional_single_requests() {
     assert_eq!(requests[1].method, HttpMethod::Delete);
     assert!(requests[1]
         .url
-        .ends_with("/issues/42/labels/phase%2Freview%20%231"));
+        .ends_with("/issues/42/labels/category%2Freview%20%231"));
 }
 
 #[test]
@@ -2890,6 +2908,31 @@ fn pm_bounded_settings_reject_unscoped_fields_and_wrong_types_before_transport()
     }
 }
 
+/// The PM asked for this change, so a refusal says what GitHub said.
+#[test]
+fn pm_settings_read_failures_keep_the_reason_github_gave() {
+    for (status, body, expected) in [
+        (404, r#"{"message":"Not Found"}"#, "not found"),
+        (
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#,
+            "not accessible by integration",
+        ),
+    ] {
+        let transport = FakeTransport::new();
+        transport.enqueue(HttpResponse {
+            status,
+            headers: Vec::new(),
+            body: body.into(),
+        });
+        let error = client_with(transport)
+            .pm_settings_snapshot("pr.reopen", &serde_json::json!({"number":7}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.to_lowercase().contains(expected), "{error}");
+    }
+}
+
 #[test]
 fn pm_bounded_settings_refuse_foreign_snapshots_and_unconfirmed_mutations() {
     use serde_json::json;
@@ -3157,6 +3200,62 @@ fn pm_bounded_pr_review_submits_only_explicit_events_and_checks_actual_state() {
     ));
 }
 
+/// github-identity-separation AC-011: the refusal comes before any request.
+#[test]
+fn gwts_app_never_approves_a_pull_request() {
+    use gwt_core::github_identity::{with_identity, GitHubCall, GitHubCredential, GitHubIdentity};
+    struct App;
+    impl GitHubIdentity for App {
+        fn account(&self) -> Option<String> {
+            Some("app-77".into())
+        }
+        fn credential(&self, _: &GitHubCall) -> Result<Option<GitHubCredential>, String> {
+            Ok(None)
+        }
+    }
+    let before =
+        serde_json::json!({"repository":"octo/gwt","number":7,"state":"open","merged":false});
+    let submit = |params: serde_json::Value, answer: Option<&str>| {
+        let transport = FakeTransport::new();
+        if let Some(body) = answer {
+            transport.enqueue(created(body));
+        }
+        with_identity(std::sync::Arc::new(App), || {
+            client_with(transport).pm_settings_mutate("pr.review.submit", &params, &before)
+        })
+    };
+    let refusal = submit(serde_json::json!({"number":7,"event":"APPROVE"}), None).unwrap_err();
+    assert!(
+        refusal.to_string().contains("does not approve"),
+        "{refusal}"
+    );
+    submit(
+        serde_json::json!({"number":7,"event":"REQUEST_CHANGES","body":"no"}),
+        Some(r#"{"id":19,"pull_request_url":"https://api.github.com/repos/octo/gwt/pulls/7","state":"CHANGES_REQUESTED","body":"no"}"#),
+    )
+    .unwrap();
+
+    // A client that started with the App keeps its token when the project goes
+    // back to the person's login meanwhile.
+    let kept = HttpIssueClient::with_transport(
+        FakeTransport::new(),
+        "ghs_dummy".to_string(),
+        "octo",
+        "gwt",
+    );
+    let refusal = kept
+        .pm_settings_mutate(
+            "pr.review.submit",
+            &serde_json::json!({"number":7,"event":"APPROVE"}),
+            &before,
+        )
+        .unwrap_err();
+    assert!(
+        refusal.to_string().contains("does not approve"),
+        "{refusal}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Issue #7643: themes (Issues that have sub-issues)
 // ---------------------------------------------------------------------------
@@ -3191,7 +3290,7 @@ fn list_themes_returns_only_issues_with_sub_issues_across_pages() {
               "subIssues": { "nodes": [
                 { "number": 8, "title": "Status bar", "state": "OPEN",
                   "url": "https://github.com/o/r/issues/8", "repository": { "nameWithOwner": "o/r" } },
-                { "number": 9, "title": "Home", "state": "CLOSED",
+                { "number": 9, "title": "Home", "state": "CLOSED", "stateReason": "NOT_PLANNED",
                   "url": "https://github.com/o/r/issues/9", "repository": { "nameWithOwner": "O/R" } },
                 { "number": 3, "title": "Elsewhere", "state": "OPEN",
                   "url": "https://github.com/o/other/issues/3", "repository": { "nameWithOwner": "o/other" } }
@@ -3230,6 +3329,12 @@ fn list_themes_returns_only_issues_with_sub_issues_across_pages() {
         "the repository name is case-insensitive"
     );
     assert!(!theme.sub_issues[2].in_repository);
+    let given_up: Vec<_> = theme
+        .sub_issues
+        .iter()
+        .map(|issue| issue.cancelled)
+        .collect();
+    assert_eq!(given_up, [false, true, false]);
 
     let requests = client.transport().recorded();
     assert_eq!(requests.len(), 2);
@@ -3251,6 +3356,166 @@ fn list_themes_stops_at_the_page_limit_and_says_so() {
 
     assert!(listing.truncated);
     assert_eq!(client.transport().recorded().len(), 10);
+
+    // The person asked for the rest: as much again is read.
+    client.read_themes_further(1);
+    assert!(client.list_themes().expect("themes").truncated);
+    assert_eq!(client.transport().recorded().len(), 30);
+
+    // Ten answers are left: what goes further fails.
+    client.accept_fewer_themes();
+    assert!(client.list_themes().expect("what came first").truncated);
+}
+
+fn rest_ok(status: u16, body: serde_json::Value) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: body.to_string(),
+    }
+}
+
+// SPEC gui/theme-management FR-012 and FR-015: GitHub's sub-issue writes name
+// the Issue by its id, not by its number.
+#[test]
+fn a_sub_issue_is_added_moved_and_removed_by_its_id() {
+    let transport = FakeTransport::new();
+    for (status, reply) in [(201, "added"), (201, "moved"), (200, "removed")] {
+        transport.enqueue(rest_ok(200, serde_json::json!({ "id": 9001, "number": 8 })));
+        transport.enqueue(rest_ok(status, serde_json::json!({ "title": reply })));
+    }
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    client
+        .add_sub_issue(IssueNumber(7), IssueNumber(8), false)
+        .unwrap();
+    client
+        .add_sub_issue(IssueNumber(9), IssueNumber(8), true)
+        .unwrap();
+    client
+        .remove_sub_issue(IssueNumber(9), IssueNumber(8))
+        .unwrap();
+
+    let requests = client.transport().recorded();
+    let sent: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            let path = request.url.split("/repos/").nth(1).unwrap();
+            let body = request
+                .body
+                .as_deref()
+                .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap());
+            (request.method, path, body)
+        })
+        .collect();
+    let id = (HttpMethod::Get, "o/r/issues/8", None);
+    assert_eq!(
+        sent,
+        vec![
+            id.clone(),
+            (
+                HttpMethod::Post,
+                "o/r/issues/7/sub_issues",
+                Some(serde_json::json!({ "sub_issue_id": 9001, "replace_parent": false }))
+            ),
+            id.clone(),
+            (
+                HttpMethod::Post,
+                "o/r/issues/9/sub_issues",
+                Some(serde_json::json!({ "sub_issue_id": 9001, "replace_parent": true }))
+            ),
+            id,
+            (
+                HttpMethod::Delete,
+                "o/r/issues/9/sub_issue",
+                Some(serde_json::json!({ "sub_issue_id": 9001 }))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_refused_sub_issue_write_keeps_the_reason() {
+    let transport = FakeTransport::new();
+    transport.enqueue(rest_ok(200, serde_json::json!({ "id": 9001, "number": 8 })));
+    transport.enqueue(rest_ok(
+        422,
+        serde_json::json!({ "message": "Sub issue may only have one parent" }),
+    ));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let error = client
+        .add_sub_issue(IssueNumber(7), IssueNumber(8), false)
+        .unwrap_err();
+
+    assert!(
+        error.to_string().contains("only have one parent"),
+        "{error}"
+    );
+}
+
+#[test]
+fn issue_placement_reads_the_parent_and_whether_it_is_a_theme() {
+    let transport = FakeTransport::new();
+    transport.enqueue(graphql_ok(serde_json::json!({ "repository": { "issue": {
+        "number": 8, "state": "OPEN", "labels": { "nodes": [] },
+        "subIssuesSummary": { "total": 0 },
+        "parent": { "number": 7, "repository": { "nameWithOwner": "O/R" } }
+    }}})));
+    transport.enqueue(graphql_ok(serde_json::json!({ "repository": { "issue": {
+        "number": 7, "state": "CLOSED", "labels": { "nodes": [ { "name": "gwt-theme" } ] },
+        "subIssuesSummary": { "total": 0 }, "parent": null
+    }}})));
+    transport.enqueue(rest_ok(
+        200,
+        serde_json::json!({ "data": { "repository": { "issue": null } }, "errors": [
+            { "type": "NOT_FOUND", "path": ["repository", "issue"], "message": "Could not resolve" }
+        ]}),
+    ));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let issue = client.fetch_issue_placement(IssueNumber(8)).unwrap();
+    assert!(!issue.is_theme());
+    let parent = issue.parent.unwrap();
+    assert_eq!(
+        (parent.number, parent.in_repository),
+        (IssueNumber(7), true)
+    );
+
+    let theme = client.fetch_issue_placement(IssueNumber(7)).unwrap();
+    assert!(theme.is_theme());
+    assert_eq!((theme.state, theme.parent), (IssueState::Closed, None));
+
+    assert_eq!(
+        client.fetch_issue_placement(IssueNumber(99)),
+        Err(ApiError::NotFound(IssueNumber(99)))
+    );
+}
+
+#[test]
+fn recent_open_issues_leave_out_pull_requests() {
+    let transport = FakeTransport::new();
+    transport.enqueue(rest_ok(
+        200,
+        serde_json::json!([
+            { "number": 12, "title": "A pull request", "state": "open", "pull_request": {} },
+            { "number": 11, "title": "Work", "body": "Do it.", "state": "open",
+              "labels": [ { "name": "bug" } ], "updated_at": "2026-12-24T00:00:00Z" }
+        ]),
+    ));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let issues = client.list_recent_open_issues().unwrap();
+
+    assert_eq!(issues.len(), 1);
+    assert_eq!(
+        (issues[0].number, issues[0].body.as_str()),
+        (IssueNumber(11), "Do it.")
+    );
+    let request = &client.transport().recorded()[0];
+    assert!(request
+        .url
+        .contains("state=open&sort=created&direction=desc"));
 }
 
 // Issue #7644: a theme the PM recorded from the conversation carries the
@@ -3281,4 +3546,40 @@ fn list_themes_includes_recorded_themes_without_sub_issues() {
         serde_json::from_str(client.transport().recorded()[0].body.as_deref().unwrap()).unwrap();
     assert!(request["query"].as_str().unwrap().contains("labels("));
     assert_eq!(gwt_github::client::THEME_LABEL, "gwt-theme");
+}
+
+// SPEC gui/theme-management FR-020: the themes that ended come with the first
+// page of the open ones, not with a request of their own.
+#[test]
+fn list_themes_reads_the_closed_themes_with_the_first_page() {
+    let transport = FakeTransport::new();
+    transport.enqueue(graphql_ok(serde_json::json!({
+        "repository": {
+            "issues": { "nodes": [], "pageInfo": { "hasNextPage": true, "endCursor": "c" } },
+            "ended": { "nodes": [
+                { "number": 6, "title": "Stopped", "body": "For now.",
+                  "url": "https://github.com/o/r/issues/6",
+                  "labels": { "nodes": [ { "name": "gwt-theme" } ] },
+                  "subIssuesSummary": { "total": 0, "completed": 0 }, "subIssues": { "nodes": [] } }
+            ] }
+        }
+    })));
+    transport.enqueue(theme_page(serde_json::json!([]), None));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let listing = client.list_themes().expect("themes");
+
+    assert!(listing.themes.is_empty());
+    assert_eq!(listing.ended.len(), 1);
+    assert_eq!(listing.ended[0].body, "For now.");
+    let asked: Vec<serde_json::Value> = client
+        .transport()
+        .recorded()
+        .iter()
+        .map(|request| serde_json::from_str(request.body.as_deref().unwrap()).unwrap())
+        .collect();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["variables"]["ended"], true);
+    assert_eq!(asked[0]["variables"]["label"], "gwt-theme");
+    assert_eq!(asked[1]["variables"]["ended"], false);
 }

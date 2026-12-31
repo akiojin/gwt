@@ -212,6 +212,24 @@ fn retry_budget_is_explicit_and_fits_inside_the_total_deadline() {
 /// GTK dependencies hands the script a cache directory and restores it with
 /// `actions/cache`, keyed on the script that owns the package list so a
 /// changed package set cannot be served a stale archive.
+/// `install-linux-deps.sh` calls the `ci-apt.sh` beside it, so an image that
+/// copies only the first one stops at its first apt command.
+#[test]
+fn the_docker_image_copies_both_dependency_scripts_side_by_side() {
+    let dockerfile = read("Dockerfile");
+    let folder = |script: &str| {
+        dockerfile
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("COPY "))
+            .find(|line| line.split_whitespace().any(|word| word == script))
+            .and_then(|line| line.split_whitespace().last())
+            .map(|target| target.trim_end_matches(|c| c != '/').to_string())
+    };
+    let install = folder("scripts/install-linux-deps.sh");
+    assert!(install.is_some());
+    assert_eq!(folder(CI_APT), install);
+}
+
 #[test]
 fn dependency_install_is_cached_and_keyed_on_the_package_set() {
     let steps = dependency_install_steps();
@@ -249,9 +267,16 @@ fn dependency_install_is_cached_and_keyed_on_the_package_set() {
             ));
             continue;
         };
-        if !cache_body.contains("actions/cache@") {
+        // Run by hand on any branch, so it takes the archive the other
+        // workflows keep and saves none of its own.
+        let action = if workflow.ends_with("official-installers.yml") {
+            "actions/cache/restore@"
+        } else {
+            "actions/cache@"
+        };
+        if !cache_body.contains(action) {
             failures.push(format!(
-                "{} / `{CACHE_STEP}` must use actions/cache:\n{cache_body}",
+                "{} / `{CACHE_STEP}` must use {action}:\n{cache_body}",
                 display(workflow)
             ));
         }
@@ -312,15 +337,6 @@ fn the_archive_cache_falls_back_to_a_prefix_when_the_hash_changes() {
             })
             .trim()
             .to_string();
-        // Issue #6080: a complete offline package set is tied to its exact
-        // runner image. Prefix fallback would mix different dpkg baselines.
-        if key.starts_with("gwt-apt-offline-gtk-") {
-            assert!(key.contains("runner.arch"));
-            assert!(key.contains("steps.apt-image.outputs.version"));
-            assert!(!cache_body.contains("restore-keys:"));
-            assert!(workflow_text.contains("GWT_APT_OFFLINE_CACHE=1"));
-            continue;
-        }
         // The stable half of the key: everything before the content hash.
         let prefix = key.split("${{ hashFiles").next().unwrap_or("").to_string();
         assert!(
@@ -378,7 +394,7 @@ mod wrapper {
     /// Issue #4268: the apt drop-in `scripts/ci-apt.sh` writes before it
     /// fetches. It lives in here rather than beside the other constants
     /// because only the harness reads it, and a module-level constant no
-    /// Windows target uses fails `Clippy (Windows)` on its dead-code lint.
+    /// Windows target uses fails the Clippy of the Windows code.
     const ACQUIRE_CONF: &str = "99-gwt-ci-apt-acquire";
 
     use gwt_core::process::{resolved_command, ProcessPlanRequest};

@@ -8,6 +8,8 @@ use std::{
 use gwt_core::{GwtError, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::merge_verdict_cache::BaseTip;
+
 /// Branches that must never be deleted by Branch Cleanup (FR-018b).
 ///
 /// Mirrors the protected list from the current Branch Cleanup contract.
@@ -116,29 +118,19 @@ pub fn is_branch_merged_into(repo_path: &Path, branch: &str, base: &str) -> Resu
 /// cache decide, so `merge-base` and `git cherry` run only for a branch tip it
 /// has not seen.
 fn is_branch_merged_into_existing_refs(repo_path: &Path, branch: &str, base: &str) -> Result<bool> {
-    // Issue #8121: tips taken from a ref snapshot are already commit SHAs, so
-    // resolving them again would only cost one `rev-parse` per pair.
-    let (branch_sha, base_sha) = if is_full_commit_sha(branch) && is_full_commit_sha(base) {
-        (branch.to_string(), base.to_string())
-    } else {
-        let Some(pair) = crate::merge_verdict_cache::resolve_commit_pair(repo_path, branch, base)?
-        else {
-            return Ok(false);
-        };
-        pair
+    let Some((branch_sha, base_sha)) =
+        crate::merge_verdict_cache::resolve_commit_pair(repo_path, branch, base)?
+    else {
+        return Ok(false);
     };
-    if branch_sha == base_sha {
-        return Ok(true);
-    }
-    crate::merge_verdict_cache::is_merged_cached(repo_path, &branch_sha, &base_sha)
+    is_tip_merged_into(repo_path, &branch_sha, BaseTip::new(&base_sha, base))
 }
 
-/// A complete 40-digit object name in the lowercase form `git rev-parse` prints.
-fn is_full_commit_sha(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+fn is_tip_merged_into(repo_path: &Path, branch_sha: &str, base: BaseTip<'_>) -> Result<bool> {
+    if branch_sha == base.sha {
+        return Ok(true);
+    }
+    crate::merge_verdict_cache::is_merged_cached(repo_path, branch_sha, base)
 }
 
 /// Resolves the canonical cleanup target for `branch`.
@@ -176,6 +168,47 @@ pub fn detect_cleanable_target_with_remote_names(
     gone_branches: &HashSet<String>,
     remote_names: &[String],
 ) -> Result<Option<MergeTargetRef>> {
+    detect_cleanable_targets(repo_path, [(branch, upstream)], gone_branches, remote_names)
+        .map(|mut targets| targets.remove(branch).flatten())
+}
+
+/// [`detect_cleanable_target_with_remote_names`] for all `(branch, upstream)`
+/// pairs of one branch-list scan.
+///
+/// The tips are read once for all of them: asking for each branch whether it
+/// and each base exist, and what they are, took four Git processes per base,
+/// also when the verdict was already known.
+pub fn detect_cleanable_targets<'a>(
+    repo_path: &Path,
+    branches: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    gone_branches: &HashSet<String>,
+    remote_names: &[String],
+) -> Result<HashMap<String, Option<MergeTargetRef>>> {
+    let tips = crate::refs::branch_ref_commits(repo_path)?;
+    let mut targets = HashMap::new();
+    for (branch, upstream) in branches {
+        let target = cleanable_target(
+            repo_path,
+            branch,
+            upstream,
+            gone_branches,
+            remote_names,
+            &tips,
+        )?;
+        targets.insert(branch.to_string(), target);
+    }
+    flush_cleanup_verdict_cache(repo_path);
+    Ok(targets)
+}
+
+fn cleanable_target(
+    repo_path: &Path,
+    branch: &str,
+    upstream: Option<&str>,
+    gone_branches: &HashSet<String>,
+    remote_names: &[String],
+    tips: &HashMap<String, String>,
+) -> Result<Option<MergeTargetRef>> {
     let Some(primary_remote) =
         upstream.and_then(|reference| split_remote_ref(reference, remote_names).0)
     else {
@@ -186,13 +219,13 @@ pub fn detect_cleanable_target_with_remote_names(
     };
 
     let (primary_has_bases, primary_target) =
-        detect_cleanable_target_for_remote(repo_path, branch, &primary_remote)?;
+        cleanable_target_for_remote(repo_path, branch, &primary_remote, tips)?;
     if let Some(target) = primary_target {
         return Ok(Some(target));
     }
 
     if !primary_has_bases && primary_remote != "origin" {
-        let (_, fallback_target) = detect_cleanable_target_for_remote(repo_path, branch, "origin")?;
+        let (_, fallback_target) = cleanable_target_for_remote(repo_path, branch, "origin", tips)?;
         if let Some(target) = fallback_target {
             return Ok(Some(target));
         }
@@ -203,19 +236,25 @@ pub fn detect_cleanable_target_with_remote_names(
     Ok(None)
 }
 
-fn detect_cleanable_target_for_remote(
+/// `tips` holds the commit of every full ref name of the repository.
+fn cleanable_target_for_remote(
     repo_path: &Path,
     branch: &str,
     remote: &str,
+    tips: &HashMap<String, String>,
 ) -> Result<(bool, Option<MergeTargetRef>)> {
+    let branch_tip = tips.get(&format!("refs/heads/{branch}"));
     let mut has_canonical_base = false;
     for (base, target) in CANONICAL_BASE_BRANCHES {
         let refname = format!("{remote}/{base}");
-        if !ref_exists(repo_path, &refname)? {
+        let Some(base_tip) = tips.get(&format!("refs/remotes/{refname}")) else {
             continue;
-        }
+        };
         has_canonical_base = true;
-        if is_branch_merged_into(repo_path, branch, &refname)? {
+        let Some(branch_tip) = branch_tip else {
+            continue;
+        };
+        if is_tip_merged_into(repo_path, branch_tip, BaseTip::new(base_tip, &refname))? {
             return Ok((true, Some(MergeTargetRef::new(*target, refname))));
         }
     }
@@ -234,7 +273,8 @@ pub fn merged_base_target(repo_path: &Path, branch: &str) -> Result<Option<Merge
     if is_protected_branch(branch) {
         return Ok(None);
     }
-    let (_, target) = detect_cleanable_target_for_remote(repo_path, branch, "origin")?;
+    let tips = crate::refs::branch_ref_commits(repo_path)?;
+    let (_, target) = cleanable_target_for_remote(repo_path, branch, "origin", &tips)?;
     Ok(target)
 }
 
@@ -358,17 +398,10 @@ impl CleanupReadinessCache {
                 } else {
                     // Use the captured SHAs, so a ref moving during this scan
                     // cannot store a newer result under the older cache key.
-                    let computed = if is_branch_merged_into_existing_refs(
-                        repo_path,
-                        &branch_tip.sha,
-                        &base_tip.sha,
-                    )? {
+                    let base = BaseTip::new(&base_tip.sha, &reference);
+                    let computed = if is_tip_merged_into(repo_path, &branch_tip.sha, base)? {
                         Some(CleanupReadinessReason::Merged)
-                    } else if branch_has_no_changes_against_existing_refs(
-                        repo_path,
-                        &branch_tip.sha,
-                        &base_tip.sha,
-                    )? {
+                    } else if tip_has_no_changes(repo_path, branch_tip, base_tip)? {
                         Some(CleanupReadinessReason::NoChanges)
                     } else {
                         None
@@ -378,7 +411,7 @@ impl CleanupReadinessCache {
                     crate::merge_verdict_cache::store_readiness(
                         repo_path,
                         &branch_tip.sha,
-                        &base_tip.sha,
+                        base,
                         computed.map(Into::into),
                     );
                     computed
@@ -422,6 +455,24 @@ fn branch_has_no_changes_against_existing_refs(
     git_diff_quiet(repo_path, base, Some(branch))
 }
 
+/// Issue #8121: a base that moves (every agent start fetches one) asked Git for
+/// two diffs per unmerged branch. The tree ids of the snapshot answer whether
+/// the tips are the same, and a branch that has nothing of what the base gained
+/// keeps its merge base, and with it the difference already found.
+fn tip_has_no_changes(
+    repo_path: &Path,
+    branch: &crate::refs::BranchTip,
+    base: &crate::refs::BranchTip,
+) -> Result<bool> {
+    if !branch.tree.is_empty() && branch.tree == base.tree {
+        return Ok(true);
+    }
+    if crate::merge_verdict_cache::still_differs(repo_path, &branch.sha, &base.sha) {
+        return Ok(false);
+    }
+    git_diff_quiet(repo_path, &format!("{}...{}", base.sha, branch.sha), None)
+}
+
 fn git_diff_quiet(repo_path: &Path, left: &str, right: Option<&str>) -> Result<bool> {
     let mut args = vec!["diff", "--quiet", "--exit-code", left];
     if let Some(right) = right {
@@ -449,14 +500,39 @@ fn git_diff_quiet(repo_path: &Path, left: &str, right: Option<&str>) -> Result<b
     Err(GwtError::Git(format!("diff {range}: {stderr}")))
 }
 
-/// Returns the set of local branch names whose upstream tracking ref is
-/// `[gone]` (FR-018a). Used to flag branches whose remote was deleted but
-/// which still exist locally.
+/// Local branches whose upstream is not on GitHub.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MissingUpstreams {
+    /// It was there and somebody deleted it.
+    pub gone: HashSet<String>,
+    /// gwt started the branch here and it never got there.
+    pub unpublished: HashSet<String>,
+}
+
+/// Returns the set of local branch names whose upstream was deleted on GitHub.
+/// Used to flag branches whose remote was deleted but which still exist
+/// locally. One that never got to GitHub is not among them: its commits are
+/// nowhere else.
 pub fn list_gone_branches(repo_path: &Path) -> Result<HashSet<String>> {
+    Ok(missing_upstreams(repo_path)?.gone)
+}
+
+const NOT_PUBLISHED: &str = "gwtNotPublished";
+
+/// Where the configuration says that `branch` never got to GitHub. Git tells
+/// that apart from a deleted upstream in no way, and drops this together with
+/// the branch.
+pub(crate) fn not_published_key(branch: &str) -> String {
+    format!("branch.{branch}.{NOT_PUBLISHED}")
+}
+
+/// Git calls an upstream `[gone]` when its tracking ref is missing, whether it
+/// was deleted or never pushed. [`not_published_key`] tells which.
+pub fn missing_upstreams(repo_path: &Path) -> Result<MissingUpstreams> {
     let output = gwt_core::process::run_git_logged(
         &[
             "for-each-ref",
-            "--format=%(refname:short)\t%(upstream:track)",
+            "--format=%(refname:lstrip=2)\t%(upstream)\t%(upstream:track)",
             "refs/heads/",
         ],
         Some(repo_path),
@@ -468,41 +544,382 @@ pub fn list_gone_branches(repo_path: &Path) -> Result<HashSet<String>> {
         return Err(GwtError::Git(format!("for-each-ref gone: {stderr}")));
     }
 
-    let mut gone = HashSet::new();
+    let not_published = not_published_branches(repo_path)?;
+    let mut missing = MissingUpstreams::default();
+    let mut published = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        let Some(name) = parts.first().map(|s| s.trim()) else {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(name), Some(upstream)) = (parts.next(), parts.next()) else {
             continue;
         };
-        if name.is_empty() {
+        if upstream.is_empty() {
             continue;
         }
-        let track = parts.get(1).copied().unwrap_or("");
-        if track.contains("gone") {
-            gone.insert(name.to_string());
-        }
+        let marked = not_published.contains(name);
+        match (parts.next().unwrap_or("").contains("gone"), marked) {
+            (true, true) => missing.unpublished.insert(name.to_string()),
+            (true, false) => missing.gone.insert(name.to_string()),
+            (false, true) => {
+                published.push(name.to_string());
+                true
+            }
+            (false, false) => false,
+        };
     }
-    Ok(gone)
+    remember_published(repo_path, &published);
+    Ok(missing)
 }
 
-/// Deletes the local branch `name` (FR-018f). When `force` is true the call
-/// uses `git branch -D`, otherwise `git branch -d` (which refuses to delete
-/// unmerged branches). The function is a no-op when the branch does not
-/// exist so cleanup runs remain idempotent against half-cleaned state.
-pub fn delete_local_branch(repo_path: &Path, name: &str, force: bool) -> Result<()> {
-    if !ref_exists(repo_path, &format!("refs/heads/{name}"))? {
-        return Ok(());
+/// Call it before a fetch that prunes: the tracking refs it drops are all that
+/// shows that those branches were on GitHub. Missing it keeps a branch.
+pub(crate) fn note_published_branches(repo_path: &Path) {
+    if !may_hold_unpublished(repo_path) {
+        return;
     }
+    if let Err(error) = missing_upstreams(repo_path) {
+        tracing::warn!(%error, "could not note which branches are on GitHub");
+    }
+}
 
-    let flag = if force { "-D" } else { "-d" };
-    let output = gwt_core::process::run_git_logged(&["branch", flag, name], Some(repo_path))
-        .map_err(|e| GwtError::Git(format!("branch {flag}: {e}")))?;
+/// Whether the configuration can name a branch that never got to GitHub, read
+/// without starting Git: a launch counts how often it does.
+fn may_hold_unpublished(repo_path: &Path) -> bool {
+    gwt_core::repo_hash::resolve_repository_common_dir(repo_path)
+        .and_then(|common| std::fs::read(common.join("config")).ok())
+        .is_none_or(|config| {
+            String::from_utf8_lossy(&config)
+                .to_ascii_lowercase()
+                .contains(&NOT_PUBLISHED.to_ascii_lowercase())
+        })
+}
 
-    if !output.status.success() {
+fn not_published_branches(repo_path: &Path) -> Result<HashSet<String>> {
+    if !may_hold_unpublished(repo_path) {
+        return Ok(HashSet::new());
+    }
+    let pattern = format!(r"^branch\..*\.{}$", NOT_PUBLISHED.to_ascii_lowercase());
+    let output = gwt_core::process::run_git_logged(
+        &[
+            "config",
+            "--local",
+            "--name-only",
+            "-z",
+            "--get-regexp",
+            &pattern,
+        ],
+        Some(repo_path),
+    )
+    .map_err(|e| GwtError::Git(format!("config not published: {e}")))?;
+    // Git answers 1 when nothing matches.
+    if !output.status.success() && output.status.code() != Some(1) {
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        return Err(GwtError::Git(format!("branch {flag} {name}: {stderr}")));
+        return Err(GwtError::Git(format!("config not published: {stderr}")));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter_map(|key| {
+            let (branch, _) = key.strip_prefix("branch.")?.rsplit_once('.')?;
+            Some(branch.to_string())
+        })
+        .collect())
+}
+
+/// Whether gwt started `branch` here and has not seen it on GitHub since.
+pub fn is_unpublished(repo_path: &Path, branch: &str) -> bool {
+    may_hold_unpublished(repo_path)
+        && gwt_core::process::run_git_logged(
+            &["config", "--local", "--get", &not_published_key(branch)],
+            Some(repo_path),
+        )
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Note that `branch` was just seen on GitHub.
+pub fn seen_on_github(repo_path: &Path, branch: &str) {
+    if is_unpublished(repo_path, branch) {
+        remember_published(repo_path, &[branch.to_string()]);
+    }
+}
+
+/// Forget that `branches` never got to GitHub, once they have. A branch that
+/// GitHub deletes later is then gone, not unpublished.
+pub(crate) fn remember_published(repo_path: &Path, branches: &[String]) {
+    if branches.is_empty() {
+        return;
+    }
+    let result = crate::repository::lock_repository_config_write(repo_path).and_then(|_lock| {
+        for branch in branches {
+            let output = gwt_core::process::run_git_logged(
+                &[
+                    "config",
+                    "--local",
+                    "--unset-all",
+                    &not_published_key(branch),
+                ],
+                Some(repo_path),
+            )
+            .map_err(|e| GwtError::Git(e.to_string()))?;
+            // Another gwt may have been first, which git answers with 5.
+            if !output.status.success() && output.status.code() != Some(5) {
+                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+                return Err(GwtError::Git(stderr));
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = result {
+        tracing::warn!(?branches, %error, "could not note that branches are on GitHub");
+    }
+}
+
+/// What became of a branch that was to be deleted at one exact commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchDeletion {
+    /// Gone, also when it was gone before.
+    Deleted,
+    /// Untouched, or put back; why.
+    Kept(String),
+}
+
+/// Delete the local branch `name` only while it still is `tip`, the commit
+/// that was judged, and no worktree has it checked out.
+///
+/// `git branch -D` cannot check the tip, and `git update-ref` does not look at
+/// worktrees. The deletion is prepared first: Git then holds the lock of the
+/// ref, so nobody can commit to the branch or move it while the worktrees are
+/// listed. A checkout takes no lock of the ref, so one that came after the
+/// list is looked for once more, and the branch is put back for it.
+pub fn delete_local_branch_at(repo_path: &Path, name: &str, tip: &str) -> Result<BranchDeletion> {
+    delete_local_branch_at_with(repo_path, name, tip, || {})
+}
+
+fn delete_local_branch_at_with(
+    repo_path: &Path,
+    name: &str,
+    tip: &str,
+    before_commit: impl FnOnce(),
+) -> Result<BranchDeletion> {
+    let refname = format!("refs/heads/{name}");
+    let deletion = match PreparedRefDeletion::prepare(repo_path, &refname, tip) {
+        Ok(deletion) => deletion,
+        Err(error) => {
+            return match local_branch_tip(repo_path, name)? {
+                None => Ok(BranchDeletion::Deleted),
+                Some(current) if current != tip => Ok(BranchDeletion::Kept(format!(
+                    "it moved from {tip} to {current} after it was checked"
+                ))),
+                Some(_) => Err(error),
+            }
+        }
+    };
+    let checked_out = || -> std::result::Result<(), String> {
+        let worktrees = crate::WorktreeManager::new(repo_path)
+            .list()
+            .map_err(|error| format!("git worktree list failed: {error}"))?;
+        if let Some(info) = worktrees
+            .iter()
+            .find(|info| info.branch.as_deref() == Some(name))
+        {
+            return Err(format!(
+                "it was just checked out in {}",
+                info.path.display()
+            ));
+        }
+        match branch_is_being_rewritten(repo_path, name) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err("a rebase or bisect of it is under way".to_string()),
+            Err(error) => Err(format!("rebase state unknown: {error}")),
+        }
+    };
+    if let Err(reason) = checked_out() {
+        // Dropping the transaction aborts it.
+        return Ok(BranchDeletion::Kept(reason));
+    }
+    before_commit();
+    deletion.commit()?;
+    if let Err(reason) = checked_out() {
+        // The empty old value: only if nobody made the branch again meanwhile.
+        let restored = run_git_scrubbed(repo_path, &["update-ref", &refname, tip, ""])?;
+        if !restored.status.success() {
+            return Err(GwtError::Git(format!(
+                "{reason}, and branch {name} was not put back at {tip}: {}",
+                String::from_utf8_lossy(&restored.stderr).trim()
+            )));
+        }
+        return Ok(BranchDeletion::Kept(reason));
+    }
+    // `git branch -D` drops these settings too; there may be none.
+    run_git_scrubbed(
+        repo_path,
+        &["config", "--remove-section", &format!("branch.{name}")],
+    )?;
+    Ok(BranchDeletion::Deleted)
+}
+
+/// Whether a worktree is rebasing or bisecting `name`. Git lists it as detached
+/// meanwhile, and moves or checks out the branch when it is done.
+fn branch_is_being_rewritten(repo_path: &Path, name: &str) -> std::io::Result<bool> {
+    let output = gwt_core::process::run_git_logged_scrubbed(
+        &["rev-parse", "--git-common-dir"],
+        Some(repo_path),
+    )?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    let common = repo_path.join(String::from_utf8_lossy(&output.stdout).trim());
+    let mut git_dirs = vec![common.clone()];
+    match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => {
+            for entry in entries {
+                git_dirs.push(entry?.path());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    for (git_dir, file) in git_dirs.iter().flat_map(|git_dir| {
+        [
+            "rebase-merge/head-name",
+            "rebase-apply/head-name",
+            "BISECT_START",
+        ]
+        .map(|file| (git_dir, file))
+    }) {
+        match std::fs::read_to_string(git_dir.join(file)) {
+            Ok(head) => {
+                let head = head.trim();
+                if head.strip_prefix("refs/heads/").unwrap_or(head) == name {
+                    return Ok(true);
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
+/// The commit `refs/heads/<name>` points to, or `None` without such a branch.
+pub(crate) fn local_branch_tip(repo_path: &Path, name: &str) -> Result<Option<String>> {
+    let output = run_git_scrubbed(
+        repo_path,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ],
+    )?;
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
+}
+
+fn run_git_scrubbed(repo_path: &Path, args: &[&str]) -> Result<std::process::Output> {
+    gwt_core::process::run_git_logged_scrubbed(args, Some(repo_path))
+        .map_err(|error| GwtError::Git(format!("git {}: {error}", args.join(" "))))
+}
+
+/// A ref deletion Git has verified and locked, but not carried out. Git undoes
+/// it when its input ends, so a crash or an early return changes nothing.
+struct PreparedRefDeletion {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    /// Open until Git exits: it reports the commit here as well.
+    stdout: Option<std::io::BufReader<std::process::ChildStdout>>,
+}
+
+impl PreparedRefDeletion {
+    fn prepare(repo_path: &Path, refname: &str, tip: &str) -> Result<Self> {
+        use std::io::BufRead;
+        use std::process::Stdio;
+
+        let mut command = gwt_core::process::hidden_command("git");
+        command
+            .args(["update-ref", "--stdin"])
+            .current_dir(repo_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        gwt_core::process::scrub_git_env(&mut command);
+        let mut child = command
+            .spawn()
+            .map_err(|error| GwtError::Git(format!("git update-ref: {error}")))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().map(std::io::BufReader::new);
+        let mut deletion = Self {
+            child,
+            stdin,
+            stdout,
+        };
+        // `no-deref`: not the branch a symbolic one points to.
+        let sent = deletion.send(&format!(
+            "start\noption no-deref\ndelete {refname} {tip}\nprepare\n"
+        ));
+        let prepared = sent.is_ok()
+            && deletion.stdout.as_mut().is_some_and(|stdout| {
+                stdout
+                    .lines()
+                    .map_while(std::result::Result::ok)
+                    .any(|line| line == "prepare: ok")
+            });
+        if prepared {
+            return Ok(deletion);
+        }
+        Err(deletion.failure())
+    }
+
+    fn send(&mut self, lines: &str) -> std::io::Result<()> {
+        use std::io::Write;
+
+        match self.stdin.as_mut() {
+            Some(stdin) => stdin
+                .write_all(lines.as_bytes())
+                .and_then(|()| stdin.flush()),
+            None => Err(std::io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+
+    fn commit(mut self) -> Result<()> {
+        let sent = self.send("commit\n");
+        self.stdin = None;
+        if let Some(stdout) = self.stdout.as_mut() {
+            let _ = std::io::copy(stdout, &mut std::io::sink());
+        }
+        let status = self
+            .child
+            .wait()
+            .map_err(|error| GwtError::Git(format!("git update-ref: {error}")))?;
+        if sent.is_ok() && status.success() {
+            return Ok(());
+        }
+        Err(self.failure())
+    }
+
+    fn failure(&mut self) -> GwtError {
+        use std::io::Read;
+
+        self.stdin = None;
+        let mut stderr = String::new();
+        if let Some(mut pipe) = self.child.stderr.take() {
+            let _ = pipe.read_to_string(&mut stderr);
+        }
+        GwtError::Git(format!("git update-ref: {}", stderr.trim()))
+    }
+}
+
+impl Drop for PreparedRefDeletion {
+    fn drop(&mut self) {
+        self.stdin = None;
+        let _ = self.child.wait();
+    }
 }
 
 /// Returns true when `git rev-parse --verify <ref>` succeeds.
@@ -609,6 +1026,9 @@ pub struct Branch {
     pub behind: u32,
     /// ISO 8601 date of the last commit on this branch.
     pub last_commit_date: Option<String>,
+    /// Who wrote the last commit. Read for remote-tracking branches only.
+    #[serde(default)]
+    pub last_commit_author: Option<String>,
 }
 
 /// List branches with full tracking info for the repo at `repo_path`.
@@ -640,7 +1060,7 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>> {
     let remote_output = gwt_core::process::run_git_logged(
         &[
             "for-each-ref",
-            "--format=%(refname:short)\t%(creatordate:iso8601)",
+            "--format=%(refname:short)\t%(creatordate:iso8601)\t%(authorname)",
             "refs/remotes/",
         ],
         Some(repo_path),
@@ -649,7 +1069,8 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>> {
 
     if remote_output.status.success() {
         for line in String::from_utf8_lossy(&remote_output.stdout).lines() {
-            let parts: Vec<&str> = line.split('\t').collect();
+            // The name of an author can hold anything, so it is the rest.
+            let parts: Vec<&str> = line.splitn(3, '\t').collect();
             if parts.is_empty() || parts[0].is_empty() {
                 continue;
             }
@@ -659,6 +1080,10 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>> {
                 continue;
             }
             let date = parts.get(1).map(|s| s.trim().to_string());
+            let author = parts
+                .get(2)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
             let (remote_name, remote_branch_name) = split_remote_ref(&name, &remote_names);
             branches.push(Branch {
                 name,
@@ -671,6 +1096,7 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>> {
                 ahead: 0,
                 behind: 0,
                 last_commit_date: date,
+                last_commit_author: author,
             });
         }
     }
@@ -773,6 +1199,7 @@ fn parse_branch_line(line: &str) -> Option<Branch> {
         ahead,
         behind,
         last_commit_date,
+        last_commit_author: None,
     })
 }
 
@@ -1029,6 +1456,169 @@ mod tests {
         let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
         let target = restarted.base_target(repo, "work/unmerged", &tips).unwrap();
         assert_eq!(target.unwrap().reason, CleanupReadinessReason::Merged);
+    }
+
+    /// Issue #8121: starting an agent fetches the base, and a base that moved
+    /// asked Git for two diffs per unmerged branch. What the base gained is
+    /// looked at once, and only a branch that has some of it is measured again.
+    #[test]
+    fn cleanup_readiness_keeps_negative_verdicts_of_untouched_branches_when_the_base_moves() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        init_named_repo(repo);
+        let base = ["update-ref", "refs/remotes/origin/develop"];
+        let publish = |revision: &str| run(&[&base[..], &[revision]].concat(), repo);
+        publish("main");
+        let untouched = ["work/one", "work/two", "work/three"];
+        for (index, branch) in untouched.iter().enumerate() {
+            run(&["checkout", "-b", branch, "main"], repo);
+            make_commit(repo, &format!("{index}.txt"), "work", "unmerged change");
+        }
+        // Its first commit is about to land; what it did after that is undone.
+        run(&["checkout", "-b", "work/shared", "main"], repo);
+        make_commit(repo, "shared.txt", "shared", "feat: shared");
+        let landed = "landed";
+        run(&["tag", landed], repo);
+        make_commit(repo, "extra.txt", "extra", "feat: extra");
+        run(&["revert", "--no-edit", "HEAD"], repo);
+
+        let mut cache = CleanupReadinessCache::default();
+        let verdicts = |cache: &mut CleanupReadinessCache| {
+            let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+            let before = gwt_core::process::thread_git_spawn_count();
+            let of = |cache: &mut CleanupReadinessCache, branch| {
+                let target = cache.base_target(repo, branch, &tips).unwrap();
+                target.map(|target| target.reason)
+            };
+            let kept = untouched.map(|branch| of(cache, branch));
+            let spawned = gwt_core::process::thread_git_spawn_count() - before;
+            (kept, spawned, of(cache, "work/shared"))
+        };
+        let (kept, _, shared) = verdicts(&mut cache);
+        assert_eq!((kept, shared), ([None; 3], None));
+
+        run(&["checkout", "--detach", landed], repo);
+        make_commit(repo, "other.txt", "other", "feat: other");
+        publish("HEAD");
+        let (kept, spawned, shared) = verdicts(&mut cache);
+        assert_eq!(kept, [None; 3]);
+        // Ancestry, the gained patches (3) and the branches without the gain.
+        assert_eq!(spawned, 5, "nothing is asked per branch");
+        assert_eq!(shared, Some(CleanupReadinessReason::NoChanges));
+
+        // The same tree is no difference, whatever the history.
+        run(&["checkout", "-b", "work/same", "main"], repo);
+        run(&["checkout", landed, "--", "."], repo);
+        make_commit(repo, "other.txt", "other", "feat: all at once");
+        let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+        let same = cache.base_target(repo, "work/same", &tips).unwrap();
+        assert_eq!(
+            same.map(|target| target.reason),
+            Some(CleanupReadinessReason::NoChanges)
+        );
+    }
+
+    /// Issue #8631: on a host with 124 unmerged branches the first start of an
+    /// agent took 88 s of `git cherry`. Each move of `develop` had pushed out
+    /// what was known about `main`; `main` was measured again after a restart,
+    /// and the next move of `develop` was counted from there, a whole release.
+    #[test]
+    fn a_base_that_moves_often_keeps_what_is_known_about_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        init_named_repo(repo);
+        run(&["update-ref", "refs/remotes/origin/main", "main"], repo);
+        run(&["checkout", "-b", "develop"], repo);
+        let mut landed = 0;
+        let mut land = |count: usize| {
+            run(&["checkout", "develop"], repo);
+            for _ in 0..count {
+                landed += 1;
+                make_commit(
+                    repo,
+                    &format!("landed-{landed}.txt"),
+                    "landed",
+                    "feat: landed",
+                );
+            }
+            run(
+                &["update-ref", "refs/remotes/origin/develop", "develop"],
+                repo,
+            );
+        };
+        // More than is looked through one by one since the last release.
+        land(14);
+        let branches: Vec<String> = (0..9).map(|index| format!("work/{index}")).collect();
+        for (index, branch) in branches.iter().enumerate() {
+            run(&["checkout", "-b", branch, "develop"], repo);
+            make_commit(repo, &format!("{index}.txt"), "work", "unmerged change");
+        }
+        let scan = |cache: &mut CleanupReadinessCache| {
+            let tips = crate::refs::branch_tip_snapshot(repo).unwrap();
+            let before = gwt_core::process::thread_git_spawn_count();
+            for branch in &branches {
+                assert_eq!(cache.base_target(repo, branch, &tips).unwrap(), None);
+            }
+            let spawned = gwt_core::process::thread_git_spawn_count() - before;
+            flush_cleanup_verdict_cache(repo);
+            spawned as usize
+        };
+        // A new process knows only what the file holds.
+        let restarted = || {
+            crate::merge_verdict_cache::forget_memoized_file(repo);
+            CleanupReadinessCache::default()
+        };
+        let mut cache = restarted();
+        scan(&mut cache);
+        for _ in 0..9 {
+            land(1);
+            let spawned = scan(&mut cache);
+            assert!(
+                spawned < branches.len(),
+                "nothing is asked per branch: {spawned}"
+            );
+        }
+        let mut cache = restarted();
+        assert_eq!(scan(&mut cache), 0, "`main` did not move");
+
+        // Whatever was measured last, a base goes on from its closest tip.
+        for branch in &branches {
+            is_branch_merged_into(repo, branch, "main").unwrap();
+        }
+        land(1);
+        let mut cache = restarted();
+        let spawned = scan(&mut cache);
+        assert!(
+            spawned < branches.len(),
+            "nothing is asked per branch: {spawned}"
+        );
+    }
+
+    /// Issue #9051: Git computes a verdict under the lock of its repository, and
+    /// one that does not come back holds up no other repository.
+    #[test]
+    fn verdicts_of_one_repository_do_not_wait_for_another() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let (busy, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        init_named_repo(busy.path());
+        init_named_repo(other.path());
+        crate::merge_verdict_cache::while_held(busy.path(), || {
+            crate::merge_verdict_cache::store_readiness(
+                other.path(),
+                "tip",
+                BaseTip::new("base", "origin/develop"),
+                None,
+            );
+            assert!(matches!(
+                crate::merge_verdict_cache::cached_readiness(other.path(), "tip", "base"),
+                Some(None)
+            ));
+        });
     }
 
     #[test]
@@ -1493,6 +2083,48 @@ mod tests {
         );
     }
 
+    /// Startup on a host with 1,600 branches spent minutes asking Git, four
+    /// times per branch and base, for tips it had just listed.
+    #[test]
+    fn known_verdicts_of_a_branch_list_cost_one_ref_read() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        init_named_repo(repo);
+        run(&["update-ref", "refs/remotes/origin/main", "main"], repo);
+        run(&["update-ref", "refs/remotes/origin/develop", "main"], repo);
+        run(&["branch", "work/merged"], repo);
+        let names: Vec<String> = (0..4).map(|n| format!("work/{n}")).collect();
+        for name in &names {
+            run(&["checkout", "-b", name, "main"], repo);
+            make_commit(repo, "work.txt", name, name);
+        }
+        let upstreams: Vec<String> = names.iter().map(|name| format!("origin/{name}")).collect();
+        let branches = || {
+            names
+                .iter()
+                .zip(&upstreams)
+                .map(|(name, upstream)| (name.as_str(), Some(upstream.as_str())))
+                .chain([("work/merged", Some("origin/work/merged"))])
+        };
+        let (gone, remotes) = (HashSet::new(), vec!["origin".to_string()]);
+        let first = detect_cleanable_targets(repo, branches(), &gone, &remotes).unwrap();
+
+        // A restart, not only a second look by the same process.
+        crate::merge_verdict_cache::forget_memoized_file(repo);
+        let before = gwt_core::process::thread_git_spawn_count();
+        let again = detect_cleanable_targets(repo, branches(), &gone, &remotes).unwrap();
+        assert_eq!(gwt_core::process::thread_git_spawn_count() - before, 1);
+
+        assert_eq!(again, first);
+        assert_eq!(
+            again["work/merged"],
+            Some(MergeTargetRef::new(MergeTarget::Develop, "origin/develop"))
+        );
+        assert!(names.iter().all(|name| again[name].is_none()));
+    }
+
     #[test]
     fn detect_cleanable_target_returns_none_when_unmerged() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1548,30 +2180,120 @@ mod tests {
         assert!(gone.is_empty());
     }
 
-    #[test]
-    fn delete_local_branch_force_removes_unmerged_branch() {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = tmp.path();
-        init_named_repo(repo);
-        run(&["checkout", "-b", "feature/del"], repo);
-        make_commit(repo, "a.txt", "a", "feat: a");
-        run(&["checkout", "main"], repo);
-
-        delete_local_branch(repo, "feature/del", true).unwrap();
-
-        let branches = list_branches(repo).unwrap();
-        assert!(!branches
-            .iter()
-            .any(|b| b.name == "feature/del" && b.is_local));
+    fn branch_names(repo: &Path) -> Vec<String> {
+        list_branches(repo)
+            .unwrap()
+            .into_iter()
+            .filter(|branch| branch.is_local)
+            .map(|branch| branch.name)
+            .collect()
     }
 
     #[test]
-    fn delete_local_branch_is_noop_for_missing_branch() {
+    fn delete_local_branch_at_deletes_exactly_the_judged_commit() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path();
         init_named_repo(repo);
-        // Should not error even though the branch does not exist.
-        delete_local_branch(repo, "feature/nope", true).unwrap();
+        run(&["branch", "feature/del"], repo);
+        run(&["config", "branch.feature/del.remote", "origin"], repo);
+        let judged = local_branch_tip(repo, "feature/del").unwrap().unwrap();
+        run(&["checkout", "-q", "feature/del"], repo);
+        make_commit(repo, "a.txt", "a", "feat: a");
+        run(&["checkout", "-q", "main"], repo);
+
+        let kept = delete_local_branch_at(repo, "feature/del", &judged).unwrap();
+        assert!(
+            matches!(&kept, BranchDeletion::Kept(reason) if reason.contains("it moved from")),
+            "{kept:?}"
+        );
+        assert!(branch_names(repo).contains(&"feature/del".to_string()));
+
+        let tip = local_branch_tip(repo, "feature/del").unwrap().unwrap();
+        for _ in 0..2 {
+            // The second time it is already gone.
+            assert_eq!(
+                delete_local_branch_at(repo, "feature/del", &tip).unwrap(),
+                BranchDeletion::Deleted
+            );
+        }
+        assert!(!branch_names(repo).contains(&"feature/del".to_string()));
+        assert!(
+            !run_git_scrubbed(repo, &["config", "branch.feature/del.remote"])
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    /// Issue #9053: a checkout takes no lock of the ref, so it can still come
+    /// between the last look and the deletion. It gets its branch back, and
+    /// until the deletion is decided nobody can commit to the branch.
+    #[test]
+    fn delete_local_branch_at_gives_the_branch_back_to_a_late_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = &tmp.path().join("repo");
+        std::fs::create_dir(repo).unwrap();
+        init_named_repo(repo);
+        run(&["branch", "feature/late"], repo);
+        let tip = local_branch_tip(repo, "feature/late").unwrap().unwrap();
+        let late = tmp.path().join("late");
+        let late_arg = late.to_str().unwrap();
+        run(&["worktree", "add", "-q", "--detach", late_arg], repo);
+        let mut committed = None;
+
+        let kept = delete_local_branch_at_with(repo, "feature/late", &tip, || {
+            run(&["checkout", "-q", "feature/late"], &late);
+            committed = Some(
+                run_git_scrubbed(&late, &["commit", "-q", "--allow-empty", "-m", "late"])
+                    .unwrap()
+                    .status
+                    .success(),
+            );
+        })
+        .unwrap();
+
+        assert_eq!(committed, Some(false), "the ref is locked");
+        assert!(
+            matches!(&kept, BranchDeletion::Kept(reason) if reason.contains("just checked out")),
+            "{kept:?}"
+        );
+        assert_eq!(
+            local_branch_tip(repo, "feature/late").unwrap().as_deref(),
+            Some(tip.as_str())
+        );
+        // Checked out from the start: not even deleted for a moment.
+        let kept = delete_local_branch_at_with(repo, "feature/late", &tip, || {
+            panic!("the deletion must not get this far")
+        })
+        .unwrap();
+        assert!(matches!(kept, BranchDeletion::Kept(_)), "{kept:?}");
+        run(&["commit", "-q", "--allow-empty", "-m", "after"], &late);
+    }
+
+    /// Git lists a worktree in the middle of a rebase as detached.
+    #[test]
+    fn delete_local_branch_at_keeps_a_branch_that_is_being_rebased() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        init_named_repo(repo);
+        run(&["checkout", "-q", "-b", "feature/rebase"], repo);
+        make_commit(repo, "a.txt", "branch", "feat: branch");
+        let tip = local_branch_tip(repo, "feature/rebase").unwrap().unwrap();
+        run(&["checkout", "-q", "main"], repo);
+        make_commit(repo, "a.txt", "main", "feat: main");
+        run(&["checkout", "-q", "feature/rebase"], repo);
+        assert!(!run_git_scrubbed(repo, &["rebase", "main"])
+            .unwrap()
+            .status
+            .success());
+
+        let kept = delete_local_branch_at(repo, "feature/rebase", &tip).unwrap();
+
+        assert!(
+            matches!(&kept, BranchDeletion::Kept(reason) if reason.contains("rebase")),
+            "{kept:?}"
+        );
+        assert!(branch_names(repo).contains(&"feature/rebase".to_string()));
     }
 
     #[test]

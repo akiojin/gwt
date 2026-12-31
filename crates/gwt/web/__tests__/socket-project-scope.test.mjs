@@ -9,14 +9,12 @@ import { createPmWindowModel } from "../pm-chat.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { createAgentSwitchModel } from "../agent-activity-model.js";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
+import { whileDisconnected } from "../connection-overlay.js";
+import { createLogsSurface } from "../logs-surface.js";
+import { loadProfileWindowSurface } from "./profile-window-fixture.mjs";
 
 const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-const boardSource = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8")
-  .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);
-const { createBoardLogsSurface } = await import(`data:text/javascript;base64,${Buffer.from(boardSource).toString("base64")}`);
-const profileSource = readFileSync(new URL("../profile-window-surface.js", import.meta.url), "utf8")
-  .replace('from "/ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`);
-const { createProfileWindowSurface } = await import(`data:text/javascript;base64,${Buffer.from(profileSource).toString("base64")}`);
+const { createProfileWindowSurface } = await loadProfileWindowSurface();
 const indexSource = readFileSync(new URL("../project-index-search-surface.js", import.meta.url), "utf8")
   .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);
 const { createProjectIndexSearchSurface } = await import(`data:text/javascript;base64,${Buffer.from(indexSource).toString("base64")}`);
@@ -41,36 +39,43 @@ function fixture({ routeProjectKey = null } = {}) {
     open() { this.readyState = 1; this.handlers.open(); }
   }
   const context = vm.createContext({
-    URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, hubReconnectTimer: null, pendingHubMessages: [],
+    URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, projectChat: null, hubReconnectTimer: null, pendingHubMessages: [],
     pendingMessages: [], reconnectTimer: null, socketReceiveDispatcherGeneration: 0, socketInputHandoff: null,
     startupAutoResumeReadySent: false, startupFrames: [], startupTimers: [], earlyReadySocket: null,
     performance: { now: () => 0 },
     requestAnimationFrame(callback) { context.startupFrames.push(callback); return context.startupFrames.length; },
     cancelAnimationFrame() {},
     setTimeout(callback) { context.startupTimers.push(callback); return context.startupTimers.length; },
-    reconnectCallbacks: [], connectionStates: [],
+    reconnectCallbacks: [], reconnectDelays: [], connectionStates: [],
+    projectRetryDelay: 0, projectReadyAt: null,
     socketReceiveDispatcher: null,
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
     closeProjectController: { connectionLost() { context.closeResetCount += 1; }, reconnect() {} },
-    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} },
+    projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} }, githubApps: { connectionLost() {}, reconnected() {} }, githubSignIn: { connectionLost() {} },
     projectPageMetadata: { resetConnection() {}, reportAttention() { context.attentionReportCount += 1; } },
-    requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterHost: null,
+    requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterShown: false,
     activeWorkspace: () => ({ windows: [{ id: "pane-a" }] }),
     resyncCalls: [],
-    resyncBoardLogs: (ids) => context.resyncCalls.push(["board-logs", ...ids]),
-    resyncBranches: (ids) => context.resyncCalls.push(["branches", ...ids]),
+    resyncLogs: (ids) => context.resyncCalls.push(["logs", ...ids]),
+    REPOSITORY_SCREEN_ID: "repository-screen",
+    updateRepositoryConnection() {},
+    // Without ids it re-syncs every running cleanup, on each connection.
+    syncRunningBranchCleanups: (ids) => { if (ids) context.resyncCalls.push(["branches", ...ids]); },
     resyncKnowledge: (ids) => context.resyncCalls.push(["knowledge", ...ids]),
     resyncProfile: (ids) => context.resyncCalls.push(["profile", ...ids]),
     resyncProjectIndexSearch: (ids) => context.resyncCalls.push(["index", ...ids]),
     resyncSettings: () => {
       context.resyncCalls.push(["settings"]);
       context.send({ kind: "get_system_settings" });
-      context.resyncHookDoctor();
     },
-    hookDoctorResyncs: 0, resyncHookDoctor: () => { context.hookDoctorResyncs++; },
+    executionEnvironments: { reconnected() {} },
+    projectHooks: { connected() {} },
+    projectMemory: { connected() {} },
+    messageStorageConnected() {},
     applyPmWindowReceiveEvent: createPmWindowModel().applyPmWindowReceiveEvent,
     appState: { tabs: [], active_tab_id: null }, hubCatalog: null,
+    signal: { aborted: false }, sinceOpened: () => 1,
     routeProjectKey, routeProjectMissing: false, routeWebSocketUrl, projectUrlPath,
     createUiStateStore,
     opened, renderRouteNotFound() {
@@ -80,21 +85,22 @@ function fixture({ routeProjectKey = null } = {}) {
       assert.equal(context.overlayDisposed, true);
       context.notFoundRendered = (context.notFoundRendered || 0) + 1;
     },
+    appChrome: { setDevice() {} },
     renderAppState(state) { context.appState = context.mergeProjectCatalog(state); context.connectSocket(); },
     window: {
       location: { href: "http://localhost:1234/?token=discard#fragment" },
-      setTimeout: (callback) => { context.reconnectCallbacks.push(callback); return context.reconnectCallbacks.length; },
+      setTimeout: (callback, delay) => { context.reconnectDelays.push(delay); context.reconnectCallbacks.push(callback); return context.reconnectCallbacks.length; },
       open: (...args) => { opened.push(args); return null; },
     },
-    document: {},
-    droppedInputs: 0, connectionOverlay: {
+    document: { getElementById: () => null },
+    droppedInputs: 0, chatNotices: { setConnected() {} }, statusStrip: { setConnected() {} }, connectionOverlay: {
+      setConnected(connected) { context.connectionStates.push(connected); },
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },
     },
-    clearTimeout() {}, clearPickerPending() {},
-    cloneSearchResyncs: [], resyncCloneProjectSearch: query => context.cloneSearchResyncs.push(query),
-    advisoryResyncs: [], resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
-    setConnectionState(connected) { context.connectionStates.push(connected); }, syncRunningBranchCleanups() {},
+    clearTimeout() {}, hubConnectionLost() {}, updateCtaController: { connectionLost() {}, gwtAnswered() {} }, gwtAnswered() {}, pageReplaced() {},
+    advisoryResyncs: [], phoneGrids: { reconnect() {} }, resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
+    setConnectionState(connected) { context.showConnectionStatus(connected); },
     dispatcherOptions: [],
     disposedDispatchers: 0,
     URL, ArrayBuffer, createProjectionSpliceReceiver,
@@ -108,14 +114,17 @@ function fixture({ routeProjectKey = null } = {}) {
     received: [], receive(event) { context.received.push(event); },
     uiTraceWiring: { isTracing: () => false }, traceUi() {},
   });
+  context.bugReportReconnects = 0;
+  context.bugReport = { reconnect() { context.bugReportReconnects++; } };
   let releaseRequestSequence = 0;
   context.releaseNotesWindow = createReleaseNotesWindow({
     document: parseHTML("<html><body></body></html>").document,
     send: message => context.send(message),
     generateId: () => `release-${++releaseRequestSequence}`,
+    show: () => context.releaseNotesWindow.setVisible(true),
     scheduleFrame: callback => { callback(); return () => {}; },
   });
-  for (const name of ["activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
+  for (const name of ["showConnectionStatus", "activeProjectTab", "websocketUrl", "projectionSpliceWebSocketUrl", "send", "handleSocketOpen", "handleSocketMessage", "isProjectConnectionStable", "handleSocketClose", "installSocketEventHandlers", "connectSocket", "connectHubSocket", "isHubNavigationMessage", "isHubNavigationResult", "sendStartupAutoResumeReady", "takeEarlyProjectSocket", "takeEarlyHubSocket"]) {
     vm.runInContext(functionSource(name), context);
   }
   for (const name of ["mergeProjectCatalog", "receiveHubState", "showProjectRouteNotFound"]) {
@@ -128,6 +137,9 @@ function fixture({ routeProjectKey = null } = {}) {
   if (source.includes("function requestSocketSnapshots(")) vm.runInContext(functionSource("requestSocketSnapshots"), context);
   if (source.includes("function resyncSocketSurfaces(")) vm.runInContext(functionSource("resyncSocketSurfaces"), context);
   if (source.includes("function closeSocketInputHandoff(")) vm.runInContext(functionSource("closeSocketInputHandoff"), context);
+  context.notSent = 0;
+  context.reportNotSent = () => { context.notSent += 1; };
+  context.whileDisconnected = whileDisconnected;
   if (source.includes("function sendOnSocket(")) vm.runInContext(functionSource("sendOnSocket"), context);
   const select = (key) => { context.appState = { active_tab_id: key, tabs: [{ id: key, project_key: key }] }; context.connectSocket(); };
   return { context, sockets, select, opened };
@@ -148,22 +160,10 @@ test("Hub bootstrap retains its catalog socket while selecting a project", () =>
   assert.equal(context.reconnectTimer, null, "stale close must not reset the new connection");
 });
 
-test("Project hub reconnect passes the flushed search to its recovery owner", () => {
-  const { context, sockets } = fixture({ routeProjectKey: '0123456789abcdef' });
-  context.connectHubSocket();
-  context.send({ kind: 'github_repository_search', query: 'fixture' });
-  sockets[0].open();
-  assert.equal(JSON.stringify(context.cloneSearchResyncs), JSON.stringify([['fixture']]));
-  sockets[0].close();
-  context.connectHubSocket();
-  sockets[1].open();
-  assert.equal(JSON.stringify(context.cloneSearchResyncs), JSON.stringify([['fixture'], []]), 'a lost sent reply is recovered after a fresh connection');
-});
-
 test("project reconnect refreshes the open Agents registration catalogs without replaying registration", () => {
   const { context, sockets } = fixture({ routeProjectKey: '0123456789abcdef' });
   context.connectSocket(); const first = sockets.at(-1); first.open();
-  context.rosterHost = {};
+  context.rosterShown = true;
   context.send({ kind: 'list_supported_agents' });
   context.send({ kind: 'list_custom_agents' });
   context.send({ kind: 'agent_roster', action: { kind: 'add', agent_id: 'codex', name: 'Maple' }, expected_revision: 3 });
@@ -174,7 +174,7 @@ test("project reconnect refreshes the open Agents registration catalogs without 
   assert.equal(second.sent.some(message => message.kind === 'agent_roster' && message.action.kind !== 'read'), false);
   context.connectSocket(true); const third = sockets.at(-1); third.open();
   assert.deepEqual(catalogs(third), ['list_supported_agents', 'list_custom_agents']);
-  context.rosterHost = null;
+  context.rosterShown = false;
   third.close(); context.reconnectCallbacks.shift()(); const fourth = sockets.at(-1); fourth.open();
   assert.deepEqual(catalogs(fourth), [], 'a closed Agents surface adds no catalog reads');
 });
@@ -361,28 +361,20 @@ test("Project tab discards an early connection that closed or belongs to another
 
 test("route-bound Project tab reconnects to the same Project only", t => {
   const { document } = parseHTML('<html><body><div data-id="index"><div id="index-body"></div></div></body></html>');
-  const previous = { document: globalThis.document, CSS: globalThis.CSS };
+  const previous = { document: globalThis.document };
   globalThis.document = document;
-  globalThis.CSS = { escape: value => value };
-  const selectPrototype = document.defaultView.HTMLSelectElement.prototype;
-  const previousValue = Object.getOwnPropertyDescriptor(selectPrototype, "value");
-  Object.defineProperty(selectPrototype, "value", { configurable: true,
-    get() { return this.getAttribute("value") || ""; }, set(value) { this.setAttribute("value", value); } });
-  t.after(() => { Object.assign(globalThis, previous); Object.defineProperty(selectPrototype, "value", previousValue); });
+  t.after(() => { Object.assign(globalThis, previous); });
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
-  context.activeWorkspace = () => ({ windows: [{ id: "board" }, { id: "logs" }, { id: "profile" }, { id: "index" }] });
-  const surface = createBoardLogsSurface({
+  context.activeWorkspace = () => ({ windows: [{ id: "logs" }, { id: "profile" }, { id: "index" }] });
+  const surface = createLogsSurface({
     send: event => context.send(event), windowMap: new Map(),
-    activeWorkspace: context.activeWorkspace, activeProjectTab: () => null,
-    projectWindowContextById: () => null, getActiveWorkProjection: () => null,
+    projectWindowContextById: () => null,
   });
-  context.resyncBoardLogs = ids => {
-    context.resyncCalls.push(["board-logs", ...ids]);
-    surface.resyncBoardLogs(ids);
+  context.resyncLogs = ids => {
+    context.resyncCalls.push(["logs", ...ids]);
+    surface.resyncLogs(ids);
   };
-  const profile = createProfileWindowSurface({
-    send: event => context.send(event), windowMap: new Map([["profile", {}]]),
-  });
+  const profile = createProfileWindowSurface({ send: event => context.send(event) });
   context.resyncProfile = ids => {
     context.resyncCalls.push(["profile", ...ids]);
     profile.resyncProfile(ids);
@@ -390,15 +382,7 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   const frames = new Set();
   const index = createProjectIndexSearchSurface({
     send: event => context.send(event), activeProjectTab: () => ({ project_root: "/repo" }),
-    makeEl: (tag, options = {}) => {
-      const node = document.createElement(tag);
-      node.className = options.className || "";
-      if (options.text) node.textContent = options.text;
-      for (const [key, value] of Object.entries(options.attrs || {})) node.setAttribute(key, value);
-      Object.assign(node.dataset, options.dataset);
-      return node;
-    },
-    clearChildren: node => node.replaceChildren(), requestFullIndexStatusRefresh() {},
+    requestFullIndexStatusRefresh() {},
     scheduleFrame: callback => { frames.add(callback); return () => frames.delete(callback); },
   });
   context.resyncProjectIndexSearch = ids => {
@@ -414,26 +398,17 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   searchState.selectedScopes = new Set(["memory"]);
   const query = document.querySelector(".index-search-input");
   query.value = "retained query";
-  query.dispatchEvent(new document.defaultView.Event("input"));
-  document.querySelector(".index-search-box").dispatchEvent(new document.defaultView.Event("submit"));
+  query.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
+  index.resyncProjectIndexSearch(["index"]);
   const oldSearch = sockets[1].sent.findLast(message => message.kind === "search_project_index");
   assert.equal(oldSearch.match_mode, "all_terms");
   assert.deepEqual(oldSearch.scopes, ["memory"]);
-  assert.equal(context.hookDoctorResyncs, 1, "ordinary project connect recovers Hook Doctor requests");
-  const board = surface.ensureBoardState("board");
-  board.composerBody = "Unsent draft";
-  board.pendingSubmit = { body: "Submitted draft", parentId: null, existingEntryIds: new Set() };
   const logs = surface.ensureLogState("logs");
   logs.scope = "global";
   logs.query = "retained filter";
-  const foreign = surface.ensureBoardState("foreign-project");
+  const foreign = surface.ensureLogState("foreign-project");
   foreign.loading = true;
-  surface.requestBoard("board");
   surface.requestLogs("logs");
-  const draft = profile.ensureProfileState("profile");
-  draft.draft = { name: "Unsent Profile draft" };
-  draft.saveInFlight = true;
-  draft.saveTimer = 17;
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");
   context.releaseNotesWindow.openAbout("9.38.0");
@@ -443,7 +418,6 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   assert.equal(context.attentionReportCount, 1, "fresh attention is reported for each opened Project connection");
   assert.equal(new URL(sockets.at(-1).url).searchParams.get("repo_hash"), projectA.project_key);
   sockets.at(-1).open();
-  assert.equal(context.hookDoctorResyncs, 2, "ordinary close/reopen recovers pending Hook Doctor reads");
   const replacementSearches = sockets.at(-1).sent.filter(message => message.kind === "search_project_index");
   assert.equal(replacementSearches.length, 1, "ordinary reconnect reissues the interrupted Index search exactly once");
   const replacementSearch = replacementSearches[0];
@@ -456,28 +430,23 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   assert.equal(document.querySelector(".index-search-input"), query);
   assert.equal(query.value, "retained query");
   assert.match(document.querySelector(".index-result-list").textContent, /Recovered/);
-  assert.equal(document.querySelector(".index-search-layout").getAttribute("aria-busy"), "false");
+  assert.equal(document.querySelector(".index-result-list").getAttribute("aria-busy"), "false");
   assert.deepEqual(sockets.at(-1).sent.filter(message => message.kind !== "search_project_index"), [
     { kind: "frontend_ready" }, { kind: "get_system_settings" },
-    { kind: "load_board", id: "board", all: false },
     { kind: "load_logs", id: "logs", scope: "global" },
     { kind: "load_profile", id: "profile" },
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" },
-  ], "ordinary reconnect recovers interrupted reads without replaying the pending post");
+  ], "ordinary reconnect recovers interrupted reads");
   context.releaseNotesWindow.handlePayload({ id: "release-2", focus_version: "9.38.0",
     entries: [{ version: "9.38.0", sections: [] }] });
-  assert.equal(context.releaseNotesWindow.isOpen(), true);
-  assert.equal(context.releaseNotesWindow._state.mode, "about");
+  assert.equal(context.releaseNotesWindow.element.querySelector(".gwt-updates__release-version")?.textContent, "9.38.0");
   assert.deepEqual(context.resyncCalls, [
     ["settings"],
-    ["board-logs", "board", "logs", "profile", "index"], ["profile", "board", "logs", "profile", "index"], ["index", "board", "logs", "profile", "index"],
+    ["logs", "logs", "profile", "index"], ["profile", "logs", "profile", "index"], ["index", "logs", "profile", "index"],
     ["settings"],
-    ["board-logs", "board", "logs", "profile", "index"], ["profile", "board", "logs", "profile", "index"], ["index", "board", "logs", "profile", "index"],
+    ["logs", "logs", "profile", "index"], ["profile", "logs", "profile", "index"], ["index", "logs", "profile", "index"],
   ],
     "ordinary reconnect must recover Settings reads as well as window snapshots");
-  assert.equal(draft.draft.name, "Unsent Profile draft");
-  assert.equal(draft.saveInFlight, true);
-  assert.equal(draft.saveTimer, 17);
   const count = sockets.at(-1).sent.length;
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");
@@ -486,15 +455,9 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   profile.requestProfile("profile");
   assert.equal(sockets.at(-1).sent.length, count + 1, "snapshot clears the lost Profile loading state");
   assert.deepEqual(sockets.at(-1).sent.at(-1), { kind: "load_profile", id: "profile" });
-  assert.equal(board.resetToLatest, true);
-  assert.equal(board.composerBody, "Unsent draft");
-  assert.equal(board.pendingSubmit.body, "Submitted draft");
-  assert.equal(board.pendingSubmit.recovering, true);
   assert.equal(logs.query, "retained filter");
   assert.equal(foreign.loading, true, "another project's interrupted read stays fenced");
-  surface.applyBoardLogsReceiveEvent({ kind: "board_entries", id: "board", entries: [], has_more_before: false });
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs", entries: [], scope: "global" });
-  assert.equal(board.loading, false);
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs", entries: [], scope: "global" });
   assert.equal(logs.loading, false);
   assert.equal(context.attentionReportCount, 2);
 });
@@ -517,27 +480,25 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     updateThemeConnection: connected => themeConnections.push(connected),
     knowledgeBridgeStateMap: knowledge.knowledgeBridgeStateMap,
     resyncKnowledge: knowledge.resyncKnowledge,
-    clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {}, clearAgentRosterRename() {},
-    tuningController: { disconnectTuning() {} },
-    handleLaunchWizardTransportChange() {}, branchListStateMap: new Map(),
-    executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
-    requestDecisionCounts() {},
+    landedMetric: { clear() {}, request() {} }, worksHost: null,
+    clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {},
+    handleLaunchWizardTransportChange() {}, startByHand: { connected() {} }, markRunningBranchCleanupsInterrupted() {},
+    executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {}, reconnected() {} },
+    finishedWork: { disconnected() {} },
+    requestDecisionCounts() {}, taskScreen: { connected() {} },
+    projectsFolder: { connected() {}, connectionLost() {} },
     executionEnvironmentsModel: {
       read: executionEnvironmentsModel.read,
       // The actual handlers run in the VM, but the store belongs to this realm.
       update: change => executionEnvironmentsModel.update(state => structuredClone(change(state))),
     },
-    rosterHost: {},
+    rosterShown: true,
   });
   context.connectionOverlay.setConnected = () => {};
   context.document.getElementById = () => null;
-  vm.runInContext(functionSource("failAgentEnvironmentPriority"), context);
-  vm.runInContext(functionSource("setAgentEnvironmentPriority"), context);
   vm.runInContext(functionSource("setConnectionState"), context);
   context.connectSocket();
   sockets[1].open();
-  context.setAgentEnvironmentPriority("m-1", ["codex"]);
-  assert.equal(executionEnvironmentsModel.read().agentPriorityPending, "m-1");
   knowledge.requestKnowledgeBridge("knowledge", "issue");
   const oldRead = sockets[1].sent.find(message => message.kind === "load_knowledge_bridge");
   const foreign = knowledge.ensureKnowledgeBridgeState("foreign", "issue");
@@ -547,8 +508,6 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   knowledge.requestKnowledgeBridge("closing", "issue");
   const closingRead = context.pendingMessages.find(entry => entry.message.id === "closing").message;
   sockets[1].close();
-  assert.equal(executionEnvironmentsModel.read().agentPriorityPending, null);
-  assert.equal(executionEnvironmentsModel.read().agentPriorityError.memberId, "m-1");
   knowledge.requestKnowledgeBridge("offline", "issue");
   const queuedRead = context.pendingMessages.find(entry => entry.message.id === "offline").message;
   t.mock.timers.tick(5000);
@@ -609,9 +568,8 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   offline.selectedNumber = 50160001;
   offline.selectionGeneration += 1;
   knowledge.requestKnowledgeBridge("offline", "issue", true);
-  const phase = { kind: "update_knowledge_bridge_phase", id: "offline", request_id: 999,
-    issue_number: 50160001, target_phase: "implementation" };
-  context.send(phase);
+  const write = { kind: "create_issue", id: "offline", request_id: 999, title: "New issue" };
+  context.send(write);
   context.send({ kind: "load_knowledge_bridge", id: "foreign", request_id: 998, knowledge_kind: "issue", refresh: false });
   context.connectSocket(true);
   sockets.at(-1).open();
@@ -620,9 +578,9 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
   assert.ok(forcedReads[0].request_id > forcedQueued.request_id);
   assert.equal(forcedReads[0].selected_number, 50160001, "the replacement uses the latest selection");
   assert.equal(forcedReads[0].refresh, true, "the unsent owner's coalesced Refresh intent survives replacement");
-  const phaseIndex = sockets.at(-1).sent.findIndex(message => message.kind === phase.kind && message.request_id === phase.request_id);
-  assert.notEqual(phaseIndex, -1, "the queued write is retained");
-  assert.ok(phaseIndex < sockets.at(-1).sent.indexOf(forcedReads[0]),
+  const writeIndex = sockets.at(-1).sent.findIndex(message => message.kind === write.kind && message.request_id === write.request_id);
+  assert.notEqual(writeIndex, -1, "the queued write is retained");
+  assert.ok(writeIndex < sockets.at(-1).sent.indexOf(forcedReads[0]),
     "full recovery still reads after queued writes");
   assert.equal(sockets.at(-1).sent.filter(message => message.id === "foreign").length, 1,
     "a read outside the current workspace is not silently discarded");
@@ -656,7 +614,7 @@ test("receive recovery requests pane and open surface snapshots only on the owni
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" }]);
   context.releaseNotesWindow.handlePayload({ id: "release-2", entries: [] });
   assert.deepEqual(context.resyncCalls, [
-    ["board-logs", "pane-a"], ["branches", "pane-a"], ["knowledge", "pane-a"],
+    ["logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
     ["profile", "pane-a"],
     ["index", "pane-a"], ["settings"],
   ]);
@@ -696,7 +654,7 @@ test("native foreground recovery does not require an observed hidden event", () 
   const reconnects = [];
   const reports = [];
   const refresh = () => { refreshes++; };
-  const handlerSource = source.split('document.addEventListener("visibilitychange", ')[1].split("\n      });")[0] + "\n}";
+  const handlerSource = source.split('document.addEventListener("visibilitychange", ')[1].split("\n      }, { signal });")[0] + "\n}";
   const context = {
     document,
     projectViewReadiness: { visible() {} },
@@ -786,7 +744,7 @@ test("foreground recovery replaces the native backlog without replaying mutation
   assert.equal(context.droppedInputs, 0);
   assert.deepEqual(replacement.sent, [{ kind: "frontend_ready" }, { kind: "get_system_settings" }], "one full sync and no mutation replay");
   assert.deepEqual(context.resyncCalls, [
-    ["board-logs", "pane-a"], ["branches", "pane-a"], ["knowledge", "pane-a"],
+    ["logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
     ["profile", "pane-a"], ["index", "pane-a"], ["settings"],
   ]);
   oldDispatcher.onResync("visible");
@@ -850,6 +808,18 @@ test("project not found stops every reconnect for the route", () => {
   assert.equal(sockets.length, count);
 });
 
+test("a project that opened under another address takes its page there", () => {
+  const { context } = fixture({ routeProjectKey: projectA.project_key });
+  const visited = [];
+  context.projectUrlPath = key => `/p/${key}`;
+  context.window.location.replace = url => visited.push(url);
+  context.answer = { folder: undefined, movedTo: projectB.project_key };
+  vm.runInContext("projectRouteNotFoundModel.update(() => answer)", context);
+  assert.equal(visited.length, 1);
+  assert.ok(visited[0].startsWith(`/p/${projectB.project_key}`));
+  assert.equal(context.notFoundRendered, undefined);
+});
+
 test("a queued startup notification ignores a route that became missing", () => {
   for (const missing of [false, true]) {
     const queued = [], sent = [];
@@ -858,14 +828,14 @@ test("a queued startup notification ignores a route that became missing", () => 
       setTimeout() {}, clearTimeout() {}, cancelAnimationFrame() {},
       requestAnimationFrame(callback) { queued.push(callback); },
       send(message) { sent.push(message); },
-      performance: { now: () => 887.5 },
+      sinceOpened: () => 887.5,
     });
     vm.runInContext(functionSource('sendStartupAutoResumeReady'), context);
     context.sendStartupAutoResumeReady();
     context.routeProjectMissing = missing;
     queued[0]();
     assert.equal(sent.length, missing ? 0 : 1);
-    // Issue #8105: the page reports its own time since navigation with readiness.
+    // Issue #8105: the page reports the time since its project was asked for with readiness.
     if (!missing) assert.deepEqual({ ...sent[0] }, { kind: 'startup_auto_resume_ready', navigation_ms: 887.5 });
   }
 });
@@ -883,7 +853,7 @@ test("canvas readiness is sent once on each connection after backend restarts", 
     assert.equal(connection.sent.filter(message => message.kind === "startup_auto_resume_ready").length, 1,
       `connection ${restart} must release its backend's startup gate exactly once`);
     if (restart < 3) {
-      connection.close(); context.connectSocket(); sockets.at(-1).open();
+      connection.close(); context.reconnectCallbacks.shift()(); sockets.at(-1).open();
     }
   }
 });
@@ -974,6 +944,23 @@ test("switch mutations never queue or replay, and a closed-socket race retains a
 });
 
 
+// SPEC bug-report-sheet FR-009: a press while disconnected must not publish later.
+test("a bug report uses only the current live socket and never queues a replay", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectSocket();
+  sockets[1].open();
+  const report = { kind: "bug_report", request_id: 1, action: "send", draft: { text: "It stopped" }, digest: "d" };
+  assert.equal(context.send(report), "sent");
+  sockets[1].close();
+  assert.equal(context.send(report), "unavailable");
+  assert.equal(context.pendingMessages.length, 0);
+  const reconnects = context.bugReportReconnects;
+  context.connectSocket();
+  sockets.at(-1).open();
+  assert.ok(sockets.at(-1).sent.every(message => message.kind !== "bug_report"));
+  assert.equal(context.bugReportReconnects, reconnects + 1);
+});
+
 test("Hook Doctor repair uses only the current live socket and never queues a replay", () => {
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
   context.connectSocket();
@@ -1004,7 +991,7 @@ test("first project connection reads saved Works settings without a Settings hos
 
 test("close choices, Task mutations and view receipts belong to their exact live connection and never queue", () => {
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key }); context.connectSocket();
-  for (const kind of ['preview_close_project', 'confirm_close_project', 'cancel_close_project', 'project_view_ready', 'restart_wedged_owner', 'cancel_pm_request_task', 'reopen_pm_request_task']) {
+  for (const kind of ['preview_close_project', 'confirm_close_project', 'cancel_close_project', 'project_view_ready', 'restart_wedged_owner', 'cancel_pm_request_task', 'reopen_pm_request_task', 'edit_issue']) {
     assert.equal(context.send({ kind }), 'unavailable');
   }
   assert.deepEqual(context.pendingMessages, []);
@@ -1034,4 +1021,219 @@ test("account login input belongs to its current connection and is never replaye
   assert.equal(sockets.at(-1).sent.some(event => [input.kind, copilot.kind].includes(event.kind)), false);
   assert.equal(context.send(input), "sent");
   assert.deepEqual(sockets.at(-1).sent.at(-1), input);
+});
+
+// SPEC #5016 AC-14: a Hub receive backlog that overflows (or fails) must not
+// silently drop the catalog. It replaces the transport, which re-sends
+// frontend_ready and so re-reads every Hub slice.
+test("Hub dispatcher overflow reconnects the Hub socket instead of dropping state", () => {
+  const { context, sockets } = fixture();
+  context.connectHubSocket();
+  const hub = sockets[0];
+  hub.open();
+  const options = context.dispatcherOptions.at(-1);
+  assert.equal(typeof options.onResync, "function", "the Hub dispatcher has a resync owner");
+  options.onResync("overflow");
+  assert.equal(hub.readyState, 3, "the overflowed Hub transport is replaced");
+  assert.equal(context.reconnectCallbacks.length, 1, "a reconnect is scheduled");
+  context.reconnectCallbacks.shift()();
+  const replacement = sockets.at(-1);
+  assert.notEqual(replacement, hub);
+  replacement.open();
+  assert.ok(replacement.sent.some(message => message.kind === "frontend_ready"), "the new Hub socket re-reads its slices");
+  // A stale dispatcher cannot close the replacement.
+  options.onResync("overflow");
+  assert.equal(replacement.readyState, 1);
+});
+
+test("#8126 short Project connections back off until the replacement has actually synced", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  let now = 0;
+  context.performance.now = () => now;
+  context.connectSocket();
+  sockets[0].open();
+  sockets[1].open();
+  const snapshot = { kind: "workspace_state", workspace: {} };
+  const stale = context.dispatcherOptions.at(-1);
+  stale.receive(snapshot);
+  for (const delay of [1000, 2000, 4000, 8000, 8000]) {
+    now += 300;
+    context.socket.close();
+    assert.equal(context.reconnectDelays.at(-1), delay);
+    now += delay;
+    context.reconnectCallbacks.shift()();
+    context.socket.open();
+    assert.equal(context.socket.sent.filter(event => event.kind === "frontend_ready").length, 1);
+    if (delay > 1000) {
+      stale.receive(snapshot);
+      context.dispatcherOptions.at(-1).receive({ kind: "log_entry" });
+      assert.equal(context.connectionStates.at(-1), false, "a handshake alone cannot end repeated outages");
+    }
+  }
+  context.dispatcherOptions.at(-1).receive(snapshot);
+  assert.equal(context.connectionStates.at(-1), true);
+  now += 6000;
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000, "a stable recovery resets the delay");
+});
+
+test("#8126 Hub and catalog refresh cannot bypass a Project retry or carry it into another scope", () => {
+  const { context, sockets, select } = fixture();
+  select(projectA.project_key);
+  sockets[0].open();
+  sockets[1].open();
+  sockets[1].close();
+  context.reconnectCallbacks.shift()();
+  context.socket.open();
+  context.socket.close();
+  const retry = context.reconnectCallbacks.shift();
+  sockets[0].close();
+  context.reconnectCallbacks.shift()();
+  select(projectA.project_key);
+  assert.equal(sockets.length, 4, "only the Hub reconnects while the Project waits");
+  select(projectB.project_key);
+  const replacement = context.socket;
+  replacement.open();
+  retry();
+  assert.equal(context.socket, replacement);
+  assert.equal(context.connectionStates.at(-1), true);
+  replacement.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000);
+});
+
+// Leaves the Project connected and synced after its retry delay reached 8000ms.
+function syncedAfterLongestRetry() {
+  const { context } = fixture({ routeProjectKey: projectA.project_key });
+  const clock = { now: 0 };
+  context.performance.now = () => clock.now;
+  context.connectSocket();
+  context.socket.open();
+  const sync = () => context.dispatcherOptions.at(-1).receive({ kind: "workspace_state", workspace: {} });
+  const retry = () => { context.reconnectCallbacks.pop()(); context.socket.open(); };
+  for (const delay of [1000, 2000, 4000, 8000]) {
+    context.socket.close();
+    assert.equal(context.reconnectDelays.at(-1), delay);
+    clock.now += delay;
+    retry();
+  }
+  sync();
+  return { context, clock, sync, retry };
+}
+
+test("#8891 replacing a stable Project connection restarts the retry delay", () => {
+  const { context, clock } = syncedAfterLongestRetry();
+  clock.now += 5000;
+  const stable = context.socket;
+  context.dispatcherOptions.at(-1).onResync("visible");
+  assert.notEqual(context.socket, stable);
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 1000);
+});
+
+test("#8891 replacing an unstable Project connection keeps the extended retry delay", () => {
+  const { context, clock, sync, retry } = syncedAfterLongestRetry();
+  clock.now += 4999;
+  context.dispatcherOptions.at(-1).onResync("visible");
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 8000);
+  // Time spent waiting to retry is not connection stability.
+  clock.now += 8000;
+  retry();
+  sync();
+  clock.now += 300;
+  context.socket.close();
+  clock.now += 8000;
+  retry();
+  context.socket.close();
+  assert.equal(context.reconnectDelays.at(-1), 8000);
+});
+
+// issue-monitor-autonomous-mode AC-080, AC-122: what starts, stops or orders
+// work is refused on a lost connection, and never sent by the next one.
+test("a press that changes what runs is refused while disconnected and never replayed", () => {
+  const { context, sockets } = fixture({ routeProjectKey: "0123456789abcdef" });
+  const presses = [
+    { kind: "set_issue_monitor_autonomous_mode", enabled: true },
+    { kind: "set_project_autonomy", running: true },
+    { kind: "issue_monitor_queue_push", issue_numbers: [7] },
+    { kind: "stop_window", id: "pane-a" },
+    { kind: "close_window", id: "pane-a" },
+  ];
+  context.connectSocket();
+  const project = sockets.at(-1); project.open();
+  for (const press of presses) assert.equal(context.send(press), "sent");
+  assert.equal(context.notSent, 0);
+  // The connection closes under the press.
+  const { send } = project;
+  project.send = () => { throw new Error("closing"); };
+  assert.equal(context.send(presses[0]), "unavailable");
+  project.send = send;
+  project.close();
+  for (const press of presses) assert.equal(context.send(press), "unavailable");
+  assert.equal(context.notSent, 6, "the person is told each time");
+  assert.equal(context.send({ kind: "run_branch_cleanup", id: "pane-a", branches: ["work/issue-1"] }), "unavailable");
+  assert.equal(context.send({ kind: "set_project_autonomy", running: false, force_stop: {} }), "unavailable");
+  const quiet = [
+    { kind: "start_overall_pm", request_id: 2 },
+    { kind: "change_container", request_id: 1, action: "stop", folder: ".", service: "app" },
+  ];
+  for (const press of quiet) assert.equal(context.send(press), "unavailable");
+  assert.equal(context.notSent, 6, "these say it on their own screens");
+  assert.equal(context.send({ kind: "load_logs", id: "pane-a" }), "queued");
+  context.connectSocket();
+  const next = sockets.at(-1); next.open();
+  const kinds = next.sent.map(message => message.kind);
+  assert.ok(kinds.includes("load_logs"));
+  for (const press of [...presses, ...quiet]) assert.ok(!kinds.includes(press.kind), press.kind);
+});
+
+// project-per-browser-tab FR-048: the most dangerous mistake of a page that
+// goes from one project to the next is to act on the wrong one.
+test("a project that another one took the page from sends nothing, on no connection", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectSocket();
+  for (const socket of sockets) socket.open();
+  assert.equal(context.send({ kind: "terminal_input", id: "agent-1", data: "y" }), "sent");
+  const sent = sockets.map(socket => socket.sent.length);
+  context.signal.aborted = true;
+  for (const message of [
+    { kind: "terminal_input", id: "agent-1", data: "rm" }, { kind: "pane_send_input", id: "agent-1", text: "go" },
+    { kind: "close_window", id: "agent-1" }, { kind: "list_settings", id: "settings" },
+  ]) assert.equal(context.send(message), "unavailable", message.kind);
+  assert.deepEqual(sockets.map(socket => socket.sent.length), sent);
+  assert.equal(context.pendingMessages?.length ?? 0, 0, "and keeps nothing for a later connection");
+});
+
+// Issue #8631: every open page took the whole project again, its settings
+// included, each time an agent started, because its window got a session.
+test("a terminal that shows another session asks for its own screen only", async () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  const reports = [];
+  Object.assign(context, { queueMicrotask, requestVisiblePmReports: (...asked) => reports.push(asked) });
+  vm.runInContext(source.slice(source.indexOf("      const terminalsWithoutScreen ="),
+    source.indexOf("      function closeSocketInputHandoff()")), context);
+  context.connectSocket();
+  const project = sockets.at(-1); project.open();
+  project.sent.length = 0; reports.length = 0;
+  context.resyncCalls.length = 0;
+
+  context.requestTerminalSnapshots(["agent-1"]);
+  context.requestTerminalSnapshots(["agent-1", "pm"]);
+  await Promise.resolve();
+  const asked = project.sent.map(message => ({ kind: message.kind, ids: [...message.ids] }));
+  assert.deepEqual(asked, [{ kind: "load_terminal_snapshots", ids: ["agent-1", "pm"] }]);
+  assert.deepEqual(reports, [[true, "agent-1"], [true, "pm"]], "a PM shows its reports again");
+  assert.equal(context.resyncCalls.length, 0);
+
+  // The next connection brings every screen.
+  context.requestTerminalSnapshots(["agent-1"]);
+  project.close();
+  await Promise.resolve();
+  assert.equal(project.sent.length, 1);
+  assert.ok(!(context.pendingMessages ?? []).some(entry => entry.message?.kind === "load_terminal_snapshots"));
+});
+
+test("only a connection asks for everything", () => {
+  const callers = source.split("requestSocketSnapshots()").length - 1;
+  assert.equal(callers, 2, "its definition and the recovery of a connection");
 });

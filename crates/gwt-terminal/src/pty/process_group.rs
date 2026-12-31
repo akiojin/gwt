@@ -6,6 +6,9 @@
 //! - Unix: `portable_pty` places the child in its own session (setsid).
 //!   Nonblocking termination signals its original process group; background
 //!   confirmation also reclaims other groups in that captured session.
+//!   An agent's tools run commands in sessions of their own (`setsid`), which
+//!   neither reaches: they are found through their parents, before the first
+//!   signal ends those.
 
 #[cfg(windows)]
 mod imp {
@@ -166,6 +169,7 @@ mod imp {
         captured_root: Option<NativeProcess>,
         termination_requested: bool,
         tree_exited: bool,
+        detached: DetachedDescendants,
     }
 
     impl ProcessGroup {
@@ -204,6 +208,7 @@ mod imp {
                 captured_root,
                 termination_requested: false,
                 tree_exited: false,
+                detached: DetachedDescendants::default(),
             })
         }
 
@@ -252,6 +257,17 @@ mod imp {
         pub fn disarm_termination(&mut self) {
             self.pgid = None;
             self.session_id = None;
+            self.detached = DetachedDescendants::default();
+        }
+
+        /// Tell the group that its terminal is gone, so that a shell can save
+        /// its history. What detached itself is looked up first: once the shell
+        /// has ended, nothing links to it.
+        pub fn hang_up(&mut self) -> Result<(), String> {
+            let pgid = self.pgid.ok_or("PTY process group was not captured")?;
+            self.validate_root_identity()?;
+            self.detached.look(pgid.as_raw())?;
+            killpg(pgid, Signal::SIGHUP).map_err(|error| format!("killpg({pgid}, SIGHUP): {error}"))
         }
 
         /// Signal every process in the group without waiting for reap.
@@ -266,11 +282,17 @@ mod imp {
             }
             let pgid = self.pgid.ok_or("PTY process group was not captured")?;
             self.validate_root_identity()?;
+            // Once the leader is gone, nothing tells whose these were. A
+            // failed look must not keep the group itself from ending.
+            if let Err(error) = self.detached.look(pgid.as_raw()) {
+                tracing::warn!(%pgid, %error, "could not look for detached PTY descendants");
+            }
             match killpg(pgid, Signal::SIGKILL) {
                 Ok(()) => {}
                 Err(Errno::ESRCH) => self.pgid = None,
                 Err(error) => return Err(format!("killpg({pgid}, SIGKILL): {error}")),
             }
+            self.detached.kill();
             self.termination_requested = true;
             Ok(())
         }
@@ -292,8 +314,11 @@ mod imp {
                 // A complete native census is required. An absent original
                 // PGID or a partial/failed snapshot cannot prove tree exit.
                 self.validate_root_identity()?;
+                let detached_stable = self.detached.look(session_id)?;
                 let (observed, census_stable) = session_processes(session_id)?;
-                let mut live = !census_stable || observed.iter().any(|process| process.running);
+                let mut live = !census_stable
+                    || !detached_stable
+                    || observed.iter().any(|process| process.running);
                 for process in observed {
                     if !captured.iter().any(|known| known.same_identity(&process)) {
                         captured.push(process);
@@ -320,6 +345,7 @@ mod imp {
                         }
                     }
                 }
+                live |= self.detached.kill();
                 self.termination_requested = true;
                 if !live {
                     self.pgid = None;
@@ -365,6 +391,8 @@ mod imp {
     struct NativeProcess {
         pid: libc::pid_t,
         session_id: libc::pid_t,
+        /// `None` when a debugger has the process: macOS then names that one.
+        parent: Option<libc::pid_t>,
         started: [u64; 2],
         running: bool,
     }
@@ -372,6 +400,97 @@ mod imp {
     impl NativeProcess {
         fn same_identity(&self, other: &Self) -> bool {
             self.pid == other.pid && self.started == other.started
+        }
+    }
+
+    /// Descendants of the PTY that left its session, and the sessions they
+    /// are in. One whose parents had all ended before the first look is not
+    /// found, unless its session is known.
+    #[derive(Default)]
+    struct DetachedDescendants {
+        known: Vec<NativeProcess>,
+        sessions: Vec<libc::pid_t>,
+    }
+
+    impl DetachedDescendants {
+        /// Look again. Returns false when one of these may have started
+        /// another process and ended, unseen, while the list was read.
+        fn look(&mut self, pty_session: libc::pid_t) -> Result<bool, String> {
+            let mut pids = native_process_ids()?;
+            pids.sort_unstable();
+            let me = std::process::id() as libc::pid_t;
+            // What cannot be read belongs to another user or has just ended.
+            let all: Vec<_> = pids
+                .iter()
+                .filter(|pid| **pid > 1 && **pid != me)
+                .filter_map(|pid| native_process(*pid).ok().flatten())
+                .collect();
+            let mut after = native_process_ids()?;
+            after.sort_unstable();
+            let stable = pids == after;
+
+            // A number that another process has by now stands for nothing of
+            // ours. The number of a session is not reused while it has members.
+            let known = std::mem::take(&mut self.known);
+            self.sessions.retain(|session| {
+                match all.iter().find(|process| process.pid == *session) {
+                    Some(leader) => known.iter().any(|one| one.same_identity(leader)),
+                    None => !stable || all.iter().any(|process| process.session_id == *session),
+                }
+            });
+            self.known = known
+                .into_iter()
+                .filter_map(|one| all.iter().find(|now| one.same_identity(now)).copied())
+                .collect();
+            loop {
+                let before = self.known.len();
+                for process in &all {
+                    if process.session_id == pty_session || self.knows(process) {
+                        continue;
+                    }
+                    let descends = process.parent.is_some_and(|parent| {
+                        all.iter().any(|other| {
+                            other.pid == parent
+                                && other.started <= process.started
+                                && (other.session_id == pty_session || self.knows(other))
+                        })
+                    });
+                    if !descends && !self.sessions.contains(&process.session_id) {
+                        continue;
+                    }
+                    // A session is only ever inherited, so the session of a
+                    // descendant was begun by one, also when that has ended.
+                    if process.session_id > 1 && !self.sessions.contains(&process.session_id) {
+                        self.sessions.push(process.session_id);
+                    }
+                    self.known.push(*process);
+                }
+                if self.known.len() == before {
+                    break;
+                }
+            }
+            Ok(stable || self.sessions.is_empty())
+        }
+
+        fn knows(&self, process: &NativeProcess) -> bool {
+            self.known.iter().any(|one| one.same_identity(process))
+        }
+
+        /// Returns whether any of them was still running. One of another user
+        /// (`sudo`) cannot be ended from here and does not count.
+        fn kill(&self) -> bool {
+            let mut live = false;
+            for process in &self.known {
+                let Ok(Some(current)) = native_process(process.pid) else {
+                    continue;
+                };
+                if process.same_identity(&current) && current.running {
+                    // SAFETY: the native PID/start identity was just checked
+                    // against a descendant of this PTY.
+                    live |= unsafe { libc::kill(current.pid, libc::SIGKILL) } == 0;
+                }
+            }
+            live
         }
     }
 
@@ -498,12 +617,16 @@ mod imp {
         let session_id = fields[3]
             .parse()
             .map_err(|error| format!("invalid native session for {pid}: {error}"))?;
+        let parent = fields[1]
+            .parse()
+            .map_err(|error| format!("invalid native parent for {pid}: {error}"))?;
         let started = fields[19]
             .parse()
             .map_err(|error| format!("invalid native start identity for {pid}: {error}"))?;
         Ok(Some(NativeProcess {
             pid,
             session_id,
+            parent: Some(parent),
             started: [started, 0],
             running: fields[0] != "Z",
         }))
@@ -624,6 +747,10 @@ mod imp {
         Err("native process census remained truncated".into())
     }
 
+    /// `PROC_FLAG_TRACED` of `sys/proc_info.h`.
+    #[cfg(target_os = "macos")]
+    const PROC_FLAG_TRACED: u32 = 2;
+
     #[cfg(target_os = "macos")]
     fn native_process(pid: libc::pid_t) -> Result<Option<NativeProcess>, String> {
         // SAFETY: proc_pidinfo receives the exact native structure and size.
@@ -657,6 +784,8 @@ mod imp {
         Ok(Some(NativeProcess {
             pid,
             session_id,
+            parent: (info.pbi_flags & PROC_FLAG_TRACED == 0)
+                .then_some(info.pbi_ppid as libc::pid_t),
             started: [info.pbi_start_tvsec, info.pbi_start_tvusec],
             running: info.pbi_status != libc::SZOMB,
         }))
@@ -917,6 +1046,128 @@ mod tests {
             .unwrap();
         std::fs::write(path, child.id().to_string()).unwrap();
         child.wait().unwrap();
+    }
+
+    /// The shape of an agent's tool command: a child of the PTY's leader that
+    /// leads a session of its own, with a process below it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the regression owns a session leader, its detached command, and a bystander"
+    )]
+    fn tree_confirmation_reclaims_commands_that_left_the_session() {
+        use std::{os::unix::process::CommandExt, process::Command, time::Duration};
+
+        struct Owned(std::process::Child, Vec<u32>);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                for pid in &self.1 {
+                    // SAFETY: only this fixture's own command, also on RED.
+                    unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL) };
+                }
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let own_session = |command: &mut Command| {
+            // SAFETY: setsid is async-signal-safe.
+            unsafe {
+                command.pre_exec(|| match libc::setsid() {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                });
+            }
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let pids_path = directory.path().join("command.pids");
+        let mut leader = Command::new(std::env::current_exe().unwrap());
+        leader
+            .args([
+                "--exact",
+                "pty::process_group::tests::detached_command_fixture",
+                "--nocapture",
+            ])
+            .env("GWT_DETACHED_COMMAND_PIDS", &pids_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        own_session(&mut leader);
+        let mut leader = Owned(leader.spawn().unwrap(), Vec::new());
+        // Leads its own session too, but the PTY's leader did not start it.
+        let mut bystander = Command::new("/bin/sleep");
+        bystander.arg("600");
+        own_session(&mut bystander);
+        let bystander = Owned(bystander.spawn().unwrap(), Vec::new());
+
+        // test-hygiene: allow-wall-clock-deadline Bounds the real command's PID publication, not a scheduling-order assertion.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let command = loop {
+            let published = std::fs::read_to_string(&pids_path).unwrap_or_default();
+            let pids: Vec<u32> = published
+                .split_whitespace()
+                .filter_map(|pid| pid.parse().ok())
+                .collect();
+            if pids.len() == 2 && published.ends_with('\n') {
+                break pids;
+            }
+            assert!(
+                // test-hygiene: allow-wall-clock-deadline This watchdog prevents fixture startup from hanging the test.
+                std::time::Instant::now() < deadline,
+                "the detached command did not publish its PIDs"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        leader.1.clone_from(&command);
+        let session = leader.0.id() as libc::pid_t;
+        for pid in &command {
+            // SAFETY: getsid only observes the fixture's own command.
+            assert_ne!(unsafe { libc::getsid(*pid as libc::pid_t) }, session);
+        }
+
+        // Pane close signals first and confirms later, when the leader, the
+        // only link to the command, is already reaped.
+        let mut group = super::ProcessGroup::attach(leader.0.id()).unwrap();
+        group.terminate().unwrap();
+        leader.0.wait().unwrap();
+        assert!(group.terminate_and_wait(Duration::from_secs(20)).unwrap());
+
+        let survivors: Vec<_> = command
+            .iter()
+            .filter(|pid| fixture_child_is_running(**pid))
+            .collect();
+        assert!(survivors.is_empty(), "still running: {survivors:?}");
+        assert!(fixture_child_is_running(bystander.0.id()));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the subprocess fixture starts a command in its own session"
+    )]
+    fn detached_command_fixture() {
+        use std::{os::unix::process::CommandExt, process::Command};
+
+        let Some(path) = std::env::var_os("GWT_DETACHED_COMMAND_PIDS") else {
+            return;
+        };
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                "/bin/sleep 600 & printf '%s %s\\n' \"$$\" \"$!\" > \"$1\"; wait",
+                "sh",
+            ])
+            .arg(path);
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        command.spawn().unwrap().wait().unwrap();
     }
 
     #[cfg(target_os = "linux")]

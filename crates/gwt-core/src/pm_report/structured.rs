@@ -324,8 +324,33 @@ pub struct EventRevision {
 pub struct ReportJournal {
     pub reports: Vec<PmReport>,
     pub receipts: Vec<PostingReceipt>,
+    /// Issue #8602: lines skipped while reading, kept in the file and shown.
+    pub unreadable: Vec<UnreadableLine>,
     states: BTreeMap<(String, String), EventRevision>,
     requests: BTreeMap<String, Submission>,
+}
+
+/// A journal line the reader skipped; the bytes stay in the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnreadableLine {
+    /// 1-based line number in the journal.
+    pub line: usize,
+    pub reason: UnreadableReason,
+    /// The skipped line this one builds on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depends_on: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadableReason {
+    /// The payload no longer matches the digest written with it.
+    DigestMismatch,
+    /// The transaction cannot replay without a skipped line.
+    DependsOnUnreadable,
+    /// The writer was stopped in the middle of the last line. Nobody was told
+    /// that it was saved.
+    Unfinished,
 }
 
 impl ReportJournal {
@@ -524,30 +549,77 @@ fn apply_transaction(journal: &mut ReportJournal, transaction: Transaction) -> R
 }
 
 pub(super) fn read_journal(file: &mut File, path: &Path) -> Result<ReportJournal> {
-    check_tail(file)?;
+    let (complete, unfinished) = crate::torn_tail::find(file)?;
     file.seek(SeekFrom::Start(0))?;
     let mut journal = ReportJournal::default();
     let mut ids = BTreeSet::new();
-    for (index, line) in BufReader::new(file).split(b'\n').enumerate() {
+    // Issue #8602 (ruling 54): events touched by a skipped line, mapped to the
+    // skipped line they trace back to. When a skipped payload cannot even be
+    // decoded, any later replay failure is taken to depend on it.
+    let mut tainted: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut undecoded_skip: Option<usize> = None;
+    let mut lines = 0;
+    for (index, line) in BufReader::new(Read::take(file, complete))
+        .split(b'\n')
+        .enumerate()
+    {
         let line = line?;
+        let number = index + 1;
+        lines = number;
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
         let value: serde_json::Value = serde_json::from_slice(&line).map_err(|error| {
-            invalid_report_data(format!("{} line {}: {error}", path.display(), index + 1))
+            invalid_report_data(format!("{} line {}: {error}", path.display(), number))
         })?;
         let before = journal.reports.len();
         if value.get("journal_schema").is_some() {
             let entry: JournalEntry = serde_json::from_slice(&line).map_err(invalid_report_data)?;
-            if entry.journal_schema != 2
-                || crate::pm_authorization::digest(entry.payload.as_bytes()) != entry.payload_sha256
-            {
+            if entry.journal_schema != 2 {
                 return invalid("unsupported or damaged PM report journal entry; preserve bytes and use a compatible binary");
             }
-            apply_transaction(
-                &mut journal,
-                serde_json::from_str(&entry.payload).map_err(invalid_report_data)?,
-            )?;
+            let decoded = serde_json::from_str::<Transaction>(&entry.payload);
+            if crate::pm_authorization::digest(entry.payload.as_bytes()) != entry.payload_sha256 {
+                // Skip, keep the bytes, and remember what later lines may need.
+                match &decoded {
+                    Ok(transaction) => {
+                        for key in transaction_keys(transaction) {
+                            tainted.entry(key).or_insert(number);
+                        }
+                    }
+                    Err(_) => {
+                        undecoded_skip.get_or_insert(number);
+                    }
+                }
+                journal.unreadable.push(UnreadableLine {
+                    line: number,
+                    reason: UnreadableReason::DigestMismatch,
+                    depends_on: None,
+                });
+                continue;
+            }
+            let transaction = decoded.map_err(invalid_report_data)?;
+            let keys = transaction_keys(&transaction);
+            if let Err(error) = apply_transaction(&mut journal, transaction) {
+                let origin = keys
+                    .iter()
+                    .filter_map(|key| tainted.get(key).copied())
+                    .min()
+                    .or(undecoded_skip);
+                // A failure that does not build on a skipped line fails the read.
+                let Some(origin) = origin else {
+                    return Err(error);
+                };
+                for key in keys {
+                    tainted.entry(key).or_insert(origin);
+                }
+                journal.unreadable.push(UnreadableLine {
+                    line: number,
+                    reason: UnreadableReason::DependsOnUnreadable,
+                    depends_on: Some(origin),
+                });
+                continue;
+            }
         } else {
             journal
                 .reports
@@ -559,19 +631,30 @@ pub(super) fn read_journal(file: &mut File, path: &Path) -> Result<ReportJournal
             }
         }
     }
+    if unfinished.is_some() {
+        journal.unreadable.push(UnreadableLine {
+            line: lines + 1,
+            reason: UnreadableReason::Unfinished,
+            depends_on: None,
+        });
+    }
+    if !journal.unreadable.is_empty() {
+        tracing::warn!(
+            path = %path.display(),
+            lines = ?journal.unreadable.iter().map(|line| line.line).collect::<Vec<_>>(),
+            "PM report journal lines were skipped as unreadable; their bytes are preserved"
+        );
+    }
     Ok(journal)
 }
 
-fn check_tail(file: &mut File) -> Result<()> {
-    if file.metadata()?.len() != 0 {
-        file.seek(SeekFrom::End(-1))?;
-        let mut byte = [0];
-        file.read_exact(&mut byte)?;
-        if byte != *b"\n" {
-            return invalid("incomplete PM report record (missing newline); preserve journal and recover explicitly");
-        }
-    }
-    Ok(())
+fn transaction_keys(transaction: &Transaction) -> Vec<(String, String)> {
+    transaction
+        .submission
+        .events
+        .iter()
+        .map(|event| (event.episode_id.clone(), event.event_id.clone()))
+        .collect()
 }
 
 pub fn load_report_journal(repo: &Path) -> Result<ReportJournal> {
@@ -584,7 +667,6 @@ pub fn load_report_journal(repo: &Path) -> Result<ReportJournal> {
         Err(error) => return Err(error.into()),
     };
     FileExt::lock_shared(&file)?;
-    check_tail(&mut file)?;
     read_journal(&mut file, &path)
 }
 
@@ -599,7 +681,7 @@ pub fn post_submission(repo: &Path, input: &Submission) -> Result<PostingReceipt
         .write(true)
         .open(&path)?;
     file.lock_exclusive()?;
-    check_tail(&mut file)?;
+    crate::torn_tail::settle(&mut file, &path)?;
     let journal = read_journal(&mut file, &path)?;
     if let Some(previous) = journal.requests.get(&input.request_id) {
         if previous != input {

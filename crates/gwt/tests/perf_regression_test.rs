@@ -35,7 +35,8 @@ use gwt_core::{paths::gwt_logs_dir, test_support::ScopedGwtHome};
 
 #[test]
 fn capability_pane_send_uses_the_instrumented_owner_writer() {
-    let dispatch = include_str!("../src/project_runtime/agent_dispatch.rs");
+    // A Windows checkout may end its lines with `\r\n`.
+    let dispatch = include_str!("../src/project_runtime/agent_dispatch.rs").replace("\r\n", "\n");
     let send_arm = dispatch
         .split_once("AgentFrontendRequest::SendInput { text, request_id } => {")
         .expect("production capability pane.send")
@@ -45,13 +46,17 @@ fn capability_pane_send_uses_the_instrumented_owner_writer() {
         .0;
     assert!(send_arm.contains("write_current_pane_input("));
     // The live Shell regression drives this same writer and requires its sample.
-    let writer = dispatch
-        .split_once("pub fn write_current_pane_input(")
-        .expect("owner's typed prompt writer")
-        .1
-        .split_once("\n}\n")
-        .expect("end of typed prompt writer")
-        .0;
+    let body = |signature: &str| {
+        dispatch
+            .split_once(signature)
+            .expect("owner's typed prompt writer")
+            .1
+            .split_once("\n}\n")
+            .expect("end of typed prompt writer")
+            .0
+    };
+    assert!(body("pub fn write_current_pane_input(").contains("write_current_pane_input_noting("));
+    let writer = body("pub(crate) fn write_current_pane_input_noting(");
     assert!(writer.contains("RouteTimer::start(crate::perf::PerfRoute::PromptSend)"));
 }
 
@@ -179,6 +184,7 @@ fn sample_record(target: &str, value: f64) -> PerfLogRecord {
         duration_seconds: None,
         detector_version: None,
         startup: None,
+        developer_mode: None,
     }
 }
 

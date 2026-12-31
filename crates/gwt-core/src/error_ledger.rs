@@ -411,10 +411,20 @@ fn append_record(record: &ErrorRecord, once: bool) -> io::Result<()> {
         return Ok(());
     }
     let path = ledger_path_for_date(record.recorded_at.utc_date());
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    serde_json::to_writer(&mut file, record).map_err(json_io_error)?;
-    file.write_all(b"\n")?;
-    Ok(())
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    let mut row = Vec::new();
+    // A writer that died mid-row left no newline. Close its row first, so that
+    // only that one is unreadable.
+    if crate::logging::writer::needs_tail_newline(&mut file)? {
+        row.push(b'\n');
+    }
+    serde_json::to_writer(&mut row, record).map_err(json_io_error)?;
+    row.push(b'\n');
+    file.write_all(&row)
 }
 
 // Callers hold the ledger lock: shared for listing, exclusive for record_once.
@@ -575,6 +585,32 @@ mod tests {
         assert_eq!(serde_json::to_value(unknown).unwrap()["scope"], "unknown");
         raw["scope"] = serde_json::json!("project");
         assert!(serde_json::from_value::<ErrorRecord>(raw).is_err());
+    }
+
+    /// A row cut off by a crash loses itself, not the next row as well.
+    #[test]
+    fn a_row_after_a_torn_tail_is_still_readable() {
+        let (_dir, _home) = isolated_home();
+        let first = record(sample(ErrorKind::HookFailure, "before the crash")).unwrap();
+        let path = ledger_path_for_date(first.recorded_at.utc_date());
+        let whole = fs::read(&path).unwrap();
+        fs::write(&path, &whole[..whole.len() - 10]).unwrap();
+
+        let next = sample(ErrorKind::HookFailure, "after the crash");
+        let id = next.id.clone();
+        append_record(
+            &ErrorRecord {
+                recorded_at: first.recorded_at,
+                ..next
+            },
+            false,
+        )
+        .unwrap();
+
+        let rows = read_ledger_files(None).unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].kind, ErrorKind::LedgerCorruption);
+        assert_eq!(rows[1].id, id);
     }
 
     #[test]

@@ -19,19 +19,42 @@ import chroma_index_runner as runner
 class BoardIndexerTests(unittest.TestCase):
     REPO_HASH = "abc1234567890def"
 
+    def test_questions_to_another_person_stay_out_of_the_index(self):
+        kept = {"id": "plain", "body": "ordinary"}
+        entries = [
+            kept,
+            {"id": "asked", "body": "held", "person_question": {"question_id": "asked", "to": "sota"}},
+            {"id": "typed", "body": "typed on GitHub", "parent_id": "asked"},
+            {"id": "again", "body": "under it", "parent_id": "typed"},
+            {"id": "reply", "body": "ordinary reply", "parent_id": "plain"},
+        ]
+        self.assertEqual(runner._without_question_threads(entries), [kept, entries[-1]])
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            events = home / ".gwt" / "projects" / self.REPO_HASH / "coordination" / "events"
+            events.mkdir(parents=True)
+            (events / "one.jsonl").write_text("".join(json.dumps({"entry": entry}) + "\n" for entry in entries), encoding="utf-8")
+            (events.parent / "events.manifest.json").write_text(json.dumps({"segments": [{"file": "one.jsonl"}]}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+                documents, _ = runner._load_board_documents(self.REPO_HASH, None)
+        self.assertEqual([entry["id"] for entry in documents], ["plain", "reply"])
+
     def test_background_incremental_yields_after_one_record_and_resumes(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             self._write_board_history(home)
             db_root = home / "index"
             with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
-                with mock.patch.object(runner, "_pending_higher_priority", return_value=True):
+                # The refresh quantum has ended. Without saying so, the host
+                # takes the yield for a rival claimant and starts again at once.
+                with mock.patch.dict(os.environ, {"GWT_INDEX_REFRESH_YIELD_AT_MS": "1"}):
                     partial = runner.action_index_board_v2(
                         self.REPO_HASH, None, mode="incremental", db_root=db_root,
                         qos="background",
                     )
                 self.assertTrue(partial["yielded"], partial)
                 self.assertTrue(partial["resumable"], partial)
+                self.assertTrue(partial["budget_exhausted"], partial)
                 self.assertEqual(partial["indexed"], 1)
                 db_path = runner.resolve_db_path(self.REPO_HASH, None, "board", db_root)
                 self.assertFalse(runner._manifest_path(db_path, "board").exists())
@@ -97,6 +120,17 @@ class BoardIndexerTests(unittest.TestCase):
                 self.assertFalse(runner.active_pointer_path(db_path).exists())
                 self.assertFalse(runner._manifest_path(db_path, "board").exists())
                 self.assertEqual(runner._read_scope_meta(self.REPO_HASH, None, "board", db_root), {})
+
+    def test_post_title_is_searchable_and_leaves_untitled_records_as_they_were(self):
+        entry = {"id": "board-1", "kind": "status", "author": "Codex", "body": "Body text"}
+        [untitled] = runner._build_board_records([entry])
+        self.assertNotIn("title", untitled["metadata"])
+        self.assertEqual(untitled["document"], "status\nBody text\nCodex")
+
+        [titled] = runner._build_board_records([{**entry, "title": "Release notes"}])
+        self.assertIn("Release notes", titled["document"])
+        [result] = runner._format_board_results([{**titled, "distance": 0.1}])
+        self.assertEqual(result["title"], "Release notes")
 
     def _write_board_history(self, home: Path) -> None:
         coordination = home / ".gwt" / "projects" / self.REPO_HASH / "coordination"

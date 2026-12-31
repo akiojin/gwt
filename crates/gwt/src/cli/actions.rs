@@ -789,16 +789,26 @@ pub(super) fn fetch_queued_actions_via_gh(
 }
 
 pub(super) fn fetch_actions_run_log_via_gh(
+    owner: &str,
+    repo: &str,
     repo_path: &std::path::Path,
     run_id: u64,
 ) -> io::Result<String> {
     let hub = gwt_core::process_console::global();
     let run_str = run_id.to_string();
+    let repository = format!("{owner}/{repo}");
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
         "gh",
-        &["run", "view", run_str.as_str(), "--log"],
+        &[
+            "run",
+            "view",
+            run_str.as_str(),
+            "--log",
+            "--repo",
+            repository.as_str(),
+        ],
         gwt_core::process_console::SpawnOptions::new(format!("gh run view {run_id} --log"))
             .current_dir(repo_path),
     )?;

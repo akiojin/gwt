@@ -2,7 +2,7 @@
 id: console-window
 title: Console ウィンドウ — 外部プロセス stdout/stderr の per-kind live tail surface
 area: gui
-version: 2
+version: 3
 revision: 1
 status: retired
 depends_on:
@@ -20,6 +20,7 @@ supersedes_issues:
 > 転記注記：出典は Issue #2809 の本文に格納された SPEC 本体（`artifact:spec`、本文格納型、ステータス completed、2026-05-28 Amendment「Agent launch failure visibility」を含む）。原典に ID 付きの受け入れ基準はないため、US-1 のシナリオ 1〜5 を AC-001〜AC-005 へ、US-2 のシナリオ 1〜3 を AC-006〜AC-008 へ、US-3 のシナリオ 1〜3 を AC-009〜AC-011 へ、US-4 のシナリオ 1〜2 を AC-012・AC-013 へ、SC-001〜SC-007 を AC-014〜AC-020 へ、Amendment のシナリオ 1〜3 を AC-021〜AC-023 へ対応づけた。FR-001〜FR-016 は原典 ID を保持する（FR-013〜FR-016 は 2026-05-28 Amendment）。原典に非機能要件の節はないため、非機能要件は「なし」と明記する。原典の tasks 節は転記対象外。
 >
 > 変更注記（v2、2026-12-07、変更要求ドラフト）：本仕様を retired にする。Console サーフェスは file-tree-console-surface-removal（#4174、PR #5572）で製品から撤去済みで、現行の到達可否は同仕様が正本である。本ファイルは当時の契約の記録として残す（spec-management FR-009）。根拠：再構築計画 §9.2（#8149 の作業指示に転記された文面）の 3 番。
+> 決着（v3、2026-12-25）：次の「未整理の点」の 7 項目のうち、5 項目は specs/core/session-start.md へ引き継ぎ、FR-015 と AC-022 は廃止済みとした。以下は当時の記録である。
 > 未整理の点：FR-013〜FR-016 と AC-021〜AC-023（2026-05-28 Amendment「Agent launch failure visibility」）は Console サーフェスではなくエージェントの起動ペインと端末表示の契約で、撤去の対象ではない。引き継ぎ先の仕様が決まっていないため、本ドラフトでは移していない。引き継ぎ先が決まるまで、この 7 項目は本ファイルの記述を参照する。`ProcessConsoleHub` の供給側は notification-error-bus（#1924）が所有し、撤去されていない（#4174 FR-007）。
 
 ## 目的と対象範囲
@@ -96,10 +97,10 @@ gwt は内部で多数の外部プロセスを起動する: `gh` CLI (PR / Issue
 - **FR-010**: socket dispatcher は受信した `process_line` event を Console window と Logs window の両方に届ける。両 surface は同じ stream を独立に filter / render する。
 - **FR-011**: Console window の persistence は既存 `crates/gwt/src/persistence.rs::PersistedWindowState` を流用する。新規 state は frontend `consoleStateMap` (activeKind / scrollFollow per kind) で管理し、永続化対象外。
 - **FR-012**: Console window の user-facing copy は英語のみとする (SPEC-2019 NFR-002 / 既存 window convention に合わせる)。タブ label は `gh` / `git` / `docker` / `agent` / `runner`。
-- **FR-013**: Host agent launch wrappers print a short, secret-safe launch banner into the terminal before invoking the agent command. The banner includes agent display name, working directory, runtime target, and sanitized command shape.（2026-05-28 Amendment）
-- **FR-014**: When the wrapped process exits non-zero, the terminal shows a final gwt-owned exit line with the actual exit code before the shell exits with the same code.（2026-05-28 Amendment）
-- **FR-015**: Package-runner probes for agent launch (`bunx` / `npx`) forward captured stdout/stderr into `ProcessConsoleHub` under the `agent` kind while preserving the canonical log policy that line-level process output is not written to the structured log file.（2026-05-28 Amendment）
-- **FR-016**: Frontend terminal status handling keeps terminal content visible for `error` and `stopped` states. Status detail remains available through status chrome and copyable diagnostics, but no terminal-covering overlay may hide the scrollback.（2026-05-28 Amendment）
+- **FR-013**: Host agent launch wrappers print a short, secret-safe launch banner into the terminal before invoking the agent command. The banner includes agent display name, working directory, runtime target, and sanitized command shape.（2026-05-28 Amendment）（引き継ぎ、2026-12-25：後継は specs/core/session-start.md FR-007。以後はそちらを正とする）
+- **FR-014**: When the wrapped process exits non-zero, the terminal shows a final gwt-owned exit line with the actual exit code before the shell exits with the same code.（2026-05-28 Amendment）（引き継ぎ、2026-12-25：後継は specs/core/session-start.md FR-008。以後はそちらを正とする）
+- **FR-015**: Package-runner probes for agent launch (`bunx` / `npx`) forward captured stdout/stderr into `ProcessConsoleHub` under the `agent` kind while preserving the canonical log policy that line-level process output is not written to the structured log file.（2026-05-28 Amendment）（廃止済み、2026-12-25 に明記：版を探すための bunx・npx の呼び出しは、版の選択とともに撤去と決まった（specs/core/agent-management.md FR-1921-L1・FR-1921-L2）。ほかの外部の命令の出力の扱いは specs/core/notification-error-bus.md が持つ。削除せず明記して残す）
+- **FR-016**: Frontend terminal status handling keeps terminal content visible for `error` and `stopped` states. Status detail remains available through status chrome and copyable diagnostics, but no terminal-covering overlay may hide the scrollback.（2026-05-28 Amendment）（引き継ぎ、2026-12-25：後継は specs/core/session-start.md FR-009。以後はそちらを正とする）
 
 ## 受け入れ基準
 
@@ -123,9 +124,9 @@ gwt は内部で多数の外部プロセスを起動する: `gh` CLI (PR / Issue
 - **AC-018**: ANSI escape sequence は表示時に strip されており、`\033` シーケンスが DOM 上に残らない（原典 SC-005）。
 - **AC-019**: gh CLI verbose stderr で token を含む行が出ても、Console window 上は `***redacted***` で置換されている。canonical log file に line-level target の event が 0 件である (PR #2792 の既存 regression test `crates/gwt-core/tests/process_console_filter.rs` が守る)（原典 SC-006）。
 - **AC-020**: Console window と Logs window を同時に開いた状態でプロセス出力が両 surface に届く (同じ broadcast を 2 つの subscriber が読む)（原典 SC-007）。
-- **AC-021**: Amendment シナリオ 1（launch 失敗時に command output と exit line が terminal 内に直接表示される）を満たす。
-- **AC-022**: Amendment シナリオ 2（package-runner probe の stderr が agent process stream に見える）を満たす。
-- **AC-023**: Amendment シナリオ 3（`TerminalStatus(error)` でも `.terminal-root` が可視で overlay が覆わない）を満たす。
+- **AC-021**: Amendment シナリオ 1（launch 失敗時に command output と exit line が terminal 内に直接表示される）を満たす。（引き継ぎ、2026-12-25：後継は specs/core/session-start.md AC-006。以後はそちらを正とする）
+- **AC-022**: Amendment シナリオ 2（package-runner probe の stderr が agent process stream に見える）を満たす。（廃止済み、2026-12-25 に明記：版を探すための bunx・npx の呼び出しは、版の選択とともに撤去と決まった（specs/core/agent-management.md FR-1921-L1・FR-1921-L2）。ほかの外部の命令の出力の扱いは specs/core/notification-error-bus.md が持つ。削除せず明記して残す）
+- **AC-023**: Amendment シナリオ 3（`TerminalStatus(error)` でも `.terminal-root` が可視で overlay が覆わない）を満たす。（引き継ぎ、2026-12-25：後継は specs/core/session-start.md AC-007。以後はそちらを正とする）
 
 ## 非機能要件
 
@@ -139,5 +140,6 @@ gwt は内部で多数の外部プロセスを起動する: `gh` CLI (PR / Issue
 
 ## 変更履歴
 
+- v3 r1（2026-12-25、#8149）：引き継ぎ先が無かった FR-013・FR-014・FR-016・AC-021・AC-023 を specs/core/session-start.md へ引き継ぎ、FR-015・AC-022 を廃止済みとした。
 - v2 r1（2026-12-07、#8149）：status を retired に変更。Console サーフェスは #4174 で製品から撤去済み。FR-013〜FR-016・AC-021〜AC-023 の引き継ぎ先は未定（変更注記）。
 - v1（2026-12-04、#8148）：Issue #2809 から転記。シナリオ群と SC-001〜SC-007 へ AC 番号を付番した。US-1 シナリオ 5 は原典の一部文字が文字化けしていたため、文意（一時切断）から復元して転記した。

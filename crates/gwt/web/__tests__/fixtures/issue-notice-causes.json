@@ -1,0 +1,33 @@
+{
+  "same_cause": [
+    ["scan failed at candidate-load stage: gh timed out after 30s", "scan failed at candidate-load stage:  gh timed out after 12.5s"],
+    ["request failed at 2026-12-26T04:00:00Z: offline", "request failed at 2026-12-26T05:30:12.123+09:00: offline"],
+    [
+      "Issues scan stalled for 95s (poll interval 15s); last scan at 2026-12-26T04:00:00Z: gh offline",
+      "Issues scan stalled for 700ms (poll interval 15s); last scan at 2026-12-26T06:00:00Z: gh offline"
+    ],
+    ["issue #42: worktree is dirty"],
+    ["issue #43: worktree is dirty"]
+  ],
+  "continued": [
+    "scan continued: candidate-load failed (continued_with_stale_readback): offline",
+    "scan continued: readback failed (continued_with_previous_candidates): offline"
+  ],
+  "stopped": [
+    "scan continued: candidate-load failed (continued_with_stale_readback) launch_suppressed: offline",
+    "scan continued: candidate-load failed (continued_with_nothing): offline"
+  ],
+  "messages": {
+    "“Fix the login” was closed, but gwt could not confirm that its program ended. It may still be running on this computer. (owner_close: scan failed)": "“Fix the login” was closed, but gwt could not confirm that its program ended. It may still be running on this computer.",
+    "“Terminal” was closed and its program ended, but the clean-up after it failed. (No space left on device (os error 28))": "“Terminal” was closed and its program ended, but the clean-up after it failed.",
+    "Issues scan stalled for 95s (poll interval 15s)": "gwt has not checked the tasks for a while. The task list may be out of date.",
+    "scan failed at readback stage: offline": "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.",
+    "control publish refused": "Something gwt did for the tasks failed. Open the details to see what went wrong.",
+    "Claude Code is signed out on this computer": "Something gwt did for the tasks failed: Claude Code is signed out on this computer.",
+    "The project did not start. Sign in to Codex again.": "Something gwt did for the tasks failed: The project did not start. Sign in to Codex again.",
+    "Issue #2 could not be read from GitHub: launch evidence #2: Git error: no pull requests found.": "Something gwt did for the tasks failed. Open the details to see what went wrong.",
+    "Could not read /home/me/project/agents.json now": "Something gwt did for the tasks failed. Open the details to see what went wrong.",
+    "Agent mirror conflict: project=0123, phase=Active, revision=7, observed=ab; inspect agent.registry.status, then explicitly quarantine_replay_mirror": "gwt found that its record of this project was changed outside of gwt, so nothing starts in it. Open the project to put it right.",
+    "Launch refused by agent_capacity for this issue": "Something gwt did for the tasks failed. Open the details to see what went wrong."
+  }
+}

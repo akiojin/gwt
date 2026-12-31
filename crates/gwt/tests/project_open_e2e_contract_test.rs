@@ -25,14 +25,22 @@ fn live_harness_requires_explicit_project_surface_suppression() {
         helper.contains("suppressProjectSurfaces?: boolean"),
         "the shared live helper must expose an explicit opt-in for tests that intentionally hide project entry surfaces"
     );
-    assert!(
-        helper.contains("if (options.suppressProjectSurfaces)"),
-        "picker/onboarding suppression must be conditional instead of part of the default goto path"
-    );
-    assert!(
-        helper.contains("suppressProjectSurfaces: Boolean(options.suppressProjectSurfaces)"),
-        "the DOM hidden-state mutation must receive the same explicit option as the CSS suppression"
-    );
+    let (before, rest) = helper
+        .split_once("  if (options.suppressProjectSurfaces) {\n")
+        .expect("picker/onboarding suppression must be conditional");
+    let (conditional, after) = rest
+        .split_once("\n  }\n")
+        .expect("the conditional block ends inside the helper");
+    for hiding in ["page.addStyleTag(", "element.hidden = true"] {
+        assert!(
+            conditional.contains(hiding),
+            "the explicit option hides the project entry surfaces: {hiding}"
+        );
+        assert!(
+            !before.contains(hiding) && !after.contains(hiding),
+            "the default goto path hides nothing: {hiding}"
+        );
+    }
 }
 
 #[test]
@@ -59,8 +67,7 @@ fn project_open_surfaces_have_ci_runnable_browser_coverage() {
     for contract in [
         "#project-picker",
         "#picker-open-project",
-        "#picker-clone-project",
-        "open_project_dialog",
+        "[data-open-project]",
         "non_repo",
         "#project-onboarding",
         "elementFromPoint",
@@ -87,21 +94,45 @@ fn playwright_config_does_not_claim_unused_visual_snapshots() {
 }
 
 #[test]
-fn playwright_config_opens_headed_chromium_off_screen_without_minimizing() {
+fn playwright_defaults_to_headless_for_local_runs() {
     let config = read("crates/gwt/playwright/playwright.config.ts");
+    let runner = read("scripts/run-visual-tests.sh");
 
     assert!(
-        config.contains("launchOptions") && config.contains("--window-position=-32000,-32000"),
-        "headed Chromium must open off screen so verify.run does not steal focus (#6977)"
+        config.contains("headless: true")
+            && !config.contains("headless: false")
+            && !runner
+                .lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .any(|line| line.contains("--headed")),
+        "local Playwright runs must leave headed mode to the caller (#7855, #8636)"
+    );
+}
+
+#[test]
+fn explicitly_headed_chromium_opens_off_screen_without_minimizing() {
+    let config = read("crates/gwt/playwright/playwright.config.ts");
+    let options = read("crates/gwt/playwright/launch-options.cjs");
+
+    assert!(
+        config.contains("launchOptions: desktop")
+            && config.contains("./launch-options.cjs")
+            && options.contains("--window-position=-32000,-32000")
+            && options
+                .split(';')
+                .any(|statement| statement.contains("exports.desktop")
+                    && statement.contains("offscreen")),
+        "explicitly headed Chromium must use the off-screen desktop launch options (#6977)"
     );
     assert!(
-        !config.contains("--start-minimized"),
+        !config.contains("--start-minimized") && !options.contains("--start-minimized"),
         "a minimized window reports document.visibilityState hidden and breaks focus specs (#6977)"
     );
     // macOS clamps --window-position back onto the display, where the real
     // cursor and other workers' windows deliver native mouse events (#7755).
     assert!(
         config.contains("process.platform === \"darwin\"")
+            && config.contains("options?.headless !== false")
             && config.contains("Browser.setWindowBounds"),
         "headed Chromium on macOS must be moved off the display after launch (#7755)"
     );
@@ -122,6 +153,10 @@ fn frontend_ci_runs_the_project_open_browser_spec() {
     assert!(
         frontend_job.contains("bash scripts/run-visual-tests.sh"),
         "the frontend CI job must execute every non-skipped Playwright spec"
+    );
+    assert!(
+        frontend_job.contains("--headed"),
+        "WebView CI must explicitly select headed mode for visual evidence (#7855)"
     );
     assert!(
         !runner.contains("playwright/snapshots"),

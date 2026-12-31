@@ -132,63 +132,109 @@ fn clone_project_as_nested_bare_creates_workspace_home_without_default_worktree(
     assert_eq!(config.migrated_from, None);
 }
 
+/// A new computer has no folder for projects yet.
 #[test]
-fn clone_project_as_nested_bare_creates_remote_develop_without_local_default_worktree() {
-    let (_remote_temp, remote) = remote_repo("main", false);
+fn clone_project_as_nested_bare_makes_the_folder_for_projects() {
+    let (_remote_temp, remote) = remote_repo("main", true);
+    let home = tempfile::tempdir().expect("home tempdir");
+    let parent = home.path().join("Workspace");
+
+    let outcome = clone_project_as_nested_bare(remote.to_str().unwrap(), &parent).expect("clone");
+
+    assert_eq!(outcome.workspace_home, parent.join("sample"));
+}
+
+#[test]
+fn clone_project_as_nested_bare_uses_default_branch_without_creating_develop() {
+    // workspace-initialization FR-060 / FR-061 (AC-043). The hook proves that
+    // gwt does not even try to push `develop`.
+    let (_remote_temp, remote) = remote_repo("trunk", false);
+    install_reject_develop_hook(&remote);
     let parent = tempfile::tempdir().expect("parent tempdir");
+    let refs_before = git_output(&["for-each-ref"], &remote);
 
     let outcome = clone_project_as_nested_bare(remote.to_str().unwrap(), parent.path())
         .expect("clone project");
 
-    assert!(
-        !outcome.workspace_home.join("main").exists(),
-        "Clone Project must not create a local main worktree"
-    );
-    assert!(
-        !outcome.workspace_home.join("develop").exists(),
-        "Clone Project must not create a local develop worktree"
-    );
     assert_eq!(
-        git_output(&["show-ref", "--verify", "refs/heads/develop"], &remote)
-            .split_whitespace()
-            .last(),
-        Some("refs/heads/develop"),
-        "remote develop must be created from the remote default branch"
+        git_output(&["for-each-ref"], &remote),
+        refs_before,
+        "Clone Project must not write any ref to the remote"
     );
+    for local in ["trunk", "develop"] {
+        assert!(
+            !outcome.workspace_home.join(local).exists(),
+            "Clone Project must not create a local {local} worktree"
+        );
+    }
     assert_eq!(
         git_output(
-            &["show-ref", "--verify", "refs/remotes/origin/develop"],
+            &["symbolic-ref", "refs/remotes/origin/HEAD"],
             &outcome.bare_repo_path
-        )
-        .split_whitespace()
-        .last(),
-        Some("refs/remotes/origin/develop")
+        ),
+        "refs/remotes/origin/trunk"
+    );
+    assert_eq!(
+        gwt_git::integration_base_branch(&outcome.workspace_home),
+        "trunk"
     );
 }
 
 #[test]
-fn clone_project_as_nested_bare_cleans_up_when_remote_develop_creation_fails() {
-    let (_remote_temp, remote) = remote_repo("main", false);
-    install_reject_develop_hook(&remote);
+fn clone_project_as_nested_bare_cleans_up_when_default_branch_is_unknown() {
+    // workspace-initialization FR-062 (AC-046): an empty remote has neither
+    // `develop` nor a default branch, so gwt must not guess a name.
+    let remote_temp = tempfile::tempdir().expect("remote tempdir");
+    let remote = remote_temp.path().join("sample.git");
+    git(
+        &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
+        remote_temp.path(),
+    );
     let parent = tempfile::tempdir().expect("parent tempdir");
-    let workspace_home = parent.path().join("sample");
 
     let error = clone_project_as_nested_bare(remote.to_str().unwrap(), parent.path())
-        .expect_err("remote develop creation must fail");
+        .expect_err("a remote without any branch has no base to start from");
 
     assert!(
-        error.to_string().contains("origin/develop")
-            || error.to_string().contains("develop rejected by test hook"),
-        "error should explain the failed develop preparation: {error}"
+        error.to_string().contains("default branch"),
+        "error should name what could not be found: {error}"
     );
-    assert!(
-        !workspace_home.exists(),
-        "failed Clone Project must clean up the partial Workspace Home"
+    assert_eq!(
+        names_in(parent.path()),
+        Vec::<String>::new(),
+        "a failed clone leaves nothing behind"
     );
-    assert!(
-        git_output(&["for-each-ref", "refs/heads/work"], &remote).is_empty(),
-        "failed develop preparation must not create remote work branches"
-    );
+}
+
+/// workspace-initialization FR-068 (AC-053). The host does not exist, so a
+/// regression fails by itself and reaches nobody.
+#[test]
+fn an_address_with_a_sign_in_is_refused_before_anything_is_made() {
+    let token = format!("ghp_{}", "a1".repeat(18));
+    for user in ["name:not-a-real-one", &token, &format!("{token}:")] {
+        let parent = tempfile::tempdir().expect("parent tempdir");
+        let url = format!("https://{user}@host.invalid/owner/sample.git");
+        let error = clone_project_as_nested_bare(&url, parent.path())
+            .expect_err("an address with a sign-in must be refused")
+            .to_string();
+        assert!(error.contains("password or a token"), "{error}");
+        assert!(!error.contains(user), "{error}");
+        assert_eq!(names_in(parent.path()), Vec::<String>::new());
+    }
+    // What hosts give as their ordinary addresses goes on to git.
+    for url in [
+        "https://name@host.invalid/owner/sample.git",
+        "ssh://git@host.invalid/owner/sample.git",
+        "https://host.invalid/@owner:team/sample.git",
+    ] {
+        let parent = tempfile::tempdir().expect("parent tempdir");
+        let file = parent.path().join("file");
+        std::fs::write(&file, "").expect("file in the way of the folder");
+        let error = clone_project_as_nested_bare(url, &file)
+            .expect_err("the parent is a file")
+            .to_string();
+        assert!(error.contains("could not be made"), "{url}: {error}");
+    }
 }
 
 #[test]
@@ -207,5 +253,49 @@ fn clone_project_as_nested_bare_refuses_existing_target_directory() {
     assert!(
         !parent.path().join("sample").join("sample.git").exists(),
         "clone must not write into an existing target"
+    );
+}
+
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read folder")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// workspace-initialization FR-066 (AC-051): gwt ended while it cloned. Only
+/// its own folder is left, and the next clone works and takes that away.
+#[test]
+fn a_clone_that_gwt_did_not_live_to_finish_is_not_in_the_way_of_the_next_one() {
+    let (_remote_temp, remote) = remote_repo("main", true);
+    let parent = tempfile::tempdir().expect("parent tempdir");
+    let staging = |name: &str, lock: bool| {
+        let dir = parent.path().join(name);
+        std::fs::create_dir_all(dir.join("sample/sample.git/objects")).unwrap();
+        std::fs::write(dir.join("sample/sample.git/objects/part"), "half").unwrap();
+        if lock {
+            std::fs::write(dir.join("gwt-clone.lock"), "").unwrap();
+        }
+        dir
+    };
+    staging(".gwt-clone-sample-1", true);
+    let running = staging(".gwt-clone-sample-2", true);
+    let held = std::fs::File::open(running.join("gwt-clone.lock")).unwrap();
+    held.try_lock().expect("another gwt is cloning");
+    // Without gwt's lock file, the folder is not known to be gwt's.
+    staging(".gwt-clone-notes", false);
+
+    let outcome = clone_project_as_nested_bare(remote.to_str().unwrap(), parent.path())
+        .expect("the next clone works");
+
+    assert_eq!(outcome.workspace_home, parent.path().join("sample"));
+    assert!(outcome.bare_repo_path.join("HEAD").is_file());
+    assert_eq!(names_in(&outcome.workspace_home), [".gwt", "sample.git"]);
+    assert_eq!(
+        names_in(parent.path()),
+        [".gwt-clone-notes", ".gwt-clone-sample-2", "sample"],
+        "only the stopped clone goes away"
     );
 }

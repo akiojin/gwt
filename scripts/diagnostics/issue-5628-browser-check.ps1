@@ -12,6 +12,7 @@ $deps = Join-Path $env:LOCALAPPDATA 'Temp/gwt-playwright-win-1.49.1'
 $realProfile = $env:USERPROFILE
 $runId = [Guid]::NewGuid().ToString('N')
 $checkHome = Join-Path $checkout "target/issue-5628-home-$runId"
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $artifacts = Join-Path $checkout "crates/gwt/playwright/test-results/issue-5628-$runId"
 $process = $null
 $keeper = $null
@@ -80,7 +81,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve checkout HEAD for browser evidence.' }
     $sha256 = [ordered]@{}
     foreach ($relativePath in @('target/debug/gwt.exe', 'target/debug/gwtd.exe', 'crates/gwt/src/main.rs',
-        'crates/gwt/web/settings-surface.js', 'crates/gwt/src/app_runtime/mod.rs', 'crates/gwt/src/issue_monitor.rs')) {
+        'crates/gwt/web/settings-surface.js', 'crates/gwt/src/app_runtime/mod.rs', 'crates/gwt/src/scheduler.rs')) {
         $sha256[$relativePath] = (Get-FileHash -LiteralPath (Join-Path $checkout $relativePath) -Algorithm SHA256).Hash
     }
     @{project=$checkout;repo_hash=$repoHash;pid=$process.Id;started_at=$process.StartTime.ToUniversalTime().ToString('o');
@@ -109,6 +110,7 @@ try {
             if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup" }
         }
     } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
         foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
         if ($process) {
             @{pid=$process.Id;exited=$process.HasExited;cleaned_at=[DateTime]::UtcNow.ToString('o')} |

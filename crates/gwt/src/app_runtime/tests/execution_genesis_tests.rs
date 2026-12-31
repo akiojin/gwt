@@ -198,9 +198,9 @@ fn stale_pre_pty_launch_failure_preserves_live_agent_and_monitor_delivery() {
             "target",
             pane_control_tests::control_launch_config(&project, 44),
         );
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-        gwt::mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            prefs.launched_issues.push(gwt::IssueMonitorLaunchedIssue {
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+        gwt::mutate_scheduler_prefs(&prefs_path, |prefs| {
+            prefs.launched_issues.push(gwt::SchedulerLaunchedIssue {
                 issue_number: 44,
                 window_id: target.clone(),
             });
@@ -282,18 +282,18 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
         "implementation",
         pane_control_tests::control_launch_config(&project, 42),
     );
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-    gwt::mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+    gwt::mutate_scheduler_prefs(&prefs_path, |prefs| {
         prefs.enabled = true;
         prefs.autonomous_mode = true;
-        prefs.launched_issues.push(gwt::IssueMonitorLaunchedIssue {
+        prefs.launched_issues.push(gwt::SchedulerLaunchedIssue {
             issue_number: 42,
             window_id: implementation.id.clone(),
         });
         prefs.launched_claims.insert(42, "claim-impl".into());
     })
     .unwrap();
-    let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let before = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     let mut config = pane_control_tests::control_launch_config(&project, 44);
     config.linked_issue_number = Some(42);
     config.suppress_execution_control = true;
@@ -305,43 +305,44 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     config
         .env_vars
         .insert("GWT_REVIEW_DISPATCH".into(), "1".into());
-    let launch_review = |id: String, operation_id: &str| {
-        owner_fixture_block_on(owner.command(OwnerCommand::LaunchAgent {
-            id,
-            operation_id: operation_id.into(),
-            tab_id: "fixture".into(),
-            config: Box::new(config.clone()),
-            metadata: Box::new(OwnerLaunchMetadata {
-                launch_feedback_context: Some(LaunchFeedbackContext {
-                    client_id: "__issue_monitor__".into(),
-                    title: "Issues".into(),
-                    issue_monitor_issue_number: Some(42),
-                    issue_monitor_delivery_id: None,
-                    issue_monitor_project_root: Some(project.clone()),
-                    issue_monitor_session_mode: Some(gwt_agent::SessionMode::Normal),
-                    issue_monitor_autonomous_handoff: None,
-                    issue_monitor_autonomous_submit_started: false,
-                    issue_monitor_review_dispatch: true,
-                    pending_review_dispatch: None,
-                }),
-                ..Default::default()
+    let review_command = |id: String, operation_id: &str| OwnerCommand::LaunchAgent {
+        id,
+        operation_id: operation_id.into(),
+        tab_id: "fixture".into(),
+        config: Box::new(config.clone()),
+        metadata: Box::new(OwnerLaunchMetadata {
+            launch_feedback_context: Some(LaunchFeedbackContext {
+                client_id: "__issue_monitor__".into(),
+                title: "Issues".into(),
+                scheduler_issue_number: Some(42),
+                scheduler_delivery_id: None,
+                scheduler_project_root: Some(project.clone()),
+                scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: false,
+                scheduler_review_dispatch: true,
+                pending_review_dispatch: None,
             }),
-            cols: 80,
-            rows: 24,
-        }))
+            ..Default::default()
+        }),
+        cols: 80,
+        rows: 24,
+    };
+    let launch_review = |id: String, operation_id: &str| {
+        owner_fixture_block_on(owner.command(review_command(id, operation_id)))
     };
 
     // The project retains its accepted worker limit while the raw machine
     // budget becomes full between dispatch and physical spawn.
     let machine_policy = gwt::machine_agent_settings::set(
         None,
-        gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+        gwt::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
         "2026-12-08T00:00:00Z",
     )
     .unwrap();
     assert_eq!(
         machine_policy.mode,
-        gwt::issue_monitor::IssueMonitorMaxActiveMode::Auto
+        gwt::scheduler::SchedulerMaxActiveMode::Auto
     );
     let machine = gwt_core::paths::gwt_home().join("machine-state");
     fs::create_dir_all(&machine).unwrap();
@@ -359,34 +360,65 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
         )
         .unwrap();
     };
-    write_machine_budget(1);
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let held_id = owner.pane_id("held-review");
     let mut owner_events = owner.subscribe();
-    let held = launch_review(held_id.clone(), "review-capacity-hold").unwrap();
-    while let Ok(event) = owner_events.try_recv() {
+    let mut assert_held = |held: serde_json::Value| {
+        while let Ok(event) = owner_events.try_recv() {
+            assert!(
+                !matches!(
+                    event,
+                    gwt::project_runtime::events::OwnerEvent::LaunchFailed { id, .. }
+                        | gwt::project_runtime::events::OwnerEvent::WindowRemoved { id, .. }
+                        if id == held_id
+                ),
+                "the exact launch receipt is the only source for review deferral"
+            );
+        }
+        let detail = held["monitor_failure_closed"]["detail"]
+            .as_str()
+            .expect("a full machine must close the exact unspawned review");
         assert!(
-            !matches!(
-                event,
-                gwt::project_runtime::events::OwnerEvent::LaunchFailed { id, .. }
-                    | gwt::project_runtime::events::OwnerEvent::WindowRemoved { id, .. }
-                    if id == held_id
-            ),
-            "the exact launch receipt is the only source for review deferral"
+            detail.starts_with("Machine Agent Auto capacity hold:"),
+            "{detail}"
         );
-    }
-    let detail = held["monitor_failure_closed"]["detail"]
-        .as_str()
-        .expect("a full machine must close the exact unspawned review");
-    assert!(
-        detail.contains("Machine Agent Auto capacity hold:"),
-        "{detail}"
-    );
-    let stopped_review = gwt_agent::session_ledger::load_sessions(&sessions)
-        .unwrap()
-        .into_iter()
-        .find(|session| session.review_dispatch)
-        .expect("the unspawned review Session remains available for audit");
+    };
+    let review_session = || {
+        gwt_agent::session_ledger::load_sessions(&sessions)
+            .unwrap()
+            .into_iter()
+            .find(|session| session.review_dispatch)
+    };
+    let folders = || git_stdout(&project, &["worktree", "list", "--porcelain"]);
+    let folders_before = folders();
+    // It was full before: neither the folder nor the Session is made.
+    write_machine_budget(1);
+    assert_held(launch_review(held_id.clone(), "review-capacity-hold").unwrap());
+    assert!(review_session().is_none());
+    assert_eq!(folders(), folders_before);
+    // It became full while the folder was made: the check at the start holds.
+    write_machine_budget(2);
+    let held = owner_fixture_block_on(async {
+        let checkpoint = owner
+            .pause_next_agent_launch_at(
+                gwt::project_runtime::test_support::OwnerLaunchStage::MaterializedBeforeInstall,
+            )
+            .await
+            .unwrap();
+        let client = owner.client();
+        let request = review_command(held_id.clone(), "review-capacity-hold-late");
+        let launch = tokio::spawn(async move { client.command(request).await });
+        // test-hygiene: allow-wall-clock-deadline Hang guard for the real owner materialization checkpoint.
+        tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+            .await
+            .unwrap();
+        write_machine_budget(1);
+        checkpoint.release();
+        launch.await.unwrap().unwrap()
+    });
+    assert_held(held);
+    let stopped_review =
+        review_session().expect("the unspawned review Session remains available for audit");
     assert_eq!(stopped_review.status, gwt_agent::AgentStatus::Stopped);
     assert!(!stopped_review.restore_window_on_startup);
     assert!(!gwt_agent::runtime_state_path(&sessions, &stopped_review.id).exists());
@@ -399,7 +431,7 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     assert!(review.session.as_ref().unwrap().review_dispatch);
     assert!(review.session.as_ref().unwrap().execution_binding.is_none());
     assert!(review.pty.try_wait().unwrap().is_none());
-    let after = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let after = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     assert_eq!(after.launched_issues, before.launched_issues);
     assert_eq!(after.launched_claims, before.launched_claims);
     assert_eq!(after.requeue_audit, before.requeue_audit);
@@ -477,8 +509,8 @@ fn assert_genesis_pty_failure_recovers_member(roster_read_fails: bool) {
         let source = captured.session.as_ref().unwrap();
         let binding = source.execution_binding.as_ref().unwrap();
         let member_id = source.agent_member_id.as_ref().unwrap();
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-        let member_before = gwt::load_issue_monitor_prefs(&prefs_path)
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+        let member_before = gwt::load_scheduler_prefs(&prefs_path)
             .unwrap()
             .agent_roster
             .unwrap()
@@ -495,7 +527,7 @@ fn assert_genesis_pty_failure_recovers_member(roster_read_fails: bool) {
         if roster_read_fails {
             fs::rename(&prefs_path, &prefs_backup).unwrap();
             fs::create_dir(&prefs_path).unwrap();
-            assert!(gwt::load_issue_monitor_prefs(&prefs_path).is_err());
+            assert!(gwt::load_scheduler_prefs(&prefs_path).is_err());
         }
         checkpoint.release();
         let result = launch.await.unwrap();
@@ -550,7 +582,7 @@ fn assert_genesis_pty_failure_recovers_member(roster_read_fails: bool) {
             normal_retry.shutdown().await;
         }
         // Read persisted prefs directly: roster recovery must not repair the result.
-        let member_after = gwt::load_issue_monitor_prefs(&prefs_path)
+        let member_after = gwt::load_scheduler_prefs(&prefs_path)
             .unwrap()
             .agent_roster
             .unwrap()
@@ -2029,7 +2061,23 @@ fn continue_work_ready_timeout_late_session_start_still_activates_after_a_handof
     );
     assert!(before.detail.is_some());
     assert!(before.readiness_watch.unwrap().handed_off);
+    let mut events = fixture.owner.subscribe();
     commit_owner_fresh_readiness(&fixture);
+    let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            gwt::project_runtime::events::OwnerEvent::Status { id, detail, .. }
+                if id == fixture.captured.id =>
+            {
+                Some(detail)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told.last(),
+        Some(&None),
+        "the page takes back that the agent had not reported its start"
+    );
     let active = fixture
         .executor
         .block_on(

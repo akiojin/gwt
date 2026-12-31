@@ -138,6 +138,21 @@ impl Screen {
         contents
     }
 
+    /// Whether a row starts with `mark` and may go on with a number, as in
+    /// `❯ 1. Yes`. It builds no text, so it can follow every write. (gwt
+    /// addition)
+    #[must_use]
+    pub fn has_numbered_row(&self, mark: char) -> bool {
+        self.grid().has_numbered_row(mark)
+    }
+
+    /// The lowest row whose first drawn cell, inside a box, is one of `marks`.
+    /// It builds no text. (gwt addition)
+    #[must_use]
+    pub fn lowest_marked_row(&self, marks: &[char]) -> Option<u16> {
+        self.grid().lowest_marked_row(marks)
+    }
+
     fn write_contents(&self, contents: &mut String) {
         self.grid().write_contents(contents);
     }
@@ -157,6 +172,18 @@ impl Screen {
         self.grid().visible_rows().map(move |row| {
             let mut contents = String::new();
             row.write_contents(&mut contents, start, width, false);
+            contents
+        })
+    }
+
+    /// Returns the text contents of one row, like the item of
+    /// [`rows`](Self::rows) at that place, without going through the others.
+    /// (gwt addition)
+    #[must_use]
+    pub fn row_contents(&self, row: u16) -> Option<String> {
+        self.grid().visible_row(row).map(|row| {
+            let mut contents = String::new();
+            row.write_contents(&mut contents, 0, self.size().1, false);
             contents
         })
     }

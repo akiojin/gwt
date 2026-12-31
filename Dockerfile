@@ -4,7 +4,7 @@ FROM node:22-bookworm
 ARG ZIG_VERSION=0.15.2
 ARG ZIG_SHA256=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
 
-COPY scripts/install-linux-deps.sh /tmp/install-linux-deps.sh
+COPY scripts/ci-apt.sh scripts/install-linux-deps.sh /tmp/
 
 # 開発/CIで必要になる基盤ツール + Tauri/Linux 依存をイメージに同梱
 RUN apt-get update && apt-get install -y --no-install-recommends \

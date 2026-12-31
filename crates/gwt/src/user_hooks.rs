@@ -17,6 +17,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 const SCHEMA_VERSION: u32 = 1;
+/// A change holds the registrations for one small read and write.
+const STORE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// When a registered script is started. Each timing is a hook event gwt
 /// already receives from the agent.
@@ -25,6 +27,10 @@ const SCHEMA_VERSION: u32 = 1;
 pub enum UserHookTiming {
     /// An agent session starts.
     SessionStart,
+    /// An agent is about to use a tool, and gwt let it.
+    PreTool,
+    /// An agent has used a tool.
+    PostTool,
     /// An agent finishes responding and stops.
     Stop,
 }
@@ -33,6 +39,8 @@ impl UserHookTiming {
     fn from_event(event: &str) -> Option<Self> {
         match event {
             "SessionStart" => Some(Self::SessionStart),
+            "PreToolUse" => Some(Self::PreTool),
+            "PostToolUse" => Some(Self::PostTool),
             "Stop" => Some(Self::Stop),
             _ => None,
         }
@@ -41,6 +49,8 @@ impl UserHookTiming {
     fn as_str(self) -> &'static str {
         match self {
             Self::SessionStart => "session_start",
+            Self::PreTool => "pre_tool",
+            Self::PostTool => "post_tool",
             Self::Stop => "stop",
         }
     }
@@ -51,6 +61,13 @@ pub struct UserHook {
     pub timing: UserHookTiming,
     /// Absolute location of the script.
     pub script: String,
+    /// Whether gwt starts it. One that is off stays on the list.
+    #[serde(default = "on")]
+    pub on: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -73,6 +90,12 @@ pub enum UserHookChange {
         timing: UserHookTiming,
         script: String,
     },
+    /// Start it from now on, or leave it out for a while.
+    Switch {
+        timing: UserHookTiming,
+        script: String,
+        on: bool,
+    },
 }
 
 /// What the audit found at a registered script's location.
@@ -89,6 +112,7 @@ pub enum ScriptState {
 pub struct UserHookAudit {
     pub timing: UserHookTiming,
     pub script: String,
+    pub on: bool,
     pub state: ScriptState,
 }
 
@@ -160,7 +184,28 @@ fn script_state(script: &Path) -> ScriptState {
     ScriptState::Ready
 }
 
+/// Hold the registrations while they are read, changed and written back, so
+/// that two changes made at once both last.
+fn lock_store(store_path: &Path) -> io::Result<fs::File> {
+    if let Some(parent) = store_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(store_path.with_extension("lock"))?;
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        gwt_core::operation_deadline::now() + STORE_LOCK_WAIT,
+    );
+    gwt_core::operation_deadline::lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
 fn apply_at(store_path: &Path, project_root: &Path, change: UserHookChange) -> Result<(), String> {
+    let _lock = lock_store(store_path)
+        .map_err(|error| format!("Registered hooks are being changed elsewhere: {error}"))?;
     let mut hooks = load_from(store_path)
         .map_err(|error| format!("Registered hooks could not be read: {error}"))?;
     match change {
@@ -177,11 +222,17 @@ fn apply_at(store_path: &Path, project_root: &Path, change: UserHookChange) -> R
                     ))
                 }
             }
-            let hook = UserHook { timing, script };
-            if hooks.contains(&hook) {
+            if hooks
+                .iter()
+                .any(|hook| hook.timing == timing && hook.script == script)
+            {
                 return Err("This script is already registered for this timing.".to_string());
             }
-            hooks.push(hook);
+            hooks.push(UserHook {
+                timing,
+                script,
+                on: true,
+            });
         }
         UserHookChange::Remove { timing, script } => {
             let before = hooks.len();
@@ -190,19 +241,21 @@ fn apply_at(store_path: &Path, project_root: &Path, change: UserHookChange) -> R
                 return Err("This hook is no longer registered.".to_string());
             }
         }
+        UserHookChange::Switch { timing, script, on } => {
+            let hook = hooks
+                .iter_mut()
+                .find(|hook| hook.timing == timing && hook.script == script)
+                .ok_or("This hook is no longer registered.")?;
+            hook.on = on;
+        }
     }
     let store = Store {
         schema_version: SCHEMA_VERSION,
         hooks,
     };
     let bytes = serde_json::to_vec_pretty(&store).map_err(|error| error.to_string())?;
-    let save = || -> io::Result<()> {
-        if let Some(parent) = store_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        gwt_core::atomic_file::write_atomic(store_path, &bytes)
-    };
-    save().map_err(|error| format!("Registered hooks could not be saved: {error}"))
+    gwt_core::atomic_file::write_atomic(store_path, &bytes)
+        .map_err(|error| format!("Registered hooks could not be saved: {error}"))
 }
 
 /// Register or remove a hook for the project. The message of a refusal is
@@ -220,6 +273,7 @@ fn audit_at(store_path: &Path) -> UserHooksAudit {
                     state: script_state(Path::new(&hook.script)),
                     timing: hook.timing,
                     script: hook.script,
+                    on: hook.on,
                 })
                 .collect(),
             error: None,
@@ -242,8 +296,10 @@ fn start_at(store_path: &Path, worktree_root: &Path, event: &str) -> Vec<Child> 
         return Vec::new();
     };
     let mut started = Vec::new();
-    for hook in audit_at(store_path).hooks {
-        if hook.timing != timing || hook.state != ScriptState::Ready {
+    // A tool is used many times a minute: only what is started is looked at.
+    let hooks = load_from(store_path).unwrap_or_default().into_iter();
+    for hook in hooks.filter(|hook| hook.on && hook.timing == timing) {
+        if script_state(Path::new(&hook.script)) != ScriptState::Ready {
             continue;
         }
         let request = gwt_core::process::ProcessPlanRequest::new(&hook.script)
@@ -277,7 +333,7 @@ fn start_at(store_path: &Path, worktree_root: &Path, event: &str) -> Vec<Child> 
 pub fn run_for_event(worktree_root: &Path, event: &str) {
     for mut child in start_at(&path(worktree_root), worktree_root, event) {
         // Reap without making the hook event wait for the script.
-        std::thread::spawn(move || {
+        gwt_core::named_thread::spawn("gwt-user-hook", move || {
             let _ = child.wait();
         });
     }
@@ -334,6 +390,7 @@ mod tests {
             vec![UserHookAudit {
                 timing: UserHookTiming::Stop,
                 script: notify.to_string_lossy().into_owned(),
+                on: true,
                 state: ScriptState::Ready,
             }]
         );
@@ -357,6 +414,40 @@ mod tests {
         apply_at(&store, &project, remove.clone()).unwrap();
         assert!(audit_at(&store).hooks.is_empty());
         assert!(apply_at(&store, &project, remove).is_err());
+    }
+
+    #[test]
+    fn a_change_waits_for_the_one_in_progress_and_keeps_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().join("user-hooks.json");
+        for name in ["first.sh", "second.sh"] {
+            script(temp.path(), name, "#!/bin/sh\n");
+        }
+        // Another process has read the registrations and is about to save.
+        let held = lock_store(&store).unwrap();
+        let (started, waiting) = std::sync::mpsc::channel();
+        let (second_store, project) = (store.clone(), temp.path().to_path_buf());
+        let second = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            apply_at(
+                &second_store,
+                &project,
+                register(UserHookTiming::Stop, "second.sh"),
+            )
+        });
+        waiting.recv().unwrap();
+        let first = Store {
+            schema_version: SCHEMA_VERSION,
+            hooks: vec![UserHook {
+                timing: UserHookTiming::Stop,
+                script: temp.path().join("first.sh").to_string_lossy().into_owned(),
+                on: true,
+            }],
+        };
+        fs::write(&store, serde_json::to_vec(&first).unwrap()).unwrap();
+        drop(held);
+        second.join().unwrap().unwrap();
+        assert_eq!(audit_at(&store).hooks.len(), 2);
     }
 
     #[test]
@@ -424,6 +515,15 @@ mod tests {
         }
 
         assert!(start_at(&store, &worktree, "PreToolUse").is_empty());
+        let switch = |on| UserHookChange::Switch {
+            timing: UserHookTiming::Stop,
+            script: on_stop.to_string_lossy().into_owned(),
+            on,
+        };
+        apply_at(&store, &worktree, switch(false)).unwrap();
+        assert!(start_at(&store, &worktree, "Stop").is_empty());
+        assert_eq!(audit_at(&store).hooks.len(), 2, "one that is off stays");
+        apply_at(&store, &worktree, switch(true)).unwrap();
         let mut started = start_at(&store, &worktree, "Stop");
         assert_eq!(started.len(), 1);
         assert!(started[0].wait().unwrap().success());
@@ -433,5 +533,18 @@ mod tests {
             "stop"
         );
         assert!(!worktree.join("ran-start").exists());
+    }
+
+    #[test]
+    fn a_script_saved_before_the_switch_is_started() {
+        let saved = r#"{"schema_version":1,"hooks":[{"timing":"stop","script":"/a.sh"}]}"#;
+        let store: Store = serde_json::from_str(saved).unwrap();
+        assert!(store.hooks[0].on);
+        for (event, timing) in [
+            ("PreToolUse", UserHookTiming::PreTool),
+            ("PostToolUse", UserHookTiming::PostTool),
+        ] {
+            assert_eq!(UserHookTiming::from_event(event), Some(timing));
+        }
     }
 }

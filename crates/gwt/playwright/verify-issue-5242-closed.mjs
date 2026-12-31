@@ -1,4 +1,4 @@
-// Issue #5242 headed verification. Mutable state and GitHub traffic stay local.
+// Issue #5242 browser verification. Mutable state and GitHub traffic stay local.
 // Usage: node crates/gwt/playwright/verify-issue-5242-closed.mjs [--skip-build] [Playwright arguments]
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile, access, symlink } from "node:fs/promises";
@@ -193,7 +193,7 @@ try {
   const prefs = join(checkHome, ".gwt/projects", repoHash, "project-state");
   await mkdir(prefs, { recursive: true });
   await writeFile(join(prefs, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
-  await writeFile(join(prefs, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false, max_active_agents: 4, max_active_agents_mode: "manual", auto_close_merged_issues: false, auto_apply_updates: false, terminal_queue_auto_refill: false, priority_order: [], terminal_queues: { [hostname().toLowerCase()]: { entries: issues.map(issue => ({ number: issue.number, queued_at: issue.updatedAt, queued_by: "fixture" })) } }, launched_issues: issues.map(issue => ({ issue_number: issue.number, window_id: `fixture-${issue.number}` })) }));
+  await writeFile(join(prefs, "issue-monitor.json"), JSON.stringify({ enabled: false, autonomous_mode: false, max_active_agents: 4, max_active_agents_mode: "manual", auto_close_merged_issues: false, auto_apply_updates: false, priority_order: [], terminal_queues: { [hostname().toLowerCase()]: { entries: issues.map(issue => ({ number: issue.number, queued_at: issue.updatedAt, queued_by: "fixture" })) } }, launched_issues: issues.map(issue => ({ issue_number: issue.number, window_id: `fixture-${issue.number}` })) }));
   await writeFile(join(checkHome, ".gwt/session.json"), JSON.stringify({ tabs: [{ id: "closed-fixture", title: "Closed fixture", project_root: project, kind: "git" }], active_tab_id: "closed-fixture", recent_projects: [] }));
   await writeFile(join(project, ".codex/hooks.json"), "{}");
   async function assertHooks(repair) {
@@ -228,8 +228,7 @@ try {
   const testEnv = { ...env, HOME: originalHome || originalProfile || homedir(), USERPROFILE: originalProfile || homedir(), NODE_PATH: join(deps, "node_modules"), GWT_PLAYWRIGHT_BASE_URL: url, GWT_PLAYWRIGHT_CHECK_HOME: checkHome, GWT_PLAYWRIGHT_PROJECT_ROOT: project };
   // Preserve canonical reporter evidence only for the test child, not the app.
   if (process.env.GWT_HEADED_E2E_REPORT) testEnv.GWT_HEADED_E2E_REPORT = process.env.GWT_HEADED_E2E_REPORT;
-  const arguments_ = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "issue-monitor-closed-live.spec.ts", "--workers=1", "--output", join(checkHome, "playwright"), ...playwrightArgs];
-  if (!arguments_.includes("--headed")) arguments_.push("--headed");
+  const arguments_ = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "scheduler-closed-live.spec.ts", "--workers=1", "--output", join(checkHome, "playwright"), ...playwrightArgs];
   await finish(start(process.execPath, arguments_, testEnv, project, "", true), 600_000);
 } catch (error) {
   console.error(error);

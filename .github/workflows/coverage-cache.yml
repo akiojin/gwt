@@ -1,0 +1,113 @@
+name: Coverage cache
+
+# Not a check. It builds the instrumented workspace of develop, which the
+# required `coverage / Rust Coverage` of every pull request restores, and runs
+# no test: the release candidate runs them on the same tree. When it fails,
+# pull requests only build more themselves.
+on:
+  push:
+    branches: [develop]
+    # A change of specs alone leaves the last cache current.
+    paths-ignore: ['specs/**']
+
+# One running and one pending: the newest tree contains the ones it replaced.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# The build of coverage.yml. Cargo rebuilds everything when one of them differs.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  warm-coverage:
+    name: Warm the coverage build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # Issue #4191 AC-2: keyed on scripts/ci-apt.sh, which owns the package
+      # list, so a changed set is never served the previous archive.
+      - name: Cache Linux GTK dependency packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/gwt-apt-archives
+          key: gwt-apt-gtk-${{ runner.os }}-${{ hashFiles('scripts/ci-apt.sh') }}
+          # Issue #4268: without a prefix fallback the key only ever hits on an
+          # unchanged scripts/ci-apt.sh, so editing the script guarantees one
+          # cold run that fetches all 59.2 MB from a mirror -- which is the run
+          # a stalled mirror kills. The fallback restores the previous archives
+          # and lets apt fetch only the delta. Correctness does not depend on
+          # it: apt uses an archive only when the filename and version match
+          # what it resolved, and the exact key above still decides what is
+          # saved.
+          restore-keys: |
+            gwt-apt-gtk-${{ runner.os }}-
+        timeout-minutes: 5
+      # Issue #4191: scripts/ci-apt.sh owns the deadline (900s) and retries
+      # inside it; this cap is only the outer net and must stay above it, so
+      # the script and not GitHub reports a dependency-install failure. The
+      # measured step distribution behind the numbers is recorded in test.yml.
+      - name: Install tray + GTK dependencies (Linux)
+        run: sudo GITHUB_ACTIONS=true GWT_APT_CACHE_DIR="$HOME/.cache/gwt-apt-archives" bash scripts/ci-apt.sh gtk-deps
+        timeout-minutes: 18
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: llvm-tools-preview, rustfmt
+      - name: Select instrumented cache
+        id: cache-mode
+        shell: bash
+        run: |
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "compiler=$(rustc -vV | sha256sum | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      # The key and paths of coverage.yml. Cache writes are immutable, so each
+      # develop revision is published separately under one prefix.
+      - name: Restore instrumented workspace
+        id: instrumented-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/src/
+            ~/.cargo/git/db/
+            target/llvm-cov-target
+            target/coverage-cache-source.json
+          key: coverage-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-mode.outputs.compiler }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.config/nextest.toml', '.github/workflows/coverage.yml', 'scripts/ci_coverage_cache.py') }}-${{ steps.cache-mode.outputs.revision }}
+          restore-keys: |
+            coverage-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-mode.outputs.compiler }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', '.config/nextest.toml', '.github/workflows/coverage.yml', 'scripts/ci_coverage_cache.py') }}-
+        continue-on-error: true
+      - name: Restore verified coverage inputs
+        env:
+          COVERAGE_CACHE_RESTORED: ${{ steps.instrumented-cache.outputs.cache-matched-key }}
+        run: python3 scripts/ci_coverage_cache.py restore
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.146
+      # The selection of coverage-summary.mjs with every test filtered out.
+      - name: Build the instrumented tests
+        run: cargo llvm-cov nextest --no-report --workspace --all-features -E 'none()' --no-tests=pass
+        timeout-minutes: 30
+      - name: Capture verified coverage inputs
+        id: cache-source
+        run: python3 scripts/ci_coverage_cache.py capture
+      - name: Save instrumented workspace
+        if: ${{ steps.cache-source.outputs.cacheable == 'true' && steps.instrumented-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/src/
+            ~/.cargo/git/db/
+            target/llvm-cov-target
+            target/coverage-cache-source.json
+          key: ${{ steps.instrumented-cache.outputs.cache-primary-key }}

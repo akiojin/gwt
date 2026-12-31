@@ -1,5 +1,5 @@
 ---
-description: Execute an Issue, gwt-spec Issue, or approved standalone task through the unified workflow
+description: Execute an Issue, SPEC Issue, or approved standalone task through the unified workflow
 author: akiojin
 allowed-tools: Read, Glob, Grep, Bash
 ---
@@ -20,7 +20,7 @@ Steps
 -----
 
 1. Load `.claude/skills/gwt-execute/SKILL.md` and follow the workflow.
-2. Use `#N` for both plain Issues and gwt-spec tagged Issues.
+2. Use `#N` for both plain Issues and section-managed SPEC Issues.
 3. Keep PR lifecycle work under `gwt-manage-pr`.
 
 Examples

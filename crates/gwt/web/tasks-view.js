@@ -1,0 +1,247 @@
+// The Tasks screen (issue-window-sole-work-surface FR-059 to FR-064): what it
+// shows, from the rows the Issues surface already derived and the project's
+// themes. Nothing here reads or draws anything.
+
+import { AGENT_STATES } from "./task-sessions.js";
+
+// `rank` puts what needs a person first. A queued task adds its position.
+export const TASK_GROUPS = Object.freeze({
+  needs: { label: "Needs you", mark: "waiting", rank: 0,
+    help: "Work that waits for a person: a decision, an agent that asked for input, or a merged change that only a person can check." },
+  error: { label: "Error", mark: "error", rank: 1, help: "The agent could not be started or did not complete the task." },
+  active: { label: "Running", mark: "running", rank: 2, help: "An agent on this computer works on this task." },
+  stopped: { label: "Stuck", mark: "stopped", rank: 3, help: "This task cannot move on yet. Its row says what it waits for." },
+  done: { label: "Finished", mark: "done", rank: 4, help: "The work is merged and the issue is still open on GitHub." },
+  queued: { label: "Queued", mark: "queued", rank: 1e3, help: "This task starts by itself when its turn comes." },
+  backlog: { label: "Not queued", mark: "idle", rank: 2e5, help: "This task is open and does not start until it is in the queue." },
+});
+
+// Stopped on purpose, which is no trouble to look at.
+const STOPPED = Object.freeze({ label: "Stopped", help: "This task was stopped. It does not start again until it is put back in the queue." });
+
+const FILTERS = [
+  { key: "open", label: "All", groups: Object.keys(TASK_GROUPS) },
+  { key: "active", label: "Active", groups: ["needs", "error", "active", "stopped"] },
+  { key: "waiting", label: "Queued", groups: ["queued"] },
+  { key: "unqueued", label: "Not queued", groups: ["backlog"], optional: true },
+  // Read from the records when it is chosen, so it has no count.
+  { key: "finished", label: "Finished", groups: null },
+];
+
+// `past` says that it stopped, or that its agent rests, since days ago (project-per-browser-tab FR-052).
+const inGroups = (task, key, groups) => groups.includes(task.group) && !(key === "active" && task.past);
+
+const NO_THEME = "none";
+const THEME_PILLS = { almost_done: "Almost done", stopped: "Stopped", finished: "Finished" };
+const ENDED = ["stopped", "finished"];
+const WAITING_SHOWN = 4;
+const PAGE = 50;
+
+const isWaiting = task => task.group === "queued" || task.group === "backlog";
+// One that ended or rests since days ago comes after what waits.
+const PAST_RANK = 5e5;
+const rankOf = task => task.past ? PAST_RANK : TASK_GROUPS[task.group].rank + (task.group === "queued" ? task.position || 0 : 0);
+const byRank = (a, b) => rankOf(a) - rankOf(b) || b.number - a.number;
+
+function taskRow(task, { theme = "", selectable = false, checked = false }) {
+  const group = TASK_GROUPS[task.group];
+  return {
+    number: task.number, title: task.title, group: task.group, mark: task.idle ? "idle" : group.mark, help: task.halted ? STOPPED.help : group.help,
+    state: task.idle ? "Idle" : task.halted ? STOPPED.label : task.group === "queued" && task.position ? `Queued · ${task.position}` : group.label,
+    who: task.who, notes: theme ? [{ key: "theme", text: theme }, ...task.notes] : task.notes, reason: task.reason, failed: task.group === "error",
+    pills: task.pills, selectable, checked,
+  };
+}
+
+// The tasks a person can start by hand, in the order they would start.
+export const startableTasks = tasks => tasks.filter(isWaiting).sort(byRank).slice(0, 60).map(({ number, title }) => ({ number, title }));
+
+// The same words where a task is shown outside the list.
+export function taskState(task) {
+  const { mark, help, state, reason, failed } = taskRow(task, {});
+  return { mark, help, state, reason, failed };
+}
+
+// Each theme with its tasks: what moves first, then the first few that wait.
+function sections({ tasks, themes, filter, folds, shown }) {
+  const owner = new Map(themes.flatMap(theme => theme.issues.filter(issue => issue.inRepository).map(issue => [issue.number, theme.number])));
+  const build = (id, theme) => {
+    const own = tasks.filter(task => (owner.get(task.number) ?? NO_THEME) === id);
+    const moving = own.filter(task => !isWaiting(task) && !task.past), waiting = own.filter(isWaiting), past = own.filter(task => task.past);
+    // What ended days ago waits until a person asks for it (project-per-browser-tab FR-052).
+    const pastShown = Boolean(shown[`past:${id}`]);
+    const pill = THEME_PILLS[theme?.status] ?? "", finished = Boolean(pill);
+    const limit = shown[id] ?? WAITING_SHOWN;
+    const rest = Math.max(0, waiting.length - limit);
+    const folded = folds[id] ?? finished;
+    return {
+      id: String(id), title: theme?.title ?? (themes.length ? "Tasks without a theme" : "Tasks"), number: theme?.number ?? null, purpose: (theme?.purpose || "").split("\n")[0],
+      progress: theme ? { done: theme.completed, total: theme.total, percent: theme.percent } : null,
+      pill, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit), ...(pastShown ? past : [])].map(task => taskRow(task, {})),
+      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are finished." : theme && !theme.total ? "The PM is planning this theme. Its tasks appear here." : "No tasks are left here.",
+      more: folded || !rest ? null : { rest, next: limit + PAGE },
+      less: !folded && !rest && waiting.length > WAITING_SHOWN,
+      past: folded ? 0 : past.length, pastShown,
+      rank: ENDED.includes(theme?.status) ? 3e6 : finished ? 2e6 : own.length ? Math.min(...own.map(rankOf)) : 1e6,
+    };
+  };
+  const all = [...themes.map(theme => build(theme.number, theme)), build(NO_THEME, null)];
+  return all.filter(section => section.count || (section.number !== null && filter === "open"))
+    .map((section, index) => [section, index])
+    .sort(([a, i], [b, j]) => (a.number === null) - (b.number === null) || a.rank - b.rank || i - j)
+    .map(([{ rank, ...section }]) => section);
+}
+
+// Rows found by exact words alone must not pass for the whole answer.
+const SEARCH_UNAVAILABLE = "Searching by meaning is not working, so only an exact number, title or label is found. " +
+  "Ask the Project Manager on Home to check the search index.";
+
+function emptyView({ query, filter, total, closed, searchGap }) {
+  if (query) return { kind: "search", title: "No tasks match", action: "Clear search",
+    text: searchGap === "unavailable" ? SEARCH_UNAVAILABLE
+      : searchGap === "waiting" ? "Searching by meaning is not ready yet, and no title or number matches exactly. This list updates by itself when it is ready."
+        : `No open task matches “${query}”${closed ? ". Closed tasks open from their theme, Search or a link" : ""}.` };
+  if (total) return { kind: "filter", title: filter === "active" ? "No task is active" : "No tasks here",
+    text: filter === "active" ? "Queued tasks start as places open." : "No tasks are in this state.", action: "Show all tasks" };
+  if (closed) return { kind: "closed", title: "No open tasks", text: "Closed tasks open from their theme, Search or a link.", action: "Go to Home" };
+  return { kind: "none", title: "No tasks yet",
+    text: "Tell the Project Manager what you want done. It sorts the work into themes and tasks that appear here.", action: "Talk to the PM" };
+}
+
+export function tasksView({ tasks, themes = [], filter = "open", query = "", picked = new Set(),
+  folds = {}, shown = {}, closed = 0, ready = true, unread = false, searchGap = "" }) {
+  const themeNumbers = new Set(themes.map(theme => theme.number));
+  const listed = tasks.filter(task => !themeNumbers.has(task.number) && !task.theme).sort(byRank);
+  const text = query.trim();
+  // A search finds what is put away, too.
+  const matches = (task, key, groups) => text ? groups.includes(task.group) : inGroups(task, key, groups);
+  const count = key => {
+    const { groups } = FILTERS.find(item => item.key === key);
+    return groups && (unread ? "—" : listed.filter(task => matches(task, key, groups)).length);
+  };
+  const filters = FILTERS.map(({ key, label, optional }) => ({ key, label, count: count(key), current: key === filter, optional }))
+    .filter(item => !item.optional || item.count || item.current).map(({ optional, ...item }) => item);
+  if (unread && filter !== "finished") return { filters: filters.filter(item => item.key !== "unqueued" || item.current), list: null, sections: [], searchNote: "", empty: null };
+  if (filter === "finished") return { filters, list: null, sections: [], searchNote: "", empty: null };
+  const { groups: wanted } = FILTERS.find(item => item.key === filter);
+  const inFilter = listed.filter(task => matches(task, filter, wanted));
+  // A search and one state are each one list, where rows can be selected.
+  const flat = Boolean(text) || filter === "waiting" || filter === "unqueued";
+  let list = null, groups = [];
+  if (flat) {
+    const titles = new Map(themes.flatMap(theme => theme.issues.map(issue => [issue.number, theme.title])));
+    const limit = shown.list ?? PAGE;
+    list = {
+      rows: inFilter.slice(0, limit).map(task => taskRow(task, { theme: titles.get(task.number),
+        selectable: task.movable, checked: picked.has(task.number) })),
+      more: inFilter.length > limit ? { rest: inFilter.length - limit, next: limit + PAGE } : null,
+    };
+  } else {
+    groups = sections({ tasks: inFilter, themes, filter, folds, shown });
+  }
+  const nothing = flat ? !inFilter.length : !groups.length;
+  return { filters, list: nothing ? null : list, sections: groups,
+    searchNote: text && !nothing && searchGap === "unavailable" ? SEARCH_UNAVAILABLE : "",
+    empty: nothing && ready ? emptyView({ query: text, filter, total: listed.length, closed, searchGap }) : null };
+}
+
+// The buttons for the selected tasks (FR-048): each sends one message that
+// carries every task it changes.
+export function selectionView({ tasks, picked, queue }) {
+  const chosen = tasks.filter(task => task.movable && picked.has(task.number)).map(task => task.number);
+  if (!chosen.length) return null;
+  const inside = chosen.filter(number => queue.includes(number)), outside = chosen.filter(number => !queue.includes(number));
+  const front = [...queue.filter(number => inside.includes(number)), ...queue.filter(number => !inside.includes(number))];
+  return { count: chosen.length, actions: [
+    { id: "bulk-queue-push", label: "Add to queue", enabled: outside.length > 0, message: { kind: "issue_monitor_queue_push", issue_numbers: outside } },
+    { id: "bulk-queue-front", label: "Move to front", enabled: front.some((number, index) => number !== queue[index]),
+      message: { kind: "reorder_issue_monitor_issues", issue_numbers: front } },
+    { id: "bulk-queue-remove", label: "Remove from queue", enabled: inside.length > 0, message: { kind: "issue_monitor_queue_remove", issue_numbers: inside } },
+  ] };
+}
+
+// Tasks that wait under another computer name (issue-auto-improve-monitor
+// FR-167). A renamed computer leaves its queue there, and nothing starts it.
+export function otherNameNotes(held = []) {
+  return held.filter(({ issue_numbers: numbers }) => numbers?.length).map(({ name, issue_numbers: numbers }) => ({
+    name, change: { kind: "issue_monitor_queue_adopt", terminal: name },
+    text: `${numbers.length === 1 ? `Task #${numbers[0]} is` : `${numbers.length} tasks are`} queued under another computer name, “${name}”, and ${numbers.length === 1 ? "does" : "do"} not start here.`,
+  }));
+}
+
+// The one line under "Run automatically".
+export function runNote({ state, agents = 0, queued = 0, held = "", tasksOn = false }) {
+  if (state === "unknown") return "Waiting for the state of this project.";
+  if (state === "stop_pending") return `Stopping. ${agents} ${agents === 1 ? "agent finishes its" : "agents finish their"} work first.`;
+  if (state === "partial" && tasksOn) return "Tasks start, but the PM is stopped. Turn it on to start the PM too.";
+  if (state === "stopped" || state === "partial") return queued ? "Stopped. Turn it on, and the queue goes on from the top." : "Stopped. Nothing starts by itself.";
+  return held || (queued ? "Tasks start in the PM's order as places open." : "Tasks start in the PM's order. Nothing is queued now.");
+}
+
+const ONE_OFF_MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", idle: "idle", ready: "idle" };
+
+// Work that belongs to no issue: agents started by hand, and terminals. They
+// have no other place, so they stand under the whole list (FR-067).
+export const isLooseAgent = (data, issueOf) => ["agent", "claude", "codex"].includes(data.preset) && !data.is_pm && !issueOf(data);
+export function looseWork({ windows, filter = "open", query = "", issueOf, toolOf, isPastAgent = () => false, all = false }) {
+  if (query.trim() || !["open", "active"].includes(filter)) return { agents: [], past: 0, pastShown: all, terminals: [] };
+  const titleOf = data => data.purpose_title || data.title || "";
+  const agents = windows.filter(data => isLooseAgent(data, issueOf)).map(data => {
+    const tool = toolOf(data) || "Agent";
+    return { id: data.id, mark: ONE_OFF_MARKS[data.status] ?? "stopped", state: AGENT_STATES[data.status] ?? "Unknown", title: titleOf(data) || tool, meta: [tool, data.branch].filter(Boolean) };
+  });
+  // What ended days ago waits until a person asks for it.
+  const past = new Set(agents.filter(({ id, mark }) => ["idle", "stopped", "error"].includes(mark) && isPastAgent(id)));
+  return {
+    agents: filter === "active" ? agents.filter(agent => !past.has(agent) && !["idle", "stopped"].includes(agent.mark)) : all ? agents : agents.filter(agent => !past.has(agent)),
+    past: filter === "active" ? 0 : past.size, pastShown: all,
+    terminals: filter === "active" ? [] : windows.filter(data => data.preset === "shell")
+      .map(data => ({ id: data.id, title: titleOf(data) || "Terminal", meta: data.branch || "" })),
+  };
+}
+
+// Agents that did not go on after gwt was opened again (FR-077), one line for
+// each task. A task that is queued, worked on or done goes its own way.
+const GOES_ON = new Set(["active", "queued", "done"]);
+// Its conversation can be opened again, and nothing but a person holds it.
+const RESUMABLE = new Set(["interrupted_repeatedly", "too_old"]);
+export function notResumedView({ left = [], windows, tasks, issueOf, isPastAgent = () => false, busy = () => false, shown = WAITING_SHOWN }) {
+  const byNumber = new Map(tasks.map(task => [task.number, task])), rows = new Map();
+  for (const { session_id: session, reason, message } of left) {
+    const data = windows.find(item => item.session_id === session && !item.is_pm), number = data && issueOf(data), task = byNumber.get(number);
+    if (!data || (number ? !task || GOES_ON.has(task.group) : false)) continue;
+    // What stopped days ago is no news. The task stays in the list, and says why.
+    if (task ? task.past : isPastAgent(data.id)) continue;
+    rows.set(number || data.id, { key: String(number || data.id), number: number || null, windowId: data.id, title: task?.title || data.purpose_title || data.title || "One-off task", reason: message,
+      resume: RESUMABLE.has(reason) ? { session, busy: Boolean(busy(session)) } : null, putBack: task?.putBack ?? null });
+  }
+  const all = [...rows.values()];
+  if (!all.length) return null;
+  return { title: `${all.length === 1 ? "1 task" : `${all.length} tasks`} did not go on when gwt was opened again`, rows: all.slice(0, shown),
+    more: all.length > shown ? { rest: all.length - shown, next: shown + PAGE } : null };
+}
+
+const REQUEST_STATES = { pending: "Not started", in_progress: "In progress", waiting: "Waiting", completed: "Done", cancelled: "Cancelled" };
+const requestOpen = request => !["completed", "cancelled"].includes(request.status);
+
+// What the person asked the PM (FR-083), from the PM's own record: the open
+// requests first, each with what holds it or comes next.
+export function askedView({ overview, problem = null, filter = "open", query = "", folded = true, shown = WAITING_SHOWN }) {
+  const text = query.trim().toLowerCase();
+  if (filter !== "open" || (!problem && overview?.state !== "ready")) return null;
+  const all = overview?.tasks ?? [], pending = text ? 0 : overview?.pending_intake ?? 0;
+  const matching = all.filter(request => !text || (request.title || "").toLowerCase().includes(text));
+  if (!matching.length && !pending && (text || !problem)) return null;
+  const rows = [...matching.filter(requestOpen), ...matching.filter(request => !requestOpen(request))];
+  const open = rows.filter(requestOpen).length, total = overview?.total ?? 0;
+  return {
+    title: "What you asked the PM", folded: text ? false : folded, problem, pending,
+    tally: [`${open} open`, rows.length > open ? `${rows.length - open} ended` : ""].filter(Boolean).join(" · "),
+    rows: rows.slice(0, shown).map(({ key, title, status, wait_reason: wait, next_action: next, review_required: review, child_progress: parts }) => ({
+      key, title: title || "Untitled request", state: REQUEST_STATES[status] ?? "",
+      notes: [requestOpen({ status }) ? wait || next : "", review ? "The PM checks it again" : "", parts ? `${parts.completed} of ${parts.total} parts done` : ""].filter(Boolean),
+    })),
+    more: rows.length > shown ? { rest: rows.length - shown, next: shown + PAGE } : null,
+    unlisted: total > all.length && !text ? `Only the first ${all.length} of ${total} requests are listed.` : "",
+  };
+}

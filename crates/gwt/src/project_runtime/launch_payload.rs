@@ -9,14 +9,19 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerLaunchMetadata {
+    /// The GUI requested an additional fresh Session. This only controls
+    /// pane reuse and never authorizes replacing an execution holder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_alongside: bool,
+    /// Issue #8950: the explicit launch instruction this Session answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_reservation_id: Option<String>,
     #[serde(default)]
     pub selected_agent_member_id: Option<String>,
     pub inherited_agent_name: Option<String>,
     pub workspace_resume_context: Option<WorkspaceResumeContext>,
     pub launch_feedback_context: Option<LaunchFeedbackContext>,
     pub manual_successor: Option<ManualSuccessorChoice>,
-    #[serde(default)]
-    pub monitor_requested_tier: Option<u8>,
     #[serde(default)]
     pub deliver_pending_autonomous_answer: bool,
 }
@@ -81,6 +86,8 @@ pub struct ProcessLaunch {
     /// through the start gate before the target runs. `None` keeps the direct
     /// spawn route (Shell panes, or isolation disabled).
     pub resource_policy: Option<gwt_terminal::pty::ProcessPolicy>,
+    /// Keeps the worktree until the process that works in it exists.
+    pub worktree_hold: Option<crate::launch_runtime::LaunchWorktreeHold>,
 }
 
 fn private_launch_env_key(key: &str) -> bool {
@@ -91,8 +98,12 @@ fn private_launch_env_key(key: &str) -> bool {
             | gwt_agent::GWT_SESSION_ID_ENV
             | gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV
             | crate::account_homes::COPILOT_TOKEN_ENV
+            | gwt_agent::model_connection::MODEL_KEY_ENV
             | "GH_TOKEN"
             | "GITHUB_TOKEN"
+            | "ANTHROPIC_API_KEY"
+            | "ANTHROPIC_AUTH_TOKEN"
+            | "OPENAI_API_KEY"
     )
 }
 
@@ -224,7 +235,7 @@ impl std::fmt::Display for AgentLaunchError {
 
 pub type AgentLaunchResult = Result<AgentLaunchCompletion, AgentLaunchError>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ActiveAgentSession {
     pub window_id: String,
     pub session_id: String,
@@ -293,12 +304,11 @@ pub struct PendingFreshExecutionLaunch {
 
 impl WorkspaceResumeContext {
     pub fn purpose_title(&self) -> Option<String> {
-        self.title
-            .as_deref()
-            .or(self.summary.as_deref())
-            .or(self.owner.as_deref())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+        [&self.title, &self.summary, &self.owner]
+            .into_iter()
+            .flatten()
+            .map(|value| value.trim())
+            .find(|value| !value.is_empty() && !crate::window_registry::names_no_work(value))
             .map(str::to_string)
     }
 }
@@ -307,25 +317,30 @@ impl WorkspaceResumeContext {
 pub struct LaunchFeedbackContext {
     pub client_id: String,
     pub title: String,
-    pub issue_monitor_issue_number: Option<u64>,
-    pub issue_monitor_delivery_id: Option<String>,
-    pub issue_monitor_project_root: Option<PathBuf>,
-    pub issue_monitor_session_mode: Option<gwt_agent::SessionMode>,
+    #[serde(rename = "issue_monitor_issue_number")]
+    pub scheduler_issue_number: Option<u64>,
+    #[serde(rename = "issue_monitor_delivery_id")]
+    pub scheduler_delivery_id: Option<String>,
+    #[serde(rename = "issue_monitor_project_root")]
+    pub scheduler_project_root: Option<PathBuf>,
+    #[serde(rename = "issue_monitor_session_mode")]
+    pub scheduler_session_mode: Option<gwt_agent::SessionMode>,
     /// Write-ahead answered handoff carried by a native Resume. Only the
     /// provider's UserPromptSubmit receipt may mark it delivered.
     #[serde(skip)]
-    pub issue_monitor_autonomous_handoff: Option<crate::AutonomousHandoffDeliveryAttempt>,
+    pub scheduler_autonomous_handoff: Option<crate::AutonomousHandoffDeliveryAttempt>,
     /// Set immediately before the provider process spawn call. Failures while
     /// false are definitely pre-submit and keep the bounded retry ladder;
     /// failures while true have an ambiguous provider outcome.
     #[serde(skip)]
-    pub issue_monitor_autonomous_submit_started: bool,
+    pub scheduler_autonomous_submit_started: bool,
     /// SPEC #3200 Option A / Issue #4041: the independent review agent is
     /// subordinate to the implementing launch. Its window must never be
     /// ACKed as the Issue's launch: that rebinds `launched_issues` to the
     /// review window, drops the implementation claim, and takes an active
     /// slot while the implementation window is still running.
-    pub issue_monitor_review_dispatch: bool,
+    #[serde(rename = "issue_monitor_review_dispatch")]
+    pub scheduler_review_dispatch: bool,
     /// The GUI retains the original request while the fresh review is pending.
     #[serde(skip)]
     pub pending_review_dispatch: Option<std::sync::Arc<crate::AutonomousReviewDispatch>>,
@@ -335,11 +350,11 @@ impl LaunchFeedbackContext {
     /// The Issue whose Monitor launch this window materializes. `None` for a
     /// review dispatch, whose window observes the Issue without owning its
     /// launch binding (Issue #4041).
-    pub fn issue_monitor_launch_binding_issue_number(&self) -> Option<u64> {
-        if self.issue_monitor_review_dispatch {
+    pub fn scheduler_launch_binding_issue_number(&self) -> Option<u64> {
+        if self.scheduler_review_dispatch {
             None
         } else {
-            self.issue_monitor_issue_number
+            self.scheduler_issue_number
         }
     }
 }

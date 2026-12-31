@@ -247,7 +247,10 @@ pub(super) fn run<E: CliEnv>(
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
                     SpecOpsError::from(ApiError::Unexpected(
-                        "intake.outcome.record requires GWT_SESSION_ID to bind the outcome to the current session".to_string(),
+                        crate::cli::error_mapping::missing_session(
+                            "intake.outcome.record",
+                            gwt_agent::GWT_SESSION_ID_ENV,
+                        ),
                     ))
                 })?;
             let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());

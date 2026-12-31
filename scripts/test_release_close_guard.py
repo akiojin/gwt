@@ -132,6 +132,27 @@ class GuardRunTests(unittest.TestCase):
         self.assertIn("<!-- gwt-release-close-guard v1 pr=4026 sha=fe2133f6e26d4c66db260131888e09ca67ea209c -->", comment)
         self.assertIn("Issue #3545", comment)
 
+    def test_a_busy_day_is_read_to_the_merge(self) -> None:
+        def page(issues: list[dict], cursor: str, updated_at: str) -> str:
+            nodes = [{**issue, "updatedAt": updated_at} for issue in issues]
+            info = {"hasNextPage": True, "endCursor": cursor}
+            return json.dumps({"data": {"repository": {"issues": {"pageInfo": info, "nodes": nodes}}}})
+
+        outputs = self.outputs([])
+        outputs[graphql_key()] = page([closed_issue(5000, "2026-09-06T14:00:00Z", None)], "c1", "2026-09-06T14:00:00Z")
+        closed_by_release = closed_issue(3972, "2026-09-06T12:15:05Z", {"__typename": "PullRequest", "number": 4026})
+        outputs[(*graphql_key(), "-f", "after=c1")] = page([closed_by_release], "c2", "2026-09-06T12:15:05Z")
+        # Everything after this page was last updated before the merge.
+        older = closed_issue(3000, "2026-09-01T00:00:00Z", None)
+        outputs[(*graphql_key(), "-f", "after=c2")] = page([older], "c3", "2026-09-06T12:00:00Z")
+        runner = FakeRunner(outputs)
+
+        report = release_close_guard.run_guard(
+            merge_sha=MERGE_SHA, repo_slug=REPO, dry_run=True, runner=runner
+        )
+
+        self.assertEqual([3972], [issue.number for issue in report.detected])
+
     def test_dry_run_reports_without_mutating(self) -> None:
         issues = [
             closed_issue(3972, "2026-09-06T12:15:05Z", {"__typename": "PullRequest", "number": 4026}),

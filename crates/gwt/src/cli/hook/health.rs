@@ -78,6 +78,16 @@ pub struct ManagedHookHealthInput {
 }
 
 impl ManagedHookHealthInput {
+    /// The browser's hooks belong to the worktree around `repo_path`; every
+    /// other purpose looks at `repo_path` itself.
+    pub(crate) fn for_doctor(repo_path: &Path, purpose: Option<HookDoctorPurpose>) -> Self {
+        if purpose == Some(HookDoctorPurpose::ManagedBrowser) {
+            Self::new(gwt_core::paths::resolve_current_worktree_root(repo_path))
+        } else {
+            Self::new(repo_path)
+        }
+    }
+
     pub fn new(worktree_root: impl AsRef<Path>) -> Self {
         Self {
             worktree_root: worktree_root.as_ref().to_path_buf(),
@@ -131,6 +141,21 @@ pub struct HookConfigObservation {
     pub state: HookConfigReadState,
     pub error: Option<String>,
     pub event_binaries: Vec<HookEventBinaryObservation>,
+    /// Hooks that look like gwt's but aren't in a form gwt writes. gwt leaves
+    /// them as they are, so the report names where they sit.
+    pub unverified_hooks: Vec<UnverifiedHookObservation>,
+    /// What gwt can prove about the hooks in its own form. Not known for a
+    /// file that does not read.
+    pub ownership: Option<crate::hook_ledger::HookOwnership>,
+}
+
+/// Where one unverified hook sits. The command itself is not returned.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct UnverifiedHookObservation {
+    pub event: String,
+    pub group: usize,
+    pub handler: usize,
+    pub reason: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -183,6 +208,8 @@ fn observe_hook_config(provider: &'static str, path: PathBuf) -> HookConfigObser
         state: HookConfigReadState::Present,
         error: None,
         event_binaries: Vec::new(),
+        unverified_hooks: Vec::new(),
+        ownership: None,
     };
     let raw = match fs::read_to_string(&observation.path) {
         Ok(raw) => raw,
@@ -204,6 +231,12 @@ fn observe_hook_config(provider: &'static str, path: PathBuf) -> HookConfigObser
             return observation;
         }
     };
+    observation.unverified_hooks = unverified_hooks(&root);
+    observation.ownership = Some(crate::hook_ledger::observe(
+        &observation.path,
+        &gwt_skills::settings_local::generated_hooks(&root),
+        |hook| calls_nothing(&observation.path, hook),
+    ));
     for event in MANAGED_EVENTS {
         let commands = root
             .get("hooks")
@@ -256,7 +289,8 @@ impl HookRepairPlan {
         let codex_surface = assets.join(".codex").exists();
         let provider_surface = assets.join(".gwt/opencode").exists()
             || assets.join(".gwt/openclaw").exists()
-            || assets.join(".gwt/hermes").exists();
+            || assets.join(".gwt/hermes").exists()
+            || assets.join(".agents/plugins/gwt").exists();
         let mut plan = Self {
             automatic: vec![HookRepairAction::MaterializeManagedGitHooks],
             user_actions: Vec::new(),
@@ -766,6 +800,7 @@ fn read_managed_hook_health_with(
     input: &ManagedHookHealthInput,
     failures: &ManagedHookFailureSnapshot,
 ) -> ManagedHookHealth {
+    gwt_skills::observe_hook_operation("health", &input.worktree_root);
     let mut health = ManagedHookHealth {
         status: ManagedHookHealthStatus::Ready,
         last_event: None,
@@ -1336,6 +1371,29 @@ fn audit_managed_git_hooks(
     }
 }
 
+fn unverified_hooks(root: &Value) -> Vec<UnverifiedHookObservation> {
+    use gwt_skills::settings_local::{is_generated_hook_command, mentions_gwt_hook};
+    let mut found = Vec::new();
+    for (event, groups) in root["hooks"].as_object().into_iter().flatten() {
+        for (group, entry) in groups.as_array().into_iter().flatten().enumerate() {
+            for (handler, hook) in entry["hooks"].as_array().into_iter().flatten().enumerate() {
+                let Some(command) = hook["command"].as_str() else {
+                    continue;
+                };
+                if mentions_gwt_hook(command) && !is_generated_hook_command(command, event) {
+                    found.push(UnverifiedHookObservation {
+                        event: event.clone(),
+                        group,
+                        handler,
+                        reason: "The command mentions a gwt hook but isn't one gwt writes. gwt leaves it as it is.",
+                    });
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The binary a config at `path` is expected to fall back to.
 ///
 /// Use the same destination policy as generation and trust registration.
@@ -1612,9 +1670,8 @@ fn codex_root_of(hooks_path: &Path) -> PathBuf {
 /// `GWT_BIN_PATH`, no `gwtd` on PATH) failed every hook with
 /// `command not found`. The current POSIX template guards the call with
 /// `command -v`, and the PowerShell template wraps it in `try`/`catch`. A
-/// missing guard is its own issue class so the startup self-heal loop breaker —
-/// which skips a worktree whose issues are *only* `managed hook binary
-/// missing:` — can never strand a legacy config (root cause 3).
+/// missing guard is diagnosed separately from a missing binary so legacy
+/// commands remain visible until launch preparation or explicit repair.
 fn has_runtime_guard(command: &str) -> bool {
     command.contains("command -v ") || command.contains("catch {")
 }
@@ -1637,8 +1694,35 @@ fn hook_commands_for_event(root: &Value, event: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the program or script that a hook in gwt's form calls is known to
+/// be missing. A command whose program cannot be told is not counted.
+fn calls_nothing(settings: &Path, hook: &gwt_skills::settings_local::GeneratedHook) -> bool {
+    let command = hook.definition["command"].as_str().unwrap_or_default();
+    // The scripts of early versions lie beside the settings file.
+    if let Some((_, script)) = command.split_once("/hooks/scripts/") {
+        let script = script.split(['"', ' ']).next().unwrap_or_default();
+        return settings
+            .parent()
+            .is_some_and(|dir| !dir.join("hooks/scripts").join(script).is_file());
+    }
+    let command = gwt_skills::decode_powershell_encoded_command(command)
+        .unwrap_or_else(|| command.to_owned());
+    hook_command_binary_fallback(&command).is_some_and(|binary| {
+        let name = binary.rsplit(['/', '\\']).next().unwrap_or_default();
+        if !matches!(strip_exe_suffix(name), "gwt" | "gwtd" | "gwtctl") {
+            return false;
+        }
+        if looks_absolute(&binary) {
+            !Path::new(&binary).is_file()
+        } else {
+            crate::cli::gwtd_resolver::hook_binary_on_path(&binary).is_none()
+        }
+    })
+}
+
 fn is_managed_event_command(command: &str, event: &str) -> bool {
     command.contains(&format!("hook event {event}"))
+        && !gwt_skills::settings_local::prints_hook_example(command)
 }
 
 /// Diagnostic parsing also accepts legacy compound prefixes. The audit only
@@ -1866,6 +1950,68 @@ mod tests {
             Some(gwt_skills::CANONICAL_HOOK_BIN)
         );
         assert!(super::expected_hook_bin_for_config_path(&path, None).is_none());
+    }
+
+    #[test]
+    fn the_report_counts_what_gwt_can_prove_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
+        let _path = gwt_core::env::ScopedEnvOverride::set("PATH", dir.path().join("empty"));
+        let present = dir.path().join("gwtd");
+        std::fs::write(&present, "").unwrap();
+        let path = dir.path().join("work/.codex/hooks.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let place = |command: String| serde_json::json!([{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]);
+        let content = serde_json::json!({"hooks": {
+            "Stop": place(format!("'{}' hook event Stop", present.display())),
+            "SessionStart": place("'/gone/gwtd' hook event SessionStart".into()),
+            "PreToolUse": place("'gwtd' hook event PreToolUse".into()),
+            "PostToolUse": place("node .codex/hooks/scripts/gwt-forward.mjs".into()),
+            "UserPromptSubmit": place("./notify.sh".into()),
+        }})
+        .to_string();
+        std::fs::write(&path, &content).unwrap();
+
+        let ownership = super::observe_hook_config("codex", path.clone())
+            .ownership
+            .unwrap();
+        assert_eq!(ownership.ledger, crate::hook_ledger::LedgerState::Missing);
+        assert_eq!((ownership.owned, ownership.unproven.len()), (0, 0));
+        assert_eq!(ownership.unrecorded.len(), 4);
+        assert_eq!(ownership.agent_record, Some(false));
+        let missing: Vec<_> = ownership
+            .not_running
+            .iter()
+            .map(|hook| hook.event.as_str())
+            .collect();
+        assert_eq!(missing, ["PostToolUse", "PreToolUse", "SessionStart"]);
+        assert!(!serde_json::to_string(&ownership).unwrap().contains("/gone"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        assert!(!gwt_core::paths::gwt_home().join("hook-ledgers").exists());
+    }
+
+    #[test]
+    fn hooks_that_only_look_like_gwts_are_reported_with_their_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({"hooks": {"Stop": [
+                {"matcher": "*", "hooks": [{"type": "command", "command": "'gwtd' hook forward"}]},
+                {"matcher": "*", "hooks": [
+                    {"type": "command", "command": "./notify.sh"},
+                    {"type": "command", "command": "gwtd hook forward; ./notify.sh"}
+                ]}
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        let places: Vec<_> = super::observe_hook_config("codex", path)
+            .unverified_hooks
+            .into_iter()
+            .map(|hook| (hook.event, hook.group, hook.handler))
+            .collect();
+        assert_eq!(places, [("Stop".to_string(), 1, 1)]);
     }
 
     #[test]

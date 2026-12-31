@@ -62,7 +62,7 @@ test("Issue #5404 canonical Work remains responsive across ready replays and ref
     const inside = relative(checkHome, await realpath(path));
     expect(inside !== "" && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)).toBe(true);
   }
-  expect(JSON.parse(await readFile(join(stateDir, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+  expect(JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
   expect(JSON.parse(await readFile(join(stateDir, "issue-monitor.json"), "utf8")).enabled).toBe(false);
 
   await withLiveGwtBackendLock(base, info, async () => {

@@ -1,8 +1,7 @@
 # gwt-execute
 
 Unified Execute-lane entrypoint for implementation work. Treat every owner as a
-Work Item: a GitHub Issue number plus labels and artifacts. `gwt-spec` is a
-design-required tag, not a separate execution kind.
+Work Item: a GitHub Issue number plus labels and artifacts. A SPEC body header selects design-gated execution.
 
 ## External evidence and execution authority
 
@@ -37,7 +36,8 @@ Ready PR. Preserve that work and continue its delivery or required remediation
 instead of implementing it again.
 
 Evaluate acceptance against the fetched configured base (`origin/develop`
-by default). Commits found only on a work branch remain undelivered and do
+by default, or the remote default branch in a repository without `develop`;
+read `origin/develop` that way throughout this skill). Commits found only on a work branch remain undelivered and do
 not satisfy acceptance. When source remains, verify and deliver it through
 the existing PR; when no source remains, evaluate the base itself before
 deciding that the owner needs no action.
@@ -72,3 +72,7 @@ first: executable `GWT_BIN_PATH`, then `command -v gwtd`, then
 `$GWT_PROJECT_ROOT/target/debug/gwtd` or `./target/debug/gwtd`. Run the command
 as `"$GWT_BIN" ...`; if none exists, stop with an actionable `gwtd not found`
 error.
+
+In the gwt repository itself, `execution.*`, `workspace.*`, and `build.*` stay with
+that installed gwtd after the checkout is built; only `verify.*` moves to the
+checkout binary (see gwt-coordination, "gwtd bootstrap order").

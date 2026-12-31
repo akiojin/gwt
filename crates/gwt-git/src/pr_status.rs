@@ -384,6 +384,11 @@ pub struct PrInventoryFields {
     /// Whether CodeRabbit has finished reviewing the current head. `None` means
     /// unknown (SPEC #3835 AC-6).
     pub coderabbit_review_complete: Option<bool>,
+    /// SPEC #3835 FR-006: whether someone turned this PR back into a Draft and
+    /// has not marked it Ready since. That is how a merge is held, so the PM
+    /// leaves it alone. `None` means the read did not look, which is never the
+    /// same as "not held".
+    pub held_as_draft: Option<bool>,
     pub fallback_owner_closed: bool,
     /// Whether GitHub's native auto-merge is armed on this PR
     /// (`autoMergeRequest`). Issue #4836: the flag alone never lands anything —
@@ -473,6 +478,11 @@ pub struct PrInventoryItem {
     pub unresolved_review_threads: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coderabbit_review_complete: Option<bool>,
+    /// SPEC #3835 FR-006: whether someone turned this PR back into a Draft and
+    /// has not marked it Ready since. That is how a merge is held, so the PM
+    /// leaves it alone. `None` means the read did not look, which is never the
+    /// same as "not held".
+    pub held_as_draft: Option<bool>,
     /// SPEC #3835 AC-6: why this Draft PR is not `READY_TO_PROMOTE`, or `None`
     /// when it is (or when it is not a Draft candidate at all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -681,6 +691,8 @@ impl PrInventoryItem {
         }
         let mut fields = self.fields();
         fields.is_draft = true;
+        // Holding the merge says nothing about whether the work is finished.
+        fields.held_as_draft = Some(false);
         if fields.merge_state_status.eq_ignore_ascii_case("BEHIND")
             && fields.required_status_checks_strict == Some(false)
         {
@@ -711,6 +723,7 @@ impl PrInventoryItem {
             conflict: self.conflict.clone(),
             unresolved_review_threads: self.unresolved_review_threads,
             coderabbit_review_complete: self.coderabbit_review_complete,
+            held_as_draft: self.held_as_draft,
             fallback_owner_closed: self.owner_issue_closed,
             auto_merge_enabled: self.auto_merge_enabled,
             merge_queue: self.merge_queue.clone(),
@@ -879,6 +892,11 @@ pub fn ready_to_promote_blocker(fields: &PrInventoryFields) -> Option<&'static s
         Some(0) => {}
         Some(_) => return Some("unresolved_review_threads"),
     }
+    match fields.held_as_draft {
+        None => return Some("draft_hold_unknown"),
+        Some(true) => return Some("held_as_draft"),
+        Some(false) => {}
+    }
     // Issue #7810 AC-1b (owner ruling 2026-11-23): a CodeRabbit review is
     // not a merge condition. Branch-protection checks and the independent
     // review verdict decide; `coderabbit_review_complete` is informational.
@@ -957,7 +975,11 @@ fn decide_for_class(fields: &PrInventoryFields, class: PrLifecycleClass) -> PrLi
         && !fields.auto_merge_enabled;
     let default_action = match (class, fields.is_draft) {
         (PrLifecycleClass::ReadyToPromote, _) => "mark ready".to_string(),
-        (PrLifecycleClass::MergeCandidate, true) => "mark ready".to_string(),
+        // A promotable Draft is `READY_TO_PROMOTE`; this one has a blocker left.
+        (PrLifecycleClass::MergeCandidate, true) => format!(
+            "leave as Draft: {}",
+            ready_to_promote_blocker(fields).unwrap_or("not promotable")
+        ),
         (_, _) if external_merge_route_required =>
             "human merge required unless the owner delegates this reviewed external fork PR and exact SHA; repository automation may exclude external forks".to_string(),
         (PrLifecycleClass::MergeCandidate, false) => "propose merge".to_string(),
@@ -997,7 +1019,7 @@ fn decide_for_class(fields: &PrInventoryFields, class: PrLifecycleClass) -> PrLi
     let default_action_operation = if queue_owns_base_sync || base_sync_not_required {
         None
     } else {
-        default_action_operation(class, fields.is_draft)
+        default_action_operation(class)
     };
     let default_action_executable =
         !external_merge_route_required && !(class.relaunches_owner() && blocker.is_some());
@@ -1054,13 +1076,12 @@ fn merge_queue_action(fields: &PrInventoryFields) -> String {
 /// Every name returned here must be an operation the envelope parser accepts;
 /// `crates/gwt` fixes that with a test, because this crate cannot see the
 /// operation table.
-fn default_action_operation(class: PrLifecycleClass, is_draft: bool) -> Option<&'static str> {
-    match (class, is_draft) {
+fn default_action_operation(class: PrLifecycleClass) -> Option<&'static str> {
+    match class {
         // "mark ready"
-        (PrLifecycleClass::ReadyToPromote, _) => Some("pr.ready"),
-        (PrLifecycleClass::MergeCandidate, true) => Some("pr.ready"),
+        PrLifecycleClass::ReadyToPromote => Some("pr.ready"),
         // "update-branch"
-        (PrLifecycleClass::Behind, _) => Some("pr.update_branch"),
+        PrLifecycleClass::Behind => Some("pr.update_branch"),
         // "propose merge" is a proposal, and merging is `auto-merge.yml`'s job.
         // Conflict and CI-red relaunch the owner; superseded, in-progress and
         // undetermined are digest lines and holds.
@@ -1110,6 +1131,7 @@ fn inventory_item_from_fields(
         conflict: fields.conflict,
         unresolved_review_threads: fields.unresolved_review_threads,
         coderabbit_review_complete: fields.coderabbit_review_complete,
+        held_as_draft: fields.held_as_draft,
         ready_to_promote_blocker: ready_blocker.map(str::to_string),
         lifecycle: decision.class.as_str().to_string(),
         lifecycle_source: lifecycle_source.to_string(),
@@ -1233,6 +1255,7 @@ fn inventory_item_from_value(
         conflict: None,
         unresolved_review_threads: review_state.map(|state| state.unresolved_threads),
         coderabbit_review_complete: review_state.map(|state| state.coderabbit_review_complete),
+        held_as_draft: review_state.and_then(|state| state.held_as_draft),
     };
     Ok(inventory_item_from_fields(fields, now, options))
 }
@@ -1327,11 +1350,21 @@ pub struct PrInventoryHeavy {
     pub review_state: Option<PrReviewState>,
 }
 
+impl PrInventoryHeavy {
+    fn knows_draft_hold(&self) -> bool {
+        self.review_state
+            .is_some_and(|state| state.held_as_draft.is_some())
+    }
+}
+
 /// The review half of `READY_TO_PROMOTE` (SPEC #3835 AC-6 / AC-12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrReviewState {
     pub unresolved_threads: u32,
     pub coderabbit_review_complete: bool,
+    /// `None` in a snapshot saved before this was read; it is probed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_as_draft: Option<bool>,
 }
 
 /// The persisted `pr.list` snapshot.
@@ -1948,6 +1981,9 @@ pub fn fetch_pr_inventory_tracked(
 }
 
 fn unlanded_branch_base(repo_path: &Path) -> Result<String> {
+    if let Some(branch) = crate::chosen_base_branch(repo_path) {
+        return Ok(format!("origin/{branch}"));
+    }
     let worktrees = crate::WorktreeManager::new(repo_path);
     if worktrees.remote_branch_exists(UNLANDED_BRANCH_BASE_REF)? {
         return Ok(UNLANDED_BRANCH_BASE_REF.to_string());
@@ -2269,7 +2305,7 @@ where
         };
         // Nothing left to learn about this PR: both probes already ran for
         // this revision, so a missing verdict is the agent's, not the read's.
-        if entry.review_state.is_some() && entry.body.is_some() {
+        if entry.knows_draft_hold() && entry.body.is_some() {
             continue;
         }
         let mut probe_row = row.clone();
@@ -2287,7 +2323,9 @@ where
         // its review threads read.
         if !matches!(
             item.ready_to_promote_blocker.as_deref(),
-            Some("review_threads_unknown") | Some("agent_visual_check_unknown")
+            Some("review_threads_unknown")
+                | Some("draft_hold_unknown")
+                | Some("agent_visual_check_unknown")
         ) {
             continue;
         }
@@ -2308,7 +2346,7 @@ where
                 }
             }
         }
-        if heavy.get(&number).is_some_and(|e| e.review_state.is_none()) {
+        if heavy.get(&number).is_some_and(|e| !e.knows_draft_hold()) {
             spent += 1;
             if let Some(state) = probe_review_state(repo_path, &item.url, number, run_gh) {
                 if let Some(entry) = heavy.get_mut(&number) {
@@ -2338,7 +2376,7 @@ fn measure_conflicts(repo_path: &Path, items: &mut [PrInventoryItem]) {
         #[cfg(test)]
         tests::observe_conflict_measurement();
         let base = if item.base_ref_name.is_empty() {
-            SETTLEMENT_BASE_BRANCH.to_string()
+            DEFAULT_PR_BASE_BRANCH.to_string()
         } else {
             item.base_ref_name.clone()
         };
@@ -2633,11 +2671,16 @@ fn hydration_needed(
     let checks = wanted.checks
         && match &previous.status_check_rollup {
             None => true,
-            Some(rollup) => {
-                ci_status_from_rollup(Some(rollup)) == "PENDING"
-                    && now.whole_seconds_since(previous.hydrated_at).max(0) as u64
+            Some(rollup) => match ci_status_from_rollup(Some(rollup)).as_str() {
+                "PENDING" => {
+                    now.whole_seconds_since(previous.hydrated_at).max(0) as u64
                         >= options.checks_refresh_secs
-            }
+                }
+                // Re-running a failed job moves neither `updatedAt` nor HEAD,
+                // so a caller who asks for a refresh gets the answer re-read.
+                "FAILURE" => options.refresh,
+                _ => false,
+            },
         };
     let body = wanted.body && previous.body.is_none();
     let needed = PrInventoryInclude { checks, body };
@@ -2659,9 +2702,10 @@ const REVIEW_STATE_QUERY: &str = r#"
 query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100) { nodes { isResolved } }
+      reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
       latestReviews(first: 20) { nodes { submittedAt author { login } } }
       commits(last: 1) { nodes { commit { committedDate } } }
+      timelineItems(last: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT]) { nodes { __typename } }
     }
   }
 }
@@ -2675,6 +2719,14 @@ query($owner: String!, $repo: String!, $number: Int!) {
 pub fn parse_review_state(json: &str) -> Option<PrReviewState> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let pr = value.get("data")?.get("repository")?.get("pullRequest")?;
+    if pr
+        .pointer("/reviewThreads/pageInfo/hasNextPage")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        // Threads beyond the page are unread, and unread is not resolved.
+        return None;
+    }
     let unresolved_threads = pr
         .get("reviewThreads")
         .and_then(|threads| threads.get("nodes"))
@@ -2723,9 +2775,21 @@ pub fn parse_review_state(json: &str) -> Option<PrReviewState> {
                 }
             })
         });
+    // The newest Draft/Ready switch. None at all means the PR was opened as it
+    // is now, which nobody did to hold it.
+    let held_as_draft = pr
+        .pointer("/timelineItems/nodes")
+        .and_then(serde_json::Value::as_array)
+        .map(|nodes| {
+            nodes.last().is_some_and(|node| {
+                node.get("__typename").and_then(serde_json::Value::as_str)
+                    == Some("ConvertToDraftEvent")
+            })
+        });
     Some(PrReviewState {
         unresolved_threads,
         coderabbit_review_complete,
+        held_as_draft,
     })
 }
 
@@ -2856,6 +2920,11 @@ where
     ))
 }
 
+/// `gh` reads 100 PRs per request and stops when there are no more, so a
+/// higher cap costs an ordinary repository nothing. At 100 a busier one lost
+/// PRs without a word, and their branches passed for branches without a PR.
+const OPEN_PR_LIST_LIMIT: &str = "1000";
+
 /// The light bulk query, with the pre-#3891 fallback for a `gh` that does not
 /// know `closingIssuesReferences`. Returns the raw rows and the number of
 /// budget-spending calls made.
@@ -2874,7 +2943,7 @@ where
             "--state",
             "open",
             "--limit",
-            "100",
+            OPEN_PR_LIST_LIMIT,
             "--json",
             INVENTORY_LIGHT_JSON_FIELDS,
         ],
@@ -2890,7 +2959,7 @@ where
             "--state",
             "open",
             "--limit",
-            "100",
+            OPEN_PR_LIST_LIMIT,
             "--json",
             INVENTORY_LIGHT_JSON_FIELDS_WITHOUT_CLOSING,
         ],
@@ -3066,13 +3135,14 @@ fn check_outcome(node: &serde_json::Value) -> CheckOutcome {
     let verdict = upper(node.get("conclusion").and_then(serde_json::Value::as_str))
         .or_else(|| upper(node.get("state").and_then(serde_json::Value::as_str)));
     match verdict.as_deref() {
-        Some("SUCCESS" | "NEUTRAL" | "EXPECTED") => CheckOutcome::Success,
+        Some("SUCCESS" | "NEUTRAL") => CheckOutcome::Success,
         Some("SKIPPED") => CheckOutcome::Skipped,
         Some(
             "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
             | "STALE",
         ) => CheckOutcome::Failure,
-        // A completed run with no verdict, or a status context still pending.
+        // A completed run with no verdict, or a status context still pending,
+        // `EXPECTED` included: a required status nobody has reported yet.
         _ => CheckOutcome::InProgress,
     }
 }
@@ -3113,9 +3183,12 @@ impl PrCheckCounts {
 }
 
 /// Count the individual states of a `statusCheckRollup` array. `None` when the
-/// rollup is absent or empty: unknown is not the same as all green.
+/// rollup is absent or empty: unknown is not the same as all green. A cancelled
+/// run that a newer run of the same check replaced is not counted.
 pub fn check_counts_from_rollup(rollup: Option<&serde_json::Value>) -> Option<PrCheckCounts> {
-    let checks = rollup?.as_array()?;
+    let mut rollup = rollup?.clone();
+    remove_superseded_cancellations(&mut rollup);
+    let checks = rollup.as_array()?;
     if checks.is_empty() {
         return None;
     }
@@ -3262,9 +3335,8 @@ pub fn parse_pr_titles_by_branch(json: &str) -> Result<std::collections::HashMap
         .collect())
 }
 
-/// The base branch whose merges deliver a work branch (Issue #3917). `main`
-/// merges are release integration, not delivery, so they never settle an Issue.
-pub const SETTLEMENT_BASE_BRANCH: &str = "develop";
+/// The base assumed for a PR row that does not name one.
+const DEFAULT_PR_BASE_BRANCH: &str = "develop";
 
 /// One merged pull request for a head branch (Issue #3917). The merge SHA
 /// and base branch are optional because `gh` may omit them for old or
@@ -3273,6 +3345,8 @@ pub const SETTLEMENT_BASE_BRANCH: &str = "develop";
 pub struct MergedPrDelivery {
     pub number: u64,
     pub merge_sha: Option<String>,
+    /// The commit the PR's branch had when it was merged.
+    pub head_sha: Option<String>,
     pub base_ref: Option<String>,
     pub merged_at: Option<String>,
 }
@@ -3299,6 +3373,11 @@ pub fn fetch_merged_pr_deliveries_for_monitor(repo_path: &Path) -> Result<Merged
     crate::merged_pr_sync::sync_merged_pr_deliveries_for_monitor(repo_path)
 }
 
+/// The same after a pull request turned out to be merged since the kept list.
+pub fn reread_merged_pr_deliveries_for_monitor(repo_path: &Path) -> Result<MergedPrDeliveries> {
+    crate::merged_pr_sync::resync_merged_pr_deliveries_for_monitor(repo_path)
+}
+
 /// One merged head branch as a delivery source: the branch plus, when the
 /// row carried a PR number, its delivery identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3308,10 +3387,16 @@ pub(crate) struct MergedPrRow {
 }
 
 impl MergedPrDeliveries {
-    /// Fold merged rows into branches plus the latest `develop` delivery per
-    /// branch. Rows without a PR number still count as merged branches but
+    /// Fold merged rows into branches plus the latest delivery per branch into
+    /// `integration_base` (Issue #3917): `develop`, whose later merges into
+    /// `main` are release integration and deliver nothing, or the default
+    /// branch of a repository without `develop` (workspace-initialization
+    /// FR-060). Rows without a PR number still count as merged branches but
     /// cannot be settled.
-    pub(crate) fn from_rows(rows: impl IntoIterator<Item = MergedPrRow>) -> Self {
+    pub(crate) fn from_rows(
+        rows: impl IntoIterator<Item = MergedPrRow>,
+        integration_base: &str,
+    ) -> Self {
         let mut merged = Self::default();
         for row in rows {
             merged.branches.insert(row.head_ref.clone());
@@ -3321,7 +3406,7 @@ impl MergedPrDeliveries {
             // Issue #3917: only a merge into the integration branch delivers the
             // work. A later merge of the same head branch into `main` (release) or
             // any other base must not become the branch's settlement delivery.
-            if delivery.base_ref.as_deref() != Some(SETTLEMENT_BASE_BRANCH) {
+            if delivery.base_ref.as_deref() != Some(integration_base) {
                 continue;
             }
             let newer = match merged.deliveries.get(&row.head_ref) {
@@ -3372,12 +3457,13 @@ pub fn parse_merged_pr_deliveries(json: &str) -> Result<MergedPrDeliveries> {
                 merge_sha: value
                     .get("mergeCommit")
                     .and_then(|commit| text(commit, "oid")),
+                head_sha: text(value, "headRefOid"),
                 base_ref: text(value, "baseRefName"),
                 merged_at: text(value, "mergedAt"),
             });
         Some(MergedPrRow { head_ref, delivery })
     });
-    Ok(MergedPrDeliveries::from_rows(rows))
+    Ok(MergedPrDeliveries::from_rows(rows, DEFAULT_PR_BASE_BRANCH))
 }
 
 /// Read one PR body for delegation evidence (Issue #3917 AC-2).
@@ -3533,15 +3619,31 @@ pub(crate) fn run_cached_list_command_with_observed_at(
     repo_path: &Path,
     args: &[&str],
 ) -> Result<(UtcTimestamp, GhCliOutput)> {
-    let cache_dir =
-        gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("rest-list-pages");
+    let ttl_secs = crate::gh_rest::monitor_list_cache_ttl_secs();
+    run_list_command_kept_for(repo_path, args, ttl_secs)
+}
+
+/// Ask GitHub again whatever is kept, and keep the answer for the others.
+pub(crate) fn reread_list_command_with_observed_at(
+    repo_path: &Path,
+    args: &[&str],
+) -> Result<(UtcTimestamp, GhCliOutput)> {
+    run_list_command_kept_for(repo_path, args, 0)
+}
+
+fn run_list_command_kept_for(
+    repo_path: &Path,
+    args: &[&str],
+    ttl_secs: i64,
+) -> Result<(UtcTimestamp, GhCliOutput)> {
+    let cache_dir = monitor_list_cache_dir(repo_path);
     let (observed_at, stdout) = crate::gh_rest::cached_list_response_at_with(
         &cache_dir,
         &args.join(" "),
         UtcTimestamp::now(),
-        crate::gh_rest::monitor_list_cache_ttl_secs(),
+        ttl_secs,
         || {
-            let output = run_gh_command(repo_path, args).map_err(|error| error.to_string())?;
+            let output = run_list_command(repo_path, args).map_err(|error| error.to_string())?;
             if output.success {
                 Ok(output.stdout)
             } else {
@@ -3560,6 +3662,31 @@ pub(crate) fn run_cached_list_command_with_observed_at(
     ))
 }
 
+/// Read one list. A REST page that did not change since the last read is
+/// answered without a charge (SPEC #4093 FR-003).
+pub(crate) fn run_list_command(repo_path: &Path, args: &[&str]) -> Result<GhCliOutput> {
+    let ["api", path] = args else {
+        return run_gh_command(repo_path, args);
+    };
+    let reply = gwt_core::github_conditional::read_if_changed(
+        &gwt_core::github_conditional::store_dir(),
+        &repo_path.to_string_lossy(),
+        path,
+        |args| {
+            run_gh_command(repo_path, args).map(|output| gwt_core::github_conditional::GhReply {
+                success: output.success,
+                stdout: output.stdout,
+                stderr: output.stderr,
+            })
+        },
+    )?;
+    Ok(GhCliOutput {
+        success: reply.success,
+        stdout: gwt_core::github_conditional::response_body(&reply.stdout).to_string(),
+        stderr: reply.stderr,
+    })
+}
+
 fn run_gh_command_with<F>(repo_path: &Path, args: &[&str], mut spawn_gh: F) -> Result<GhCliOutput>
 where
     F: FnMut(&Path, &[&str]) -> Result<GhCliOutput>,
@@ -3569,11 +3696,35 @@ where
     spawn_gh(&command_root, args)
 }
 
+/// `owner/repo` of the project's own `origin` on github.com.
+pub fn origin_github_repository(repo_path: &Path) -> Option<String> {
+    let url = gwt_core::repo_hash::configured_origin_url(repo_path)?;
+    let normalized = gwt_core::repo_hash::normalize_origin_url(&url);
+    let slug = normalized.strip_prefix("github.com/")?;
+    let (owner, repo) = slug.split_once('/')?;
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/')).then(|| slug.to_string())
+}
+
+/// Options for a `gh` call about the project at `repo_path`.
+///
+/// Left to itself `gh` picks a repository from the remotes and prefers one
+/// named `upstream`, so in a fork a PR number would address the parent
+/// project's PR. The project is its `origin`: say so on every call.
+pub fn project_gh_options(
+    label: impl Into<String>,
+    repo_path: &Path,
+) -> gwt_core::process_console::SpawnOptions {
+    let options = gwt_core::process_console::SpawnOptions::new(label).current_dir(repo_path);
+    match origin_github_repository(repo_path) {
+        Some(repository) => options.env("GH_REPO", repository),
+        None => options,
+    }
+}
+
 fn spawn_gh_command(repo_path: &Path, args: &[&str]) -> Result<GhCliOutput> {
     let hub = gwt_core::process_console::global();
     let label = format!("gh {}", args.join(" "));
-    let mut options =
-        gwt_core::process_console::SpawnOptions::new(label.clone()).current_dir(repo_path);
+    let mut options = project_gh_options(label.clone(), repo_path);
     if let ["api", path, ..] = args {
         if path.contains("/pulls?") {
             options = options.github_caller(if path.contains("state=closed") {
@@ -3707,7 +3858,7 @@ pub fn pr_check_report(repo_path: &Path) -> Result<PrCheckReport> {
             "--json",
             "statusCheckRollup,mergeable,mergeStateStatus,reviewDecision,state,title",
         ],
-        gwt_core::process_console::SpawnOptions::new("gh pr view --json").current_dir(repo_path),
+        project_gh_options("gh pr view --json", repo_path),
     )
     .map_err(|e| GwtError::Git(format!("gh pr view: {e}")))?;
 
@@ -3801,14 +3952,18 @@ pub fn parse_pr_head_sha(json: &str) -> Option<String> {
 /// Extract the `statusCheckRollup` array (as a JSON string) from a
 /// `gh pr view <n> --json statusCheckRollup` body, ready to hand to
 /// `classify_ci_rollup`. A missing/null rollup becomes `"[]"` (which the
-/// classifier treats as no checks → vacuous → fail-closed).
+/// classifier treats as no checks → vacuous → fail-closed). Superseded
+/// cancelled runs are left out, as in [`check_counts_from_rollup`].
 pub fn extract_status_check_rollup(json: &str) -> String {
-    let parsed: Option<serde_json::Value> = serde_json::from_str(json).ok();
+    let mut parsed: Option<serde_json::Value> = serde_json::from_str(json).ok();
     match parsed
-        .as_ref()
-        .and_then(|value| value.get("statusCheckRollup"))
+        .as_mut()
+        .and_then(|value| value.get_mut("statusCheckRollup"))
     {
-        Some(rollup) if rollup.is_array() => rollup.to_string(),
+        Some(rollup) if rollup.is_array() => {
+            remove_superseded_cancellations(rollup);
+            rollup.to_string()
+        }
         _ => "[]".to_string(),
     }
 }
@@ -3923,10 +4078,33 @@ fn open_pr_heads(rows: &[serde_json::Value]) -> Vec<OpenPrHead> {
         .collect()
 }
 
+const OPEN_PULLS_ENDPOINT: &str = "repos/{owner}/{repo}/pulls?state=open";
+
+/// gwt opened a pull request itself. A scan keeps the list of open ones for up
+/// to ten minutes, and the review of the new one would wait for its end.
+pub fn forget_open_pr_list(repo_path: &Path) {
+    let page = crate::gh_rest::page_endpoint(OPEN_PULLS_ENDPOINT, 1);
+    crate::gh_rest::forget_list_response(
+        &monitor_list_cache_dir(repo_path),
+        &["api", &page, "--include"].join(" "),
+    );
+}
+
+fn monitor_list_cache_dir(repo_path: &Path) -> std::path::PathBuf {
+    gwt_core::paths::gwt_project_dir_for_repo_path(repo_path).join("rest-list-pages")
+}
+
 /// [`try_fetch_open_pr_numbers_by_branch_for_monitor`] plus the auto-merge
 /// state, from the same single read.
 pub fn try_fetch_open_pr_inventory_for_monitor(repo_path: &Path) -> Result<OpenPrInventory> {
     try_fetch_open_pr_inventory_with(repo_path, run_cached_list_command)
+}
+
+/// The same after a pull request turned out to have left the kept list.
+pub fn reread_open_pr_inventory_for_monitor(repo_path: &Path) -> Result<OpenPrInventory> {
+    try_fetch_open_pr_inventory_with(repo_path, |repo_path, args| {
+        reread_list_command_with_observed_at(repo_path, args).map(|(_, output)| output)
+    })
 }
 
 fn try_fetch_open_pr_inventory_with<F>(repo_path: &Path, run_gh: F) -> Result<OpenPrInventory>
@@ -3951,7 +4129,7 @@ where
 {
     // SPEC #4093 FR-002: the inventory is a paged REST read (`core` budget,
     // one request per 100 rows), never `gh pr list` (GraphQL).
-    let pages = crate::gh_rest::read_pages_with("repos/{owner}/{repo}/pulls?state=open", |path| {
+    let pages = crate::gh_rest::read_pages_with(OPEN_PULLS_ENDPOINT, |path| {
         let output =
             run_gh(repo_path, &["api", path, "--include"]).map_err(|error| error.to_string())?;
         if output.success {
@@ -4922,8 +5100,7 @@ fn spawn_auto_merge_command(
 ) -> std::result::Result<GhCliOutput, AutoMergeCommandError> {
     let hub = gwt_core::process_console::global();
     let label = format!("gh {}", args.join(" "));
-    let options =
-        gwt_core::process_console::SpawnOptions::new(label.clone()).current_dir(repo_path);
+    let options = project_gh_options(label.clone(), repo_path);
     let output = gwt_core::process_console::spawn_logged_blocking(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
@@ -5040,6 +5217,16 @@ pub struct PrMergeReadback {
     /// Upper-cased `state`; empty when GitHub did not report one.
     pub state: String,
     pub mergeability: PrMergeability,
+    /// `reviewDecision == CHANGES_REQUESTED`: a reviewer returned the PR and
+    /// has neither approved it nor withdrawn the review since. GitHub itself
+    /// holds the merge only where the base branch requires reviews.
+    pub changes_requested: bool,
+    /// `reviewDecision == REVIEW_REQUIRED`: the base branch asks for an
+    /// approval that nobody has given yet, and GitHub merges nothing before.
+    pub approval_required: bool,
+    /// `autoMergeRequest` is set: GitHub merges the PR once it may. The gate
+    /// readback does not ask for it and leaves it false.
+    pub auto_merge_enabled: bool,
 }
 
 impl PrMergeReadback {
@@ -5047,9 +5234,21 @@ impl PrMergeReadback {
     pub fn closed_unmerged(&self) -> bool {
         self.state == "CLOSED"
     }
+
+    /// GitHub merges the PR by itself as soon as somebody approves it.
+    pub fn waits_for_approval(&self) -> bool {
+        self.state == "OPEN"
+            && self.approval_required
+            && self.auto_merge_enabled
+            && matches!(
+                self.mergeability,
+                PrMergeability::Mergeable | PrMergeability::Unknown
+            )
+    }
 }
 
-/// Parse `gh pr view --json state,mergeable,mergeStateStatus`.
+/// Parse `gh pr view --json
+/// state,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest`.
 pub fn parse_pr_merge_readback(json: &str) -> Option<PrMergeReadback> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let field = |name: &str| {
@@ -5062,6 +5261,15 @@ pub fn parse_pr_merge_readback(json: &str) -> Option<PrMergeReadback> {
     Some(PrMergeReadback {
         state: field("state").trim().to_ascii_uppercase(),
         mergeability: PrMergeability::classify(&field("mergeable"), &field("mergeStateStatus")),
+        changes_requested: field("reviewDecision")
+            .trim()
+            .eq_ignore_ascii_case("CHANGES_REQUESTED"),
+        approval_required: field("reviewDecision")
+            .trim()
+            .eq_ignore_ascii_case("REVIEW_REQUIRED"),
+        auto_merge_enabled: value
+            .get("autoMergeRequest")
+            .is_some_and(|request| !request.is_null()),
     })
 }
 
@@ -5087,7 +5295,7 @@ where
             "view",
             &number,
             "--json",
-            "state,mergeable,mergeStateStatus",
+            "state,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest",
         ],
     )?;
     if !output.success {
@@ -5132,7 +5340,7 @@ where
             "view",
             &number,
             "--json",
-            "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName",
+            "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision",
         ],
     )?;
     if !output.success {
@@ -5179,7 +5387,7 @@ mod tests {
                     "view",
                     "7",
                     "--json",
-                    "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName"
+                    "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision"
                 ]
             );
             Ok(GhCliOutput {
@@ -5211,7 +5419,8 @@ mod tests {
     fn merge_readback_distinguishes_conflicting_and_behind() {
         let read = |json: &str| {
             try_fetch_pr_merge_readback_with(Path::new("/repo"), 7, |_, args| {
-                assert!(args.contains(&"state,mergeable,mergeStateStatus"));
+                assert!(args
+                    .contains(&"state,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest"));
                 Ok(GhCliOutput {
                     success: true,
                     stdout: json.to_string(),
@@ -5240,6 +5449,38 @@ mod tests {
             PrMergeability::Unknown
         );
         assert!(read(r#"{"state":"CLOSED","mergeable":"UNKNOWN"}"#).closed_unmerged());
+        for (decision, returned) in [
+            ("CHANGES_REQUESTED", true),
+            ("REVIEW_REQUIRED", false),
+            ("APPROVED", false),
+            ("", false),
+        ] {
+            let json = format!(
+                r#"{{"state":"OPEN","mergeable":"MERGEABLE","reviewDecision":"{decision}"}}"#
+            );
+            assert_eq!(read(&json).changes_requested, returned, "{decision}");
+        }
+        assert!(!read(r#"{"state":"OPEN","mergeable":"MERGEABLE"}"#).changes_requested);
+        let waits = |state: &str, mergeable: &str, decision: &str, auto: &str| {
+            read(&format!(
+                r#"{{"state":"{state}","mergeable":"{mergeable}","mergeStateStatus":"BLOCKED","reviewDecision":"{decision}","autoMergeRequest":{auto}}}"#
+            ))
+            .waits_for_approval()
+        };
+        assert!(waits("OPEN", "MERGEABLE", "REVIEW_REQUIRED", "{}"));
+        assert!(waits("OPEN", "UNKNOWN", "REVIEW_REQUIRED", "{}"));
+        for (state, mergeable, decision, auto) in [
+            ("OPEN", "MERGEABLE", "REVIEW_REQUIRED", "null"),
+            ("OPEN", "MERGEABLE", "APPROVED", "{}"),
+            ("OPEN", "MERGEABLE", "CHANGES_REQUESTED", "{}"),
+            ("OPEN", "CONFLICTING", "REVIEW_REQUIRED", "{}"),
+            ("CLOSED", "MERGEABLE", "REVIEW_REQUIRED", "{}"),
+        ] {
+            assert!(
+                !waits(state, mergeable, decision, auto),
+                "{state} {mergeable} {decision} {auto}"
+            );
+        }
         assert!(
             try_fetch_pr_merge_readback_with(Path::new("/repo"), 7, |_, _| Ok(GhCliOutput {
                 success: false,
@@ -5490,6 +5731,43 @@ mod tests {
         assert_eq!(branches.len(), 2, "empty head refs are skipped");
     }
 
+    /// `gh` prefers a remote named `upstream`; the project is its `origin`.
+    #[test]
+    fn a_fork_addresses_its_own_repository_not_the_upstream() {
+        let git = |cwd: &std::path::Path, args: &[&str]| {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .expect("git")
+                .success());
+        };
+        for bare in [false, true] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let repo = tmp.path().join("repo.git");
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, if bare { &["init", "--bare"] } else { &["init"] });
+            let remote = |name: &str, url: &str| git(&repo, &["remote", "add", name, url]);
+            remote("upstream", "https://github.com/parent/project.git");
+            assert_eq!(origin_github_repository(&repo), None);
+            remote("origin", "git@github.com:someone/project.git");
+            assert_eq!(
+                origin_github_repository(&repo).as_deref(),
+                Some("someone/project"),
+                "bare: {bare}"
+            );
+            git(
+                &repo,
+                &["remote", "set-url", "origin", "https://example.com/a/b.git"],
+            );
+            assert_eq!(
+                origin_github_repository(&repo),
+                None,
+                "another host is not addressed as github.com"
+            );
+        }
+    }
+
     #[test]
     fn run_gh_command_uses_child_bare_repo_cwd_for_workspace_home() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -5586,6 +5864,47 @@ mod tests {
             .push(serde_json::json!({"state":"FAILURE"}));
         assert_ci(&checks, "FAILURE", CiStatus::Failing);
         assert_ci(&serde_json::json!([]), "UNKNOWN", CiStatus::Unknown);
+    }
+
+    /// The list, the detail view and the merge gate must agree with the
+    /// completion check about a cancelled run that a newer run replaced.
+    #[test]
+    fn a_superseded_cancelled_check_does_not_make_ci_red() {
+        let check = |workflow, started_at, conclusion| {
+            serde_json::json!({
+                "__typename": "CheckRun", "name": "verify", "workflowName": workflow,
+                "startedAt": started_at, "status": "COMPLETED", "conclusion": conclusion
+            })
+        };
+        let old = check("CI", "2026-10-09T00:01:00Z", "CANCELLED");
+        let new = check("CI", "2026-10-09T00:02:00Z", "SUCCESS");
+        let read = |checks: Vec<serde_json::Value>| {
+            let json = serde_json::json!({"statusCheckRollup": checks}).to_string();
+            let gate: Vec<serde_json::Value> =
+                serde_json::from_str(&extract_status_check_rollup(&json)).unwrap();
+            (parse_pr_status_json(&json).unwrap().ci_status, gate.len())
+        };
+        assert_eq!(
+            read(vec![old.clone(), new.clone()]),
+            ("SUCCESS".to_string(), 1)
+        );
+        assert_eq!(
+            read(vec![new.clone(), old.clone()]),
+            ("SUCCESS".to_string(), 1)
+        );
+        // The newest run, or a run of another workflow, still counts.
+        let failure = "FAILURE".to_string();
+        assert_eq!(
+            read(vec![new, check("CI", "2026-10-09T00:03:00Z", "CANCELLED")]),
+            (failure.clone(), 2)
+        );
+        assert_eq!(
+            read(vec![
+                old,
+                check("Other CI", "2026-10-09T00:02:00Z", "SUCCESS")
+            ]),
+            (failure, 2)
+        );
     }
 
     #[test]
@@ -6879,6 +7198,7 @@ mod tests {
             conflict: None,
             unresolved_review_threads: None,
             coderabbit_review_complete: None,
+            held_as_draft: None,
         }
     }
 
@@ -6936,6 +7256,7 @@ mod tests {
             }),
             unresolved_review_threads: Some(0),
             coderabbit_review_complete: Some(true),
+            held_as_draft: Some(false),
             body: "User Verification Result: deferred (autonomous execution)\n\
                    Agent Visual Check: n/a (no UI surface)\n"
                 .to_string(),
@@ -7367,12 +7688,13 @@ mod tests {
     }
 
     #[test]
-    fn classifies_draft_merge_candidate_as_mark_ready() {
+    fn a_draft_merge_candidate_waits_for_what_blocks_its_promotion() {
         let mut fields = sample_inventory_fields();
         fields.is_draft = true;
         let decision = classify_pr_lifecycle(&fields, "2026-08-30T00:00:00Z".parse().expect("now"));
         assert_eq!(decision.class, PrLifecycleClass::MergeCandidate);
-        assert_eq!(decision.default_action, "mark ready");
+        assert_eq!(decision.default_action, "leave as Draft: checks_unknown");
+        assert_eq!(decision.default_action_operation, None);
     }
 
     #[test]
@@ -7862,18 +8184,6 @@ mod tests {
         let superseded = classify_pr_lifecycle(&fields, now_3868());
         assert_eq!(superseded.class, PrLifecycleClass::Superseded);
         assert_eq!(superseded.default_action_operation, None);
-    }
-
-    /// SPEC #3835 AC-17: a Draft merge candidate is promoted through the
-    /// canonical `pr.ready`, never through a bare `gh` mutation.
-    #[test]
-    fn a_draft_merge_candidate_names_pr_ready() {
-        let mut fields = sample_inventory_fields();
-        fields.is_draft = true;
-        let decision = classify_pr_lifecycle(&fields, now_3868());
-        assert_eq!(decision.class, PrLifecycleClass::MergeCandidate);
-        assert_eq!(decision.default_action, "mark ready");
-        assert_eq!(decision.default_action_operation, Some("pr.ready"));
     }
 
     /// Issue #4074 AC-2: the launch guard now inherits a launch ref carrying
@@ -8867,6 +9177,7 @@ mod tests {
         views: BTreeMap<u64, String>,
         calls: Vec<String>,
         probe_remaining: u64,
+        review_state: String,
     }
 
     impl FakeGh {
@@ -8876,6 +9187,7 @@ mod tests {
                 views: BTreeMap::new(),
                 calls: Vec::new(),
                 probe_remaining: 4800,
+                review_state: REVIEW_STATE_PAYLOAD.to_string(),
             }
         }
 
@@ -8910,7 +9222,7 @@ mod tests {
                         .cloned()
                         .unwrap_or_else(|| rollup("SUCCESS")))
                 }
-                ["api", "graphql", ..] => ok(REVIEW_STATE_PAYLOAD.to_string()),
+                ["api", "graphql", ..] => ok(self.review_state.clone()),
                 other => panic!("unexpected gh invocation: {other:?}"),
             }
         }
@@ -8921,7 +9233,8 @@ mod tests {
     const REVIEW_STATE_PAYLOAD: &str = r#"{"data":{"repository":{"pullRequest":{
       "reviewThreads":{"nodes":[{"isResolved":true}]},
       "latestReviews":{"nodes":[{"submittedAt":"2026-09-02T00:00:00Z","author":{"login":"coderabbitai[bot]"}}]},
-      "commits":{"nodes":[{"commit":{"committedDate":"2026-09-01T00:00:00Z"}}]}
+      "commits":{"nodes":[{"commit":{"committedDate":"2026-09-01T00:00:00Z"}}]},
+      "timelineItems":{"nodes":[]}
     }}}}"#;
 
     fn cached_read(
@@ -8943,7 +9256,7 @@ mod tests {
     }
 
     fn light_list_call() -> String {
-        format!("pr list --state open --limit 100 --json {INVENTORY_LIGHT_JSON_FIELDS}")
+        format!("pr list --state open --limit {OPEN_PR_LIST_LIMIT} --json {INVENTORY_LIGHT_JSON_FIELDS}")
     }
 
     thread_local! {
@@ -9553,6 +9866,53 @@ mod tests {
         assert_eq!(third.items[0].lifecycle, "MERGE-CANDIDATE");
     }
 
+    /// Re-running a failed job changes nothing the cheap list shows, so an
+    /// explicit refresh reads the failed checks again, and only those.
+    #[test]
+    fn an_explicit_refresh_reads_failed_checks_again() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ledger = BudgetLedger::at(&tmp.path().join("budget"));
+        let mut gh = FakeGh::new(vec![
+            light_row(3, "2026-09-01T00:00:00Z", "CLEAN"),
+            light_row(4, "2026-09-01T00:00:00Z", "BLOCKED"),
+        ]);
+        let checks = |conclusion: &str| {
+            format!(
+                r#"{{"statusCheckRollup":[{{"conclusion":"{conclusion}","status":"COMPLETED"}}]}}"#
+            )
+        };
+        gh.views.insert(3, checks("SUCCESS"));
+        gh.views.insert(4, checks("FAILURE"));
+        let options = PrInventoryOptions::default();
+        cached_read(tmp.path(), &ledger, &mut gh, now_3891(), &options).expect("first");
+        gh.views.insert(4, checks("SUCCESS"));
+        gh.calls.clear();
+
+        let expired_at = shift_test_timestamp(
+            now_3891(),
+            Duration::seconds(PR_INVENTORY_CACHE_TTL_SECS + 1),
+        );
+        cached_read(tmp.path(), &ledger, &mut gh, expired_at, &options).expect("ordinary read");
+        assert_eq!(gh.calls, vec![light_list_call()], "nothing changed");
+        gh.calls.clear();
+
+        let refresh = PrInventoryOptions {
+            refresh: true,
+            ..options
+        };
+        let read =
+            cached_read(tmp.path(), &ledger, &mut gh, expired_at, &refresh).expect("refresh");
+        assert_eq!(
+            gh.calls,
+            vec![
+                light_list_call(),
+                "pr view 4 --json statusCheckRollup".to_string()
+            ]
+        );
+        let row = read.items.iter().find(|item| item.number == 4).unwrap();
+        assert_eq!(row.ci_status, "SUCCESS");
+    }
+
     #[test]
     fn inventory_hydrates_five_changed_prs_concurrently() {
         use std::sync::{
@@ -9911,6 +10271,13 @@ mod tests {
         ]);
         let counts = check_counts_from_rollup(Some(&rollup)).expect("counts");
         assert_eq!(counts.success, 3, "NEUTRAL counts as success");
+        let expected = check_counts_from_rollup(Some(&serde_json::json!([
+            {"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},
+            {"__typename":"StatusContext","context":"build","state":"EXPECTED"},
+        ])))
+        .expect("counts");
+        assert_eq!(expected.in_progress, 1, "a status nobody reported yet");
+        assert_eq!(expected.summary(), "PENDING");
         assert_eq!(counts.skipped, 1);
         assert_eq!(counts.failure, 0);
         assert_eq!(counts.in_progress, 0);
@@ -10175,6 +10542,15 @@ mod tests {
         );
 
         assert!(parse_review_state("not json").is_none());
+
+        let truncated = payload("2026-09-10T01:00:00Z", r#"{"isResolved":true}"#).replace(
+            r#""reviewThreads":{"#,
+            r#""reviewThreads":{"pageInfo":{"hasNextPage":true},"#,
+        );
+        assert!(
+            parse_review_state(&truncated).is_none(),
+            "threads beyond the page are unread, not resolved"
+        );
     }
 
     /// The probe reuses the URL every row already carries instead of spending
@@ -10257,6 +10633,65 @@ mod tests {
         assert_eq!(cached.github_calls, 0);
         assert_eq!(cached.items[0].lifecycle, "READY_TO_PROMOTE");
         assert!(gh.calls.is_empty(), "{:?}", gh.calls);
+    }
+
+    /// SPEC #3835 AC-7: a Draft somebody converted back to hold the merge is
+    /// not the PM's to promote, however green it is; marking it Ready releases
+    /// it.
+    #[test]
+    fn a_pr_turned_back_into_a_draft_is_held_until_it_is_marked_ready() {
+        for (last_switch, lifecycle, blocker, operation) in [
+            (
+                Some("ConvertToDraftEvent"),
+                "MERGE-CANDIDATE",
+                Some("held_as_draft"),
+                None,
+            ),
+            // Released on GitHub, then every other condition was met again.
+            (
+                Some("ReadyForReviewEvent"),
+                "READY_TO_PROMOTE",
+                None,
+                Some("pr.ready"),
+            ),
+            // An answer without the timeline is unread, not "not held".
+            (None, "MERGE-CANDIDATE", Some("draft_hold_unknown"), None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let ledger = BudgetLedger::at(tmp.path());
+            let mut row = light_row(7, "2026-09-01T00:00:00Z", "CLEAN");
+            row["isDraft"] = serde_json::json!(true);
+            let mut gh = FakeGh::new(vec![row]);
+            gh.views.insert(
+                7,
+                r#"{"statusCheckRollup":[{"conclusion":"SUCCESS","status":"COMPLETED"}],"body":"Agent Visual Check: n/a (no UI surface)\n"}"#
+                    .to_string(),
+            );
+            gh.review_state = match last_switch {
+                Some(event) => REVIEW_STATE_PAYLOAD.replace(
+                    r#""timelineItems":{"nodes":[]}"#,
+                    &format!(r#""timelineItems":{{"nodes":[{{"__typename":"{event}"}}]}}"#),
+                ),
+                None => REVIEW_STATE_PAYLOAD
+                    .replace(r#""timelineItems":{"nodes":[]}"#, r#""timelineItems":null"#),
+            };
+
+            let read = cached_read(
+                tmp.path(),
+                &ledger,
+                &mut gh,
+                now_3891(),
+                &PrInventoryOptions::default(),
+            )
+            .expect("read");
+            let item = &read.items[0];
+            assert_eq!(item.lifecycle, lifecycle, "{last_switch:?}");
+            assert_eq!(item.ready_to_promote_blocker.as_deref(), blocker);
+            assert_eq!(item.default_action_operation.as_deref(), operation);
+            if let Some(blocker) = blocker {
+                assert_eq!(item.default_action, format!("leave as Draft: {blocker}"));
+            }
+        }
     }
 
     /// SPEC #3835 AC-10 / Issue #5169 AC-3: a BEHIND Draft reads protection

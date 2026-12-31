@@ -155,7 +155,7 @@ pub fn proposals(
             _ => return None,
         };
         // Issue #4908 AC-3: a hold with no stated reset reads `unknown`.
-        let reset_at = crate::issue_monitor::provider_quota_reset_label(reset_at).to_owned();
+        let reset_at = crate::scheduler::provider_quota_reset_label(reset_at).to_owned();
         Some(ResetProposal { provider: provider.clone(), reset_at, action, message })
     }).collect()
 }

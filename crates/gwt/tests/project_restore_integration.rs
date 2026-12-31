@@ -24,7 +24,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
+// Just under nextest's 120-second limit, so a hang still fails here with the
+// child's output. Nothing passes or fails by how fast the host is.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(100);
 
 /// An isolated `HOME` seeded with a legacy session: three tabs over two
 /// distinct repositories, the middle one a second worktree of the first, and a
@@ -377,16 +379,10 @@ fn front_door_startup_opens_no_browser() {
     // PATH and require the marker this time.
     let _shimmed_path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &path);
     gwt::cli::tray::open_browser_for_url(&url).expect("control browser open");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !opened_marker.exists() && Instant::now() < deadline {
-        // test-hygiene: allow-short-duration polling interval inside a deadline loop; the bound is the deadline, not this sleep
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(
-        opened_marker.exists(),
-        "the launcher shim must record a real browser open, otherwise the \
-         assertion above proves nothing",
-    );
+    // The shim must record this open, or the assertion above proves nothing.
+    gwt_core::test_support::wait_until("the launcher shim records a real browser open", || {
+        opened_marker.exists()
+    });
 }
 
 #[cfg(unix)]
@@ -438,7 +434,9 @@ impl Drop for RunningGwt {
         }
         #[cfg(not(unix))]
         let _ = child.kill();
+        // test-hygiene: allow-wall-clock-deadline Cleanup only: a child that ignores SIGTERM is killed.
         let deadline = Instant::now() + Duration::from_secs(10);
+        // test-hygiene: allow-wall-clock-deadline Cleanup only, as above.
         while Instant::now() < deadline {
             if child.try_wait().ok().flatten().is_some() {
                 return;
@@ -458,9 +456,11 @@ fn wait_until_serving(
     stderr_path: &Path,
 ) -> String {
     let client = reqwest::blocking::Client::builder()
+        // test-hygiene: allow-wall-clock-deadline One probe of a loop; a slow answer is asked again.
         .timeout(Duration::from_millis(500))
         .build()
         .expect("health client");
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the health answer decides.
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
         let child = running.0.as_mut().expect("running child");
@@ -483,6 +483,7 @@ fn wait_until_serving(
             }
         }
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
             Instant::now() < deadline,
             "gwt did not become ready within {STARTUP_TIMEOUT:?}\nstdout:\n{}\nstderr:\n{}",
             read_capture(stdout_path),

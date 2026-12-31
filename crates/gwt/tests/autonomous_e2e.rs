@@ -8,37 +8,41 @@
 //! injectable-tested); this exercises the dangerous part — the decision pipeline
 //! — deterministically, with no network.
 
-use gwt::issue_monitor_authz::merged_sha_matches_reviewed;
-use gwt::issue_monitor_gate::{
+use gwt::scheduler_authz::merged_sha_matches_reviewed;
+use gwt::scheduler_gate::{
     evaluate_autonomous_gate, route_autonomous_gate, GateAction, GateDecision,
 };
 use gwt::{
-    AutonomousPhase, EligibilityDecision, IssueMonitorConfig, IssueMonitorIssue,
-    IssueMonitorIssueState, IssueMonitorPrefs, IssueMonitorState, MonitorInboxState,
+    AutonomousPhase, EligibilityDecision, MonitorInboxState, SchedulerConfig, SchedulerIssue,
+    SchedulerIssueState, SchedulerPrefs, SchedulerState,
 };
 use gwt_git::branch_protection::BranchProtectionStatus;
 
 const BODY: &str = "## Acceptance Criteria\n- [ ] AC-1: the API returns 200\n";
 const SHA: &str = "abc123";
 
-fn auto_issue(number: u64) -> IssueMonitorIssue {
-    IssueMonitorIssue {
+fn auto_issue(number: u64) -> SchedulerIssue {
+    SchedulerIssue {
         author_login: None,
         number,
         title: format!("Issue {number}"),
         labels: vec!["auto-merge".to_string()],
-        state: IssueMonitorIssueState::Open,
+        state: SchedulerIssueState::Open,
         body: Some(BODY.to_string()),
         url: None,
-        readiness: gwt::IssueMonitorReadiness::NotApplicable,
+        readiness: gwt::SchedulerReadiness::NotApplicable,
         updated_at: Some("2026-06-29T00:00:00Z".to_string()),
     }
 }
 
-fn completed_auto_spec(number: u64) -> IssueMonitorIssue {
+fn completed_auto_spec(number: u64) -> SchedulerIssue {
     let mut issue = auto_issue(number);
-    issue.labels.push("gwt-spec".to_string());
-    issue.readiness = gwt::IssueMonitorReadiness::ReadyWithCompletedTasks;
+    issue.body = Some(format!(
+        "<!-- gwt-spec id={} version=1 -->\n{}",
+        issue.number,
+        issue.body.as_deref().unwrap_or_default()
+    ));
+    issue.readiness = gwt::SchedulerReadiness::ReadyWithCompletedTasks;
     issue
 }
 
@@ -52,30 +56,22 @@ fn pass_rollup() -> &'static str {
     r#"[{"name":"build","status":"COMPLETED","conclusion":"SUCCESS"}]"#
 }
 
-fn autonomous_monitor() -> IssueMonitorState {
+fn autonomous_monitor() -> SchedulerState {
     test_monitor_with_prefs(
-        IssueMonitorConfig::default(),
-        IssueMonitorPrefs {
+        SchedulerConfig::default(),
+        SchedulerPrefs {
             autonomous_mode: true,
-            ..IssueMonitorPrefs::default()
+            ..SchedulerPrefs::default()
         },
     )
 }
 
 /// Drive an issue from eligibility through Implementing + Reviewing with a
 /// passing verdict, leaving it ready for the gate.
-fn drive_to_reviewed(
-    monitor: &mut IssueMonitorState,
-    issue: &IssueMonitorIssue,
-    review_passes: bool,
-) {
+fn drive_to_reviewed(monitor: &mut SchedulerState, issue: &SchedulerIssue, review_passes: bool) {
     monitor.terminal_queue_push(&[issue.number], "operator", "2026-06-29T00:00:00Z");
     // Scan the queued issue so inbox-state transitions are visible.
-    gwt::scan_issue_monitor_candidates(
-        monitor,
-        std::slice::from_ref(issue),
-        "2026-06-29T00:00:00Z",
-    );
+    gwt::scan_scheduler_candidates(monitor, std::slice::from_ref(issue), "2026-06-29T00:00:00Z");
     let decision = monitor.prepare_autonomous_candidate(issue, &verified(), "2026-06-29T00:00:00Z");
     assert_eq!(decision, EligibilityDecision::Eligible, "eligible to start");
     assert_eq!(
@@ -92,6 +88,16 @@ fn drive_to_reviewed(
     monitor.record_review_verdict(issue.number, review_passes);
 }
 
+fn mergeable_pr() -> gwt_git::pr_status::PrMergeReadback {
+    gwt_git::pr_status::PrMergeReadback {
+        state: "OPEN".to_string(),
+        mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
+        changes_requested: false,
+        approval_required: false,
+        auto_merge_enabled: true,
+    }
+}
+
 #[test]
 fn full_pass_reaches_deliver_and_requeues_an_open_issue_only_on_sha_match() {
     let mut monitor = autonomous_monitor();
@@ -100,14 +106,7 @@ fn full_pass_reaches_deliver_and_requeues_an_open_issue_only_on_sha_match() {
 
     // Gate assembly + routing: all conditions hold ⇒ Deliver.
     let inputs = monitor
-        .autonomous_gate_inputs(
-            42,
-            verified(),
-            pass_rollup(),
-            SHA,
-            BODY,
-            gwt_git::pr_status::PrMergeability::Mergeable,
-        )
+        .autonomous_gate_inputs(42, verified(), pass_rollup(), SHA, BODY, &mergeable_pr())
         .expect("gate ready once verdict is in");
     assert_eq!(evaluate_autonomous_gate(&inputs), GateDecision::Pass);
     assert_eq!(route_autonomous_gate(&inputs), GateAction::Deliver);
@@ -131,7 +130,7 @@ fn full_pass_reaches_deliver_and_requeues_an_open_issue_only_on_sha_match() {
     assert_eq!(monitor.queued_issue_numbers(), vec![42]);
     assert_eq!(
         monitor.prefs().queued_launch_session_strategies.get(&42),
-        Some(&gwt::IssueMonitorLaunchSessionStrategy::FreshRequired),
+        Some(&gwt::SchedulerLaunchSessionStrategy::FreshRequired),
     );
     assert!(
         monitor.autonomous_record(42).is_none(),
@@ -154,14 +153,7 @@ fn rejected_review_does_not_reach_deliver() {
     drive_to_reviewed(&mut monitor, &issue, false); // review FAILED
 
     let inputs = monitor
-        .autonomous_gate_inputs(
-            42,
-            verified(),
-            pass_rollup(),
-            SHA,
-            BODY,
-            gwt_git::pr_status::PrMergeability::Mergeable,
-        )
+        .autonomous_gate_inputs(42, verified(), pass_rollup(), SHA, BODY, &mergeable_pr())
         .expect("gate ready");
     assert!(matches!(
         evaluate_autonomous_gate(&inputs),
@@ -169,7 +161,7 @@ fn rejected_review_does_not_reach_deliver() {
     ));
     assert!(matches!(
         route_autonomous_gate(&inputs),
-        GateAction::Remediate(_)
+        GateAction::Hold(_)
     ));
 }
 
@@ -188,7 +180,7 @@ fn acceptance_drift_after_launch_does_not_reach_deliver() {
             pass_rollup(),
             SHA,
             drifted_body,
-            gwt_git::pr_status::PrMergeability::Mergeable,
+            &mergeable_pr(),
         )
         .expect("gate ready");
     assert!(matches!(
@@ -216,7 +208,7 @@ fn head_advance_after_review_does_not_reach_deliver() {
             pass_rollup(),
             "def456",
             BODY,
-            gwt_git::pr_status::PrMergeability::Mergeable,
+            &mergeable_pr(),
         )
         .expect("gate ready");
     assert!(matches!(
@@ -238,14 +230,7 @@ fn pending_ci_waits_does_not_merge() {
 
     let pending_rollup = r#"[{"name":"build","status":"IN_PROGRESS","conclusion":null}]"#;
     let inputs = monitor
-        .autonomous_gate_inputs(
-            42,
-            verified(),
-            pending_rollup,
-            SHA,
-            BODY,
-            gwt_git::pr_status::PrMergeability::Mergeable,
-        )
+        .autonomous_gate_inputs(42, verified(), pending_rollup, SHA, BODY, &mergeable_pr())
         .expect("gate ready");
     assert!(matches!(
         evaluate_autonomous_gate(&inputs),
@@ -262,7 +247,7 @@ fn unverified_branch_protection_blocks_eligibility() {
     let mut monitor = autonomous_monitor();
     let issue = auto_issue(42);
     monitor.terminal_queue_push(&[issue.number], "operator", "2026-06-29T00:00:00Z");
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         std::slice::from_ref(&issue),
         "2026-06-29T00:00:00Z",
@@ -295,20 +280,14 @@ fn unverified_branch_protection_blocks_eligibility() {
 fn gate_not_ready_until_verdict_returns() {
     let mut monitor = autonomous_monitor();
     let issue = auto_issue(42);
+    monitor.terminal_queue_push(&[42], "operator", "2026-06-29T00:00:00Z");
     let decision =
         monitor.prepare_autonomous_candidate(&issue, &verified(), "2026-06-29T00:00:00Z");
     assert_eq!(decision, EligibilityDecision::Eligible);
     monitor.begin_review(42, 99, SHA); // verdict pending
     assert!(
         monitor
-            .autonomous_gate_inputs(
-                42,
-                verified(),
-                pass_rollup(),
-                SHA,
-                BODY,
-                gwt_git::pr_status::PrMergeability::Mergeable
-            )
+            .autonomous_gate_inputs(42, verified(), pass_rollup(), SHA, BODY, &mergeable_pr())
             .is_none(),
         "no gate decision while the independent review is still in flight",
     );
@@ -318,7 +297,7 @@ fn gate_not_ready_until_verdict_returns() {
 fn default_off_never_enters_the_autonomous_loop() {
     // SPEC #3165 non-regression: with autonomous_mode OFF, an auto-merge-labelled
     // issue is NOT an autonomous candidate and no autonomous state is created.
-    let mut monitor = test_monitor(IssueMonitorConfig::default());
+    let mut monitor = test_monitor(SchedulerConfig::default());
     let issue = auto_issue(42);
     let decision =
         monitor.prepare_autonomous_candidate(&issue, &verified(), "2026-06-29T00:00:00Z");
@@ -340,7 +319,7 @@ fn fr_family_decision_boundaries_are_observable() {
     // FR-001/FR-003 (two-stage opt-in): the eligibility DECISION is a returned
     // value, and a non-candidate leaves no autonomous state behind.
     let mut plain = auto_issue(43);
-    plain.labels.clear(); // no auto-merge label ⇒ human gate
+    plain.labels.clear(); // Outside the queue, regardless of the labels.
     let ineligible =
         monitor.prepare_autonomous_candidate(&plain, &verified(), "2026-07-02T00:00:00Z");
     assert!(matches!(ineligible, EligibilityDecision::HumanGate(_)));
@@ -349,7 +328,7 @@ fn fr_family_decision_boundaries_are_observable() {
     // FR-006/FR-014 (eligibility + acceptance snapshot): eligibility is a
     // returned value; the captured snapshot + Implementing phase are state.
     monitor.terminal_queue_push(&[issue.number], "operator", "2026-06-29T00:00:00Z");
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         std::slice::from_ref(&issue),
         "2026-07-02T00:00:00Z",
@@ -367,7 +346,7 @@ fn fr_family_decision_boundaries_are_observable() {
     let outcome = monitor.record_autonomous_failure(42, "transient blip", "2026-07-02T00:10:00Z");
     assert!(matches!(
         outcome,
-        gwt::issue_monitor::AutonomousFailureOutcome::Retry { attempt: 1 }
+        gwt::scheduler::AutonomousFailureOutcome::Retry { attempt: 1 }
     ));
     assert_eq!(monitor.attempt_count(42), 1);
     assert!(!monitor.retry_ready(42, "2026-07-02T00:10:01Z"));
@@ -389,14 +368,7 @@ fn fr_family_decision_boundaries_are_observable() {
     monitor.begin_review(42, 99, SHA);
     monitor.record_review_verdict(42, true);
     let inputs = monitor
-        .autonomous_gate_inputs(
-            42,
-            verified(),
-            pass_rollup(),
-            SHA,
-            BODY,
-            gwt_git::pr_status::PrMergeability::Mergeable,
-        )
+        .autonomous_gate_inputs(42, verified(), pass_rollup(), SHA, BODY, &mergeable_pr())
         .expect("gate ready");
     assert_eq!(evaluate_autonomous_gate(&inputs), GateDecision::Pass);
     assert_eq!(route_autonomous_gate(&inputs), GateAction::Deliver);
@@ -439,24 +411,22 @@ fn fr_family_decision_boundaries_are_observable() {
         );
     }
 
-    // FR-027 as re-scoped by Issue #3944: a failed attempt at the cap is not a
-    // human decision. It is requeued at the capped backoff, the PM is asked to
-    // steer (warn notice + `steering` on the status view), and the row never
-    // reads `needs_human`.
+    // Issue #8526: a failed attempt that spends the budget stops the Issue. The
+    // row reads `needs_human` with the last failure, and one notice says so.
     let mut escalated = test_monitor_with_prefs(
-        IssueMonitorConfig::default(),
-        IssueMonitorPrefs {
+        SchedulerConfig::default(),
+        SchedulerPrefs {
             autonomous_mode: true,
-            autonomous_tuning: gwt::issue_monitor::AutonomousTuning {
+            autonomous_tuning: gwt::scheduler::AutonomousTuning {
                 max_attempts: 1,
                 ..Default::default()
             },
-            ..IssueMonitorPrefs::default()
+            ..SchedulerPrefs::default()
         },
     );
     let issue2 = auto_issue(44);
     escalated.terminal_queue_push(&[44], "operator", "2026-07-02T00:00:00Z");
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut escalated,
         std::slice::from_ref(&issue2),
         "2026-07-02T00:00:00Z",
@@ -466,11 +436,11 @@ fn fr_family_decision_boundaries_are_observable() {
     let at_cap = escalated.record_autonomous_failure(44, "review rejected", "2026-07-02T00:30:00Z");
     assert_eq!(
         at_cap,
-        gwt::issue_monitor::AutonomousFailureOutcome::Retry { attempt: 1 }
+        gwt::scheduler::AutonomousFailureOutcome::NeedsHuman { attempt: 1 }
     );
     assert_eq!(
         escalated.inbox_item(44).map(|i| i.state),
-        Some(MonitorInboxState::Queued)
+        Some(MonitorInboxState::NeedsHuman)
     );
     let status = escalated.status_view();
     let summary = status
@@ -478,18 +448,18 @@ fn fr_family_decision_boundaries_are_observable() {
         .iter()
         .find(|entry| entry.issue_number == 44)
         .expect("issue 44 summarized");
-    assert!(!summary.needs_human, "exhaustion is not needs_human");
-    assert!(
-        summary
-            .steering
-            .as_ref()
-            .is_some_and(|steering| steering.reason.contains("exhausted")),
-        "the PM-facing steering request is on the status view: {summary:?}"
+    assert!(summary.needs_human, "spent attempts wait for a person");
+    assert!(summary.steering.is_none());
+    assert_eq!(
+        escalated
+            .take_autonomous_notices()
+            .iter()
+            .filter(|notice| notice.level == "error"
+                && notice.issue_number == 44
+                && notice.message.contains("exhausted (1/1): review rejected"))
+            .count(),
+        1
     );
-    assert!(escalated
-        .take_autonomous_notices()
-        .iter()
-        .any(|notice| notice.level == "warn" && notice.issue_number == 44));
 
     // FR-002 (kill switch observability): flipping the mode off is visible on
     // the status view.
@@ -506,10 +476,10 @@ fn fr_family_decision_boundaries_are_observable() {
 
 mod idle_windows {
     use super::*;
-    use gwt::issue_monitor::IssueMonitorExecutionObservation;
+    use gwt::scheduler::SchedulerExecutionObservation;
     use gwt::{
-        IssueMonitorExecutionSettlement, IssueMonitorIdleKind, IssueMonitorIdleReconciliation,
-        IssueMonitorWindowObservation, IssueMonitorWindowSnapshot, WindowState,
+        SchedulerExecutionSettlement, SchedulerIdleKind, SchedulerIdleReconciliation,
+        SchedulerWindowObservation, SchedulerWindowSnapshot, WindowState,
     };
     use std::collections::BTreeMap;
 
@@ -522,15 +492,16 @@ mod idle_windows {
     const LATER: &str = "2026-09-07T04:00:01Z";
 
     fn settlements(
-        entries: &[(u64, IssueMonitorExecutionSettlement)],
-    ) -> BTreeMap<u64, IssueMonitorExecutionObservation> {
+        entries: &[(u64, SchedulerExecutionSettlement)],
+    ) -> BTreeMap<u64, SchedulerExecutionObservation> {
         entries
             .iter()
             .map(|(number, settlement)| {
                 (
                     *number,
-                    IssueMonitorExecutionObservation {
+                    SchedulerExecutionObservation {
                         settlement: *settlement,
+                        no_action: false,
                         reaped_at: None,
                         process_held: false,
                         process_hold_proven: false,
@@ -538,21 +509,23 @@ mod idle_windows {
                         dead_holder_hosts: Default::default(),
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
+                        person_pause: Default::default(),
+                        interrupted: false,
                     },
                 )
             })
             .collect()
     }
 
-    fn idle_monitor() -> IssueMonitorState {
+    fn idle_monitor() -> SchedulerState {
         test_monitor_with_prefs(
-            IssueMonitorConfig::default(),
-            IssueMonitorPrefs {
+            SchedulerConfig::default(),
+            SchedulerPrefs {
                 enabled: true,
                 autonomous_mode: true,
                 max_active_agents: 1,
-                max_active_agents_mode: gwt::issue_monitor::IssueMonitorMaxActiveMode::Manual,
-                ..IssueMonitorPrefs::default()
+                max_active_agents_mode: gwt::scheduler::SchedulerMaxActiveMode::Manual,
+                ..SchedulerPrefs::default()
             },
         )
     }
@@ -562,8 +535,8 @@ mod idle_windows {
         issue_number: u64,
         status: WindowState,
         review_dispatch: bool,
-    ) -> IssueMonitorWindowObservation {
-        IssueMonitorWindowObservation {
+    ) -> SchedulerWindowObservation {
+        SchedulerWindowObservation {
             monitor_owned: false,
             window_id: window_id.to_string(),
             issue_number: Some(issue_number),
@@ -575,8 +548,8 @@ mod idle_windows {
         }
     }
 
-    fn snapshot(windows: Vec<IssueMonitorWindowObservation>) -> IssueMonitorWindowSnapshot {
-        IssueMonitorWindowSnapshot {
+    fn snapshot(windows: Vec<SchedulerWindowObservation>) -> SchedulerWindowSnapshot {
+        SchedulerWindowSnapshot {
             project_tab_id: "tab-1".to_string(),
             observed_at: NOW.to_string(),
             windows,
@@ -584,9 +557,9 @@ mod idle_windows {
     }
 
     fn reconcile_missing_binding_after_two_distinct_scans(
-        monitor: &mut IssueMonitorState,
-        settlements: &BTreeMap<u64, IssueMonitorExecutionObservation>,
-    ) -> IssueMonitorIdleReconciliation {
+        monitor: &mut SchedulerState,
+        settlements: &BTreeMap<u64, SchedulerExecutionObservation>,
+    ) -> SchedulerIdleReconciliation {
         monitor.record_window_snapshot(snapshot(Vec::new()));
         for phase in ["first absence", "replayed canvas"] {
             let outcome = monitor.reconcile_idle_windows(settlements, NOW);
@@ -601,11 +574,11 @@ mod idle_windows {
     }
 
     /// Launch `launched` into the single slot with `queued` waiting behind it.
-    fn launched_with_queue(launched: u64, queued: u64, window_id: &str) -> IssueMonitorState {
+    fn launched_with_queue(launched: u64, queued: u64, window_id: &str) -> SchedulerState {
         let mut monitor = idle_monitor();
         monitor.set_gui_connected(true);
         monitor.terminal_queue_push(&[launched, queued], "operator", LAUNCHED_AT);
-        gwt::scan_issue_monitor_candidates(
+        gwt::scan_scheduler_candidates(
             &mut monitor,
             &[auto_issue(launched), auto_issue(queued)],
             LAUNCHED_AT,
@@ -621,11 +594,11 @@ mod idle_windows {
     }
 
     fn assert_slot_freed_for_queue_head(
-        monitor: &mut IssueMonitorState,
+        monitor: &mut SchedulerState,
         released: u64,
         queued: u64,
-        kind: IssueMonitorIdleKind,
-        settlements: &BTreeMap<u64, IssueMonitorExecutionObservation>,
+        kind: SchedulerIdleKind,
+        settlements: &BTreeMap<u64, SchedulerExecutionObservation>,
     ) {
         let outcome = monitor.reconcile_idle_windows(settlements, NOW);
         assert_eq!(outcome.released, vec![released], "{kind:?}");
@@ -672,7 +645,7 @@ mod idle_windows {
             &mut monitor,
             41,
             51,
-            IssueMonitorIdleKind::ReviewVerdictPublished,
+            SchedulerIdleKind::ReviewVerdictPublished,
             &BTreeMap::new(),
         );
         assert_eq!(
@@ -698,8 +671,8 @@ mod idle_windows {
             &mut monitor,
             42,
             52,
-            IssueMonitorIdleKind::ExecutionSettled,
-            &settlements(&[(42, IssueMonitorExecutionSettlement::Completed)]),
+            SchedulerIdleKind::ExecutionSettled,
+            &settlements(&[(42, SchedulerExecutionSettlement::Completed)]),
         );
         assert_eq!(
             monitor
@@ -720,7 +693,7 @@ mod idle_windows {
         assert_eq!(outcome.requeued, vec![43]);
         assert_eq!(
             outcome.idle_windows[0].idle_kind,
-            IssueMonitorIdleKind::BindingDead
+            SchedulerIdleKind::BindingDead
         );
         assert_eq!(monitor.active_count(), 0);
         assert_eq!(
@@ -758,7 +731,7 @@ mod idle_windows {
         let mut monitor = launched_with_queue(43, 53, "tab-1::dead-43");
         let outcome = reconcile_missing_binding_after_two_distinct_scans(
             &mut monitor,
-            &settlements(&[(43, IssueMonitorExecutionSettlement::Interrupted)]),
+            &settlements(&[(43, SchedulerExecutionSettlement::Interrupted)]),
         );
         assert_eq!(outcome.released, vec![43]);
         assert_eq!(outcome.requeued, vec![43]);
@@ -785,7 +758,7 @@ mod idle_windows {
         monitor.set_autonomous_mode(false);
         let outcome = reconcile_missing_binding_after_two_distinct_scans(
             &mut monitor,
-            &settlements(&[(43, IssueMonitorExecutionSettlement::Interrupted)]),
+            &settlements(&[(43, SchedulerExecutionSettlement::Interrupted)]),
         );
         assert_eq!(outcome.released, vec![43]);
         assert_eq!(outcome.requeued, vec![43]);
@@ -804,7 +777,7 @@ mod idle_windows {
         monitor.set_autonomous_mode(false);
         let outcome = reconcile_missing_binding_after_two_distinct_scans(
             &mut monitor,
-            &settlements(&[(43, IssueMonitorExecutionSettlement::Interrupted)]),
+            &settlements(&[(43, SchedulerExecutionSettlement::Interrupted)]),
         );
         assert_eq!(outcome.released, vec![43]);
         assert_eq!(outcome.requeued, vec![43]);
@@ -832,7 +805,7 @@ mod idle_windows {
             false,
         )]));
         let outcome = monitor.reconcile_idle_windows(
-            &settlements(&[(44, IssueMonitorExecutionSettlement::Active)]),
+            &settlements(&[(44, SchedulerExecutionSettlement::Active)]),
             NOW,
         );
         assert!(outcome.released.is_empty());
@@ -842,7 +815,7 @@ mod idle_windows {
                 .iter()
                 .map(|idle| idle.idle_kind)
                 .collect::<Vec<_>>(),
-            vec![IssueMonitorIdleKind::StuckUnknown]
+            vec![SchedulerIdleKind::StuckUnknown]
         );
         assert_eq!(monitor.active_count(), 1);
         assert!(monitor.next_launch_request(NOW).is_none());
@@ -851,16 +824,16 @@ mod idle_windows {
 }
 
 // These lifecycle fixtures model an ordinary repository with resolved provenance.
-fn test_monitor(config: gwt::IssueMonitorConfig) -> gwt::IssueMonitorState {
-    let mut monitor = gwt::IssueMonitorState::new(config);
+fn test_monitor(config: gwt::SchedulerConfig) -> gwt::SchedulerState {
+    let mut monitor = gwt::SchedulerState::new(config);
     monitor.set_source_repository(Some(("example", "repo")));
     monitor
 }
 fn test_monitor_with_prefs(
-    config: gwt::IssueMonitorConfig,
-    prefs: gwt::IssueMonitorPrefs,
-) -> gwt::IssueMonitorState {
-    let mut monitor = gwt::IssueMonitorState::with_prefs(config, prefs);
+    config: gwt::SchedulerConfig,
+    prefs: gwt::SchedulerPrefs,
+) -> gwt::SchedulerState {
+    let mut monitor = gwt::SchedulerState::with_prefs(config, prefs);
     monitor.set_source_repository(Some(("example", "repo")));
     monitor
 }

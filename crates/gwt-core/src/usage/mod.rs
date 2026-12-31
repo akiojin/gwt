@@ -9,11 +9,14 @@
 //! and converts [`UsageSnapshot`] into frontend protocol views.
 
 pub mod account_limits;
+pub mod antigravity;
 pub mod api_error;
 pub mod cache;
 pub mod claude;
 pub mod codex;
+pub mod company_refusal;
 pub mod consumption;
+pub mod forecast;
 pub mod grok;
 pub(crate) mod incremental;
 pub mod limit_notice;
@@ -22,20 +25,24 @@ pub mod snapshot_store;
 pub mod source;
 pub mod state;
 pub mod types;
+pub mod zai;
 
-pub use api_error::{describe_provider_api_error, detect_provider_api_error, ProviderApiError};
+pub use api_error::{
+    describe_provider_api_error, detect_provider_api_error, ProviderApiError, TurnFailure,
+};
 pub use consumption::{ConsumptionBreakdown, DayConsumption, ProviderConsumption};
 pub use limit_notice::{
     describe_provider_limit_notice, detect_provider_limit_notice, ProviderLimitNotice,
 };
+pub use model_context::runs_another_model;
 pub use snapshot_store::{ProviderUsageReading, ProviderUsageWindowReading};
 pub use source::{
     UnknownUsageSource, UsageAcquisition, UsageContext, UsagePoll, UsageSource,
     UsageSourceDescriptor, UsageSourceRegistry,
 };
 pub use types::{
-    CodexCredits, LimitObservation, ProviderUsage, SessionUsage, UsageProvider, UsageSnapshot,
-    UsageState, UsageWindow, WindowKind,
+    CodexCredits, LimitObservation, ProviderUsage, SessionTelemetry, SessionUsage, UsageForecast,
+    UsageProvider, UsageSnapshot, UsageState, UsageWindow, WindowKind,
 };
 
 // Resolve the offset at this instant so local calendar operations respect

@@ -1,0 +1,100 @@
+{
+  "schema": "gwt-5016-t9i-structure-audit/v1",
+  "task": "T-9i",
+  "tool": "scripts/measure-pull-render-structure.mjs (committed Git trees only)",
+  "method": {
+    "lexical_patterns": {
+      "appendChild": "appendChild",
+      "textContent_assignment": "textContent *=",
+      "subscribe": "subscribe\\(",
+      "fetch": "fetch\\("
+    },
+    "lexical_counting": "Equivalent to grep -rhoE <pattern> web/*.js | wc -l; includes comments and strings.",
+    "guard": "scripts/check-pull-render.mjs:scanModule",
+    "guard_sha256": "dd4cc24f778d06b31eaaec4b96962dda75be58fbf53429cb3423c02b86ec9039",
+    "tool_sha256": "b46e259e95b81971b15a38d12c11978a965779c20cfdfa76afbd9dc4b4e3c088",
+    "acorn_version": "8.15.0",
+    "receiver_roots": "^(receive|apply.*ReceiveEvent|applyIssueMonitorStatus|applyIssueMonitorInbox|applyProviderUsageUi)$"
+  },
+  "before": {
+    "sha": "046f94d660ba3fa823f244dc1ac92774b0215fbf",
+    "files": 76,
+    "lexical_totals": {
+      "appendChild": 1219,
+      "textContent_assignment": 380,
+      "subscribe": 14,
+      "fetch": 1
+    },
+    "reports_raw_receiver_findings": 3,
+    "bypass_probes": {
+      "total": 3,
+      "detected": 3,
+      "event_kinds": [
+        "pm_conversation",
+        "terminal_output",
+        "terminal_snapshot"
+      ]
+    },
+    "all_modules_receiver_audit": {
+      "scanned_modules": 76,
+      "receiver_roots": 17,
+      "findings": 21286
+    }
+  },
+  "after": {
+    "sha": "67e12036a80b1b28277665008c2adafb81fa9485",
+    "files": 86,
+    "lexical_totals": {
+      "appendChild": 1009,
+      "textContent_assignment": 480,
+      "subscribe": 129,
+      "fetch": 1
+    },
+    "reports_raw_receiver_findings": 0,
+    "bypass_probes": {
+      "total": 4,
+      "detected": 4,
+      "event_kinds": [
+        "pm_reports",
+        "pm_conversation",
+        "terminal_output",
+        "terminal_snapshot"
+      ]
+    },
+    "all_modules_receiver_audit": {
+      "scanned_modules": 86,
+      "receiver_roots": 28,
+      "findings": 0
+    }
+  },
+  "historical_baseline": {
+    "sha": "20ab332647ec659176ef2bdb431bc539a569011f",
+    "recorded": {
+      "files": 66,
+      "appendChild": 1098,
+      "textContent_assignment": 285,
+      "subscribe": 3,
+      "fetch": 1
+    },
+    "recounted": {
+      "files": 74,
+      "appendChild": 1201,
+      "textContent_assignment": 367,
+      "subscribe": 3,
+      "fetch": 1
+    },
+    "status": "not_reproduced"
+  },
+  "unmigrated_receiver_allowlist": {
+    "file": "scripts/pull-render-baseline.json",
+    "entries": 0
+  },
+  "guard_run": {
+    "command": "node scripts/check-pull-render.mjs",
+    "findings": 0,
+    "base": "67e12036a80b1b28277665008c2adafb81fa9485"
+  },
+  "raw_report_sha256": "4f542d658ae24d73ac84bf6ed56a4c461291c8911d66c88fbf0a6e7ccac8fdce",
+  "raw_report_bytes": 15832756,
+  "performance_samples_collected": 0
+}

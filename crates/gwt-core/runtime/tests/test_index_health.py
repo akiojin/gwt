@@ -113,9 +113,10 @@ class IndexHealthTests(unittest.TestCase):
         issue = cache_root / "1939"
         sections = issue / "sections"
         sections.mkdir(parents=True, exist_ok=True)
+        (issue / "body.md").write_text("<!-- gwt-spec id=test version=1 -->", encoding="utf-8")
         (issue / "meta.json").write_text(
             '{"number":1939,"title":"Project index SPEC",'
-            '"labels":["gwt-spec","phase/review"],"state":"open",'
+            '"labels":[],"state":"open",'
             '"updated_at":"2026-04-21T00:00:00Z","comment_ids":[]}'
         )
         (sections / "spec.md").write_text(
@@ -333,6 +334,8 @@ class IndexHealthTests(unittest.TestCase):
             db_root = Path(tmp) / "index_root"
             cache_root = Path(tmp) / ".gwt" / "cache" / "issues" / self.REPO_HASH
             self._write_cached_spec(cache_root)
+            spec = cache_root / "1939/sections/spec.md"
+            spec.write_text("## Kept\nunchanged\n## Edited\nbefore", encoding="utf-8")
 
             calls = {"count": 0}
 
@@ -349,6 +352,8 @@ class IndexHealthTests(unittest.TestCase):
                 pointer = runner.active_pointer_path(db_path).read_bytes()
                 pool = runner._issue_record_pool(db_path)
 
+                # An unchanged source opens no pool for writing.
+                spec.write_text("## Kept\nunchanged\n## Edited\nafter", encoding="utf-8")
                 with mock.patch.object(runner, "_make_chroma_collection", failed_make):
                     result = runner.action_index_specs_v2(**args)
                 self.assertFalse(result["ok"], result)
@@ -365,7 +370,7 @@ class IndexHealthTests(unittest.TestCase):
                     db_root=db_root, repair=True,
                 )
                 self.assertTrue(repaired["ok"], repaired)
-                self.assertEqual(repaired["newly_embedded"], 0, repaired)
+                self.assertEqual(repaired["newly_embedded"], 1, "only the changed section is new")
 
 
 if __name__ == "__main__":

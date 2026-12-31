@@ -26,24 +26,51 @@ export const HUB_PROJECTS_URL = `${ORIGIN_URL}?view=projects`;
 const ROOT_MODULES = new Set([
   "app.js",
   "pm-chat.js",
-  // SPEC #7007 — task-centered Home island host imported by pm-chat.js.
-  "task-home.js",
-  // SPEC #7007 — task-centered Decide island host imported by pm-chat.js.
-  "task-decisions.js",
-  // SPEC #7007 — task-centered Progress island host imported by pm-chat.js.
-  "task-progress.js",
-  // SPEC #7007 — task-centered Log island host imported by pm-chat.js and app.js.
+  // Monitor: why work does not start, and addresses in terminal output.
+  "monitor-issues.js",
+  "start-notes.js",
+  "issue-talk.js",
+  "terminal-links.js",
+  "terminal-widths.js",
   // Issue #7648 — Execution environments island host imported by app.js.
   "execution-environments.js",
   // Issue #7740 — shared header and footer imported by app.js, hub-app.js and frontend-route.js.
   "app-chrome.js",
   // Issue #7639 — Home conversation host imported by hub-app.js.
   "home-conversation.js",
+  "project-chat.js",
+  "task-screen.js",
+  "task-conversation.js",
+  "task-sessions.js",
+  "task-answers.js",
+  "composer-files.js",
+  "side-list.js",
+  "screen-history.js",
+  "project-picture.js",
+  "project-list-now.js",
+  "all-notices.js",
+  "notice-list.js",
+  "tasks-view.js",
+  "recent.js",
+  "finished-work.js",
+  "needs-you.js",
+  "chat-notices.js",
+  "pm-notices.js",
+  "pm-reply.js",
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
+  "initial-setup.js",
+  "setup-python.js",
+  "open-project.js",
   "project-execution-environments.js",
+  "projects-folder.js",
+  "registration-notice.js",
+  "project-specs.js",
+  "project-page.js",
   "project-themes.js",
+  "project-requests.js",
+  "repository-screen.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.
   "window-command-error.js",
   // Issue #4538 — route bootstrap, route helpers, and the Hub picker.
@@ -60,34 +87,42 @@ const ROOT_MODULES = new Set([
   "toast-host.js",
   // SPEC #3206 v2 — notification center (bell + unread badge + drawer).
   "notification-center.js",
+  "notification-settings.js",
+  "notification-storage.js",
   // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface.
-  "board-logs-surface.js",
-  "board-surface.js",
+  "logs-surface.js",
+  "command-output.js",
+  "message-storage.js",
   "branch-cleanup-modal.js",
   // SPEC-2009 Phase 7 (FR-064..FR-067): Branches detail-check reconnect
   // self-heal / last-known retention / stale-load guard.
-  "branch-list-state.js",
   // SPEC-3064 Phase 3 (E6b) — Branches window & branch cleanup surface.
   "branches-cleanup-surface.js",
   // SPEC-2013 FR-012 — confirm modal shown when closing a project tab
   // while one or more agent panes are still running.
   "close-project-confirm-modal.js",
+  "phone-connection.js",
+  "hub-machine-screens.js",
+  "github-apps.js",
+  "github-sign-in.js",
+  "supported-agents.js",
+  "agent-tools.js",
   "project-autonomy.js",
+  "qr-code.js",
   "project-execution-policy-model.js",
+  "time-format.js",
   // Issue #2704 — terminal-focus guard for modal-friendly workspace renders.
   "clone-modal-focus-guard.js",
-  "custom-agent-env-editor.js",
   // SPEC-3064 Phase 3 (E6a) — File Tree window surface.
   // Issue #4777 T-1 — rail surface selection (Issues / Agents / Board / Settings).
   "surface-rail.js",
   "split-surfaces.js",
   "agents-surface.js",
   "agent-avatar.js",
-  "works-surface.js",
-  "terminal-text-preview.js",
   "focus-trap.js",
   "startup-metrics.js",
   "hotkey.js",
+  "shortcuts.js",
   "index-settings-panel.js",
   // SPEC-3431 FR-026 — PM settings panel.
   "pm-settings-panel.js",
@@ -97,15 +132,16 @@ const ROOT_MODULES = new Set([
   "launch-pending-controller.js",
   // SPEC-3064 Phase 3 (E5) — Launch Wizard surface.
   "launch-wizard-surface.js",
+  "confirm-sheet.js",
+  "start-by-hand.js",
   "connection-overlay.js",
   // Issue #2698 PR 1 (B7) — defer destructive wizard re-renders.
-  "interaction-guard.js",
   // SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Kanban) window surface.
   "knowledge-kanban-surface.js",
   "control-explanations.js",
   "migration-modal.js",
   "operator-shell.js",
-  "project-clone-modal.js",
+  "folder-picker.js",
   // SPEC-3064 Phase 3 (E6e) — Profile window surface.
   "profile-window-surface.js",
   // SPEC-3064 Phase 3 (E3) — Project Index window surface.
@@ -119,17 +155,27 @@ const ROOT_MODULES = new Set([
   // state helpers.
   "protocol-enums.js",
   // SPEC-3245 — shared semantic worktree form presentation helpers.
+  "workspace-window.js",
+  "footer-info.js",
   "window-worktree-form.js",
   "window-runtime-state.js",
   // SPEC #2780 — Release Notes window opened from #app-version label.
   "release-notes-window.js",
+  "bug-report.js",
+  "guide.js",
+  "developer-mode.js",
+  "team-settings.js",
+  "pm-overview.js",
+  "home-path.js",
+  "project-cleanup.js",
+  "project-containers.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",
-  "hook-center-panel.js",
+  "project-hooks.js",
+  "project-memory.js",
   "socket-receive-dispatcher.js",
   "ui-state-store.js",
-  "ui-content.js",
   // Issue #3365 — render-key exception safety + degradation banner.
   "issue-render-sync.js",
   "render-degradation-banner.js",
@@ -151,12 +197,18 @@ const ROOT_MODULES = new Set([
   "update-cta.js",
   "issue-other-surface.js",
   // SPEC-2359 US-42 — Workspace Resume Picker modal renderer.
-  "workspace-resume-picker-modal.js",
 ]);
 
-export async function installEmbeddedRoutes(page: any): Promise<void> {
-  await page.route(`${ORIGIN_URL}**`, async (route: any) => {
+/** `origin` stands for the address the person reached gwt at. */
+export async function installEmbeddedRoutes(page: any, origin = ORIGIN_URL): Promise<void> {
+  await page.route(`${origin}**`, async (route: any) => {
     const url = new URL(route.request().url());
+    // Settings > System asks for the phone connection when it opens. This
+    // stands in for a build that has none; a test of its own registers more.
+    if (url.pathname === "/internal/mobile/panel") {
+      await route.fulfill({ json: { available: false, pairing: { stage: "none" } } });
+      return;
+    }
     const assetPath = resolveAssetPath(url.pathname);
     if (!assetPath) {
       await route.fulfill({

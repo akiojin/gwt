@@ -37,6 +37,40 @@ fn daemon_endpoint_path_is_scoped_by_repo_and_worktree() {
     );
 }
 
+/// The descriptor carries the daemon's secret token.
+#[cfg(unix)]
+#[test]
+fn daemon_endpoint_file_is_readable_only_by_its_owner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project_root = tempdir().unwrap();
+    let scope = RuntimeScope::new(
+        "repo-scope-1234",
+        "worktree-scope-5678",
+        project_root.path().to_path_buf(),
+        RuntimeTarget::Host,
+    )
+    .unwrap();
+    let gwt_home = tempdir().unwrap();
+    let path = scope.endpoint_path(gwt_home.path());
+    let endpoint = DaemonEndpoint::new(
+        scope,
+        4242,
+        "http://127.0.0.1:7777".into(),
+        "secret-token".into(),
+        "0.1.0".into(),
+    );
+    // A descriptor left by an earlier version is replaced, not reused.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    persist_endpoint(&path, &endpoint).unwrap();
+
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 #[test]
 fn bootstrap_rejects_pre_v2_endpoint_files() {
     // Locks in the v1 -> v2 protocol bump (PR #2299): an endpoint
@@ -824,7 +858,7 @@ fn daemon_frame_status_carries_uptime_and_channel_count() {
         uptime_seconds: 42,
         broadcast_channels: 3,
         connections: 2,
-        issue_monitor: None,
+        scheduler: None,
     });
     let json_value = serde_json::to_value(&frame).unwrap();
     assert_eq!(json_value["type"], "status");
@@ -854,7 +888,7 @@ fn daemon_status_connections_field_defaults_to_zero_when_missing() {
     match frame {
         DaemonFrame::Status(status) => {
             assert_eq!(status.connections, 0);
-            assert!(status.issue_monitor.is_none());
+            assert!(status.scheduler.is_none());
         }
         other => panic!("expected Status frame, got: {other:?}"),
     }

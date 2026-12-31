@@ -8,6 +8,7 @@ use std::{
 };
 
 fn main() -> ExitCode {
+    gwt::end_on_panic();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
@@ -28,7 +29,7 @@ inspection before another issuance. Explicit serve loads fixed config.json,\n\
 private TLS files and an existing registry, then listens on the configured bind.\n\
 All HTTP requests return 404; registration, signaling and mobile UI are unavailable.\n\
 SIGINT/SIGTERM stop accepting and drain connections without a forced deadline.\n\
-No automatic initialization or permission repair. Windows private storage is unsupported."
+No automatic initialization or permission repair. Windows is unsupported."
         );
         return ExitCode::SUCCESS;
     }

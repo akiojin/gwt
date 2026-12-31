@@ -1,3 +1,4 @@
+import { seedFixturePm } from "./pm-state.cjs";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
@@ -7,6 +8,17 @@ import { mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/p
 import { dirname, isAbsolute, join } from "node:path";
 import type { TestInfo } from "@playwright/test";
 import { startExactRelaunchFixture, writeFixtureNodeCommand, type ExactRelaunchSetup } from "./exact-relaunch";
+
+/** The reporter cuts a text attachment to 300 characters, so a failed test
+ * prints the state its fixture left, whole, in the job log. */
+export async function printFixtureState(info: TestInfo) {
+  if (info.status === info.expectedStatus) return;
+  for (const { name, body, path } of info.attachments) {
+    if (!/^fixture-(?:monitor-state|daemon-stderr|gui-\d+-log)$/.test(name)) continue;
+    const text = body?.toString() ?? (path ? await readFile(path, "utf8").catch(error => String(error)) : "");
+    console.log(`[${info.project.name}] ${name}\n${text.slice(-30_000)}`);
+  }
+}
 
 /** Real monitor, claims, materialization and PTY; GitHub and provider are local recorders. */
 export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
@@ -22,6 +34,7 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
   /** Issue #7451: a second repository and Host under the same HOME. */
   secondProject?: { issueNumbers: number[] };
   prepare?: ExactRelaunchSetup["prepare"];
+  restoreDiagnostics?: ExactRelaunchSetup["restoreDiagnostics"];
 } = {}) {
   const windows = process.platform === "win32";
   const comments: { id: number; body: string; updated_at: string }[] = [];
@@ -161,9 +174,20 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
   let daemon: ChildProcess | undefined;
   let secondDaemon: ChildProcess | undefined;
   let secondProject = "", secondEnv: NodeJS.ProcessEnv = {}, secondKey = "", secondState = "";
+  // This fixture starts its daemons itself, so their stderr reaches no log file.
+  const daemonRecords: { child: ChildProcess; second: boolean; stderr: string }[] = [];
   async function stopDaemon() {
     try { await stopOwnedDaemon(secondDaemon); }
-    finally { await stopOwnedDaemon(daemon); }
+    finally {
+      try { await stopOwnedDaemon(daemon); }
+      finally {
+        const records = daemonRecords.splice(0);
+        if (options.restoreDiagnostics && records.length) await info.attach("fixture-daemon-stderr", {
+          body: JSON.stringify(records.map(({ child, second, stderr }) => ({ project: second ? "second" : "first",
+            pid: child.pid, exit_code: child.exitCode, signal: child.signalCode, stderr })), null, 2),
+          contentType: "application/json" });
+      }
+    }
   }
   async function stopOwnedDaemon(daemon: ChildProcess | undefined) {
     if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
@@ -179,31 +203,33 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
   async function startDaemon(project: string, env: NodeJS.ProcessEnv, second = false) {
     const daemon = spawn(checkoutGwtd, [], { cwd: project, env, windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
     if (second) secondDaemon = daemon; else assignDaemon(daemon);
-    let daemonErrors = "";
-    daemon.stderr?.on("data", chunk => { daemonErrors += chunk; });
+    const record = { child: daemon, second, stderr: "" };
+    daemonRecords.push(record);
+    daemon.stderr?.on("data", chunk => { record.stderr += chunk; });
     daemon.stdin?.end(JSON.stringify({ schema_version: 1, operation: "daemon.start", params: {} }) + "\n");
     const until = Date.now() + 30_000;
     while (Date.now() < until) {
-      if (daemon.exitCode !== null || daemon.signalCode !== null) throw new Error(`Fixture daemon exited: ${daemonErrors}`);
+      if (daemon.exitCode !== null || daemon.signalCode !== null) throw new Error(`Fixture daemon exited: ${record.stderr}`);
       const status = spawnSync(checkoutGwtd, [], { cwd: project, env, encoding: "utf8", timeout: 5_000, windowsHide: true,
         input: JSON.stringify({ schema_version: 1, operation: "daemon.status", params: {} }) });
       if (status.status === 0 && status.stdout.includes(String(daemon.pid))) return;
       await delay(100);
     }
-    throw new Error(`Fixture daemon readiness timed out: ${daemonErrors}`);
+    throw new Error(`Fixture daemon readiness timed out: ${record.stderr}`);
   }
   function assignDaemon(started: ChildProcess) { daemon = started; }
   let fixture;
   try {
     fixture = await startExactRelaunchFixture(info, {
       page: options.page,
+      restoreDiagnostics: options.restoreDiagnostics,
       terminalConvergence: options.terminalConvergence,
       freshNativeIds: !!options.switching || !!options.terminalConvergence,
       switching: options.switching ? { sourceIssueNumber: issue.number,
         positive: !!options.positive, resumeCondition: options.switchResumeCondition } : undefined,
       monitorPreferences: {
         enabled: true, autonomous_mode: options.autonomousMode ?? false, auto_close_merged_issues: false,
-        auto_apply_updates: false, terminal_queue_auto_refill: false,
+        auto_apply_updates: false,
         launch_profile: { agent_id: "codex", version: "installed", runtime_target: "Host", skip_permissions: true },
         ...options.monitorPreferences,
       },
@@ -213,9 +239,7 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
         projectState = preferences;
         projectLogs = join(preferences, "..", "logs");
         if (options.switchResumeCondition) {
-          await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: {
-            auto_start: false, launch_profile: { agent_id: "codex" },
-          } }));
+          seedFixturePm(preferences, { launch_profile: { agent_id: "codex" } });
         }
         if (options.secondProject) {
           // The second Host reads the same HOME; only its project root differs.
@@ -228,7 +252,7 @@ export async function startIssueQueueLaunchFixture(info: TestInfo, options: {
             throw new Error(`Second project needs its own project store: ${status.stdout} ${status.stderr}`);
           secondState = join(home, ".gwt", "projects", secondKey, "project-state");
           await mkdir(secondState, { recursive: true });
-          await writeFile(join(secondState, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+          seedFixturePm(secondState);
           await writeFile(join(secondState, "issue-monitor.json"),
             await readFile(join(preferences, "issue-monitor.json")));
           await writeFile(join(home, ".gwt/session.json"), JSON.stringify({ tabs: [
@@ -319,7 +343,23 @@ ${options.targetRefreshGate ? `
 ${options.targetRefreshGate ? `if(held)fs.writeFileSync(gate+'.returned','');` : ""}
   process.exit(0);
 }
-if(a[0]==='api'&&a[1]==='graphql'){console.log(JSON.stringify({data:{repository:{issue:{timelineItems:{nodes:[],pageInfo:{hasNextPage:false,endCursor:null}}}}}}));process.exit(0);}
+if(a[0]==='api'&&a[1]==='graphql'){
+  // The working-set reader needs an explicit empty timeline per requested Issue.
+  // An omitted alias means that GitHub did not answer for that Issue.
+  const timeline={timelineItems:{nodes:[],pageInfo:{hasNextPage:false,endCursor:null}}};
+  const repository={};
+  for(const issue of issues){
+    const alias='i'+issue.number;
+    if(text.includes(alias+': issue(number: '+issue.number+')'))repository[alias]=timeline;
+  }
+  if(!Object.keys(repository).length)repository.issue=timeline;
+  console.log(JSON.stringify({data:{repository}}));
+  process.exit(0);
+}
+if(a[0]==='api'&&issues.some(issue=>a.includes('repos/fixture/'+issue.repo+'/branches/main/protection'))){
+  console.log(JSON.stringify({required_status_checks:{contexts:['fixture-check']},allow_force_pushes:{enabled:false}}));
+  process.exit(0);
+}
 if(a[0]==='pr'&&a[1]==='list'){console.log('[]');process.exit(0);}
 console.error('Unimplemented fixture gh: '+text);process.exit(64);
 `;
@@ -444,6 +484,26 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
     if (timedOut || !stdout.trim()) throw new Error(`Fixture ${operation} returned no envelope: ${stderr}`);
     return JSON.parse(stdout);
   }
+  /** Issue #7662: why a queued Issue did not launch, for `printFixtureState`. */
+  async function attachMonitorState() {
+    const lines: string[] = [];
+    try {
+      const { output } = await Promise.race([operationAsync("issue.monitor.status"),
+        delay(10_000).then(() => { throw new Error("no answer in 10 s"); })]);
+      const status = typeof output === "string" ? JSON.parse(output) : output;
+      lines.push(JSON.stringify({ ...status, inbox: status.inbox?.map(({ issue_number, state, exclusion_reason,
+        retry_not_before, error_message }: any) => ({ issue_number, state, exclusion_reason, retry_not_before, error_message })) }).slice(0, 6_000));
+    } catch (error) { lines.push(`issue.monitor.status failed: ${error}`); }
+    const launches: string[] = [], events: string[] = [];
+    for await (const row of logRows()) {
+      const text = JSON.stringify(row);
+      if (/gwt\.launch/.test(text)) launches.push(text.slice(0, 400));
+      else if (/"level":"(?:WARN|ERROR)"|Issues (?:control|scan|admission)|scan/i.test(text)) events.push(text.slice(0, 400));
+    }
+    // Scans go on while a launch hangs, and must not push its phases out.
+    lines.push(...[...launches.sort().slice(-60), ...events.sort().slice(-60)].sort());
+    await info.attach("fixture-monitor-state", { body: lines.join("\n"), contentType: "text/plain" });
+  }
   async function closeIssue() {
     if (!options.terminalConvergence) throw new Error("Closing requires the isolated terminal fixture");
     // The loopback HTTP server runs on this worker. A synchronous child would
@@ -487,6 +547,36 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
     }
     return null;
   }
+  // Issue #8526: nothing starts until someone assigns a member. These fixtures
+  // have no Project Manager, so this person takes every recommendation. A
+  // refused revision means that the queue moved; the next round reads it again.
+  let assigning = true;
+  const settledPreferences = new Map<string, string>();
+  async function assignWaitingIssues(projectRoot: string, preferences: string) {
+    const bytes = await readFile(preferences, "utf8").catch(() => "");
+    const queues = bytes ? Object.values(JSON.parse(bytes).terminal_queues ?? {}) as { entries: unknown[] }[] : [];
+    if (!queues.some(queue => queue.entries.length) || settledPreferences.get(projectRoot) === bytes) return;
+    const reply = await operationAsync("issue.monitor.schedule.read", {}, projectRoot);
+    if (!reply.ok) return;
+    const schedule = typeof reply.output === "string" ? JSON.parse(reply.output) : reply.output;
+    const wait = (schedule.unassigned ?? []).find((row: any) => row.recommended_member_id);
+    if (!wait) { settledPreferences.set(projectRoot, bytes); return; }
+    await operationAsync("issue.monitor.schedule.assign", {
+      issue_number: wait.issue_number, agent_member_id: wait.recommended_member_id,
+      expected_roster_revision: schedule.roster_revision, expected_queue_revision: schedule.queue_revision,
+      expected_schedule_revision: schedule.schedule_revision,
+    }, projectRoot);
+  }
+  const assigner = (async () => {
+    while (assigning) {
+      if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
+        for (const [root, state] of [[active.project, projectState], [secondProject, secondState]]) {
+          if (root) await assignWaitingIssues(root, join(state, "issue-monitor.json")).catch(() => {});
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  })();
   return { ...active, get url() { return active.url; }, get ownedPid() { return active.ownedPid; },
     targetRefreshGate: {
       arm: () => writeFile(join(active.home, "target-refresh.armed"), "", { flag: "wx" }),
@@ -530,7 +620,7 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
     async switchCwdCensus() {
       const observations = [];
       for await (const row of logRows()) {
-        if (row.target === "gwt::issue_monitor::switch_checkpoint::macos" && row.fields?.message === "Switch cwd census") {
+        if (row.target === "gwt::scheduler::switch_checkpoint::macos" && row.fields?.message === "Switch cwd census") {
           observations.push({ timestamp: row.timestamp, ...row.fields });
         }
       }
@@ -593,6 +683,9 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
       return active.restart();
     },
     async stop() {
+      assigning = false;
+      await assigner;
+      await attachMonitorState().catch(error => console.warn(`fixture monitor state: ${error}`));
       try {
         if (options.targetRefreshGate) await writeFile(join(active.home, "target-refresh.release"), "");
       } finally {

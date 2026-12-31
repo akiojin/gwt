@@ -21,12 +21,12 @@ use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command as TokioCommand;
 
+use super::command::{next_spawn_id, push_end, push_start};
 use super::hub::ProcessConsoleHub;
 use super::kind::ProcessKind;
 use super::line::{ProcessLine, ProcessStream};
@@ -74,8 +74,6 @@ impl std::error::Error for ProcessDeadlineExpired {}
 thread_local! {
     static TEST_POST_REAP_DELAY_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
-
-static SPAWN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(any(test, feature = "test-support"))]
 type SpawnReadyHook = (ReadyBudget, Box<dyn FnOnce() + Send>);
@@ -149,6 +147,8 @@ pub struct SpawnOptions {
     pub label: String,
     /// Stable internal caller label for GitHub budget attribution.
     pub github_caller: Option<String>,
+    /// The repository a GitHub call is for, when its arguments do not say.
+    pub github_repository: Option<String>,
     /// Working directory passed to the child.
     pub current_dir: Option<PathBuf>,
     /// Extra env entries to set / override.
@@ -166,13 +166,17 @@ pub struct SpawnOptions {
     pub forward_output: bool,
     /// Whether a descendant may leave the deadline-bounded process tree.
     pub allow_resident_descendant: bool,
+    /// A file the child reads as its standard input, which is empty without
+    /// one. For text that is too long for an argument.
+    pub stdin_file: Option<PathBuf>,
 }
 
 impl SpawnOptions {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            label: label.into(),
+            label: super::redact_line(&label.into()),
             github_caller: None,
+            github_repository: None,
             current_dir: None,
             envs: Vec::new(),
             remove_env: Vec::new(),
@@ -181,11 +185,17 @@ impl SpawnOptions {
             capture_stderr: true,
             forward_output: true,
             allow_resident_descendant: false,
+            stdin_file: None,
         }
     }
 
     pub fn github_caller(mut self, caller: impl Into<String>) -> Self {
         self.github_caller = Some(caller.into());
+        self
+    }
+
+    pub fn github_repository(mut self, repository: impl Into<String>) -> Self {
+        self.github_repository = Some(repository.into());
         self
     }
 
@@ -237,6 +247,11 @@ impl SpawnOptions {
 
     pub fn inherit_env(mut self, inherit: bool) -> Self {
         self.inherit_env = inherit;
+        self
+    }
+
+    pub fn stdin_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.stdin_file = Some(path.into());
         self
     }
 
@@ -368,6 +383,7 @@ fn block_on_spawn(
     let span = tracing::Span::current();
     let dispatch = tracing::dispatcher::get_default(Clone::clone);
     let env_overrides = crate::env::overrides();
+    let console_scope = super::ProcessConsoleScope::current();
     #[cfg(any(test, feature = "test-support"))]
     let mut ready = TEST_SPAWN_READY.with(|slot| slot.borrow_mut().take());
     #[cfg(test)]
@@ -381,6 +397,7 @@ fn block_on_spawn(
                     let _deadline =
                         deadline.map(crate::operation_deadline::ScopedOperationDeadline::enter);
                     let _env_overrides = env_overrides.install();
+                    let _console_scope = super::ProcessConsoleScope::enter(console_scope);
                     #[cfg(any(test, feature = "test-support"))]
                     TEST_SPAWN_READY.with(|slot| *slot.borrow_mut() = ready.take());
                     #[cfg(test)]
@@ -436,12 +453,52 @@ pub async fn spawn_logged_with_deadline(
     spawn_logged_inner(hub, kind, program, args, options, Some(deadline), true).await
 }
 
+/// Give `gh` the token of the account this process writes with, when that is
+/// not the person's (github-identity-separation FR-010, FR-013).
+async fn use_github_identity(
+    options: &mut SpawnOptions,
+    args: &[impl AsRef<std::ffi::OsStr>],
+    deadline: Option<Instant>,
+) -> std::io::Result<()> {
+    let Some(identity) = crate::github_identity::current() else {
+        return Ok(());
+    };
+    let mut call = crate::github_identity::GitHubCall::new(&gh_arg_strings(args));
+    if let Some(repository) = &options.github_repository {
+        call.repository = Some(repository.clone());
+    }
+    if call.reads_as_owner {
+        return Ok(());
+    }
+    // Getting a token can ask the credential store and GitHub.
+    let asked = tokio::task::spawn_blocking(move || identity.credential(&call));
+    let answer = match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline.into(), asked)
+            .await
+            .map_err(|_| deadline_error(ProcessDeadlineExpired::default()))?,
+        None => asked.await,
+    }
+    .map_err(std::io::Error::other)?
+    .map_err(std::io::Error::other)?;
+    if let Some(credential) = answer {
+        let [first, rest @ ..] = crate::github_identity::TOKEN_VARIABLES;
+        options.envs.retain(|(name, _)| {
+            !crate::github_identity::TOKEN_VARIABLES
+                .iter()
+                .any(|own| name == own)
+        });
+        options.envs.push((first.into(), credential.token.into()));
+        options.remove_env.extend(rest.map(OsString::from));
+    }
+    Ok(())
+}
+
 async fn spawn_logged_inner(
     hub: &ProcessConsoleHub,
     kind: ProcessKind,
     program: impl Into<OsString>,
     args: &[impl AsRef<std::ffi::OsStr>],
-    options: SpawnOptions,
+    mut options: SpawnOptions,
     deadline: Option<Instant>,
     manage_gh_quota: bool,
 ) -> std::io::Result<SpawnOutput> {
@@ -479,6 +536,9 @@ async fn spawn_logged_inner(
             return Err(std::io::Error::other(detail));
         }
     }
+    if matches!(kind, ProcessKind::Gh) {
+        use_github_identity(&mut options, args, deadline).await?;
+    }
     // Issue #3604 AC-3: an exhausted GitHub budget refuses the call here, so a
     // rate-limited window stops producing spawns, log noise, and generic
     // "network error" reports until its measured reset passes. Issue #3928
@@ -512,10 +572,10 @@ async fn spawn_logged_inner(
             Some(caller) => crate::github_budget::spawn_source_for_caller(args, caller),
             None => crate::github_budget::spawn_source(args),
         };
-        ledger.record_spawn_from(crate::github_quota::classify_gh_args(args), &source, now);
+        ledger.record_gh_spawn(args, &source, now);
     }
     let program = program.into();
-    let spawn_id = SPAWN_ID.fetch_add(1, Ordering::Relaxed);
+    let spawn_id = next_spawn_id();
     let started_at = Instant::now();
     if matches!(kind, ProcessKind::Git) {
         // Issue #3629 AC-7: feed the per-thread git spawn counter so "must
@@ -530,7 +590,7 @@ async fn spawn_logged_inner(
     // `spawn_id` marker. The synthetic line uses the kind's hub so a
     // gh / docker / runner spawn lands under the right tab.
     if options.forward_output {
-        push_command_banner_to_hub(
+        push_start(
             hub,
             kind,
             spawn_id,
@@ -551,10 +611,20 @@ async fn spawn_logged_inner(
     for key in &options.remove_env {
         request = request.env_remove(key);
     }
-    let mut command = match crate::process::resolved_tokio_command(request) {
-        Ok(command) => command,
+    let stdin = options
+        .stdin_file
+        .as_ref()
+        .map_or(Ok(Stdio::null()), |path| {
+            std::fs::File::open(path).map(Stdio::from)
+        });
+    let resolved = stdin.and_then(|stdin| {
+        crate::process::resolved_tokio_command(request)
+            .map(|command| (command, stdin))
+            .map_err(process_resolution_io_error)
+    });
+    let (mut command, stdin) = match resolved {
+        Ok(resolved) => resolved,
         Err(error) => {
-            let error = process_resolution_io_error(error);
             finish_failed_launch(
                 hub,
                 kind,
@@ -567,7 +637,7 @@ async fn spawn_logged_inner(
             return Err(error);
         }
     };
-    command.stdin(Stdio::null());
+    command.stdin(stdin);
     command.stdout(if options.capture_stdout {
         Stdio::piped()
     } else {
@@ -727,7 +797,7 @@ async fn spawn_logged_inner(
         }
         let duration_ms = started_at.elapsed().as_millis() as u64;
         if options.forward_output {
-            push_command_summary_to_hub(hub, kind, spawn_id, &options.label, None, duration_ms);
+            push_end(hub, kind, spawn_id, &options.label, None, duration_ms);
         }
         trace_process_end(
             kind,
@@ -788,7 +858,7 @@ async fn spawn_logged_inner(
     let exit_code = status.code();
 
     if options.forward_output {
-        push_command_summary_to_hub(hub, kind, spawn_id, &options.label, exit_code, duration_ms);
+        push_end(hub, kind, spawn_id, &options.label, exit_code, duration_ms);
     }
     trace_process_end(
         kind,
@@ -870,6 +940,7 @@ async fn reconcile_github_quota(
     use crate::github_quota::{self, GitHubQuota};
 
     let quota = github_quota::classify_gh_args(args);
+    settle_sign_in(options, quota, success, &stderr);
     if quota == GitHubQuota::Free {
         return stderr;
     }
@@ -895,6 +966,31 @@ async fn reconcile_github_quota(
     let annotated = github_quota::annotate_rate_limited_stderr(&block, &stderr, now);
     github_quota::global().record_exhaustion(block);
     annotated
+}
+
+/// Remember what this call showed about the person's own sign-in. A call with
+/// another token, a GitHub App's or the environment's, shows nothing.
+fn settle_sign_in(
+    options: &SpawnOptions,
+    quota: crate::github_quota::GitHubQuota,
+    success: bool,
+    stderr: &str,
+) {
+    use crate::{github_budget::BudgetLedger, github_identity::TOKEN_VARIABLES, github_sign_in};
+
+    let given = options
+        .envs
+        .iter()
+        .any(|(name, _)| TOKEN_VARIABLES.iter().any(|own| name == own));
+    if given || github_sign_in::environment_has_token() {
+        return;
+    }
+    if !success {
+        github_sign_in::refused(&BudgetLedger::global(), stderr);
+    } else if quota != crate::github_quota::GitHubQuota::Free {
+        // `gh` answers some calls without asking GitHub.
+        github_sign_in::accepted(&BudgetLedger::global());
+    }
 }
 
 async fn probe_rate_limit(
@@ -1020,45 +1116,6 @@ fn trace_cleanup_grace_exceeded(spawn_id: u64, forward_output: bool) {
     }
 }
 
-fn push_command_banner_to_hub(
-    hub: &ProcessConsoleHub,
-    kind: ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    current_dir: Option<&std::path::Path>,
-) {
-    let banner = match current_dir {
-        Some(dir) => format!("$ {label} (cwd={})", dir.display()),
-        None => format!("$ {label}"),
-    };
-    hub.push(ProcessLine::new(
-        kind,
-        spawn_id,
-        ProcessStream::Stdout,
-        banner,
-    ));
-}
-
-fn push_command_summary_to_hub(
-    hub: &ProcessConsoleHub,
-    kind: ProcessKind,
-    spawn_id: u64,
-    label: &str,
-    exit_code: Option<i32>,
-    duration_ms: u64,
-) {
-    if kind == ProcessKind::Git {
-        crate::process::notify_git_command_finished(label, duration_ms);
-    }
-    let exit = exit_code.map_or_else(|| "?".to_string(), |code| code.to_string());
-    hub.push(ProcessLine::new(
-        kind,
-        spawn_id,
-        ProcessStream::Stdout,
-        format!("→ exit={exit} ({duration_ms}ms)"),
-    ));
-}
-
 fn finish_failed_launch(
     hub: &ProcessConsoleHub,
     kind: ProcessKind,
@@ -1076,7 +1133,7 @@ fn finish_failed_launch(
             ProcessStream::Stderr,
             redact::redact_line(&format!("process launch failed: {error}")),
         ));
-        push_command_summary_to_hub(hub, kind, spawn_id, label, None, duration_ms);
+        push_end(hub, kind, spawn_id, label, None, duration_ms);
         tracing::info!(
             target: SUMMARY_TARGET,
             kind = kind.as_str(),
@@ -1460,9 +1517,8 @@ where
             // text. The caller-facing `buf` keeps the raw bytes so
             // `gh auth token` and other secret-handling helpers still
             // receive the original value.
-            let stripped = super::strip_ansi::strip_ansi(piece);
-            let redacted = redact::redact_line(&stripped);
-            hub.push(ProcessLine::new(kind, spawn_id, stream, redacted));
+            let text = redact::console_text(piece);
+            hub.push(ProcessLine::new(kind, spawn_id, stream, text));
             total_lines += 1;
         }
     }
@@ -1561,7 +1617,7 @@ mod tests {
     }
 
     #[test]
-    fn git_completion_observer_covers_both_summary_paths_only_for_git() {
+    fn git_completion_observer_hears_only_of_git() {
         thread_local! {
             static OBSERVED: std::cell::RefCell<Vec<(String, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
         }
@@ -1571,30 +1627,10 @@ mod tests {
         crate::process::set_git_command_observer(observe);
         std::thread::spawn(|| {
             let hub = ProcessConsoleHub::new();
-            crate::process::push_command_summary_to_hub(
-                ProcessKind::Git,
-                1,
-                "git rev-parse --git-common-dir",
-                Some(0),
-                120,
-            );
-            push_command_summary_to_hub(&hub, ProcessKind::Git, 2, "git status", Some(0), 340);
-            crate::process::push_command_summary_to_hub(
-                ProcessKind::Docker,
-                3,
-                "docker ps",
-                Some(0),
-                500,
-            );
-            push_command_summary_to_hub(&hub, ProcessKind::Docker, 4, "docker ps", Some(0), 500);
+            push_end(&hub, ProcessKind::Git, 1, "git status", Some(0), 340);
+            push_end(&hub, ProcessKind::Docker, 2, "docker ps", Some(0), 500);
             OBSERVED.with(|observed| {
-                assert_eq!(
-                    *observed.borrow(),
-                    vec![
-                        ("git rev-parse --git-common-dir".to_string(), 120),
-                        ("git status".to_string(), 340)
-                    ]
-                )
+                assert_eq!(*observed.borrow(), vec![("git status".to_string(), 340)])
             });
         })
         .join()
@@ -1603,6 +1639,8 @@ mod tests {
 
     use std::ffi::OsString;
     use std::io::Write;
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -1718,6 +1756,42 @@ mod tests {
         fn make_writer(&'writer self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    /// Every place a command is shown in: the log and the Console.
+    #[test]
+    fn a_command_is_shown_without_the_secrets_in_it() {
+        let secret = "not-a-real-one";
+        let url = format!("https://name:{secret}@host.invalid/owner/repo.git");
+        let trace = CapturedTrace::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(trace.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // `check-ref-format` reads no repository and contacts nobody.
+            let args = ["check-ref-format", url.as_str()];
+            crate::process::run_git_logged(&args, None).unwrap();
+            crate::process::run_git_logged_with_stdin(&args, None, b"").unwrap();
+            spawn_logged_blocking(
+                &crate::process_console::global(),
+                ProcessKind::Git,
+                "git",
+                &args,
+                SpawnOptions::new(format!("git {}", args.join(" "))),
+            )
+            .unwrap();
+        });
+        let mut shown = trace.contents();
+        // Another test's subscriber can switch single events off, so the number
+        // of them is not fixed; none may show the secret.
+        assert!(shown.contains("check-ref-format"), "{shown}");
+        for line in crate::process_console::global().snapshot_kind(ProcessKind::Git) {
+            shown.push_str(&line.message);
+        }
+        assert!(!shown.contains(secret), "{shown}");
+        assert!(shown.contains("host.invalid/owner/repo.git"), "{shown}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -2366,6 +2440,27 @@ mod tests {
     }
 
     #[test]
+    fn a_child_reads_the_file_it_is_given_as_its_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.txt");
+        std::fs::write(&path, "one long text\n").unwrap();
+        let run = |options: SpawnOptions| {
+            spawn_logged_blocking(
+                &ProcessConsoleHub::new(),
+                ProcessKind::Git,
+                "git",
+                &["stripspace"],
+                options.forward_output(false),
+            )
+        };
+        let given = run(SpawnOptions::new("git stripspace").stdin_file(&path)).unwrap();
+        assert_eq!(given.stdout.trim(), "one long text");
+        assert_eq!(run(SpawnOptions::new("git stripspace")).unwrap().stdout, "");
+        let missing = SpawnOptions::new("git stripspace").stdin_file(dir.path().join("none"));
+        assert!(run(missing).is_err());
+    }
+
+    #[test]
     fn spawn_logged_blocking_stops_finite_sleep_at_scoped_deadline() {
         let (program, args) = if cfg!(windows) {
             (
@@ -2398,6 +2493,31 @@ mod tests {
             started.elapsed() < FINITE_SLEEP_TERMINATION_BOUND,
             "finite sleep outlived the scoped deadline: {:?}",
             started.elapsed()
+        );
+    }
+
+    /// github-api-budget FR-012: `gh` refusing the person's sign-in is
+    /// remembered; refusing another token says nothing about the person.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gh_refusing_the_persons_sign_in_is_remembered() {
+        use crate::github_sign_in::{problem, SignInProblem};
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        let _no_token = crate::github_identity::TOKEN_VARIABLES
+            .map(crate::test_support::ScopedEnvOverride::unset);
+        let refused = |options: SpawnOptions| async {
+            let args = ["-c", "echo 'HTTP 401: Bad credentials' >&2; exit 1"];
+            let hub = ProcessConsoleHub::new();
+            let output = spawn_logged(&hub, ProcessKind::Gh, "sh", &args, options).await;
+            assert!(!output.expect("sh runs").success());
+            problem(&crate::github_budget::BudgetLedger::global())
+        };
+        let app = SpawnOptions::new("test app token").env("GH_TOKEN", "ghs_app");
+        assert_eq!(refused(app).await, None);
+        assert_eq!(
+            refused(SpawnOptions::new("test sign-in")).await,
+            Some(SignInProblem::SignedOut)
         );
     }
 

@@ -19,13 +19,15 @@ use std::{
 };
 
 use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
-use notify::{Config, Error, Event, EventHandler, EventKind, RecursiveMode, Result, WatcherKind};
+use notify::{
+    event::Flag, Config, Error, Event, EventHandler, EventKind, RecursiveMode, Result, WatcherKind,
+};
 use objc2_core_foundation::{CFArray, CFString};
 use objc2_core_services::{
     kFSEventStreamCreateFlagFileEvents, kFSEventStreamCreateFlagNoDefer,
-    kFSEventStreamEventIdSinceNow, ConstFSEventStreamRef, FSEventStreamContext,
-    FSEventStreamCreate, FSEventStreamEventFlags, FSEventStreamEventId, FSEventStreamInvalidate,
-    FSEventStreamRef, FSEventStreamRelease, FSEventStreamSetDispatchQueue,
+    kFSEventStreamEventFlagMustScanSubDirs, kFSEventStreamEventIdSinceNow, ConstFSEventStreamRef,
+    FSEventStreamContext, FSEventStreamCreate, FSEventStreamEventFlags, FSEventStreamEventId,
+    FSEventStreamInvalidate, FSEventStreamRef, FSEventStreamRelease, FSEventStreamSetDispatchQueue,
     FSEventStreamSetExclusionPaths, FSEventStreamStart, FSEventStreamStop,
 };
 
@@ -224,7 +226,7 @@ unsafe extern "C-unwind" fn callback(
     info: *mut c_void,
     count: usize,
     paths: NonNull<c_void>,
-    _flags: NonNull<FSEventStreamEventFlags>,
+    flags: NonNull<FSEventStreamEventFlags>,
     _ids: NonNull<FSEventStreamEventId>,
 ) {
     // Rust unwinding must never cross the native callback boundary.
@@ -232,19 +234,60 @@ unsafe extern "C-unwind" fn callback(
         if count == 0 {
             return;
         }
-        // SAFETY: FSEvents supplies count valid C strings for this callback's
-        // lifetime, and info points to our Box retained until stream Release.
+        // SAFETY: FSEvents supplies count valid C strings and flags for this
+        // callback's lifetime, and info points to our Box retained until stream Release.
         let context = unsafe { &*info.cast::<CallbackContext>() };
         let paths =
             unsafe { std::slice::from_raw_parts(paths.as_ptr().cast::<*const c_char>(), count) };
+        let flags = unsafe { std::slice::from_raw_parts(flags.as_ptr(), count) };
         let mut handler = context
             .handler
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        for &path in paths {
+        for (&path, &flags) in paths.iter().zip(flags) {
             let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
             let path = PathBuf::from(OsStr::from_bytes(bytes));
-            handler.handle_event(Ok(Event::new(EventKind::Any).add_path(path)));
+            let event = if flags & kFSEventStreamEventFlagMustScanSubDirs != 0 {
+                Event::new(EventKind::Other).set_flag(Flag::Rescan)
+            } else {
+                Event::new(EventKind::Any)
+            };
+            handler.handle_event(Ok(event.add_path(path)));
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_native_events_are_reported_as_a_rescan() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handler: Box<dyn EventHandler> = Box::new(move |event: Result<Event>| {
+            tx.send(event.unwrap()).unwrap();
+        });
+        let mut context = CallbackContext {
+            handler: Arc::new(Mutex::new(handler)),
+        };
+        let mut paths = [c"/repo/changed.rs".as_ptr(), c"/repo".as_ptr()];
+        let mut flags = [0, kFSEventStreamEventFlagMustScanSubDirs];
+        let mut ids = [1, 2];
+        // SAFETY: the callback ignores the stream; every array holds `count`
+        // entries and outlives this synchronous call.
+        unsafe {
+            callback(
+                std::ptr::null(),
+                (&mut context as *mut CallbackContext).cast(),
+                2,
+                NonNull::new(paths.as_mut_ptr()).unwrap().cast(),
+                NonNull::new(flags.as_mut_ptr()).unwrap(),
+                NonNull::new(ids.as_mut_ptr()).unwrap(),
+            );
+        }
+        let events: Vec<Event> = rx.try_iter().collect();
+        assert_eq!(events.len(), 2);
+        assert!(!events[0].need_rescan(), "an ordinary change stays a path");
+        assert!(events[1].need_rescan(), "MustScanSubDirs means lost events");
+    }
 }

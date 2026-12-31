@@ -2,7 +2,7 @@
 id: hook-forward-bridge
 title: Hook Forward Bridge — CLI hook relay・session mapping・runtime event 変換
 area: core
-version: 2
+version: 5
 revision: 1
 status: current
 depends_on:
@@ -80,11 +80,14 @@ Acceptance Scenarios:
 - **FR-003**: managed hook registration table は `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop` に対する `hook forward` row を owner contract として定義し、`settings_local::managed_hooks` と同一 change set で更新されなければならない。
 - **FR-004**: forward payload は少なくとも hook event 名、session ID、発生時刻、source runtime、元の hook input から UI 判断に必要な情報を保持し、backend はその payload を internal backend event に正規化する。
 - **FR-005**: backend endpoint は loopback listener 上で bearer token を検証し、受理した forward payload を既存 `/ws` fan-out 経路へ橋渡しする。forward のためだけに第二の browser transport を導入してはならない。
-- **FR-006**: delivery failure、timeout、connection refusal、4xx/5xx、payload validation error は fail-open とし、hook process は exit 0 を返す。retry は行わず、診断情報はローカルログへ出す。
+- **FR-006**: delivery failure、timeout、connection refusal、4xx/5xx、payload validation error は fail-open とし、hook process は exit 0 を返す。retry は行わず、診断情報はローカルログへ出す。（一部置き換え、2026-12-25 に明記：「retry は行わず」は、セッションの開始のときの送信には当てはまらない。後継は FR-011。失敗しても hook process を失敗させないことは有効。削除せず明記して残す）
 - **FR-007**: managed command 検出と migration gate は新しい `hook forward` command 形状を gwt-managed と認識し、再生成時に duplicate entry や stale entry を残してはならない。
 - **FR-008**: README と operator-facing docs では、forward bridge が gwt-launched GUI session でのみ自動有効化されること、非 gwt session では no-op のままであることを明記しなければならない。
 - **FR-009**: `gwt hook forward` の daemon lifecycle、runtime owner、single live source への統合は `SPEC-2077` の owner boundary に従わなければならない。
 - **FR-010**: 本 SPEC は forward payload shape、registration table、fail-open transport 契約に集中し、bundle update や daemon bootstrap を own してはならない。
+- **FR-011**: 1 回の送信の待ちは 500 ミリ秒までとする。セッションの開始のときの送信に限り、失敗したら短い間隔で送り直し、送り直しを含めて全体で 1 秒までとする。プロンプトの送信のときのフックでは、全体の時間の上限の中で 25 ミリ秒までとする。時間が過ぎたら諦め、フックは成功として終わる。（現行の実装の動作。`crates/gwt/src/daemon_runtime.rs`、Issue #4740・#5542）
+- **FR-012**: フックは、会話の状態（動いている、手が空いた）を送る前に、届けたい最新の1つを、その会話の記録に書く。届いたら消し、届かなかった物は残す。プロジェクトの実行の持ち主（gwtd）は、「動いている」と見せている担当のフックが10秒静かなたびに、この記録を見る。届いていない状態があれば、届いたのと同じに扱い、記録から消し、拾ったことをログに書く。ただし、拾った状態が「動いている」なら、扱わずに消す。もうそう見せていて、扱い直すと、その後に画面から見つけた許可待ちやサインイン切れが見えなくなるため。フックが送っている間は触らない。届いていない状態が無ければ、見せている状態は変えない（長い道具や長い考えの途中かもしれない）。
+- **FR-013**: エラーで終わったターンの知らせ（`StopFailure`）も、FR-012 と同じ記録に、状態とは別に残す。届いたら消す。その後に同じ会話のほかのフックが来たら、担当はまた動いているので、届いていなくても消す（担当の横で動くコマンドの知らせは、動いた印としない）。残っていれば、持ち主が FR-012 と同じ時に見て、残っている状態の後に1回だけ扱う。持ち主は、もう聞いた同じ知らせと、その後に担当が動いたと聞いている古い知らせを扱わない。契約の上限かどうかの決め方は変えない（specs/usage/provider-usage-and-rate-limits.md FR-054）。
 
 ## 受け入れ基準
 
@@ -93,10 +96,13 @@ Acceptance Scenarios:
 - **AC-003**: Claude/Codex hook config の再生成は `hook forward` entry を重複なく維持し、managed migration と registration table が一致する（検証方法：原典 SC-003）。
 - **AC-004**: SPEC-1942 の Hook Registration Table は、この follow-up 実装で `hook forward` row を追加する owner SPEC 参照先として置き換えられる（検証方法：原典 SC-004）。
 - **AC-005**: `SPEC-2022` と `SPEC-2077` の責務分界が artifact 上で明示され、forward bridge の runtime owner が曖昧でない（検証方法：原典 SC-005）。
+- **AC-006**: 受け手が応答しないとき、セッションの開始の送信は 1 秒以内に、ほかの送信は 500 ミリ秒以内に諦め、フックは成功として終わる（検証方法：自動テスト。FR-011）。
+- **AC-007**: ターンの終わりを知らせるフックがどれも届かなくても、担当はいつまでも「動いている」に見えない。全体の PM のターンの終わりが届かなかった時も、各プロジェクトの答えが全体の PM に渡り、Home の会話に出る。（検証方法：自動テストと、通しの試験。FR-012）
+- **AC-008**: エラーで終わったターンの知らせが届かなくても、「動いている」と見せていた担当は、その理由とともに待機中になる。同じ知らせが2回着いても、待っている1回の続けは伸びず、増えない。担当がまた動いた後に古い知らせが着いても、止まったとはしない。（検証方法：自動テスト。FR-013）
 
 ## 非機能要件
 
-- **NF-001**: forward delivery attempt は short-lived hook で扱えるレイテンシに収め、既定 timeout は 100ms 以下を目標とする（原典 NFR-001）。
+- **NF-001**: forward delivery attempt は short-lived hook で扱えるレイテンシに収め、既定 timeout は 100ms 以下を目標とする（原典 NFR-001）。（置き換え、2026-12-25 に明記：100ms の目標は、負荷の高い端末で届くはずの送信を落とすため、FR-011 の値に改めた（Issue #4740・#5542）。短い時間で終える方針は有効。削除せず明記して残す）
 - **NF-002**: forward bridge は loopback-only とし、remote network egress を既定動作に含めてはならない（原典 NFR-002）。
 - **NF-003**: native WebView と browser access は同じ backend event source を共有し、forward bridge の有無で client 間のイベント整合性が分岐してはならない（原典 NFR-003）。
 
@@ -142,3 +148,6 @@ Acceptance Scenarios:
 
 - v1（2026-12-04、#8148）：Issue #2022 から転記。2026-05-10 の completion reconciliation で CLI hook entry・daemon forward・session 解決と破棄・runtime event 変換・GUI 表示・重複排除・通知ファイル補完経路・契約テストが検証済み。2026-04-20 の runtime 分割（#2077）で FR-009 / FR-010 の実装責務が移管された旨を注記した。
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #2022 の本文。設計は plan のコメント 4414022962 と data-model のコメント 4414023082）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-010、AC-001〜AC-005、NF-001〜NF-003 の全件と、目的と対象範囲・対象外・用語・振る舞い・依存仕様・設計）。
+- v3 r1（2026-12-25、#8149）：意味変更。送信の待ちと送り直しの値を現行の実装に合わせ、FR-011・AC-006 を足した。FR-006・NF-001 に置き換えを明記した。
+- v4 r1（2026-12-28）：意味変更。届かなかった状態を、持ち主が記録から拾うことを FR-012 に、AC-007 とともに足した。1回届かないだけで PM がずっと「動いている」に見え、待っている知らせが渡らなくなっていた。
+- v5 r1（2026-12-29）：意味変更。エラーで終わったターンの知らせも記録に残し、届かなければ拾うことを FR-013 に、AC-008 とともに足した。届かないと、止まった理由が分からないまま「動いている」に見えていた。

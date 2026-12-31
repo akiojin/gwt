@@ -24,7 +24,8 @@ delivery gates remain in force; temporary admission or CI waits stay active.
 
 - When establishing scope, stop conditions, and gwtd resolution: [ownership](references/ownership.md).
 - Before lifecycle changes, adoption, repair, or recovery: [lifecycle recovery](references/lifecycle-recovery.md).
-- When choosing and executing the owner mode: [modes](references/modes.md).
+- When choosing and executing the owner mode, including the behavior-preserving
+  branch: [modes](references/modes.md).
 - Before verification, acceptance updates, or a PR handoff: [verification delivery](references/verification-delivery.md).
 - For host admission, retries, and compatibility aliases: [admission](references/admission.md).
 - For the constraint review: [router audit](references/router-audit.md).

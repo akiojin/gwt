@@ -65,6 +65,7 @@ fn semantic_classifier_distinguishes_json_operation_effects() {
     let cases = [
         ("issue.view", json!({}), GovernanceEffect::Observe),
         ("pm.plan.status", json!({}), GovernanceEffect::Observe),
+        ("pm.plan.receipts", json!({}), GovernanceEffect::Observe),
         ("pm.plan.apply", json!({}), GovernanceEffect::Protected),
         (
             "pr.create",
@@ -107,13 +108,8 @@ fn semantic_classifier_distinguishes_json_operation_effects() {
         ),
         (
             "issue.label",
-            json!({"action":"remove","labels":["gwt-spec"]}),
-            GovernanceEffect::Protected,
-        ),
-        (
-            "issue.label",
             json!({"action":"add","labels":["auto-merge"]}),
-            GovernanceEffect::Protected,
+            GovernanceEffect::Reversible,
         ),
         ("issue.label", json!({}), GovernanceEffect::Protected),
         ("execution.continue", json!({}), GovernanceEffect::Protected),
@@ -615,7 +611,7 @@ fn allows_cargo_fmt_without_owner() {
 
 #[test]
 fn allows_git_push_without_owner() {
-    let event = event("Bash", json!({ "command": "git push origin main" }));
+    let event = event("Bash", json!({ "command": "git push origin work/issue-1" }));
     let decision = evaluate(&event, workflow_policy::WorkflowContext::unknown());
     assert!(
         decision.is_none(),
@@ -704,7 +700,7 @@ fn allows_json_envelope_discovery_and_linking_without_owner() {
 fn allows_git_push_in_chained_command() {
     let event = event(
         "Bash",
-        json!({ "command": "cargo fmt && git push origin main" }),
+        json!({ "command": "cargo fmt && git push origin work/issue-1" }),
     );
     let decision = evaluate(&event, workflow_policy::WorkflowContext::unknown());
     assert!(
@@ -1273,7 +1269,7 @@ fn spec_owner_without_plan_or_tasks_implementation_edit_stays_silent() {
 }
 
 /// Issue #4680 (AC-3): the PM registers a new Issue only after it has
-/// established which `gwt-spec` owns the area. #4677 was registered standalone
+/// established which SPEC owns the area. #4677 was registered standalone
 /// while SPEC-1921 owned it, because the contract asked for a keyword search
 /// and a keyword search answers a different question.
 #[test]
@@ -1377,4 +1373,49 @@ fn the_spec_survey_gate_leaves_the_survey_and_other_operations_open() {
             "{operation} must not be gated by the registration survey"
         );
     }
+}
+
+/// The managed Codex hook refuses the direct forms a repository declares, with
+/// no hook of the repository's own (#8670).
+#[test]
+fn codex_tool_calls_follow_the_bans_the_repository_declares() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dunce::canonicalize(dir.path()).unwrap();
+    let repo = home.join("repo");
+    std::fs::create_dir_all(repo.join(".codex")).unwrap();
+    assert!(gwt_core::process::hidden_command("git")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap()
+        .success());
+    let payload = home.join("payload.json");
+    let run = |command: &str| {
+        let call = serde_json::json!({
+            "session_id": "s", "turn_id": "t", "cwd": repo, "tool_name": "Bash",
+            "tool_input": {"command": command}
+        });
+        std::fs::write(&payload, call.to_string()).unwrap();
+        let output = gwt_core::process::hidden_command(env!("CARGO_BIN_EXE_gwtd"))
+            .args(["hook", "event", "PreToolUse"])
+            .current_dir(&repo)
+            .stdin(std::fs::File::open(&payload).unwrap())
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("CODEX_HOME", home.join(".codex"))
+            .env_remove("GWT_SESSION_ID")
+            .env_remove("GWT_SESSION_RUNTIME_PATH")
+            .env_remove("GWT_PROJECT_ROOT")
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(!run("git reset --hard").contains("deny"));
+    std::fs::write(
+        repo.join(".codex/gwt-direct-bans.json"),
+        r#"{"bans":["RESET"]}"#,
+    )
+    .unwrap();
+    assert!(run("git reset --hard").contains("gwt DENY-RESET"));
+    assert!(!run("git reset").contains("deny"));
 }

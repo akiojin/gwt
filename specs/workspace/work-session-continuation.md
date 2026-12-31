@@ -2,7 +2,7 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 1
+version: 11
 revision: 2
 status: current
 depends_on: []
@@ -357,7 +357,7 @@ gwt 経由で開始していない worktree も「場」として列挙され、
 
 1. Given PR を持つ Workspace, when 一覧を表示する, then 各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定が自動表示される。
 2. Given merged な Workspace, when kanban 表示する, then 「Done 相当」の列/グループに表示され、未完了の Active/Paused と視覚的に区別される。
-3. Given merged 表示の Workspace, when ユーザーが close しない, then record は未 close のまま一覧に残る（自動 Done 遷移はしない。US-61 の手動 close 原則を維持）。
+3. Given merged 表示の Workspace, when ユーザーが close しない, then PR が取り込まれた Workspace は完了と記録され、完了のグループに残る。続きは、同じ作業を開き直して書ける（2026-12-26 に FR-386 と合わせた）。
 
 #### 前提整備（本 Update のスコープ外、plain Issue 管理）
 
@@ -1366,11 +1366,32 @@ Direct owner #4610, IMPLEMENTATION-GAP. The identity gate must accept the canoni
 
 Scope: crates/gwt/src/cli/hook/workflow_policy.rs and its embedded tests. No UI, Host authority behavior, launch-stall detection (#4608), or lower-level error classification (#4607).
 
+### Issue #8509: Identity gate from PowerShell and `gwtd.exe`
+
+Issue #4610 の続き。Windows の Codex は PowerShell で動き、heredoc を書けない。ゲートは、次の 2 つの形も gwt の命令への 1 つの envelope として読む。
+
+- 文字列をそのまま渡す形: `'{…}' | gwtd`
+- 複数行の文字列を渡す形: `@'`、改行、JSON、改行、`'@ | & 'C:\…\gwtd.exe'`
+
+命令は、名前（`gwtd`・`gwtctl`、`.exe` つきも同じ）、引用符で囲んだ絶対パス、`& $env:GWT_BIN_PATH` のどれかで書く。前に置ける行は `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` だけである（Windows PowerShell は、これが無いと ASCII 以外の文字を `?` にして渡す）。
+
+この形のほかに何かある命令（別の命令、引数、書き出し、変数の展開）は読まない。どのシェルが動かすかはフックに分からないので、bash で動かしても文字列のままになる形だけを読む。複数行の形の中の `'` は `\u0027` と書く。
+
+- AC-8509-1: 上の形の workspace.ensure、execution.blocked、kind:"blocked" の board.post、読むだけの操作が、identity の無いうちも通る。execution.complete と、ほかの kind の board.post は断る。
+
+- AC-8509-2: `gwtd.exe` と `gwtctl.exe` を、拡張子の無い名前と同じに扱う。
+
+- AC-8509-3: 命令の後ろや前に別の命令、書き出し、引数がある形と、PowerShell が引用符として読む印（U+2018〜U+201B）で文字列が終わる形は断る。
+
+- AC-8509-4: Windows での拒否文は、PowerShell でそのまま動く例を、その席の gwtd の絶対パスで示す。その例はゲートを通る。
+
+実機の Windows の Codex での確かめは残る。
+
 ### Issue #4624: Relaunch base freshness
 
-Existing Issue worktrees must measure HEAD versus freshly fetched origin/develop at launch, including zero lag, and record the observed ahead/behind and SHAs in launch logs and a branch-targeted Board entry. A clean strict ancestor fast-forwards with merge --ff-only to the observed base SHA before launch. Unique commits, agent uncommitted work, or a live worktree holder preserve the checkout and receive the measured lag and skip reason. Only canonical untracked immutable Work event shards are excluded from agent-change detection; tracked changes and other files remain protected. A failed fetch/inspection/fast-forward reports the failure and preserves ordinary launch availability without claiming freshness. Existing same-name remote-branch synchronization is unchanged. Requeue reason delivery is owned by #4630; #4624 records its absence in the PR.
+Existing Issue worktrees must measure HEAD versus freshly fetched origin/develop at launch, including zero lag, and record the observed ahead/behind and SHAs in launch logs and a branch-targeted Board entry. A clean strict ancestor fast-forwards with merge --ff-only to the observed base SHA before launch. Unique commits, agent uncommitted work, or a live worktree holder preserve the checkout and receive the measured lag and skip reason. Only canonical untracked immutable Work event shards are excluded from agent-change detection; tracked changes and other files remain protected. A failed fetch/inspection/fast-forward reports the failure and preserves ordinary launch availability without claiming freshness. The same inspection also covers the branch's own published ref `origin/<branch>`, which may have moved on GitHub alone (for example by `pr.update_branch`): when it is ahead of HEAD, a clean checkout without a live holder fast-forwards to it before the base is compared, and a checkout that has local commits, uncommitted agent work or a live holder is preserved. Either way the report names the ref, ahead/behind, its SHA and the reason. An unpublished branch, or one that is not behind its published ref, adds nothing to the report. Requeue reason delivery is owned by #4630; #4624 records its absence in the PR.
 
-Acceptance: AC-1/2/3/3b/4/5 in #4624 are normative. Regression coverage must exercise clean strict ancestor (actual HEAD/index/files update), unique commits, dirty work, and gwt-only event shards; preset working directory must not bypass inspection or mutate an unrelated branch.
+Acceptance: AC-1/2/3/3b/4/5 in #4624 are normative. Regression coverage must exercise clean strict ancestor (actual HEAD/index/files update), unique commits, dirty work, and gwt-only event shards; preset working directory must not bypass inspection or mutate an unrelated branch. A branch that moved on GitHub alone must be brought up before the launch, and a dirty checkout must be preserved with the lag reported.
 
 ### Issue #4669: Delivery-generated PR shard settlement
 
@@ -1383,6 +1404,10 @@ Direct owner #4669. A successful PR mutation may leave its own immutable kind:pr
 - AC-4669-3: #3661 is distinct: it owns pre-PR store admission; #4669 owns post-mutation Stop settlement.
 
 No store untracking, fingerprint change, general Stop removal, or UI change.
+
+### Issue #8121 / #6476: 後継 Work の正規の再割当
+
+過去に別の Work の参照として切り離された場所でも、現在の正規の後継 Work に対する新しい Host の割当が、同一の所有者、Session、ブランチ、作業場所を検証した場合は、その組だけを再接続する。再読込後も workspace.update が同じ Work を参照する。履歴取込、過去のイベントの再生、別の Work の参照では切り離しを解除しない。
 
 ### Issue #4703: persistent foreign-container detachment
 
@@ -1814,7 +1839,7 @@ Acceptance scenarios:
 
 - **FR-351**: サイドバーから `Active Works` セクションを撤去し、Work の正本一覧は Canvas の Work surface に集約する。サイドバーは Layers / Quick を維持する。
 
-- **FR-352**: Work close（Done/Discard）の cleanup は worktree のみ削除し、local branch / PR は残さなければならない。live agent がある Work の cleanup は block する。
+- **FR-352**: Work close（Done/Discard）の cleanup は worktree のみ削除し、local branch / PR は残さなければならない。live agent がある Work の cleanup は block する。【注記（v2 r2）：タスクの完了を契機とする片付けは別の操作で、統合済みのローカルブランチも消す。specs/workspace/worktree-cleanup.md が正本】【追記（v6 r1）：Done と Discard を押した画面は、返事が来るまで待ちの形にし、断られた時は、その画面に理由と次にすることを出す】
 
 - **FR-353**: Work 永続コア（FR-353 列挙のフィールド）は repo-local（`.gwt/` 配下）に git 追跡で保存し、揮発ランタイム（focus / next / runtime / live window / usage）は home 配下に非追跡で保存しなければならない。
 
@@ -1898,7 +1923,7 @@ Acceptance scenarios:
 
 - **FR-385**: 過去の home 側 event log（`~/.gwt/projects/<hash>/project-state/work-events.jsonl` 等）からの一括 backfill は行わない。過去作業の参照は branch / PR 履歴を正とする。
 
-- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。merged 検出による自動 Done close は行わない（US-61 維持）。
+- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。PR が取り込まれたことを gwt が確かめ、その後に続きの作業が無い時は、その作業を完了と記録する（2026-12-26、#8153）。記録するのは、取り込みを届ける操作が、PR の先端に今の HEAD が入っていて未コミットの変更が無いと確かめた時だけで、`pr.current` のような読むだけの操作では記録しない（条件の正本は #5041 の Amendment）。調べた結果は、次に調べ終わるまで残し、担当のフックが届いただけでは捨てない。担当が作業を始めた時と終えた時に、Git だけで調べ直す（2026-12-25、#8153）。
 
 - **FR-392**（2026-06-10 ユーザー検証指摘）: 統合サーフェスのユーザー向け表記は「Workspace」を正としなければならない。サイドバー QUICK の「Work」ラベルを「Workspace」へ変更し、3 層モデル（Workspace = 場 / Work = launch / Session = 会話）の用語と一致させる。
 
@@ -1906,7 +1931,7 @@ Acceptance scenarios:
 
 #### Additional Functional Requirements (US-74)
 
-- **FR-387**: 一覧構築時に events.jsonl 取込 consumer を新設しなければならない。読込範囲は (1) ローカル各 worktree の checkout、(2) base branch、(3) fetch 済み remote-tracking branch（origin/*）上の `.gwt/work/events.jsonl`（checkout 不要の git blob 読出し）。取込は event-id の重複排除で home projection へ incremental merge し、既存の一度きり migration gate（`work_items.migration.json`）はこの consumer に置換する。
+- **FR-387**: 一覧構築時に events.jsonl 取込 consumer を新設しなければならない。読込範囲は (1) ローカル各 worktree の checkout、(2) base branch、(3) fetch 済み remote-tracking branch（origin/*）上の `.gwt/work/events.jsonl`（checkout 不要の git blob 読出し）。取込は event-id の重複排除で home projection へ incremental merge し、既存の一度きり migration gate（`work_items.migration.json`）はこの consumer に置換する。取込は、一覧を開いた時に加え、担当が作業を始めた時と終えた時にも、プロジェクトごとに 30 秒に 1 回まで行う。ほかのパソコンの記録が fetch で届いても、開き直さずに一覧へ出る。この取込では、AI の要約を頼み直さない（2026-12-26、#8153）。
 
 - **FR-388**: cross-machine の同一性は canonical branch 由来 ID（`work-<slug>-<hash8>`）を Workspace の束ねキーとしなければならない。session 由来 ID（`work-session-<uuid>`）の行は同一 branch の canonical Workspace 配下の Work として束ね、別 Workspace として分裂させてはならない。`workspace-<timestamp_millis>` / bare UUID の既存 mint は canonical ID へ統一し、旧 ID は互換 adapter で受理する。
 
@@ -1920,7 +1945,7 @@ Acceptance scenarios:
 
 - **FR-403**（2026-06-10 ユーザー指示）: Workspace 一覧は更新日時の降順で並べなければならない。並べ替えキーは `max(record の updated_at, 表示 agents の updated_at)` とし、最近活動した branch（live agent を含む）が常に上位に来る。
 
-- **FR-391**: branch / PR が base へ merge 済みで、その merge 時刻以降に新しい Work event も branch への新規 commit も無い Workspace は、「完了済み（Done 相当）」として自動分類しなければならない。これは表示・分類上の derived 状態であり、永続コアへ自動で Done close event を記録してはならない（US-61 の手動 close 原則を維持）。merge 後に新しい Work event または branch 更新が検出された場合は完了分類を解除し Active/Paused の判定へ戻す。
+- **FR-391**: branch / PR が base へ merge 済みで、その merge 時刻以降に新しい Work event も branch への新規 commit も無い Workspace は、「完了済み（Done 相当）」として自動分類しなければならない。PR の取り込みを確かめた作業は、FR-386 のとおり完了と記録する。Git だけで取り込み済みと分かった作業は、表示の分類だけを変え、記録はしない。merge 後に新しい Work event または branch 更新が検出された場合は、表示だけの完了分類を解除し Active/Paused の判定へ戻す。完了と記録した作業は branch の更新だけでは戻らず、開き直すか、続きの作業で書く。
 
 ### 2026-06-15 Update: Workspace cleanup live-agent guard follow-up (US-78)
 
@@ -2135,7 +2160,7 @@ Acceptance scenarios:
 
 - **FR-463**: 手動Done / DiscardはPaused Workに対する補助操作とし、live Workではbackend-owned reasonにより無効化しなければならない。
 
-- **FR-464**: Work closeはWork履歴だけを変更し、worktree、local branch、remote branch、PRを削除してはならない。
+- **FR-464**: Work closeはWork履歴だけを変更し、worktree、local branch、remote branch、PRを削除してはならない。【注記（v2 r2）：タスク（Issue）の完了を契機とする片付けは Work close ではない。specs/workspace/worktree-cleanup.md が正本】
 
 - **FR-465**: worktree cleanupはWork closeと分離し、対象pathを明示して既存cleanup eligibilityを通過した場合のみ実行しなければならない。
 
@@ -2196,7 +2221,7 @@ Acceptance scenarios:
 
 - **FR-481**: Session attach conflict判定はincoming eventにgit identityがある場合、そのincoming execution containerを判定対象の正本としなければならない。既存target Workの過去containerとの一致によってincoming event自身のconflicting branch/worktreeを隠してはならない。incoming eventにidentityがない場合だけ既存target containerをfallbackとして使用してよい。
 
-- **FR-482**: Multi-source fold semanticsのversionが既存intake stateと異なる場合、consumerはfingerprint差分取込ではなく、全てのreadable shared event sourceとmachine-local close logを一つのdeterministic streamとして再構築しなければならない。旧foldで誤適用されたsession、status、title、metadata、containerを新しい拒否規則で除去し、machine-local Done / Pause / Discard状態とeventless legacy Workは保持しなければならない。再構築成功後だけversionとsource fingerprintsを更新する。
+- **FR-482**: Multi-source fold semanticsのversionが既存intake stateと異なる場合、consumerはfingerprint差分取込ではなく、全てのreadable shared event sourceとmachine-local close logを一つのdeterministic streamとして再構築しなければならない。旧foldで誤適用されたsession、status、title、metadata、containerを新しい拒否規則で除去し、machine-local Done / Pause / Discard状態とeventless legacy Workは保持しなければならない。再構築成功後だけversionとsource fingerprintsを更新する。（注：既定の取り込み方式では、元を読み直さず、取り込み済みの出来事の控えから再構築する。正本は specs/workspace/work-history-intake.md FR-015。）
 
 - **FR-483**: Source-context fingerprintはexecution containerの有無に関係なくfold semantics versionを含まなければならない。detached worktreeやcontainerを導出できないrefもversion更新時に一度だけ再評価する。
 
@@ -2658,15 +2683,18 @@ Acceptance scenarios:
 
 ### 2026-10-13 Addendum — 記帳に使う gwtd バイナリを取り違えない（PM 登録）
 
-- **FR-W-BIN-1**: 記帳系の operation（Work・execution・build lifecycle・issue.monitor の書き込み・pr.*）を、稼働中の Host と daemon protocol version または build identity が一致しない gwtd から実行した場合は、書き込みの前に拒否する。拒否文には、使うべきインストール版バイナリの絶対パス（`GWT_BIN_PATH` か既定のインストール先）を示す。検証系（verify.* の command 実行、cargo / test）は対象外とする。
+- **FR-W-BIN-1**: 記帳系の operation（Work・execution・build lifecycle・issue.monitor の書き込み・pr.*）を、稼働中の Host と daemon protocol version または build identity が一致しない gwtd から実行した場合は、書き込みの前に拒否する。拒否文には、使うべきインストール版バイナリの絶対パス（`GWT_BIN_PATH` か既定のインストール先）を示す。検証系（verify.* の command 実行、cargo / test）は対象外とする。（2026-12-27 の時点で、まだ作っていない）
 
-- **FR-W-BIN-2**: gwt-coordination / gwt-build-spec / gwt-execute の skill 本文に、「記帳はインストール版（`GWT_BIN_PATH`）の gwtd、検証と build は checkout」という区別を明記する。
+- **FR-W-BIN-2**: gwt-coordination / gwt-verify / gwt-execute の skill 本文と AGENTS.md に、次の区別を明記する（v11 で書き直し）。
+  - 作業の記録（`execution.*`・`workspace.*`・`build.*`・`issue.*`・`pr.*`・`board.*`）は、インストール版（`GWT_BIN_PATH`）の gwtd で行う。`build.*` は作業の段階の記録で、何も build しない。
+  - 検証（`verify.*`）と、checkout で足した operation は、checkout の gwtd で行う。`verify.run` は結果の保存もするので、その保存は checkout の gwtd に任せる。`execution.complete` の時に、インストール版が読む。
+  - 記録の形を足す変更では、checkout の gwtd が保存した物を、インストール版が読めないことがある。その時は `execution.repair` をしない（正しい記録が脇へ移される）。インストール版で `verify.plan` と `verify.run` をやり直す。それも断られたら Board に書き、PM に任せる。新しい形は、別の HOME でだけ試す。
 
 ### Issue #3447: merged worktree bookkeeping cleanup
 
 - FR-3447-1: Workspace cleanup-readiness must ignore normal .gwt runtime bookkeeping and the canonical agent work log tasks/todo.md when the local work branch is merged or change-free against origin/develop (or the existing canonical base). Enumerate untracked files individually so other files in tasks/ still block cleanup. This narrow interpretation preserves projects that place production code in tasks/.
 
-- FR-3447-2: Preserve rejection of unmerged source, production changes, unreadable status, and live agents/processes. A deleted origin/work/issue-* ref must not be required for the local branch/base verdict. Do not change ephemeral intake retention or automatically delete existing worktrees.
+- FR-3447-2: Preserve rejection of unmerged source, production changes, unreadable status, and live agents/processes. A deleted origin/work/issue-* ref must not be required for the local branch/base verdict. Do not change ephemeral intake retention or automatically delete existing worktrees.【注記（v3 r1）：2026-12-24 のオーナー発言により、利用者が `auto` を選んだプロジェクトでは、完了したタスクの worktree を自動で片付ける。specs/workspace/worktree-cleanup.md が正本】
 
 ### Issue #8111: close proof base store (history-independent publication)
 
@@ -2692,13 +2720,13 @@ Acceptance scenarios:
 
 #### Additional Success Criteria (US-51, US-52)
 
-- **SC-210**: 全 WindowPreset の `default_size()` が `(720.0, 420.0)` を返すことを unit tests が検証する。
+- **SC-210**: 全 WindowPreset の `default_size()` が `(720.0, 420.0)` を返すことを unit tests が検証する。（廃止、2026-12-27 に明記：窓を自由に置く画面をやめ、画面の割り方はアプリが決めるので、窓ごとの初めの大きさは持たない。specs/gui/agent-windows-tabs-split.md FR-002、#4777・#7007）
 
-- **SC-211**: 全 WindowPreset の `opens_maximized_by_default()` が `false` を返すことを unit tests が検証する。
+- **SC-211**: 全 WindowPreset の `opens_maximized_by_default()` が `false` を返すことを unit tests が検証する。（廃止、2026-12-27 に明記：窓を自由に置く画面をやめ、画面の割り方はアプリが決めるので、起動の時に最大化するかの決まりは持たない。specs/gui/agent-windows-tabs-split.md FR-002、#4777・#7007）
 
 - **SC-212**: Rust ソースに `WindowPreset::Workspace` / `WindowSurface::Workspace` が存在しないことを compile time で保証する。
 
-- **SC-213**: 既存保存データの `workspace-*` window ID が正しく復元されることを persistence tests が検証する。
+- **SC-213**: 既存保存データの `workspace-*` window ID が正しく復元されることを persistence tests が検証する。（一部置き換え、2026-12-27 に明記：Work の窓は無くなったので、前の版が保存した Work の窓は、元の窓としてではなく、引き継いだタスクの画面として開く。specs/gui/issue-window-sole-work-surface.md FR-001、specs/gui/gui-full-refresh.md FR-015）
 
 #### Additional Success Criteria (US-53)
 
@@ -2706,7 +2734,7 @@ Acceptance scenarios:
 
 - **SC-215**: Frontend tests が `Active Works` 複数 list と `Unassigned Agents` 別キューを検証する。
 
-- **SC-216**: Board filter / telemetry tests が複数 active Work IDs と Work count / Agent count の分離を検証する。
+- **SC-216**: Board filter / telemetry tests が複数 active Work IDs と Work count / Agent count の分離を検証する。（一部置き換え、2026-12-27 に明記：掲示板の画面を無くしたので、掲示板を Work で絞り込む部分は当てはまらず、作業の数と担当の数を混ぜないことだけが有効である。specs/gui/board-window.md の変更注記（v9））
 
 ### 2026-05-26 Update: Work identity is branch-derived and single-agent (Phase W-8 / US-54, US-55)
 
@@ -2714,11 +2742,11 @@ Acceptance scenarios:
 
 - **SC-217**: Rust tests prove branch-derived Work ID stability and legacy ID normalization.
 
-- **SC-218**: Rust tests prove same Work launch/resume/add-agent collision focuses the existing Agent and does not spawn a second Agent.
+- **SC-218**: Rust tests prove same Work launch/resume/add-agent collision focuses the existing Agent and does not spawn a second Agent.（廃止、2026-12-27 に明記：同じ作業フォルダーに別の担当がいることは起動を断る理由にせず、2 つ目の担当も始められる。specs/core/execution-gate-removal.md FR-007・FR-031・AC-004、#3590）
 
 - **SC-219**: Rust tests prove stopped/error/completed sessions no longer block a new launch.
 
-- **SC-220**: Frontend/static tests prove canonical Work terminology and Active Works behavior do not depend on legacy Workspace naming.
+- **SC-220**: Frontend/static tests prove canonical Work terminology and Active Works behavior do not depend on legacy Workspace naming.（一部置き換え、2026-12-27 に明記：画面の言葉は Work ではなく「task」「Tasks」で、「Active Works」の節は無く、古い Workspace の名前に頼らないことは有効である。specs/gui/issue-window-sole-work-surface.md FR-004・FR-070）
 
 ### 2026-06-01 Update: Agent title updates use canonical Project State identity (Phase W-10 / US-57)
 
@@ -2742,7 +2770,7 @@ Acceptance scenarios:
 
 - **SC-227**: Workspace projection / hook tests prove an Agent can refine its own `title_summary` (provisional → confirmed) and that no automated path writes `title_summary` / `current_focus` from the prompt after the hook derivation is removed.
 
-- **SC-228**: Migration tests prove existing `title_summary` / `current_focus` are cleared exactly once (version-guarded), later loads do not re-clear, and values written after the migration (agent-authored) are preserved.
+- **SC-228**: Migration tests prove existing `title_summary` / `current_focus` are cleared exactly once (version-guarded), later loads do not re-clear, and values written after the migration (agent-authored) are preserved.（廃止、2026-12-27 に明記：保存された題名と今していることを 1 回だけ消す処理は無くし、起動の時は保存された値をそのまま残す。本仕様の 2026-10-02 の改訂、#4825）
 
 - **SC-229**: Reminder tests prove the missing/stale title-summary reminder text instructs setting a provisional purpose and updating it when confirmed (EN + JA, canonical + materialized SKILL.md).
 
@@ -2756,7 +2784,7 @@ Acceptance scenarios:
 
 - **SC-232**: Frontend/static tests prove the sidebar has no `Active Works` section and the Work surface lists all Works with Done/Discard actions.
 
-- **SC-233**: Rust tests prove Work close cleanup removes only the worktree, keeps branch/PR, and is blocked when a live agent exists.
+- **SC-233**: Rust tests prove Work close cleanup removes only the worktree, keeps branch/PR, and is blocked when a live agent exists.（一部置き換え、2026-12-27 に明記：作業を閉じても作業フォルダーは消さず、記録だけを変え、片付けは別の操作で行う（branch と PR を消さないことは有効）。FR-464、specs/workspace/worktree-cleanup.md）
 
 - **SC-234**: Rust tests prove the persistent core is stored repo-local (tracked) and the volatile runtime is stored home-side (untracked), and the cross-cut list joins them by `work_id` with live reconciliation.
 
@@ -2764,9 +2792,9 @@ Acceptance scenarios:
 
 - **SC-236**: Tests prove Work current state and Board remain independent storages linked by id, and Board is not the source of truth for Work current state.
 
-- **SC-237**: Source/guidance tests prove canonical Work naming across struct/module/CLI/storage/protocol/agent guidance (re-materialized SKILL.md has no `Workspace`), with legacy accepted only via adapters.
+- **SC-237**: Source/guidance tests prove canonical Work naming across struct/module/CLI/storage/protocol/agent guidance (re-materialized SKILL.md has no `Workspace`), with legacy accepted only via adapters.（一部置き換え、2026-12-27 に明記：内部の `workspace.*` の操作と記録の名前は残し、画面の言葉と案内だけを変える。本仕様の「2026-08-07 Current Baseline」、specs/core/autonomous-work-model.md FR-036）
 
-- **SC-238**: Migration tests prove existing `~/.gwt/.../workspace/` data and legacy input are normalized once (version-guarded) to canonical Work data/naming.
+- **SC-238**: Migration tests prove existing `~/.gwt/.../workspace/` data and legacy input are normalized once (version-guarded) to canonical Work data/naming.（廃止、2026-12-27 に明記：前の置き場（`workspace/`）のデータは取り込まず、何も書かずに断り、先に v9.106.0 で開くよう案内する。本仕様の「#4825 retired HOME layout」、#4825）
 
 ### 2026-06-08 Update（改訂 2026-06-09）: 統合 Workspace サーフェスと Workspace → Work → Session 3層モデル（Phase W-13 / US-67）
 
@@ -2818,7 +2846,7 @@ Acceptance scenarios:
 
 - **SC-255**: 一覧構築を繰り返しても backfill record が重複しない（冪等）。
 
-- **SC-256**: 新規作業で記録された events.jsonl が PR diff に含まれ、base branch へ union merge される実績を確認できる。
+- **SC-256**: 新規作業で記録された events.jsonl が PR diff に含まれ、base branch へ union merge される実績を確認できる。（一部置き換え、2026-12-27 に明記：新しい作業の記録は `events.jsonl` へ足さず、出来事ごとの変わらないファイルに分けるので、union merge には頼らない（記録が PR に含まれることは有効）。FR-624・FR-627）
 
 - **SC-257**: PR merged な Workspace が一覧上で未完了の Workspace と視覚的に区別できる。
 
@@ -2834,7 +2862,7 @@ Acceptance scenarios:
 
 - **SC-261**: session・揮発 runtime が復元されない（FR-365 維持）。
 
-- **SC-262**: merged かつ以降更新なしの Workspace が Done 相当として分類され、Active/Paused 一覧から外れる（close event の自動記録なしで）。
+- **SC-262**: merged かつ以降更新なしの Workspace が Done 相当として分類され、Active/Paused 一覧から外れる（PR の取り込みを確かめた時は完了と記録し、Git だけで分かった時は記録しない）。
 
 ### 2026-06-15 Update: Workspace cleanup live-agent guard follow-up (US-78)
 
@@ -2928,7 +2956,7 @@ Acceptance scenarios:
   起点に worktree がローカル tracking ブランチとして作成され `work/*` が作られないことを証明する。
 
 - **SC-301**: Rust テストが、live Work / ローカル branch / origin のみ の各状態で FR-442 の
-  振り分けが行われ二重 Work を作らないことを証明する。
+  振り分けが行われ二重 Work を作らないことを証明する。（一部置き換え、2026-12-27 に明記：動いている作業がある時も、そこへ寄せて起動を止めることはせず、別の担当として始められる（手元の branch と origin だけの branch の扱いは有効）。specs/core/execution-gate-removal.md FR-007・FR-031、#3590）
 
 - **SC-302**: フロントエンドテストが、eligible な remote 行のみ「Start Work / Open」を表示し
   保護ブランチを除外し、picker が候補を列挙し正しいメッセージ/アクションを送ることを証明する。
@@ -2949,7 +2977,7 @@ Acceptance scenarios:
 #### Success Criteria（追加）
 
 - **SC-312**: Playwright E2E が、Workspace surface に「Open a branch…」が表示され、click で picker が
-  開き、bare 名で branch を列挙し、選択で `open_launch_wizard` を送信することを chromium で証明する。
+  開き、bare 名で branch を列挙し、選択で `open_launch_wizard` を送信することを chromium で証明する。（廃止、2026-12-27 に明記：「Open a branch…」のボタンと選ぶ小窓は置かず、続けられるリモートの branch を一覧の行として出す。本仕様の 2026-06-24 の訂正 2、FR-444 (a) の再改訂）
 
 ### 2026-06-24 Correction 2: entry point (a) を Workspace 一覧行に再修正（FR-444 再改訂）
 
@@ -3040,7 +3068,7 @@ Acceptance scenarios:
 
 - **SC-340**: A Pause writer test proves Pause plus every Board reference is appended and projected as one ordered batch under one lock acquisition.
 
-- **SC-341**: A concurrent first-use migration test proves an existing canonical projection created by a writer is never replaced by the older legacy file.
+- **SC-341**: A concurrent first-use migration test proves an existing canonical projection created by a writer is never replaced by the older legacy file.（廃止、2026-12-27 に明記：前の置き場のファイルを取り込む処理が無くなったので、同時に取り込む場面が無く、前の置き場だけがある時は書かずに断る。本仕様の「#4825 retired HOME layout」、#4825）
 
 - **SC-342**: Resolver tests cover older assigned/newer assigned and older assigned/newer Unassigned duplicate Session rows, proving latest-row semantics and no legacy fallback from an explicit current Unassigned state.
 
@@ -3110,7 +3138,7 @@ Acceptance scenarios:
 
 #### 2026-07-16 Final independent review: non-destructive compatibility boundaries
 
-- **SC-370**: Cleanup and legacy-only caller tests prove canonical cleanup cannot be reversed by remigration while PR metadata synchronization and split Agent repair still migrate and mutate readable legacy projections.
+- **SC-370**: Cleanup and legacy-only caller tests prove canonical cleanup cannot be reversed by remigration while PR metadata synchronization and split Agent repair still migrate and mutate readable legacy projections.（一部置き換え、2026-12-27 に明記：前の置き場しか無い時は、読んで直すのではなく、書かずに断って v9.106.0 で開くよう案内する（片付けた結果が取り込みで元に戻らないことは有効）。本仕様の「#4825 retired HOME layout」、#4825）
 
 - **SC-371**: Loader/intake/ingest tests prove additive unknown fields at top-level and nested levels are classified incompatible, original bytes and intake state remain unchanged, and no field is silently dropped.
 
@@ -3509,7 +3537,7 @@ Acceptance scenarios:
 
 - **AS-90.58 — Repository-wide exact batch settlement**: Given one or more repository trusted roots containing multiple integrity-valid canonical owner ledgers, when startup runs, then each root is enumerated once and every current Active generation whose exact holder is revalidated as missing, terminal, or defunct is transitioned to Blocked in that startup. Already terminal/non-current ledgers are observed only, and the next fresh launch may use the existing Blocked-successor path.
 
-- **AS-90.59 — Live, restore, handshake, race, and I/O safety**: Given a live or Unknown holder, a holder selected by exact startup restore, an active launch handshake, a Prepared continuation/takeover, changed owner/generation/binding/head, malformed or unreadable evidence, a dangling/present-but-unreadable Session path, or any non-NotFound I/O error, when the batch reaper evaluates it, then authority, ledger, projection, pointer, Session, runtime, Work, pane, capability, and claim bytes remain unchanged. Provider equality is not used as liveness evidence.
+- **AS-90.59 — Live, restore, handshake, race, and I/O safety**: Given a live or Unknown holder, a holder selected by exact startup restore, an active launch handshake, a first launch whose durable launch receipt still stands while no process has stood for it or the gwt that started it has died, a Prepared continuation/takeover, changed owner/generation/binding/head, malformed or unreadable evidence, a dangling/present-but-unreadable Session path, or any non-NotFound I/O error, when the batch reaper evaluates it, then authority, ledger, projection, pointer, Session, runtime, Work, pane, capability, and claim bytes remain unchanged. Provider equality is not used as liveness evidence.
 
 - **AS-90.60 — Audited, idempotent, failure-isolated startup**: Given multiple stale owners, concurrent launch/recovery, response loss, a ledger-first partial write, or one owner/root inspection failure, when startup reaps the batch or retries, then each successful Active→Blocked decision has one deterministic audit event with owner, generation, binding, holder, exact reason, time, and operation identity; retry repairs its own partial write without duplicate settlement; concurrent losers make zero mutation; other owners and startup continue.
 
@@ -3573,17 +3601,17 @@ Acceptance scenarios:
 
 #### Acceptance scenarios
 
-- **AS-90.68 — AI generation, not a static vocabulary**: Given a new non-PM Agent Session, when managed launch/hook guidance is delivered, then it requires the Agent AI to generate a short one-word English proper-name candidate and invoke pane.name as its first action before other work or a user response. Production code contains no fixed name vocabulary and does not launch a second provider/model request.
+- **AS-90.68 — AI generation, not a static vocabulary**: Given a new non-PM Agent Session, when managed launch/hook guidance is delivered, then it requires the Agent AI to generate a short one-word English proper-name candidate and invoke pane.name as its first action before other work or a user response. Production code contains no fixed name vocabulary and does not launch a second provider/model request.（廃止、2026-12-27 に明記：担当に名前を考えさせず、gwt が言語ごとの名前の一覧から選んで割り当てる。本仕様の「W-40 revision (2026-10-15)」、#3824）
 
 - **AS-90.69 — Authenticated unique assignment**: Given an AI candidate, when the current producing Session calls pane.name, then the Host resolves only that Session's own live non-PM window, validates the candidate, and serially assigns a case-insensitively unique name across extant non-PM Agent windows. A foreign, stale, observation-only, missing, or PM caller makes no mutation.
 
-- **AS-90.70 — Collision, retry, and lifetime stability**: Given the AI candidate is already assigned, when another Agent submits it, then gwt appends the smallest available numeric suffix to that AI-generated base. Repeating pane.name for an already named Session returns its existing name without renaming it. Window restore and in-place restart retain the same assigned name; closing the window releases it.
+- **AS-90.70 — Collision, retry, and lifetime stability**: Given the AI candidate is already assigned, when another Agent submits it, then gwt appends the smallest available numeric suffix to that AI-generated base. Repeating pane.name for an already named Session returns its existing name without renaming it. Window restore and in-place restart retain the same assigned name; closing the window releases it.（一部置き換え、2026-12-27 に明記：名前に数字を付けず、一度使った名前は窓を閉じた後も使い回さない（付いた名前が復元の後も変わらないことは有効）。本仕様の「W-40 revision (2026-10-23)」、#3824）
 
-- **AS-90.71 — Name-first projection on every requested surface**: Given a named Agent, when the user inspects its window, FleetView, Kanban card, or pane listing, then the worktree-form badge shows the Agent name instead of Branch-backed, the window title begins with the Agent name and then the work purpose, FleetView and Kanban use the name as primary identity, and pane output exposes the same name. Worktree form and provider remain secondary metadata. An unnamed legacy/new window shows a neutral Naming… state rather than inventing a static name. PM windows receive no generated name; PM reports continue to use the name-first window title under SPEC #3431 FR-149.
+- **AS-90.71 — Name-first projection on every requested surface**: Given a named Agent, when the user inspects its window, FleetView, Kanban card, or pane listing, then the worktree-form badge shows the Agent name instead of Branch-backed, the window title begins with the Agent name and then the work purpose, FleetView and Kanban use the name as primary identity, and pane output exposes the same name. Worktree form and provider remain secondary metadata. An unnamed legacy/new window shows a neutral Naming… state rather than inventing a static name. PM windows receive no generated name; PM reports continue to use the name-first window title under SPEC #3431 FR-149.（一部置き換え、2026-12-27 に明記：画面では担当を名前ではなく、課題の番号と題、ツール、モデルで見分け、FleetView とカンバンの画面は無い（PM に名前を割り当てないことは有効）。specs/core/work-slots.md FR-002・FR-003、#7007）
 
 #### Success criteria
 
-- **SC-468:** RED/GREEN Rust, managed-guidance, frontend, and real-browser tests prove Agent-authored candidate flow, absence of a static vocabulary/second LLM call, authenticated self-only assignment, case-insensitive collision suffixes, idempotency, stale/PM refusal, legacy deserialization, restore/in-place stability, additive pane/protocol output, name-first title/card projections, and neutral unnamed state. Focused and full Rust/frontend/managed-asset suites, strict format/clippy, at least 90 percent coverage, canonical section readback, isolated headed Chromium in dark and light themes with no console/page errors, truthful commit/push, and fresh pre-PR evidence must pass before delivery.
+- **SC-468:** RED/GREEN Rust, managed-guidance, frontend, and real-browser tests prove Agent-authored candidate flow, absence of a static vocabulary/second LLM call, authenticated self-only assignment, case-insensitive collision suffixes, idempotency, stale/PM refusal, legacy deserialization, restore/in-place stability, additive pane/protocol output, name-first title/card projections, and neutral unnamed state. Focused and full Rust/frontend/managed-asset suites, strict format/clippy, at least 90 percent coverage, canonical section readback, isolated headed Chromium in dark and light themes with no console/page errors, truthful commit/push, and fresh pre-PR evidence must pass before delivery.（一部置き換え、2026-12-27 に明記：名前は gwt が一覧から数字を付けずに割り当て、画面は担当の名前でなく課題の題とツールで示す（自分の窓だけを変えられること、前の記録を読めることは有効）。本仕様の「W-40 revision (2026-10-15)」「W-40 revision (2026-10-23)」、specs/core/work-slots.md FR-003）
 
 ### 2026-10-13 Addendum — 記帳に使う gwtd バイナリを取り違えない（PM 登録）
 
@@ -3593,15 +3621,15 @@ Acceptance scenarios:
 
 ### W-40 revision (2026-10-15): Issue #3824 AC-10 through AC-16
 
-- AC-10/12: persist an optional Agent name with Board authorship and include it in board.show, hook Board context, and Board UI. Named issue-related Agent rows and Kanban show name first with optional provider. PM/legacy unnamed entries retain their existing display. Headed Chromium dark/light assertions and screenshots cover Board and Issue/Kanban identity with zero console/page errors.
+- AC-10/12: persist an optional Agent name with Board authorship and include it in board.show, hook Board context, and Board UI. Named issue-related Agent rows and Kanban show name first with optional provider. PM/legacy unnamed entries retain their existing display. Headed Chromium dark/light assertions and screenshots cover Board and Issue/Kanban identity with zero console/page errors.（一部置き換え、2026-12-27 に明記：掲示板の画面は無く、課題の行は担当の名前でなく動いているツールの名前を出す（前の記録に残る名前をそのまま出すことは有効）。specs/gui/board-window.md の変更注記（v9）、specs/gui/issue-window-sole-work-surface.md FR-032・FR-061、specs/core/work-slots.md FR-020）
 
 - AC-11/16: gwt chooses uniformly from a language-specific catalog (at least 200 Japanese Katakana and 200 English names). Use the project's effective output language at assignment; unknown languages fall back to English. Reserve exact names forever in a project-scoped machine-local append-only history under an exclusive file lock. Existing names are retained and seeded into reservations. Concurrent live Agent initials are distinct. Retained stopped/error windows reserve their initial until window closure, so an in-place restart never changes the name or collides with a later launch. Closing releases the initial but never the full name. On catalog exhaustion use the existing suffix convention while never reusing an exact historical name. If all initials are occupied, refuse an additional assignment with an actionable diagnostic rather than silently violating uniqueness. Tests allocate 1000 names for ja and en, prove zero duplicates, historical reservation, active initial separation, and most frequent initial <=15%.
 
 - AC-14: assign before a new non-PM window is published, and name unnamed restored windows through the same runtime seam without requiring pane.name. Until allocation succeeds, render the existing purpose/title/branch rather than Naming…. pane.name stays idempotent and self-only; its legacy candidate is accepted but is not a source of the assigned name.
 
-- AC-13: issue.monitor.status active launches carry the exact assigned name so PM reporting uses '<name> is handling <work>' with Issue ids as supplementary references. Managed PM reporting/escalation guidance uses the name as subject and names both parties on handover.
+- AC-13: issue.monitor.status active launches carry the exact assigned name so PM reporting uses '<name> is handling <work>' with Issue ids as supplementary references. Managed PM reporting/escalation guidance uses the name as subject and names both parties on handover.（廃止、2026-12-27 に明記：PM の報告は、担当の名前でなく、課題の題と番号を主語にする。specs/core/work-slots.md FR-003 と「外す順番」の段 3）
 
-- AC-15: retain names in Issue comments at ownership start, handover, PR creation, and completion; include the responsible name in the PR body. Preserve existing authorized GitHub mutation paths, deduplicate lifecycle notices, and do not introduce direct gh writes.
+- AC-15: retain names in Issue comments at ownership start, handover, PR creation, and completion; include the responsible name in the PR body. Preserve existing authorized GitHub mutation paths, deduplicate lifecycle notices, and do not introduce direct gh writes.（一部置き換え、2026-12-27 に明記：Issue、PR、コメントには担当の名前を書かず、ツールとセッションと PM を 1 行で残す（決まった道だけで書くこと、同じ知らせを重ねないことは有効）。specs/core/github-identity-separation.md FR-023）
 
 ## 非機能要件
 
@@ -3620,3 +3648,16 @@ Acceptance scenarios:
 
 - v1 r1（2026-12-07、#8149）：Issue #2359 から転記。原典はコメント格納型（`artifact:spec` 6 分割、2026-12-05）で、index マップが指す版を現行形とした。原典の節を保ったまま、項目を ID の種類で固定見出しへ機械的に振り分けた。基底（US-1〜US-50、2026-05-06 のコメント）は転記していない。現行との食い違い 4 件を差異注記として記録し、内容は原文どおりとした。
 - v1 r2（2026-12-10、#8149）：位置づけを明記した（オーナー裁定：本ファイルは移行元の記録、正本は新仕様）。条文は変えていない。
+- v2 r2（2026-12-24、#5767）：FR-352・FR-464・FR-3447-2 に、完了したタスクの worktree の片付けの正本が specs/workspace/worktree-cleanup.md であることを注記した。条文は変えていない。
+- v3 r1（2026-12-24、#5767）：意味変更。FR-3447-2 の「自動では消さない」に、利用者が `auto` を選んだプロジェクトの完了したタスクという例外を認めた。`propose` では消さない。
+- v3 r2（2026-12-24、#8150）：FR-482 に、取り込みの正本が specs/workspace/work-history-intake.md であることを注記した。条文は変えていない。
+- v4 r1（2026-12-25、#8153）：意味変更。Issue #4624 の起動時の確認に、同じ branch の push 済みの先端からの遅れを加えた。
+- v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。
+- v6 r1（2026-12-26、#8153）：意味変更。FR-387 に、開いた後にも取り込む時と、AI の要約を頼み直さないことを加えた。
+- v7 r1（2026-12-26、#8153）：意味変更。FR-386、FR-391、SC-262 を、PR の取り込みを完了と記録する今の動きと #5041 に合わせた。Git だけで分かった時は、これまでどおり表示だけにする。
+- v8 r1（2026-12-26、#7007）：意味変更。FR-352 に、Done と Discard を断った理由を画面へ返すことを加えた。
+- v9 r1（2026-12-26、#8509）：意味変更。identity のゲートが、PowerShell から渡す 1 つの envelope と `gwtd.exe` を読むようにした（Issue #8509 の節、AC-8509-1〜4）。
+- v10 r1（2026-12-27、#8153）：FR-386、FR-391 に、完了と記録する条件（#5041）と、記録した完了は branch の更新だけでは戻らないことを書いた。動きは変えていない。
+- v10 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 22 件に、置き換えの印を付けた（廃止 9 件：SC-210、SC-211、SC-218、SC-228、SC-238、SC-312、SC-341、AS-90.68、AC-13。一部置き換え 13 件：SC-213、SC-216、SC-220、SC-233、SC-237、SC-256、SC-301、SC-370、AS-90.70、AS-90.71、SC-468、AC-10、AC-15）。文面は変えていない。
+- v11 r1（2026-12-27、#8149）：意味変更。FR-W-BIN-2 に、gwt 自身を直す時の gwtd の使い分けを書いた。オーナーの決定（「インストール済みのgwt」）。AGENTS.md と担当への案内は、これまで逆のことを書いていた。
+- v11 r2（2026-12-30、#9734）：明記。AS-90.59 の「変えてはいけない物」に、初めての起動の途中（launch receipt が残っていて、プロセスの記録がまだ無いか、始めた gwt が落ちた時）を加えた。プロセスが立って終わった後は、今までどおり閉じる。プロセスが立つまでの 1〜2 秒の間に定期の片付けが走ると、始まったばかりの作業を閉じていた。

@@ -60,7 +60,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hygiene::{scan_source, target_sources, Rule, SourceKind};
+use hygiene::{scan_source, target_sources, Lexed, Rule, SourceKind};
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -103,17 +103,70 @@ fn read_baseline() -> BTreeSet<String> {
         .collect()
 }
 
-fn scan_workspace() -> Vec<hygiene::Finding> {
+/// What one pass over the workspace sources found, for every gate at once.
+///
+/// nextest gives each test a process of its own, so a gate per test read and
+/// lexed the whole workspace again: ten passes of CPU-bound work under
+/// coverage instrumentation. The gates share this single pass instead.
+#[derive(Default)]
+struct WorkspaceScan {
+    findings: Vec<hygiene::Finding>,
+    time_dependencies: Vec<hygiene::TimeDependency>,
+    /// `<file>:<line>: <snippet>` of HOME reads past the seam.
+    production_home_reads: Vec<String>,
+    test_home_reads: Vec<String>,
+    /// Files of the domain crates that read the process env, with the number
+    /// of reads.
+    domain_env_reads: BTreeMap<String, usize>,
+    /// Declared process-env exceptions, `<file>:<line> <issue and reason>`.
+    process_env_exceptions: Vec<String>,
+}
+
+fn scan_workspace() -> WorkspaceScan {
     let root = workspace_root();
-    let mut findings = Vec::new();
+    let mut scan = WorkspaceScan::default();
     for source in target_sources(&root) {
-        let text = match fs::read_to_string(root.join(&source.relative_path)) {
-            Ok(text) => text,
-            Err(error) => panic!("read {}: {error}", source.relative_path),
+        let file = source.relative_path.as_str();
+        let text = fs::read_to_string(root.join(file))
+            .unwrap_or_else(|error| panic!("read {file}: {error}"));
+        let lexed = Lexed::new(&text);
+        let located = |reads: Vec<(usize, String)>| {
+            reads
+                .into_iter()
+                .map(|(line, snippet)| format!("{file}:{line}: {snippet}"))
+                .collect::<Vec<_>>()
         };
-        findings.extend(scan_source(&source.relative_path, &text, source.kind));
+
+        scan.findings.extend(scan_source(file, &lexed, source.kind));
+        scan.time_dependencies
+            .extend(hygiene::scan_time_dependencies(file, &lexed, source.kind));
+        if source.kind == SourceKind::CfgTestBlocksOnly && file != HOME_SEAM {
+            scan.production_home_reads
+                .extend(located(hygiene::production_home_reads(&lexed)));
+        }
+        if source.kind == SourceKind::CfgTestBlocksOnly
+            && DOMAIN_CRATES.iter().any(|domain| file.starts_with(domain))
+            && !["tests.rs", "test_support.rs"]
+                .iter()
+                .any(|support| file.ends_with(support))
+        {
+            let reads = hygiene::production_env_reads(&lexed);
+            if reads > 0 {
+                scan.domain_env_reads.insert(file.to_string(), reads);
+            }
+        }
+        if file != THIS_FILE {
+            scan.test_home_reads
+                .extend(located(hygiene::test_home_reads(&lexed, source.kind)));
+        }
+        for (index, line) in text.lines().enumerate() {
+            if let Some((_, reason)) = line.split_once("test-hygiene: allow-process-env") {
+                scan.process_env_exceptions
+                    .push(format!("{file}:{} {}", index + 1, reason.trim()));
+            }
+        }
     }
-    findings
+    scan
 }
 
 // ---------------------------------------------------------------------------
@@ -220,7 +273,7 @@ fn runtime_behavior_modules_are_scanned_as_whole_file_test_code() {
 fn scan_fixture(text: &str) -> Vec<hygiene::Finding> {
     scan_source(
         "crates/demo/tests/demo.rs",
-        text,
+        &Lexed::new(text),
         SourceKind::WholeFileIsTest,
     )
     .into_iter()
@@ -231,7 +284,7 @@ fn scan_fixture(text: &str) -> Vec<hygiene::Finding> {
 fn scan_fixture_for(rule: Rule, text: &str) -> Vec<hygiene::Finding> {
     scan_source(
         "crates/demo/tests/demo.rs",
-        text,
+        &Lexed::new(text),
         SourceKind::WholeFileIsTest,
     )
     .into_iter()
@@ -323,7 +376,8 @@ fn missing_reason() {
 fn production_probe_deadline_ignores_production_code_and_injected_probe_seams() {
     let findings = scan_source(
         "crates/demo/src/lib.rs",
-        r#"
+        &Lexed::new(
+            r#"
 fn production() {
     ResolvedContainerRuntime::resolve(binary).unwrap();
 }
@@ -336,6 +390,7 @@ mod tests {
     }
 }
 "#,
+        ),
         SourceKind::CfgTestBlocksOnly,
     );
     assert!(findings.is_empty(), "unexpected findings: {findings:?}");
@@ -442,7 +497,8 @@ fn uses_a_constant() {
 fn coverage_dependencies_find_deadlines_and_elapsed_verdicts() {
     let findings = hygiene::scan_time_dependencies(
         "crates/demo/tests/demo.rs",
-        r#"
+        &Lexed::new(
+            r#"
 fn clock_based_verdicts() {
     let deadline = Instant::now() + Duration::from_secs(5);
     assert!(Instant::now() < deadline);
@@ -459,6 +515,7 @@ fn clock_based_verdicts() {
     wait_for_recorded_event_with_timeout(label, events, LIMIT, predicate);
 }
 "#,
+        ),
         SourceKind::WholeFileIsTest,
     );
     assert_eq!(findings.len(), 10, "unexpected dependencies: {findings:?}");
@@ -471,7 +528,8 @@ fn clock_based_verdicts() {
 fn coverage_dependencies_require_a_local_reason_for_an_exception() {
     let findings = hygiene::scan_time_dependencies(
         "crates/demo/tests/demo.rs",
-        r#"
+        &Lexed::new(
+            r#"
 fn classified() {
     // test-hygiene: allow-wall-clock-deadline Exercise the actual timeout contract.
     receiver.recv_timeout(LIMIT).unwrap();
@@ -481,13 +539,14 @@ fn classified() {
     // test-hygiene: allow-wall-clock-deadline-extra not the marker
     timeout_at(deadline, work());
     let text = "// test-hygiene: allow-wall-clock-deadline forged reason";
-    wait_for_recorded_event(label, events, predicate);
+    wait_for_recorded_event_with_timeout(label, events, LIMIT, predicate);
     // test-hygiene: allow-wall-clock-deadline Exercise the actual expiry comparison.
     assert!(deadline <= Instant::now());
     // test-hygiene: allow-wall-clock-deadline
     assert!(LIMIT >= started.elapsed());
 }
 "#,
+        ),
         SourceKind::WholeFileIsTest,
     );
     assert_eq!(findings.len(), 5, "unexpected dependencies: {findings:?}");
@@ -497,7 +556,8 @@ fn classified() {
 fn coverage_elapsed_aliases_respect_binding_scope() {
     let findings = hygiene::scan_time_dependencies(
         "crates/demo/tests/demo.rs",
-        r#"
+        &Lexed::new(
+            r#"
 fn before_declaration(elapsed: Duration) {
     assert!(LIMIT >= elapsed);
     let elapsed = started.elapsed();
@@ -543,6 +603,7 @@ fn outer() {
     assert!(elapsed < LIMIT);
 }
 "#,
+        ),
         SourceKind::WholeFileIsTest,
     );
     let locations: Vec<_> = findings
@@ -570,7 +631,8 @@ fn outer() {
 fn coverage_dependencies_ignore_production_literals_and_diagnostic_clock_reads() {
     let findings = hygiene::scan_time_dependencies(
         "crates/demo/src/lib.rs",
-        r##"
+        &Lexed::new(
+            r##"
 fn production() {
     timeout(LIMIT, work());
     assert!(deadline <= Instant::now());
@@ -594,6 +656,7 @@ mod tests {
     }
 }
 "##,
+        ),
         SourceKind::CfgTestBlocksOnly,
     );
     assert!(findings.is_empty(), "unexpected dependencies: {findings:?}");
@@ -838,36 +901,25 @@ fn smuggles_the_marker() {
 /// The seam itself: the one place allowed to consult the process env.
 const HOME_SEAM: &str = "crates/gwt-config/src/home.rs";
 
-#[test]
-fn production_code_reads_the_user_home_only_through_the_seam() {
-    let root = workspace_root();
-    let direct_reads: Vec<String> = target_sources(&root)
-        .into_iter()
-        .filter(|source| {
-            source.kind == SourceKind::CfgTestBlocksOnly && source.relative_path != HOME_SEAM
-        })
-        .flat_map(|source| {
-            let text = fs::read_to_string(root.join(&source.relative_path))
-                .unwrap_or_else(|error| panic!("read {}: {error}", source.relative_path));
-            hygiene::production_home_reads(&text)
-                .into_iter()
-                .map(move |(line, snippet)| format!("{}:{line}: {snippet}", source.relative_path))
-        })
-        .collect();
-    assert!(
-        direct_reads.is_empty(),
-        "production code reads the user home past the seam, so a test's \
-         ScopedGwtHome pin is invisible to it (SPEC #4072 AC-3). Read \
-         `gwt_core::env::var_os(\"HOME\")` or call `gwt_core::paths::home_dir()` \
-         instead of std::env / dirs::home_dir. A read of the process env itself \
-         declares `// home-seam: allow <reason>`:\n{}",
-        direct_reads.join("\n")
-    );
+/// This file quotes the reads it looks for.
+const THIS_FILE: &str = "crates/gwt-core/tests/test_hygiene_test.rs";
+
+fn production_home_read_failure(scan: &WorkspaceScan) -> Option<String> {
+    (!scan.production_home_reads.is_empty()).then(|| {
+        format!(
+            "production code reads the user home past the seam, so a test's \
+             ScopedGwtHome pin is invisible to it (SPEC #4072 AC-3). Read \
+             `gwt_core::env::var_os(\"HOME\")` or call `gwt_core::paths::home_dir()` \
+             instead of std::env / dirs::home_dir. A read of the process env itself \
+             declares `// home-seam: allow <reason>`:\n{}",
+            scan.production_home_reads.join("\n")
+        )
+    })
 }
 
 #[test]
 fn production_home_reads_skip_tests_comments_and_the_seam_readers() {
-    let reads = hygiene::production_home_reads(
+    let reads = hygiene::production_home_reads(&Lexed::new(
         r#"
 pub fn direct() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).map(PathBuf::from)
@@ -882,13 +934,13 @@ mod tests {
     fn reads_the_real_home() { let _ = dirs::home_dir(); }
 }
 "#,
-    );
+    ));
     let lines: Vec<usize> = reads.iter().map(|(line, _)| *line).collect();
     assert_eq!(lines, vec![3, 5], "unexpected reads: {reads:?}");
 
     // A helper that forwards its key to std::env hides the literal from the
     // direct pattern, so a file that names HOME reports its dynamic reads too.
-    let indirect = hygiene::production_home_reads(
+    let indirect = hygiene::production_home_reads(&Lexed::new(
         r#"
 fn home() -> Option<PathBuf> { env_path("HOME") }
 fn env_path(key: &str) -> Option<PathBuf> {
@@ -896,10 +948,10 @@ fn env_path(key: &str) -> Option<PathBuf> {
 }
 fn through_the_seam(key: &str) -> Option<OsString> { gwt_core::env::var_os(key) }
 "#,
-    );
+    ));
     let lines: Vec<usize> = indirect.iter().map(|(line, _)| *line).collect();
     assert_eq!(lines, vec![4], "unexpected reads: {indirect:?}");
-    let declared = hygiene::production_home_reads(
+    let declared = hygiene::production_home_reads(&Lexed::new(
         r#"
 const KEY: &str = "HOME";
 fn save(key: &str) -> Option<OsString> {
@@ -911,16 +963,128 @@ fn bare(key: &str) -> Option<OsString> {
     std::env::var_os(key)
 }
 "#,
-    );
+    ));
     let lines: Vec<usize> = declared.iter().map(|(line, _)| *line).collect();
     assert_eq!(lines, vec![9], "a marker needs a reason: {declared:?}");
-    let unrelated = hygiene::production_home_reads(
+    let unrelated = hygiene::production_home_reads(&Lexed::new(
         "fn dir(key: &str) -> Option<OsString> { std::env::var_os(key) }\n",
-    );
+    ));
     assert!(
         unrelated.is_empty(),
         "a file that never names HOME is not a home reader: {unrelated:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// design-phase-agent FR-013: docs/design-catalog.md DC-2. The domain crates
+// read the environment through `gwt_core::env`, which a test can pin.
+// ---------------------------------------------------------------------------
+
+const DOMAIN_CRATES: [&str; 4] = [
+    "crates/gwt-core/src/",
+    "crates/gwt-decisions/src/",
+    "crates/gwt-lanes/src/",
+    "crates/gwt-records/src/",
+];
+
+/// `Ok` when the reads are exactly the ones `domain_env_baseline.txt` lists.
+/// The list only shrinks: a file reads no more than it did, and a line whose
+/// reads are gone is removed.
+fn check_domain_env_reads(
+    baseline: &str,
+    reads: &BTreeMap<String, usize>,
+) -> Result<(), Vec<String>> {
+    let listed: BTreeMap<String, usize> = baseline
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (file, count) = line.split_once('|').expect("<file>|<number of reads>");
+            (file.to_string(), count.parse().expect("number of reads"))
+        })
+        .collect();
+    let mut problems = Vec::new();
+    for (file, &count) in reads {
+        let allowed = listed.get(file).copied().unwrap_or_default();
+        if count > allowed {
+            problems.push(format!(
+                "{file} reads the process env {count} times, {allowed} allowed. Read \
+                 `gwt_core::env`, or take the value as an argument"
+            ));
+        }
+    }
+    for (file, &allowed) in &listed {
+        let count = reads.get(file).copied().unwrap_or_default();
+        if count < allowed {
+            problems.push(format!(
+                "{file} reads the process env {count} times and {allowed} are listed: \
+                 lower the number, or remove the line"
+            ));
+        }
+    }
+    problems.is_empty().then_some(()).ok_or(problems)
+}
+
+#[test]
+fn a_domain_env_read_is_counted_and_its_list_only_shrinks() {
+    let reads = hygiene::production_env_reads(&Lexed::new(
+        r#"
+fn direct() { let _ = std::env::var("A"); std::env::vars().count(); }
+fn as_a_value() { ["A"].into_iter().filter_map(std::env::var_os); }
+// std::env::var in a comment
+fn seam() { let _ = gwt_config::env::var("A"); let _ = std::env::temp_dir(); }
+#[cfg(test)]
+mod tests { fn t() { let _ = std::env::var("A"); } }
+"#,
+    ));
+    assert_eq!(reads, 3);
+    let found = |count| BTreeMap::from([("a.rs".to_string(), count)]);
+    assert_eq!(check_domain_env_reads("# why\na.rs|2\n", &found(2)), Ok(()));
+    for (baseline, count) in [("a.rs|2", 3), ("a.rs|2", 1), ("", 1), ("a.rs|1\nb.rs|1", 1)] {
+        assert_eq!(
+            check_domain_env_reads(baseline, &found(count))
+                .unwrap_err()
+                .len(),
+            1,
+            "{baseline} with {count}"
+        );
+    }
+}
+
+/// Issue #8954: a fixture that builds its path from the process HOME writes into
+/// the developer's real home, even while the test pins another one.
+fn test_home_read_failure(scan: &WorkspaceScan) -> Option<String> {
+    (!scan.test_home_reads.is_empty()).then(|| {
+        format!(
+            "a test reads HOME / USERPROFILE from the process env, which its \
+             ScopedGwtHome pin does not change. Use `gwt_core::paths::gwt_home()` or \
+             the fixture's own TempDir. A read that writes nothing declares \
+             `// home-seam: allow <reason>`:\n{}",
+            scan.test_home_reads.join("\n")
+        )
+    })
+}
+
+#[test]
+fn test_home_reads_cover_test_code_only() {
+    let text = r#"
+fn production() { let _ = std::env::var_os("HOME"); }
+#[cfg(test)]
+mod tests {
+    fn fixture() { let _ = std::env::var_os("HOME"); }
+    // home-seam: allow only compares the value
+    fn declared() { let _ = std::env::var("HOME"); }
+    fn through_the_seam() { let _ = gwt_core::env::var_os("HOME"); }
+}
+"#;
+    let lines = |kind| -> Vec<usize> {
+        hygiene::test_home_reads(&Lexed::new(text), kind)
+            .iter()
+            .map(|(line, _)| *line)
+            .collect()
+    };
+    assert_eq!(lines(SourceKind::CfgTestBlocksOnly), vec![5]);
+    assert_eq!(lines(SourceKind::WholeFileIsTest), vec![2, 5]);
 }
 
 #[test]
@@ -945,7 +1109,7 @@ pub fn more_production() {
 
     let findings = scan_source(
         "crates/demo/src/lib.rs",
-        text,
+        &Lexed::new(text),
         SourceKind::CfgTestBlocksOnly,
     );
     assert_eq!(findings.len(), 1, "unexpected findings: {findings:?}");
@@ -969,7 +1133,7 @@ impl Fixture {
 
     let findings = scan_source(
         "crates/demo/src/lib.rs",
-        text,
+        &Lexed::new(text),
         SourceKind::CfgTestBlocksOnly,
     );
     assert_eq!(findings.len(), 1, "unexpected findings: {findings:?}");
@@ -980,10 +1144,102 @@ impl Fixture {
 // T-020 / AC-1 and T-040 / AC-3: the workspace gates.
 // ---------------------------------------------------------------------------
 
-fn assert_no_new_violations(rule: Rule) {
+/// Every workspace gate, on one scan. A failing gate does not hide the others:
+/// all of them report in one run.
+#[test]
+fn workspace_sources_pass_every_hygiene_gate() {
+    let scan = scan_workspace();
+    // SPEC #4072 FR-005: list the declared exceptions so they stay visible in
+    // CI output.
+    for exception in &scan.process_env_exceptions {
+        println!("process-env exception: {exception}");
+    }
+
     let baseline = read_baseline();
-    let mut offenders: Vec<String> = scan_workspace()
+    let mut failures: Vec<String> = Rule::ALL
         .into_iter()
+        .filter_map(|rule| new_violation_failure(&scan, &baseline, rule))
+        .collect();
+    failures.extend(stale_baseline_failure(&scan, &baseline));
+    failures.extend(time_dependency_failure(&scan));
+    failures.extend(production_home_read_failure(&scan));
+    failures.extend(test_home_read_failure(&scan));
+    failures.extend(
+        check_domain_env_reads(
+            include_str!("domain_env_baseline.txt"),
+            &scan.domain_env_reads,
+        )
+        .err()
+        .map(|problems| {
+            format!(
+                "domain crates past the env boundary (docs/design-catalog.md DC-2):\n{}",
+                problems.join("\n")
+            )
+        }),
+    );
+
+    assert!(
+        failures.is_empty(),
+        "{} hygiene gate(s) failed.\n\n{}\n",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+/// Every gate has to be able to fail, or the merged test proves nothing.
+#[test]
+fn every_workspace_gate_reports_its_own_violation() {
+    let baseline = BTreeSet::new();
+    for rule in Rule::ALL {
+        let scan = WorkspaceScan {
+            findings: vec![hygiene::Finding {
+                rule,
+                file: "crates/demo/tests/demo.rs".to_string(),
+                line: 7,
+                context: "demo".to_string(),
+                snippet: "offending();".to_string(),
+            }],
+            ..Default::default()
+        };
+        let failure = new_violation_failure(&scan, &baseline, rule).expect("a new violation");
+        assert!(failure.contains("crates/demo/tests/demo.rs:7 in `demo`"));
+        assert!(failure.contains(rule.id()));
+        let listed = BTreeSet::from([scan.findings[0].baseline_key()]);
+        assert_eq!(new_violation_failure(&scan, &listed, rule), None);
+        assert_eq!(stale_baseline_failure(&scan, &listed), None);
+    }
+
+    let empty = WorkspaceScan::default();
+    let stale = BTreeSet::from(["short-wall-clock|gone.rs|gone".to_string()]);
+    assert!(stale_baseline_failure(&empty, &stale).is_some());
+    let waits = WorkspaceScan {
+        time_dependencies: hygiene::scan_time_dependencies(
+            "crates/demo/tests/demo.rs",
+            &Lexed::new("fn demo() { receiver.recv_timeout(LIMIT); }"),
+            SourceKind::WholeFileIsTest,
+        ),
+        ..Default::default()
+    };
+    assert!(time_dependency_failure(&waits)
+        .is_some_and(|text| text.contains("crates/demo/tests/demo.rs|demo|")));
+
+    let reads = WorkspaceScan {
+        production_home_reads: vec!["src/a.rs:1: production".to_string()],
+        test_home_reads: vec!["tests/b.rs:2: test".to_string()],
+        ..Default::default()
+    };
+    assert!(production_home_read_failure(&reads).is_some_and(|text| text.contains("src/a.rs:1")));
+    assert!(test_home_read_failure(&reads).is_some_and(|text| text.contains("tests/b.rs:2")));
+}
+
+fn new_violation_failure(
+    scan: &WorkspaceScan,
+    baseline: &BTreeSet<String>,
+    rule: Rule,
+) -> Option<String> {
+    let mut offenders: Vec<String> = scan
+        .findings
+        .iter()
         .filter(|finding| finding.rule == rule)
         .filter(|finding| !baseline.contains(&finding.baseline_key()))
         .map(|finding| {
@@ -1000,60 +1256,15 @@ fn assert_no_new_violations(rule: Rule) {
     offenders.sort();
     offenders.dedup();
 
-    assert!(
-        offenders.is_empty(),
-        "{} new {} violation(s).\n\n{}\n\n{}\n",
-        offenders.len(),
-        rule.id(),
-        offenders.join("\n"),
-        rule.remedy()
-    );
-}
-
-#[test]
-fn no_new_short_wall_clock_durations_in_test_code() {
-    assert_no_new_violations(Rule::ShortWallClock);
-}
-
-#[test]
-fn no_new_unlocked_process_env_mutations_in_test_code() {
-    assert_no_new_violations(Rule::UnlockedProcessEnv);
-}
-
-#[test]
-fn no_new_process_env_writes_in_test_code() {
-    // FR-005: list the declared exceptions so they stay visible in CI output.
-    let root = workspace_root();
-    let marker = "test-hygiene: allow-process-env";
-    for source in target_sources(&root) {
-        let text = fs::read_to_string(root.join(&source.relative_path)).unwrap_or_default();
-        for (index, line) in text.lines().enumerate() {
-            if let Some(at) = line.find(marker) {
-                println!(
-                    "process-env exception: {}:{} {}",
-                    source.relative_path,
-                    index + 1,
-                    line[at + marker.len()..].trim()
-                );
-            }
-        }
-    }
-    assert_no_new_violations(Rule::ProcessEnvWrite);
-}
-
-#[test]
-fn no_undeclared_native_watcher_delivery_deadlines() {
-    assert_no_new_violations(Rule::NativeWatcherDeadline);
-}
-
-#[test]
-fn no_undeclared_production_probe_deadlines() {
-    assert_no_new_violations(Rule::ProductionProbeDeadline);
-}
-
-#[test]
-fn no_unchecked_socket_binds_in_test_code() {
-    assert_no_new_violations(Rule::UncheckedSocketBind);
+    (!offenders.is_empty()).then(|| {
+        format!(
+            "{} new {} violation(s).\n\n{}\n\n{}",
+            offenders.len(),
+            rule.id(),
+            offenders.join("\n"),
+            rule.remedy()
+        )
+    })
 }
 
 fn time_dependency_inventory(findings: &[hygiene::TimeDependency]) -> BTreeSet<String> {
@@ -1095,29 +1306,21 @@ fn recorded_time_dependencies() -> BTreeSet<String> {
     recorded
 }
 
-#[test]
-fn coverage_time_dependencies_match_recorded_debt() {
-    let root = workspace_root();
-    let findings: Vec<_> = target_sources(&root)
-        .into_iter()
-        .flat_map(|source| {
-            let text = fs::read_to_string(root.join(&source.relative_path)).expect("read source");
-            hygiene::scan_time_dependencies(&source.relative_path, &text, source.kind)
-        })
-        .collect();
-    let actual = time_dependency_inventory(&findings);
+fn time_dependency_failure(scan: &WorkspaceScan) -> Option<String> {
+    let actual = time_dependency_inventory(&scan.time_dependencies);
     let recorded = recorded_time_dependencies();
     let new: Vec<_> = actual.difference(&recorded).cloned().collect();
     let stale: Vec<_> = recorded.difference(&actual).cloned().collect();
-    assert!(
-        new.is_empty() && stale.is_empty(),
-        "Unclassified coverage time dependencies (use an event/clock seam, or a local \
-         // test-hygiene: allow-wall-clock-deadline <reason> for a necessary contract):\n{}\n\n\
-         Stale migration-debt rows (remove or reduce them):\n{}\n\n\
-         The inventory is existing debt, not a new-exception approval path.",
-        new.join("\n"),
-        stale.join("\n")
-    );
+    (!new.is_empty() || !stale.is_empty()).then(|| {
+        format!(
+            "Unclassified coverage time dependencies (use an event/clock seam, or a local \
+             // test-hygiene: allow-wall-clock-deadline <reason> for a necessary contract):\n{}\n\n\
+             Stale migration-debt rows (remove or reduce them):\n{}\n\n\
+             The inventory is existing debt, not a new-exception approval path.",
+            new.join("\n"),
+            stale.join("\n")
+        )
+    })
 }
 
 #[test]
@@ -1134,7 +1337,7 @@ fn coverage_inventory_rejects_a_new_deadline_in_each_regression_test() {
             "pm_crash_with_unreadable_registration_preserves_durable_state",
         ),
         (
-            "crates/gwt/src/app_runtime/tests/issue_monitor_claim_tests.rs",
+            "crates/gwt/src/app_runtime/tests/scheduler_claim_tests.rs",
             "issue_5642_consumed_delivery_ack_replay_preserves_the_exact_live_pane",
         ),
         (
@@ -1147,7 +1350,7 @@ fn coverage_inventory_rejects_a_new_deadline_in_each_regression_test() {
         ),
         (
             "crates/gwt/src/app_runtime/tests/execution_readiness_tests.rs",
-            "issue_monitor_scan_reconciles_activated_launch_but_preserves_unready_candidate",
+            "scheduler_scan_reconciles_activated_launch_but_preserves_unready_candidate",
         ),
         (
             "crates/gwt/src/app_runtime/tests/pane_control_tests.rs",
@@ -1177,7 +1380,7 @@ fn coverage_inventory_rejects_a_new_deadline_in_each_regression_test() {
         );
         let actual = time_dependency_inventory(&hygiene::scan_time_dependencies(
             file,
-            &text,
+            &Lexed::new(&text),
             SourceKind::WholeFileIsTest,
         ));
         assert!(
@@ -1194,12 +1397,12 @@ fn coverage_inventory_counts_additions_inside_an_existing_statement_context() {
     let source = "fn old_test() { receiver.recv_timeout(LIMIT); }";
     let before = time_dependency_inventory(&hygiene::scan_time_dependencies(
         "demo.rs",
-        source,
+        &Lexed::new(source),
         SourceKind::WholeFileIsTest,
     ));
     let after = time_dependency_inventory(&hygiene::scan_time_dependencies(
         "demo.rs",
-        &source.replace(" }", " receiver.recv_timeout(LIMIT); }"),
+        &Lexed::new(&source.replace(" }", " receiver.recv_timeout(LIMIT); }")),
         SourceKind::WholeFileIsTest,
     ));
     assert_eq!(before.len(), 1);
@@ -1210,26 +1413,25 @@ fn coverage_inventory_counts_additions_inside_an_existing_statement_context() {
     );
 }
 
-#[test]
-fn the_baseline_only_shrinks() {
-    let baseline = read_baseline();
-    let live: BTreeSet<String> = scan_workspace()
+fn stale_baseline_failure(scan: &WorkspaceScan, baseline: &BTreeSet<String>) -> Option<String> {
+    let live: BTreeSet<String> = scan
+        .findings
         .iter()
         .map(hygiene::Finding::baseline_key)
         .collect();
 
-    let stale: Vec<&String> = baseline.difference(&live).collect();
-    assert!(
-        stale.is_empty(),
-        "{} baseline entr(ies) no longer match a violation. Delete these lines from \
-         crates/gwt-core/tests/test_hygiene_baseline.txt or process_env_baseline.txt:\n{}\n",
-        stale.len(),
-        stale
-            .iter()
-            .map(|entry| format!("  {entry}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
+    let stale: Vec<String> = baseline
+        .difference(&live)
+        .map(|entry| format!("  {entry}"))
+        .collect();
+    (!stale.is_empty()).then(|| {
+        format!(
+            "{} baseline entr(ies) no longer match a violation. Delete these lines from \
+             crates/gwt-core/tests/test_hygiene_baseline.txt or process_env_baseline.txt:\n{}",
+            stale.len(),
+            stale.join("\n")
+        )
+    })
 }
 
 #[test]
@@ -1294,7 +1496,7 @@ fn assert_ledger_is_well_formed_and_sorted(path: &Path) {
 #[test]
 #[ignore = "maintenance helper: rewrites test_hygiene_baseline.txt"]
 fn regenerate_the_baseline() {
-    let findings = scan_workspace();
+    let findings = scan_workspace().findings;
     for (path, header, process_env) in [
         (baseline_path(), BASELINE_HEADER, false),
         (
@@ -1374,6 +1576,15 @@ mod hygiene {
     }
 
     impl Rule {
+        pub const ALL: [Rule; 6] = [
+            Rule::ShortWallClock,
+            Rule::UnlockedProcessEnv,
+            Rule::NativeWatcherDeadline,
+            Rule::ProductionProbeDeadline,
+            Rule::UncheckedSocketBind,
+            Rule::ProcessEnvWrite,
+        ];
+
         pub fn id(self) -> &'static str {
             match self {
                 Rule::ShortWallClock => "short-wall-clock",
@@ -1499,13 +1710,48 @@ mod hygiene {
         pub signature: String,
     }
 
-    pub fn scan_time_dependencies(file: &str, text: &str, kind: SourceKind) -> Vec<TimeDependency> {
-        let raw: Vec<_> = text.lines().collect();
-        let lexical = lex_source(&raw);
-        let code: Vec<_> = lexical.iter().map(|(line, _)| line.clone()).collect();
-        let depths = brace_depths(&code);
-        let functions = function_ranges(&code, &depths);
-        let scannable = scannable_lines(&code, &depths, kind);
+    /// One source, lexed once for every gate that reads it.
+    pub struct Lexed<'a> {
+        raw: Vec<&'a str>,
+        code: Vec<String>,
+        /// Where a line comment starts, per line.
+        comments: Vec<Option<usize>>,
+        depths: Vec<BraceDepth>,
+    }
+
+    impl<'a> Lexed<'a> {
+        pub fn new(text: &'a str) -> Self {
+            let raw: Vec<_> = text.lines().collect();
+            let (code, comments): (Vec<_>, Vec<_>) = lex_source(&raw).into_iter().unzip();
+            let depths = brace_depths(&code);
+            Self {
+                raw,
+                code,
+                comments,
+                depths,
+            }
+        }
+
+        /// The line without its line comment; string literals stay.
+        fn uncommented(&self, index: usize) -> &'a str {
+            let line = self.raw[index];
+            &line[..self.comments[index].unwrap_or(line.len())]
+        }
+    }
+
+    pub fn scan_time_dependencies(
+        file: &str,
+        source: &Lexed,
+        kind: SourceKind,
+    ) -> Vec<TimeDependency> {
+        let Lexed {
+            raw,
+            code,
+            comments,
+            depths,
+        } = source;
+        let functions = function_ranges(code, depths);
+        let scannable = scannable_lines(code, depths, kind);
         let test_code = code
             .iter()
             .zip(&scannable)
@@ -1567,7 +1813,7 @@ mod hygiene {
                     .into_iter()
                     .flatten()
                     .any(|line| {
-                        lexical[line].1.is_some_and(|at| {
+                        comments[line].is_some_and(|at| {
                             raw[line][at..]
                                 .strip_prefix("//")
                                 .unwrap()
@@ -1779,7 +2025,12 @@ mod hygiene {
 
     fn time_call_regex() -> &'static Regex {
         static RE: OnceLock<Regex> = OnceLock::new();
-        RE.get_or_init(|| Regex::new(r"\b(?:recv_timeout|timeout|timeout_at|wait_for_recorded_event(?:_with_timeout)?)\s*\(").unwrap())
+        RE.get_or_init(|| {
+            Regex::new(
+                r"\b(?:recv_timeout|timeout|timeout_at|wait_for_recorded_event_with_timeout)\s*\(",
+            )
+            .unwrap()
+        })
     }
 
     fn instant_now_regex() -> &'static Regex {
@@ -1834,7 +2085,7 @@ mod hygiene {
             };
             let lines: Vec<&str> = text.lines().collect();
             for (index, line) in lines.iter().enumerate() {
-                if !declaration.is_match(line) {
+                if !line.contains("#[cfg(test)]") || !declaration.is_match(line) {
                     continue;
                 }
                 // The attribute may be followed by other attributes before the
@@ -1936,12 +2187,12 @@ mod hygiene {
         }
     }
 
-    pub fn scan_source(file: &str, text: &str, kind: SourceKind) -> Vec<Finding> {
-        let raw: Vec<&str> = text.lines().collect();
-        let code = strip_literals_and_comments(&raw);
-        let depths = brace_depths(&code);
-        let functions = function_ranges(&code, &depths);
-        let scannable = scannable_lines(&code, &depths, kind);
+    pub fn scan_source(file: &str, source: &Lexed, kind: SourceKind) -> Vec<Finding> {
+        let Lexed {
+            raw, code, depths, ..
+        } = source;
+        let functions = function_ranges(code, depths);
+        let scannable = scannable_lines(code, depths, kind);
 
         // Inspect complete calls so formatting a bind across lines cannot
         // bypass the rule. As with the other lexical rules, renamed imports
@@ -1966,15 +2217,7 @@ mod hygiene {
             if !scannable[index] {
                 continue;
             }
-            let enclosing = enclosing_function(&functions, index);
-            for rule in [
-                Rule::ShortWallClock,
-                Rule::UnlockedProcessEnv,
-                Rule::NativeWatcherDeadline,
-                Rule::ProductionProbeDeadline,
-                Rule::UncheckedSocketBind,
-                Rule::ProcessEnvWrite,
-            ] {
+            for rule in Rule::ALL {
                 let violates = if rule == Rule::UncheckedSocketBind {
                     unchecked_binds.contains(&index)
                 } else if rule == Rule::ProcessEnvWrite {
@@ -1985,9 +2228,10 @@ mod hygiene {
                 if !violates {
                     continue;
                 }
-                if declared_allowed(rule, &raw, index) {
+                if declared_allowed(rule, raw, index) {
                     continue;
                 }
+                let enclosing = enclosing_function(&functions, index);
                 if rule == Rule::NativeWatcherDeadline
                     && !enclosing.is_some_and(|range| {
                         let body = code[range.start..=range.end].join(" ");
@@ -1997,7 +2241,7 @@ mod hygiene {
                     continue;
                 }
                 if rule == Rule::UnlockedProcessEnv
-                    && enclosing.is_some_and(|range| holds_env_lock(&code, range))
+                    && enclosing.is_some_and(|range| holds_env_lock(code, range))
                 {
                     continue;
                 }
@@ -2023,8 +2267,13 @@ mod hygiene {
     const ENV_LOCK_MARKERS: [&str; 4] =
         ["env_test_lock", "env_lock", "ScopedEnvVar", "ScopedGwtHome"];
 
+    /// The literal checks only spare the regex the lines it cannot match.
     fn line_violates(rule: Rule, code: &str) -> bool {
         match rule {
+            Rule::ShortWallClock if !code.contains("Duration::from_") => false,
+            Rule::UnlockedProcessEnv if !code.contains("env::") => false,
+            Rule::NativeWatcherDeadline if !code.contains("start_watcher") => false,
+            Rule::ProductionProbeDeadline if !code.contains("ResolvedContainerRuntime") => false,
             Rule::ShortWallClock => {
                 if sub_millisecond_regex().is_match(code) {
                     return true;
@@ -2087,6 +2336,9 @@ mod hygiene {
     fn function_ranges(code: &[String], depths: &[BraceDepth]) -> Vec<FunctionRange> {
         let mut ranges = Vec::new();
         for (index, line) in code.iter().enumerate() {
+            if !line.contains("fn") {
+                continue;
+            }
             let Some(capture) = fn_declaration_regex().captures(line) else {
                 continue;
             };
@@ -2108,7 +2360,10 @@ mod hygiene {
                 for (index, line) in code.iter().enumerate() {
                     // `#[cfg(not(test))]` is the opposite of a test block, so
                     // it must not pull production code into the scan.
-                    if !cfg_test_regex().is_match(line) || line.contains("not(") {
+                    if !line.contains("#[cfg(")
+                        || !cfg_test_regex().is_match(line)
+                        || line.contains("not(")
+                    {
                         continue;
                     }
                     let end = block_end(code, depths, index);
@@ -2171,10 +2426,6 @@ mod hygiene {
     /// `Duration::from_millis(1)` written inside a fixture string or a doc
     /// comment is not mistaken for test code. Braces and quotes inside those
     /// spans would otherwise also desynchronise the depth tracking.
-    fn strip_literals_and_comments(raw: &[&str]) -> Vec<String> {
-        lex_source(raw).into_iter().map(|(code, _)| code).collect()
-    }
-
     fn lex_source(raw: &[&str]) -> Vec<(String, Option<usize>)> {
         let mut block_comment_depth = 0_usize;
         let mut raw_string_hashes: Option<usize> = None;
@@ -2235,6 +2486,13 @@ mod hygiene {
                     }
                     index += 1;
                 }
+                continue;
+            }
+
+            // Every remaining construct starts with one of these characters.
+            if !matches!(chars[index], '/' | 'b' | 'r' | '"' | '\'') {
+                out.push(chars[index]);
+                index += 1;
                 continue;
             }
 
@@ -2372,31 +2630,60 @@ mod hygiene {
     /// A helper that forwards its key (`fn env_path(key) { std::env::var_os(key) }`)
     /// hides the literal, so in a file whose production code names HOME or
     /// USERPROFILE every dynamic-key `std::env` read is reported as well.
-    pub fn production_home_reads(text: &str) -> Vec<(usize, String)> {
-        let raw: Vec<&str> = text.lines().collect();
-        let lexical = lex_source(&raw);
-        let code: Vec<_> = lexical.iter().map(|(line, _)| line.clone()).collect();
-        let depths = brace_depths(&code);
-        let tests = scannable_lines(&code, &depths, SourceKind::CfgTestBlocksOnly);
-        let production: Vec<(usize, &str)> = raw
-            .iter()
-            .zip(&lexical)
-            .enumerate()
-            .filter(|(index, _)| !tests[*index])
-            .map(|(index, (line, (_, comment)))| (index, &line[..comment.unwrap_or(line.len())]))
+    pub fn production_home_reads(source: &Lexed) -> Vec<(usize, String)> {
+        let raw = &source.raw;
+        let tests = scannable_lines(&source.code, &source.depths, SourceKind::CfgTestBlocksOnly);
+        let production: Vec<(usize, &str)> = (0..raw.len())
+            .filter(|index| !tests[*index])
+            .map(|index| (index, source.uncommented(index)))
             .collect();
         let names_home = production
             .iter()
             .any(|(_, line)| line.contains("\"HOME\"") || line.contains("\"USERPROFILE\""));
         production
             .into_iter()
+            .filter(|(_, line)| line.contains("env::var") || line.contains("dirs::home_dir"))
             .filter(|(_, line)| {
                 direct_home_read_regex().is_match(line)
                     || (names_home && dynamic_env_read_regex().is_match(line))
             })
-            .filter(|(index, _)| !home_seam_allowed(&raw, *index))
+            .filter(|(index, _)| !home_seam_allowed(raw, *index))
             .map(|(index, _)| (index + 1, raw[index].trim().to_string()))
             .collect()
+    }
+
+    /// How often production code reads the process env itself.
+    pub fn production_env_reads(source: &Lexed) -> usize {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        let read =
+            RE.get_or_init(|| Regex::new(r"\bstd::env::vars?(?:_os)?\b").expect("valid regex"));
+        let tests = scannable_lines(&source.code, &source.depths, SourceKind::CfgTestBlocksOnly);
+        (0..source.raw.len())
+            .filter(|index| !tests[*index])
+            .map(|index| read.find_iter(source.uncommented(index)).count())
+            .sum()
+    }
+
+    /// Lines (1-based) of test code, outside comments, that read HOME or
+    /// USERPROFILE from `std::env` (Issue #8954).
+    pub fn test_home_reads(source: &Lexed, kind: SourceKind) -> Vec<(usize, String)> {
+        let raw = &source.raw;
+        let tests = scannable_lines(&source.code, &source.depths, kind);
+        (0..raw.len())
+            .filter(|index| tests[*index])
+            .filter(|index| source.raw[*index].contains("env::var"))
+            .filter(|index| process_home_read_regex().is_match(source.uncommented(*index)))
+            .filter(|index| !home_seam_allowed(raw, *index))
+            .map(|index| (index + 1, raw[index].trim().to_string()))
+            .collect()
+    }
+
+    fn process_home_read_regex() -> &'static Regex {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| {
+            Regex::new(r#"(?:\bstd::|(?:^|[^:\w]))env::var(?:_os)?\s*\(\s*"(?:HOME|USERPROFILE)""#)
+                .expect("valid regex")
+        })
     }
 
     /// A read whose subject is the process env itself (a guard restoring it)

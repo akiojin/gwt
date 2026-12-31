@@ -72,12 +72,17 @@ pub struct PmLifecycleOutcome {
     pub session_id: String,
     pub deregistered: bool,
     pub respawn: bool,
+    /// Its tool does not have the conversation any more. The next Project
+    /// Manager starts a new one and reads what gwt keeps of this one.
+    #[serde(default)]
+    pub conversation_is_gone: bool,
     pub prefs: Box<pm_registry::PmPrefs>,
 }
 
 pub(crate) enum PmLifecycleCause {
     Deregister,
     Crash,
+    ConversationGone,
     Preserve,
 }
 
@@ -126,6 +131,8 @@ pub(crate) fn finish_pm_lifecycle(
                 let respawn = pm_registry::apply_pm_crash_backoff(&mut desired, &now);
                 (Some(desired), respawn)
             }
+            // Whoever starts the next one counts these starts.
+            PmLifecycleCause::ConversationGone => (None, true),
             PmLifecycleCause::Preserve => unreachable!(),
         };
         *completion = Some(PmLifecycleCommit::Pending {
@@ -144,6 +151,7 @@ pub(crate) fn finish_pm_lifecycle(
     };
     let deregistered = desired.is_none();
     let respawn = *respawn;
+    let conversation_is_gone = deregistered && respawn;
     let (mut prefs, matched) = pm_registry::mutate_pm_prefs(&prefs_path, |prefs| {
         if prefs.registration == *desired {
             return true;
@@ -159,7 +167,7 @@ pub(crate) fn finish_pm_lifecycle(
         *completion = Some(PmLifecycleCommit::Complete(None));
         return Ok(());
     }
-    if deregistered {
+    if deregistered && !respawn {
         // Preserve a replacement registration and every uncertain/local-work
         // case. The existing cleanup owns canonical-path, refresh and trust guards.
         match pm_registry::load_pm_prefs(&prefs_path) {
@@ -187,6 +195,7 @@ pub(crate) fn finish_pm_lifecycle(
         session_id: session_id.into(),
         deregistered,
         respawn,
+        conversation_is_gone,
         prefs: Box::new(prefs),
     })));
     Ok(())
@@ -241,6 +250,15 @@ impl PmWakePermits {
     ) -> Result<Arc<AtomicBool>, String> {
         if operation.trim().is_empty() {
             return Err("PM wake delivery id is empty".into());
+        }
+        // The pane it was for before has ended, on the way to another account
+        // for example, and it is offered to the one in its place.
+        if self.0.get(operation).is_some_and(|entry| {
+            !entry.started
+                && entry.mobile.is_none()
+                && (entry.id != id || entry.incarnation != incarnation)
+        }) {
+            self.0.remove(operation);
         }
         let entry = self
             .0
@@ -733,7 +751,7 @@ pub(crate) enum RetainedWakeRelease {
 
 /// Drop the PTY input reservation an unconfirmed wake still retains, so queued
 /// ordinary input reaches the provider. The durable receipt is left as is: a
-/// later attempt of the same operation becomes readback-only.
+/// later attempt only reads there whether the PM took it.
 pub(crate) fn release_retained_wake(
     entry: &super::agent_dispatch::PtyWriterEntry,
     session: Option<&str>,
@@ -924,20 +942,32 @@ pub(crate) fn deliver_pm_wake(
             } else {
                 None
             };
-            if existing.is_some() && replay.is_none() {
-                return Ok(
-                    if existing.as_ref().is_some_and(|receipt| {
-                        matches!(
-                            receipt.status,
-                            pm_registry::PmDeliveryReceiptStatus::Refused
-                                | pm_registry::PmDeliveryReceiptStatus::Lost
+            if let Some(receipt) = existing.as_ref().filter(|_| replay.is_none()) {
+                // Held on to, a wake that the PM never read kept every later
+                // one back. It is over in the pane that took the place of its
+                // own, and once a hook that came after it did not tell of it.
+                let over = receipt.target_session_id != target_session
+                    || receipt.target_window_id != id
+                    || matches!(
+                        receipt.status,
+                        pm_registry::PmDeliveryReceiptStatus::Refused
+                            | pm_registry::PmDeliveryReceiptStatus::Lost
+                    )
+                    || gwt_agent::SessionRuntimeState::load(&runtime_path)
+                        .ok()
+                        .and_then(|state| state.last_completed_hook_event_at)
+                        .zip(
+                            gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(
+                                &receipt.recorded_at,
+                            )
+                            .ok(),
                         )
-                    }) {
-                        PmWakeWrite::Discarded
-                    } else {
-                        PmWakeWrite::Unconfirmed
-                    },
-                );
+                        .is_some_and(|(hook, wake)| hook > wake);
+                return Ok(if over {
+                    PmWakeWrite::Discarded
+                } else {
+                    PmWakeWrite::Unconfirmed
+                });
             }
             let ordinary_revision = replay
                 .as_ref()
@@ -1169,7 +1199,18 @@ pub(crate) fn deliver_pm_wake(
         }
         // Reuse the canonical paste/reservation/submit implementation and its
         // actual-commit current-generation fence; no GUI physical writer exists.
-        super::agent_dispatch::write_current_pane_input(writers, id, entry, &prompt, None)?;
+        // One that typed nothing goes out later, so that no notice is lost.
+        let reached = std::cell::Cell::default();
+        let written = super::agent_dispatch::write_current_pane_input_noting(
+            writers, id, entry, &prompt, None, &reached,
+        );
+        match written {
+            Err(error) if reached.get() == super::agent_dispatch::Reached::Nothing => {
+                tracing::info!(%error, "PM wake waits for the input line");
+                return Ok(PmWakeWrite::Deferred);
+            }
+            written => written?,
+        }
         if delivery.idle {
             let loop_path = pm_registry::pm_loop_state_path_for_repo_path(root);
             let current =
@@ -1335,8 +1376,11 @@ pub fn open_escalation_prompt_section(project_root: &Path) -> String {
         pm_registry::PM_ESCALATION_PROMPT_PREFIX, count = open.len(), lines = lines.join(" || "))
 }
 
-pub fn has_open_board_escalations(project_root: &Path) -> bool {
-    !current_open_escalations(project_root).is_empty()
+pub fn open_board_escalation_ids(project_root: &Path) -> Vec<String> {
+    current_open_escalations(project_root)
+        .into_iter()
+        .map(|escalation| escalation.entry_id)
+        .collect()
 }
 
 pub fn pm_status_from_launch_prefs(
@@ -1431,6 +1475,8 @@ pub fn pm_status_from_launch_prefs(
             .as_ref()
             .and_then(|profile| profile.reasoning.clone()),
         is_running: running_profile.is_some(),
+        // Only the GUI owns the pending preparation and pane launch records.
+        is_starting: false,
         // #4486 AC-7: a live PM cannot be blocked, so the panel never has
         // to reconcile "running" with a stale block.
         start_block: running_profile
@@ -1463,6 +1509,38 @@ pub fn pm_agent_options(configured: &str) -> Vec<PmAgentOption> {
 mod tests {
     use super::*;
     use crate::project_runtime::{events::OwnerCommand, test_support::ProjectOwnerHarness};
+
+    /// pm-agent AS-PM-RESTART-FAST-EXIT.
+    #[test]
+    fn a_lost_conversation_is_let_go_of_and_a_crash_is_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = pm_registry::pm_prefs_path_for_repo_path(&root);
+        for (cause, is_gone) in [
+            (PmLifecycleCause::Crash, false),
+            (PmLifecycleCause::ConversationGone, true),
+        ] {
+            let registration = PmRegistration {
+                session_id: "pm".into(),
+                agent_id: "claude".into(),
+                worktree_path: root.to_string_lossy().into_owned(),
+                created_at: None,
+                consecutive_crashes: 0,
+                next_not_before: None,
+            };
+            pm_registry::try_register_pm(&path, registration, |_| false).unwrap();
+            let mut completion = None;
+            finish_pm_lifecycle(&root, "pm", cause, &mut completion).unwrap();
+            let commit = completion.unwrap();
+            let outcome = commit.outcome().unwrap();
+            assert!(outcome.respawn);
+            assert_eq!(outcome.conversation_is_gone, is_gone);
+            let left = pm_registry::load_pm_prefs(&path).unwrap().registration;
+            assert_eq!(left.is_none(), is_gone);
+        }
+    }
 
     #[test]
     fn revoked_native_inputs_keep_worker_capacity_until_physical_completion() {
@@ -1571,8 +1649,7 @@ mod tests {
                     command: "/bin/sh".into(),
                     args: vec![
                         "-c".into(),
-                        "stty -echo -icanon -isig; printf 'PM_WAKE_READY\\n'; exec cat >/dev/null"
-                            .into(),
+                        "stty -echo -icanon -isig; printf 'PM_WAKE_READY\\n'; exec cat".into(),
                     ],
                     cols: 80,
                     rows: 24,
@@ -1690,6 +1767,65 @@ mod tests {
                 stale.is_err(),
                 "a replacement incarnation cannot receive the captured wake"
             );
+            // A menu takes the place of the input line, and nothing is typed.
+            for (screen, shows) in [
+                (
+                    "\x1b[2J\x1b[H\u{276f} 1. Stop\r\n  2. Add funds\r\n\r\nEnter to confirm\r",
+                    true,
+                ),
+                ("\x1b[2J\x1b[H\r", false),
+            ] {
+                owner
+                    .command(OwnerCommand::Input {
+                        id: id.clone(),
+                        incarnation,
+                        data: screen.as_bytes().to_vec(),
+                    })
+                    .await
+                    .unwrap();
+                // test-hygiene: allow-wall-clock-deadline the screen comes from a real child through a PTY
+                let deadline = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
+                loop {
+                    let drawn = owner
+                        .command(OwnerCommand::Snapshot {
+                            id: id.clone(),
+                            incarnation,
+                        })
+                        .await
+                        .unwrap();
+                    if drawn["screen"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Enter to confirm")
+                        == shows
+                    {
+                        break;
+                    }
+                    // test-hygiene: allow-wall-clock-deadline only prevents a hung fixture
+                    let in_time = std::time::Instant::now() < deadline;
+                    assert!(in_time, "the screen was not drawn");
+                    // test-hygiene: allow-short-duration a polling interval
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                if shows {
+                    let waits = owner
+                        .command(OwnerCommand::PmWakeInput {
+                            id: id.clone(),
+                            incarnation,
+                            host_instance_id: host_instance_id.clone(),
+                            delivery: PmWakeInput {
+                                operation_id: "menu".into(),
+                                wake_id: None,
+                                prompt: "MENU\r".into(),
+                                idle: true,
+                                periodic_input: None,
+                            },
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(waits["status"], "deferred", "the notice is kept for later");
+                }
+            }
             let delivered = owner
                 .command(OwnerCommand::PmWakeInput {
                     id: id.clone(),
@@ -1730,13 +1866,20 @@ pub(crate) struct BoardDecisionNotice {
     pub session_id: String,
 }
 
-pub(crate) fn board_notification_operation_id(entry_id: &str, session_id: &str) -> String {
+/// Attempts for one decision and Session while none of them typed anything.
+const BOARD_NOTIFICATION_ATTEMPTS: u32 = 3;
+
+fn board_notification_operation_id(entry_id: &str, session_id: &str, attempt: u32) -> String {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     digest.update(b"gwt-board-notification-v1");
     for value in [entry_id, session_id] {
         digest.update((value.len() as u64).to_le_bytes());
         digest.update(value.as_bytes());
+    }
+    // The first attempt keeps the identity of receipts already on disk.
+    if attempt > 0 {
+        digest.update(attempt.to_le_bytes());
     }
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest.finalize()[..16]);
@@ -1746,6 +1889,7 @@ pub(crate) fn board_notification_operation_id(entry_id: &str, session_id: &str) 
     uuid::Uuid::from_bytes(bytes).to_string()
 }
 
+/// Deliver one pointer, or say why this Session did not get it.
 pub(crate) fn deliver_board_notification(
     root: &Path,
     window_id: String,
@@ -1754,25 +1898,27 @@ pub(crate) fn deliver_board_notification(
     expected: Arc<super::agent_dispatch::PtyWriterEntry>,
     writers: super::agent_dispatch::PtyWriterRegistry,
     ordinary_revision: u64,
-) -> Result<(), String> {
-    use gwt_core::coordination::{BoardEntryKind, BoardMentionTargetKind};
+) -> Result<Option<String>, String> {
+    use gwt_core::coordination::{AuthorKind, BoardMentionTargetKind};
     use std::time::{Duration, Instant};
     let saved = crate::board_provider::load_snapshot(root).map_err(|error| error.to_string())?;
-    if !saved.board.entries.iter().any(|entry| {
+    let Some(entry) = saved.board.entries.iter().find(|entry| {
         entry.id == notification.entry_id
-            && entry.kind == BoardEntryKind::Decision
+            && crate::board_provider::wakes_mentioned_sessions(entry)
             && entry.mentions.iter().any(|mention| {
                 mention.target_kind == BoardMentionTargetKind::Session
                     && mention.target == notification.session_id
             })
-    }) {
-        return Err("Board decision does not mention this Session".into());
-    }
+    }) else {
+        return Err("Board post does not mention this Session".into());
+    };
+    let what = match entry.author_kind {
+        AuthorKind::User => "The user's Board message",
+        _ => "Board decision",
+    };
     let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(root);
     let deadline = Instant::now() + Duration::from_secs(2);
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
-    let operation_id =
-        board_notification_operation_id(&notification.entry_id, &notification.session_id);
     let short_id = notification
         .entry_id
         .chars()
@@ -1780,33 +1926,54 @@ pub(crate) fn deliver_board_notification(
         .take(12)
         .collect::<String>();
     let body = format!(
-        "[gwt Board notification — not an owner message] Board decision {short_id} mentions this session; run board.show before continuing."
+        "[gwt Board notification — not an owner message] {what} {short_id} mentions this session; run board.show before continuing."
     );
     // Hash the complete Board source label too. The shared exact
     // UserPromptSubmit ACK already accepts this protected marker.
     let body_sha256 = pm_registry::pm_delivery_prompt_sha256(&body);
-    let prompt = format!("{body} [gwt-delivery:{operation_id}:{body_sha256}]\r");
-    let prepared = pm_registry::PmDeliveryReceipt {
-        grok_prompt: None,
-        operation_id: operation_id.clone(),
-        recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
-        status: pm_registry::PmDeliveryReceiptStatus::Prepared,
-        principal_session_id: format!("gwt-board:{}", notification.entry_id),
-        target_window_id: window_id.clone(),
-        target_session_id: notification.session_id.clone(),
-        body_sha256: body_sha256.clone(),
-        reason: None,
-    };
-    match pm_registry::prepare_pm_delivery_receipt(&receipt_path, &prepared) {
-        Ok(pm_registry::PmDeliveryPrepareOutcome::Prepared) => {}
-        // Watcher/daemon duplicates and restarts never stage a second
-        // body, including when a prior attempt was unconfirmed.
-        Ok(pm_registry::PmDeliveryPrepareOutcome::Existing(_)) => return Ok(()),
-        Err(error) => {
-            tracing::warn!(%error, operation_id, "Board notification receipt prepare failed");
-            return Ok(());
+    let mut attempt = 0;
+    let operation_id = loop {
+        let operation_id = board_notification_operation_id(
+            &notification.entry_id,
+            &notification.session_id,
+            attempt,
+        );
+        let prepared = pm_registry::PmDeliveryReceipt {
+            grok_prompt: None,
+            operation_id: operation_id.clone(),
+            recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+            status: pm_registry::PmDeliveryReceiptStatus::Prepared,
+            principal_session_id: format!("gwt-board:{}", notification.entry_id),
+            target_window_id: window_id.clone(),
+            target_session_id: notification.session_id.clone(),
+            body_sha256: body_sha256.clone(),
+            reason: None,
+        };
+        match pm_registry::prepare_pm_delivery_receipt(&receipt_path, &prepared) {
+            Ok(pm_registry::PmDeliveryPrepareOutcome::Prepared) => break operation_id,
+            Ok(pm_registry::PmDeliveryPrepareOutcome::Existing(
+                pm_registry::PmDeliveryReceiptStatus::Verified,
+            )) => return Ok(None),
+            // Refused means that nothing was typed, so the next Board change
+            // may try again. The bound keeps a pane that always refuses from
+            // adding receipts forever.
+            Ok(pm_registry::PmDeliveryPrepareOutcome::Existing(
+                pm_registry::PmDeliveryReceiptStatus::Refused,
+            )) if attempt + 1 < BOARD_NOTIFICATION_ATTEMPTS => attempt += 1,
+            // Watcher/daemon duplicates and restarts never stage a second
+            // body, including when a prior attempt was unconfirmed.
+            Ok(pm_registry::PmDeliveryPrepareOutcome::Existing(status)) => {
+                return Ok(Some(format!(
+                    "Board notification was already attempted ({status:?})"
+                )));
+            }
+            Err(error) => {
+                tracing::warn!(%error, operation_id, "Board notification receipt prepare failed");
+                return Ok(Some(error.to_string()));
+            }
         }
-    }
+    };
+    let prompt = format!("{body} [gwt-delivery:{operation_id}:{body_sha256}]\r");
     let mut attempted = false;
     let mut lost = false;
     let result = (|| {
@@ -1897,17 +2064,23 @@ pub(crate) fn deliver_board_notification(
             Some(error),
         ),
     };
-    if let Err(error) = pm_registry::finish_pm_delivery_receipt(
+    let settled = pm_registry::finish_pm_delivery_receipt(
         &receipt_path,
         &operation_id,
         &notification.session_id,
         &body_sha256,
         status,
         reason.as_deref(),
-    ) {
+    )
+    .unwrap_or_else(|error| {
         tracing::warn!(%error, operation_id, "Board notification receipt finish failed");
+        status
+    });
+    // The Session may acknowledge between the last look and this receipt.
+    if settled == pm_registry::PmDeliveryReceiptStatus::Verified {
+        return Ok(None);
     }
-    Ok(())
+    Ok(reason)
 }
 
 /// Issue #7701: an unconfirmed PM wake must never keep the PTY input

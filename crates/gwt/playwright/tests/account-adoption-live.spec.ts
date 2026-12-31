@@ -60,24 +60,21 @@ if (process.argv.includes('--version') || process.argv.includes('-V')) {
     await gotoLiveGwt(page, fixture.url);
 
     const surface = page.locator(".exec-env");
-    const openEnvironments = () => page.locator(".project-bar").getByRole("button", { name: "Environments" }).click();
-    const grok = surface.locator('[data-environment="grok"][data-kind="set"]');
+    const openEnvironments = () => page.locator('[data-destination="environments"]').click();
+    const grok = surface.locator('[data-account="grok"]');
     await openEnvironments();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await expect(grok.getByRole("heading", { name: "Grok Build 1" })).toBeVisible();
-    await expect(grok).toContainText("Not on any project's list");
-    await expect(surface.locator("[data-environment]")).toHaveCount(1);
-    await info.attach("adopted Grok execution environment", { body: await surface.screenshot(), contentType: "image/png" });
+    await expect(grok.getByRole("button", { name: "Details for Grok Build 1" })).toBeVisible();
+    await expect(surface.locator("[data-account]")).toHaveCount(1);
+    await info.attach("adopted Grok account", { body: await surface.screenshot(), contentType: "image/png" });
 
-    await surface.getByRole("button", { name: "Add an execution environment" }).click();
-    const accounts = surface.getByRole("combobox", { name: "Account", exact: true });
-    await expect(accounts).toHaveValue("grok");
-    await expect(accounts.locator("option")).toHaveText(["Grok Build 1"]);
+    await surface.getByRole("button", { name: "Add account" }).click();
+    await expect(surface.locator('[data-maker="grok"]')).toBeVisible();
 
     await page.reload();
     await openEnvironments();
     await expect(grok).toBeVisible();
-    await expect(surface.locator("[data-environment]")).toHaveCount(1);
+    await expect(surface.locator("[data-account]")).toHaveCount(1);
     expect(await readStore(), "reads keep the adopted account unchanged").toEqual(startupStore);
     expect(errors, "zero console and page errors").toEqual([]);
   } finally {

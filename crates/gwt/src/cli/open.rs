@@ -103,6 +103,16 @@ pub(super) fn run_control<E: CliEnv>(
     Ok(0)
 }
 
+/// Send one authenticated request to the running gwt.
+pub(super) fn request_running_gwt<T: serde::de::DeserializeOwned>(
+    route: &str,
+    body: &impl serde::Serialize,
+    timeout: Duration,
+) -> Result<T, String> {
+    let lock = read_tray_lock(&gwt_core::paths::gwt_home())?;
+    send_control_request(&lock.url, tray_control_token(&lock)?, route, body, timeout)
+}
+
 fn control_error(message: String) -> SpecOpsError {
     gwt_github::ApiError::Unexpected(message).into()
 }
@@ -114,7 +124,8 @@ pub fn parse_args(args: &[String]) -> Result<super::CliCommand, CliParseError> {
         Some(flag) if flag.starts_with('-') => {
             return Err(CliParseError::UnknownSubcommand(flag.clone()))
         }
-        Some(path) => Some(PathBuf::from(path)),
+        // Not every shell reads `~` itself.
+        Some(path) => Some(crate::home_path::read(path)),
         None => None,
     };
     if let Some(extra) = positional.next() {
@@ -161,7 +172,7 @@ pub(crate) fn run_with_home(
         }
     };
     let url = match target {
-        None => lock.url.clone(),
+        None => crate::machine_settings::open_url(&gwt_home.join("config.toml"), &lock.url),
         Some(target) => match project_url(&lock, target, requester) {
             Ok(url) => url,
             Err(message) => {
@@ -377,6 +388,23 @@ mod tests {
             super::super::CliCommand::Open(OpenArgs { path: Some(path) })
                 if path == Path::new("../project")
         ));
+    }
+
+    #[test]
+    fn a_folder_from_the_persons_own_is_read_without_a_shell() {
+        let home = crate::home_path::physical(&gwt_config::home::user_home().unwrap());
+        let gone = home.join("Workspace-that-is-gone/gwt");
+        for text in [
+            "~/Workspace-that-is-gone/gwt",
+            "~\\Workspace-that-is-gone/gwt",
+        ] {
+            assert_eq!(
+                parse_args(&[text.into()]).unwrap(),
+                super::super::CliCommand::Open(OpenArgs {
+                    path: Some(gone.clone())
+                })
+            );
+        }
     }
 
     #[test]

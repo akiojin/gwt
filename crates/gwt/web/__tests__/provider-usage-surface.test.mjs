@@ -4,10 +4,19 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
+import { mountIsland } from "../react/islands.js";
 import { accountRows } from "../execution-environments.js";
+import { dateAndClock } from "../time-format.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
+
+const cards = new WeakMap();
+function showUsage(surface, container, provider) {
+  const props = surface.getAccountUsage(provider) || {};
+  if (cards.has(container)) cards.get(container).update(props);
+  else cards.set(container, mountIsland("provider-usage", container, props));
+}
 
 // Issue #7648: the account card is drawn on demand into the Execution
 // environments account detail, so each read renders the current snapshot.
@@ -18,7 +27,7 @@ function usageCard(surface, document, provider) {
     container.id = "usage-slot";
     document.body.appendChild(container);
   }
-  surface.renderAccountUsage(container, provider);
+  showUsage(surface, container, provider);
   return container.querySelector(".op-usage-card");
 }
 
@@ -111,34 +120,6 @@ test("Account row classifies usage at the 80 and 95 percent boundaries", () => {
   assert.equal(limited.severity, "danger");
   assert.equal(limited.limitReached, true);
   assert.equal(limited.usage, "1% used");
-});
-
-test("Settings usage panel only links to Accounts", async () => {
-  const { createProviderUsageSurface } = await import(pathToFileURL(resolve(here, "../provider-usage-surface.js")).href);
-  const { document, window } = parseHTML("<html><body><section id='usage-panel'></section></body></html>");
-  const previous = { document: globalThis.document, window: globalThis.window,
-    CustomEvent: globalThis.CustomEvent, requestAnimationFrame: globalThis.requestAnimationFrame };
-  Object.assign(globalThis, { document, window, CustomEvent: window.CustomEvent,
-    requestAnimationFrame: callback => callback() });
-  try {
-    const surface = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
-    surface.applyProviderUsageUi({ accounts: [{ provider: "codex", state: { kind: "ok" },
-      windows: [{ kind: "weekly", used_percent: 42 }] }], consumption: [], sessions: [] });
-    const panel = document.getElementById("usage-panel");
-    surface.renderUsagePanel(panel);
-    surface.renderUsagePanel(panel);
-    assert.equal(panel.querySelectorAll("button").length, 1, "re-rendering replaces the panel");
-    assert.equal(panel.querySelector("input"), null);
-    assert.doesNotMatch(panel.textContent, /42%/, "usage is not repeated in Settings");
-    const opened = [];
-    document.addEventListener("environments:open", event => opened.push(event.detail?.view));
-    const button = panel.querySelector("button");
-    assert.equal(button.textContent, "Open Accounts");
-    button.click();
-    assert.deepEqual(opened, ["accounts"]);
-  } finally {
-    Object.assign(globalThis, previous);
-  }
 });
 
 test("Codex account card derives credit pace only from distinct same-account observations", async () => {
@@ -371,9 +352,7 @@ test("Claude account card labels Fable weekly with its reported usage and reset"
     assert.equal(row.querySelector(".op-usage-bar__fill").dataset.severity, "normal");
     assert.equal(document.querySelector(".op-usage-card__limit").textContent, "Limit reached");
     assert.equal(row.querySelector(".op-usage-win__reset").textContent,
-      `↻ ${new Date(resetsAt).toLocaleString(undefined, {
-        month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
-      })}`);
+      `↻ ${dateAndClock(resetsAt)}`);
     surface.applyProviderUsageUi({ accounts: [{ provider: "claude_code", state: { kind: "stale", age_secs: 420 },
       windows: [{ kind: "fable_weekly", used_percent: null },
         { kind: "opus_weekly", used_percent: "invalid" }] }], sessions: [], consumption: [] });
@@ -385,7 +364,7 @@ test("Claude account card labels Fable weekly with its reported usage and reset"
     Object.assign(globalThis, previous);
   }
 });
-test("Claude usage credits preserve supplied amounts and missing values", async () => {
+test("Claude usage credits are shown in their currency, and missing values as missing", async () => {
   const { createProviderUsageSurface } = await import(
     pathToFileURL(resolve(here, "../provider-usage-surface.js")).href
   );
@@ -404,7 +383,7 @@ test("Claude usage credits preserve supplied amounts and missing values", async 
       });
       usageCard(surface, document, "claude_code");
     };
-    applyExtraUsage({ is_enabled: true, used_credits: 24.5, monthly_limit: 100,
+    applyExtraUsage({ is_enabled: true, used_credits: 2450, monthly_limit: 10000,
       utilization: 24.5, currency: "USD", disabled_reason: null });
 
     let credits = document.querySelector('[data-usage-credits="true"]');
@@ -412,12 +391,12 @@ test("Claude usage credits preserve supplied amounts and missing values", async 
     assert.equal(credits.querySelector(".op-usage-win__lbl").textContent, "Usage credits");
     assert.equal(credits.querySelector(".op-usage-win__pct").textContent, "25%");
     assert.equal(credits.querySelector(".op-usage-bar__fill").style.width, "25%");
-    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "24.5 / 100 USD");
+    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "24.50 / 100.00 USD");
 
     applyExtraUsage({ is_enabled: true, used_credits: 0, monthly_limit: null,
       utilization: null, currency: "USD", disabled_reason: null });
     credits = document.querySelector('[data-usage-credits="true"]');
-    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "0 / — USD");
+    assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "0.00 / — USD");
     assert.equal(credits.querySelector(".op-usage-win__pct").textContent, "—");
     assert.equal(credits.querySelector(".op-usage-bar"), null);
 
@@ -426,6 +405,14 @@ test("Claude usage credits preserve supplied amounts and missing values", async 
     credits = document.querySelector('[data-usage-credits="true"]');
     assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "— / —");
     assert.doesNotMatch(credits.textContent, /0|USD/);
+
+    for (const [currency, shown] of [["JPY", "2450 / 10000 JPY"], ["EUR", "24.50 / 100.00 EUR"],
+      ["KWD", "2.450 / 10.000 KWD"], ["HUF", "24.50 / 100.00 HUF"], [null, "— / —"]]) {
+      applyExtraUsage({ is_enabled: true, used_credits: 2450, monthly_limit: 10000,
+        utilization: 24.5, currency, disabled_reason: null });
+      credits = document.querySelector('[data-usage-credits="true"]');
+      assert.equal(credits.querySelector(".op-usage-win__reset").textContent, shown);
+    }
 
     for (const extraUsage of [undefined, null, { is_enabled: false, used_credits: 24.5,
       monthly_limit: 100, utilization: 24.5, currency: "USD", disabled_reason: null }]) {
@@ -620,7 +607,7 @@ test("Usage snapshot owns its data and batches Workspace refreshes per frame", a
     // A caller changing the received payload must not change model data.
     payload.accounts[0].windows[0].used_percent = 70;
     const slot = document.getElementById("slot");
-    surface.renderAccountUsage(slot, "codex");
+    showUsage(surface, slot, "codex");
     assert.match(slot.textContent, /Weekly\s*10%/);
 
     surface.applyProviderUsageUi({ ...payload, accounts: [] });
@@ -628,7 +615,7 @@ test("Usage snapshot owns its data and batches Workspace refreshes per frame", a
     assert.equal(frames.size, 1, "burst updates share one frame");
     flush();
     assert.equal(workspaceRefreshes, 2);
-    surface.renderAccountUsage(slot, "codex");
+    showUsage(surface, slot, "codex");
     assert.match(slot.textContent, /Weekly\s*70%/);
   } finally {
     flush();
@@ -663,6 +650,51 @@ test("Account card draws any listed provider from its descriptor and fields", as
     assert.equal(card.querySelector(".op-usage-card__icon").textContent, "TD");
     assert.match(card.textContent, /Balance: 7 credits/);
     assert.equal(card.querySelectorAll(".op-usage-win").length, 1);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});
+
+// provider-usage-and-rate-limits FR-055: an estimate never names a moment more
+// exactly than it can be known, and says nothing where there is none.
+test("a limit says where it is going at the present pace, in rough words", async () => {
+  const { forecastText } = await import("../../web-react/src/surfaces/usage-forecast.js");
+  const now = new Date(2030, 11, 29, 9, 0).getTime();
+  const limit = (...at) => forecastText({ kind: "limit", at: new Date(...at).toISOString() }, now);
+  assert.equal(limit(2030, 11, 29, 9, 7), "Limit within minutes at this pace");
+  assert.equal(limit(2030, 11, 29, 11, 38), "Limit around Dec 29, 11:30 at this pace");
+  assert.equal(limit(2030, 11, 30, 1, 59), "Limit around Dec 30, 01:00 at this pace");
+  assert.equal(limit(2030, 11, 31, 3, 20), "Limit around early Dec 31 at this pace");
+  assert.equal(limit(2030, 11, 31, 11, 59), "Limit around Dec 31 morning at this pace");
+  assert.equal(limit(2030, 11, 31, 12, 0), "Limit around Dec 31 afternoon at this pace");
+  assert.equal(limit(2030, 11, 31, 17, 0), "Limit around Dec 31 evening at this pace");
+  assert.equal(limit(2030, 11, 29, 8, 0), "", "that time is over");
+  assert.equal(forecastText({ kind: "lasts" }, now), "Lasts until the reset at this pace");
+  assert.equal(forecastText({ kind: "close" }, now), "Close to the limit by the reset at this pace");
+  assert.equal(forecastText({ kind: "early" }, now), "Too early to tell how long it lasts");
+  assert.equal(forecastText({ kind: "idle" }, now), "Not used lately, so no estimate");
+  assert.equal(forecastText(undefined, now), "");
+  assert.equal(forecastText({ kind: "limit", at: "soon" }, now), "");
+});
+
+test("each limit of an account carries its own forecast beside its reset", () => {
+  const { document, window } = parseHTML("<html><body><div id='card'></div></body></html>");
+  const previous = { document: globalThis.document, window: globalThis.window,
+    CustomEvent: globalThis.CustomEvent, requestAnimationFrame: globalThis.requestAnimationFrame };
+  Object.assign(globalThis, { document, window, CustomEvent: window.CustomEvent,
+    requestAnimationFrame: callback => callback() });
+  try {
+    const resets_at = new Date(Date.now() + 90 * 3600_000).toISOString();
+    mountIsland("provider-usage", document.getElementById("card"), { account: {
+      provider: "claude_code", state: { kind: "ok" }, limit_reached: false, windows: [
+        { kind: "five_hour", used_percent: 20, resets_at, forecast: { kind: "lasts" } },
+        { kind: "weekly", used_percent: 60, resets_at,
+          forecast: { kind: "limit", at: new Date(Date.now() + 40 * 3600_000).toISOString() } },
+        { kind: "fable_weekly", used_percent: 0, resets_at },
+      ] } });
+    const rows = [...document.querySelectorAll(".op-usage-win")];
+    assert.deepEqual(rows.map(row => row.querySelector(".op-usage-win__forecast")?.dataset.forecast), ["lasts", "limit", undefined]);
+    assert.match(rows[1].textContent, /Limit around .+ at this pace$/);
   } finally {
     Object.assign(globalThis, previous);
   }

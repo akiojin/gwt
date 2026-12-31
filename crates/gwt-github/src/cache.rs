@@ -26,10 +26,14 @@
 //! half-written file. Directories are created on demand.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::SystemTime,
 };
 
@@ -41,7 +45,10 @@ use uuid::Uuid;
 
 use crate::{
     body::{ParseError, SpecBody, SpecMeta},
-    client::{CommentId, CommentSnapshot, IssueNumber, IssueSnapshot, IssueState, UpdatedAt},
+    client::{
+        CommentId, CommentOrigin, CommentSnapshot, IssueNumber, IssueSnapshot, IssueState,
+        UpdatedAt,
+    },
     sections::SectionName,
 };
 
@@ -88,12 +95,21 @@ pub struct CacheMeta {
     pub state: String,
     pub updated_at: String,
     pub comment_ids: Vec<u64>,
+    /// Author and creation time by comment id. A comment cached before gwt
+    /// kept them has no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub comment_origins: BTreeMap<u64, CommentOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<String>,
+    /// Only the note of a closed Issue is left here (SPEC
+    /// semantic-search-infrastructure FR-448): what the list needs, without the
+    /// text and the comments. A reader of the whole Issue gets nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
 }
 
 impl CacheMeta {
-    fn from_snapshot(snapshot: &IssueSnapshot, generation: String) -> Self {
+    fn from_snapshot(snapshot: &IssueSnapshot, generation: String, released: bool) -> Self {
         CacheMeta {
             number: snapshot.number.0,
             author_login: snapshot.author_login.clone(),
@@ -105,7 +121,13 @@ impl CacheMeta {
             },
             updated_at: snapshot.updated_at.0.clone(),
             comment_ids: snapshot.comments.iter().map(|c| c.id.0).collect(),
+            comment_origins: snapshot
+                .comments
+                .iter()
+                .filter_map(|c| Some((c.id.0, c.origin.clone()?)))
+                .collect(),
             generation: Some(generation),
+            released,
         }
     }
 }
@@ -121,6 +143,52 @@ pub struct CacheEntry {
     pub spec_parse_error: Option<String>,
 }
 
+impl CacheEntry {
+    /// The view of a snapshot, whether it was read from the cache or from
+    /// GitHub.
+    pub fn from_snapshot(snapshot: IssueSnapshot) -> Self {
+        let parsed_comments: Vec<crate::body::Comment> = snapshot
+            .comments
+            .iter()
+            .map(|c| crate::body::Comment {
+                id: c.id.0,
+                body: c.body.clone(),
+            })
+            .collect();
+        // Plain Issue (no `<!-- gwt-spec id=... -->` header at all) and a
+        // body whose SPEC structure cannot be parsed (malformed sections
+        // index, missing referenced comment, a header quoted in prose) both
+        // surface with an empty SpecBody. The malformed case also carries
+        // the parse error: hiding it made every validated read fail forever
+        // (Issue #4392), and `SpecOps::write_section` refuses it so the empty
+        // section map never rewrites the index and orphans comment content.
+        let (spec_body, spec_parse_error) = match SpecBody::parse(&snapshot.body, &parsed_comments)
+        {
+            Ok(spec_body) => (spec_body, None),
+            Err(error) => {
+                let spec_parse_error = match error {
+                    ParseError::MissingHeader => None,
+                    error => Some(error.to_string()),
+                };
+                let empty = SpecBody {
+                    meta: SpecMeta {
+                        id: snapshot.number.0.to_string(),
+                        version: 1,
+                    },
+                    sections_index: crate::body::SectionsIndex::default(),
+                    sections: std::collections::BTreeMap::new(),
+                };
+                (empty, spec_parse_error)
+            }
+        };
+        Self {
+            snapshot,
+            spec_body,
+            spec_parse_error,
+        }
+    }
+}
+
 /// Issue fields needed by lists, without comment hydration or SPEC parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueSummary {
@@ -130,6 +198,9 @@ pub struct IssueSummary {
     pub labels: Vec<String>,
     pub state: IssueState,
     pub updated_at: String,
+    /// `body` is not the text of the Issue but what gwt noted from it when the
+    /// closed Issue left the cache.
+    pub released: bool,
 }
 
 impl From<&IssueSnapshot> for IssueSummary {
@@ -141,6 +212,7 @@ impl From<&IssueSnapshot> for IssueSummary {
             labels: snapshot.labels.clone(),
             state: snapshot.state,
             updated_at: snapshot.updated_at.0.clone(),
+            released: false,
         }
     }
 }
@@ -150,6 +222,9 @@ struct SummaryFileStamp {
     modified: SystemTime,
     created: Option<SystemTime>,
     length: u64,
+    /// Another file behind the name, even within one tick of the clock.
+    #[cfg(unix)]
+    inode: u64,
 }
 
 impl SummaryFileStamp {
@@ -159,6 +234,8 @@ impl SummaryFileStamp {
                 modified: metadata.modified()?,
                 created: metadata.created().ok(),
                 length: metadata.len(),
+                #[cfg(unix)]
+                inode: std::os::unix::fs::MetadataExt::ino(&metadata),
             })),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -174,6 +251,15 @@ pub struct IssueSummaryStamp {
     body: SummaryFileStamp,
 }
 
+impl IssueSummaryStamp {
+    fn read(directory: &Path) -> Option<Self> {
+        Some(Self {
+            meta: SummaryFileStamp::read(&directory.join("meta.json")).ok()??,
+            body: SummaryFileStamp::read(&directory.join("body.md")).ok()??,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SummaryCacheKey {
     root: SummaryFileStamp,
@@ -183,12 +269,57 @@ struct SummaryCacheKey {
 struct SummaryCacheEntry {
     root: PathBuf,
     key: SummaryCacheKey,
-    summaries: Arc<Vec<IssueSummary>>,
+    /// A writer of this process moved on, so the next reader makes a new pass.
+    /// The rows stay until then: that pass keeps those that still stand.
+    evicted: AtomicBool,
+    scan: Mutex<Option<SummaryScan>>,
 }
 
-fn summary_cache() -> &'static Mutex<Vec<SummaryCacheEntry>> {
-    static CACHE: OnceLock<Mutex<Vec<SummaryCacheEntry>>> = OnceLock::new();
+/// One pass over a root. The next pass takes from it every Issue whose files
+/// still stand, so one changed Issue costs one read, not a read of them all.
+#[derive(Clone)]
+struct SummaryScan {
+    rows: Arc<Vec<Arc<IssueSummary>>>,
+    /// The stamp of each row, taken before its files were read.
+    stamps: Arc<Vec<IssueSummaryStamp>>,
+    /// No writer overlapped the pass, so its key vouches for all of it.
+    settled: bool,
+}
+
+fn summary_cache() -> &'static Mutex<Vec<Arc<SummaryCacheEntry>>> {
+    static CACHE: OnceLock<Mutex<Vec<Arc<SummaryCacheEntry>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// The most entries [`loaded_entries`] keeps before it starts over.
+const LOADED_ENTRY_LIMIT: usize = 1024;
+
+/// An entry as this process last loaded it, beside the files it was read from.
+struct LoadedEntry {
+    /// `meta.json` verbatim. Every cache writer publishes a new generation in
+    /// it, and it names the comments that belong to the entry.
+    meta: Vec<u8>,
+    /// The body and every comment the load looked for, present or not, as
+    /// they stood before they were read.
+    payloads: Vec<(PathBuf, Option<SummaryFileStamp>)>,
+    entry: CacheEntry,
+}
+
+impl LoadedEntry {
+    fn stands(&self, meta: &[u8]) -> bool {
+        self.meta == meta
+            && self.payloads.iter().all(|(path, stamp)| {
+                SummaryFileStamp::read(path).is_ok_and(|current| current == *stamp)
+            })
+    }
+}
+
+type LoadedEntries = std::collections::HashMap<(PathBuf, bool), Arc<LoadedEntry>>;
+
+/// Loaded entries by Issue directory and comment scope (Issue #8121).
+fn loaded_entries() -> &'static Mutex<LoadedEntries> {
+    static LOADED: OnceLock<Mutex<LoadedEntries>> = OnceLock::new();
+    LOADED.get_or_init(Mutex::default)
 }
 
 /// Proof that a complete Issue snapshot was validated against GitHub.
@@ -401,6 +532,7 @@ impl Cache {
         self.invalidate_summaries()?;
         self.invalidate_validation_receipt_unlocked(number)?;
         let before = self.load_entry(number);
+        let note_before = self.load_note(number);
         let result = mutation();
         let final_invalidation = self.invalidate_validation_receipt_unlocked(number);
         let summary_invalidation = self.invalidate_summaries();
@@ -409,7 +541,7 @@ impl Cache {
             (Some(before), Some(after)) => {
                 persisted_snapshots_match(&before.snapshot, &after.snapshot)
             }
-            (None, None) => true,
+            (None, None) => note_before == self.load_note(number),
             _ => false,
         };
         // Publish after the mutation, including partial failures. Receipt and
@@ -441,7 +573,9 @@ impl Cache {
         summary_cache()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|entry| entry.root != self.root);
+            .iter()
+            .filter(|entry| entry.root == self.root)
+            .for_each(|entry| entry.evicted.store(true, Ordering::SeqCst));
         // Every canonical writer publishes a new disk stamp, including edits
         // inside an existing issue directory that do not change root mtime.
         write_atomic_with_durability(
@@ -545,7 +679,7 @@ impl Cache {
         self.with_issue_lock(snapshot.number, || {
             let generation = CacheGeneration(Uuid::new_v4().to_string());
             self.mutate_without_validation_unlocked(snapshot.number, || {
-                self.write_snapshot_files_unlocked(snapshot, generation.clone())
+                self.write_snapshot_files_unlocked(snapshot, generation.clone(), false)
             })?;
             self.renew_validation_receipt_unlocked(snapshot, Some(&generation))
         })
@@ -622,6 +756,7 @@ impl Cache {
             self.write_snapshot_files_unlocked(
                 snapshot,
                 CacheGeneration(Uuid::new_v4().to_string()),
+                false,
             )
         })
     }
@@ -633,13 +768,41 @@ impl Cache {
         snapshot: &IssueSnapshot,
         expected: Option<&CacheGeneration>,
     ) -> Result<Option<CacheGeneration>, CacheError> {
+        self.write_files_if_generation(snapshot, expected, false)
+    }
+
+    /// Take the text and the comments of a closed Issue out of the cache and
+    /// leave a note: number, title, labels, state, revision, and in `body` the
+    /// few lines the caller still answers from. Readers that must tell a closed
+    /// Issue from an unknown one keep their answer; `load_entry` finds nothing.
+    /// The next full snapshot of the Issue replaces the note.
+    pub fn release_closed_if_generation(
+        &self,
+        note: &IssueSnapshot,
+        expected: Option<&CacheGeneration>,
+    ) -> Result<Option<CacheGeneration>, CacheError> {
+        if note.state != IssueState::Closed || !note.comments.is_empty() {
+            return Err(CacheError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("issue #{} is not a closed note", note.number.0),
+            )));
+        }
+        self.write_files_if_generation(note, expected, true)
+    }
+
+    fn write_files_if_generation(
+        &self,
+        snapshot: &IssueSnapshot,
+        expected: Option<&CacheGeneration>,
+        released: bool,
+    ) -> Result<Option<CacheGeneration>, CacheError> {
         self.with_issue_lock(snapshot.number, || {
             if self.current_generation_unlocked(snapshot.number)?.as_ref() != expected {
                 return Ok(None);
             }
             let committed_generation = CacheGeneration(Uuid::new_v4().to_string());
             self.mutate_without_validation_unlocked(snapshot.number, || {
-                self.write_snapshot_files_unlocked(snapshot, committed_generation.clone())
+                self.write_snapshot_files_unlocked(snapshot, committed_generation.clone(), released)
             })?;
             Ok(Some(committed_generation))
         })
@@ -649,6 +812,7 @@ impl Cache {
         &self,
         snapshot: &IssueSnapshot,
         generation: CacheGeneration,
+        released: bool,
     ) -> Result<(), CacheError> {
         use std::collections::HashSet;
 
@@ -715,11 +879,16 @@ impl Cache {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<CacheMeta>(&bytes).ok())
             .is_some_and(|previous| previous.state == "open");
-        let meta = CacheMeta::from_snapshot(snapshot, generation.0);
+        let meta = CacheMeta::from_snapshot(snapshot, generation.0, released);
         let meta_bytes = serde_json::to_vec_pretty(&meta)?;
         write_atomic(&meta_path, &meta_bytes)?;
         if was_open && snapshot.state == IssueState::Closed {
             self.record_close_intake(snapshot.number)?;
+        }
+        if released {
+            // Both are empty now; a note needs no directories.
+            let _ = fs::remove_dir(&sections_dir);
+            let _ = fs::remove_dir(&comments_dir);
         }
         Ok(())
     }
@@ -727,7 +896,8 @@ impl Cache {
     /// Drop one Issue from the cache. Used when the Issue was deleted on
     /// GitHub, where no later refresh would ever report it again.
     pub fn remove_issue(&self, number: IssueNumber) -> Result<(), CacheError> {
-        self.with_issue_lock(number, || {
+        // Like every other change of an Issue, so list readers notice it.
+        self.mutate_without_validation(number, || {
             match fs::remove_dir_all(self.issue_dir(number)) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     Err(CacheError::Io(error))
@@ -794,8 +964,15 @@ impl Cache {
         serde_json::from_slice(&bytes).ok()
     }
 
+    /// The note a closed Issue left behind, if that is all the cache holds.
+    fn load_note(&self, number: IssueNumber) -> Option<IssueSummary> {
+        self.load_meta(number)
+            .filter(|meta| meta.released)
+            .and_then(|_| self.load_summary(number))
+    }
+
     /// Load a full cache entry by issue number. Returns `None` if the issue
-    /// is not present in the cache.
+    /// is not present in the cache, or only its closed note is.
     pub fn load_entry(&self, number: IssueNumber) -> Option<CacheEntry> {
         self.load_entry_with_comment_scope(number, false)
     }
@@ -816,9 +993,31 @@ impl Cache {
         if !dir.is_dir() {
             return None;
         }
-        let body = read_payload_string(&dir.join("body.md")).ok()?;
         let meta_bytes = read_payload(&dir.join("meta.json")).ok()?;
+        let key = (dir, artifact_comments_only);
+        // Judged without the lock, so that no other project waits for the disk.
+        let known = loaded_entries()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        if let Some(loaded) = known.filter(|loaded| loaded.stands(&meta_bytes)) {
+            return Some(loaded.entry.clone());
+        }
         let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
+        if meta.released {
+            return None;
+        }
+        let dir = &key.0;
+        // Stamp each file before reading it: a file replaced in between then
+        // differs from its stamp, and the next load reads it again.
+        let mut payloads = Vec::new();
+        let mut stamped = |path: PathBuf| {
+            let stamp = SummaryFileStamp::read(&path).ok().flatten();
+            payloads.push((path.clone(), stamp));
+            path
+        };
+        let body = read_payload_string(&stamped(dir.join("body.md"))).ok()?;
 
         // Use the same header and index parser as SpecBody. A legacy SPEC
         // derives sections from the full comment timeline when no index exists.
@@ -850,7 +1049,7 @@ impl Cache {
                 {
                     continue;
                 }
-                let path = comments_dir.join(format!("{cid}.md"));
+                let path = stamped(comments_dir.join(format!("{cid}.md")));
                 if let Ok(body) = read_payload_string(&path) {
                     comments.push(CommentSnapshot {
                         id: CommentId(*cid),
@@ -859,9 +1058,13 @@ impl Cache {
                         // issue-level updated_at is the authoritative cache key
                         // for conditional fetches.
                         updated_at: UpdatedAt::new(meta.updated_at.clone()),
+                        origin: meta.comment_origins.get(cid).cloned(),
                     });
                 }
             }
+        } else if !meta.comment_ids.is_empty() {
+            // Listed comments are missing with their directory; watch for it.
+            stamped(comments_dir);
         }
 
         let snapshot = IssueSnapshot {
@@ -878,45 +1081,22 @@ impl Cache {
             comments,
         };
 
-        let parsed_comments: Vec<crate::body::Comment> = snapshot
-            .comments
-            .iter()
-            .map(|c| crate::body::Comment {
-                id: c.id.0,
-                body: c.body.clone(),
-            })
-            .collect();
-        // Plain Issue (no `<!-- gwt-spec id=... -->` header at all) and a
-        // body whose SPEC structure cannot be parsed (malformed sections
-        // index, missing referenced comment, a header quoted in prose) both
-        // surface with an empty SpecBody. The malformed case also carries
-        // the parse error: hiding it made every validated read fail forever
-        // (Issue #4392), and `SpecOps::write_section` refuses it so the empty
-        // section map never rewrites the index and orphans comment content.
-        let (spec_body, spec_parse_error) = match SpecBody::parse(&snapshot.body, &parsed_comments)
-        {
-            Ok(spec_body) => (spec_body, None),
-            Err(error) => {
-                let spec_parse_error = match error {
-                    ParseError::MissingHeader => None,
-                    error => Some(error.to_string()),
-                };
-                let empty = SpecBody {
-                    meta: SpecMeta {
-                        id: meta.number.to_string(),
-                        version: 1,
-                    },
-                    sections_index: crate::body::SectionsIndex::default(),
-                    sections: std::collections::BTreeMap::new(),
-                };
-                (empty, spec_parse_error)
-            }
-        };
-        Some(CacheEntry {
-            snapshot,
-            spec_body,
-            spec_parse_error,
-        })
+        let entry = CacheEntry::from_snapshot(snapshot);
+        let mut loaded = loaded_entries()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loaded.len() >= LOADED_ENTRY_LIMIT && !loaded.contains_key(&key) {
+            loaded.clear();
+        }
+        loaded.insert(
+            key,
+            Arc::new(LoadedEntry {
+                meta: meta_bytes,
+                payloads,
+                entry: entry.clone(),
+            }),
+        );
+        Some(entry)
     }
 
     /// List every readable cache entry stored under the cache root.
@@ -948,11 +1128,7 @@ impl Cache {
     /// Read the same Issue fields as the list view without opening comments.
     /// `None` when `load_summary` has nothing complete to read.
     pub fn summary_stamp(&self, number: IssueNumber) -> Option<IssueSummaryStamp> {
-        let directory = self.issue_dir(number);
-        Some(IssueSummaryStamp {
-            meta: SummaryFileStamp::read(&directory.join("meta.json")).ok()??,
-            body: SummaryFileStamp::read(&directory.join("body.md")).ok()??,
-        })
+        IssueSummaryStamp::read(&self.issue_dir(number))
     }
 
     pub fn load_summary(&self, number: IssueNumber) -> Option<IssueSummary> {
@@ -965,57 +1141,95 @@ impl Cache {
 
     /// List readable Issue fields without opening comments or parsing SPECs.
     /// Unchanged roots reuse one shared, bounded cache across `Cache` instances;
-    /// warm reads inspect only root and writer-stamp metadata.
-    pub fn list_summaries(&self) -> Result<Arc<Vec<IssueSummary>>, CacheError> {
+    /// warm reads inspect only root and writer-stamp metadata. After a change,
+    /// only the Issues whose files moved are read again.
+    pub fn list_summaries(&self) -> Result<Arc<Vec<Arc<IssueSummary>>>, CacheError> {
         let Some(key) = self.summary_cache_key()? else {
             return Ok(Arc::new(Vec::new()));
         };
-        {
-            let cached = summary_cache()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(entry) = cached
-                .iter()
-                .find(|entry| entry.root == self.root && entry.key == key)
-            {
-                return Ok(Arc::clone(&entry.summaries));
-            }
-        }
-
-        let mut summaries = Vec::new();
-        for entry in fs::read_dir(&self.root)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir()
-                || entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|name| name.parse::<u64>().ok())
-                    .is_none()
-            {
-                continue;
-            }
-            if let Some(summary) = read_issue_summary(&entry.path()) {
-                summaries.push(summary);
-            }
-        }
-        let summaries = Arc::new(summaries);
-        // A refresh overlapping the scan must not make that scan reusable.
-        // Like list_entries, a single scan is not a multi-Issue transaction.
-        if self.summary_cache_key()?.as_ref() == Some(&key) {
+        // Reserve a slot before reading payloads. Only readers of this root
+        // and generation share the scan. Writers and other roots never wait
+        // for filesystem I/O under the registry lock.
+        let slot = {
             let mut cached = summary_cache()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cached.retain(|entry| entry.root != self.root);
-            if cached.len() >= SUMMARY_CACHE_ROOT_LIMIT {
-                cached.remove(0);
+            if let Some(entry) = cached.iter().find(|entry| {
+                entry.root == self.root && entry.key == key && !entry.evicted.load(Ordering::SeqCst)
+            }) {
+                Arc::clone(entry)
+            } else {
+                // A pass that is still running is not waited for.
+                let previous = cached
+                    .iter()
+                    .find(|entry| entry.root == self.root)
+                    .and_then(|entry| entry.scan.try_lock().ok()?.clone())
+                    .map(|scan| SummaryScan {
+                        settled: false,
+                        ..scan
+                    });
+                cached.retain(|entry| entry.root != self.root);
+                if cached.len() >= SUMMARY_CACHE_ROOT_LIMIT {
+                    cached.remove(0);
+                }
+                let entry = Arc::new(SummaryCacheEntry {
+                    root: self.root.clone(),
+                    key,
+                    evicted: AtomicBool::new(false),
+                    scan: Mutex::new(previous),
+                });
+                cached.push(Arc::clone(&entry));
+                entry
             }
-            cached.push(SummaryCacheEntry {
-                root: self.root.clone(),
-                key,
-                summaries: Arc::clone(&summaries),
-            });
+        };
+        let mut shared = slot.scan.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(scan) = shared.as_ref().filter(|scan| scan.settled) {
+            return Ok(Arc::clone(&scan.rows));
         }
-        Ok(summaries)
+
+        let known = shared
+            .iter()
+            .flat_map(|scan| scan.rows.iter().zip(scan.stamps.iter()))
+            .map(|(row, stamp)| (row.number, (row, stamp)))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut rows = Vec::with_capacity(known.len());
+        let mut stamps = Vec::with_capacity(known.len());
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(number) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let directory = entry.path();
+            let Some(stamp) = IssueSummaryStamp::read(&directory) else {
+                continue;
+            };
+            let row = match known.get(&number) {
+                Some((row, known)) if **known == stamp => Arc::clone(row),
+                _ => match read_issue_summary(&directory) {
+                    Some(summary) => Arc::new(summary),
+                    None => continue,
+                },
+            };
+            rows.push(row);
+            stamps.push(stamp);
+        }
+        drop(known);
+        let rows = Arc::new(rows);
+        // A refresh overlapping the scan must not make that scan reusable.
+        // Like list_entries, a single scan is not a multi-Issue transaction.
+        *shared = Some(SummaryScan {
+            rows: Arc::clone(&rows),
+            stamps: Arc::new(stamps),
+            settled: self.summary_cache_key()?.as_ref() == Some(&slot.key),
+        });
+        Ok(rows)
     }
 
     /// Read a single section by name. Returns `Ok(None)` if the section is
@@ -1039,16 +1253,11 @@ impl Cache {
     /// SPEC-2017 T-008 — Atomically rewrite the `labels` array on the
     /// cached `meta.json` for `number`.
     ///
-    /// This is the local mirror of a Kanban phase change: after the
-    /// frontend D&D pushes the new labels through the GitHub API, the
-    /// cache needs to reflect the same labels so the next render shows
-    /// the card in the right column without waiting for a full refresh.
-    ///
     /// `body.md`, `sections/*`, and `comments/*` are intentionally left
     /// alone — only the labels array is rewritten. Returns
     /// [`CacheError::Io`] when the entry is missing on disk so the
     /// caller can surface a typed error instead of silently succeeding.
-    pub fn apply_phase_change(
+    pub fn apply_labels(
         &self,
         number: IssueNumber,
         new_labels: Vec<String>,
@@ -1097,6 +1306,7 @@ fn read_issue_summary(directory: &Path) -> Option<IssueSummary> {
             IssueState::Open
         },
         updated_at: meta.updated_at,
+        released: meta.released,
     })
 }
 
@@ -1307,9 +1517,29 @@ mod snapshot_payload_tests {
                     id: CommentId(id),
                     body: body.into(),
                     updated_at: UpdatedAt::new("t1"),
+                    origin: None,
                 })
                 .collect(),
         }
+    }
+
+    /// Issue #7007: who wrote a comment and when survives the cache, and a
+    /// comment cached without them stays readable.
+    #[test]
+    fn a_comment_keeps_its_author_and_time() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::new(root.path().to_path_buf());
+        let mut written = snapshot("second comment");
+        written.comments[1].origin = CommentOrigin::from_json(&serde_json::json!({
+            "createdAt": "2026-12-24T00:00:00Z",
+            "author": { "login": "helper", "__typename": "Bot" },
+        }));
+        cache.write_snapshot(&written).unwrap();
+        let comments = cache.load_entry(IssueNumber(7)).unwrap().snapshot.comments;
+        assert_eq!(comments[0].origin, None);
+        let origin = comments[1].origin.as_ref().unwrap();
+        assert_eq!(origin.author_login.as_deref(), Some("helper[bot]"));
+        assert_eq!(origin.created_at, "2026-12-24T00:00:00Z");
     }
 
     /// Issue #8121: refreshing an Issue again rewrites only what changed.
@@ -1354,11 +1584,13 @@ mod summary_tests {
                 author_login: None,
                 number,
                 title: format!("Issue {number}"),
-                labels: vec!["phase/ready".to_owned()],
+                labels: vec!["category-ready".to_owned()],
                 state: "open".to_owned(),
                 updated_at: "2026-10-14T00:00:00Z".to_owned(),
                 comment_ids: vec![1],
+                comment_origins: BTreeMap::new(),
                 generation: Some("fixture".to_owned()),
+                released: false,
             })
             .unwrap(),
         )
@@ -1406,6 +1638,90 @@ mod summary_tests {
         assert_eq!(projected.spec_parse_error, full.spec_parse_error);
     }
 
+    /// Issue #8121: the Issue scan loads every SPEC candidate on every pass.
+    /// An entry whose files stand as they were read is not read again.
+    #[test]
+    fn an_unchanged_entry_is_loaded_without_reading_its_payloads_again() {
+        let temp = TempDir::new().unwrap();
+        let body = "<!-- gwt-spec id=1 version=1 -->\n<!-- sections:\nplan=comment:1\n-->";
+        let artifact = "<!-- artifact:plan BEGIN -->\nPlan\n<!-- artifact:plan END -->";
+        fixture(temp.path(), 1, body, artifact);
+        let dir = temp.path().join("1");
+        let meta_len = fs::read(dir.join("meta.json")).unwrap().len();
+        let cache = Cache::new(temp.path().to_path_buf());
+        let load = || {
+            let _ = take_payload_reads();
+            let entry = cache.load_entry(IssueNumber(1)).unwrap();
+            (entry, take_payload_reads().bytes)
+        };
+
+        let (first, cold) = load();
+        assert_eq!(cold, meta_len + body.len() + artifact.len());
+        let (again, warm) = load();
+        assert_eq!(again, first);
+        assert_eq!(
+            warm, meta_len,
+            "only the metadata is read to judge the entry"
+        );
+        // The artifact-only view is its own reading of the same files.
+        let projected = cache
+            .load_entry_with_artifact_comments(IssueNumber(1))
+            .unwrap();
+        assert_eq!(projected, first);
+
+        // A comment replaced in place, with the metadata untouched.
+        let edited = artifact.replace("Plan", "Another plan");
+        fs::write(dir.join("comments/1.md"), &edited).unwrap();
+        let (reloaded, bytes) = load();
+        assert_eq!(bytes, meta_len + body.len() + edited.len());
+        assert_ne!(reloaded.spec_body, first.spec_body);
+
+        let rewritten = body.replace("version=1", "version=2");
+        fs::write(dir.join("body.md"), &rewritten).unwrap();
+        let (reloaded, _) = load();
+        assert_eq!(reloaded.snapshot.body, rewritten);
+
+        // The metadata alone decides which comments belong to the entry.
+        let meta_path = dir.join("meta.json");
+        let mut meta: CacheMeta = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+        meta.title = "Renamed".to_owned();
+        fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let (reloaded, _) = load();
+        assert_eq!(reloaded.snapshot.title, "Renamed");
+
+        // A comment the metadata lists but the disk lacks is watched too.
+        fs::remove_file(dir.join("comments/1.md")).unwrap();
+        let (missing, _) = load();
+        assert!(missing.snapshot.comments.is_empty());
+        fs::write(dir.join("comments/1.md"), artifact).unwrap();
+        let (restored, _) = load();
+        assert_eq!(restored.snapshot.comments.len(), 1);
+    }
+
+    #[test]
+    fn summaries_share_one_cold_scan_for_concurrent_windows() {
+        let temp = TempDir::new().unwrap();
+        for number in 1..=128 {
+            fixture(temp.path(), number, "body", "comment");
+        }
+        let start = std::sync::Barrier::new(2);
+        let read = || {
+            let cache = Cache::new(temp.path().to_path_buf());
+            let _ = take_payload_reads();
+            start.wait();
+            let rows = cache.list_summaries().unwrap();
+            (rows, take_payload_reads().bytes)
+        };
+        let ((first, a), (second, b)) = std::thread::scope(|scope| {
+            let other = scope.spawn(read);
+            (read(), other.join().unwrap())
+        });
+        assert_eq!(first.len(), 128);
+        assert_eq!(a.min(b), 0, "payload bytes per window: {a}, {b}");
+        assert!(a.max(b) > 0);
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
     #[test]
     fn summaries_share_warm_cache_without_payload_or_comment_reads() {
         let temp = TempDir::new().unwrap();
@@ -1421,7 +1737,7 @@ mod summary_tests {
         let cold = cache.list_summaries().unwrap();
         let reads = take_payload_reads();
         assert_eq!(cold[0].body, "summary body");
-        assert_eq!(cold.as_slice(), &[single]);
+        assert_eq!(*cold[0], single);
         assert_eq!(reads.comment_bytes, 0);
         assert!(reads.bytes > 0);
 
@@ -1440,9 +1756,12 @@ mod summary_tests {
         let writer = Cache::new(temp.path().to_path_buf());
         let first = reader.list_summaries().unwrap();
         writer
-            .apply_phase_change(IssueNumber(1), vec!["phase/verify".to_owned()])
+            .apply_labels(IssueNumber(1), vec!["category-verify".to_owned()])
             .unwrap();
-        assert_eq!(reader.list_summaries().unwrap()[0].labels, ["phase/verify"]);
+        assert_eq!(
+            reader.list_summaries().unwrap()[0].labels,
+            ["category-verify"]
+        );
 
         let mut snapshot = writer.load_entry(IssueNumber(1)).unwrap().snapshot;
         snapshot.title = "snapshot write".to_owned();
@@ -1512,6 +1831,56 @@ mod summary_tests {
         let after = cache.list_summaries().unwrap();
         assert!(!Arc::ptr_eq(&before, &after));
         assert_eq!(after[0].body, "after external write");
+    }
+
+    #[test]
+    fn summaries_read_only_the_issue_that_changed() {
+        let temp = TempDir::new().unwrap();
+        for number in 1..=64 {
+            fixture(temp.path(), number, "body", "comment");
+        }
+        let cache = Cache::new(temp.path().to_path_buf());
+        let first = cache.list_summaries().unwrap();
+        let mut snapshot = cache.load_entry(IssueNumber(7)).unwrap().snapshot;
+        snapshot.body = "changed body".to_owned();
+        cache.write_snapshot(&snapshot).unwrap();
+        let meta_len = fs::metadata(temp.path().join("7/meta.json")).unwrap().len() as usize;
+        let _ = take_payload_reads();
+
+        let second = cache.list_summaries().unwrap();
+        assert_eq!(
+            take_payload_reads().bytes,
+            snapshot.body.len() + meta_len,
+            "the other Issues keep their rows"
+        );
+        let row = |rows: &[Arc<IssueSummary>], number| {
+            Arc::clone(rows.iter().find(|row| row.number == number).unwrap())
+        };
+        assert_eq!(second.len(), 64);
+        assert_eq!(row(&second, 7).body, "changed body");
+        assert!(Arc::ptr_eq(&row(&first, 8), &row(&second, 8)));
+    }
+
+    /// A sync writes Issue after Issue, so a pass often ends in another
+    /// generation than it began in. The next pass still keeps its rows.
+    #[test]
+    fn summaries_keep_the_rows_of_a_pass_that_a_writer_overlapped() {
+        let temp = TempDir::new().unwrap();
+        for number in 1..=8 {
+            fixture(temp.path(), number, "body", "comment");
+        }
+        let cache = Cache::new(temp.path().to_path_buf());
+        let first = cache.list_summaries().unwrap();
+        for entry in summary_cache().lock().unwrap().iter() {
+            if entry.root == temp.path() {
+                entry.scan.lock().unwrap().as_mut().unwrap().settled = false;
+            }
+        }
+        let _ = take_payload_reads();
+        let second = cache.list_summaries().unwrap();
+        assert_eq!(take_payload_reads().bytes, 0);
+        assert_eq!(first, second);
+        assert!(!Arc::ptr_eq(&first, &second), "the pass ran again");
     }
 
     #[test]

@@ -291,6 +291,91 @@ fn issue_4359_board_decision_notifies_mentioned_idle_session_once_with_shared_re
     }
 }
 
+/// A notification refused before its first byte is not lost: a later Board
+/// change tries it again, a bounded number of times. One that was typed is
+/// never typed twice, even without an acknowledgement.
+#[test]
+fn board_notification_is_tried_again_only_while_nothing_was_typed() {
+    use gwt::pm_registry::PmDeliveryReceiptStatus::{Prepared, Refused, Unconfirmed};
+    // The user's own words reach a resting agent as a decision does (SPEC
+    // task-conversation-screen FR-029).
+    for (author, kind, named, refusals, expected) in [
+        (
+            AuthorKind::User,
+            BoardEntryKind::Request,
+            "The user's Board message",
+            1,
+            vec![Prepared, Refused, Prepared, Unconfirmed],
+        ),
+        (
+            AuthorKind::Agent,
+            BoardEntryKind::Decision,
+            "Board decision",
+            3,
+            vec![Prepared, Refused, Prepared, Refused, Prepared, Refused],
+        ),
+    ] {
+        let temp = tempdir().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let (repo, mut runtime, _owner, probe) = board_notice_owner_fixture(&temp, "codex");
+        #[cfg(windows)]
+        probe
+            .pty
+            .write_input(b"\x1b[1;1R")
+            .expect("ConPTY cursor reply");
+        let mut words =
+            BoardEntry::new(author, "test", kind, "decided", None, None, vec![], vec![]);
+        words.mentions = vec![BoardMention::new(
+            BoardMentionTargetKind::Session,
+            probe.session.as_ref().unwrap().id.clone(),
+        )];
+        let short_id = words.id[..12].to_string();
+        post_entry(&repo, words).expect("persist the words");
+        let mut refresh = || {
+            let (refreshed, _) = super::super::board::run_board_projection_refresh(
+                runtime.board_projection_refresh_job(&repo),
+                Default::default(),
+            );
+            runtime.apply_board_projection_refresh(refreshed);
+            let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+                panic!("notification fixture must queue its workers");
+            };
+            let pending = std::mem::take(&mut *tasks.lock().unwrap());
+            for task in pending {
+                task();
+            }
+        };
+
+        let other_input = probe.pty.reserve_input_transaction().unwrap();
+        for _ in 0..refusals {
+            refresh();
+        }
+        drop(other_input);
+        // The second refresh proves that a settled notification stays settled.
+        refresh();
+        refresh();
+
+        let receipts = gwt::pm_registry::load_pm_delivery_receipts(
+            &gwt::pm_registry::pm_delivery_receipts_path_for_repo_path(&repo),
+        )
+        .unwrap();
+        assert_eq!(
+            receipts
+                .iter()
+                .map(|receipt| receipt.status)
+                .collect::<Vec<_>>(),
+            expected,
+            "{receipts:?}"
+        );
+        assert_eq!(
+            receipts[0].body_sha256,
+            gwt::pm_registry::pm_delivery_prompt_sha256(&format!(
+                "[gwt Board notification — not an owner message] {named} {short_id} mentions this session; run board.show before continuing."
+            ))
+        );
+    }
+}
+
 #[test]
 fn issue_4359_board_notification_excludes_unmentioned_posts_status_and_busy_sessions() {
     let temp = tempdir().expect("tempdir");
@@ -388,7 +473,7 @@ fn board_refresh_sends_only_changed_entries_and_suppresses_duplicate_notificatio
         runtime.board_projection_refresh_job(&repo),
         Default::default(),
     );
-    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.events.len(), 2);
     let new = entry("**new**");
     post_entry(&repo, new.clone()).unwrap();
     let (next, views) = super::super::board::run_board_projection_refresh(
@@ -398,11 +483,18 @@ fn board_refresh_sends_only_changed_entries_and_suppresses_duplicate_notificatio
     assert!(
         matches!(&next.events[..], [OutboundEvent {
         event: BackendEvent::BoardEntries { entries, .. }, ..
-    }] if entries.len() == 1 && entries[0].id == new.id
-        && entries[0].body_html.as_deref().unwrap().contains("<strong>new</strong>")),
+    }, OutboundEvent { event: BackendEvent::TaskNotesChanged {}, .. }] if entries.len() == 1 && entries[0].id == new.id
+        && entries[0].body == "**new**"),
         "a post must send only its changed entry: {:?}",
         next.events
     );
+    // SPEC #5016 AC-019: the body reaches the client as a typed tree.
+    let wire = serde_json::to_value(&next.events[0].event).unwrap();
+    assert_eq!(
+        wire["entries"][0]["body_tree"][0]["children"][0]["type"],
+        "strong"
+    );
+    assert!(wire["entries"][0].get("body_html").is_none());
     let (duplicate, _) = super::super::board::run_board_projection_refresh(
         runtime.board_projection_refresh_job(&repo),
         views,
@@ -410,6 +502,153 @@ fn board_refresh_sends_only_changed_entries_and_suppresses_duplicate_notificatio
     assert!(
         duplicate.events.is_empty(),
         "duplicate watcher/daemon events must send nothing"
+    );
+}
+
+/// multi-agent-discussion-mode AC-022: posts of a discussion reach the session
+/// they name, and nobody else is woken or started for them.
+#[test]
+fn posts_of_a_discussion_start_no_agent_they_do_not_name() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let [named, other] = ["work/issue-41", "work/issue-42"].map(|branch| {
+        let mut session = gwt_agent::Session::new(&repo, branch, gwt_agent::AgentId::ClaudeCode);
+        session.linked_issue_number = branch.rsplit('-').next().unwrap().parse().ok();
+        session.update_status(gwt_agent::AgentStatus::Stopped);
+        session.save(&sessions).unwrap();
+        session.id
+    });
+    for (kind, mentioned) in [
+        (BoardEntryKind::Impact, false),
+        (BoardEntryKind::Decision, false),
+        (BoardEntryKind::Decision, true),
+    ] {
+        let mut entry = BoardEntry::new(
+            AuthorKind::Agent,
+            "test",
+            kind,
+            "The second folder holds it; measure it again.",
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        if mentioned {
+            entry.mentions = vec![BoardMention::new(
+                BoardMentionTargetKind::Session,
+                named.clone(),
+            )];
+        }
+        post_entry(&repo, entry).unwrap();
+    }
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let _never_run = install_queued_board_loads(&mut runtime);
+
+    let (refreshed, _) = super::super::board::run_board_projection_refresh(
+        runtime.board_projection_refresh_job(&repo),
+        Default::default(),
+    );
+    let woken: Vec<_> = refreshed
+        .decision_notifications
+        .iter()
+        .map(|notice| notice.session_id.as_str())
+        .collect();
+    assert_eq!(woken, [named.as_str()], "not {other}");
+    runtime.apply_board_projection_refresh(refreshed);
+
+    assert!(
+        runtime.tabs[0].workspace.persisted().windows.is_empty(),
+        "a post opens no agent"
+    );
+    assert_eq!(
+        gwt_agent::session_ledger::load_sessions(&sessions)
+            .unwrap()
+            .len(),
+        2,
+        "a post starts no session"
+    );
+}
+
+/// logs-window FR-025: the Logs screen of a project lists what its
+/// agents wrote to each other, and a new message reaches it alone.
+#[test]
+fn the_logs_screen_lists_the_messages_between_agents() {
+    let temp = tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let entry = |body: &str, owners: Vec<String>| {
+        BoardEntry::new(
+            AuthorKind::Agent,
+            "Codex",
+            BoardEntryKind::Question,
+            body,
+            None,
+            None,
+            vec![],
+            owners,
+        )
+    };
+    let mut first = entry("Which file owns the list?", vec!["#42".into()]);
+    first.origin_agent_name = Some("Aster".into());
+    post_entry(&repo, first.clone()).unwrap();
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "logs-1",
+        repo.clone(),
+        WindowPreset::Logs,
+        WindowProcessStatus::Ready,
+    );
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let id = combined_window_id("tab-1", "logs-1");
+    let load = |scope| {
+        runtime.load_logs_scoped_events("client-1", &id, scope, None);
+        for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+            task();
+        }
+        std::mem::take(&mut *recorded.lock().unwrap())
+            .into_iter()
+            .filter_map(|event| match event {
+                UserEvent::Dispatch(events) => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .find_map(|event| match event.event {
+                BackendEvent::LogMessages { messages, .. } => Some(messages),
+                _ => None,
+            })
+    };
+    let shown = load(gwt::LogScopeSelection::Project).expect("a project's own logs");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].author, "Aster (Codex)");
+    assert_eq!(shown[0].body, "Which file owns the list?");
+    assert_eq!(shown[0].issue, Some(42));
+    assert!(load(gwt::LogScopeSelection::Global).is_none());
+
+    let (_, views) = super::super::board::run_board_projection_refresh(
+        runtime.board_projection_refresh_job(&repo),
+        Default::default(),
+    );
+    post_entry(&repo, entry("Everyone: the build is green.", vec![])).unwrap();
+    let (next, _) = super::super::board::run_board_projection_refresh(
+        runtime.board_projection_refresh_job(&repo),
+        views,
+    );
+    assert!(
+        matches!(&next.events[..], [OutboundEvent {
+        event: BackendEvent::LogMessages { messages, .. }, ..
+    }, OutboundEvent { event: BackendEvent::TaskNotesChanged {}, .. }] if messages.len() == 1 && messages[0].issue.is_none()),
+        "one message, and no Board payload: {:?}",
+        next.events
     );
 }
 
@@ -468,7 +707,7 @@ fn board_refresh_catches_up_burst_beyond_hot_projection_and_resets_scope() {
     assert!(
         matches!(&burst.events[..], [OutboundEvent {
         event: BackendEvent::BoardEntries { entries, .. }, ..
-    }] if entries.len() == count && entries.iter().all(|entry| entry.body == "burst")),
+    }, OutboundEvent { event: BackendEvent::TaskNotesChanged {}, .. }] if entries.len() == count && entries.iter().all(|entry| entry.body == "burst")),
         "all posts since the cursor, including outside the hot window, must arrive"
     );
     runtime.board_all_view_windows.remove(&id);
@@ -994,7 +1233,7 @@ fn app_runtime_load_knowledge_bridge_replies_with_cache_backed_issue_and_spec_vi
         .write_snapshot(&sample_issue_snapshot(
             1930,
             "SPEC-1930: Cache-backed SPEC bridge",
-            &["gwt-spec", "phase/implementation"],
+            &[],
             concat!(
                 "<!-- gwt-spec id=1930 version=1 -->\n",
                 "<!-- sections:\n",
@@ -1156,7 +1395,7 @@ fn app_runtime_knowledge_load_joins_latest_project_monitor_snapshot() {
 
     let mut held = pm_wake_inbox_item(44, gwt::MonitorInboxState::SourceExcluded);
     held.exclusion_reason = Some("Excluded by label: hold".to_string());
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig::default());
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default());
     monitor.terminal_queue_push(&[42, 43], "operator", "2026-07-28T00:00:00Z");
     monitor.inbox = vec![
         pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued),
@@ -1164,7 +1403,7 @@ fn app_runtime_knowledge_load_joins_latest_project_monitor_snapshot() {
         pm_wake_inbox_item(43, gwt::MonitorInboxState::Queued),
         held,
     ];
-    let _ = runtime.issue_monitor_snapshot_events_for(None, Some(&repo), monitor);
+    let _ = runtime.scheduler_snapshot_events_for(None, Some(&repo), monitor);
 
     let window_id = combined_window_id("tab-1", "issue-1");
     assert!(runtime
@@ -2013,7 +2252,7 @@ fn app_runtime_knowledge_search_replies_through_async_dispatch() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    write_fake_project_index_runtime(temp.path());
+    write_fake_project_index_runtime();
 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
@@ -2120,6 +2359,7 @@ fn issue_7772_owner_status_carries_the_hook_state_that_arms_the_idle_wake() {
             &running,
             OwnerEvent::Status {
                 hook_status: Some(WindowProcessStatus::Running),
+                stopped_by: None,
                 ..
             }
         ),
@@ -2139,4 +2379,55 @@ fn issue_7772_owner_status_carries_the_hook_state_that_arms_the_idle_wake() {
         1,
         "the owner-projected turn end must request one PM idle wake"
     );
+}
+
+/// board-remote-discussion-sync FR-034: the switch is saved from the settings
+/// of a project, and the answer says what it means there.
+#[test]
+fn sharing_messages_is_saved_and_answered_for_the_open_project() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, _recorded) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut ask = |event: serde_json::Value| -> Vec<serde_json::Value> {
+        let scope = ClientScope::Project(runtime.test_context().project_key.clone());
+        runtime
+            .handle_frontend_event_in_scope(
+                "page".into(),
+                serde_json::from_value(event).expect("frontend event"),
+                &scope,
+            )
+            .into_iter()
+            .map(|event| serde_json::to_value(event.event).expect("reply"))
+            .collect()
+    };
+    let shown = ask(serde_json::json!({"kind": "get_project_board_config", "project_root": repo}));
+    assert_eq!(shown[0]["sharing"]["enabled"], false, "off until asked for");
+
+    let shared = ask(serde_json::json!({"kind": "update_board_discussions", "enabled": true}));
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0]["kind"], "project_board_config");
+    assert_eq!(shared[0]["project_root"], shown[0]["project_root"]);
+    assert_eq!(shared[0]["sharing"]["enabled"], true);
+    assert!(
+        shared[0].get("message").is_none(),
+        "a saved switch needs no words"
+    );
+
+    let retried = ask(serde_json::json!({"kind": "retry_board_sharing", "project_root": repo}));
+    assert!(retried.is_empty(), "GitHub is asked off the event loop");
+    assert_eq!(tasks.lock().unwrap().len(), 1);
+    ask(
+        serde_json::json!({"kind": "retry_board_sharing", "project_root": temp.path().join("other")}),
+    );
+    assert_eq!(tasks.lock().unwrap().len(), 1, "not for another project");
+
+    let stopped = ask(serde_json::json!({"kind": "update_board_discussions", "enabled": false}));
+    assert_eq!(stopped[0]["sharing"]["enabled"], false);
 }

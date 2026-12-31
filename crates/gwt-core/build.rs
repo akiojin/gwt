@@ -1,5 +1,11 @@
 use std::{env, fs, path::PathBuf};
 
+// Share the frontmatter rules with gwt-skills instead of keeping a copy here.
+// The build uses only part of the shared module.
+#[allow(dead_code)]
+#[path = "../gwt-skills/src/validate.rs"]
+mod validate;
+
 fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
     let workspace_root = PathBuf::from(&manifest_dir).join("..").join("..");
@@ -14,23 +20,33 @@ fn main() {
     println!("cargo:rerun-if-changed=../../.claude/commands");
 
     // Validate YAML frontmatter in all SKILL.md files at build time.
-    if skills_dir.is_dir() {
-        validate_skill_frontmatter(&workspace_root, &skills_dir);
+    match fs::metadata(&skills_dir) {
+        Ok(metadata) if metadata.is_dir() => {
+            validate_skill_frontmatter(&workspace_root, &skills_dir);
+        }
+        Ok(_) => {}
+        Err(e) if is_absent(&e) => {}
+        Err(e) => scan_failure(&skills_dir, &e),
     }
 }
 
-/// Validate that every SKILL.md has syntactically correct YAML frontmatter.
+/// Validate that every SKILL.md has syntactically correct YAML frontmatter
+/// with non-empty `name` and `description`. gwt ships the same skills to
+/// Claude Code and Codex, and Codex requires both fields.
 ///
 /// gwt does not interpret skill content at runtime — files are treated as
 /// opaque blobs. This validation catches authoring errors at compile time
 /// so that malformed skills never reach worktrees.
 fn validate_skill_frontmatter(workspace_root: &std::path::Path, skills_dir: &std::path::Path) {
     for skill_md in tracked_skill_markdowns(workspace_root, skills_dir) {
-        let content = fs::read_to_string(&skill_md).unwrap_or_default();
-        if let Some(frontmatter) = extract_frontmatter(&content) {
-            if let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(frontmatter) {
-                panic!("YAML frontmatter error in {}: {}", skill_md.display(), e);
-            }
+        let content = match fs::read_to_string(&skill_md) {
+            Ok(content) => content,
+            // A tracked file deleted from the worktree is not distributed.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("failed to read {}: {}", skill_md.display(), e),
+        };
+        if let Err(e) = validate::validate_skill_frontmatter(&content) {
+            panic!("YAML frontmatter error in {}: {}", skill_md.display(), e);
         }
     }
 }
@@ -45,21 +61,17 @@ fn tracked_skill_markdowns(
     let git_output = std::process::Command::new("git")
         .arg("-C")
         .arg(workspace_root)
-        .args(["ls-files", "--", ".claude/skills/*/SKILL.md"])
+        .args(["ls-files", "-z", "--", ".claude/skills/*/SKILL.md"])
         .output();
 
     if let Ok(output) = git_output {
         if output.status.success() {
-            return String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .filter_map(|line| {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(workspace_root.join(trimmed))
-                    }
-                })
+            // `-z` keeps paths verbatim; without it git quotes non-ASCII names.
+            return output
+                .stdout
+                .split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .map(|path| workspace_root.join(String::from_utf8_lossy(path).as_ref()))
                 .collect();
         }
     }
@@ -68,32 +80,42 @@ fn tracked_skill_markdowns(
 }
 
 fn scanned_skill_markdowns(skills_dir: &std::path::Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(skills_dir) else {
-        return Vec::new();
+    // Skip only what is really absent; fail on anything that cannot be checked.
+    let entries = match fs::read_dir(skills_dir) {
+        Ok(entries) => entries,
+        Err(e) if is_absent(&e) => return Vec::new(),
+        Err(e) => scan_failure(skills_dir, &e),
     };
 
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let ft = entry.file_type().ok()?;
-            // Follow symlinks (Codex skills may be symlinked)
-            if !ft.is_dir() && !ft.is_symlink() {
-                return None;
-            }
-            let skill_md = entry.path().join("SKILL.md");
-            skill_md.exists().then_some(skill_md)
-        })
-        .collect()
+    let mut skill_markdowns = Vec::new();
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| scan_failure(skills_dir, &e));
+        let path = entry.path();
+        let ft = entry
+            .file_type()
+            .unwrap_or_else(|e| scan_failure(&path, &e));
+        // Follow symlinks (Codex skills may be symlinked)
+        if !ft.is_dir() && !ft.is_symlink() {
+            continue;
+        }
+        let skill_md = path.join("SKILL.md");
+        match fs::metadata(&skill_md) {
+            Ok(_) => skill_markdowns.push(skill_md),
+            Err(e) if is_absent(&e) => {}
+            Err(e) => scan_failure(&skill_md, &e),
+        }
+    }
+    skill_markdowns
 }
 
-/// Extract the YAML frontmatter block (between `---` delimiters) from a
-/// markdown file.
-fn extract_frontmatter(content: &str) -> Option<&str> {
-    let content = content.trim_start();
-    if !content.starts_with("---") {
-        return None;
-    }
-    let after_first = &content[3..];
-    let end = after_first.find("\n---")?;
-    Some(&after_first[..end])
+/// Not found, or a link that does not lead to a directory.
+fn is_absent(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
+fn scan_failure(path: &std::path::Path, error: &std::io::Error) -> ! {
+    panic!("failed to scan {}: {}", path.display(), error)
 }

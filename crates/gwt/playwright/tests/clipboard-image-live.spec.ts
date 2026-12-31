@@ -7,6 +7,7 @@ import { readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { gotoLiveGwt, openLiveLaunchWizardForBranch, sendLiveGwtEvent } from './_helpers/live-gwt';
+import { openPmTerminal } from "./_helpers/pm-settings";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL!;
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME!;
@@ -82,8 +83,7 @@ async function setup(page: Page, info: TestInfo) {
     await expect.poll(async () => (await receipts()).some(receipt => receipt.kind === 'launch' && receipt.session === pane.session_id), { timeout: 60_000 }).toBe(true);
   }
   const pmElement = page.locator(`.workspace-window[data-id="${pm.id}"]`);
-  await expect(pmElement.locator('.pm-chat').locator('textarea, form, [contenteditable]')).toHaveCount(0);
-  await pmElement.getByRole('button', { name: 'Execution log', exact: true }).click();
+  await openPmTerminal(page);
   await expect(pmElement.locator('.terminal-root')).toBeVisible();
   return { errors, theme, pm, agent };
 }
@@ -100,7 +100,7 @@ async function assertSavedAndInjected(page: Page, pane: { id: string; session_id
   let worktree = launch.cwd;
   if (pane.is_pm) {
     const hash = (await readdir(join(HOME, '.gwt', 'projects')))[0];
-    const prefs = JSON.parse(await readFile(join(HOME, '.gwt', 'projects', hash, 'project-state', 'pm.json'), 'utf8'));
+    const prefs = JSON.parse(await readFile(join(HOME, '.gwt', 'projects', hash, 'project-state', 'agents.json'), 'utf8'));
     expect(prefs.registration.session_id).toBe(pane.session_id);
     worktree = prefs.registration.worktree_path;
   }
@@ -133,7 +133,7 @@ test.describe('Clipboard image live upload (isolated Windows checkout)', () => {
   test.use({ viewport: { width: 1600, height: 1100 } });
   test.setTimeout(240_000);
 
-  test('PM execution log and Agent use actual upload, save identical PNG bytes, and inject paths', async ({ page }, info) => {
+  test('PM terminal and Agent use actual upload, save identical PNG bytes, and inject paths', async ({ page }, info) => {
     const { errors, theme, pm, agent } = await setup(page, info);
     const statuses: number[] = [];
     page.on('response', response => { if (new URL(response.url()).pathname === '/internal/attachments/upload') statuses.push(response.status()); });

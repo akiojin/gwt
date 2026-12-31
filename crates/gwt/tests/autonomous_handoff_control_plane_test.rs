@@ -11,24 +11,24 @@ use gwt::autonomous_handoff::{
 };
 use gwt::{
     AutonomousHandoffDeliveryFailureOutcome, AutonomousHandoffDeliveryPreparation, AutonomousPhase,
-    EligibilityDecision, IssueMonitorConfig, IssueMonitorIssue, IssueMonitorIssueState,
-    IssueMonitorPrefs, IssueMonitorState, MonitorInboxState,
+    EligibilityDecision, MonitorInboxState, SchedulerConfig, SchedulerIssue, SchedulerIssueState,
+    SchedulerPrefs, SchedulerState,
 };
 use gwt_git::branch_protection::BranchProtectionStatus;
 
 const BODY: &str = "## Acceptance Criteria\n- [ ] AC-1: the API returns 200\n";
 const NOW: &str = "2026-08-06T05:00:00Z";
 
-fn auto_issue(number: u64) -> IssueMonitorIssue {
-    IssueMonitorIssue {
+fn auto_issue(number: u64) -> SchedulerIssue {
+    SchedulerIssue {
         author_login: None,
         number,
         title: format!("Issue {number}"),
         labels: vec!["auto-merge".to_string()],
-        state: IssueMonitorIssueState::Open,
+        state: SchedulerIssueState::Open,
         body: Some(BODY.to_string()),
         url: None,
-        readiness: gwt::IssueMonitorReadiness::NotApplicable,
+        readiness: gwt::SchedulerReadiness::NotApplicable,
         updated_at: None,
     }
 }
@@ -39,12 +39,13 @@ fn verified() -> BranchProtectionStatus {
     }
 }
 
-fn autonomous_monitor() -> IssueMonitorState {
+fn autonomous_monitor() -> SchedulerState {
     test_monitor_with_prefs(
-        IssueMonitorConfig::default(),
-        IssueMonitorPrefs {
+        SchedulerConfig::default(),
+        SchedulerPrefs {
+            enabled: true,
             autonomous_mode: true,
-            ..IssueMonitorPrefs::default()
+            ..SchedulerPrefs::default()
         },
     )
 }
@@ -114,9 +115,9 @@ fn bind_answer_delivery(
 }
 
 /// Drive one issue into an in-flight autonomous launch holding an active slot.
-fn launch_autonomous(monitor: &mut IssueMonitorState, issue: &IssueMonitorIssue) {
+fn launch_autonomous(monitor: &mut SchedulerState, issue: &SchedulerIssue) {
     monitor.terminal_queue_push(&[issue.number], "operator", NOW);
-    gwt::scan_issue_monitor_candidates(monitor, std::slice::from_ref(issue), NOW);
+    gwt::scan_scheduler_candidates(monitor, std::slice::from_ref(issue), NOW);
     let decision = monitor.prepare_autonomous_candidate(issue, &verified(), NOW);
     assert_eq!(decision, EligibilityDecision::Eligible);
     monitor.complete_active_launch(issue.number, "tab-1::agent-1");
@@ -181,8 +182,8 @@ fn applying_pending_handoffs_is_idempotent() {
 /// mutates lifecycle state, exactly like every other autonomous transition.
 #[test]
 fn handoffs_are_not_applied_when_autonomous_mode_is_off() {
-    let mut monitor = test_monitor(IssueMonitorConfig::default());
-    gwt::scan_issue_monitor_candidates(&mut monitor, &[auto_issue(42)], NOW);
+    let mut monitor = test_monitor(SchedulerConfig::default());
+    gwt::scan_scheduler_candidates(&mut monitor, &[auto_issue(42)], NOW);
     monitor.complete_active_launch(42, "tab-1::agent-1");
 
     monitor.absorb_autonomous_handoffs(vec![handoff(42, "session-abc")]);
@@ -247,9 +248,35 @@ fn answering_a_handoff_resumes_the_same_session_without_a_duplicate_launch() {
             .next_launch_request("2026-08-06T06:00:02Z")
             .expect("answered handoff launch request")
             .launch_session_strategy,
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::SchedulerLaunchSessionStrategy::ResumeIfSafe,
         "a human answer must override any stale fresh-session retry policy",
     );
+}
+
+/// An answer settles its own Issue. The failure of another one stays on screen.
+#[test]
+fn answering_a_handoff_keeps_the_error_of_another_issue() {
+    let mut monitor = autonomous_monitor();
+    monitor.set_max_active_agents(2);
+    launch_autonomous(&mut monitor, &auto_issue(42));
+    monitor.absorb_autonomous_handoffs(vec![handoff(42, "session-abc")]);
+    monitor.apply_pending_autonomous_handoffs(NOW);
+    monitor.escalate_to_needs_human(
+        43,
+        gwt::scheduler::NeedsHumanKind::UserChoiceRequired,
+        "the other failure",
+    );
+    let other = monitor.agent_status().last_error;
+    assert!(other.as_deref().unwrap().contains("the other failure"));
+
+    assert!(monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z"));
+    assert_eq!(
+        monitor
+            .resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z")
+            .len(),
+        1
+    );
+    assert_eq!(monitor.agent_status().last_error, other);
 }
 
 /// AC-4/AC-8 (the point of the whole change): parking one Issue on a question
@@ -263,7 +290,7 @@ fn parking_a_question_lets_the_next_ready_issue_launch_immediately() {
     let blocked = auto_issue(42);
     let next_ready = auto_issue(43);
     monitor.terminal_queue_push(&[42, 43], "operator", NOW);
-    gwt::scan_issue_monitor_candidates(&mut monitor, &[blocked.clone(), next_ready], NOW);
+    gwt::scan_scheduler_candidates(&mut monitor, &[blocked.clone(), next_ready], NOW);
     monitor.prepare_autonomous_candidate(&blocked, &verified(), NOW);
     monitor.complete_active_launch(42, "tab-1::agent-1");
 
@@ -322,7 +349,7 @@ fn the_resume_prompt_is_taken_from_the_control_plane_file_exactly_once() {
     monitor.apply_pending_autonomous_handoffs(NOW);
     monitor.answer_autonomous_handoff("handoff-42", "Yes — publish it", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
 
     let first =
         gwt::take_autonomous_resume_prompt_from_prefs(&prefs_path, 42, "2026-08-06T06:00:02Z");
@@ -350,7 +377,7 @@ fn autonomous_answer_delivery_prepares_and_receipts_the_exact_handoff() {
     monitor.answer_autonomous_handoff("handoff-42", "Yes — publish it", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
 
     let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
@@ -379,7 +406,7 @@ fn autonomous_answer_delivery_prepares_and_receipts_the_exact_handoff() {
             .replace("Yes — publish it", "No — forged answer")
     )
     .is_none());
-    let after_prepare = gwt::load_issue_monitor_prefs(&prefs_path).expect("load prepared delivery");
+    let after_prepare = gwt::load_scheduler_prefs(&prefs_path).expect("load prepared delivery");
     assert!(after_prepare.autonomous_handoffs[0].delivered_at.is_none());
     assert!(matches!(
         after_prepare.autonomous_handoffs[0].delivery,
@@ -418,7 +445,7 @@ fn autonomous_answer_delivery_prepares_and_receipts_the_exact_handoff() {
         )
         .expect("acknowledge exact UserPromptSubmit")
     );
-    let delivered = gwt::load_issue_monitor_prefs(&prefs_path).expect("load delivered handoff");
+    let delivered = gwt::load_scheduler_prefs(&prefs_path).expect("load delivered handoff");
     assert_eq!(
         delivered.autonomous_handoffs[0].delivered_at.as_deref(),
         Some("2026-08-06T06:00:04Z")
@@ -462,7 +489,7 @@ fn early_receipt_does_not_complete_an_undurable_launch() {
         "tab-1::agent-answer",
         gwt::process::is_host_process_alive,
     ));
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist launch");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist launch");
     let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
         42,
@@ -495,7 +522,7 @@ fn early_receipt_does_not_complete_an_undurable_launch() {
         )
         .expect("accept early receipt")
     );
-    let receipt_prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("load receipt state");
+    let receipt_prefs = gwt::load_scheduler_prefs(&prefs_path).expect("load receipt state");
     assert!(receipt_prefs
         .pending_launch_deliveries
         .iter()
@@ -509,7 +536,7 @@ fn early_receipt_does_not_complete_an_undurable_launch() {
         AutonomousHandoffDeliveryState::Delivered { .. }
     ));
 
-    let mut materializer = test_monitor_with_prefs(IssueMonitorConfig::default(), receipt_prefs);
+    let mut materializer = test_monitor_with_prefs(SchedulerConfig::default(), receipt_prefs);
     assert!(materializer.mark_launch_delivery_materialized(
         42,
         &delivery_id,
@@ -533,6 +560,93 @@ fn early_receipt_does_not_complete_an_undurable_launch() {
     );
 }
 
+/// The receipt can come before the window reports itself, once the window and
+/// its workspace are durable. The launch it completes still names its claim.
+#[test]
+fn a_receipt_that_completes_the_launch_keeps_its_claim() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefs_path = dir.path().join("issue-monitor.json");
+    let mut monitor = autonomous_monitor();
+    monitor.set_max_active_agents(1);
+    let issue = auto_issue(42);
+    launch_autonomous(&mut monitor, &issue);
+    monitor.absorb_autonomous_handoffs(vec![handoff(42, "session-abc")]);
+    monitor.apply_pending_autonomous_handoffs(NOW);
+    monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
+    monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
+    assert!(monitor.apply_confirmed_claim(
+        42,
+        "claim-42",
+        "host/session",
+        "answer-effect-42",
+        "2026-08-06T06:00:02Z",
+    ));
+    let delivery_id = monitor
+        .pending_launch_delivery_id(42)
+        .expect("pending launch delivery");
+    assert!(monitor.claim_launch_delivery(
+        42,
+        &delivery_id,
+        "test-materializer",
+        std::process::id(),
+        "tab-1::agent-answer",
+        gwt::process::is_host_process_alive,
+    ));
+    assert!(monitor.mark_launch_delivery_materialized(
+        42,
+        &delivery_id,
+        "test-materializer",
+        "tab-1::agent-answer",
+    ));
+    assert!(monitor.mark_launch_delivery_workspace_durable(
+        42,
+        &delivery_id,
+        "test-materializer",
+        "tab-1::agent-answer",
+    ));
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist launch");
+    let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
+        &prefs_path,
+        42,
+        "2026-08-06T06:00:03Z",
+    )
+    .expect("prepare")
+    .expect("ready")
+    {
+        AutonomousHandoffDeliveryPreparation::Ready(prepared) => prepared,
+        other => panic!("expected Ready, got {other:?}"),
+    };
+    let (mut target, receipt) = answer_delivery_identities(42);
+    target.delivery_id = Some(delivery_id.clone());
+    assert!(gwt::bind_autonomous_handoff_delivery_target_from_prefs(
+        &prefs_path,
+        &prepared.handoff_id,
+        &prepared.session_id,
+        prepared.attempt,
+        &target,
+    )
+    .expect("bind exact pending target"));
+
+    assert!(
+        gwt::acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
+            &prefs_path,
+            "session-abc",
+            &receipt,
+            &prepared.prompt,
+            "2026-08-06T06:00:04Z",
+        )
+        .expect("accept early receipt")
+    );
+    let prefs = gwt::load_scheduler_prefs(&prefs_path).expect("load receipt state");
+    assert!(prefs.pending_launch_deliveries.is_empty());
+    let running = test_monitor_with_prefs(SchedulerConfig::default(), prefs);
+    assert_eq!(
+        running.launched_window_issue("tab-1::agent-answer"),
+        Some(42)
+    );
+    assert_eq!(running.live_claim_id(42).as_deref(), Some("claim-42"));
+}
+
 /// Stop/disable revokes launch ownership. A delayed provider receipt may mark
 /// nothing and must never recreate the released slot or Launched row.
 #[test]
@@ -547,7 +661,7 @@ fn delayed_receipt_after_monitor_disable_cannot_resurrect_the_launch() {
     monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist launch");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist launch");
     let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
         42,
@@ -560,11 +674,11 @@ fn delayed_receipt_after_monitor_disable_cannot_resurrect_the_launch() {
         other => panic!("expected Ready, got {other:?}"),
     };
     let receipt = bind_answer_delivery(&prefs_path, &prepared);
-    let mut enabled_prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("load bound attempt");
+    let mut enabled_prefs = gwt::load_scheduler_prefs(&prefs_path).expect("load bound attempt");
     enabled_prefs.enabled = true;
-    let mut disabled = test_monitor_with_prefs(IssueMonitorConfig::default(), enabled_prefs);
+    let mut disabled = test_monitor_with_prefs(SchedulerConfig::default(), enabled_prefs);
     assert!(disabled.set_enabled_with_effect_revocation(false).is_some());
-    gwt::save_issue_monitor_prefs(&prefs_path, &disabled.prefs()).expect("persist disabled state");
+    gwt::save_scheduler_prefs(&prefs_path, &disabled.prefs()).expect("persist disabled state");
 
     assert!(
         !gwt::acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
@@ -576,7 +690,7 @@ fn delayed_receipt_after_monitor_disable_cannot_resurrect_the_launch() {
         )
         .expect("reject delayed receipt")
     );
-    let after = gwt::load_issue_monitor_prefs(&prefs_path).expect("load stopped state");
+    let after = gwt::load_scheduler_prefs(&prefs_path).expect("load stopped state");
     assert!(after
         .launched_issues
         .iter()
@@ -599,8 +713,8 @@ fn stale_daemon_rebase_preserves_the_disk_delivery_fence_and_receipt() {
     monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    let mut stale_daemon = test_monitor_with_prefs(IssueMonitorConfig::default(), monitor.prefs());
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist pending answer");
+    let mut stale_daemon = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist pending answer");
 
     let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
@@ -614,15 +728,14 @@ fn stale_daemon_rebase_preserves_the_disk_delivery_fence_and_receipt() {
         other => panic!("expected Ready, got {other:?}"),
     };
     let receipt_identity = bind_answer_delivery(&prefs_path, &prepared);
-    let disk = gwt::load_issue_monitor_prefs(&prefs_path).expect("load disk fence");
+    let disk = gwt::load_scheduler_prefs(&prefs_path).expect("load disk fence");
     stale_daemon.rebase_daemon_driver_prefs(&disk);
     assert!(matches!(
         stale_daemon.autonomous_handoffs()[0].delivery,
         AutonomousHandoffDeliveryState::Attempting { attempt: 1, .. }
     ));
 
-    gwt::save_issue_monitor_prefs(&prefs_path, &stale_daemon.prefs())
-        .expect("persist rebased daemon");
+    gwt::save_scheduler_prefs(&prefs_path, &stale_daemon.prefs()).expect("persist rebased daemon");
     assert!(
         gwt::acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
             &prefs_path,
@@ -649,7 +762,7 @@ fn stale_daemon_rebase_preserves_same_attempt_target_binding() {
     monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist answer");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist answer");
     let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
         42,
@@ -661,10 +774,10 @@ fn stale_daemon_rebase_preserves_same_attempt_target_binding() {
         AutonomousHandoffDeliveryPreparation::Ready(prepared) => prepared,
         other => panic!("expected Ready, got {other:?}"),
     };
-    let unbound = gwt::load_issue_monitor_prefs(&prefs_path).expect("load unbound fence");
+    let unbound = gwt::load_scheduler_prefs(&prefs_path).expect("load unbound fence");
     bind_answer_delivery(&prefs_path, &prepared);
-    let bound = gwt::load_issue_monitor_prefs(&prefs_path).expect("load bound fence");
-    let mut stale_daemon = test_monitor_with_prefs(IssueMonitorConfig::default(), unbound);
+    let bound = gwt::load_scheduler_prefs(&prefs_path).expect("load bound fence");
+    let mut stale_daemon = test_monitor_with_prefs(SchedulerConfig::default(), unbound);
 
     stale_daemon.rebase_daemon_driver_prefs(&bound);
 
@@ -690,7 +803,7 @@ fn live_prebind_materializer_survives_a_concurrent_daemon_scan() {
     monitor.apply_pending_autonomous_handoffs(NOW);
     monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist answer");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist answer");
     assert!(matches!(
         gwt::prepare_autonomous_handoff_delivery_from_prefs(
             &prefs_path,
@@ -702,8 +815,8 @@ fn live_prebind_materializer_survives_a_concurrent_daemon_scan() {
         AutonomousHandoffDeliveryPreparation::Ready(_)
     ));
     let mut daemon = test_monitor_with_prefs(
-        IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&prefs_path).expect("load prebind fence"),
+        SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&prefs_path).expect("load prebind fence"),
     );
 
     assert!(daemon
@@ -832,7 +945,7 @@ fn unresolved_answer_attempt_becomes_ambiguous_and_frees_the_slot_on_restart() {
     // Recreate an in-flight launch holding the active slot when the process
     // crashes after the durable prepare but before a receipt.
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
 
     assert!(matches!(
         gwt::prepare_autonomous_handoff_delivery_from_prefs(
@@ -844,7 +957,7 @@ fn unresolved_answer_attempt_becomes_ambiguous_and_frees_the_slot_on_restart() {
         .expect("ready"),
         AutonomousHandoffDeliveryPreparation::Ready(_)
     ));
-    let mut prepared = gwt::load_issue_monitor_prefs(&prefs_path).expect("load prepared prefs");
+    let mut prepared = gwt::load_scheduler_prefs(&prefs_path).expect("load prepared prefs");
     if let AutonomousHandoffDeliveryState::Attempting {
         materializer_pid,
         materializer_started_at,
@@ -854,16 +967,16 @@ fn unresolved_answer_attempt_becomes_ambiguous_and_frees_the_slot_on_restart() {
         *materializer_pid = 2_000_000_000;
         *materializer_started_at = 1;
     }
-    let mut restarted = test_monitor_with_prefs(IssueMonitorConfig::default(), prepared);
+    let mut restarted = test_monitor_with_prefs(SchedulerConfig::default(), prepared);
     assert_eq!(
         restarted.apply_pending_autonomous_handoffs("2026-08-06T06:10:00Z"),
         vec![42],
         "the daemon scan must reconcile an unresolved submit fence"
     );
-    gwt::save_issue_monitor_prefs(&prefs_path, &restarted.prefs())
+    gwt::save_scheduler_prefs(&prefs_path, &restarted.prefs())
         .expect("persist restart reconciliation");
 
-    let prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("load reconciled prefs");
+    let prefs = gwt::load_scheduler_prefs(&prefs_path).expect("load reconciled prefs");
     assert!(prefs
         .launched_issues
         .iter()
@@ -903,7 +1016,7 @@ fn live_materializer_attempt_is_not_reconciled_as_a_restart() {
     monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist answer");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist answer");
     let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
         42,
@@ -927,8 +1040,8 @@ fn live_materializer_attempt_is_not_reconciled_as_a_restart() {
         AutonomousHandoffDeliveryPreparation::InFlight { attempt: 1, .. }
     ));
     let mut daemon = test_monitor_with_prefs(
-        IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&prefs_path).expect("load in-flight attempt"),
+        SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&prefs_path).expect("load in-flight attempt"),
     );
 
     assert!(daemon
@@ -954,7 +1067,7 @@ fn target_window_exit_before_receipt_reconciles_as_ambiguous() {
     monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist target");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist target");
     let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
         42,
@@ -968,8 +1081,8 @@ fn target_window_exit_before_receipt_reconciles_as_ambiguous() {
     };
     bind_answer_delivery(&prefs_path, &prepared);
     let mut daemon = test_monitor_with_prefs(
-        IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&prefs_path).expect("load bound attempt"),
+        SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&prefs_path).expect("load bound attempt"),
     );
     assert_eq!(
         daemon.record_agent_window_failed("tab-1::agent-answer", "provider exited"),
@@ -1005,7 +1118,7 @@ fn dead_materializer_with_stale_launched_row_reconciles_as_ambiguous() {
     monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist target");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist target");
     let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
         42,
@@ -1018,7 +1131,7 @@ fn dead_materializer_with_stale_launched_row_reconciles_as_ambiguous() {
         other => panic!("expected Ready, got {other:?}"),
     };
     bind_answer_delivery(&prefs_path, &prepared);
-    let mut crashed = gwt::load_issue_monitor_prefs(&prefs_path).expect("load bound attempt");
+    let mut crashed = gwt::load_scheduler_prefs(&prefs_path).expect("load bound attempt");
     let AutonomousHandoffDeliveryState::Attempting {
         target: Some(target),
         ..
@@ -1028,7 +1141,7 @@ fn dead_materializer_with_stale_launched_row_reconciles_as_ambiguous() {
     };
     target.materializer_pid = 2_000_000_000;
     target.materializer_started_at = 1;
-    let mut daemon = test_monitor_with_prefs(IssueMonitorConfig::default(), crashed);
+    let mut daemon = test_monitor_with_prefs(SchedulerConfig::default(), crashed);
 
     assert_eq!(
         daemon.apply_pending_autonomous_handoffs("2026-08-06T06:00:04Z"),
@@ -1056,7 +1169,7 @@ fn worker_started_delivery_error_is_marked_ambiguous_by_exact_attempt() {
     monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
 
     let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
@@ -1088,7 +1201,7 @@ fn worker_started_delivery_error_is_marked_ambiguous_by_exact_attempt() {
     )
     .expect("mark exact attempt ambiguous"));
 
-    let prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("load terminal prefs");
+    let prefs = gwt::load_scheduler_prefs(&prefs_path).expect("load terminal prefs");
     assert!(prefs
         .launched_issues
         .iter()
@@ -1112,17 +1225,17 @@ fn worker_started_delivery_error_is_marked_ambiguous_by_exact_attempt() {
 fn answered_handoff_delivery_failure_uses_bounded_resume_backoff() {
     let dir = tempfile::tempdir().expect("tempdir");
     let prefs_path = dir.path().join("issue-monitor.json");
-    let mut prefs = IssueMonitorPrefs {
+    let mut prefs = SchedulerPrefs {
         autonomous_mode: true,
-        ..IssueMonitorPrefs::default()
+        ..SchedulerPrefs::default()
     };
-    prefs.autonomous_tuning = gwt::issue_monitor::AutonomousTuning {
+    prefs.autonomous_tuning = gwt::scheduler::AutonomousTuning {
         max_attempts: 2,
         retry_backoff_base_secs: 60,
         retry_backoff_cap_secs: 60,
-        ..gwt::issue_monitor::AutonomousTuning::default()
+        ..gwt::scheduler::AutonomousTuning::default()
     };
-    let mut monitor = test_monitor_with_prefs(IssueMonitorConfig::default(), prefs);
+    let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), prefs);
     let issue = auto_issue(42);
     launch_autonomous(&mut monitor, &issue);
     monitor.absorb_autonomous_handoffs(vec![handoff(42, "session-abc")]);
@@ -1130,7 +1243,7 @@ fn answered_handoff_delivery_failure_uses_bounded_resume_backoff() {
     monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
     monitor.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
 
     let first = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
@@ -1155,10 +1268,10 @@ fn answered_handoff_delivery_failure_uses_bounded_resume_backoff() {
         .expect("record first failure"),
         AutonomousHandoffDeliveryFailureOutcome::Retry { attempt: 1, .. }
     ));
-    let retry_prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("load retry prefs");
+    let retry_prefs = gwt::load_scheduler_prefs(&prefs_path).expect("load retry prefs");
     assert_eq!(
         retry_prefs.queued_launch_session_strategies.get(&42),
-        Some(&gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe)
+        Some(&gwt::SchedulerLaunchSessionStrategy::ResumeIfSafe)
     );
     assert!(retry_prefs
         .launched_issues
@@ -1199,7 +1312,7 @@ fn answered_handoff_delivery_failure_uses_bounded_resume_backoff() {
         .expect("record terminal failure"),
         AutonomousHandoffDeliveryFailureOutcome::Escalated { attempt: 2, .. }
     ));
-    let terminal = gwt::load_issue_monitor_prefs(&prefs_path).expect("load terminal prefs");
+    let terminal = gwt::load_scheduler_prefs(&prefs_path).expect("load terminal prefs");
     assert!(terminal
         .failed_issues
         .iter()
@@ -1227,7 +1340,7 @@ fn delayed_receipt_is_rejected_after_the_human_updates_the_answer() {
     monitor.apply_pending_autonomous_handoffs(NOW);
     monitor.answer_autonomous_handoff("handoff-42", "Old answer", "2026-08-06T06:00:00Z");
     monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist prefs");
     let old = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
         42,
@@ -1244,8 +1357,8 @@ fn delayed_receipt_is_rejected_after_the_human_updates_the_answer() {
     gwt::prepare_autonomous_handoff_delivery_from_prefs(&prefs_path, 42, "2026-08-06T06:01:00Z")
         .expect("reconcile old attempt");
     let mut replacement = test_monitor_with_prefs(
-        IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&prefs_path).expect("load replacement state"),
+        SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&prefs_path).expect("load replacement state"),
     );
     assert!(replacement.answer_autonomous_handoff(
         "handoff-42",
@@ -1254,7 +1367,7 @@ fn delayed_receipt_is_rejected_after_the_human_updates_the_answer() {
     ));
     replacement.resume_answered_autonomous_handoffs("2026-08-06T06:02:01Z");
     replacement.complete_active_launch(42, "tab-1::agent-answer");
-    gwt::save_issue_monitor_prefs(&prefs_path, &replacement.prefs()).expect("save replacement");
+    gwt::save_scheduler_prefs(&prefs_path, &replacement.prefs()).expect("save replacement");
     let new = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
         &prefs_path,
         42,
@@ -1310,10 +1423,10 @@ fn handoffs_survive_the_prefs_round_trip() {
 
     let prefs = monitor.prefs();
     let encoded = serde_json::to_string(&prefs).expect("serialize prefs");
-    let decoded: IssueMonitorPrefs = serde_json::from_str(&encoded).expect("deserialize prefs");
+    let decoded: SchedulerPrefs = serde_json::from_str(&encoded).expect("deserialize prefs");
     assert_eq!(decoded.autonomous_handoffs.len(), 1);
 
-    let restored = test_monitor_with_prefs(IssueMonitorConfig::default(), decoded);
+    let restored = test_monitor_with_prefs(SchedulerConfig::default(), decoded);
     let restored_handoff = restored
         .open_autonomous_handoff(42)
         .expect("handoff restored after restart");
@@ -1339,9 +1452,9 @@ fn a_parked_issue_stays_parked_across_a_restart_and_rescan() {
 
     // Restart: only the persisted prefs survive; the inbox is rebuilt by scan.
     let restarted_prefs = monitor.prefs();
-    let mut restarted = test_monitor_with_prefs(IssueMonitorConfig::default(), restarted_prefs);
+    let mut restarted = test_monitor_with_prefs(SchedulerConfig::default(), restarted_prefs);
     restarted.set_gui_connected(true);
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut restarted,
         std::slice::from_ref(&issue),
         "2026-08-06T07:00:00Z",
@@ -1371,7 +1484,7 @@ fn a_parked_issue_stays_parked_across_a_restart_and_rescan() {
 /// Older prefs written before this field exists must still deserialize.
 #[test]
 fn prefs_without_the_handoff_field_still_deserialize() {
-    let prefs: IssueMonitorPrefs =
+    let prefs: SchedulerPrefs =
         serde_json::from_str(r#"{"enabled":true,"max_active_agents":1,"priority_order":[]}"#)
             .expect("legacy prefs deserialize");
     assert!(prefs.autonomous_handoffs.is_empty());
@@ -1410,16 +1523,16 @@ fn status_view_exposes_the_needs_human_question_and_resumability() {
 }
 
 // These lifecycle fixtures model an ordinary repository with resolved provenance.
-fn test_monitor(config: gwt::IssueMonitorConfig) -> gwt::IssueMonitorState {
-    let mut monitor = gwt::IssueMonitorState::new(config);
+fn test_monitor(config: gwt::SchedulerConfig) -> gwt::SchedulerState {
+    let mut monitor = gwt::SchedulerState::new(config);
     monitor.set_source_repository(Some(("example", "repo")));
     monitor
 }
 fn test_monitor_with_prefs(
-    config: gwt::IssueMonitorConfig,
-    prefs: gwt::IssueMonitorPrefs,
-) -> gwt::IssueMonitorState {
-    let mut monitor = gwt::IssueMonitorState::with_prefs(config, prefs);
+    config: gwt::SchedulerConfig,
+    prefs: gwt::SchedulerPrefs,
+) -> gwt::SchedulerState {
+    let mut monitor = gwt::SchedulerState::with_prefs(config, prefs);
     monitor.set_source_repository(Some(("example", "repo")));
     monitor
 }

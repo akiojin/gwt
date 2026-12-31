@@ -58,6 +58,7 @@ mod tests {
 
     fn active_state(session: &str) -> SkillState {
         SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(1935),
@@ -138,13 +139,15 @@ mod tests {
     }
 
     #[test]
-    fn blocks_when_current_session_is_unknown_and_state_is_active() {
-        // No GWT_SESSION_ID set: we trust that the state file was written
-        // for the current agent and still block to avoid missing work.
+    fn silent_when_nothing_says_who_stops() {
+        // hook-registration-ownership AC-035: without a session or a
+        // conversation ID the state may be anybody's.
         let dir = tempfile::tempdir().unwrap();
         save(dir.path(), SKILL_NAME, &active_state("sess-1")).unwrap();
-        let output = handle_with_input(dir.path(), "{}", None);
-        assert!(matches!(output, HookOutput::StopBlock { .. }));
+        assert_eq!(
+            handle_with_input(dir.path(), "{}", None),
+            HookOutput::Silent
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@ use gwt_core::{
     process::hidden_command,
     workspace_projection::{preserve_workspace_work_event_log_as_shards, WorkEvent},
 };
-use gwt_github::{ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -39,11 +39,8 @@ pub(super) fn run(
     dry_run: bool,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    reconcile(repo, reference, dry_run, out).map_err(|error| {
-        SpecOpsError::from(ApiError::Network(format!(
-            "workspace.events_reconcile: {error}"
-        )))
-    })
+    reconcile(repo, reference, dry_run, out)
+        .map_err(|error| SpecOpsError::Operation(format!("workspace.events_reconcile: {error}")))
 }
 
 fn reconcile(repo: &Path, reference: &str, dry_run: bool, out: &mut String) -> io::Result<i32> {

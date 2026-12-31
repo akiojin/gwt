@@ -23,9 +23,10 @@ use base64::{engine::general_purpose, Engine as _};
 use time::Duration;
 
 use crate::timestamp::UtcTimestamp;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::incremental::{sort_newest_first, ListedFile};
 use super::state::{apply_staleness, DEFAULT_STALE_AFTER_SECS};
 use super::types::{
     CodexCredits, ProviderUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind,
@@ -40,18 +41,43 @@ pub struct CodexAccount {
     pub limit_reached: bool,
 }
 
+/// Whether two readings in a row tell of one state of one account. The end of
+/// a window can move by seconds from one answer to the next.
+pub(super) fn says_the_same(one: Option<&CodexAccount>, other: Option<&CodexAccount>) -> bool {
+    let (one, other) = match (one, other) {
+        (Some(one), Some(other)) => (one, other),
+        (one, other) => return one.is_none() && other.is_none(),
+    };
+    let ends_together = |one: Option<UtcTimestamp>, other: Option<UtcTimestamp>| match (one, other)
+    {
+        (Some(one), Some(other)) => (one - other).abs() < Duration::minutes(5),
+        (one, other) => one == other,
+    };
+    one.plan == other.plan
+        && one.limit_reached == other.limit_reached
+        && one.windows.len() == other.windows.len()
+        && one.windows.iter().zip(&other.windows).all(|(one, other)| {
+            one.kind == other.kind
+                && one.used_percent == other.used_percent
+                && ends_together(one.resets_at, other.resets_at)
+        })
+}
+
 fn parse_credits(value: &Value) -> Option<CodexCredits> {
     let object = value.as_object()?;
     let balance = object
         .get("balance")
         .and_then(|value| value.as_f64().or_else(|| value.as_str()?.parse().ok()))
         .filter(|balance| balance.is_finite() && *balance >= 0.0);
+    let has_credits = object.get("has_credits").and_then(Value::as_bool)?;
+    let unlimited = object.get("unlimited").and_then(Value::as_bool);
+    // Not said is not off.
+    if !has_credits && unlimited.is_none() {
+        return None;
+    }
     Some(CodexCredits {
-        has_credits: object.get("has_credits").and_then(Value::as_bool)?,
-        unlimited: object
-            .get("unlimited")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        has_credits,
+        unlimited: unlimited.unwrap_or(false),
         balance,
     })
 }
@@ -137,6 +163,34 @@ pub(super) fn parse_rate_limits_at(
         credits: rate_limits.get("credits").and_then(parse_credits),
         limit_reached,
     })
+}
+
+/// The account limits in Codex's answer to `account/rateLimits/read`. It says
+/// the same as a rollout's `rate_limits`, with other names.
+pub fn parse_answered_limits(answer: &Value) -> Option<CodexAccount> {
+    let limits = answer.get("rateLimits")?;
+    let window = |key: &str| {
+        let window = limits.get(key).filter(|window| window.is_object())?;
+        Some(json!({
+            "used_percent": window["usedPercent"],
+            "window_minutes": window["windowDurationMins"],
+            "resets_at": window["resetsAt"],
+        }))
+    };
+    parse_rate_limits_at(
+        &json!({
+            "primary": window("primary"),
+            "secondary": window("secondary"),
+            "plan_type": limits["planType"],
+            "rate_limit_reached_type": limits["rateLimitReachedType"],
+            "credits": {
+                "has_credits": limits["credits"]["hasCredits"],
+                "unlimited": limits["credits"]["unlimited"],
+                "balance": limits["credits"]["balance"],
+            },
+        }),
+        None,
+    )
 }
 
 /// Preserve the source event time: rereading a rollout is not a new observation.
@@ -343,6 +397,7 @@ pub fn parse_codex_session(session_id: &str, jsonl: &str) -> SessionUsage {
         session_id: session_id.to_string(),
         provider: UsageProvider::Codex,
         model,
+        substituted_for: None,
         input_tokens: input,
         output_tokens: output,
         total_tokens,
@@ -380,12 +435,12 @@ pub fn codex_home() -> Option<PathBuf> {
 /// Find the most recently modified `rollout-*.jsonl` under `<home>/sessions`.
 pub fn newest_rollout(home: &Path) -> Option<PathBuf> {
     let sessions = home.join("sessions");
-    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-    visit_rollouts(&sessions, &mut |path, mtime| match &newest {
-        Some((best, _)) if *best >= mtime => {}
-        _ => newest = Some((mtime, path)),
+    let mut newest: Option<ListedFile> = None;
+    visit_rollouts(&sessions, &mut |file| match &newest {
+        Some(best) if best.modified >= file.modified => {}
+        _ => newest = Some(file),
     });
-    newest.map(|(_, p)| p)
+    newest.map(|file| file.path)
 }
 
 /// Rollout paths under `<home>/sessions` modified at/after `cutoff`, newest
@@ -396,46 +451,104 @@ pub fn rollouts_modified_since(
     cutoff: std::time::SystemTime,
     limit: usize,
 ) -> Vec<PathBuf> {
-    let sessions = home.join("sessions");
-    let mut all: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    visit_rollouts(&sessions, &mut |path, mtime| {
-        if mtime >= cutoff {
-            all.push((mtime, path));
-        }
-    });
-    all.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-    all.into_iter().take(limit).map(|(_, p)| p).collect()
+    let mut all = listed_rollouts(home);
+    all.retain(|file| file.modified >= cutoff);
+    all.into_iter().take(limit).map(|file| file.path).collect()
 }
 
 /// Collect rollout paths under `<home>/sessions`, newest first, capped at
 /// `limit`.
 pub fn recent_rollouts(home: &Path, limit: usize) -> Vec<PathBuf> {
-    let sessions = home.join("sessions");
-    let mut all: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    visit_rollouts(&sessions, &mut |path, mtime| all.push((mtime, path)));
-    all.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
-    all.into_iter().take(limit).map(|(_, p)| p).collect()
+    let listed = listed_rollouts(home).into_iter().take(limit);
+    listed.map(|file| file.path).collect()
 }
 
-fn visit_rollouts(dir: &Path, f: &mut impl FnMut(PathBuf, std::time::SystemTime)) {
+/// Every rollout under `<home>/sessions`, newest first.
+pub(super) fn listed_rollouts(home: &Path) -> Vec<ListedFile> {
+    rollouts_listed_by(home, &mut ListedFile::of)
+}
+
+/// Every rollout as `list` answers for it, newest first.
+pub(super) fn rollouts_listed_by(
+    home: &Path,
+    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
+) -> Vec<ListedFile> {
+    let mut all = Vec::new();
+    visit_rollouts_below(
+        &home.join("sessions"),
+        &directory_identity,
+        &mut Vec::new(),
+        &mut |path, entry| all.extend(list(path, entry)),
+    );
+    sort_newest_first(&mut all);
+    all
+}
+
+fn visit_rollouts(dir: &Path, f: &mut impl FnMut(ListedFile)) {
+    visit_rollouts_below(
+        dir,
+        &directory_identity,
+        &mut Vec::new(),
+        &mut |path, entry| {
+            if let Some(file) = ListedFile::of(path, entry) {
+                f(file);
+            }
+        },
+    );
+}
+
+#[cfg(unix)]
+fn directory_identity(dir: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(dir).map(|metadata| (metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn directory_identity(dir: &Path) -> std::io::Result<PathBuf> {
+    fs::canonicalize(dir)
+}
+
+/// `ancestors` holds the identities of the directories currently being walked,
+/// so a link back to one of them is not followed. Links elsewhere still are.
+fn visit_rollouts_below<Id: PartialEq>(
+    dir: &Path,
+    identify: &impl Fn(&Path) -> std::io::Result<Id>,
+    ancestors: &mut Vec<Option<Id>>,
+    f: &mut impl FnMut(PathBuf, &fs::DirEntry),
+) {
+    let identity = identify(dir).ok();
+    if identity.is_some() && ancestors.contains(&identity) {
+        return;
+    }
+    // Without every identity a link cannot be shown to leave the ancestors, so
+    // only real directories are walked: a cycle always goes through a link.
+    let unidentified = identity.is_none() || ancestors.contains(&None);
+    if unidentified && !ancestors.is_empty() && dir.is_symlink() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    ancestors.push(identity);
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            visit_rollouts(&path, f);
+        // The listing itself names the kind; only a link needs a look.
+        let is_dir = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_dir {
+            visit_rollouts_below(&path, identify, ancestors, f);
         } else if path
             .file_name()
             .and_then(|n| n.to_str())
             .map(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
             .unwrap_or(false)
         {
-            if let Ok(mtime) = entry.metadata().and_then(|m| m.modified()) {
-                f(path, mtime);
-            }
+            f(path, &entry);
         }
     }
+    ancestors.pop();
 }
 
 /// Match the full session id at the end of a rollout filename without allocating.
@@ -461,9 +574,9 @@ pub fn rollout_session_id(path: &Path) -> Option<&str> {
 pub fn rollout_for_session(home: &Path, session_id: &str) -> Option<PathBuf> {
     let sessions = home.join("sessions");
     let mut found = None;
-    visit_rollouts(&sessions, &mut |path, _| {
-        if found.is_none() && rollout_matches_session(&path, session_id) {
-            found = Some(path);
+    visit_rollouts(&sessions, &mut |file| {
+        if found.is_none() && rollout_matches_session(&file.path, session_id) {
+            found = Some(file.path);
         }
     });
     found
@@ -565,6 +678,32 @@ pub fn read_codex_session(home: &Path, session_id: &str) -> Option<SessionUsage>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // FR-057: Codex's own answer reads the same as what its sessions write.
+    #[test]
+    fn an_answer_of_codex_reads_like_a_rollout() {
+        let answer = json!({"ordinaryUsageAllowed":true, "rateLimitsByLimitId":null,
+            "rateLimits":{"limitId":"codex", "planType":"pro", "rateLimitReachedType":null,
+                "primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1798600000},
+                "secondary":{"usedPercent":47,"windowDurationMins":10080,"resetsAt":1798900000},
+                "credits":{"hasCredits":true,"unlimited":false,"balance":"5"}}});
+        let written = json!({"plan_type":"pro", "rate_limit_reached_type":null,
+            "primary":{"used_percent":12,"window_minutes":300,"resets_at":1798600000},
+            "secondary":{"used_percent":47,"window_minutes":10080,"resets_at":1798900000},
+            "credits":{"has_credits":true,"unlimited":false,"balance":"5"}});
+        let read = parse_answered_limits(&answer);
+        assert_eq!(read, parse_rate_limits_at(&written, None));
+        assert_eq!(read.unwrap().windows.len(), 2);
+
+        let full = json!({"rateLimits":{"rateLimitReachedType":"rate_limit_reached",
+            "primary":{"usedPercent":100}, "secondary":null, "credits":null}});
+        let read = parse_answered_limits(&full).unwrap();
+        assert!(read.limit_reached);
+        assert_eq!((read.windows.len(), read.credits), (1, None));
+        for nothing in [json!({}), json!({"rateLimits":{"primary":null}})] {
+            assert_eq!(parse_answered_limits(&nothing), None);
+        }
+    }
 
     #[test]
     fn a_rollout_names_its_conversation() {
@@ -856,12 +995,18 @@ mod tests {
             serde_json::to_value(read_codex_account(home.path(), now())).unwrap()["credits"],
             serde_json::json!({"has_credits":false,"unlimited":false,"balance":0.0})
         );
-        event["payload"]["rate_limits"]["credits"] = serde_json::json!({"balance":200});
-        fs::write(&rollout, event.to_string()).unwrap();
-        assert!(serde_json::to_value(read_codex_account(home.path(), now()))
-            .unwrap()
-            .get("credits")
-            .is_none());
+        // What does not say it all is no answer, least of all that there are none.
+        for unsaid in [
+            serde_json::json!({"balance":200}),
+            serde_json::json!({"has_credits":false}),
+        ] {
+            event["payload"]["rate_limits"]["credits"] = unsaid;
+            fs::write(&rollout, event.to_string()).unwrap();
+            assert!(serde_json::to_value(read_codex_account(home.path(), now()))
+                .unwrap()
+                .get("credits")
+                .is_none());
+        }
         event["payload"]["rate_limits"]["credits"] = Value::Null;
         fs::write(&rollout, event.to_string()).unwrap();
         assert!(serde_json::to_value(read_codex_account(home.path(), now()))
@@ -1096,6 +1241,113 @@ mod tests {
         let undated = read_codex_account(dir.path(), now());
         assert!(undated.fetched_at.is_none());
         assert!(undated.windows.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_does_not_reenter_an_ancestor_through_a_symlink() {
+        // One link per tree: without the guard, two would branch exponentially.
+        for (link, target) in [("next", "."), ("2026/12/back", "../..")] {
+            let home = tempfile::tempdir().unwrap();
+            let sessions = home.path().join("sessions");
+            let day = sessions.join("2026/12");
+            fs::create_dir_all(&day).unwrap();
+            fs::write(sessions.join("rollout-root.jsonl"), "").unwrap();
+            fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+            std::os::unix::fs::symlink(target, sessions.join(link)).unwrap();
+
+            let mut found = recent_rollouts(home.path(), usize::MAX);
+            found.sort();
+            assert_eq!(
+                found,
+                [
+                    day.join("rollout-day.jsonl"),
+                    sessions.join("rollout-root.jsonl")
+                ],
+                "{link} -> {target}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_keeps_deep_trees_and_shared_links() {
+        let home = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        fs::write(shared.path().join("rollout-shared.jsonl"), "").unwrap();
+        // `sessions` itself is a link in the homes gwt creates for extra accounts.
+        let store = home.path().join("store");
+        let deep = (0..64).fold(store.clone(), |dir, _| dir.join("d"));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("rollout-deep.jsonl"), "").unwrap();
+        let sessions = home.path().join("sessions");
+        std::os::unix::fs::symlink(&store, &sessions).unwrap();
+        for link in ["one", "two"] {
+            std::os::unix::fs::symlink(shared.path(), store.join(link)).unwrap();
+        }
+
+        let mut found = recent_rollouts(home.path(), usize::MAX);
+        found.sort();
+        let deep_seen = (0..64).fold(sessions.clone(), |dir, _| dir.join("d"));
+        assert_eq!(
+            found,
+            [
+                deep_seen.join("rollout-deep.jsonl"),
+                sessions.join("one/rollout-shared.jsonl"),
+                sessions.join("two/rollout-shared.jsonl"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rollout_walk_keeps_directories_that_cannot_be_identified() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+
+        let mut found = Vec::new();
+        visit_rollouts_below(
+            &home.path().join("sessions"),
+            &|_| Err::<PathBuf, _>(std::io::ErrorKind::Unsupported.into()),
+            &mut Vec::new(),
+            &mut |path, _| found.push(path),
+        );
+        assert_eq!(found, [day.join("rollout-day.jsonl")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollout_walk_does_not_reenter_an_ancestor_when_identification_fails() {
+        for (link, target) in [("next", "."), ("2026/12/back", "../..")] {
+            for only_the_root_fails in [false, true] {
+                let home = tempfile::tempdir().unwrap();
+                let sessions = home.path().join("sessions");
+                let day = sessions.join("2026/12");
+                fs::create_dir_all(&day).unwrap();
+                fs::write(day.join("rollout-day.jsonl"), "").unwrap();
+                std::os::unix::fs::symlink(target, sessions.join(link)).unwrap();
+
+                let mut found = Vec::new();
+                visit_rollouts_below(
+                    &sessions,
+                    &|dir| {
+                        if only_the_root_fails && dir != sessions {
+                            fs::canonicalize(dir)
+                        } else {
+                            Err(std::io::ErrorKind::Unsupported.into())
+                        }
+                    },
+                    &mut Vec::new(),
+                    &mut |path, _| found.push(path),
+                );
+                assert_eq!(
+                    found,
+                    [day.join("rollout-day.jsonl")],
+                    "{link} -> {target}, only the root fails: {only_the_root_fails}"
+                );
+            }
+        }
     }
 
     #[test]

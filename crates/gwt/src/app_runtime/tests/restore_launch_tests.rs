@@ -157,7 +157,7 @@ fn automatic_restore_preserves_names_even_when_saved_initials_collide() {
     // Physical resume capacity is independent of the registered roster size.
     gwt::machine_agent_settings::set(
         Some(2),
-        gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+        gwt::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
         "2026-11-10T00:00:00Z",
     )
     .expect("admit both saved Sessions without enlarging their member roster");
@@ -258,7 +258,7 @@ fn restore_name_allocation_failure_notifies_automatically_and_keeps_manual_error
             assert!(runtime.pending_auto_resume_sources.is_empty());
             assert_eq!(
                 events.iter().any(|event| matches!(event.event,
-                    BackendEvent::IssueMonitorToast { ref level, .. } if level == "error")),
+                    BackendEvent::SchedulerToast { ref level, .. } if level == "error")),
                 origin == RestoreOrigin::Automatic,
                 "automatic failures need a notification even when a placeholder exists"
             );
@@ -319,10 +319,10 @@ fn restore_closed_diagnostic_keeps_placeholder_without_spawning() {
         Some("native-closed"),
         Some(4143),
     );
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
-            merged_issues: vec![4143],
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
+            merged_issues: vec![4143].into(),
             ..Default::default()
         },
     )
@@ -377,10 +377,10 @@ fn automatic_restore_retires_finished_sources_and_keeps_real_errors() {
             Some(6725),
         );
         if code == "closed_work_diagnostic_retained" {
-            gwt::save_issue_monitor_prefs(
-                &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-                &gwt::IssueMonitorPrefs {
-                    merged_issues: vec![6725],
+            gwt::save_scheduler_prefs(
+                &gwt::scheduler_prefs_path_for_repo_path(&repo),
+                &gwt::SchedulerPrefs {
+                    merged_issues: vec![6725].into(),
                     ..Default::default()
                 },
             )
@@ -453,14 +453,16 @@ fn automatic_restore_retires_finished_sources_and_keeps_real_errors() {
         );
         assert_eq!(
             events.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { level, message, .. }
-                if level == "info" && message.contains(code))),
+            BackendEvent::SchedulerToast { level, message, .. }
+                if level == "info"
+                    && message.contains(gwt::project_runtime::installation::not_started_again(code))
+                    && !message.contains(code))),
             !actual_failure,
-            "keep refusal reason in Notifications: {code}; {events:?}"
+            "keep refusal reason in Notifications, in plain words: {code}; {events:?}"
         );
         if actual_failure {
             assert!(events.iter().any(|event| matches!(&event.event,
-                BackendEvent::IssueMonitorToast { level, message, .. }
+                BackendEvent::SchedulerToast { level, message, .. }
                     if level == "error" && message.contains("I/O failure"))));
         }
         let source =
@@ -541,7 +543,7 @@ fn automatic_restore_discards_session_no_longer_marked_for_restore_quietly() {
     let events = runtime.handle_remote_owner_launch_complete(completion);
     assert!(
         !events.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { level, .. } if level == "error")),
+            BackendEvent::SchedulerToast { level, .. } if level == "error")),
         "no Agent error toast: {events:?}"
     );
     let launch_failures = gwt_core::error_ledger::list_since(None)
@@ -603,9 +605,9 @@ fn automatic_restore_skips_an_autonomous_session_without_a_monitor_row() {
     source.status = gwt_agent::AgentStatus::Interrupted;
     source.launch_route = gwt_agent::LaunchRoute::Autonomous;
     source.save(&runtime.sessions_dir).unwrap();
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
             enabled: true,
             ..Default::default()
         },
@@ -678,7 +680,7 @@ fn restore_pending_worktree_reservation_ends_when_window_closes() {
         runtime.restore_admission(&session, &repo, None),
         Err(super::super::startup::RestoreRefusal::WorktreeAlreadyRestoring)
     );
-    runtime.close_window_after_issue_monitor_finalize_events(&window);
+    runtime.close_window_after_scheduler_finalize_events(&window);
     assert_eq!(runtime.restore_admission(&session, &repo, None), Ok(()));
 }
 
@@ -908,9 +910,18 @@ fn open_project_restore_reports_a_missing_worktree_in_its_summary() {
         None,
     );
     fs::remove_dir(&worktree).expect("remove worktree");
+    let mut events = Vec::new();
     let logs = capture_tracing_events(|| {
-        runtime.restore_open_project_windows("tab-1");
+        events = runtime.restore_open_project_windows("tab-1");
     });
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| not_resumed_reasons(&event.event))
+            .collect::<Vec<_>>(),
+        [[("session-missing".to_string(), "place_missing".to_string())]],
+        "the open page is told once"
+    );
     assert!(runtime.pending_auto_resume_sources.is_empty());
     let summary = restore_admission_summary(&logs);
     assert_eq!(
@@ -1026,11 +1037,11 @@ fn startup_restore_admits_only_resumable_sessions_with_live_work() {
             .save(&runtime.sessions_dir)
             .expect("fixed project source");
     }
-    let prefs = gwt::IssueMonitorPrefs {
-        merged_issues: vec![4003],
-        ..gwt::IssueMonitorPrefs::default()
+    let prefs = gwt::SchedulerPrefs {
+        merged_issues: vec![4003].into(),
+        ..gwt::SchedulerPrefs::default()
     };
-    gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
+    gwt::save_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), &prefs)
         .expect("seed monitor prefs");
 
     let logs = capture_tracing_events(|| {
@@ -1114,7 +1125,7 @@ fn startup_restore_refuses_and_keeps_the_placeholder_when_work_facts_are_unreada
         Some("native-unreadable"),
         Some(4143),
     );
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     fs::create_dir_all(prefs_path.parent().expect("prefs parent")).expect("create prefs dir");
     fs::write(&prefs_path, b"{ this is not monitor prefs").expect("write unreadable prefs");
 
@@ -1199,11 +1210,11 @@ fn startup_restore_limits_a_large_history_to_unterminated_windows() {
             Some(600_000 + index as u64),
         );
     }
-    let prefs = gwt::IssueMonitorPrefs {
-        merged_issues,
-        ..gwt::IssueMonitorPrefs::default()
+    let prefs = gwt::SchedulerPrefs {
+        merged_issues: merged_issues.into(),
+        ..gwt::SchedulerPrefs::default()
     };
-    gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
+    gwt::save_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), &prefs)
         .expect("seed monitor prefs");
 
     let admission = assess_restore_fixture(&runtime, "tab-1");
@@ -1361,6 +1372,7 @@ fn startup_restore_collapses_duplicate_owner_issue_windows() {
             Some(&format!("native-relaunch-{index}")),
             Some(4257),
         );
+        mark_restore_fixture_autonomous(&runtime.sessions_dir, &session_id);
         // The newest relaunch is the one that should come back.
         age_restore_fixture_session(
             &runtime.sessions_dir,
@@ -1393,6 +1405,404 @@ fn startup_restore_collapses_duplicate_owner_issue_windows() {
             "{refusals:?}"
         );
     }
+}
+
+/// Make `session_id` a launch of the scheduler rather than of a person.
+fn mark_restore_fixture_autonomous(sessions: &Path, session_id: &str) {
+    let mut session =
+        gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))).unwrap();
+    session.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    session.save(sessions).unwrap();
+}
+
+/// execution-gate-removal FR-006 / AC-005: an agent a person started next to
+/// another one of the same Issue comes back too.
+#[test]
+fn startup_restore_brings_back_every_window_a_person_opened_for_one_issue() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let sessions = ["monitor-launch", "opened-first", "opened-second"];
+    let placeholders = sessions
+        .map(|session| (format!("window-{session}"), session.to_string()))
+        .to_vec();
+    let tab = restore_fixture_tab("tab-1", &repo, &placeholders);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    for (index, session) in sessions.into_iter().enumerate() {
+        save_restore_fixture_session(
+            &runtime.sessions_dir,
+            session,
+            &temp.path().join(format!("wt-{session}")),
+            Some(&format!("native-{session}")),
+            Some(4257),
+        );
+        age_restore_fixture_session(
+            &runtime.sessions_dir,
+            session,
+            time::Duration::minutes(10 * index as i64),
+        );
+    }
+    mark_restore_fixture_autonomous(&runtime.sessions_dir, "monitor-launch");
+
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+
+    assert_eq!(
+        runtime
+            .pending_startup_auto_resume_sessions
+            .iter()
+            .map(|pending| pending.session.id.as_str())
+            .collect::<Vec<_>>(),
+        sessions
+    );
+}
+
+/// Give `session_id` the assignment `reservation`, held by a host that is gone.
+/// It was added next to the other seats: a plain launch would take over the
+/// seats of the Issue that already wait (Issue #8986).
+fn assign_restore_fixture_seat(
+    project: &Path,
+    sessions: &Path,
+    session_id: &str,
+    reservation: &str,
+    issue: u64,
+) {
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project), |prefs| {
+        prefs.launch_reservations.push(
+            serde_json::from_value(serde_json::json!({
+                "reservation_id": reservation,
+                "issue_number": issue,
+                "alongside": true,
+                "requested_at": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            }))
+            .unwrap(),
+        );
+    })
+    .unwrap();
+    let member = gwt::agent_names::reserve_project_member(
+        project,
+        sessions,
+        reservation,
+        Some(issue),
+        None,
+        Some(reservation),
+        None,
+    )
+    .unwrap();
+    let mut session =
+        gwt_agent::Session::load(&sessions.join(format!("{session_id}.toml"))).unwrap();
+    session.agent_member_id = Some(member.agent_member_id.clone());
+    session.agent_name = Some(member.name.clone());
+    session.save(sessions).unwrap();
+    gwt::agent_names::bind_project_member_session(
+        project,
+        &member.agent_member_id,
+        reservation,
+        session_id,
+    )
+    .unwrap();
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project), |prefs| {
+        let assignment = prefs
+            .agent_roster
+            .as_mut()
+            .unwrap()
+            .members
+            .iter_mut()
+            .filter_map(|member| member.assignment.as_mut())
+            .find(|assignment| assignment.reservation_id == reservation)
+            .unwrap();
+        assignment.host_pid = u32::MAX - 7;
+        assignment.host_started_at = Some(1);
+    })
+    .unwrap();
+}
+
+/// The Session each reservation holds now.
+fn restore_fixture_seats(
+    project: &Path,
+    sessions: &Path,
+) -> std::collections::BTreeMap<String, Option<String>> {
+    gwt::agent_names::read_project_roster(project, sessions)
+        .unwrap()
+        .members
+        .into_iter()
+        .filter_map(|member| member.assignment)
+        .map(|assignment| (assignment.reservation_id, assignment.session_id))
+        .collect()
+}
+
+fn resize_restore_fixture_roster(project: &Path, sessions: &Path, size: u32) {
+    gwt::agent_names::mutate_project_roster(
+        project,
+        sessions,
+        gwt::agent_names::AgentRosterAction::Resize { size: size as _ },
+        None,
+    )
+    .unwrap();
+}
+
+/// Issue #8949 AC-1 / AC-2: seats with an assignment share their Issue, while
+/// windows left over from earlier launches stay collapsed even when newer.
+#[test]
+fn startup_restore_admits_every_assigned_seat_and_no_past_window() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let sessions = ["past-newest", "seat-a", "past-middle", "seat-b"];
+    let placeholders = sessions
+        .map(|session| (format!("window-{session}"), session.to_string()))
+        .to_vec();
+    let tab = restore_fixture_tab("tab-1", &repo, &placeholders);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    // Assignments name Sessions of the machine's own store.
+    runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let store = runtime.sessions_dir.clone();
+    resize_restore_fixture_roster(&repo, &store, 2);
+    for (index, session) in sessions.into_iter().enumerate() {
+        save_restore_fixture_session(
+            &store,
+            session,
+            &repo,
+            Some(&format!("native-{session}")),
+            Some(4257),
+        );
+        if session.starts_with("seat") {
+            assign_restore_fixture_seat(&repo, &store, session, session, 4257);
+        }
+        mark_restore_fixture_autonomous(&store, session);
+        age_restore_fixture_session(&store, session, time::Duration::minutes(10 * index as i64));
+    }
+
+    let logs = capture_tracing_events(|| {
+        runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    });
+
+    let restored = runtime
+        .pending_startup_auto_resume_sessions
+        .iter()
+        .map(|pending| pending.session.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(restored, vec!["seat-a", "seat-b"]);
+    let refusals = restore_admission_refusals(&logs);
+    for past in ["past-newest", "past-middle"] {
+        assert_eq!(
+            refusals.get(past).map(String::as_str),
+            Some("duplicate_owner_issue"),
+            "{refusals:?}"
+        );
+    }
+}
+
+/// Issue #8949 AC-1: two real restarts of the project owner bring both seats of
+/// one worktree back under their reservations, and nothing opens twice.
+#[test]
+fn owner_restarts_restore_both_cohabiting_seats_under_their_reservations() {
+    use gwt::project_runtime::events::OwnerCommand;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("repo");
+    pane_control_tests::control_init_repo(&project);
+    let runner = pane_control_tests::control_custom_agent();
+    persist_owner_fixture_agent(runner.command, runner.default_args);
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    resize_restore_fixture_roster(&project, &sessions, 2);
+    let mut windows = Vec::new();
+    for seat in ["seat-a", "seat-b", "past"] {
+        let mut source = gwt_agent::Session::new(
+            &project,
+            "main",
+            gwt_agent::AgentId::Custom("fixture".into()),
+        );
+        source.id = seat.into();
+        source.agent_name = Some(format!("Fixture {seat}"));
+        source.project_state_root = Some(project.clone());
+        source.agent_session_id = Some(format!("conversation-{seat}"));
+        source.linked_issue_number = Some(42);
+        if seat == "past" {
+            // What the scheduler left behind stays closed; a window a person
+            // opened comes back (execution-gate-removal FR-006).
+            source.launch_route = gwt_agent::LaunchRoute::Autonomous;
+        }
+        source.restore_window_on_startup = true;
+        source.update_status(gwt_agent::AgentStatus::Stopped);
+        source.save(&sessions).unwrap();
+        if seat != "past" {
+            assign_restore_fixture_seat(&project, &sessions, seat, seat, 42);
+        }
+        windows.push((seat.to_string(), seat.to_string()));
+    }
+    let tab = restore_fixture_tab("tab-1", &project, &windows);
+    save_workspace_state(&workspace_state_path(&project), tab.workspace.persisted()).unwrap();
+
+    let mut holders = std::collections::BTreeMap::from(
+        ["seat-a", "seat-b"].map(|seat| (seat.to_string(), Some(seat.to_string()))),
+    );
+    for generation in 0..2 {
+        assert_eq!(restore_fixture_seats(&project, &sessions), holders);
+        let owner = owner_fixture_block_on(production_owner_fixture(&project));
+        let restore = |window: &str, operation: &str, session: &str| {
+            let source =
+                gwt_agent::Session::load(&sessions.join(format!("{session}.toml"))).unwrap();
+            owner_fixture_block_on(owner.command(OwnerCommand::RestoreSavedSession {
+                id: owner.pane_id(window),
+                operation_id: format!("{operation}-{window}-{generation}"),
+                source_session_id: source.id.clone(),
+                expected_source: Box::new(source),
+                origin: gwt_agent::SessionLaunchOrigin::AutomaticRestore,
+                cols: 80,
+                rows: 24,
+            }))
+        };
+        for (seat, holder) in &mut holders {
+            let before = holder.take().unwrap();
+            let receipt = restore(seat, "restore", &before).unwrap();
+            let incarnation = receipt["incarnation"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{seat} was not restored: {receipt}"));
+            let pane =
+                owner_fixture_block_on(owner.probe(&owner.pane_id(seat), incarnation)).unwrap();
+            let session = pane.session.unwrap();
+            assert_eq!(
+                session.exact_resume_session_id(),
+                Some(format!("conversation-{seat}").as_str())
+            );
+            *holder = Some(session.id.clone());
+            // The conversation is live now, so nothing may open it again.
+            for source in [before.as_str(), session.id.as_str()] {
+                let again = restore("again", source, source);
+                assert!(
+                    again.as_ref().is_err()
+                        || again
+                            .as_ref()
+                            .is_ok_and(|value| value.get("restore_refusal").is_some()),
+                    "{again:?}"
+                );
+            }
+            // Issue #8949 AC-6: the running Session is not retired by it either.
+            let live =
+                gwt_agent::Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
+            assert!(live.restore_window_on_startup);
+            assert_ne!(live.status, gwt_agent::AgentStatus::Stopped);
+            assert!(owner_fixture_block_on(owner.probe(&owner.pane_id(seat), incarnation)).is_ok());
+        }
+        assert_eq!(restore_fixture_seats(&project, &sessions), holders);
+        let past = restore("past", "past", "past").unwrap();
+        // The first refusal also ends the claim to come back, so the next
+        // owner reads a closed window.
+        let refused = ["no_monitor_row", "window_closed"][generation];
+        assert_eq!(past["restore_refusal"]["code"], refused, "{past}");
+        let inventory = owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
+        assert_eq!(inventory["panes"].as_array().unwrap().len(), 2);
+        owner_fixture_block_on(owner.shutdown());
+    }
+    assert_eq!(restore_fixture_seats(&project, &sessions), holders);
+}
+
+/// agent-seat-and-conversation AC-008 (FR-018): two agents work in one
+/// worktree and one of them leaves. The other keeps running, and what nobody
+/// has committed yet stays where it is.
+#[test]
+fn one_of_two_cohabiting_agents_leaves_without_touching_the_other() {
+    use gwt::project_runtime::events::OwnerCommand;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("repo");
+    pane_control_tests::control_init_repo(&project);
+    let worktree = temp.path().join("shared");
+    let git = |directory: &Path, args: &[&str]| {
+        let output = gwt_core::process::hidden_command("git")
+            .args(args)
+            .current_dir(directory)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let path = worktree.to_str().unwrap();
+    git(
+        &project,
+        &["worktree", "add", "-q", "-b", "work/issue-42", path],
+    );
+    let runner = pane_control_tests::control_custom_agent();
+    persist_owner_fixture_agent(runner.command, runner.default_args);
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    resize_restore_fixture_roster(&project, &sessions, 2);
+    let seats = ["seat-a", "seat-b"];
+    for seat in seats {
+        let mut source = gwt_agent::Session::new(
+            &worktree,
+            "work/issue-42",
+            gwt_agent::AgentId::Custom("fixture".into()),
+        );
+        source.id = seat.into();
+        source.agent_name = Some(format!("Fixture {seat}"));
+        source.project_state_root = Some(project.clone());
+        source.agent_session_id = Some(format!("conversation-{seat}"));
+        source.linked_issue_number = Some(42);
+        source.restore_window_on_startup = true;
+        source.update_status(gwt_agent::AgentStatus::Stopped);
+        source.save(&sessions).unwrap();
+        assign_restore_fixture_seat(&project, &sessions, seat, seat, 42);
+    }
+    let windows = seats.map(|seat| (seat.to_string(), seat.to_string()));
+    let tab = restore_fixture_tab("tab-1", &project, &windows);
+    save_workspace_state(&workspace_state_path(&project), tab.workspace.persisted()).unwrap();
+
+    let owner = owner_fixture_block_on(production_owner_fixture(&project));
+    let [leaving, staying] = seats.map(|seat| {
+        let source = gwt_agent::Session::load(&sessions.join(format!("{seat}.toml"))).unwrap();
+        let receipt = owner_fixture_block_on(owner.command(OwnerCommand::RestoreSavedSession {
+            id: owner.pane_id(seat),
+            operation_id: format!("start-{seat}"),
+            source_session_id: seat.into(),
+            expected_source: Box::new(source),
+            origin: gwt_agent::SessionLaunchOrigin::AutomaticRestore,
+            cols: 80,
+            rows: 24,
+        }))
+        .unwrap();
+        let incarnation = receipt["incarnation"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{seat} did not start: {receipt}"));
+        owner_fixture_block_on(owner.probe(&owner.pane_id(seat), incarnation)).unwrap()
+    });
+    let alive = |pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe| {
+        gwt::process::host_process_start_time(pane.pty.process_id().unwrap()).is_some()
+    };
+    assert!(alive(&leaving) && alive(&staying));
+    fs::write(worktree.join("new.rs"), "from the one who stays").unwrap();
+    fs::write(worktree.join("staged.rs"), "ready to be committed").unwrap();
+    git(&worktree, &["add", "staged.rs"]);
+    let changes = git(&worktree, &["status", "--porcelain"]);
+    assert!(
+        changes.contains("new.rs") && changes.contains("staged.rs"),
+        "{changes}"
+    );
+
+    pane_control_tests::control_close(&owner, &leaving);
+
+    assert!(
+        !alive(&leaving),
+        "the one who leaves takes its process along"
+    );
+    assert!(alive(&staying));
+    let still = owner_fixture_block_on(owner.probe(&staying.id, staying.incarnation)).unwrap();
+    assert_eq!(still.pty.process_id(), staying.pty.process_id());
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), changes);
+    assert_eq!(
+        fs::read_to_string(worktree.join("new.rs")).unwrap(),
+        "from the one who stays"
+    );
+    assert!(git(&project, &["worktree", "list", "--porcelain"]).contains("work/issue-42"));
+    assert!(restore_fixture_seats(&project, &sessions).contains_key("seat-b"));
+    owner_fixture_block_on(owner.shutdown());
 }
 
 /// Issue #4441 AC-3: a row the operator stopped with `issue.monitor.stop` does
@@ -1432,8 +1842,8 @@ fn startup_restore_does_not_resurrect_a_row_stopped_through_the_monitor() {
         );
     }
 
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig::default());
-    // The exact park `IssueMonitorState::stop_only` performs: it is what turns
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default());
+    // The exact park `SchedulerState::stop_only` performs: it is what turns
     // an operator stop into a durable `failed_issues` entry.
     monitor.escalate_to_needs_human(
         4286,
@@ -1448,7 +1858,7 @@ fn startup_restore_does_not_resurrect_a_row_stopped_through_the_monitor() {
             .any(|failed| failed.issue_number == 4286),
         "the stop must be durable for this test to mean anything"
     );
-    gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
+    gwt::save_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), &prefs)
         .expect("seed monitor prefs");
 
     let mut admission = None;
@@ -1524,8 +1934,8 @@ fn startup_restore_refuses_a_monitor_held_row_and_keeps_the_placeholder() {
             Some(issue),
         );
     }
-    let prefs = gwt::IssueMonitorPrefs {
-        failed_issues: vec![gwt::IssueMonitorFailedIssue {
+    let prefs = gwt::SchedulerPrefs {
+        failed_issues: vec![gwt::SchedulerFailedIssue {
             issue_number: 4286,
             message: "operator stop hold".to_string(),
             window_id: None,
@@ -1534,9 +1944,9 @@ fn startup_restore_refuses_a_monitor_held_row_and_keeps_the_placeholder() {
             phase: gwt::AutonomousPhase::NeedsHuman,
             ..gwt::AutonomousIssueRecord::new(4287)
         }],
-        ..gwt::IssueMonitorPrefs::default()
+        ..gwt::SchedulerPrefs::default()
     };
-    gwt::save_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo), &prefs)
+    gwt::save_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), &prefs)
         .expect("seed monitor prefs");
 
     let mut admission = None;
@@ -1740,14 +2150,14 @@ fn startup_restore_refuses_completed_and_monitor_revoked_generations() {
     // AC-2: between the sweep and the drain the PM stops #4276 through the
     // Monitor. The queued restore is re-judged at the spawn boundary and
     // nothing spawns.
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig::default());
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default());
     monitor.escalate_to_needs_human(
         4276,
         gwt::NeedsHumanKind::UserChoiceRequired,
         "stopped: PM held this row after the sweep",
     );
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
         &monitor.prefs(),
     )
     .expect("seed monitor prefs");
@@ -1826,6 +2236,143 @@ fn startup_restore_honors_a_cleared_restore_flag_on_a_surviving_placeholder() {
             .map(String::as_str),
         Some("window_not_open")
     );
+}
+
+/// AC-018 of SPEC core/agent-interruption-lifecycle: the window stays, says
+/// why, and waits for a person.
+#[test]
+fn startup_restore_leaves_a_repeatedly_interrupted_agent_to_a_person() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let placeholders = vec![("agent".to_string(), "saved".to_string())];
+    let tab = restore_fixture_tab("tab-1", &repo, &placeholders);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    save_restore_fixture_session(
+        &runtime.sessions_dir,
+        "saved",
+        &temp.path().join("restored-worktree"),
+        Some("native"),
+        None,
+    );
+    let mut interrupt = || {
+        gwt_agent::update_session(&runtime.sessions_dir, "saved", |session| {
+            session.record_interruption();
+            Ok(())
+        })
+        .unwrap();
+        runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+        runtime.seed_restored_window_details();
+        (
+            runtime.pending_startup_auto_resume_sessions.len(),
+            runtime.window_details.get("tab-1::agent").cloned(),
+        )
+    };
+    assert_eq!(interrupt(), (1, None));
+    let (restored, detail) = interrupt();
+    assert_eq!(restored, 0);
+    assert!(detail.is_some_and(|detail| detail.contains("interrupted again")));
+}
+
+/// What the page of `tab-1` is told about agents that did not come back.
+fn not_resumed_reasons(event: &gwt::BackendEvent) -> Option<Vec<(String, String)>> {
+    let gwt::BackendEvent::WorkspaceState { .. } = event else {
+        return None;
+    };
+    let wire = serde_json::to_value(event).unwrap();
+    Some(
+        wire.pointer("/workspace/tabs/0/workspace/not_resumed")
+            .and_then(|list| list.as_array())
+            .into_iter()
+            .flatten()
+            .map(|view| {
+                assert!(view["at"].is_string());
+                assert!(view["message"].as_str().unwrap().ends_with('.'));
+                (
+                    view["session_id"].as_str().unwrap().to_owned(),
+                    view["reason"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The reason an agent did not go on reaches the page, not only the log, and
+/// leaves it once that agent is started again.
+#[test]
+fn a_page_is_told_why_an_agent_did_not_come_back() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let placeholders = ["missing", "interrupted", "fine", "closed"]
+        .map(|id| (format!("agent-{id}"), id.to_string()))
+        .to_vec();
+    let tab = restore_fixture_tab("tab-1", &repo, &placeholders);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    for (id, _) in placeholders
+        .iter()
+        .map(|(_, id)| (id.as_str(), ()))
+        .chain([("nobodys", ())])
+    {
+        save_restore_fixture_session(
+            &runtime.sessions_dir,
+            id,
+            &temp.path().join(id),
+            Some(&format!("native-{id}")),
+            None,
+        );
+    }
+    gwt_agent::update_session(&runtime.sessions_dir, "interrupted", |session| {
+        session.record_interruption();
+        session.record_interruption();
+        Ok(())
+    })
+    .unwrap();
+    for id in ["closed", "nobodys"] {
+        gwt_agent::update_session(&runtime.sessions_dir, id, |session| {
+            session.restore_window_on_startup = false;
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            Ok(())
+        })
+        .unwrap();
+    }
+    for id in ["missing", "nobodys"] {
+        fs::remove_dir(temp.path().join(id)).unwrap();
+    }
+
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    let state = |runtime: &AppRuntime| {
+        let context = runtime.project_context("tab-1").unwrap();
+        not_resumed_reasons(&runtime.workspace_state_broadcast(&context).event).unwrap()
+    };
+    assert_eq!(
+        state(&runtime),
+        [
+            ("missing".to_string(), "place_missing".to_string()),
+            (
+                "interrupted".to_string(),
+                "interrupted_repeatedly".to_string()
+            ),
+        ],
+        "one that comes back and one that was closed have no reason"
+    );
+    assert!(
+        !runtime.not_resumed.contains_key("nobodys"),
+        "a Session nobody had open is not missed"
+    );
+
+    // Starting it again makes the last answer moot.
+    fs::create_dir_all(temp.path().join("missing")).unwrap();
+    let session = gwt_agent::Session::load(&runtime.sessions_dir.join("missing.toml")).unwrap();
+    runtime.spawn_restored_agent_session(
+        "tab-1",
+        session,
+        None,
+        super::super::startup::RestoreOrigin::UserRequested,
+    );
+    assert!(!state(&runtime).iter().any(|(id, _)| id == "missing"));
 }
 
 /// Issue #4143 AC-3: a restore nobody asked for that dies before PTY start
@@ -1984,8 +2531,8 @@ fn automatic_review_restore_preserves_the_source_while_auto_capacity_is_full() {
     source.save(&sessions).unwrap();
     let tab = restore_fixture_tab("tab-1", &project, &[("review".into(), source.id.clone())]);
     save_workspace_state(&workspace_state_path(&project), tab.workspace.persisted()).unwrap();
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&project),
+    gwt::mutate_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&project),
         |prefs| {
             prefs.autonomous_mode = true;
         },
@@ -1993,7 +2540,7 @@ fn automatic_review_restore_preserves_the_source_while_auto_capacity_is_full() {
     .unwrap();
     gwt::machine_agent_settings::set(
         None,
-        gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+        gwt::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
         "2026-12-08T00:00:00Z",
     )
     .unwrap();
@@ -2223,12 +2770,12 @@ fn restore_admits_only_resumable_open_work_windows_at_history_scale() {
     const UNRESUMABLE: usize = 10;
     const OPEN: usize = 50;
     let closed_issues: Vec<u64> = (1..=SETTLED as u64).collect();
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&worktree),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&worktree),
+        &gwt::SchedulerPrefs {
             enabled: true,
-            merged_issues: closed_issues.clone(),
-            ..gwt::IssueMonitorPrefs::default()
+            merged_issues: closed_issues.clone().into(),
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed prefs");
@@ -2580,4 +3127,122 @@ fn startup_auto_resume_drain_evaluates_admission_off_the_gui_thread() {
         current.sessions[0].1,
         "the next worker sees the accepted view"
     );
+}
+
+#[test]
+fn startup_auto_resume_waits_for_pm_then_rechecks_decided_work_at_deadline() {
+    use super::super::startup::StartupAutoResumeAdmissionPrepared;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let tab = restore_fixture_tab("tab-1", &repo, &[("agent".into(), "saved".into())]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let worktree = temp.path().join("restored-worktree");
+    save_restore_fixture_session(
+        &runtime.sessions_dir,
+        "saved",
+        &worktree,
+        Some("native"),
+        None,
+    );
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    let mut saved = runtime.pending_startup_auto_resume_sessions.pop().unwrap();
+    saved.session.linked_issue_number = Some(42);
+    saved.session.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    runtime.pending_startup_pm_tabs.push("tab-1".into());
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    runtime.startup_auto_resume_admission_prepared_events(StartupAutoResumeAdmissionPrepared {
+        sessions: vec![(saved.clone(), true)],
+    });
+    assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
+    assert!(runtime.pending_auto_resume_sources.is_empty());
+    let deadline = runtime
+        .project_state_for_tab("tab-1")
+        .unwrap()
+        .startup_pm_wait_until
+        .unwrap();
+    runtime.retry_startup_pm_waits(deadline - std::time::Duration::from_secs(1));
+    assert!(runtime.startup_admission_session_ids.is_empty());
+    runtime.retry_startup_pm_waits(deadline);
+    assert!(
+        !runtime.startup_admission_session_ids.is_empty(),
+        "recheck policy before resuming"
+    );
+    assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
+    assert_eq!(
+        runtime.restoring_session_ids(),
+        HashSet::from([saved.session.id.clone()]),
+        "scan reaping must protect the source while the admission worker owns it"
+    );
+
+    // The project view closed while we waited. A refused admission keeps the
+    // source queued, so a new delivery must still wait for this Issue.
+    runtime.startup_auto_resume_admission_prepared_events(StartupAutoResumeAdmissionPrepared {
+        sessions: vec![(saved, false)],
+    });
+    assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
+    assert!(runtime
+        .project_state_for_tab("tab-1")
+        .unwrap()
+        .startup_pm_wait_issues
+        .contains(&42));
+}
+
+/// Issue #9051: an agent that outlived the previous gwt is shown by the owner.
+/// Restoring its Session at the same time would compete with it.
+#[test]
+fn restores_and_the_pm_wait_until_running_seats_are_known() {
+    for owner_answers in [true, false] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let tab = restore_fixture_tab("tab-1", &repo, &[("agent".into(), "saved".into())]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        save_restore_fixture_session(
+            &runtime.sessions_dir,
+            "saved",
+            &temp.path().join("restored-worktree"),
+            Some("native"),
+            None,
+        );
+        let context = runtime.project_context("tab-1").unwrap();
+        let seat = gwt_core::paths::gwt_seats_dir().join("seat");
+        fs::create_dir_all(&seat).unwrap();
+        let record = serde_json::json!({
+            "protocol": 1, "version": "test", "seat_id": "seat", "socket": seat.join("s"),
+            "token": "t", "host_pid": std::process::id(), "child_pid": 1, "started_at_ms": 0,
+            "labels": {"project_key": context.project_key.to_string()},
+        });
+        fs::write(seat.join("seat.json"), record.to_string()).unwrap();
+        runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+        runtime.seed_fixture_project_views();
+        runtime.pending_startup_pm_tabs.push("tab-1".into());
+        let (spawner, tasks) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+
+        runtime.startup_auto_resume_ready_events();
+        runtime.startup_auto_resume_ready_events();
+        assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
+        assert!(runtime.startup_admission_session_ids.is_empty());
+        assert!(runtime.pending_auto_resume_sources.is_empty());
+        assert!(
+            runtime.pending_startup_pm_tabs.is_empty(),
+            "a waiting PM must not keep the event loop busy"
+        );
+        assert_eq!(tasks.lock().unwrap().len(), 1, "only the owner is asked");
+
+        let now = std::time::Instant::now();
+        runtime.end_expired_seat_waits(now);
+        assert!(runtime.startup_admission_session_ids.is_empty());
+        if owner_answers {
+            runtime.running_seats_are_known(&context);
+        } else {
+            runtime.end_expired_seat_waits(now + std::time::Duration::from_secs(60));
+        }
+        assert_eq!(runtime.startup_admission_session_ids.len(), 1);
+        assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+        assert!(!runtime.waits_for_running_seats(&context));
+    }
 }

@@ -5,12 +5,17 @@ members = [
     "crates/gwt-agent",
     "crates/gwt-ai",
     "crates/gwt-clipboard",
+    "crates/gwt-compare",
     "crates/gwt-config",
     "crates/gwt-core",
+    "crates/gwt-decisions",
     "crates/gwt-docker",
     "crates/gwt-git",
     "crates/gwt-github",
+    "crates/gwt-lanes",
+    "crates/gwt-records",
     "crates/gwt-skills",
+    "crates/gwt-spec-links",
     "crates/gwt-terminal",
     "crates/gwt-voice",
 ]
@@ -19,7 +24,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "9.186.0"
+version = "9.187.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/akiojin/gwt"
@@ -30,12 +35,17 @@ authors = ["akiojin"]
 gwt-agent = { path = "crates/gwt-agent" }
 gwt-ai = { path = "crates/gwt-ai" }
 gwt-clipboard = { path = "crates/gwt-clipboard" }
+gwt-compare = { path = "crates/gwt-compare" }
 gwt-config = { path = "crates/gwt-config" }
 gwt-core = { path = "crates/gwt-core" }
+gwt-decisions = { path = "crates/gwt-decisions" }
 gwt-docker = { path = "crates/gwt-docker" }
 gwt-git = { path = "crates/gwt-git" }
 gwt-github = { path = "crates/gwt-github" }
+gwt-lanes = { path = "crates/gwt-lanes" }
+gwt-records = { path = "crates/gwt-records" }
 gwt-skills = { path = "crates/gwt-skills" }
+gwt-spec-links = { path = "crates/gwt-spec-links" }
 gwt-terminal = { path = "crates/gwt-terminal" }
 
 # Error handling
@@ -116,8 +126,8 @@ dunce = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # File system watcher (gwt-spec issue)
-notify = "8"
-notify-debouncer-mini = "0.7"
+notify = "9"
+notify-debouncer-mini = "0.8"
 
 # .gitignore filtering for the watcher
 ignore = "0.4"
@@ -133,9 +143,15 @@ pulldown-cmark = "0.13.6"
 ammonia = "4.1.4"
 
 [profile.release]
-lto = true
-codegen-units = 1
+# Release candidates and the formal release are both built with these values
+# (spec release-flow, FR-RC5). Fat LTO with one unit was no faster in what gwt
+# does, and ran out of memory on the Windows runner (docs/build-profiles.md).
+lto = "thin"
+codegen-units = 16
 strip = true
+# Becomes "unwind" when what the lanes of the terminal gwtd say is first used
+# (spec project-lanes, NF-003; costs in docs/build-profiles.md). Until then the
+# larger programs would buy nothing. `gwt::end_on_panic` is ready for it.
 panic = "abort"
 
 [profile.dev]

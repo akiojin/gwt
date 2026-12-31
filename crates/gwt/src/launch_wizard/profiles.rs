@@ -7,8 +7,7 @@ use std::{
 };
 
 use super::{
-    quick_start, HermesLaunchPreferences, LaunchWizardPreviousProfile,
-    LaunchWizardPreviousProfiles, QuickStartEntry,
+    quick_start, LaunchWizardPreviousProfile, LaunchWizardPreviousProfiles, QuickStartEntry,
 };
 
 pub fn load_previous_launch_profile(
@@ -29,45 +28,54 @@ pub fn previous_launch_profile_from_sessions(
     sessions: &[gwt_agent::Session],
 ) -> Option<LaunchWizardPreviousProfile> {
     let repo_scope = LaunchProfileRepoScope::new(repo_path);
-    sessions
-        .iter()
-        .filter(|session| repo_scope.matches(session))
-        .max_by(|left, right| launch_profile_session_cmp(left, right))
-        .cloned()
-        .map(previous_profile_from_session)
+    let mut latest = None::<&gwt_agent::Session>;
+    for session in sessions {
+        // Comparing times is cheap, and comparing paths asks the filesystem. A
+        // machine keeps tens of thousands of Sessions (Issue #8121).
+        if !session.place_once
+            && latest.is_none_or(|latest| launch_profile_session_cmp(session, latest).is_ge())
+            && repo_scope.matches(session)
+        {
+            latest = Some(session);
+        }
+    }
+    latest.cloned().map(previous_profile_from_session)
 }
 
 pub fn previous_launch_profiles_from_sessions(
     sessions: &[gwt_agent::Session],
 ) -> LaunchWizardPreviousProfiles {
-    let mut latest_by_agent: HashMap<String, gwt_agent::Session> = HashMap::new();
-    let mut default_agent_id = None;
-    let mut latest_session = None::<gwt_agent::Session>;
+    let mut latest_by_agent: HashMap<&str, &gwt_agent::Session> = HashMap::new();
+    let mut latest_session = None::<&gwt_agent::Session>;
 
-    for session in sessions {
-        let agent_id = session.agent_id.command().to_string();
+    // A start by hand says nothing of where and how the next one runs.
+    for session in sessions.iter().filter(|session| !session.place_once) {
+        let agent_id = session.agent_id.command();
         if latest_by_agent
-            .get(&agent_id)
+            .get(agent_id)
             .is_none_or(|existing| launch_profile_session_cmp(session, existing).is_gt())
         {
-            latest_by_agent.insert(agent_id.clone(), session.clone());
+            latest_by_agent.insert(agent_id, session);
         }
         if latest_session
-            .as_ref()
             .is_none_or(|existing| launch_profile_session_cmp(session, existing).is_gt())
         {
-            default_agent_id = Some(agent_id);
-            latest_session = Some(session.clone());
+            latest_session = Some(session);
         }
     }
 
     let by_agent = latest_by_agent
         .into_iter()
-        .map(|(agent_id, session)| (agent_id, previous_profile_from_session(session)))
+        .map(|(agent_id, session)| {
+            (
+                agent_id.to_string(),
+                previous_profile_from_session(session.clone()),
+            )
+        })
         .collect();
 
     LaunchWizardPreviousProfiles {
-        default_agent_id,
+        default_agent_id: latest_session.map(|session| session.agent_id.command().to_string()),
         by_agent,
         repo_local: None,
     }
@@ -118,10 +126,12 @@ pub fn quick_start_entries_from_sessions(
 fn previous_profile_from_session(session: gwt_agent::Session) -> LaunchWizardPreviousProfile {
     let fast_mode = session.fast_mode_enabled();
     let codex_speed = session.codex_speed();
-    let hermes = hermes_preferences_from_session(&session);
+    // A model of another company runs only with that company's key, and the
+    // next start names no account yet (tools-and-accounts FR-046).
+    let on_a_key = crate::execution_environments::companies::company_of_session(&session);
     LaunchWizardPreviousProfile {
         agent_id: session.agent_id.command().to_string(),
-        model: session.model,
+        model: session.model.filter(|_| on_a_key.is_none()),
         reasoning: session.reasoning_level,
         session_mode: session.session_mode,
         skip_permissions: session.skip_permissions,
@@ -131,31 +141,6 @@ fn previous_profile_from_session(session: gwt_agent::Session) -> LaunchWizardPre
         docker_service: session.docker_service,
         docker_lifecycle_intent: session.docker_lifecycle_intent,
         windows_shell: session.windows_shell,
-        hermes,
-    }
-}
-
-/// Issue #3863 AC-7: Hermes-specific launch values are persisted only as the
-/// session's `launch_args` (see `AgentLaunchBuilder::build_hermes_args`), so
-/// read them back from the flag pairs. Non-Hermes sessions yield defaults.
-fn hermes_preferences_from_session(session: &gwt_agent::Session) -> HermesLaunchPreferences {
-    if session.agent_id != gwt_agent::AgentId::Hermes {
-        return HermesLaunchPreferences::default();
-    }
-    let flag_value = |flag: &str| {
-        session
-            .launch_args
-            .windows(2)
-            .find(|pair| pair[0] == flag)
-            .map(|pair| pair[1].clone())
-            .filter(|value| !value.trim().is_empty())
-    };
-    HermesLaunchPreferences {
-        provider: flag_value("--provider"),
-        profile: flag_value("--profile"),
-        toolsets: flag_value("--toolsets"),
-        skills: flag_value("--skills"),
-        max_turns: flag_value("--max-turns"),
     }
 }
 
@@ -163,6 +148,9 @@ struct LaunchProfileRepoScope<'a> {
     repo_path: &'a Path,
     repo_hash: Option<String>,
     repo_root: OnceLock<Option<PathBuf>>,
+    canonical_repo_path: Option<PathBuf>,
+    /// Whether each worktree path names `repo_path`.
+    same_paths: RefCell<HashMap<PathBuf, bool>>,
     session_root_cache: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
 }
 
@@ -172,20 +160,24 @@ impl<'a> LaunchProfileRepoScope<'a> {
             repo_path,
             repo_hash: repo_hash_for_existing_path(repo_path),
             repo_root: OnceLock::new(),
+            canonical_repo_path: std::fs::canonicalize(repo_path).ok(),
+            same_paths: RefCell::new(HashMap::new()),
             session_root_cache: RefCell::new(HashMap::new()),
         }
     }
 
     fn matches(&self, session: &gwt_agent::Session) -> bool {
         let session_worktree_path = &session.worktree_path;
-        if same_path_or_exact(self.repo_path, session_worktree_path) {
+        let same_repository = self
+            .repo_hash
+            .as_deref()
+            .zip(session.repo_hash.as_deref())
+            .map(|(current, recorded)| current == recorded);
+        if same_repository == Some(true) || self.is_repo_path(session_worktree_path) {
             return true;
         }
-
-        if let (Some(current_repo_hash), Some(session_repo_hash)) =
-            (self.repo_hash.as_deref(), session.repo_hash.as_deref())
-        {
-            return current_repo_hash == session_repo_hash;
+        if same_repository.is_some() {
+            return false;
         }
 
         if !session_worktree_path.exists() {
@@ -199,6 +191,21 @@ impl<'a> LaunchProfileRepoScope<'a> {
             return false;
         };
         same_path_or_exact(repo_root, &session_root)
+    }
+
+    fn is_repo_path(&self, path: &Path) -> bool {
+        if path == self.repo_path {
+            return true;
+        }
+        if let Some(same) = self.same_paths.borrow().get(path) {
+            return *same;
+        }
+        let same = self.canonical_repo_path.is_some()
+            && std::fs::canonicalize(path).ok() == self.canonical_repo_path;
+        self.same_paths
+            .borrow_mut()
+            .insert(path.to_path_buf(), same);
+        same
     }
 
     fn repo_root(&self) -> Option<&Path> {
@@ -308,7 +315,7 @@ mod tests {
     #[test]
     fn agent_settings_override_session_defaults_without_changing_runtime() {
         let profile = |value| -> LaunchWizardPreviousProfile {
-            serde_json::from_value::<crate::IssueMonitorLaunchProfile>(value)
+            serde_json::from_value::<crate::SchedulerLaunchProfile>(value)
                 .unwrap()
                 .into()
         };
@@ -396,65 +403,6 @@ mod tests {
         assert_eq!(profile.docker_service.as_deref(), Some("gwt"));
     }
 
-    // Issue #3863 AC-7: Hermes-specific values are persisted only as
-    // `launch_args`; the previous profile reads them back so the wizard can
-    // restore provider / profile / toolsets / skills / max turns.
-    #[test]
-    fn previous_profile_restores_hermes_options_from_launch_args() {
-        let dir = tempdir().expect("tempdir");
-        let worktree = dir.path().join("repo");
-        std::fs::create_dir_all(&worktree).expect("repo dir");
-        let mut hermes = sample_session_record(
-            "feature/hermes",
-            &worktree,
-            gwt_agent::AgentId::Hermes,
-            gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 9, 1, 10, 0, 0).unwrap(),
-            None,
-        );
-        hermes.launch_args = [
-            "chat",
-            "--accept-hooks",
-            "--pass-session-id",
-            "--provider",
-            "ollama-launch",
-            "--model",
-            "qwen3.5",
-            "--profile",
-            "concise",
-            "--toolsets",
-            "terminal,web",
-            "--skills",
-            "github",
-            "--max-turns",
-            "40",
-            "--safe-mode",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-
-        let profiles = previous_launch_profiles_from_sessions(std::slice::from_ref(&hermes));
-        let profile = profiles.profile_for("hermes").expect("hermes profile");
-        assert_eq!(profile.hermes.provider.as_deref(), Some("ollama-launch"));
-        assert_eq!(profile.hermes.profile.as_deref(), Some("concise"));
-        assert_eq!(profile.hermes.toolsets.as_deref(), Some("terminal,web"));
-        assert_eq!(profile.hermes.skills.as_deref(), Some("github"));
-        assert_eq!(profile.hermes.max_turns.as_deref(), Some("40"));
-
-        // Non-Hermes sessions never carry Hermes values, even with look-alike args.
-        let mut codex = sample_session_record(
-            "feature/codex",
-            &worktree,
-            gwt_agent::AgentId::Codex,
-            gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 9, 1, 11, 0, 0).unwrap(),
-            None,
-        );
-        codex.launch_args = vec!["--profile".to_string(), "work".to_string()];
-        let profiles = previous_launch_profiles_from_sessions(std::slice::from_ref(&codex));
-        let profile = profiles.profile_for("codex").expect("codex profile");
-        assert_eq!(profile.hermes, HermesLaunchPreferences::default());
-    }
-
     #[test]
     fn previous_launch_profile_tie_breaks_equal_timestamps_by_session_id() {
         let dir = tempdir().expect("tempdir");
@@ -491,6 +439,45 @@ mod tests {
         let profile = previous_launch_profile_from_sessions(&worktree, &[lower_id, higher_id])
             .expect("profile");
         assert_eq!(profile.model.as_deref(), Some("gpt-6-luna"));
+    }
+
+    /// Issue #8121: a machine keeps tens of thousands of Sessions, so paths are
+    /// compared only for a Session that would become the latest one.
+    #[test]
+    fn repo_profile_is_the_latest_of_this_folder_in_any_order() {
+        let dir = tempdir().expect("tempdir");
+        let here = dir.path().join("here");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        // The same folder under another spelling.
+        let here_again = elsewhere.join("..").join("here");
+        let session = |id: &str, worktree: &Path, seconds: u32| {
+            let at = gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&format!(
+                "2026-01-01T00:00:0{seconds}Z"
+            ))
+            .unwrap();
+            let mut session =
+                sample_session_record("feature/x", worktree, gwt_agent::AgentId::Codex, at, None);
+            session.id = id.to_string();
+            session.model = Some(id.to_string());
+            session
+        };
+        let mut sessions = vec![
+            session("old", &here, 1),
+            session("latest-here", &here_again, 5),
+            session("middle", &here, 3),
+            session("newer-elsewhere", &elsewhere, 8),
+            session("gone", &dir.path().join("deleted"), 9),
+        ];
+        for _ in 0..sessions.len() {
+            sessions.rotate_left(1);
+            let profile = previous_launch_profile_from_sessions(&here, &sessions).unwrap();
+            assert_eq!(profile.model.as_deref(), Some("latest-here"));
+        }
+        sessions.reverse();
+        let profile = previous_launch_profile_from_sessions(&here, &sessions).unwrap();
+        assert_eq!(profile.model.as_deref(), Some("latest-here"));
     }
 
     #[test]
@@ -566,6 +553,41 @@ mod tests {
             "a Continue launch uses Skip Permissions"
         );
         assert_eq!(config.working_dir.as_deref(), Some(current_repo.as_path()));
+    }
+
+    /// launch-wizard FR-193: where one start ran because a person said so for
+    /// that start is not where the project runs.
+    #[test]
+    fn a_place_chosen_for_one_start_is_not_where_the_project_last_ran() {
+        let repo = Path::new("/tmp/once-repo");
+        let at = |hour| {
+            gwt_core::timestamp::UtcTimestamp::from_ymd_and_hms(2026, 12, 27, hour, 0, 0).unwrap()
+        };
+        let session = |branch: &str, hour, target| {
+            let mut session =
+                sample_session_record(branch, repo, gwt_agent::AgentId::Codex, at(hour), None);
+            session.runtime_target = target;
+            session
+        };
+        let usual = session("work/issue-1", 1, gwt_agent::LaunchRuntimeTarget::Docker);
+        let mut once = session("work/issue-2", 2, gwt_agent::LaunchRuntimeTarget::Host);
+        let last = |sessions: &[gwt_agent::Session]| {
+            previous_launch_profile_from_sessions(repo, sessions)
+                .unwrap()
+                .runtime_target
+        };
+        assert_eq!(
+            last(&[usual.clone(), once.clone()]),
+            gwt_agent::LaunchRuntimeTarget::Host
+        );
+        once.place_once = true;
+        assert_eq!(
+            previous_launch_profiles_from_sessions(&[usual.clone(), once.clone()])
+                .preferred_profile()
+                .map(|profile| profile.runtime_target),
+            Some(gwt_agent::LaunchRuntimeTarget::Docker)
+        );
+        assert_eq!(last(&[usual, once]), gwt_agent::LaunchRuntimeTarget::Docker);
     }
 
     #[test]

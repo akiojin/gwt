@@ -3,7 +3,7 @@ PR Body Template — gwt-manage-pr skill
 
 Rules:
 - REQUIRED sections: Summary, Changes, Testing, PR Readiness, Closing Issues, Related Issues, Checklist
-- CONDITIONAL sections: Context, Risk/Impact, Screenshots, Deployment
+- CONDITIONAL sections: Decided without asking, Design, Context, Risk/Impact, Screenshots, Deployment
 - OPTIONAL sections: Notes
 - Remove CONDITIONAL sections entirely if not applicable
 - Remove all <!-- GUIDE: ... --> comments before creating the PR
@@ -30,13 +30,32 @@ Rules:
 
 ## PR Readiness
 
-<!-- GUIDE: Ready for review requires a releaseable slice, no known blockers, completed acceptance for this PR scope, and pre-PR verification evidence. Draft PRs are prohibited. Repair unmet gates before creating the PR. -->
+<!-- GUIDE: Ready for review requires a releaseable slice, no known blockers, completed acceptance for this PR scope, and pre-PR verification evidence. Repair unmet gates before creating the PR. -->
 
 - State: Ready for review
 - Slice: {SPEC PRs only: the `T-…` id of the slice this PR delivers; the independent review judges that slice instead of the parent SPEC's AC. Remove this line for non-SPEC PRs.}
 - Releaseable slice: {yes/no + reason}
 - Known blockers: {None or list}
 - Remaining acceptance: {None or list}
+
+## Specifications
+
+<!-- GUIDE: CONDITIONAL. Required when the project keeps spec files (`specs/<area>/<id>.json`, or `.md`) and the PR changes product code without changing a spec file. Keep one of the two forms, each on a line of its own. `spec.decision` returns the lines of this branch. Remove the section otherwise. -->
+
+Spec: specs/{area}/{id}.md {FR-001: the code is brought in line with what the spec already says}
+Spec unchanged: {the reason, in a sentence, when nothing a spec says changes}
+
+## Design
+
+<!-- GUIDE: CONDITIONAL. Required when the project has a design catalog (`docs/design-catalog.md`). Name each item the change applies and the test that shows it. Remove the section otherwise. -->
+
+- {item id}: {how the change follows it, or the recorded reason for a departure} — {test}
+
+## Decided without asking
+
+<!-- GUIDE: CONDITIONAL. Required when `execution.status` reports `launch_route: autonomous`. One bullet for each choice you made without asking a person, in words for somebody who has not read the code: every `PM default ruling` you posted to the Board belongs here. Write `None` when there was none; a missing section reads as "did not say". A pull request can be public: leave out security details, names and secrets, and say only that one more is recorded in gwt. -->
+
+- {what you chose}. Reason: {why}
 
 ## Closing Issues
 

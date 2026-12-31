@@ -139,10 +139,25 @@ impl ProjectBoardConfig {
     /// empty config (inherit global), mirroring `Settings::load`'s
     /// default-on-error behaviour so a stray file never breaks Board loading.
     pub fn load_from_work_dir(work_dir: &Path) -> Self {
-        let path = work_dir.join(PROJECT_BOARD_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(raw) => toml::from_str(&raw).unwrap_or_default(),
-            Err(_) => Self::default(),
+        Self::try_load_from_work_dir(work_dir).unwrap_or_else(|error| {
+            tracing::warn!(
+                path = %work_dir.join(PROJECT_BOARD_FILE).display(),
+                %error,
+                "project Board config is unreadable; the global settings apply"
+            );
+            Self::default()
+        })
+    }
+
+    /// Like [`Self::load_from_work_dir`], but a file that is there and cannot be
+    /// read is an error. For callers that write the result back: an empty
+    /// config in its place would erase what the file holds.
+    pub fn try_load_from_work_dir(work_dir: &Path) -> std::io::Result<Self> {
+        match std::fs::read_to_string(work_dir.join(PROJECT_BOARD_FILE)) {
+            Ok(raw) => toml::from_str(&raw)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
         }
     }
 
@@ -183,12 +198,36 @@ fn default_oauth_redirect_port() -> u16 {
     DEFAULT_OAUTH_REDIRECT_PORT
 }
 
+/// Canonical Board on GitHub Discussions, `[board.discussions]`.
+///
+/// Off by default while it is being rolled out. Which repository holds a
+/// Board is not configurable: it is the project's own
+/// (board-threading-and-providers FR-027).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct BoardDiscussionsConfig {
+    pub enabled: bool,
+    /// Discussion category, by name or id.
+    pub category: String,
+}
+
+impl Default for BoardDiscussionsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            category: default_discussion_category(),
+        }
+    }
+}
+
 /// Board configuration block, persisted under `[board]` in `config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardConfig {
     /// Selected Board provider. Defaults to `local`.
     pub provider: BoardProviderKind,
+    /// Canonical Board on the project's GitHub Discussions.
+    pub discussions: BoardDiscussionsConfig,
     /// Non-secret Slack settings (SPEC-2963).
     pub slack: SlackConfig,
     /// Non-secret Teams settings (SPEC-2963).
@@ -206,6 +245,7 @@ impl Default for BoardConfig {
     fn default() -> Self {
         Self {
             provider: BoardProviderKind::default(),
+            discussions: BoardDiscussionsConfig::default(),
             slack: SlackConfig::default(),
             teams: TeamsConfig::default(),
             oauth_redirect_port: default_oauth_redirect_port(),
@@ -234,6 +274,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         custom.save_to_work_dir(dir.path()).unwrap();
         assert_eq!(ProjectBoardConfig::load_from_work_dir(dir.path()), custom);
+    }
+
+    #[test]
+    fn canonical_discussions_stay_off_until_asked_for() {
+        assert!(!BoardConfig::default().discussions.enabled);
+        let old: BoardConfig = toml::from_str("provider = 'local'").unwrap();
+        assert!(!old.discussions.enabled);
+        assert_eq!(old.discussions.category, "General");
+        let on: BoardConfig = toml::from_str("[discussions]\nenabled = true\n").unwrap();
+        assert!(on.discussions.enabled);
+        let back: BoardConfig = toml::from_str(&toml::to_string(&on).unwrap()).unwrap();
+        assert_eq!(back.discussions, on.discussions);
     }
 
     #[test]

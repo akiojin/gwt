@@ -21,6 +21,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import chroma_index_runner as runner
 
@@ -213,6 +214,50 @@ class ActionIndexMemoryTests(unittest.TestCase):
             )
             self.assertTrue(result.get("ok"), result)
             self.assertEqual(result["indexed"], 0)
+
+
+class UnreadableSourceTests(unittest.TestCase):
+    """An unreadable log is not an empty one: its indexed entries must stay."""
+
+    REPO_HASH = "abc1234567890def"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "repo"
+        self.db_root = Path(temp.name) / "db"
+        self.source = self.root / ".gwt" / "work" / "memory.md"
+        self.source.parent.mkdir(parents=True)
+        self.source.write_text(SAMPLE_MEMORY, encoding="utf-8")
+        home = mock.patch.dict(os.environ, {"HOME": str(Path(temp.name) / "home")})
+        home.start()
+        self.addCleanup(home.stop)
+
+    def test_loading_fails_instead_of_reporting_no_entries(self):
+        self.source.write_bytes(b"\xff")
+        with self.assertRaisesRegex(ValueError, "invalid memory corpus"):
+            runner._load_memory_documents(str(self.root))
+
+    def test_index_and_status_keep_the_last_verified_store(self):
+        def index(mode):
+            return runner.action_index_memory_v2(
+                str(self.root), self.REPO_HASH, None, mode=mode, db_root=self.db_root
+            )
+
+        def status():
+            return runner._scope_status_v2(self.REPO_HASH, None, "memory", self.db_root)
+
+        self.assertTrue(index("full")["ok"])
+        before = status()
+        self.assertTrue(before["healthy"], before)
+        self.assertGreater(before["document_count"], 0)
+        self.source.write_bytes(b"\xff")
+        for mode in ("incremental", "full"):
+            with self.assertRaisesRegex(ValueError, "invalid memory corpus"):
+                index(mode)
+        after = status()
+        self.assertTrue(after["healthy"], after)
+        self.assertEqual(after["document_count"], before["document_count"])
 
 
 class FormatMemoryResultsTests(unittest.TestCase):

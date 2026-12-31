@@ -14,6 +14,27 @@ pub(super) fn is_descendant_of(pid: u32, ancestor: u32) -> Result<bool, sysinfo:
     .map_err(Into::into)
 }
 
+/// `pid` and the processes above it, up to `ancestor`, and whether `ancestor`
+/// was reached. The walk ends early where a parent can't be read.
+pub(super) fn chain_above(pid: u32, ancestor: Option<u32>) -> (Vec<u32>, bool) {
+    let mut chain = vec![pid];
+    #[cfg(windows)]
+    let Ok(parents) = windows_parent_ids() else {
+        return (chain, false);
+    };
+    // No process has the ID 0, so without an ancestor none is reached.
+    let reached = walk_parents(pid, ancestor.unwrap_or(0), |pid| {
+        #[cfg(windows)]
+        let next = parents.get(&pid).copied();
+        #[cfg(not(windows))]
+        let next = parent_id(pid)?;
+        chain.extend(next.filter(|next| *next != 0));
+        Ok(next)
+    })
+    .unwrap_or(false);
+    (chain, reached && ancestor.is_some())
+}
+
 fn walk_parents(
     mut pid: u32,
     ancestor: u32,
@@ -193,6 +214,19 @@ mod tests {
             .unwrap()
             .as_u32();
         assert!(crate::process::is_descendant_of(pid, parent).unwrap());
+        assert_eq!(chain_above(pid, Some(parent)), (vec![pid, parent], true));
+        for unrelated in [Some(u32::MAX), None] {
+            let (chain, reached) = chain_above(pid, unrelated);
+            assert_eq!((&chain[..2], reached), (&[pid, parent][..], false));
+        }
+        let above = crate::process::command_lines_above;
+        let (commands, reached) = above(pid, Some(parent), ("GWT_NO_SUCH_MARK", "x"));
+        assert!(reached);
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[1], std::env::args().collect::<Vec<_>>());
+        // Without the ancestor only processes that carry the mark count.
+        let unmarked = above(pid, None, ("GWT_NO_SUCH_MARK", "x"));
+        assert_eq!(unmarked, (Vec::new(), false));
         assert!(!crate::process::is_descendant_of(u32::MAX, pid).unwrap());
         assert!(!crate::process::is_descendant_of(pid, pid).unwrap());
         assert!(!crate::process::is_descendant_of(0, pid).unwrap());

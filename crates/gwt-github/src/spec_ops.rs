@@ -29,9 +29,8 @@ pub enum SpecOpsError {
     /// A local operation failure, without implying a network or API cause.
     #[error("{0}")]
     Operation(String),
-    /// Preserve the local I/O kind for structured callers. Retain the legacy
-    /// display prefix used before these failures were separated from Network.
-    #[error("network error: {0}")]
+    /// Preserve the local I/O kind for structured callers.
+    #[error("{0}")]
     LocalIo(#[source] std::io::Error),
     #[error(transparent)]
     Api(#[from] ApiError),
@@ -85,6 +84,13 @@ pub struct WriteReceipt {
     /// Cleanup or final readback failed after the write committed. The
     /// content hash describes the intended write, not a final confirmation.
     pub verification_error: Option<String>,
+}
+
+/// Names one text of a section, so that an edit can say which one it was made
+/// from. Newlines around the text do not count: no read returns them.
+pub fn section_sha256(content: &str) -> String {
+    let canonical = crate::sections::trim_surrounding_newlines(content);
+    format!("{:x}", Sha256::digest(canonical.as_bytes()))
 }
 
 /// High-level SPEC operations backed by an [`IssueClient`] and a [`Cache`].
@@ -167,15 +173,18 @@ impl<C: IssueClient> SpecOps<C> {
         name: &SectionName,
         content: &str,
     ) -> Result<WriteReceipt, SpecOpsError> {
-        // The operation adds the wrappers. Reject both complete and broken
-        // markers before any mutation, including an in-place comment PATCH.
-        if !matches!(crate::sections::extract_sections(content), Ok(sections) if sections.is_empty())
-        {
-            return Err(SpecOpsError::Validation(
-                "artifact markers are added by the operation; do not include them in section content"
-                    .into(),
-            ));
-        }
+        self.rewrite_section(number, name, |_, _| Ok(content.to_string()))
+    }
+
+    /// [`Self::write_section`] with content made from what the section holds
+    /// at that moment and the Issue title. No other writer of this machine can
+    /// change the section between the read and the write.
+    pub fn rewrite_section(
+        &self,
+        number: IssueNumber,
+        name: &SectionName,
+        rewrite: impl FnOnce(Option<&str>, &str) -> Result<String, SpecOpsError>,
+    ) -> Result<WriteReceipt, SpecOpsError> {
         let _writer_lock = self.cache.lock_spec_write(number)?;
         // updatedAt has second granularity: never use a conditional read here.
         self.force_refresh_cache(number)?;
@@ -206,7 +215,20 @@ impl<C: IssueClient> SpecOps<C> {
                 n = number.0
             )));
         }
-        let canonical = crate::sections::trim_surrounding_newlines(content).to_string();
+        let content = rewrite(
+            entry.spec_body.sections.get(name).map(String::as_str),
+            &entry.snapshot.title,
+        )?;
+        // The operation adds the wrappers. Reject both complete and broken
+        // markers before any mutation, including an in-place comment PATCH.
+        if !matches!(crate::sections::extract_sections(&content), Ok(sections) if sections.is_empty())
+        {
+            return Err(SpecOpsError::Validation(
+                "artifact markers are added by the operation; do not include them in section content"
+                    .into(),
+            ));
+        }
+        let canonical = crate::sections::trim_surrounding_newlines(&content).to_string();
         let mut spec_body = entry.spec_body.clone();
         spec_body.splice(name.clone(), canonical.clone());
 
@@ -363,7 +385,7 @@ impl<C: IssueClient> SpecOps<C> {
             Ok(WriteReceipt {
                 bytes: canonical.len(),
                 parts: parts_written,
-                sha256: format!("{:x}", Sha256::digest(canonical.as_bytes())),
+                sha256: section_sha256(&canonical),
                 location,
                 comment_ids,
                 largest_part_bytes,
@@ -386,7 +408,7 @@ impl<C: IssueClient> SpecOps<C> {
     /// Create a brand-new SPEC.
     ///
     /// The caller provides the section map (keyed by section name) and any
-    /// additional labels. The `gwt-spec` label is always included. The call
+    /// additional labels. No label is implied. The call
     /// sequence is `create_issue` → `create_comment` × N (for sections routed
     /// to comments) → final `patch_body` to write the completed index map.
     pub fn create_spec(
@@ -409,7 +431,7 @@ impl<C: IssueClient> SpecOps<C> {
             &BTreeMap::new(),
         );
 
-        let mut labels: Vec<String> = vec!["gwt-spec".to_string()];
+        let mut labels: Vec<String> = Vec::new();
         for l in extra_labels {
             if !labels.iter().any(|existing| existing == l) {
                 labels.push(l.clone());
@@ -535,7 +557,7 @@ impl<C: IssueClient> SpecOps<C> {
         Ok(())
     }
 
-    /// Wrap a hand-written gwt-spec body (no header, no sections index) as
+    /// Wrap a hand-written SPEC body (no header, no sections index) as
     /// the `spec` section without changing its content (Issue #7825).
     ///
     /// The header and index are added in one guarded body PATCH; content
@@ -615,7 +637,7 @@ impl<C: IssueClient> SpecOps<C> {
             Ok(WriteReceipt {
                 bytes: canonical.len(),
                 parts: parts_written,
-                sha256: format!("{:x}", Sha256::digest(canonical.as_bytes())),
+                sha256: section_sha256(&canonical),
                 location,
                 comment_ids: ids,
                 largest_part_bytes,

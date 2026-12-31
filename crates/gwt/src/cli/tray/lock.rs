@@ -20,6 +20,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 use gwt_core::timestamp::UtcTimestamp;
@@ -93,6 +94,8 @@ pub struct TrayLockHandle {
     control_token: String,
     guard_path: PathBuf,
     guard_file: File,
+    /// The guard belongs to this process alone (`GWT_FORCE_NEW_INSTANCE`).
+    guard_is_own: bool,
 }
 
 impl TrayLockHandle {
@@ -130,14 +133,13 @@ impl Drop for TrayLockHandle {
                 "failed to remove tray lock file on drop"
             );
         }
+        // The guard file stays: what counts is who holds its lock. Removing it
+        // after the unlock took it away from a successor that had just locked
+        // it, and the next gwt then saw nobody running and started beside it.
+        // A PID-scoped guard has no successor and would only pile up.
         let _ = self.guard_file.unlock();
-        if let Err(error) = fs::remove_file(&self.guard_path) {
-            tracing::debug!(
-                target: "gwt_tray_lock",
-                path = %self.guard_path.display(),
-                error = %error,
-                "failed to remove tray guard file on drop"
-            );
+        if self.guard_is_own {
+            let _ = fs::remove_file(&self.guard_path);
         }
     }
 }
@@ -211,6 +213,50 @@ pub fn running_instance(gwt_home: &Path) -> Result<Option<TrayLockFile>, TrayLoc
     }
 }
 
+/// Names the running instance that a person has already quit. It ends within
+/// seconds, but holds its locks until then.
+fn closing_path(gwt_home: &Path, user_id: &str) -> PathBuf {
+    gwt_home.join("run").join(format!("tray-{user_id}.closing"))
+}
+
+/// Say that this process is on its way out, so that a gwt opened now takes its
+/// place instead of leaving it to an instance that is about to be gone.
+pub fn mark_closing(gwt_home: &Path) {
+    let path = closing_path(gwt_home, &current_user_id());
+    if let Err(error) = fs::write(&path, std::process::id().to_string()) {
+        tracing::warn!(target: "gwt_tray_lock", path = %path.display(), %error,
+            "could not say that this gwt is closing");
+    }
+}
+
+fn is_closing(gwt_home: &Path, running: &TrayLockFile) -> bool {
+    fs::read_to_string(closing_path(gwt_home, &current_user_id()))
+        .is_ok_and(|pid| pid.trim().parse() == Ok(running.pid))
+}
+
+/// Wait for a running instance that is quitting to be gone, at most `limit`.
+/// Returns whether there was one. An instance that stays is left alone.
+pub fn wait_for_closing_instance(gwt_home: &Path, limit: Duration) -> bool {
+    let started = Instant::now();
+    let mut waited = false;
+    while started.elapsed() < limit {
+        match running_instance(gwt_home) {
+            Ok(Some(running)) if is_closing(gwt_home, &running) => {
+                if !waited {
+                    tracing::info!(target: "gwt::startup", closing_pid = running.pid,
+                        "another gwt is quitting; waiting to take its place");
+                }
+                waited = true;
+            }
+            // Its record goes a moment before its lock does.
+            Err(_) if waited => {}
+            _ => break,
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    waited
+}
+
 /// Inner acquisition with the `GWT_FORCE_NEW_INSTANCE` decision injected so
 /// the override behaviour is unit-testable without mutating process env.
 ///
@@ -250,7 +296,7 @@ fn acquire_inner(
             path: guard_path.clone(),
             source,
         })?;
-    match guard_file.try_lock_exclusive() {
+    match lock_guard(&guard_file) {
         Ok(()) => {}
         Err(_) => {
             // Another process holds the guard lock. Read the unlocked
@@ -263,6 +309,10 @@ fn acquire_inner(
                 url: existing.url,
             });
         }
+    }
+    if !force_new_instance {
+        // A process id is used again, so an old mark must not name this one.
+        let _ = fs::remove_file(closing_path(gwt_home, &user_id));
     }
     let mut file = open_private_lock_file(&path).map_err(|source| TrayLockError::Io {
         path: path.clone(),
@@ -284,7 +334,22 @@ fn acquire_inner(
         control_token,
         guard_path,
         guard_file,
+        guard_is_own: force_new_instance,
     })
+}
+
+/// [`running_instance`] holds the guard for an instant to see whether anyone
+/// does. A starting gwt must not take that look for a running instance.
+fn lock_guard(guard: &File) -> io::Result<()> {
+    const ATTEMPTS: u32 = 5;
+    let mut attempt = 1;
+    loop {
+        match guard.try_lock_exclusive() {
+            Err(_) if attempt < ATTEMPTS => attempt += 1,
+            result => return result,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// The lock carries the control token, so it is readable by its owner only.
@@ -445,6 +510,102 @@ mod tests {
             guard_path.exists(),
             "discovery does not remove stale ownership files"
         );
+    }
+
+    /// The outgoing gwt removed the guard its successor had just locked, and a
+    /// third start then found no owner.
+    #[test]
+    fn an_outgoing_instance_leaves_the_guard_to_its_successor() {
+        let tmp = TempDir::new().expect("tempdir");
+        let outgoing = acquire_inner(tmp.path(), false).expect("outgoing");
+        let guard_path = outgoing.guard_path.clone();
+        // The successor opened the guard before the outgoing instance let go.
+        let successor = File::options()
+            .read(true)
+            .write(true)
+            .open(&guard_path)
+            .unwrap();
+        drop(outgoing);
+        successor.try_lock_exclusive().expect("the guard is free");
+        assert!(guard_path.exists());
+        fs::write(lock_path(tmp.path(), &current_user_id()), b"{").unwrap();
+        assert!(
+            running_instance(tmp.path()).is_err(),
+            "the successor's guard must still be seen as held"
+        );
+        drop(successor);
+
+        let forced = acquire_inner(tmp.path(), true).expect("forced");
+        let own_guard = forced.guard_path.clone();
+        drop(forced);
+        assert!(!own_guard.exists(), "a PID-scoped guard does not pile up");
+    }
+
+    #[test]
+    fn a_gwt_opened_during_quit_waits_and_takes_the_place() {
+        let temp = TempDir::new().unwrap();
+        let home = temp.path().to_path_buf();
+        let outgoing = acquire_inner(&home, false).unwrap();
+        assert!(
+            !wait_for_closing_instance(&home, Duration::from_secs(30)),
+            "a gwt that stays is not waited for"
+        );
+        mark_closing(&home);
+        let (waiting, waits) = std::sync::mpsc::channel();
+        let successor = {
+            let home = home.clone();
+            std::thread::spawn(move || {
+                waiting.send(()).unwrap();
+                let waited = wait_for_closing_instance(&home, Duration::from_secs(30));
+                (waited, acquire_inner(&home, false))
+            })
+        };
+        waits.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!successor.is_finished(), "the outgoing gwt is still there");
+        drop(outgoing);
+        let (waited, handle) = successor.join().unwrap();
+        assert!(waited);
+        let _handle = handle.expect("the opened gwt runs");
+        assert!(
+            !wait_for_closing_instance(&home, Duration::from_secs(30)),
+            "the mark was for the one that left"
+        );
+    }
+
+    #[test]
+    fn a_gwt_that_never_finishes_quitting_is_waited_for_only_so_long() {
+        let temp = TempDir::new().unwrap();
+        let _stuck = acquire_inner(temp.path(), false).unwrap();
+        mark_closing(temp.path());
+        assert!(wait_for_closing_instance(
+            temp.path(),
+            Duration::from_millis(250)
+        ));
+        assert!(matches!(
+            acquire_inner(temp.path(), false),
+            Err(TrayLockError::AlreadyRunning { .. })
+        ));
+    }
+
+    #[test]
+    fn a_look_at_the_guard_does_not_refuse_a_start() {
+        let tmp = TempDir::new().expect("tempdir");
+        drop(acquire_inner(tmp.path(), false).expect("create the guard"));
+        let guard_path = guard_lock_path(&lock_path(tmp.path(), &current_user_id()));
+        let look = File::options()
+            .read(true)
+            .write(true)
+            .open(guard_path)
+            .unwrap();
+        look.try_lock_exclusive().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::yield_now();
+                drop(look);
+            });
+            acquire_inner(tmp.path(), false).expect("the look is over in an instant");
+        });
     }
 
     #[test]

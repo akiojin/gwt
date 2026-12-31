@@ -2,13 +2,15 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 4
+version: 27
 revision: 1
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
+  - session-assignment-authority
 issues:
   - 3340
+  - 8144
 supersedes_issues:
   - 3340
 ---
@@ -86,6 +88,45 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-002**: internal WindowState に Interrupted を追加し、serde / protocol enum generation / frontend normalization を通じて同じ wire value を伝播する。
 - **FR-003**: live PTY Stopped 経路は explicit intent と lifecycle evidence を区別する。explicit STOP / Close は Stopped、completed Stop boundary がなく lifecycle interruption evidence がある observed exit は Interrupted、Error は Error とする。
 - **FR-004**: Session は serde-defaulted な consecutive interruption count を保持する。最初の interruption は 1、二度目は 2 とし、2 以上では auto-resume しない。exact auto-resume successor は spawn 前に source count を継承する。completed Stop boundary と manual Restart / Resume success で 0 に reset する。
+- **FR-061**（v6）: 回数に数えるのは、Agent が作業の途中のまま、持ち主のプロセスが終了の手順を踏まずに消えた場合とする。gwt の終了と更新のように、手順を踏んで止めた場合は数えない。PM は数えず、再開の間隔を空ける PM の仕組みに従う。
+- **FR-062**（v6）: 回数が 2 に達した Agent は、窓を残し、自動で再開しない理由と、手動で再開できることを表示する。Issue の席を持つ場合は、理由を付けて席を返す。
+- **FR-063**（2026-12-25、FR-035 の具体化）: 画面は、窓が無くなった Session も、gwt の Session の ID で読める。返すのは次の 3 つである。(1) 記録: 担当の名前、AI ツール、課題の番号、ブランチ、状態、始めた時刻と終えた時刻、いま動いているか、続けられるか。(2) 会話: AI ツール自身の記録から読んだ文字の会話。新しい順に区切って渡し、前の区切りは頼まれた時に渡す。(3) 出力: 終わる時に端末に出ていた画面と、さかのぼれる分。大きいので、頼まれた時だけ渡す。ほかのプロジェクトの Session は、有無も答えずに読めないと返す。
+- **FR-064**（2026-12-25、FR-035 の具体化）: 出力は、担当のプロセスが終わったことを gwtd が確かめた時に、Session の記録の隣へ 1 つだけ残す。読めるのは同じ利用者だけにする。Session の記録を片付ける時に一緒に消し、記録の無い出力は 30 日で消す。gwtd が落ちて終わりを見届けられなかった担当の出力は残らない（会話は AI ツールの記録から読める）。
+- **FR-065**（2026-12-25、FR-013 の具体化）: 止まった担当に書いた文は、再開した担当が最初に読む入力として、起動の引数で渡す。端末の準備を待って打ち込むことはしない。長い文と「-」で始まる文は、ファイルに置いて読ませる。止まった窓が残っていれば、その窓で再開する。窓が無く、課題につながる担当は、作業の続き（Continue）と同じ道を通る。元の会話が使えず、引き継ぎの文で新しい会話を始める時は、書いた文をその後ろに付ける。
+- **FR-066**（2026-12-25、FR-013 の具体化）: 書いた文への返事は 1 つで、必ず「受け取った」か「受け取らなかった理由」を言う。画面は、受け取ったと言われるまで文を消さない。次の時は受け取らない: 担当が動いている（その端末へ直接送る）、PM である（PM の会話に書く）、会話の記録も課題も無い、作業の場所とブランチがどちらも無い、同じ場所で別の担当が動いている。会話の記録が無いのに、ツールの「最後の会話を続ける」へ文を渡すことはしない（選んでいない会話に届くため）。
+- **FR-067**（2026-12-25、オーナー決定「開くと会話が先に出る。会話にはやり取りの言葉だけを出す」、FR-063 の (2) の具体化）: Session の会話は、言葉と作業に分けて渡す。言葉は、人と Agent のやり取りの文だけにする。ツールの呼び出しとその結果、考えの途中、ツールや gwt が差し込んだ文、サブエージェントの中のやり取りは、言葉に入れない。Agent が人にたずねた質問と、出した計画は、ツールの形で書かれていても言葉とする。gwt が始める時に渡した最初の文は、人の言葉と区別できる印を付ける。
+- **FR-068**（2026-12-25、FR-067 の続き）: 言葉と言葉の間の作業は、続いた分を 1 つにまとめて渡す。まとめが持つのは、どの言葉の後か、件数、失敗した数、最後の 1 件の種類と短い題名、終わっていない件があるか、始めと終わりの時刻である。渡した内容（命令、入力、出力）はここには入れない。作業が増えても、まとめの ID は変わらない。
+- **FR-069**（2026-12-25、FR-068 の続き）: まとめの中身は、頼まれた時だけ、AI ツールの記録から読んで渡す。1 回に新しい方から 100 件まで、1 件の入力と出力はそれぞれ約 8 KB までとし、長い時は途中を省いて、省いた量を書く。中身は gwt の中に持ち続けない。
+- **FR-070**（2026-12-25、FR-067 の続き）: 作業を読めるのは、はじめは Claude Code と Codex とする（Grok Build は FR-072）。ほかのツールの Session は「対応していない」と答え、画面は端末だけを出す。動いている Session も同じ口で読める。読み直しは増えた記録だけを読み、定期の問い合わせはしない。PM の会話の口は今のまま、言葉だけを渡す。
+- **FR-071**（2026-12-25、FR-063 の具体化）: Session の会話の記録は、会話の ID と、その Session の作業の場所から始まっていることで確かめる。Agent が途中で別のフォルダーへ移っても、同じ会話として読む。作業の場所が一度も出てこない記録は読まない。
+- **FR-072**（2026-12-26、FR-070 の続き）: Grok Build の Session も、言葉と、まとめた作業を読める。読むのは、Grok Build が会話を続ける時の正本にしている記録（`updates.jsonl`）とし、同じ所の `summary.json` にある会話の ID と作業の場所が、その Session と同じ時だけ読む。言葉は細かく分かれて書かれるので、同じ側の続きは 1 つの言葉にまとめる。考えている途中の言葉は出さない。PM が Grok Build の時のホームは、今までどおり端末を出す。GitHub Copilot と Antigravity は、gwt が会話の ID を受け取っていないので「対応していない」のままとする。
+- **FR-073**（2026-12-26、FR-012 と FR-013 の具体化）: 終わった担当（止まった、途中で落ちた、エラー）の端末に文を打つか貼ると、その担当のタスクの会話が開き、打った文が入力欄に入って、続けて書ける。送るまでは担当を始めない。PM の端末なら PM との会話の入力欄に入る。矢印など、動いているツールにしか意味の無いキーは、何も起こさない。続けられない時は、会話の欄がその理由を出す（FR-066）。会話の画面が無い窓では、届かなかったことと、会話に書けることを出す。`Restart agent` は、途中で落ちた担当にも出す。（文字ごとに担当を始めると、書き終わる前に送られてしまうため、送る操作を待つ）
+- **FR-074**（2026-12-26、FR-044 の例外）: 課題を止めた時に自動で閉じるのは、止める前からあった席だけにする。止めてある課題の席を人が開いた時や、起動し直した時は、使っていない時間が続いても閉じない。課題が閉じた時と、課題の停止が解けたあとでまた止めた時は、今までどおり閉じる。gwt は、課題が止まっていない間に見た席（window、Session、起動の回）を覚えておいて見分け、覚えのない席は残す。
+- **FR-075**（2026-12-27、FR-003 と FR-006 の具体化）: 担当のプロセスが終了コード 0 で終わった時、作業の途中（最後に確かめたフックの状態が Running か Waiting）なら、Session と窓を Interrupted にする。窓は閉じずに残し、「途中で終わった」ことと、最後に端末に出ていた行を出す。続きは、`Restart agent` か会話から始められる。順番待ちの席は、ほかの終わり方と同じように返す。自動では続けず、FR-004 の回数にも数えない。応答を終えた後（Idle）、まだ何も頼まれていない時、gwt が自分で終わらせた時、PM の時は、今までどおり窓を閉じる。gwt を起動し直しても、窓は Interrupted のまま残る。
+- **FR-076**（2026-12-27、FR-009 と FR-011 の具体化）: gwt が終わった時（急に落ちた時も含む）に作業の途中だった担当は、次の起動で同じ会話を開く時に、「止まった所から続けて」という文を最初に受け取り、PM を待たずに続ける。途中だったと見るのは、最後のフックが応答の途中の物で、その応答を終えた記録が無く、窓も「動いている」だった時だけとする。受け取るのは、gwt が課題のために始め、今もその課題の担当で、プロジェクトの「Run automatically」と「Work without asking」がオンの物に限る。文は会話を開く起動そのものに付けるので、1 回の起動で 1 回だけ届き、PM の文が先に届いていることは無い。次の物には渡さない: 応答を終えていた物（答え待ちを含む）、許可・サインインを待っていた物、使うツールが今も上限の物（下の、上限で待っていた物を除く）、人か PM が止めた課題、人が一時停止した作業、人が Esc で応答を止めた物（Claude Code と Codex の会話の記録で見分ける）、人が止めたプロジェクトの物、自分で終わった物、人が始めた物、レビューと PM の席、新しい会話で続ける物。席ホストが続けている席は、起動し直さないので対象にならない。上限で待っていた担当（どのアカウントも空くのを待っていた時と、別のアカウントに移って、まだ続きを聞いていない時）には、ツールが今も上限でも渡す（2026-12-29）。枠が戻った後に起こす人がほかにいないため。まだ上限なら、断られて前と同じように待つ。gwt だけが終わり、プロジェクトのプロセスが残っていた時は、そこで待っていた席が打つはずだった文と、断られたアカウントを、開き直した席へ渡す。
+- **FR-077**（2026-12-29）: 人の言葉が上限で断られ、別のアカウントで会話を続ける時、その言葉は新しい会話の端末に届くまで gwt が持つ。端末がほかの書き込みに使われているなどで送れなかった時は、捨てずに送り直す。gwt が PM を起こす文、窓の選択やポインターの動きは、待っている言葉を消さない。人が端末で自分で打ち始めた時は、送らずに本人に任せる。届いたかもしれない物は送り直さず、同じ言葉を 2 回届けない。その時は、届いていないかもしれないと人に知らせる。新しい会話が gwt の始まりの言葉で始まる時（PM）は、その番が始まったとフックで分かってから、終わりを待たずに渡す。始まる前に渡すと、始まりの言葉が後から混ざり、人の質問と見なされず、答えが残らない。終わりまで待つと、前の会話を引き継いだ PM が、そこに見える質問に先に答え、同じ答えが 2 つ出る。フックが来ない時は 1 分で渡し、いつまでも待たない。待つ間に人が次に送った言葉も上限で断られた時は、前の言葉につないで順に渡す。1 分たっても渡せない時は、待っていることを 1 回知らせる。
+- **FR-078**: 止めている途中の端末と、もう無い端末の大きさは変えない。画面の並べ直しで大きさを変える頼みが届いても、断りの知らせを出さない。動いている端末の大きさを変えられなかった時と、人が打った文が届かなかった時は、これまでどおり知らせる。
+- **FR-079**（2026-12-29）: Claude Code の選択に、人が端末で番号を 1 つ押して答えた時、その番号は打ちかけの文と数えない（番号だけで決まり、Enter は続かない）。数えると、人が次の文を送るまで、別のアカウントへ手で移す事も、gwt が送る文も待ったままになる。選択の代わりに自分の言葉を打っている間は、今までどおり打ちかけとする。
+- **FR-080**（2026-12-30）: PM が別のアカウントへ移る途中（前の端末が片付き、次の端末がまだ無い間）に人が送った言葉は、断らずに預かり、PM が戻ったら順に渡す。上限が明けるのを待つ間と同じ扱いにする。
+- **FR-081**（2026-12-30）: gwt が送る文が、画面で質問が開いているために断られた時、その後ろで待っていた、人が端末で押したキーは捨てずに端末へ渡す。断った文は 1 文字も書いていないので、キーは開いている質問への答えになる。後ろで待っていた別の文は、今までどおり送らずに知らせる。文が途中まで書かれたかもしれない失敗では、キーも今までどおり捨てて、打ち直すように知らせる。
+- **FR-082**（2026-12-30）: gwt が端末へ知らせを書いている間に人が送った文は、断らずに 5 秒まで待ち、知らせのすぐ後に渡す。それを過ぎても書けない時は、今までどおり送れなかったと知らせる。待つ間に画面で質問が開いた時も、書かずに断る。
+- **FR-083**（2026-12-30、不変条件）: 担当や PM の画面で選択が開いている時、gwt は自分で何も選ばない。お金のかかる項目が、どの位置にあっても、初めから選ばれていても同じである。選べるのは人だけで、人が端末やスマホで押したキーと、質問への人の答えは、今までどおり届く。
+  - gwt が文の後に押す Enter は、gwt が打った文がツールの入力欄にある時だけ押す。文が画面に出るのを待っても出ず、別の物が選ばれているか、選択か「Enter to confirm」などの案内が出ている時は、押さずに理由を返す。選択は、番号の有無、印の形、文を打つ前から開いていたかによらない。
+  - ふつうの文は止めない。絵文字や記号だけの文、案内と同じ言葉を含む文、人が付けた絵や打ちかけの文の後ろに続く文でも、入力欄にあれば押す。
+  - 断った文が入力欄に残った時は、gwt が打った後に人の打鍵や貼り付けの残りが無く、入力欄の中身が gwt の打った文と完全に同じ場合に限り、次の文を打つ前に消す。次も同じ文なら、打ち直さずに Enter だけを押す。少しでも違う時、人が打って送っていない文がある時、矢印などで前の文を呼び出した時は、消さず、送らず、入力欄に送っていない文があるので待っていると、送った人に見える形で返す。
+  - 入力欄の中で改行するキー（Option+Enter、`\` の後の Enter、Ctrl+J）は、人が文を送ったと数えない。選択画面の中を動かす矢印は、文を呼び出したと数えない。
+  - 1 字も打たずに断った PM への知らせは、失わず、後でもう一度送る。
+  - 受け取りを確かめられずにもう 1 回押す Enter は、同じ文が入力欄に残っていると画面で確かめられた時だけ押す。確かでない時は押さない。
+  - 番号付きの選択が開いている間は、gwt も、gwt の操作を使う担当も、文や数字を打たない。
+  - ツールが選択を描いてから gwt がそれを読み終えるまでの間は、画面から知る方法が無い。この間を、読む速さ（1 ミリ秒前後）より長くする待ちを、確かめと Enter の間に入れない。
+- **FR-084**（2026-12-30）: 上限になったツールは、上限の知らせより先に、使用クレジットを含む選択画面を開く事がある。そこへ人が文を送った時、gwt が別のアカウントで続ける（または空くのを待つ）なら、文を断らずに預かり、次のアカウントの会話に渡す。選択画面には何も書かない。知らせは 3 秒まで待ち、来ない時と、続けられるアカウントが無い時は、今までどおり断って人に選んでもらう。預かるのは、送信まで含む文だけ。
+- **FR-085**（2026-12-30）: 人が押したキーで、前に送った文が入力欄に戻る事がある（送ってすぐ Esc で止めた時、会話を前の所へ戻した時、矢印で呼び出した時）。その後ろに gwt の文を続けて打たない。全部が gwt の打った文だと画面で確かめられた時は、消してから打つ。それ以外は、消さず、打たず、入力欄に送っていない文があるので待っていると、送り方と消し方（Enter、Ctrl+U、Ctrl+C）を添えて返す。人が送るか消せば、次から届く。gwt が打った後に文が戻った時は、Enter を押さない。ツールが自分で出す提案は、文と数えない。提案は、薄い字か地の色に近い字で出るか、キーを押す前から同じ物が出ている。
+- **FR-086**（2026-12-30）: 人が打った文を Backspace で全部消した時は、入力欄に送っていない文があると数えない。打った字の数と消した数がちょうど同じ時は、それで分かる。それより多く消した時も、消す前の入力欄に何も無ければ同じ。gwt の打った文が残り得る入力欄では、その文を欠けさせた事もあるので、ツールの画面で入力欄が空だと確かめられた時だけ、無いと数え、その事を見回りを決める側へすぐ知らせる。貼り付け、矢印、Tab、絵文字など、字の数で追えないキーが混ざった時は、今までどおり、送るか Ctrl+C か Ctrl+U で消すまで、あると数える。
+- **FR-087**（2026-12-30）: gwt が別のアカウントで文を渡し直す時、本文を打った後、Enter を押す前に、そのアカウントの上限の選択画面が開く事がある。この時は、担当に届いていないと数え、文を持ち続けて、次に空いたアカウントで 1 回だけ渡す。Enter を押した後と、行ごとに受け取るツールへ何行もの文を打った後は、届いたかもしれないと数え、もう一度は打たずに、その事を知らせる。
+- **FR-088**（2026-12-30）: 新しい担当の最初の `pane.name` は、その起動が「準備中」から「今の物」へ変わる瞬間と重なると、断られる事がある。担当の操作は、この断りの時だけ、少し待って 3 回まで頼み直す。gwt は、毎回、今の権限で確かめ直す。権限の決まりは変えない。ほかの断りは、頼み直さずに返す。
+- **FR-089**（2026-12-30）: gwt が PM を起こす知らせを打った後、Enter を押す前に、PM が動き始めて止まる事がある。残った知らせが窓より長く、入力欄に見えているのがその終わりの部分だけで、その後に人が何も打っていない時、gwt は消さずに、その知らせの Enter だけを先に押す。人が書き足した文は必ず知らせの後ろに見えるので、終わりの後ろに 1 字でも見える時、知らせの始まりや途中だけが見える時は、押さずに待つ。入力欄から出たと画面で確かめてから、次の文を打つ。次も PM を起こす知らせの時は、打たずに次の見回りまで待つ（先に送った知らせの番が始まり、次の Enter が押せずに残るため）。選択が開いている時は押さない（FR-083）。知らせでない文、人が書き足した文、戻ってきた文には使わない（FR-083、FR-085 のまま）。全部が見えている時は、今までどおり消してから打つ。
+- **FR-090**（2026-12-30）: 上限がいつ終わるか分からないアカウントを、ずっと外したままにしない。Claude Code は、上限で断られたことを、終わる時刻の出る選択画面より先に知らせる。時刻がまだ無い時は 1 秒まで待って読み直す。それでも無い時は、同じアカウントの上限を gwt がほかの担当から知っていれば、その時刻を使う。後から分かった時も、次にアカウントを見る時（5 分以内）に覚え直す。最後まで分からない時は、30 分後にもう一度試し、また断られるたびに間を倍にする（長くて 4 時間）。試す時も、選択画面の項目は選ばず（FR-083）、使うたびにお金がかかるアカウントには、本人の「はい」が無ければ移らない。
+- **FR-091**（2026-12-30）: 人が書きかけの時に Ctrl+C か Ctrl+U を押しても、書きかけが消えたとはすぐ数えない。仕事中のツールは Ctrl+C を「仕事を止める」と受け取って書きかけを残し、Ctrl+U は何行かのうち 1 行だけを消す事がある。画面の入力欄が空になったか、ツールの提案だけになったのを見てから、消えたと数える。止めた仕事の文が後から入力欄に戻った時も、戻った文を書きかけと数える。画面に入力欄が見つからないツールでは、キーのとおり消えたと数える。入力欄が一度空に見えた後や、画面が描き直される間に戻った文も、ツールの提案とは数えない。戻った文が gwt の打った文だけの時は、書きかけと数えず、gwt が次を打つ前に自分で消す（FR-085）。Ctrl+C の後に、何も打たないキー（Esc、矢印、マウス）を押しただけでは、数え方を変えない。書きかけが残っている間、gwt は PM を起こす知らせを打たない。
 - **FR-005**: Interrupted auto-resume は exact provider session id、existing worktree、single live conversation、retry budget をすべて満たす場合だけ、同一 window で行う。recovery 中に transient Stopped、Work Done、finished notice を確定せず、success または terminal INTR だけを投影する。
 - **FR-006**: Interrupted detail は終了直前の non-empty screen tail、classification reason、retry count、auto/manual recovery result を保持する。
 - **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -94,8 +135,8 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-010**: 新規の current-session stopped window は `persist=false` により disk snapshot へ書かない。bootstrap、Open Project、Reopen Recent の Agent-family recovery は旧 snapshot / crash residue に対し、Session lifecycle classification → exact identity / retry budget decision → Stopped または unresumable placeholder prune → frontend snapshot の順で行う。Stopped、explicit/terminal evidence と整合する restore-disabled、missing/unparseable Session、missing exact provider id、missing worktree、duplicate loser は auto-run せず、frontend 初期 snapshot 前に canvas から除去する。
 - **FR-011**: legacy non-Stopped exact Session の compatibility restore と exact-resumable Interrupted recovery は維持する。
 - **FR-012**: backend は stopped/interrupted と既存 restartable Error の Agent-family window ごとに restart availability と user-facing reason を明示する。availability が false の control は disabled とし、race 後の restart rejection も origin client へ明示する。accepted Restart は existing-window target として同じ raw/combined id、geometry、transcript に exact Session PTY を attach し、成功時だけ `persist=true` に戻す。preflight / launch failure は既存 window を保持する。
-- **FR-013**: stopped window は terminal body の input を有効に保つ。scroll/copy、titlebar drag、resize、tab activation、Close、利用可能な Restart も維持する。gwt は runtime state が Stopped であることを理由に input path を遮断してはならない。入力は exact resume の暗黙トリガーとして扱い、resume 不能時も入力を捨てずに理由を提示する。read-only lock は本 SPEC の contract から削除する（2026-08-14 addendum による改訂）。
-- **FR-014**: frontend Agent telemetry は running / idle / waiting / error / stopped / interrupted を使う。Stopped は chip Stopped、tab STOP、Interrupted は chip Interrupted、tab INTR とする。runtime done mapping、Agent finished toast、Agent window whole-opacity dimming を削除する。離席時の sustained-run notice は factual な Agent stopped / Agent interrupted に限定し、finished / done flavor を生成しない。
+- **FR-013**: stopped window は terminal body の input を有効に保つ。scroll/copy、titlebar drag、resize、tab activation、Close、利用可能な Restart も維持する。gwt は runtime state が Stopped であることを理由に input path を遮断してはならない。入力は exact resume の暗黙トリガーとして扱い、resume 不能時も入力を捨てずに理由を提示する。read-only lock は本 SPEC の contract から削除する（2026-08-14 addendum による改訂）。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無いので、titlebar drag、resize、tab activation は当てはまらない。止まったセッションでも入力と scroll/copy を保つこと、入力で再開することは有効。削除せず明記して残す）
+- **FR-014**: frontend Agent telemetry は running / idle / waiting / error / stopped / interrupted を使う。Stopped は chip Stopped、tab STOP、Interrupted は chip Interrupted、tab INTR とする。runtime done mapping、Agent finished toast、Agent window whole-opacity dimming を削除する。離席時の sustained-run notice は factual な Agent stopped / Agent interrupted に限定し、finished / done flavor を生成しない。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無いので、tab STOP と tab INTR の表示は当てはまらない。止まったことと中断したことを分けて示すこと、done の表示を作らないことは有効で、セッションの一覧と端末の表示に当てはめる。削除せず明記して残す）
 - **FR-015**: Status Strip の MISSION cell、done/agents computation、complete styling を削除する。Work lifecycle の Done UI と --color-state-done token の Work 用途は維持する。
 - **FR-016**: retry exhausted INTR は Issue Monitor へ failure signal として伝播し、completion signal として扱わない。この failure class の UI finalize は current app session の window を自動 Close せず、transcript（input 有効）、detail、manual recovery affordance を保持する。
 - **FR-017**: UI 変更は Operator Design System tokens と既存 window primitives を使用し、stopped/interrupted state の contrast、focus、reduced-motion、English-only copy を満たす。
@@ -123,10 +164,10 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-044**（#3927、canonical terminal predicate）: Terminal cleanup は Issue-linked Session と、(a) ECR Completed + Terminal binding + clear settlement + settlement obligation なし + open action obligation なし、(b) durable な current-generation closed-Issue record、(c) durable Monitor launch revocation のいずれかを要求する。欠落、stale、corrupt、unreadable な事実は fail closed とする。（2026-11-13 #7016 により明確化: terminal convergence は Monitor ownership を canonical physical owner pane identity で評価しなければならない。GUI projection alias は同一 Session でも異なり得て、それ単独では ownership 喪失の証明にならない。GUI alias は canvas、close target、lifecycle generation の識別には引き続き使われる。timeout、orphan cleanup rule、upstream claim authority は変更しない。）
 - **FR-045**（#3927、runtime-owned bounded convergence）: bounded な off-event-loop scan が terminal facts を観測し、Tao thread が grace candidates を追跡する。既定 grace は 60 秒で Agent settings で設定可能である。Activity は authoritative terminal cleanup を取り消さず、eligibility 喪失で candidate は reset される。
 - **FR-046**（#3927、exact shared finalization）: close 前に raw window id、linked Session id、process-local lifecycle generation を再検証する。Session を Stopped かつ restore-disabled とし、persisted canvas entry を除去し、既存の generation-fenced detached finalizer へ enqueue する。第二の teardown substrate や重複する Monitor transition を追加しない。（#7016 の明確化は FR-044 と同じ。）
-- **FR-047**（#3927、restore admission fence、#4143 reopen amendment を含む）: Automatic startup と project-open restore は terminal cleanup と canonical Work facts を共有するが、spawn-admission decision は別に行う。local HEAD が origin/develop に既に含まれる場合は spawn しない。closed/merged owner は、診断 window を AS-42 の下で保持すべき場合でも spawn しない。Restore は active、queued、in-flight launches を通じて worktree あたり最大 1 Session を admit する。pending window の close は reservation を解放する。Manual Restart は明示的な user action のままで、automatic suppression は保持された診断を破棄しない。
+- **FR-047**（#3927、restore admission fence、#4143 reopen amendment を含む）: Automatic startup と project-open restore は terminal cleanup と canonical Work facts を共有するが、spawn-admission decision は別に行う。local HEAD が origin/develop に既に含まれる場合は spawn しない。closed/merged owner は、診断 window を AS-42 の下で保持すべき場合でも spawn しない。Restore は active、queued、in-flight launches を通じて worktree あたり最大 1 Session を admit する。pending window の close は reservation を解放する。Manual Restart は明示的な user action のままで、automatic suppression は保持された診断を破棄しない。（v5 で例外を追加：「worktree あたり最大 1 Session」は既定として残す。PM の有効な割当を持つ同居の席は、割当ごとに 1 Session まで、同じ予約のまま復元する。割当のない窓は、この例外の対象にしない。上記のほかの条件は、同居の席にもそのまま適用する。根拠：2026-12-23 に承認された追補案、Issue #8144、段0 の反例 9）（v8 で明確化：未コミットの変更がある場所は、HEAD が origin/develop に含まれていても、取り込み済みとみなさない。gwt 自身が書く記録（`.gwt/` の下）だけの変更は、変更に数えない）
 - **FR-048**（#3927、failure disposition ordering）: Pre-PTY Monitor failure は具体的 error を log し、exact close の前に LaunchFailed を durably commit する。admission-time lifecycle generation は LaunchComplete と acknowledgement を通じて運ばれる。Post-PTY failure、NeedsHuman、acknowledgement failure、persistence failure、identity mismatch は pane と evidence を保持する。
 - **FR-049**（#3927、fallback-only PM contract）: gwt-pm は設定された runtime grace 経過後にのみ window を inventory でき、canonical owner/settlement/diagnostic state を再読し、runtime convergence が demonstrably missed した場合に限り exact inert target を close できる。AGENTS.md は本機能の execution contract ではない。
-- **FR-050**（転記時付番、原典 #4131 第 1 項）: 実行中の判定は exact child/process group の実在に基づく。Host の生存だけで消失した child を live としない。起動途中・他の生存 runtime・不確かな identity の保護は維持する。
+- **FR-050**（転記時付番、原典 #4131 第 1 項）: 実行中の判定は exact child/process group の実在に基づく。Host の生存だけで消失した child を live としない。起動途中・他の生存 runtime・不確かな identity の保護は維持する。終了していて、親の回収を待つだけの process は、実在に数えない。
 - **FR-051**（転記時付番、原典 #4131 第 2 項）: 正確な child 消失は既存の owner/Session lease と generation 再検証を経て回収する。manual handoff の証拠を捏造せず、既存 reaper と次回 launch の経路を使用する。unique commit の継承も同じ実体判定で保全する。
 - **FR-052**（転記時付番、原典 #4131 第 3 項）: Open の Launched 行が active/window/delivery に追跡されず、live pane もなく、ECR が Active または reaper Interrupted の場合、scan と JSON reconcile は再候補化する。Completed/明示 Blocked/Unknown は再 queue しない。
 - **FR-053**（転記時付番、原典 #4131 第 4 項）: Closed Issue の残存 launch binding は除去し、古い pane の再観測で readopt しない。正常な追跡復元は維持する。
@@ -148,13 +189,13 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 
 ## 受け入れ基準
 
-- **AC-001**（原典 AS-01）: Agent process が Stopped であるとき、window、tab、Fleet Minimap、toast を確認すると、window chip は Stopped、tab cue は STOP となり、DONE、done telemetry、Agent finished は表示されない。
+- **AC-001**（原典 AS-01）: Agent process が Stopped であるとき、window、tab、Fleet Minimap、toast を確認すると、window chip は Stopped、tab cue は STOP となり、DONE、done telemetry、Agent finished は表示されない。（読み替え、2026-12-25：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。確かめる場所は、セッションの一覧、端末の表示、知らせと読む。DONE、done telemetry、Agent finished を出さないことは有効）
 - **AC-002**（原典 AS-02）: Work が明示的に Done へ遷移したとき、Work surface を確認すると、Work の Done 表示と既存操作は維持され、Agent runtime state とは独立している。
 - **AC-003**（原典 AS-03）: Agent windows が存在するとき、Status Strip を確認すると、stopped/total を完了率として示す MISSION cell は存在しない。
 - **AC-004**（原典 AS-04）: provider Stop hook が正常完了したとき、runtime state を合成すると、Agent は Idle となり、Stopped、Interrupted、Done のいずれにもならない。
 - **AC-005**（原典 AS-05）: 稼働中の Work-backed Agent window で user が STOP を実行すると、PTY は停止し、Work は Paused、window と既存出力は現在の app session 内で保持される。
-- **AC-006**（原典 AS-06）: current-session stopped window で user が scroll、copy、move、resize、tab activate、Close、および terminal への入力を行うと、すべて成功する。gwt は stopped を理由に input を拒否しない。window 全体は減光または pointer-disabled にならない。
-- **AC-007**（原典 AS-06b）: stopped window で exact resume prerequisites が揃うとき、user が terminal へ入力すると、Restart を明示的に押さなくても同一 window / 同一 conversation で exact resume が開始し、入力された文字列は resume 後の agent へ最初の入力として届く。取りこぼしてはならない。
+- **AC-006**（原典 AS-06）: current-session stopped window で user が scroll、copy、move、resize、tab activate、Close、および terminal への入力を行うと、すべて成功する。gwt は stopped を理由に input を拒否しない。window 全体は減光または pointer-disabled にならない。（一部置き換え、2026-12-27 に明記：止まった担当の端末に打った文が、そのまま入力になる部分と、窓を動かす・大きさを変える部分は廃止。打った文はそのタスクの会話の入力欄に入り、続けて書ける。自由に置ける窓は無い。止まっていることを理由に操作を拒まず、読む・写すができることは有効。FR-073）
+- **AC-007**（原典 AS-06b）: stopped window で exact resume prerequisites が揃うとき、user が terminal へ入力すると、Restart を明示的に押さなくても同一 window / 同一 conversation で exact resume が開始し、入力された文字列は resume 後の agent へ最初の入力として届く。取りこぼしてはならない。（一部置き換え、2026-12-27 に明記：端末に打っただけで再開する部分は廃止。打った文は会話の入力欄に入り、送った時に再開する。書いた文が、再開した担当の最初の入力として欠けずに届くことは有効。FR-065・FR-073）
 - **AC-008**（原典 AS-06c）: stopped window で exact resume prerequisites が欠けているとき、user が terminal へ入力すると、入力は破棄されず、resume できない具体的理由と代替導線が同じ window 内に即時表示される。無反応にしてはならない。
 - **AC-009**（原典 AS-07）: exact restart prerequisites が揃う stopped window で Restart を実行すると、同じ window id と geometry で同一 conversation が再開し、既存 transcript に新しい出力が続き、window は `persist=true`、Session は startup restore eligible に戻る。
 - **AC-010**（原典 AS-08）: restart prerequisites が不足または起動直前に失効した stopped window では、UI を確認または Restart を実行すると、Restart は利用不能として表示され、具体的理由と Work から Resume する代替導線が常時見え、失敗は silent にならない。
@@ -175,10 +216,10 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-025**（原典 AS-23、#3504）: 一つの approval-wait episode で provider が同じ prompt を繰り返し再描画しても、clients は一つの effective transition を受け取り、既存の attention toast は繰り返されない。window が approval wait を離れて再び入った場合は新しい attention toast が許される。
 - **AC-026**（原典 AS-24、#3504）: 通常の長時間出力、approval 文言に言及する prose、部分的に描画された prompt、unsupported provider、non-Agent pane の出力は分類されても window を `Waiting` に変更しない。
 - **AC-027**（原典 AS-25、#3504）: PM が project を監督し `pane.list` が `waiting` を報告するとき、PM はそれを即時の human-attention signal として扱い、bounded context のために `pane.read` を使ってよい。manual pane に対して `issue.monitor.status=needs_human` を捏造しない。
-- **AC-028**（原典 AS-26、#3504）: Given an approval wait, When gwt reports or displays it, Then gwt neither approves nor rejects the request, does not change the self-only `pane.send` authority, and does not persist or post raw command or prompt text to Board/Work history.
+- **AC-028**（原典 AS-26、#3504）: Given an approval wait, When gwt reports or displays it, Then gwt neither approves nor rejects the request, does not change the self-only `pane.send` authority, and does not persist or post raw command or prompt text to Board/Work history.（2026-12-26 追記）許可に限らず、画面が選ぶ答えを待っている間、会話から送る文は届けずに理由を返す。答えるのは端末からの入力だけとする。
 - **AC-029**（原典 AS-27、#3756 addendum）: Work Done、delivery settlement clear、open obligations なしの Agent window だけが grace 後に自動 close される。
 - **AC-030**（原典 AS-28）: Error / Interrupted / Blocked / open obligation がある window は settlement auto-close されない。
-- **AC-031**（原典 AS-29）: grace 中の user interaction または設定無効化は settlement auto-close を取り消す。（#3927 successor addendum により supersede された。）
+- **AC-031**（原典 AS-29）: grace 中の user interaction または設定無効化は settlement auto-close を取り消す。（#3927 successor addendum により supersede された。）（廃止、2026-12-27 に明記：利用者の操作では、終わった担当の片付けを取り消さない。片付けまでの猶予は初めは 60 秒で、設定で変えられる。FR-045、#3927）
 - **AC-032**（原典 AS-30）: settlement auto-close は session 終了と persist/restore 無効化を durable に確定し、同一 window を復活させない。
 - **AC-033**（原典 AS-31）: close 後も summary、verification、診断 evidence を Work 側から参照できる。
 - **AC-034**（原典 AS-32、#3756）: Issue Monitor が exact Agent window を起動し、PTY/session identity 確立前に launch が失敗したとき、failure reason と owner Issue が Issue Monitor へ durable に commit され、その acknowledgement 後に同じ window だけが close される。restart 後に同 window を復元しない。
@@ -196,8 +237,8 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-046**（原典 AS-44、#3927）: Issue Monitor-owned restore または launch が PTY/session attachment 前に失敗したとき、具体的 failure reason が gwt.log に書かれ owning Issue Monitor error として durably acknowledged されると、同じ launch generation が shared detached finalizer を通じて close される。acknowledgement の欠落、persistence failure、generation mismatch は diagnostic pane を保持する。
 - **AC-047**（原典 AS-45、#3927）: Issue link のない manual window、post-PTY agent failure、NeedsHuman evidence のいずれでも、failure acknowledgement や stopped/idle badge はそれを close しない。Transcript と recovery evidence は inspectable なまま保持される。
 - **AC-048**（原典 AC-4131）: Host のみ生存する exact child 消失ケースの診断と実際の回収、unique commit 継承、Open orphan の再候補化、Closed binding の除去が回帰テストで確認できる。正常な live holder と明示終端の保護を維持する。
-- **AC-049**（原典 AC-4143-5）: Automatic restore は HEAD が locally recorded origin/develop の ancestor または equal である worktree を拒否する。Startup は network fetch を行わない。利用不能な ref は landing の証明を与えない。resident PM は durable PM registration が Session と project の canonical PM worktree の双方に一致する場合に限り既存の automatic-resume contract を保持する。Path shape や detached HEAD 単独では不十分である。通常の Issue/manual worktrees は ancestry refusal の対象であり続ける。
-- **AC-050**（原典 AC-4143-6）: Automatic restore は startup queue、project-open restore、既存の active/in-flight windows を通じて worktree あたり最大 1 Session を開始する。
+- **AC-049**（原典 AC-4143-5）: Automatic restore は HEAD が locally recorded origin/develop の ancestor または equal である worktree を拒否する。Startup は network fetch を行わない。利用不能な ref は landing の証明を与えない。resident PM は durable PM registration が Session と project の canonical PM worktree の双方に一致する場合に限り既存の automatic-resume contract を保持する。Path shape や detached HEAD 単独では不十分である。通常の Issue/manual worktrees は ancestry refusal の対象であり続ける。（v8 で追加：未コミットの変更（未追跡のファイルを含む）がある場所は、取り込み済みとみなさない。gwt 自身が書く記録（`.gwt/` の下）だけの変更は、変更に数えない。変更の有無を読めない場所も、取り込み済みの証明が無いものとして扱う。変更の確認は、HEAD が含まれると分かった時だけ 1 回行う。検証方法：自動テスト）
+- **AC-050**（原典 AC-4143-6）: Automatic restore は startup queue、project-open restore、既存の active/in-flight windows を通じて worktree あたり最大 1 Session を開始する。（v5 で例外を追加：PM の有効な割当を持つ同居の席は、割当ごとに 1 Session まで開始する。AC-059 を参照）（一部置き換え、2026-12-27 に明記：人が始めた担当は、同じ作業場所に別の担当がいても、同じ会話がもう開いている時を除いて、どれも復元する。スケジューラーが始めた古い起動の重なりを 1 つにまとめることは有効。specs/core/execution-gate-removal.md FR-006）
 - **AC-051**（原典 AC-4143-7）: Regression tests は landed branch 上の settled Work、unlanded commits を持つ branch、closed owner の diagnostic retention、duplicate reservation/release を含む。
 - **AC-052**（原典 AC-4143-8）: Restore logs は suppressed counts と reasons（landed worktrees と duplicate worktrees を含む）を報告する。
 - **AC-053**（原典 Interrupted ownership retention AC-1）: WindowState::Interrupted は Issue Monitor terminal classification から除外される。
@@ -206,6 +247,33 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-056**（原典 #4783 acceptance scenarios）: restart 時に Completed/Blocked sessions はいずれも spawn されない。前任者の Completed record を持つ reopened owner は convergence grace の間その新しい window を保持し fresh generation を開始する。settled open/unfinished delivery は次の scan で戻る。inactive daemon Launched は daemon が遷移させるまで visibly Launched のままである。
 - **AC-057**（原典 #6955 AC-6955）: writer removal 後に captured runtime を Close すると成功し、その process/output/status resources を drain し、別の pane は responsive なままである。owner shutdown は第二の Close なしに drain する。
 - **AC-058**（原典 #4783 AC-R8 の Acceptance、転記時付番）: after cold intake, an orphan Issue-linked Work remains visible, its permitted Done action targets its exact Work id, and a live child is not closable. Existing backend close validation remains authoritative.
+- **AC-059**（2026-12-23、Issue #8144）: 同じ worktree に PM の有効な割当を持つ 2 席があり、どちらも FR-047 のほかの復元条件を満たす状態で gwt を再起動すると、2 席とも同じ会話が同じ予約で復元され、二重起動は 0 回である。同じ worktree または同じ Issue に割当のない過去の窓が複数残っていても、同居の席を理由には復元されない（検証方法：2 席と過去の窓を持つ状態からの再起動の自動テスト。FR-047。過去の窓まで復元された #4441 の再発防止を含む）。
+- **AC-060**（2026-12-25）: 窓を閉じて終わった担当を ID で読むと、会話の最後の返答と、終わった時の端末の出力が返る。ほかのプロジェクトの担当と、記録の無い ID は、同じ「読めない」になる。
+- **AC-061**（2026-12-25）: 止まった担当に文を書くと、再開した担当の起動の最後の引数がその文になる。新しい会話で続ける時は、引き継ぎの文の後ろにその文が付く。
+- **AC-062**（2026-12-25）: 動いている担当、場所の無くなった担当、会話の記録の無い担当に文を書くと、何も起動せず、理由が返る。その文が後の起動に混ざることは無い。
+- **AC-063**（2026-12-25）: Claude Code と Codex の記録から、言葉だけが順に返り、その間の作業は件数と失敗の数と最後の題名を持つ 1 つのまとめになる。命令の出力は、まとめには含まれず、そのまとめを開いた時にだけ返る（検証方法：自動テスト）。
+- **AC-064**（2026-12-25）: 記録に作業が足されると、まとめの ID は変わらずに件数が増え、前に読んだ記録は読み直さない（検証方法：自動テスト）。
+- **AC-065**（2026-12-25）: ほかの場所の会話、ほかのプロジェクトの Session、無いまとめの ID では、中身が返らず、読めないことが返る。PM の会話には作業が付かない（検証方法：自動テスト）。
+- **AC-066**: Grok Build の Session を開くと、細かく分かれた言葉が 1 つにまとまり、道具の呼び出しが言葉の間に畳まれ、失敗と結果を開いて読める。途中まで書かれた言葉は、次に読んだ時に続きが足される。別の作業の場所の会話は出ない（FR-072。検証方法：自動テスト）。
+- **AC-067**: 終わった担当の端末で打った文字が、会話の入力欄に残り、続きもそこに入る。前から書いてあった文は消えない。貼った複数行の文は、改行のまま入る。途中で落ちた担当の窓に `Restart agent` が出て、押すと同じ窓で始まる（検証方法：自動テスト）（FR-073）
+- **AC-068**（2026-12-26）: 止めてある課題の席を人が開くと、猶予の時間を過ぎても残る。止める前からあった席は、猶予のあとに閉じる（検証方法：自動テスト）。
+- **AC-069**（2026-12-27）: 課題の作業の途中で gwt を終えて起動すると、PM が何も言わなくても、同じ会話の担当が続きを始める。文は 1 回だけ届く。答えを待っていた担当、止めた課題の担当には届かない。どのアカウントも上限で待つ間に gwt が終わっても、機械ごと落ちても、枠が戻ると誰も何もしなくても同じ会話で続く。待つ間に、起動の時の片付けがその作業を「持ち主がいない」として閉じることはない。（検証方法：自動テスト、本物の gwt を使った通し）（FR-076）
+- **AC-070**（2026-12-27、AC-049 の続き）: まだ何もコミットしていない担当（読んでいる間、最初の変更の前に答えを待つ間）は、HEAD がベースの上にあっても「取り込み済み」としない。その Session が課題の終わっていない作業を今も持ち、HEAD がベース自身のコミットなら、次の起動で同じ会話を開き直す。（検証方法：自動テスト、本物の gwt を使った通し）
+- **AC-071**（2026-12-29）: PM への質問が上限で断られ、別のアカウントで続ける時、gwt が PM を起こす準備で端末を押さえていても、質問は 1 回だけ届き、答えが返る。始まりのフックが遅い PC でも、始まりの言葉の番が始まった後に渡り、答えが 1 つだけ残る。書き込みが途中で失敗した時に、2 回目は送らず、人に知らせる。待つ間に送った次の質問も届く。（検証方法：自動テスト、本物の gwt を使った通し）（FR-077）
+- **AC-072**: 動いている担当を Stop すると、「Resize failed」の知らせが出ない。同じ端末へ打った文は、断った事が分かる。（検証方法：Rust unit）（FR-078）
+- **AC-073**（2026-12-29）: 質問に番号だけで答えた後、打ちかけの文は無いと数える。自分の言葉を打っている間と、選択の無い入力欄に数字を打った時は、打ちかけとする。（検証方法：自動テスト）（FR-079）
+- **AC-074**（2026-12-30）: 「Resuming with another account」と出ている PM に送ると、送れたと返り、言葉が預かられる。（検証方法：自動テスト）（FR-080）
+- **AC-075**（2026-12-30）: Codex が始まりに「このフォルダーを信頼するか」と聞いている間に会話から文を送り、すぐ端末で Enter を押すと、文は「送れなかった」と返り、Enter は質問に届いて Codex が始まる。（検証方法：自動テスト、本物の gwt を使った通し）（FR-081）
+- **AC-076**（2026-12-30）: gwt が PM への知らせを書いている間に会話から送ると、送れたと返り、文は知らせの後に 1 回だけ届く。待つ間に質問が開くと、文も、待つ間に押したキーも質問に入らない。待った文の直後に上限になっても、次のアカウントの会話に渡る。（検証方法：自動テスト）（FR-082）
+- **AC-077**（2026-12-30）: 上限の選択画面が、gwt が文を打った後、または 1 回目の Enter の後に開く。どの項目が先にあっても、gwt の Enter、文、数字は 1 つも届かない。人の Enter は届く。文が入力欄に残っている時の 2 回目の Enter は、今までどおり届く。断られた文が残っていても、次の文だけが届き、その後の送りは止まらない。そこに人が書き足すか貼り付けた時は、消えも送られもせず、人が送るか消した後に、次の文が届く。（検証方法：自動テスト、本物の gwt を使った通し）（FR-083）
+- **AC-078**（2026-12-30）: 上限の選択画面が出た直後に会話から送ると、送れたと返り、文は次のアカウントの会話に 1 回だけ届く。上限にならない選択画面と、ほかに使えるアカウントが無い時は、3 秒以内に断られ、画面には何も書かれない。（検証方法：自動テスト）（FR-084）
+- **AC-079**（2026-12-30）: 人が送った文を Esc で止めて入力欄に戻った後、PM への知らせは打たれず、止めた文も送られない。人が消した後の知らせは届く。戻ったのが gwt の知らせなら、消えて次の知らせだけが届く。入力欄が空か、ツールの提案だけなら、Esc の後も今までどおり届く。（検証方法：自動テスト、本物の Claude Code と Grok Build での手での確かめ）（FR-085）
+- **AC-080**（2026-12-30）: 人が PM の端末で「a」「b」と打ち、Backspace を 2 回か、それより多く押すと、次の見回りが届く。1 字でも残っている間は届かない。gwt の文が残っている入力欄で、人がその終わりを Backspace で消した時は、欠けた文に Enter は押されない。（検証方法：自動テスト、本物の Claude Code での手での確かめ）（FR-086）
+- **AC-081**（2026-12-30）: 2 つのアカウントが両方とも上限の時、2 つ目で質問の本文だけが打たれ、Enter が押されずに終わっても、質問は残り、空いた後に 1 回だけ届く。Enter を押した後に書き込みが失敗した時は、2 回目は届かない。（検証方法：自動テスト、本物の gwt を使った通し）（FR-087）
+- **AC-082**（2026-12-30）: 起動の切り替わりと重なって断られた名前は、頼み直しで付く。断られ続ける時は 4 回で終わり、わけを返す。名前そのものが断られた時は、1 回で返る。（検証方法：自動テスト、本物の gwt を使った通し）（FR-088）
+- **AC-083**（2026-12-30）: 長い知らせが、一部だけ見える形で入力欄に残る。次の質問も見回りも止まらない。知らせが先に 1 回、次の質問がその後に 1 回届く。次も知らせの時は、残った方だけが送られる。人が書き足した時は、何も消えず、何も送られない。書き足した後に Ctrl+C で PM を止めた時も、2 行書いて Ctrl+U を 1 回押した時も、残りの書きかけは送られない。（検証方法：自動テスト、本物の gwt を使った通し）（FR-089）
+- **AC-084**（2026-12-30）: 2 つのアカウントが両方とも上限で、PM が断られた時に、終わる時刻がまだ画面に出ていない。先に空いたアカウントで PM が戻り、待っていた質問に 1 回だけ答える。時刻がどこからも分からない時も、30 分後に戻ろうとする。人の質問を打ってから Enter を押すまでの間に選択画面が開いた時も、その質問は断られずに同じ道で届く。
+- **AC-085**（2026-12-30）: PM が仕事中に、人が文を書いて Ctrl+C を押す。仕事は止まり、書きかけが入力欄に残る。gwt の次の知らせは送られず、書きかけは人の画面に残ったままになる。人が送るか消すと、知らせが届く。
 
 ## 非機能要件
 
@@ -223,6 +291,8 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 ## 依存仕様
 
 - issue-monitor-autonomous-mode（#3200）: global failure policy と Monitor contract。本仕様の INTR failure 伝播と #4783 の Monitor 側契約（FR-4783-R5/R6）が依存する。
+- session-assignment-authority：有効な割当と予約、復元後のセッションの引き継ぎ（FR-008・FR-009）。FR-047 の同居の例外が前提にする。
+- 食い違いの所在（v5 で記録、未解決）：specs/core/execution-gate-removal.md の FR-006・AC-005 は、重複を理由に窓を除去せず、復元できる窓はすべて復元すると定める。FR-047 の「worktree あたり最大 1 Session」とは v4 以前から食い違う。どちらを残すかの裁定は無く、v5 は同居の例外だけを加えた。
 - 参照のみ（原典の Related Artifacts / Owner Classification）: SPEC #1921（exact Agent Session restore）、SPEC #2020（workspace persistence / restore）、SPEC #2077（provider hook lifecycle）、SPEC #2356（Operator telemetry vocabulary / Stop controls。本仕様は #2356 の stopped→done / MISSION clauses を Agent runtime に限って supersede する）、SPEC #2359（Paused Work projection）、SPEC #3038（Agent tab cues。本仕様は DONE tab cue を Agent runtime に限って supersede する）、SPEC #3200（Issue Monitor fail-closed）、Issue #3274（error screen tail）、Issue #3341（provider exit observability / file logging。dependent follow-up であり completion blocker ではない）、SPEC #3431（PM supervision semantics / PM triage policy / PM fallback wording）、Issue #3478（autonomous durable human handoff）、SPEC #3165 / #3200（autonomous permission avoidance と timeout recovery）、SPEC #4249（guarded close operation）。
 - Primary Execution Owner は SPEC #3340 本体、#3756 slice は Issue #3756（#3927 が未完了分を吸収）、Phase 10 完了 slice は Issue #3927、#4131 / #4143 / #4783 / #5495 / #6955 は各 Issue が owner である。Issue #3783 / PR #3787 は generation-fenced detached finalizer（共有基盤）を供給する。
 
@@ -257,3 +327,29 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v2 r1（2026-12-08、#8149）：機能要件 0 行・受け入れ基準 2 行（計 2 行）の文面を、原典（Issue #3340 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典に同じ ID の無い行を原典（Issue #3340 のコメント 5173567134）と照合し、翻訳で句・参照が落ちていた 3 行（AC-028＝AS-26、AC-040＝AS-38、FR-054＝#5495）を原典の全文に差し替えた。原典にあって仕様に無かった 3 件（#4783 AC-R8 の Acceptance を AC-058、#3504 addendum と #3927 の Success criteria の検証項目を NF-009・NF-010）と、#3756 addendum の Out of scope の 1 項目（#3758 / #3752 は独立 owner）を対象外へ、原文のまま追加した。既存 ID の付け替えはない。
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-007。文面は変えていない。
+- v5 r1（2026-12-23、#8144）：段0 の反例 9 の結果（<https://github.com/akiojin/gwt/issues/8144#issuecomment-7980268655>）を受け、FR-047・AC-050 に、PM の有効な割当を持つ同居の席の例外を加え、AC-059 を追加した。1 Session の既定は残した。execution-gate-removal との既存の食い違いは、所在だけを依存仕様の節に記録した。根拠：追補案（<https://github.com/akiojin/gwt/issues/8144#issuecomment-7980410038>、同日承認）。
+- v6 r1（2026-12-25、#3340）：FR-004 の回数を、実際に数えて使うようにした。あわせて、何を 1 回と数えるか（FR-061）と、2 回目に止めた後の扱い（FR-062）を足した。任された範囲での決定であり、後から変えられる。
+- v7 r1（2026-12-25、#3340）：FR-013 と FR-035 を、作れる形に具体化した。終わった担当の会話と出力の読み方と残し方（FR-063、FR-064）、文を書いて続ける時の渡し方と返事（FR-065、FR-066）、受け入れ基準 AC-060〜AC-062 を足した。任された範囲での決定であり、後から変えられる。
+- v8 r1（2026-12-25、#3340）：自動の復元で、未コミットの変更がある場所を、取り込み済みとみなさないようにした（FR-047、AC-049）。gwt 自身が書く記録だけの変更は数えない。HEAD だけで判断すると、まだコミットしていない作業の会話が、次の起動で戻らなくなるためである。任された範囲での決定であり、後から変えられる。
+- v9 r1（2026-12-25、#7007）：意味変更。無くなった窓・タブ・ミニマップの表示を指す部分を、FR-013・FR-014・AC-001 に明記した。元の文面は変えていない。
+- v10 r1（2026-12-25、#7007、オーナー決定）：意味変更。Session の会話を、言葉と、1 つにまとめた作業に分けて渡すようにした（FR-067〜FR-071、AC-063〜AC-065）。画面の形は、直した全体のモックが決まってから agent-windows-tabs-split に書く。件数と量の上限は、任された範囲での決定であり、後から変えられる。
+- v10 r2（2026-12-26、#8149）：意味を変えない明確化。FR-050 の実在に、終了して回収を待つだけの process を数えないことを書いた。PID 1 の回収が遅いコンテナで、閉じた担当の席が空かなかった。
+- v11 r1（2026-12-26、#7007）：Grok Build の Session の会話と作業を読めるようにした（FR-072、AC-066）。
+- v12 r1（2026-12-26、#7007、#3340）：意味変更。終わった担当の端末に打った文の行き先と、途中で落ちた担当の `Restart agent` を FR-073・AC-067 に足した。
+- v13 r1（2026-12-26、#8121）：意味変更。止めてある課題の席を人が開いた時は、自動で閉じないことにした（FR-074、AC-068）。指示を書いて送る前の約 1 分で、席が閉じていた。
+- v13 r2（2026-12-26、#3504）：意味は変えていない。AC-028 に、会話から送る文の扱いを明記した。
+- v14 r1（2026-12-27、#8149）：意味変更。動いている間に担当が作業の途中で正常終了した時の、残し方と続け方を定めた（FR-075）。AC-016 を満たす形を決めた。
+- v14 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、置き換えの印を付けた（AC-006、AC-007、AC-031、AC-050）。元の文面は変えていない。
+- v15 r1（2026-12-27、オーナー決定「Homeでも始める」の続き）：意味変更。gwt が終わった時に作業の途中だった担当へ、続ける文を渡す FR-076、AC-069 と、まだ何もコミットしていない担当を開き直す AC-070 を足した。
+- v16 r1（2026-12-29）：意味変更。上限で待っていた担当にも、gwt が終わった後の起動で続ける文を渡す（FR-076、AC-069）。前は、開き直した会話が何も聞かずに止まり、枠が戻っても誰も続けなかった。起動の時の片付けも、待っている担当の作業は閉じない。前は、起動の約 1 分後に閉じ、続きの作業の記録が断られた。
+- v17 r1（2026-12-29）：意味変更。上限で断られた人の言葉を、次のアカウントの会話に届くまで持つことを定めた（FR-077、AC-071）。前は、PM の新しい会話の始まりの言葉より先に渡すことがあり、答えが残らなかった。端末がほかの書き込みに使われている瞬間に送ると、知らせずに捨ててもいた。
+- v18 r1（2026-12-29、#7007）：意味変更。止めるたびに「Resize failed」の知らせが出ていたのを、出さないようにした（FR-078、AC-072）。閉じている途中の端末の大きさを変えようとして断られていただけで、人にできる事は無かった。
+- v19 r1（2026-12-29）：意味変更。選択に答えた番号を、打ちかけの文と数えないことを定めた（FR-079、AC-073）。質問の答え待ちの間に頼んだ手での移しが、答えた後も動かなかった。PM がアカウントを移る途中に送った言葉を預かることも定めた（FR-080、AC-074）。前は「送れなかった」と返していた。
+- v20 r1（2026-12-30）：意味変更。質問の画面で断った文の後ろで待っていた人のキーを、捨てないことを定めた（FR-081、AC-075）。前は「Queued input was discarded」と出て消え、Codex の始まりの質問が閉じないままになった。gwt が知らせを書いている間に人が送った文を、断らずに待たせることも定めた（FR-082、AC-076）。知らせの直後の約 1 秒は、送っても断られていた。
+- v21 r1（2026-12-30）：意味変更。gwt が自分で選択画面の項目を選ばないことを、不変条件として定めた（FR-083、AC-077）。前は、受け取りを確かめられない時の 2 回目の Enter が、開いたばかりの上限の選択画面に入る事があった。そこには、お金のかかる項目が並ぶ。
+- v22 r1（2026-12-30）：意味変更。人のキーで入力欄に戻った文の後ろに、gwt の文を続けないことを定めた（FR-085、AC-079）。前は、送ってすぐ Esc で止めた文が入力欄に戻り、次の知らせと一緒に送られていた。
+- v23 r1（2026-12-30）：意味変更。上限の選択画面へ人が送った文を、断らずに次のアカウントへ渡すことを定めた（FR-084、AC-078）。前は、gwt が別のアカウントへ移る直前に送った文が「端末で答えて」と断られ、移った後にも残らなかった。
+- v24 r1（2026-12-30）：意味変更。打った文を Backspace で全部消した時に、送っていない文があると数え続けないことを定めた（FR-086、AC-080）。前は、消した後も PM への見回りが止まったままだった。
+- v25 r1（2026-12-30）：意味変更。Enter を押していない文は、届いていないと数えることを定めた（FR-087、AC-081）。前は、2 つ目のアカウントも上限だった時に、打ちかけの質問が失われる事があった。新しい担当の最初の名前付けが、起動の切り替わりと重なって断られた時に、頼み直すことも定めた（FR-088、AC-082）。Enter の前で止まった gwt の知らせが、窓より長くて全部見えない時に、その後の質問と見回りを止め続けないことも定めた（FR-089、AC-083）。
+- v26 r1（2026-12-30）：意味変更。上限がいつ終わるか分からないアカウントも、時刻を覚え直すか、間を空けて必ずもう一度試すことを定めた（FR-090、AC-084）。前は、時刻を読みそこねると、gwt を開き直すまで PM が戻らなかった。
+- v27 r1（2026-12-30）：意味変更。Ctrl+C や Ctrl+U の後も、書きかけが残っていないかを画面で確かめることを定めた（FR-091、AC-085）。前は、仕事を止めた時に残った書きかけが、次の知らせと一緒に送られる事があった。

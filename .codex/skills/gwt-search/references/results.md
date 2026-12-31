@@ -3,7 +3,7 @@
 ```json
 {"ok": true, "query": "...", "results": [
   {"scope": "issues", "title": "#42 Add vector search for Issues", "subtitle": "open", "preview": "enhancement", "distance": 0.08, "target": {"kind": "issue", "number": 42}},
-  {"scope": "specs", "title": "SPEC-1939: Semantic search platform", "subtitle": "open · phase/review", "preview": "...", "distance": 0.09, "target": {"kind": "spec", "spec_id": 1939}},
+  {"scope": "specs", "title": "SPEC-1939: Semantic search platform", "subtitle": "open", "preview": "...", "distance": 0.09, "target": {"kind": "spec", "spec_id": 1939}},
   {"scope": "files", "title": "src/git/issue.rs", "subtitle": "GitHub Issue commands", "preview": "", "distance": 0.12, "target": {"kind": "file", "path": "src/git/issue.rs"}}
 ], "suggestions": []}
 ```
@@ -11,6 +11,11 @@
 - `target` is a kind-tagged locator (`issue`, `spec`, `memory`, `discussion`,
   `board`, `file`, `report`) for follow-up reads with JSON operations such as
   `issue.spec.read`, file paths, or memory headings.
+- A specification kept in the repository has `"target": {"kind": "spec_file",
+  "id": ..., "path": "specs/...", "issue_numbers": [...]}`: read that file, not
+  the Issues it was written from. Found by its words, it has no `distance`
+  and comes last, which says nothing about how well it fits; `kind: "spec"`
+  remains for a SPEC Issue without a file.
 - Reports include `report_id`, `created_at`, `report_type` (`digest` or `qa`),
   `source_kind` (the original report kind), `question`, `body`, and
   `issue_numbers` in their target. The subtitle shows kind, date, and related

@@ -19,13 +19,13 @@
 //! (Issue #8121).
 
 use std::{
-    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::SystemTime,
 };
 
-use gwt_core::{GwtError, Result};
+use gwt_core::{per_key::PerKey, GwtError, Result};
 use serde::{Deserialize, Serialize};
 
 const CACHE_FILE_NAME: &str = "branch-merge-verdicts.json";
@@ -33,12 +33,15 @@ const CACHE_FILE_NAME: &str = "branch-merge-verdicts.json";
 /// the least recently computed are evicted.
 const MAX_ENTRIES: usize = 8192;
 /// Decoded cache files (one per project) kept in memory before the memo resets.
-const MAX_MEMOIZED_FILES: usize = 16;
-/// Base lineages remembered per branch tip (`origin/develop`, `origin/main`, ...).
-const MAX_LINEAGES_PER_BRANCH: usize = 4;
+/// The tests of one process open more projects at once than a person does, and
+/// a reset takes along what another test has not written yet.
+const MAX_MEMOIZED_FILES: usize = if cfg!(test) { 4096 } else { 16 };
+/// Base lineages remembered per branch tip (`origin/develop`, `origin/main`,
+/// ...). A named base has one; the rest is what older versions of gwt left.
+const MAX_LINEAGES_PER_BRANCH: usize = 8;
 /// A base that advanced by more commits than this is recomputed from scratch;
 /// `git cherry` is cheaper than streaming that many patches.
-const MAX_INCREMENTAL_BASE_COMMITS: usize = 2000;
+const MAX_INCREMENTAL_BASE_COMMITS: usize = if cfg!(test) { 12 } else { 2000 };
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CacheFile {
@@ -61,6 +64,9 @@ struct CacheFile {
 struct Verdict {
     /// Tip of the base when this verdict was last brought up to date.
     base_sha: String,
+    /// The branch it is the tip of, such as `origin/develop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
     /// Patch ids of the branch commits not yet found in the base. Empty means
     /// the branch is fully merged.
     unmatched_patch_ids: Vec<String>,
@@ -80,6 +86,8 @@ pub(crate) enum ReadinessReason {
 struct ReadinessVerdict {
     /// Tip of the base this verdict was computed against.
     base_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
     reason: ReadinessReason,
     /// Unix seconds of the computation, for eviction only.
     computed_at: i64,
@@ -88,19 +96,73 @@ struct ReadinessVerdict {
 #[derive(Debug, Serialize, Deserialize)]
 struct NotReadyVerdict {
     base_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
     computed_at: i64,
+}
+
+/// The tip of a base, and its name when the caller has one.
+#[derive(Clone, Copy)]
+pub(crate) struct BaseTip<'a> {
+    pub(crate) sha: &'a str,
+    name: Option<&'a str>,
+}
+
+impl<'a> BaseTip<'a> {
+    pub(crate) fn new(sha: &'a str, name: &'a str) -> Self {
+        let name = name.strip_prefix("refs/remotes/").unwrap_or(name);
+        Self {
+            sha,
+            name: (name != sha).then_some(name),
+        }
+    }
+}
+
+/// A verdict against one tip of a base.
+trait OfBase {
+    fn base(&self) -> (&str, Option<&str>);
+}
+
+macro_rules! of_base {
+    ($($verdict:ty),*) => {$(
+        impl OfBase for $verdict {
+            fn base(&self) -> (&str, Option<&str>) {
+                (&self.base_sha, self.base.as_deref())
+            }
+        }
+    )*};
+}
+of_base!(Verdict, ReadinessVerdict, NotReadyVerdict);
+
+/// Put `verdict` first, in place of the one of an earlier tip of the same base.
+/// Kept beside it, those of a base that moves with every agent start pushed out
+/// the one of a base that seldom moves, and every branch was measured again.
+fn remember<T: OfBase>(verdicts: &mut Vec<T>, verdict: T) {
+    let (sha, name) = verdict.base();
+    verdicts.retain(|known| {
+        let (known_sha, known_name) = known.base();
+        known_sha != sha && (name.is_none() || known_name != name)
+    });
+    verdicts.insert(0, verdict);
+    verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
 }
 
 /// Whether `branch_sha` is fully merged into `base_sha`, consulting and
 /// updating the persistent verdict cache. A cached or advanced lineage answers
 /// before any per-branch `merge-base`: the gained commits of a base advance
 /// include a merge-commit landing's own patches, so it is still detected.
-pub(crate) fn is_merged_cached(repo_path: &Path, branch_sha: &str, base_sha: &str) -> Result<bool> {
-    let mut memo = file_lock()
+pub(crate) fn is_merged_cached(
+    repo_path: &Path,
+    branch_sha: &str,
+    base: BaseTip<'_>,
+) -> Result<bool> {
+    let base_sha = base.sha;
+    let path = cache_path(repo_path);
+    let kept = MEMO.of(&path);
+    let mut kept = kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let path = cache_path(repo_path);
-    let file = memoized(&mut memo, &path);
+    let file = memoized(&mut kept, &path);
     // The memoised file outlives this call, so it is only modified once a
     // verdict exists: a failed computation must not leave an empty entry.
     let known = file
@@ -114,33 +176,48 @@ pub(crate) fn is_merged_cached(repo_path: &Path, branch_sha: &str, base_sha: &st
         return Ok(verdict.unmatched_patch_ids.is_empty());
     }
 
-    // Keep the lineage being advanced: after a release `main` contains the old
-    // `develop` tip, and consuming that lineage for `main` would force a full
-    // `git cherry` on the next `develop` check.
-    let advanced = known
-        .iter()
-        .find(|verdict| {
-            base_is_ancestor_memoized(repo_path, &verdict.base_sha, base_sha).unwrap_or(false)
-        })
-        .cloned();
-    let refreshed = match advanced {
+    let advanced = closest_lineage(repo_path, known, base_sha).cloned();
+    let mut refreshed = match advanced {
         Some(previous) => match advance_verdict(repo_path, previous, base_sha)? {
             Some(verdict) => verdict,
             None => compute_verdict(repo_path, branch_sha, base_sha)?,
         },
         None => compute_verdict(repo_path, branch_sha, base_sha)?,
     };
+    refreshed.base = base.name.map(str::to_string);
     let merged = refreshed.unmatched_patch_ids.is_empty();
     let verdicts = file
         .cache
         .entries
         .entry(branch_sha.to_string())
         .or_default();
-    verdicts.insert(0, refreshed);
-    verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
+    remember(verdicts, refreshed);
     evict(&mut file.cache.entries, |verdict| verdict.computed_at);
     defer_save(&path, file);
     Ok(merged)
+}
+
+/// The verdict that is the least behind `base_sha`. `develop` contains the tip
+/// of `main` too, but what it gained since the last release can be too much to
+/// look through, and then each branch cost a `git cherry`.
+fn closest_lineage<'a>(
+    repo_path: &Path,
+    known: &'a [Verdict],
+    base_sha: &str,
+) -> Option<&'a Verdict> {
+    let within = |earlier: &Verdict, later: &str| {
+        base_is_ancestor_memoized(repo_path, &earlier.base_sha, later).unwrap_or(false)
+    };
+    known
+        .iter()
+        .filter(|verdict| within(verdict, base_sha))
+        .reduce(|closest, verdict| {
+            if within(closest, &verdict.base_sha) {
+                verdict
+            } else {
+                closest
+            }
+        })
 }
 
 /// The persisted cleanup-readiness verdict for the exact `(branch_sha,
@@ -152,11 +229,12 @@ pub(crate) fn cached_readiness(
     branch_sha: &str,
     base_sha: &str,
 ) -> Option<Option<ReadinessReason>> {
-    let mut memo = file_lock()
+    let path = cache_path(repo_path);
+    let kept = MEMO.of(&path);
+    let mut kept = kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let path = cache_path(repo_path);
-    let file = memoized(&mut memo, &path);
+    let file = memoized(&mut kept, &path);
     if let Some(verdict) = file
         .cache
         .readiness
@@ -196,33 +274,146 @@ pub(crate) fn cached_readiness(
         .then_some(None)
 }
 
+/// Whether `branch_sha`, known to differ from an earlier tip of this base,
+/// certainly still differs from its merge base with `base_sha`.
+///
+/// The common ancestors of two commits change only when one of them gains a
+/// commit the other has. So a branch without any commit the base gained has the
+/// merge base it had, and the difference found then is still there. `false`
+/// says only that Git has to be asked.
+pub(crate) fn still_differs(repo_path: &Path, branch_sha: &str, base_sha: &str) -> bool {
+    let known: Vec<String> = {
+        let path = cache_path(repo_path);
+        let kept = MEMO.of(&path);
+        let mut kept = kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = memoized(&mut kept, &path);
+        let verdicts = file.cache.not_ready.get(branch_sha);
+        verdicts
+            .into_iter()
+            .flatten()
+            .map(|verdict| verdict.base_sha.clone())
+            .collect()
+    };
+    known.iter().any(|earlier| {
+        base_is_ancestor_memoized(repo_path, earlier, base_sha).unwrap_or(false)
+            && commits_apart_from_gain(repo_path, earlier, base_sha)
+                .is_some_and(|apart| apart.contains(branch_sha))
+    })
+}
+
+/// Unmerged commits read for one advance of a base before asking per branch.
+const MAX_UNMERGED_COMMITS: usize = 100_000;
+
+type CommitSet = std::sync::Arc<HashSet<String>>;
+type ApartMemo = Mutex<HashMap<(PathBuf, String, String), Option<CommitSet>>>;
+
+/// The commits of local branches, outside `old_base`, that neither are nor
+/// contain a commit `new_base` gained. One process for all branches, once per
+/// advance: what a commit contains never changes. A tip that is not listed,
+/// such as one made later, is unknown.
+fn commits_apart_from_gain(repo_path: &Path, old_base: &str, new_base: &str) -> Option<CommitSet> {
+    static APART: OnceLock<ApartMemo> = OnceLock::new();
+    let key = (
+        repo_path.to_path_buf(),
+        old_base.to_string(),
+        new_base.to_string(),
+    );
+    let memo = APART.get_or_init(Default::default);
+    if let Some(known) = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+    {
+        return known.clone();
+    }
+    // Parents come before the commits that contain them.
+    let output = run_git(
+        repo_path,
+        &[
+            "rev-list",
+            "--topo-order",
+            "--reverse",
+            "--parents",
+            &format!("--max-count={}", MAX_UNMERGED_COMMITS + 1),
+            "--branches",
+            new_base,
+            &format!("^{old_base}"),
+        ],
+    )
+    .ok()?;
+    let apart = (output.lines().count() <= MAX_UNMERGED_COMMITS)
+        .then(|| CommitSet::new(apart_from(&output, new_base)));
+    let mut memo = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if memo.len() >= 8 {
+        memo.clear();
+    }
+    memo.insert(key, apart.clone());
+    apart
+}
+
+/// `listing` holds `<commit> <parents…>` lines, parents first.
+fn apart_from(listing: &str, new_base: &str) -> HashSet<String> {
+    let commits: Vec<(&str, Vec<&str>)> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_whitespace();
+            Some((ids.next()?, ids.collect()))
+        })
+        .collect();
+    let mut gained = HashSet::from([new_base]);
+    for (commit, parents) in commits.iter().rev() {
+        if gained.contains(commit) {
+            gained.extend(parents);
+        }
+    }
+    let mut apart = HashSet::new();
+    let mut touched = gained;
+    // A parent outside the listing is part of the old base, not of the gain.
+    let listed: HashSet<&str> = commits.iter().map(|(commit, _)| *commit).collect();
+    touched.retain(|commit| listed.contains(commit));
+    for (commit, parents) in &commits {
+        if touched.contains(commit) || parents.iter().any(|parent| touched.contains(parent)) {
+            touched.insert(commit);
+        } else {
+            apart.insert((*commit).to_string());
+        }
+    }
+    apart
+}
+
 /// Persist a completed cleanup-readiness verdict for `(branch_sha, base_sha)`.
 pub(crate) fn store_readiness(
     repo_path: &Path,
     branch_sha: &str,
-    base_sha: &str,
+    base: BaseTip<'_>,
     reason: Option<ReadinessReason>,
 ) {
-    let mut memo = file_lock()
+    let base_sha = base.sha.to_string();
+    let name = base.name.map(str::to_string);
+    let path = cache_path(repo_path);
+    let kept = MEMO.of(&path);
+    let mut kept = kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let path = cache_path(repo_path);
-    let file = memoized(&mut memo, &path);
+    let file = memoized(&mut kept, &path);
     let Some(reason) = reason else {
         let verdicts = file
             .cache
             .not_ready
             .entry(branch_sha.to_string())
             .or_default();
-        verdicts.retain(|verdict| verdict.base_sha != base_sha);
-        verdicts.insert(
-            0,
+        remember(
+            verdicts,
             NotReadyVerdict {
-                base_sha: base_sha.to_string(),
+                base_sha,
+                base: name,
                 computed_at: now_secs(),
             },
         );
-        verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
         evict(&mut file.cache.not_ready, |verdict| verdict.computed_at);
         defer_save(&path, file);
         return;
@@ -232,16 +423,15 @@ pub(crate) fn store_readiness(
         .readiness
         .entry(branch_sha.to_string())
         .or_default();
-    verdicts.retain(|verdict| verdict.base_sha != base_sha);
-    verdicts.insert(
-        0,
+    remember(
+        verdicts,
         ReadinessVerdict {
-            base_sha: base_sha.to_string(),
+            base_sha,
+            base: name,
             reason,
             computed_at: now_secs(),
         },
     );
-    verdicts.truncate(MAX_LINEAGES_PER_BRANCH);
     evict(&mut file.cache.readiness, |verdict| verdict.computed_at);
     defer_save(&path, file);
 }
@@ -261,6 +451,7 @@ fn advance_verdict(repo_path: &Path, previous: Verdict, base_sha: &str) -> Resul
         .collect();
     Ok(Some(Verdict {
         base_sha: base_sha.to_string(),
+        base: None,
         unmatched_patch_ids,
         computed_at: now_secs(),
     }))
@@ -351,6 +542,7 @@ fn compute_verdict(repo_path: &Path, branch_sha: &str, base_sha: &str) -> Result
     if is_ancestor(repo_path, branch_sha, base_sha)? {
         return Ok(Verdict {
             base_sha: base_sha.to_string(),
+            base: None,
             unmatched_patch_ids: Vec::new(),
             computed_at: now_secs(),
         });
@@ -367,6 +559,7 @@ fn compute_verdict(repo_path: &Path, branch_sha: &str, base_sha: &str) -> Result
     };
     Ok(Verdict {
         base_sha: base_sha.to_string(),
+        base: None,
         unmatched_patch_ids,
         computed_at: now_secs(),
     })
@@ -498,14 +691,9 @@ struct MemoizedFile {
     pending_stores: u32,
 }
 
-/// Decoded cache files by path. Lives inside [`file_lock`], so the lock that
-/// serialises file access also guards the memo.
-type CacheMemo = HashMap<PathBuf, MemoizedFile>;
-
-fn file_lock() -> &'static Mutex<CacheMemo> {
-    static LOCK: OnceLock<Mutex<CacheMemo>> = OnceLock::new();
-    LOCK.get_or_init(Default::default)
-}
+/// Decoded cache files by path. The lock of a file serialises the access to it
+/// and is held while Git computes a verdict, so it is one for each repository.
+static MEMO: PerKey<PathBuf, Option<MemoizedFile>> = PerKey::new(MAX_MEMOIZED_FILES);
 
 fn file_stamp(path: &Path) -> FileStamp {
     let metadata = std::fs::metadata(path).ok()?;
@@ -515,36 +703,25 @@ fn file_stamp(path: &Path) -> FileStamp {
 /// The decoded cache for `path` (Issue #8121). The file is read and decoded
 /// again only when its stamp differs from the one recorded at the last load or
 /// save, which is how a write by another process is noticed.
-fn memoized<'memo>(memo: &'memo mut CacheMemo, path: &Path) -> &'memo mut MemoizedFile {
+fn memoized<'memo>(kept: &'memo mut Option<MemoizedFile>, path: &Path) -> &'memo mut MemoizedFile {
     // Stamp before reading: a write racing the read is then seen as a change
     // on the next call instead of being missed.
     let stamp = file_stamp(path);
-    if memo.len() >= MAX_MEMOIZED_FILES && !memo.contains_key(path) {
-        memo.clear();
+    // A stamp change while this process holds unflushed verdicts is this
+    // process racing another writer; keep the dirty copy rather than silently
+    // dropping verdicts computed in this process.
+    if kept
+        .as_ref()
+        .is_some_and(|file| file.stamp != stamp && !file.dirty)
+    {
+        *kept = None;
     }
-    match memo.entry(path.to_path_buf()) {
-        Entry::Occupied(entry) => {
-            let file = entry.into_mut();
-            // A stamp change while this process holds unflushed verdicts is
-            // this process racing another writer; keep the dirty copy rather
-            // than silently dropping verdicts computed in this process.
-            if file.stamp != stamp && !file.dirty {
-                *file = MemoizedFile {
-                    stamp,
-                    cache: load(path),
-                    dirty: false,
-                    pending_stores: 0,
-                };
-            }
-            file
-        }
-        Entry::Vacant(entry) => entry.insert(MemoizedFile {
-            stamp,
-            cache: load(path),
-            dirty: false,
-            pending_stores: 0,
-        }),
-    }
+    kept.get_or_insert_with(|| MemoizedFile {
+        stamp,
+        cache: load(path),
+        dirty: false,
+        pending_stores: 0,
+    })
 }
 
 /// Write the memoised cache and record the resulting stamp, so the next call
@@ -570,14 +747,13 @@ fn defer_save(path: &Path, file: &mut MemoizedFile) {
 
 /// Write any verdicts stored since the last flush for `repo_path`.
 pub(crate) fn flush(repo_path: &Path) {
-    let mut memo = file_lock()
+    let path = cache_path(repo_path);
+    let kept = MEMO.of(&path);
+    let mut kept = kept
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let path = cache_path(repo_path);
-    if let Some(file) = memo.get_mut(&path) {
-        if file.dirty {
-            save_memoized(&path, file);
-        }
+    if let Some(file) = kept.as_mut().filter(|file| file.dirty) {
+        save_memoized(&path, file);
     }
 }
 
@@ -633,10 +809,18 @@ fn now_secs() -> i64 {
 
 #[cfg(test)]
 pub(crate) fn forget_memoized_file(repo_path: &Path) {
-    file_lock()
+    *MEMO
+        .of(&cache_path(repo_path))
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&cache_path(repo_path));
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+/// Run `work` while a verdict of `repo_path` is being computed.
+#[cfg(test)]
+pub(crate) fn while_held(repo_path: &Path, work: impl FnOnce()) {
+    let kept = MEMO.of(&cache_path(repo_path));
+    let _held = kept.lock().unwrap();
+    work();
 }
 
 /// What the cache file holds once the scan-end [`flush`] has run.

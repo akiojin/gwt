@@ -1,10 +1,11 @@
-// Issue #5017: real headed Chromium, checkout binaries, fixture-only installers.
+// Issue #5017: real Chromium, checkout binaries, fixture-only installers.
 // Usage: node crates/gwt/playwright/verify-issue-5017.mjs [--skip-build] [Playwright arguments]
 import { spawn } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { linkSharedRuntime, unlinkSharedRuntime } from "./tests/_helpers/shared-runtime-link.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const windows = process.platform === "win32";
@@ -76,6 +77,8 @@ async function cleanup() {
       try { await stop(record); } catch (error) { failures.push(String(error)); }
     }
     for (const backend of backends) {
+      // The home stays under target/ as evidence; its link must not (#8687).
+      try { await unlinkSharedRuntime(backend.home); } catch (error) { failures.push(String(error)); }
       // PTYs own separate process groups. Only this fixture's recorded provider
       // PIDs, still carrying its unique executable path, may need final cleanup.
       const launches = (await readFile(join(backend.home, "provider-argv.jsonl"), "utf8").catch(() => ""))
@@ -122,8 +125,8 @@ const fs = require('node:fs'), path = require('node:path'), readline = require('
 const bin = __dirname, home = path.dirname(bin), command = path.basename(process.argv[1]).replace(/\.cjs$/, '');
 const args = process.argv.slice(2), statePath = path.join(home, 'agent-versions.json');
 const versions = () => JSON.parse(fs.readFileSync(statePath, 'utf8'));
-const packages = {'@openai/codex':'codex','@xai-official/grok':'grok','opencode-ai':'opencode','openclaw':'openclaw'};
-const latest = {codex:'1.0.0',grok:'2.0.0',agy:'1.3.5',opencode:'1.0.0',openclaw:'1.0.0'};
+const packages = {'@openai/codex':'codex','@xai-official/grok':'grok'};
+const latest = {codex:'1.0.0',grok:'2.0.0',agy:'1.3.5'};
 const log = (name, value) => fs.appendFileSync(path.join(home, name), JSON.stringify(value) + '\n');
 const refuse = () => { log('rejected-operations.jsonl', {command,args}); console.error('Unsupported fixture operation: ' + command + ' ' + args.join(' ')); process.exit(64); };
 if (command === 'npm') {
@@ -136,12 +139,12 @@ if (command === 'npm') {
       fs.writeFileSync(marker, 'started');
       console.error('Fixture Codex metadata unavailable'); process.exit(8);
     }
-    if (id === 'openclaw') {
+    if (id === 'grok') {
       // A sequential catalog cannot reach Codex while this query is waiting.
       const deadline = Date.now() + 10_000;
       while (!fs.existsSync(marker)) {
         if (Date.now() >= deadline) {
-          console.error('Codex metadata did not start while OpenClaw was waiting'); process.exit(9);
+          console.error('Codex metadata did not start while Grok Build was waiting'); process.exit(9);
         }
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
       }
@@ -154,10 +157,6 @@ if (command === 'npm') {
     if (!entry) refuse();
     const [pkg, id] = entry, selected = args[2].slice(pkg.length).replace(/^@/, '');
     if (selected && selected !== 'latest' && selected !== latest[id]) refuse();
-    if (id === 'opencode' && !fs.existsSync(path.join(home, 'opencode-first-attempt'))) {
-      fs.writeFileSync(path.join(home, 'opencode-first-attempt'), 'failed');
-      console.error('Permission denied writing fixture prefix. Fix npm global prefix permissions and retry.'); process.exit(7);
-    }
     const state = versions(); state[id] = latest[id]; fs.writeFileSync(statePath, JSON.stringify(state));
     if (process.platform === 'win32') {
       fs.writeFileSync(path.join(bin, id + '.cjs'), 'require("./fixture.cjs");\n');
@@ -254,24 +253,23 @@ try {
       SHELL: windows ? join(process.env.SystemRoot, "System32/cmd.exe") : "/bin/bash",
       GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GWT_HOOK_BIN: hookBin,
       GWT_TEST_GH: join(bin, windows ? "gh.cmd" : "gh"), GWT_DISABLE_BACKGROUND_INDEX: "1", GWT_PROJECT_ROOT: project });
-    const runtime = join((windows ? process.env.USERPROFILE : process.env.HOME) || homedir(), ".gwt/runtime");
-    if (await exists(runtime)) await symlink(runtime, join(home, ".gwt/runtime"), windows ? "junction" : "dir");
+    await linkSharedRuntime((windows ? process.env.USERPROFILE : process.env.HOME) || homedir(), home);
     await writeFile(join(bin, "fixture.cjs"), fixtureSource);
     // Mask every supported provider, including the intentionally missing CLI:
     // macOS path_helper may append real host tools even to an isolated PATH.
-    for (const command of ["claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh", "npm", "npx", "bunx", "curl"]) {
+    for (const command of ["claude", "codex", "grok", "agy", "muse", "gh", "npm", "npx", "bunx", "curl"]) {
       if (windows) {
         // The restricted PATH contains no host providers. Missing CLIs stay absent
         // until the fixture installer writes their native npm shim.
-        if (["opencode", "openclaw"].includes(command)) continue;
+        if (command === "muse") continue;
         await writeFile(join(bin, `${command}.cjs`), 'require("./fixture.cjs");\n');
         await writeFile(join(bin, `${command}.cmd`),
           `@echo off\r\nset "dp0=%~dp0"\r\n"${process.execPath}" "%dp0%\\${command}.cjs" %*\r\n`);
-      } else await writeFile(join(bin, command), ["opencode", "openclaw"].includes(command)
+      } else await writeFile(join(bin, command), command === "muse"
         ? `#!${home}/nonexistent-interpreter\n`
         : `#!${process.execPath}\nrequire("./fixture.cjs");\n`, { mode: 0o755 });
     }
-    await writeFile(join(home, "agent-versions.json"), JSON.stringify({ claude: "2.1.0", codex: null, grok: "1.0.0", agy: "1.0.0", opencode: null, openclaw: null, hermes: "1.0.0", gh: "1.0.0" }));
+    await writeFile(join(home, "agent-versions.json"), JSON.stringify({ claude: "2.1.0", codex: null, grok: "1.0.0", agy: "1.0.0", muse: null, gh: "1.0.0" }));
     await writeFile(join(home, "provider-argv.jsonl"), "");
     await writeFile(join(home, "npm-argv.jsonl"), "");
     await writeFile(join(home, ".gwt/config.toml"), `[profiles]\nactive = "Host"\n[[profiles.profiles]]\nname = "Host"\ndescription = "Isolated supported-agent fixture"\n[profiles.profiles.env_vars]\nPATH = ${JSON.stringify(fixturePath)}\n`);
@@ -335,9 +333,8 @@ try {
   await writeFile(join(evidence, "isolated-backends.json"), JSON.stringify({ checkout: root, gwt, gwtd, hook_bin: hookBin, backends: metadata }, null, 2));
   // Keep the runner's real HOME/browser cache and canonical measured reporter.
   const testEnv = { ...process.env, GWT_L3_BACKENDS: JSON.stringify(metadata), GWT_L3_AGENT_FIXTURES: "1",
-    GWT_L3_MISSING_AGENT: "opencode", GWT_L3_SCREENSHOT_DIR: evidence, GWT_PLAYWRIGHT_CHECKOUT_ROOT: root };
+    GWT_L3_MISSING_AGENT: "muse", GWT_L3_SCREENSHOT_DIR: evidence, GWT_PLAYWRIGHT_CHECKOUT_ROOT: root };
   const arguments_ = ["settings-supported-agents-live.spec.ts", "--workers=1", "--retries=0", "--trace=on", "--output", join(evidence, "playwright"), ...playwrightArgs];
-  if (!arguments_.includes("--headed")) arguments_.push("--headed");
   if (windows) {
     const version = (await readFile(join(root, "scripts/playwright-version.txt"), "utf8")).trim();
     const deps = process.env.GWT_PLAYWRIGHT_DEPS_DIR || join(tmpdir(), `gwt-playwright-${version}`);

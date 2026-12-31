@@ -164,7 +164,74 @@ fn the_frontend_job_runs_the_embedded_e2e_suite() {
     );
 }
 
-/// Issue #5170: the two themes overlap, each in its own container. Each
+/// A skipped browser test looks like one that passed. The suite fails for a
+/// skip that `elsewhere.json` does not name, and what needs the real gwt runs
+/// in a job that `Test (Rust)` requires.
+#[test]
+fn what_the_browser_suite_skips_is_named_and_runs_with_the_real_gwt() {
+    assert!(frontend_step(HEADED_WEBVIEW_STEP)
+        .contains("headed_e2e_reporter.cjs,/workspace/crates/gwt/playwright/skips-reporter.cjs"));
+    let workflow: serde_yaml::Value = serde_yaml::from_str(
+        &std::fs::read_to_string(repo_root().join(".github/workflows/test.yml")).unwrap(),
+    )
+    .unwrap();
+    let jobs = &workflow["jobs"];
+    let live = &jobs["test-linux-live-gwt"];
+    assert_eq!(live["if"], jobs["test-linux-live"]["if"]);
+    assert!(live["continue-on-error"].is_null());
+    let halves = live["strategy"]["matrix"]["half"].as_sequence().unwrap();
+    let step = live["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("scripts/run-live-visual-tests.mjs"))
+        })
+        .expect("the job runs what elsewhere.json names under live");
+    assert!(step["if"].is_null() && step["continue-on-error"].is_null());
+    assert!(step["run"].as_str().unwrap().contains(&format!(
+        "--shard=${{{{ matrix.half }}}}/{} -- --headed",
+        halves.len()
+    )));
+    // What the list says another check runs, that check does choose.
+    let list: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join("crates/gwt/playwright/elsewhere.json")).unwrap(),
+    )
+    .unwrap();
+    for row in list["otherChecks"].as_array().unwrap() {
+        let name = row["check"].as_str().unwrap();
+        let step = name.strip_prefix("test.yml: ").unwrap();
+        let run = jobs
+            .as_mapping()
+            .unwrap()
+            .values()
+            .filter_map(|job| job["steps"].as_sequence())
+            .flatten()
+            .find(|candidate| candidate["name"] == step)
+            .unwrap_or_else(|| panic!("no step {name}"))["run"]
+            .as_str()
+            .unwrap();
+        assert!(run.contains(row["file"].as_str().unwrap()), "{name}");
+        let chosen = run.split("--grep '").nth(1).unwrap();
+        let chosen = chosen.split('\'').next().unwrap().trim_end_matches('$');
+        let test = row["test"].as_str().unwrap().replace(" › ", " ");
+        assert!(test.contains(chosen), "{name} does not choose {test}");
+    }
+    let gate = &jobs["test-rust-required"];
+    assert!(gate["needs"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .any(|need| need == "test-linux-live-gwt"));
+    assert!(gate["steps"][0]["run"]
+        .as_str()
+        .unwrap()
+        .contains("test \"$LIVE_GWT_RESULT\" = success"));
+}
+
+/// Issue #5170: the two runs overlap, each in its own container. Each
 /// container starts its own Xvfb, so a single worker still owns its display.
 #[test]
 fn the_embedded_e2e_themes_overlap_on_separate_displays() {
@@ -172,15 +239,21 @@ fn the_embedded_e2e_themes_overlap_on_separate_displays() {
     assert_eq!(
         step.matches("docker run --rm").count(),
         1,
-        "one container definition must serve both themes:\n{step}"
+        "one container definition must serve every run:\n{step}"
     );
     for required in [
-        "for theme in dark light; do",
-        "--project=\"chromium-$theme\" --workers=1 --retries=0 --headed",
-        "GWT_HEADED_E2E_REPORT=\"/workspace/$evidence/report-$theme.json\"",
-        "--output=\"/workspace/$evidence/browser/$theme\"",
-        // Both themes finish before either result fails the step, so the
-        // surviving theme's evidence is retained.
+        // pr-ci-throughput FR-026: a develop pull request runs every case
+        // once, in two halves, and the colours of the light theme beside
+        // them; every other run covers both themes.
+        "'dark:1/2 dark:2/2 light:1/1:usable-by-everyone.spec.ts' || 'dark:1/1 light:1/1'",
+        "for run in $BROWSER_RUNS; do",
+        "IFS=: read -r theme shard spec <<<\"$run\"",
+        "run-visual-tests.sh ${spec:+\"$spec\"} \\",
+        "--project=\"chromium-$theme\" --shard=\"$shard\" --workers=1 --retries=0 --headed",
+        "GWT_HEADED_E2E_REPORT=\"/workspace/$evidence/report-$name.json\"",
+        "--output=\"/workspace/$evidence/browser/$name\"",
+        // Both runs finish before either result fails the step, so the
+        // surviving run's evidence is retained.
         "for pid in \"${pids[@]}\"; do wait \"$pid\" || failed=1; done",
         "test \"$failed\" -eq 0",
     ] {
@@ -190,6 +263,17 @@ fn the_embedded_e2e_themes_overlap_on_separate_displays() {
     let join = step.find("wait \"$pid\"").unwrap();
     let verdict = step.find("a.equal(r.status, \"passed\")").unwrap();
     assert!(launch < join && join < verdict);
+    // The run that only measures colours must measure them: the named spec
+    // compares every text it finds with its ground, in the theme of the run.
+    let spec = std::fs::read_to_string(
+        repo_root().join("crates/gwt/playwright/tests/usable-by-everyone.spec.ts"),
+    )
+    .expect("the colours are measured by this spec");
+    let rules =
+        std::fs::read_to_string(repo_root().join("crates/gwt/playwright/tests/_helpers/usable.ts"))
+            .expect("the rules the spec asks about");
+    assert!(spec.contains("await problemsOf(page)"));
+    assert!(rules.contains("ratio < (large ? 3 : 4.5)"));
     // The artifact keeps the combined report the visual review reads.
     assert!(step.contains("/report.json`, JSON.stringify(total)"));
 }
@@ -399,7 +483,8 @@ mod installer {
             "a hanging install must fail, not hang:\n{log}"
         );
         assert!(
-            elapsed.as_secs() < 60,
+            // test-hygiene: allow-wall-clock-deadline Far above the two attempts of two seconds, far below the 600-second fake install.
+            elapsed.as_secs() < 100,
             "the installer must stop a hanging attempt on its own budget, \
              took {elapsed:?}:\n{log}"
         );
@@ -541,7 +626,8 @@ exit 1
             "a lock that never clears must fail:\n{log}"
         );
         assert!(
-            elapsed.as_secs() < 30,
+            // test-hygiene: allow-wall-clock-deadline Far above the two seconds the script is told to wait, far below its default of 180.
+            elapsed.as_secs() < 100,
             "the wait must stop on its own budget, took {elapsed:?}:\n{log}"
         );
         assert!(

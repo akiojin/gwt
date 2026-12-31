@@ -51,7 +51,7 @@
      the current repository root so the user lands in the actual app instead
      of the Open Project picker.
    - Resolve `CHECK_REPO_HASH` from the `project_store.hash` returned by the
-     checkout `gwtd` JSON operation `issue.monitor.status` run in `REPO_ROOT`;
+     checkout `gwtd` JSON operation `scheduler.status` run in `REPO_ROOT`;
      do not substitute a hash of the worktree path. Before launching, seed
      the isolated project's preferences as follows. An isolated instance must
      not become a second resident PM or launch implementation agents.

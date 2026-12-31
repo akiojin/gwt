@@ -613,13 +613,18 @@ mod tests {
 
     use super::*;
 
-    /// SPEC #4740: the prefs budget the daemon's startup lease runs under,
-    /// named as `cli::daemon::server` registers it.
-    const DAEMON_STARTUP_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+    /// SPEC #4740: the budgets the daemon's startup lease and its first prefs
+    /// transactions run under, named as `cli::daemon::server` registers them.
+    const DAEMON_STARTUP_BUDGETS: [gwt_core::deadline_budget::DeadlineBudget; 2] = [
         gwt_core::deadline_budget::DeadlineBudget::new(
             "ISSUE_MONITOR_PREFS",
             std::time::Duration::from_millis(250),
-        );
+        ),
+        gwt_core::deadline_budget::DeadlineBudget::new(
+            "ISSUE_MONITOR_STARTUP_ATTEMPT",
+            std::time::Duration::from_secs(5),
+        ),
+    ];
 
     /// SPEC #4740: a multi-thread runtime whose worker and blocking-pool
     /// threads pin the daemon's startup budget to the hang guard. These tests
@@ -634,9 +639,11 @@ mod tests {
             .enable_all()
             .on_thread_start(|| {
                 // The thread belongs to this runtime and exits with it.
-                std::mem::forget(gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
-                    &DAEMON_STARTUP_BUDGET,
-                ));
+                std::mem::forget(
+                    DAEMON_STARTUP_BUDGETS
+                        .each_ref()
+                        .map(gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard),
+                );
             })
             .build()
             .expect("tokio runtime")
@@ -751,10 +758,10 @@ mod tests {
         let prefs = fixture
             .gwt_home
             .join("projects/repo-1/project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&prefs, &crate::IssueMonitorPrefs::default()).unwrap();
-        crate::persist_issue_monitor_authority_fence(
+        crate::save_scheduler_prefs(&prefs, &crate::SchedulerPrefs::default()).unwrap();
+        crate::persist_scheduler_authority_fence(
             &prefs,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
         )
         .unwrap();
         assert_eq!(
@@ -776,8 +783,8 @@ mod tests {
         let prefs = fixture
             .gwt_home
             .join("projects/repo-1/project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&prefs, &crate::IssueMonitorPrefs::default()).unwrap();
-        crate::persist_legacy_issue_monitor_shutdown_revoke_fence(&prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs, &crate::SchedulerPrefs::default()).unwrap();
+        crate::persist_legacy_scheduler_shutdown_revoke_fence(&prefs).unwrap();
         assert!(
             matches!(
                 crate::daemon_publisher::resolve_project_daemon_bootstrap(
@@ -791,7 +798,7 @@ mod tests {
             ),
             "startup remains eligible for existing lease-guarded recovery"
         );
-        let fence_path = crate::issue_monitor_authority_fence_path(&prefs);
+        let fence_path = crate::scheduler_authority_fence_path(&prefs);
         for malformed in [false, true] {
             if malformed {
                 fs::write(&fence_path, b"not-json").unwrap();

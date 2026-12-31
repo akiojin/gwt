@@ -5,7 +5,8 @@ use gwt_core::feedback::auto_report::{
     OwnedCleanupObservation, OwnedExitObservation, SafeAutoReport,
 };
 use gwt_core::feedback::{
-    requires_approval, FeedbackContext, FeedbackInput, FeedbackKind, FeedbackState, FeedbackStore,
+    requires_approval, FeedbackAuthor, FeedbackContext, FeedbackInput, FeedbackKind,
+    FeedbackRecord, FeedbackState, FeedbackStore, StoredFeedback,
 };
 use gwt_core::timestamp::UtcTimestamp;
 use time::Duration;
@@ -665,6 +666,50 @@ fn public_snapshot_masks_private_content_without_changing_the_local_report() {
 }
 
 #[test]
+fn public_snapshot_masks_bare_provider_keys_mail_addresses_and_named_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FeedbackStore::new(dir.path().join("feedback"));
+    // Assembled at runtime so no credential-shaped literal is committed.
+    let body = "0aB1".repeat(10);
+    let anthropic = format!("sk-ant-api03-{body}");
+    let google = format!("AIza{body}");
+    let mut report = input();
+    report.title = format!("login failed for someone.private@mail.example.com with {anthropic}");
+    report.operation = format!("workspace.update {google}");
+    report.refusal = format!(
+        "HTTP 401: invalid key {anthropic}\r\npassword: named-secret-1\r\n{{\"api_key\": \"named-secret-2\"}}\r\n-----BEGIN {0}-----\r\npem-body-line\r\n-----END {0}-----\r\nafter",
+        "PRIVATE KEY"
+    );
+    report.reproduction = "react@18.2.0 as first+tag@sub.example.co.jp".into();
+    let (record, _) = store
+        .submit(report.clone(), context(dir.path()), UtcTimestamp::now())
+        .unwrap();
+    let public = record.public_snapshot();
+    let rendered = format!("{}\n{}", public.input.title, public.render_issue());
+    for hidden in [
+        body.as_str(),
+        "someone.private",
+        "mail.example.com",
+        "first+tag",
+        "example.co.jp",
+        "named-secret-1",
+        "named-secret-2",
+        "pem-body-line",
+    ] {
+        assert!(!rendered.contains(hidden), "public report kept {hidden}");
+    }
+    assert!(public.input.refusal.starts_with("HTTP 401: invalid key "));
+    assert!(public.input.refusal.ends_with("\r\nafter"));
+    assert_eq!(
+        public.input.refusal.matches("\r\n").count(),
+        report.refusal.matches("\r\n").count()
+    );
+    assert!(rendered.contains("react@18.2.0"));
+    assert!(public.removed.contains(&"mail addresses"));
+    assert!(public.removed.contains(&"credentials"));
+}
+
+#[test]
 fn public_snapshot_keeps_safe_refusal_bytes_without_truncation() {
     let dir = tempfile::tempdir().unwrap();
     let store = FeedbackStore::new(dir.path().join("feedback"));
@@ -945,4 +990,134 @@ fn repeated_problem_with_new_evidence_retains_both_reports() {
         assert_eq!(repeat.id, additional.id);
     }
     assert_eq!(store.read(&first.id).unwrap().input, original);
+}
+
+fn written(root: &Path, text: &str, refusal: &str) -> FeedbackRecord {
+    FeedbackRecord::written_by_user(
+        uuid::Uuid::new_v4().to_string(),
+        FeedbackInput {
+            title: String::new(),
+            kind: FeedbackKind::Bug,
+            operation: "gui.bug_report".into(),
+            refusal: refusal.into(),
+            reproduction: text.into(),
+            workaround: None,
+            body: String::new(),
+            error_record_id: None,
+            labels: vec![],
+        },
+        FeedbackContext {
+            project_root: root.to_path_buf(),
+            project_hash: "source".into(),
+            gwt_version: "9.0.0".into(),
+            gwtd_version: "9.0.0".into(),
+            os: "macos-aarch64".into(),
+            active_agents: 3,
+        },
+        UtcTimestamp::now(),
+    )
+}
+
+// SPEC bug-report-sheet AC-3: the title is cut from the masked line, so a
+// secret that crosses the cut never survives as an unrecognizable fragment.
+#[test]
+fn a_written_report_titles_itself_from_the_masked_first_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let padding = "word ".repeat(18);
+    let text = format!("\n## {padding}ghp_{}\nsecond line", "a1B2".repeat(10));
+    let record = written(dir.path(), &text, "");
+    assert_eq!(record.author, FeedbackAuthor::User);
+    assert!(
+        !record.input.title.contains("ghp_"),
+        "{}",
+        record.input.title
+    );
+    assert!(record.input.title.starts_with("word word"));
+    assert!(record.input.title.chars().count() <= 100);
+    assert!(!record.input.title.contains('['), "{}", record.input.title);
+    let public = record.public_snapshot();
+    assert_eq!(public.input.title, record.input.title);
+    assert!(public.removed.contains(&"credentials"));
+    assert!(!public.render_issue().contains("ghp_"));
+    assert_eq!(
+        written(dir.path(), "---\n***", "").input.title,
+        "Bug report"
+    );
+}
+
+#[test]
+fn a_written_report_publishes_the_text_the_error_and_the_environment_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = written(
+        dir.path(),
+        "The list stays empty.\n```\nkept\n```",
+        "openpty failed",
+    );
+    let public = record.public_snapshot();
+    let body = public.render_issue();
+    assert!(body.starts_with(&record.marker()));
+    assert!(
+        body.contains("## What happened\n\n````text\nThe list stays empty.\n```\nkept\n```\n````")
+    );
+    assert!(body.contains("## Error recorded by gwt\n\n```text\nopenpty failed\n```"));
+    assert!(body.contains("\"gwt_version\": \"9.0.0\""));
+    assert!(body.contains("\"os\": \"macos-aarch64\""));
+    assert!(!body.contains("active_agents") && !body.contains("source"));
+    assert!(!written(dir.path(), "Only text", " ")
+        .render_issue()
+        .contains("Error recorded"));
+    assert!(!public.may_be_unreadable());
+    assert_eq!(public.digest(), record.public_snapshot().digest());
+    let mut changed = record.clone();
+    changed.input.refusal.push('.');
+    assert_ne!(public.digest(), changed.public_snapshot().digest());
+    let hidden = written(
+        dir.path(),
+        &format!("a {}/secret.txt", dir.path().display()),
+        "",
+    );
+    assert!(hidden.public_snapshot().may_be_unreadable());
+}
+
+#[test]
+fn reviewed_receipts_are_stored_once_and_listed_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FeedbackStore::new(dir.path().join("feedback"));
+    assert!(store.list(10).unwrap().is_empty());
+    let mut first = written(dir.path(), "First", "");
+    first.created_at = UtcTimestamp::now() - Duration::hours(2);
+    let second = written(dir.path(), "Second", "");
+    assert!(store.submit_reviewed(first.clone()).unwrap().1);
+    assert!(store.submit_reviewed(second.clone()).unwrap().1);
+    let mut again = second.clone();
+    again.input.reproduction = "Changed later".into();
+    let (stored, fresh) = store.submit_reviewed(again).unwrap();
+    assert!(!fresh);
+    assert_eq!(stored, second);
+    let (auto, _) = store
+        .submit_auto(
+            SafeAutoReport::current(KnownOperation::Search),
+            UtcTimestamp::now() - Duration::hours(1),
+        )
+        .unwrap();
+    fs::write(dir.path().join("feedback/damaged.json"), b"{").unwrap();
+    let ids = |limit| -> Vec<String> {
+        store
+            .list(limit)
+            .unwrap()
+            .into_iter()
+            .map(|entry| match entry {
+                StoredFeedback::Manual(record) => record.id,
+                StoredFeedback::Auto(record) => record.snapshot.id(),
+            })
+            .collect()
+    };
+    assert_eq!(
+        ids(10),
+        vec![second.id.clone(), auto.snapshot.id(), first.id.clone()]
+    );
+    assert_eq!(ids(1), vec![second.id]);
+    // An agent's receipt keeps the format older versions read.
+    let raw = fs::read_to_string(store.path(&first.id).unwrap()).unwrap();
+    assert!(raw.contains("\"author\": \"user\""));
 }

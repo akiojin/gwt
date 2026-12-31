@@ -187,7 +187,7 @@ test("focusable selector excludes [disabled] and [aria-disabled=\"true\"]", asyn
   const { fileURLToPath } = await import("node:url");
   const { dirname, resolve } = await import("node:path");
   const here = dirname(fileURLToPath(import.meta.url));
-  const src = readFileSync(resolve(here, "../focus-trap.js"), "utf8");
+  const src = readFileSync(resolve(here, "../../web-react/src/hosts/createFocusTrap.js"), "utf8");
 
   // Each focusable role must exclude the disabled state — the trap should
   // skip programmatically-disabled buttons (e.g. wizard Migrate when

@@ -1,0 +1,151 @@
+/* The phone's page. Colors and spaces come from the PC screen's tokens. */
+:root {
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--color-canvas); -webkit-text-size-adjust: 100%; }
+body { margin: 0; color: var(--color-text-muted); font: 400 15px/1.6 var(--font-body); overscroll-behavior: none; }
+h1, h2, p, ul, ol { margin: 0; }
+h1 { color: var(--color-text-strong); font-size: 21px; line-height: 1.35; letter-spacing: -0.01em; outline: none; text-wrap: balance; }
+h2 { color: var(--color-text-strong); font-size: 14px; }
+button, select, textarea { font: inherit; }
+/* The same quiet words in an empty field as on the computer. */
+::placeholder { color: var(--color-text-muted); opacity: 1; }
+button { min-height: 48px; padding: 0 var(--space-4); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-weight: 600; touch-action: manipulation; }
+button.primary { border-color: transparent; background: var(--color-button-bg); color: var(--color-button-fg); }
+button:disabled, button.primary:disabled { border-color: var(--color-border); background: var(--color-surface-elevated); color: var(--color-text-disabled); }
+button.quiet { border-color: transparent; background: none; color: var(--color-link); }
+button.quiet:disabled { border-color: transparent; background: none; }
+:is(button, select, textarea, input):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+textarea { width: 100%; padding: var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: 16px/1.4 var(--font-mono); resize: none; }
+
+/* The sides are kept free outside the page, so that a narrow page in a wide window does not lose them twice. */
+body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+#page { display: flex; flex-direction: column; height: 100dvh; max-width: 480px; margin: 0 auto; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+#page:has(.terminal-view) { max-width: none; }
+/* What is typed and what it is about need the room above a keyboard. */
+#page.keyboard { padding-bottom: 0; }
+#page.keyboard .tabs { display: none; }
+/* A phone that keeps its clock in a strip on the right (iPhone Duo, closed): the text stays clear of
+   the strip, and the controls at the bottom, below the clock, use the whole width. */
+@media (max-width: 560px) {
+  :is(.actions, .session-foot, .tabs, .terminal-view) { margin-right: min(0px, env(safe-area-inset-left) - env(safe-area-inset-right)); }
+  /* Named with the page, because the padding of every terminal stands further down. */
+  #page .terminal-view { padding-right: max(var(--space-2), env(safe-area-inset-right) - env(safe-area-inset-left)); }
+}
+.brand { padding: var(--space-4) var(--space-5) 0; color: var(--color-text-strong); font-weight: 700; }
+.message { display: flex; flex: 1; flex-direction: column; gap: var(--space-4); justify-content: safe center; overflow-y: auto; padding: var(--space-6); }
+.mark { display: grid; flex: none; place-items: center; width: 52px; height: 52px; border-radius: var(--radius-lg); background: var(--color-accent-soft); color: var(--color-state-active); font-size: 24px; font-weight: 700; }
+.mark svg { width: 28px; height: 28px; }
+.mark.warn { background: var(--color-warning-soft); color: var(--color-warning); }
+/* While gwt works or waits: three dots in the middle of the sign, and a turning ring at the present step. */
+.mark.run { grid-auto-flow: column; gap: 5px; place-content: center; }
+.mark.run i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: dots 1.2s infinite; }
+.mark.run i:nth-child(2) { animation-delay: 0.16s; }
+.mark.run i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes dots { 0%, 80%, 100% { opacity: 0.35; transform: translateY(2px); } 40% { opacity: 1; transform: translateY(-4px); } }
+@keyframes turn { to { transform: rotate(1turn); } }
+@keyframes glow { 50% { opacity: 0.35; } }
+.actions { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-5); }
+.actions:empty { padding: 0; }
+
+.checks, .steps { padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); list-style: none; }
+.checks li { display: grid; grid-template-columns: 20px 1fr; gap: 0 var(--space-3); align-items: center; padding: var(--space-3) var(--space-4); }
+.checks li + li, .steps li + li { border-top: 1px solid var(--color-border); }
+.checks b { color: var(--color-text); font-weight: 600; }
+.checks span { grid-column: 2; }
+.checks i { width: 10px; height: 10px; border: 2px solid var(--color-border-strong); border-radius: 50%; justify-self: center; }
+.checks .done i { border-color: var(--color-state-success); background: var(--color-state-success); }
+.checks .now i { width: 16px; height: 16px; border-color: var(--color-border-strong); border-top-color: var(--color-state-active); animation: turn 0.9s linear infinite; }
+/* No movement for who asked for less: the ring and the dots only fade, slowly. */
+@media (prefers-reduced-motion: reduce) {
+  .mark.run i { animation: glow var(--motion-pulse) ease-in-out infinite; animation-delay: 0s; }
+  .checks .now i { border-color: var(--color-state-active); animation: glow var(--motion-pulse) ease-in-out infinite; }
+}
+.checks .failed i { border-color: var(--color-state-blocked); background: var(--color-state-blocked); }
+.number { color: var(--color-text-strong); font-size: 32px; line-height: 1.2; letter-spacing: 0.04em; }
+.steps { counter-reset: step; }
+.steps li { display: flex; gap: var(--space-3); align-items: center; min-height: 52px; padding: var(--space-3) var(--space-4); color: var(--color-text); }
+.steps li::before { color: var(--color-state-active); font-weight: 700; content: counter(step); counter-increment: step; }
+.tips { display: flex; flex-direction: column; gap: var(--space-1); padding-left: var(--space-5); }
+
+/* The person's computers, one row for each project of each. */
+.computers { flex: 1; overflow-y: auto; padding: var(--space-5); }
+.computers ul { display: flex; flex-direction: column; margin-top: var(--space-4); padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); list-style: none; }
+.computers li { display: flex; align-items: center; }
+.computers li + li { border-top: 1px solid var(--color-border); }
+.computers .open { display: grid; flex: 1; grid-template-columns: 44px 1fr; gap: 0 var(--space-3); align-items: center; min-width: 0; padding: var(--space-3) 0 var(--space-3) var(--space-3); border: 0; background: none; font-weight: 400; text-align: left; }
+.computers .open .mark { grid-row: 1 / span 4; width: 44px; height: 44px; }
+.computers .open > :not(.mark) { grid-column: 2; overflow-wrap: anywhere; }
+.computers b { color: var(--color-text-strong); font-size: 17px; line-height: 1.35; }
+.computers .open > span:not(.mark) { color: var(--color-text); }
+.computers small { color: var(--color-text-muted); font-size: 13px; }
+/* One line, whatever it says: the rows keep their places under the finger. */
+.computers .now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.computers :is(.trouble, .ended) { color: var(--color-warning); }
+.computers .add { width: 100%; margin-top: var(--space-3); }
+.computers .edit { flex: none; width: 48px; padding: 0; color: var(--color-text-muted); }
+/* What waits on any of them, each under the name of its computer. It comes by itself, so nothing that is pressed stands below it. */
+.waits { display: flex; flex-direction: column; gap: var(--space-5); margin-top: var(--space-8); }
+.waits section { display: flex; flex-direction: column; gap: var(--space-2); }
+.waits[hidden], .waits [hidden] { display: none; }
+.waits > h2 { font-size: 21px; line-height: 1.35; letter-spacing: -0.01em; }
+.waits .from { display: flex; gap: var(--space-2); align-items: center; min-height: 44px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; font-weight: 400; text-align: left; }
+.waits .from b { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.waits .from span { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--color-text-muted); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.waits .from::after { flex: none; margin-left: auto; color: var(--color-text-muted); font-size: 22px; line-height: 1; content: "›"; }
+.waits .list { padding: 0; }
+.edit svg { width: 22px; height: 22px; margin: auto; vertical-align: middle; }
+input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: 16px/1.4 var(--font-body); }
+
+.camera { display: flex; flex: 1; flex-direction: column; gap: var(--space-4); align-items: center; justify-content: center; padding: var(--space-5); }
+.camera video { width: 100%; max-height: 65dvh; aspect-ratio: 3 / 4; border-radius: var(--radius-lg); background: var(--color-canvas-dark); object-fit: cover; }
+
+.session-head { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-1) var(--space-3) var(--space-1) 0; }
+.session-head .back { flex: none; width: 48px; padding: 0; font-size: 28px; font-weight: 400; line-height: 1; }
+.session-title { flex: 1; min-width: 0; font-size: 15px; }
+.session-title, .session-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-title small { display: block; color: var(--color-text-muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+.project:not([data-screen="terminal"]) .session-head select { display: none; }
+.session-head select { max-width: 50%; min-height: 44px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font-size: 16px; }
+/* xterm names its own box "terminal", so this one has another name. */
+.terminal-view { flex: 1; overflow: auto; overscroll-behavior: contain; touch-action: pan-x pinch-zoom; min-height: 0; padding: var(--space-2); background: var(--color-canvas-dark); color: var(--color-terminal-text); }
+.terminal-view .xterm { width: max-content; }
+.terminal-view .xterm-viewport { background: none; }
+.terminal-view { position: relative; }
+/* Over the last lines, and it takes no room from them. */
+.latest { position: relative; z-index: 1; align-self: flex-end; flex: none; height: 44px; min-height: 0; margin: -56px var(--space-3) 12px 0; padding: 0 var(--space-4); border-radius: 22px; background: var(--color-surface-elevated); box-shadow: 0 2px 8px rgb(0 0 0 / 35%); font-size: 14px; }
+.terminal-view .blank { position: absolute; inset: var(--space-4) var(--space-4) auto; z-index: 1; max-width: 420px; color: var(--color-terminal-text); font-size: 15px; }
+.terminal-probe { position: absolute; visibility: hidden; font-family: var(--font-mono), monospace; line-height: normal; white-space: pre; }
+/* The last screens of a connection that is away: seen to be old, and nothing can be sent. */
+.notice { display: flex; position: absolute; top: calc(env(safe-area-inset-top) + 60px); left: 50%; z-index: 2; gap: var(--space-2); align-items: center; width: max-content; max-width: calc(100% - 2 * var(--space-4)); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 14px; line-height: 1.4; transform: translateX(-50%); }
+.notice[hidden] { display: none; }
+.notice i { flex: none; width: 14px; height: 14px; border: 2px solid var(--color-border-strong); border-top-color: var(--color-state-active); border-radius: 50%; animation: turn 0.9s linear infinite; }
+.away :is(.talk, .list, .tasks, .terminal-view .xterm) { opacity: 0.7; }
+.away :is(.pane, .list) button { color: var(--color-text-disabled); }
+.away :is(.pane, .list) button:not(.quiet) { border-color: var(--color-border); background: var(--color-surface-elevated); }
+@media (prefers-reduced-motion: reduce) { .notice i { border-color: var(--color-state-active); animation: glow var(--motion-pulse) ease-in-out infinite; } }
+.session-foot { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3) var(--space-3); }
+.keys { display: flex; gap: var(--space-2); overflow-x: auto; }
+.keys button { flex: none; min-width: 48px; min-height: 44px; padding: 0 var(--space-3); font-size: 14px; }
+.typing { display: flex; gap: var(--space-2); }
+.typing button { flex: none; }
+
+/* On a computer: a message stands in the middle with its buttons, and the choice of screens above them. */
+@media (min-width: 800px) {
+  #page:has(.message) { justify-content: center; }
+  .message { flex: 0 1 auto; }
+  .computers { flex: 0 1 auto; padding-top: var(--space-8); }
+  .project .tabs { order: -1; justify-content: center; border-top: 0; border-bottom: 1px solid var(--color-border); }
+  .project .tabs button { flex: 0 0 auto; padding: 0 var(--space-5); border-top: 0; border-bottom: 2px solid transparent; }
+  .project .tabs [aria-current] { border-bottom-color: var(--color-state-active); }
+  .project .session-head { order: -2; }
+  .pane:not(:has(.terminal-view)) { max-width: 760px; }
+}
+
+/* A low screen keeps what to do in view. */
+@media (max-height: 720px) {
+  .message { gap: var(--space-3); padding: var(--space-4) var(--space-6); }
+  .checks li { padding-block: var(--space-2); }
+}

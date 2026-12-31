@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent } from "./_helpers/agent-entry";
+import { tellNotices } from "./_helpers/notices";
 
 const interruptedBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const interruptedAppUrl = interruptedBase ? new URL(new URL(APP_URL).pathname, interruptedBase).href : APP_URL;
@@ -72,8 +73,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   });
   if (!interruptedBase) await installEmbeddedRoutes(page);
   await page.goto(interruptedAppUrl);
-  await openWorks(page);
-  await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
+  await openAgent(page, "agent-1");
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 });
 
@@ -97,7 +97,8 @@ test("Issue #7523: recovery failure explains impact and next action without Debu
   await expect(page.locator(".toast-alerts__item").filter({ hasText: "Resize failed" })).toContainText("Reopen the window");
   await page.getByRole("button", { name: /Notifications/ }).click();
   const details = page.locator(".notification-center__details").filter({ hasText: "background process connection is interrupted" });
-  await details.locator("summary").click();
+  await page.locator(".notification-center__item").filter({ has: details }).getByRole("button", { name: "Show details" }).click();
+  await expect(details).toBeVisible();
   await expect(details).toContainText(operation.message);
   await expect(details).not.toContainText("Some(");
   await testInfo.attach("recovery-failure", { body: await page.screenshot(), contentType: "image/png" });
@@ -135,17 +136,21 @@ test("operation failure preserves runtime state while a true PTY error still ren
   const error = events.find((event: any) => event.kind === "terminal_status" && event.status === "error");
   expect(error).toBeTruthy();
   await inject({ ...error, id: "agent-1" });
+  await tellNotices(page, { id: "failed", level: "error", title: "Agent error", message: "Codex hit an error.", details: error.detail, window_id: "agent-1" });
   await expect(agentWindow.locator(".status-label")).toHaveText("Error");
   await expect(agentWindow.locator(".status-chip")).toHaveAttribute("title", /actual PTY read failure/);
+  // A toast leaves and a tooltip needs a mouse: the window itself says why.
+  await expect(agentWindow.locator(".window-reason")).toHaveText("actual PTY read failure");
+  const [reason, body] = await Promise.all([".window-reason", ".window-body"].map(part => agentWindow.locator(part).boundingBox()));
+  expect(reason!.y + reason!.height, "the reason covers nothing the window shows").toBeLessThanOrEqual(body!.y + 0.5);
   await expect(page.locator(".toast-alerts__item").filter({ hasText: "Agent error" })).toBeVisible();
   await testInfo.attach("pty-error", { body: await page.screenshot({ path: testInfo.outputPath("pty-error.png") }), contentType: "image/png" });
 });
 
 test("interrupted window renders Interrupted, never done, and recovers without a stale class", async ({ page }, testInfo) => {
   const agentWindow = page.locator(".workspace-window[data-id='agent-1']");
-  const tile = page.locator(".works-terminal[data-window-id='agent-1']");
+  const tile = agentTerminal(page, "agent-1");
   await expect(tile).toBeVisible({ timeout: 10_000 });
-  await expect(page.locator(".works-full-meta")).toContainText("Input unavailable");
   const chip = agentWindow.locator(".status-chip");
   await expect(agentWindow.locator(".status-label")).toHaveText("Interrupted");
   await expect(chip).toHaveClass(/\binterrupted\b/);
@@ -157,7 +162,6 @@ test("interrupted window renders Interrupted, never done, and recovers without a
       detail: { kind: "window_state", window_id: "agent-1", state: "running" },
     }));
   });
-  await expect(page.locator(".works-full-meta")).toContainText("Interactive");
   await expect(agentWindow.locator(".status-label")).toHaveText("Running");
   await expect(chip).toHaveClass(/\brunning\b/);
   await expect(chip).not.toHaveClass(/\binterrupted\b/);
@@ -165,7 +169,7 @@ test("interrupted window renders Interrupted, never done, and recovers without a
 
 test("capacity-ended turn renders Waiting with its reason and recovers", async ({ page }, testInfo) => {
   const agentWindow = page.locator(".workspace-window[data-id='agent-1']");
-  const tile = page.locator(".works-terminal[data-window-id='agent-1']");
+  const tile = agentTerminal(page, "agent-1");
   await expect(tile).toBeVisible();
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
@@ -213,7 +217,8 @@ test("Issue #7542: a failed PM launch is shown as not running with a working Res
     },
   });
   const panel = page.locator("#pm-start-block-mount");
-  const line = panel.locator('[data-role="pm-start-block"]');
+  // Issue #8511: the start block is the one PM state line.
+  const line = panel.locator('[data-role="pm-running-as"]');
   await expect(line).toBeVisible();
   await expect(line).toHaveText(
     "The Project Manager is not running: Configured PM still holds its reservation. "

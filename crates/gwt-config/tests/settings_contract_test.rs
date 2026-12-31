@@ -544,3 +544,200 @@ fn diagnostic_workflow_policy_refuses_foreign_repositories_and_rejected_callback
         "rejected callback must not write configuration"
     );
 }
+
+#[test]
+fn saving_settings_keeps_registrations_and_unknown_keys_in_the_same_file() {
+    let original = r#"# operator comment
+debug = true
+future_unknown_key = { mode = "new" }
+
+[agent]
+future_agent_key = "keep"
+
+[allowed_workflows]
+"akiojin/gwt" = ["prepare-release.yml"]
+
+[tools.customCodingAgents.claude-code]
+id = "claude-code"
+displayName = "My Claude"
+command = "bunx"
+
+[builtinAgents.claudeCode.backends.gateway]
+id = "gateway"
+base_url = "https://gateway.example"
+"#;
+    for operation in ["save", "update"] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, original).unwrap();
+        let change = |settings: &mut Settings| {
+            settings.default_base_branch = "develop".into();
+            settings.allowed_workflows.clear();
+        };
+        if operation == "save" {
+            let mut settings = Settings::load_from_path(&path).unwrap();
+            change(&mut settings);
+            settings.save(&path).unwrap();
+        } else {
+            Settings::update_at_path(&path, |settings| {
+                change(settings);
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let before: toml::Value = toml::from_str(original).unwrap();
+        let after: toml::Value = toml::from_str(&content).unwrap();
+        for owned_elsewhere in ["tools", "builtinAgents", "future_unknown_key"] {
+            assert_eq!(
+                after.get(owned_elsewhere),
+                before.get(owned_elsewhere),
+                "{operation} dropped {owned_elsewhere}: {content}"
+            );
+        }
+        assert_eq!(
+            after["agent"]["future_agent_key"].as_str(),
+            Some("keep"),
+            "{operation} dropped an unknown key inside a known section: {content}"
+        );
+        assert!(content.contains("# operator comment"), "{content}");
+
+        // Entries that Settings owns are still replaced and removed.
+        let saved = Settings::load_from_path(&path).unwrap();
+        assert!(saved.debug);
+        assert_eq!(saved.default_base_branch, "develop");
+        assert!(saved.allowed_workflows.is_empty(), "{content}");
+        assert!(after["allowed_workflows"].as_table().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn saving_settings_over_an_unreadable_file_reports_it_and_keeps_the_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let broken = "[tools.customCodingAgents.mine]\ncommand = \"bunx\n";
+    std::fs::write(&path, broken).unwrap();
+
+    let error = Settings::default()
+        .save(&path)
+        .expect_err("a broken file must not be replaced by defaults");
+
+    assert!(matches!(error, ConfigError::ParseError { .. }), "{error:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+}
+
+#[test]
+fn rewriting_an_existing_file_stores_nested_changes_exactly() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "# team environments\n[[profiles.profiles]]\nname = \"default\"\n\n[[profiles.profiles]]\nname = \"work\"\n\n[profiles.profiles.env_vars]\nKEEP = \"1\"\nDROP = \"2\"\n\n[tools.customCodingAgents.mine]\ncommand = \"bunx\"\n",
+    )
+    .unwrap();
+
+    let expected = Settings::update_at_path(&path, |settings| {
+        let work = settings
+            .profiles
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.name == "work")
+            .unwrap();
+        work.env_vars.remove("DROP");
+        work.env_vars.insert("ADDED".into(), "3".into());
+        settings.server.embedded_port = NonZeroU16::new(43210);
+        Ok(toml::Value::try_from(&*settings).unwrap())
+    })
+    .unwrap();
+
+    let content = std::fs::read_to_string(&path).unwrap();
+    let saved = Settings::load_from_path(&path).unwrap();
+    assert_eq!(
+        toml::Value::try_from(&saved).unwrap(),
+        expected,
+        "{content}"
+    );
+    let headers: Vec<_> = content
+        .lines()
+        .filter(|line| line.starts_with("[profiles") || line.starts_with("[[profiles"))
+        .chain(content.lines().filter(|line| line.starts_with("[tools")))
+        .collect();
+    let in_file: Vec<_> = content
+        .lines()
+        .filter(|line| headers.contains(line))
+        .collect();
+    assert_eq!(in_file, headers, "sections must stay together: {content}");
+    let raw: toml::Value = toml::from_str(&content).unwrap();
+    assert_eq!(
+        raw["tools"]["customCodingAgents"]["mine"]["command"].as_str(),
+        Some("bunx")
+    );
+
+    Settings::update_at_path(&path, |_| Ok(())).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        content,
+        "saving without a change must not rewrite the file"
+    );
+}
+
+#[test]
+fn saving_without_a_change_does_not_write_out_omitted_defaults() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, "debug = true\n").unwrap();
+
+    Settings::update_at_path(&path, |_| Ok(())).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "debug = true\n");
+
+    Settings::update_at_path(&path, |settings| {
+        settings.protected_branches.clear();
+        Ok(())
+    })
+    .unwrap();
+    let content = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        Settings::load_from_path(&path)
+            .unwrap()
+            .protected_branches
+            .is_empty(),
+        "a default that did change must be stored: {content}"
+    );
+    assert!(!content.contains("default_base_branch"), "{content}");
+}
+
+#[test]
+fn saving_keeps_lists_that_the_file_holds_inline() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    for original in [
+        "profiles = { active = \"work\", profiles = [{ name = \"work\", env_vars = { KEEP = \"1\" } }] }\n",
+        "[profiles]\nprofiles = [{ name = \"work\", env_vars = { KEEP = \"1\" } }]\nactive = \"work\"\n",
+        "profiles = { active = \"work\" }\n",
+    ] {
+        std::fs::write(&path, original).unwrap();
+        let expected = Settings::update_at_path(&path, |settings| {
+            let mut work = settings.profiles.profiles.pop().unwrap_or_default();
+            work.name = "work".into();
+            work.env_vars.insert("KEEP".into(), "2".into());
+            settings.profiles.profiles = vec![work];
+            Ok(toml::Value::try_from(&settings.profiles).unwrap())
+        })
+        .unwrap();
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let raw: toml::Value = toml::from_str(&content).unwrap();
+        let saved = Settings::load_from_path(&path).unwrap();
+        assert_eq!(
+            raw["profiles"]["profiles"][0]["env_vars"]["KEEP"].as_str(),
+            Some("2"),
+            "{content}"
+        );
+        assert_eq!(
+            toml::Value::try_from(&saved.profiles).unwrap(),
+            expected,
+            "{content}"
+        );
+    }
+}

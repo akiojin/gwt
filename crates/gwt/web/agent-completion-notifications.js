@@ -1,38 +1,14 @@
-function normalizeState(value) {
-  return String(value || "").toLowerCase();
-}
+import { projectDisplayName } from "./project-page-metadata.js";
+import { focusPage } from "./react/islands.js";
 
-function windowLabel(windowData) {
-  const candidates = [
-    windowData?.dynamic_title,
-    windowData?.purpose_title,
-    windowData?.title,
-    windowData?.agent_id,
-  ];
-  for (const candidate of candidates) {
-    const label = String(candidate || "").trim();
-    if (label) return label;
-  }
-  return "Agent";
-}
-
-function projectLabel(projectTab) {
-  const title = String(projectTab?.title || "").trim();
-  if (title) return title;
-  const root = String(projectTab?.project_root || "").trim();
-  if (root) return root;
-  return "Project";
-}
-
-// Issue #3922: Issues notices name their project so pages stay distinguishable.
-// A missing name keeps the plain title; long names are shortened.
+// Issue #3922: a notice names its project so pages stay distinguishable. The
+// name stands beside the issue number (notification-toast-center FR-025), not
+// in the title. Empty without a name; long names are shortened.
 const PROJECT_NOTICE_NAME_MAX = 24;
-export function projectNoticeTitle(title, projectTab) {
+export function projectNoticeName(projectTab) {
   const root = String(projectTab?.project_root || "").replace(/[\\/]+$/, "");
-  const name = String(projectTab?.title || "").trim() || root.split(/[\\/]/).pop() || "";
-  if (!name) return title;
-  const shown = name.length > PROJECT_NOTICE_NAME_MAX ? `${name.slice(0, PROJECT_NOTICE_NAME_MAX - 1)}…` : name;
-  return `[${shown}] ${title}`;
+  const name = projectDisplayName(projectTab, "") || root.split(/[\\/]/).pop() || "";
+  return name.length > PROJECT_NOTICE_NAME_MAX ? `${name.slice(0, PROJECT_NOTICE_NAME_MAX - 1)}…` : name;
 }
 
 function defaultDesktopPermission(windowRef) {
@@ -43,48 +19,17 @@ function defaultDesktopNotification(windowRef, notice, onActivate) {
   const notification = new windowRef.Notification(notice.title, {
     body: notice.body,
     tag: `gwt-notification-${notice.transition_id}`,
+    // notification-toast-center FR-031: only a waiting question makes a sound.
+    silent: notice.silent === true,
   });
   notification.onclick = () => {
     try {
-      windowRef.focus?.();
+      focusPage(windowRef);
       onActivate(notice);
     } finally {
       notification.close();
     }
   };
-}
-
-function appendStatusDetail(body, detail) {
-  const trimmed = String(detail || "").trim();
-  if (!trimmed) return body;
-  const base = body.replace(/\.$/, "");
-  return `${base}: ${trimmed}`;
-}
-
-/**
- * Source-tagged notification inputs. Runtime states come from WindowProcessStatus;
- * NeedsHuman comes only from the Issues's typed transition, never Waiting/text.
- * @typedef {{source: "runtime", state: "stopped" | "interrupted" | "error", windowData?: object,
- * projectTab?: object} | {source: "monitor", state: "needs_human", issueNumber: number}} NotificationTransition
- */
-export function notificationForTransition(input) {
-  if (input?.source === "monitor") {
-    if (input.state !== "needs_human" || !Number.isSafeInteger(input.issueNumber) || input.issueNumber <= 0) return null;
-    return { kind: "needs_human", title: "Needs human", body: `Issue #${input.issueNumber} needs human attention.` };
-  }
-  if (input?.source !== "runtime") return null;
-  const agentName = windowLabel(input.windowData);
-  const projectName = projectLabel(input.projectTab);
-  if (input.state === "stopped") {
-    return { kind: "agent_stopped", title: "Agent stopped", body: `${agentName} stopped in ${projectName}.` };
-  }
-  if (input.state === "interrupted") {
-    return { kind: "agent_interrupted", title: "Agent interrupted", body: `${agentName} was interrupted in ${projectName}.` };
-  }
-  if (input.state === "error") {
-    return { kind: "agent_error", title: "Agent error", body: `${agentName} hit an error in ${projectName}.` };
-  }
-  return null;
 }
 
 // Issue #6932: presentation identity only; the raw diagnostic ledger is unchanged.
@@ -97,13 +42,28 @@ function normalizeMonitorText(raw) {
     .replace(/\s+/g, " ");
 }
 
-// Issue #7520: the history identity of a non-error Issues notice. A renewed
-// steering request repeats the same Issue and reason with a higher request
-// count, so the count is not part of the identity either: the renewal is one
-// more occurrence of the same row, which then shows the latest text.
-export function monitorNoticeIdentity(message) {
-  const raw = typeof message === "string" ? message.trim() : "";
-  return raw ? normalizeMonitorText(raw).replace(/^(Issue #\d+ steering requested) \(\d+\):/, "$1:") : null;
+// The text itself where it is one short sentence a person can read, by the
+// rules of `plain_reason` in notices.rs.
+function plainReason(raw) {
+  const words = raw.split(" ");
+  const plain = [...raw].length <= 160 && words.length >= 4 && /^[A-Z]/.test(raw)
+    && !/[{}[\]<>|=_\\`\n]|::|:\/\//.test(raw)
+    && raw.split(": ").length <= 2 && !words.some(word => word.startsWith("/") || word.startsWith("~/"));
+  return plain ? `${raw}${/[.!?]$/.test(raw) ? "" : "."}` : "";
+}
+
+// What a closed window left behind, without the cause, by the rules of
+// `closed_window` in notices.rs.
+function closedWindow(raw) {
+  return raw.match(/^.*? was closed(?:, but gwt could not confirm that its program ended\. It may still be running on this computer\.| and its program ended, but the clean-up after it failed\.)/)?.[0] ?? "";
+}
+
+// The text names inner values and a command for agents. The same words, and the
+// same one cause, as in notices.rs.
+const RECORD_CONFLICT = "gwt found that its record of this project was changed outside of gwt, so nothing starts in it. Open the project to put it right.";
+
+function isRecordConflict(raw) {
+  return ["Agent mirror conflict", "Agent recovery floor conflict"].some(conflict => raw.includes(conflict));
 }
 
 export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
@@ -112,6 +72,10 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
   const continuations = [...raw.matchAll(/\(continued_with_([\w]+)\)/g)];
   if (raw.startsWith("scan continued:") && !raw.includes("launch_suppressed") && continuations.length
     && continuations.every(([, value]) => ["stale_readback", "previous_candidates"].includes(value))) return null;
+  if (isRecordConflict(raw)) {
+    return { key: `issue-monitor:${JSON.stringify(["record_conflict", issue_number || null])}`,
+      message: RECORD_CONFLICT, details: "", stalled: false };
+  }
   const stalled = raw.startsWith("Issues scan stalled");
   const normalized = normalizeMonitorText(raw);
   const identity = stalled
@@ -119,8 +83,26 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
     : normalized;
   const phase = (!stalled && stage) || raw.match(/scan failed at ([\w-]+) stage:/)?.[1] || "monitor";
   const source = stalled ? "scan_stall" : kind || (phase === "monitor" ? "monitor" : "scan_failure");
+  const reason = plainReason(raw);
+  let problem = reason ? `Something gwt did for the tasks failed: ${reason}`
+    : "Something gwt did for the tasks failed. Open the details to see what went wrong.";
+  const closed = closedWindow(raw);
+  if (closed) problem = closed;
+  else if (stalled) problem = "gwt has not checked the tasks for a while. The task list may be out of date.";
+  else if (source === "scan_failure" || /\bscan failed\b/i.test(raw)) problem = "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.";
   return { key: `issue-monitor:${JSON.stringify([source, phase, identity, issue_number || null])}`,
-    message: stalled ? identity : raw, stalled };
+    message: source === "needs_human"
+      ? "gwt stopped work on it and does not start it again by itself. The Project Manager looks at it. Open the task to see why."
+      : problem,
+    details: raw, stalled };
+}
+
+// Issue #8522: the server names a desktop intent's category in `notice_category`.
+// `category` is the older transition field and keeps its four values, so a
+// server that sends only that one still maps to the same three categories.
+function intentNoticeCategory(notice) {
+  if (notice.notice_category) return notice.notice_category;
+  return { needs_human: "decision", stopped: "report" }[notice.category] || "info";
 }
 
 // The server owns runtime timing, attention suppression, and recipient election.
@@ -140,9 +122,10 @@ export function createAgentCompletionNotifier({
       || seenTransitions.has(notice.transition_id)) return null;
     seenTransitions.add(notice.transition_id);
     if (getDesktopNotificationPermission() !== "granted") return null;
+    const categorized = { ...notice, notice_category: intentNoticeCategory(notice) };
     try {
-      showDesktopNotification(notice);
-      return notice;
+      showDesktopNotification(categorized);
+      return categorized;
     } catch {
       // A browser can expose granted permission while its OS API is unavailable.
       windowRef?.console?.warn?.("gwt: desktop notification delivery failed");
@@ -151,161 +134,4 @@ export function createAgentCompletionNotifier({
   }
 
   return { handleIntent };
-}
-
-// SPEC-2356 Anshin Addendum (FR-040) — in-app attention toaster.
-//
-// Distinct from the server-intent desktop sink above. This is the
-// in-app, always-on counterpart: the moment an agent transitions into a state
-// that wants the operator's eyes (needs_input / error), a
-// quiet in-app toast appears even while the operator is present. Clicking a
-// toast selects that window in its surface (frameWindow), so attention is one
-// click from action. Pure controller: DOM rendering is injected via
-// `showToast`. The mapping keys off the runtime wire state, not the Living
-// Telemetry projection, so this stays independent of CSS state names.
-const ATTENTION_STATES = Object.freeze({
-  waiting: "needs_input",
-  error: "error",
-});
-
-function attentionNoticeForFlavor({ flavor, windowData, windowId, statusDetail = "" }) {
-  const agentName = windowLabel(windowData);
-  switch (flavor) {
-    case "needs_input":
-      return {
-        flavor,
-        title: "Waiting for input",
-        body: `${agentName} is waiting for your input.`,
-        windowId,
-      };
-    case "error":
-      return {
-        flavor,
-        title: "Agent error",
-        body: appendStatusDetail(`${agentName} hit an error.`, statusDetail),
-        windowId,
-      };
-    default:
-      return null;
-  }
-}
-
-export function createAgentAttentionToaster({
-  showToast = () => {},
-  dismissToast = () => {},
-  now = () => Date.now(),
-} = {}) {
-  // Track flavors per window and retire superseded Issue windows until catalog
-  // removal. Late frames/reconnects from an old window cannot replace or clear
-  // its successor's attention. Non-error flavors retain transition-only dedupe.
-  const lastFlavor = new Map();
-  const errors = new Map();
-  // Page-lifetime high-water marks: closing a successful successor must not
-  // revive a retained older diagnostic on the next replay.
-  const latestRuntimes = new Map();
-
-  function retireErrorWindow(key, successor) {
-    const previous = errors.get(key)?.windowId;
-    if (previous && previous !== successor) lastFlavor.set(previous, `superseded:${key}`);
-  }
-
-  function resolveError(key, successor) {
-    if (!errors.has(key)) return;
-    if (successor) retireErrorWindow(key, successor);
-    errors.delete(key);
-    dismissToast(key);
-  }
-
-  function handleRuntimeState({
-    windowId,
-    runtimeState,
-    windowData = null,
-    statusDetail = "",
-    projectKey = "",
-    source = "terminal_status",
-    retryable = false,
-  }) {
-    if (!windowId) {
-      return null;
-    }
-    const state = normalizeState(runtimeState);
-    const flavor = ATTENTION_STATES[state] || null;
-    const issue = windowData?.linked_issue_number;
-    const groupedIssue = projectKey && Number.isSafeInteger(issue) && issue > 0;
-    const errorKey = groupedIssue
-      ? `attention-${projectKey}-issue-${issue}` : `attention-${windowId}`;
-    // These timestamps are wire-only local runtime facts, including retained
-    // diagnostic panes. Learn them from snapshots before diagnostic replay so
-    // a full page reload cannot resurrect a provably older Issue window.
-    const startedAt = windowData?.runtime_started_at_ms;
-    if (groupedIssue && Number.isSafeInteger(startedAt) && startedAt > 0) {
-      const latest = latestRuntimes.get(errorKey);
-      if (latest && latest.startedAt > startedAt) return null;
-      if (!latest || startedAt > latest.startedAt) {
-        latestRuntimes.set(errorKey, { windowId, startedAt });
-        lastFlavor.delete(windowId);
-        const previousStart = errors.get(errorKey)?.startedAt;
-        if (Number.isSafeInteger(previousStart) && previousStart > 0 && previousStart < startedAt) {
-          resolveError(errorKey, windowId);
-        }
-      }
-    }
-    if (lastFlavor.get(windowId) === `superseded:${errorKey}`) return null;
-
-    // Workspace/WindowState frames project persisted status, including errors
-    // from other machines. Only the local runtime diagnostic (also replayed on
-    // reconnect) can create error attention. Do not consume its dedupe early.
-    if (flavor === "error" && source !== "terminal_status") return null;
-    if (flavor !== "error" || retryable) {
-      if (source === "terminal_status" || errors.get(errorKey)?.windowId === windowId) {
-        resolveError(errorKey, windowId);
-      }
-    }
-    if (flavor === "error") {
-      if (retryable) {
-        lastFlavor.delete(windowId);
-        return null;
-      }
-      const previous = errors.get(errorKey);
-      if (previous?.windowId === windowId && previous.detail === statusDetail) return null;
-      retireErrorWindow(errorKey, windowId);
-      errors.set(errorKey, { windowId, detail: statusDetail, startedAt });
-    }
-
-    if (!flavor) {
-      lastFlavor.delete(windowId);
-      return null;
-    }
-
-    if (flavor !== "error" && lastFlavor.get(windowId) === flavor) {
-      return null;
-    }
-    lastFlavor.set(windowId, flavor);
-
-    const notice = attentionNoticeForFlavor({
-      flavor,
-      windowData,
-      windowId,
-      statusDetail,
-    });
-    if (!notice) {
-      return null;
-    }
-    notice.id = flavor === "error" ? errorKey : `attention-${windowId}`;
-    notice.createdAt = now();
-    showToast(notice);
-    return notice;
-  }
-
-  function forgetWindow(windowId) {
-    lastFlavor.delete(windowId);
-    for (const [key, error] of errors) {
-      if (error.windowId === windowId) resolveError(key);
-    }
-  }
-
-  return {
-    handleRuntimeState,
-    forgetWindow,
-  };
 }

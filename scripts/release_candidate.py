@@ -5,8 +5,10 @@ The release-flow spec (Issue #8213). A develop push publishes a
 release candidate `vX.Y.Z-rc.N`: `X.Y.Z` is the version the next formal
 release would get from the commits since the latest formal tag
 (`compute_release_version.py`, `bump=auto`), and `N` counts the candidates of
-that version. A formal release is the promotion of the newest candidate, so
-`Prepare Release` refuses to run until that candidate covers develop.
+that version. A formal release is the promotion of the newest published
+candidate, so `Prepare Release` refuses to run until it covers develop. A run
+that stopped after tagging leaves a tag without a release; such a tag uses up
+its number but covers nothing.
 
 Subcommands:
 
@@ -22,7 +24,9 @@ injected command runner.
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple, Sequence
@@ -74,6 +78,27 @@ def candidates_after(formal: Version, runner: crv.CommandRunner) -> list[Candida
     return sorted(c for c in parse_candidates(tags) if c.base > formal)
 
 
+def published_only(candidates: list[Candidate], runner: crv.CommandRunner) -> list[Candidate]:
+    """The candidates that people can install: those with a published release."""
+    if not candidates:
+        return []
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    try:
+        listing = runner(
+            [
+                "gh",
+                "api",
+                f"repos/{repository}/releases?per_page=100",
+                "--jq",
+                ".[] | select(.draft | not) | .tag_name",
+            ]
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ReleaseCandidateError(f"the published releases could not be read: {error}") from error
+    tags = {line.strip() for line in listing.splitlines()}
+    return [candidate for candidate in candidates if candidate.tag in tags]
+
+
 def changed_paths(since: str, ref: str, runner: crv.CommandRunner) -> list[str]:
     out = runner(["git", "diff", "--name-only", since, ref])
     return [line.strip() for line in out.splitlines() if line.strip()]
@@ -108,7 +133,8 @@ def plan_next(cargo_toml: str, runner: crv.CommandRunner) -> dict[str, str]:
         raise ReleaseCandidateError(
             f"{newest.tag} is newer than the next version {base_text}; candidate versions must not go back"
         )
-    previous = newest.tag if newest else formal_tag
+    published = published_only(cycle, runner)
+    previous = published[-1].tag if published else formal_tag
     if previous and not changes_distribution(changed_paths(previous, "HEAD", runner)):
         return {"skip": f"nothing to distribute changed since {previous}"}
 
@@ -123,10 +149,10 @@ def promotable(version: str, ref: str, runner: crv.CommandRunner) -> str:
     if target is None:
         raise ReleaseCandidateError(f"invalid release version: {version}")
     formal = crv.parse_tag(crv.latest_version_tag(runner)) or (0, 0, 0)
-    cycle = candidates_after(formal, runner)
+    cycle = published_only(candidates_after(formal, runner), runner)
     if not cycle:
         raise ReleaseCandidateError(
-            "no release candidate exists since the latest formal release; "
+            "no release candidate has been published since the latest formal release; "
             "a formal release is the promotion of a candidate"
         )
     newest = cycle[-1]

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { clearLiveLaunchWizard, gotoLiveGwt, sendLiveGwtEvent } from "../../crates/gwt/playwright/tests/_helpers/live-gwt";
+import { openAgent } from "../../crates/gwt/playwright/tests/_helpers/agent-entry";
 
 const home = process.env.GWT_PLAYWRIGHT_CHECK_HOME || "";
 const base = process.env.GWT_PLAYWRIGHT_BASE_URL || "";
@@ -33,10 +34,7 @@ test("four Agent windows retain input and snapshot service without owner drain",
         { timeout: 60_000, message: "a real custom Agent process starts" }).toBe(true);
     }
     expect(new Set(agents.map(agent => agent.session_id)).size).toBe(4);
-    await page.locator('.op-rail__surface[data-surface="works"]').click();
-    if (await page.locator(".works-surface:not(.works-surface--preview) .works-full:not([hidden])").isVisible())
-      await page.locator('.works-surface:not(.works-surface--preview) [data-action="back"]').click();
-    for (const agent of agents) await expect(page.locator(`.work-row[data-window-id="${agent.id}"]`)).toBeVisible();
+    for (const agent of agents) await openAgent(page, agent.id);
     await page.evaluate(() => {
       (window as any).__gwt6934HealthFailures = [];
       for (const socket of (window as any).__gwtPlaywrightSockets as WebSocket[]) socket.addEventListener("message", event => {
@@ -96,7 +94,7 @@ test("four Agent windows retain input and snapshot service without owner drain",
       expect(previousSequences.get(session.session_id), "each original PTY produces output during the observation")
         .toBeGreaterThan(session.screen_seq);
     }
-    for (const agent of agents) await expect(page.locator(`.work-row[data-window-id="${agent.id}"]`)).toBeVisible();
+    for (const agent of agents) await openAgent(page, agent.id);
     const logFailures = await ownerLogFailures(startedAt);
     expect(logFailures, "zero owner draining/reconciliation errors in the isolated logs").toEqual([]);
     await info.attach(`owner-windows-${theme}`, { body: await page.screenshot(), contentType: "image/png" });

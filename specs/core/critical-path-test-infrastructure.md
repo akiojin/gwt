@@ -3,7 +3,7 @@ id: critical-path-test-infrastructure
 title: Critical path テスト基盤 — ProcessExecutor seam と launch/AI 統合テスト
 area: core
 version: 1
-revision: 1
+revision: 2
 status: current
 depends_on:
   - runtime-daemon
@@ -78,7 +78,7 @@ seam 導入後のビルドで既存の全テスト・clippy・fmt を実行す�
 - **AC-005**: `cargo test -p gwt-core update::` が mock executor ベースの新テストを含めて GREEN（原典 成功基準）。
 - **AC-006**: `cargo test -p gwt-agent --all-features` が `tests/` の integration test を含めて GREEN（integration test ファイル数 0 → 1 以上）（原典 成功基準）。
 - **AC-007**: `cargo test -p gwt-ai --all-features` が `tests/` の integration test を含めて GREEN（integration test ファイル数 0 → 1 以上）（原典 成功基準）。
-- **AC-008**: `cargo clippy --all-targets --all-features -- -D warnings` / `cargo fmt --check` が全 pass（原典 成功基準）。
+- **AC-008**: `cargo clippy --all-targets --all-features -- -D warnings` / `cargo fmt --check` が全 pass（原典 成功基準）。（一部置き換え、2026-12-27 に明記：整形の検査（`cargo fmt --check`）はやめ、Clippy が全部通ることは変わらない。specs/ci/pr-ci-throughput.md の FR-027）
 - **AC-009**: `grep -c "Command::new" crates/gwt-core/src/update.rs` が 0（ProcessExecutor 経由に置換済み）（原典 成功基準）。
 
 ## 非機能要件
@@ -92,3 +92,4 @@ seam 導入後のビルドで既存の全テスト・clippy・fmt を実行す�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #3014 から転記。受け入れシナリオと成功基準へ AC 番号を付番した。
+- v1 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、置き換えの印を付けた（AC-008）。

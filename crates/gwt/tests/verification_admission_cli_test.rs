@@ -679,8 +679,11 @@ fn caller_cancellation_and_waiting_runner_death_release_only_their_reservations(
     let predecessor = std::fs::read(&predecessor_path).unwrap();
     let holder = CanonicalRun::start_for_session(&arena, &arena.sibling, FOREIGN_SESSION);
     let waiter = spawn_gwtd(arena.home.path(), &arena.repo, &verify_run(30), &[]);
-    let waiting = wait_for_attempt(&arena, &arena.repo, None, "waiting", true);
+    let mut waiting = wait_for_attempt(&arena, &arena.repo, None, "waiting", true);
     assert_eq!(waiting["current_command"], "git --version");
+    assert_eq!(waiting["command_wait_limit_secs"], 30);
+    // The reason shows once the wait has outlived a poll, which may be now.
+    waiting.as_object_mut().unwrap().remove("wait_reason");
     let wait_elapsed = waiting["command_wait_elapsed_secs"].as_u64().unwrap();
     let id = waiting["attempt_id"].as_str().unwrap();
     assert_eq!(std::fs::read(&predecessor_path).unwrap(), predecessor);
@@ -707,6 +710,7 @@ fn caller_cancellation_and_waiting_runner_death_release_only_their_reservations(
         let elapsed = unchanged["command_wait_elapsed_secs"].as_u64().unwrap();
         assert!(elapsed >= wait_elapsed);
         unchanged["command_wait_elapsed_secs"] = wait_elapsed.into();
+        unchanged.as_object_mut().unwrap().remove("wait_reason");
         assert_eq!(
             unchanged, waiting,
             "foreign cancellation changed the attempt"

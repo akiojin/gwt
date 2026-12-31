@@ -708,6 +708,8 @@ where
         &[
             "pr",
             "create",
+            // Marking it Ready is the owner's approval of the release.
+            "--draft",
             "--base",
             &check.base_branch,
             "--head",
@@ -1162,6 +1164,7 @@ mod tests {
         );
         assert!(created_args.contains(&"--base".to_string()));
         assert!(created_args.contains(&"main".to_string()));
+        assert!(created_args.contains(&"--draft".to_string()));
         assert!(created_args.contains(&"develop".to_string()));
         assert!(created_args.contains(&"chore(release): v9.91.0".to_string()));
         let body = created_args.last().expect("body argument");

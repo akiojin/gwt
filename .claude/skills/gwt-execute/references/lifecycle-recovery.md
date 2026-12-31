@@ -2,8 +2,8 @@
 
 Use the existing build lifecycle JSON operations for Issue-backed work.
 The operation names and state file remain compatibility surfaces. The `spec`
-parameter carries the owner Issue number; it does not require a `gwt-spec`
-label. Keep that same number throughout the lifecycle.
+parameter carries the owner Issue number; it does not require a SPEC
+header. Keep that same number throughout the lifecycle.
 
 - `build.start` with `params.spec:<n>` for every Issue owner, including plain
   Issues in direct mode.
@@ -32,7 +32,9 @@ included):
   `build.complete` settles the record too), or
 - blocked by the environment or missing verification: JSON operation
   `execution.blocked` with a non-empty `params.reason` and optional
-  `params.missing_verification`. Blocked is not done — report the blocker.
+  `params.missing_verification`. `params.waits_for` names what has to come
+  first: `dependency`, `decision`, `information`, `environment`, `conflict` or
+  `external`. Blocked is not done — report the blocker.
 - already delivered with nothing to produce: JSON operation
   `execution.no_action` with a non-empty `params.reason`. No Action is a
   successful *non-delivery*: as an outcome it is neither Completed nor Blocked,
@@ -120,8 +122,9 @@ gwtd itself executes and records it. `execution.complete`, the execution
 settlement inside `build.complete`,
 non-draft `pr.create`, and `pr.ready` refuse when the latest record is
 missing, failing, stale (worktree changed after the run), from another
-session, or for another owner. Draft PRs are prohibited. Repair verification
-before PR creation. The registered PM may recover an inherited Draft with
+session, or for another owner. Repair verification
+before PR creation. Wait for explicit release of any merge hold.
+The registered PM may then recover an inherited Draft with
 `pr.ready` against the verified target head; another session owning that
 evidence is not itself a refusal reason.
 

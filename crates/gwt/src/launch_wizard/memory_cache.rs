@@ -167,34 +167,52 @@ impl LaunchWizardMemoryCache {
         self.agent_options = Self::spawn_agent_options_detection();
     }
 
+    /// Look for the installed agents again and give the answer to every copy of
+    /// this cache. It asks each agent for its version, so it belongs on a
+    /// worker; until it is done the last answer stands.
+    pub fn detect_agents_again(&self) {
+        let options = Self::load_agent_options();
+        *self
+            .agent_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = AgentOptionsSlot::Ready(options);
+    }
+
     /// Refresh after a Host installer in the same active-profile environment.
     /// Called on the maintenance worker so every version probe stays off Tao.
     pub fn refresh_agent_options_for_profile(&mut self, config_path: &Path, cwd: &Path) {
         // A completion can immediately refresh an open wizard. Resolve its
         // ledger here as well, before that cache is handed back to Tao.
         self.sessions();
-        let mut options: Vec<_> = self
-            .agent_options()
-            .into_iter()
-            .filter(|agent| agent.custom_agent.is_some())
-            .collect();
+        let mut options = self.agent_options();
         match gwt_agent::LaunchEnvironment::from_active_profile(
             config_path,
             gwt_agent::LaunchRuntimeTarget::Host,
         ) {
             Ok(environment) => {
                 let (env, remove_env) = environment.into_parts();
-                let detected = gwt_agent::builtin_agent_descriptors()
-                    .iter()
-                    .filter_map(|descriptor| {
-                        gwt_agent::AgentDetector::detect_by_command_with_environment(
-                            descriptor.command,
-                            &env,
-                            &remove_env,
-                            Some(cwd),
-                        )
-                    })
-                    .collect();
+                // Each tool is asked for its version, so all are asked at once.
+                let detected = thread::scope(|scope| {
+                    let asked: Vec<_> = gwt_agent::builtin_agent_descriptors()
+                        .iter()
+                        .map(|descriptor| {
+                            let (env, remove_env) = (&env, &remove_env);
+                            scope.spawn(move || {
+                                gwt_agent::AgentDetector::detect_by_command_with_environment(
+                                    descriptor.command,
+                                    env,
+                                    remove_env,
+                                    Some(cwd),
+                                )
+                            })
+                        })
+                        .collect();
+                    asked
+                        .into_iter()
+                        .filter_map(|tool| tool.join().ok().flatten())
+                        .collect()
+                });
+                options.retain(|agent| agent.custom_agent.is_some());
                 options.extend(
                     crate::build_builtin_agent_options(detected)
                         .into_iter()
@@ -202,6 +220,7 @@ impl LaunchWizardMemoryCache {
                 );
             }
             Err(error) => {
+                // The last detection still says which agents can be started.
                 tracing::warn!(%error, "cannot refresh agents in the active Host profile")
             }
         }
@@ -247,6 +266,7 @@ impl LaunchWizardMemoryCache {
     /// offers only installed agents. Reuse its existing detection snapshot.
     pub fn supported_agents(&self) -> Vec<crate::protocol::SupportedAgentView> {
         let options = self.agent_options();
+        let has_npm = gwt_core::process::command_exists("npm");
         gwt_agent::builtin_agent_descriptors()
             .iter()
             .map(|descriptor| {
@@ -255,14 +275,26 @@ impl LaunchWizardMemoryCache {
                         && option.available
                         && option.custom_agent.is_none()
                 });
+                let tool = descriptor.command;
+                let missing = detected.is_none();
                 crate::protocol::SupportedAgentView {
+                    install: crate::agent_maintenance::install_plan(tool).filter(|_| missing),
+                    needs_node: missing
+                        && !has_npm
+                        && crate::agent_maintenance::installs_with_npm(tool),
                     id: descriptor.command.to_string(),
                     name: descriptor.display_name.to_string(),
                     installed: detected.is_some(),
                     available_version: None,
                     update_check_error: None,
                     update_available: false,
+                    update_failure: None,
                     up_to_date: false,
+                    auto_update: None,
+                    kept_version: None,
+                    keep_refusal: crate::agent_maintenance::keep_refusal(descriptor),
+                    copies: Vec::new(),
+                    auto_update_refusal: crate::agent_maintenance::auto_update_refusal(descriptor),
                     install_supported: !matches!(
                         descriptor.distribution,
                         gwt_agent::DistributionRoute::None
@@ -295,15 +327,17 @@ impl LaunchWizardMemoryCache {
         branch_name: &str,
     ) -> Vec<crate::QuickStartEntry> {
         let sessions = self.visible_sessions();
-        crate::launch_wizard::quick_start_entries_from_sessions(repo_path, branch_name, &sessions)
+        crate::launch_wizard::quick_start_entries_from_sessions(repo_path, branch_name, sessions)
     }
 
-    fn visible_sessions(&self) -> Vec<gwt_agent::Session> {
+    /// Lent, not copied: opening the wizard reads them several times on the tao
+    /// thread, and a host keeps tens of thousands of Sessions (Issue #8121).
+    fn visible_sessions(&self) -> &[gwt_agent::Session] {
         // `sessions` is recovery-filtered at every ingest boundary
         // (`load_sessions`, `replace_sessions`, and `record_session`). Keep UI
         // reads cache-only so opening or sorting the wizard never performs one
         // filesystem probe per Session on the tao thread.
-        self.sessions().clone()
+        self.sessions()
     }
 
     pub fn latest_resumable_branch_session(
@@ -358,13 +392,13 @@ impl LaunchWizardMemoryCache {
     }
 
     pub fn agent_preferences(&self) -> crate::LaunchWizardPreviousProfiles {
-        crate::launch_wizard::previous_launch_profiles_from_sessions(&self.visible_sessions())
+        crate::launch_wizard::previous_launch_profiles_from_sessions(self.visible_sessions())
     }
 
     pub fn previous_profiles(&self, repo_path: &Path) -> crate::LaunchWizardPreviousProfiles {
         crate::launch_wizard::previous_launch_profiles_for_repo_from_sessions(
             repo_path,
-            &self.visible_sessions(),
+            self.visible_sessions(),
         )
     }
 
@@ -595,5 +629,73 @@ mod lazy_session_ledger_tests {
             .expect("stopped session remains a restore candidate");
         assert_eq!(resumed.id, stopped.id);
         assert_eq!(resumed.agent_session_id, stopped.agent_session_id);
+    }
+}
+
+#[cfg(test)]
+mod profile_refresh_tests {
+    use super::LaunchWizardMemoryCache;
+
+    /// setup-prerequisites-discoverability AC-011.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_installed_in_a_terminal_is_there_for_every_copy_after_another_look() {
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        gwt_core::test_support::write_executable_script(
+            &bin.join("codex"),
+            "#!/bin/sh\nprintf 'codex-cli 1.2.3\\n'\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(which::which("sh").unwrap(), bin.join("sh")).unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", &bin);
+        let mut settings = gwt_config::Settings::default();
+        settings.profiles.normalize_active_profile();
+        settings.profiles.profiles[0]
+            .env_vars
+            .insert("PATH".into(), bin.to_string_lossy().into_owned());
+        settings
+            .save(&gwt_config::Settings::global_config_path_for_home(
+                temp.path(),
+            ))
+            .unwrap();
+        let cache = LaunchWizardMemoryCache::load_with_agent_options(temp.path(), Vec::new());
+
+        cache.clone().detect_agents_again();
+
+        let found = cache.agent_options();
+        assert!(found
+            .iter()
+            .any(|agent| agent.id == "codex" && agent.available));
+    }
+
+    #[test]
+    fn an_unreadable_profile_keeps_the_agents_detected_before() {
+        let temp = tempfile::tempdir().unwrap();
+        let known = crate::build_builtin_agent_options(vec![gwt_agent::DetectedAgent {
+            agent_id: gwt_agent::AgentId::Codex,
+            version: Some("1.2.3".to_string()),
+            path: temp.path().join("codex"),
+        }])
+        .into_iter()
+        .filter(|agent| agent.available)
+        .collect::<Vec<_>>();
+        assert!(!known.is_empty());
+        let mut cache =
+            LaunchWizardMemoryCache::load_with_agent_options(temp.path(), known.clone());
+        let config = temp.path().join("config.toml");
+        std::fs::write(&config, "not = [valid").unwrap();
+
+        cache.refresh_agent_options_for_profile(&config, temp.path());
+
+        let ids = |options: &[crate::AgentOption]| {
+            options
+                .iter()
+                .map(|agent| agent.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&cache.agent_options()), ids(&known));
     }
 }

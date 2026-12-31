@@ -1,5 +1,17 @@
 use super::*;
 
+fn model_choices_for_tool(tool: &str) -> Vec<LaunchWizardOptionView> {
+    model_display_options(tool)
+        .into_iter()
+        .map(|option| LaunchWizardOptionView {
+            value: option.stored_value,
+            label: option.label,
+            description: Some(option.description),
+            color: None,
+        })
+        .collect()
+}
+
 fn start_method_group(
     kind: LaunchWizardStartMethodKind,
     enabled: bool,
@@ -18,12 +30,12 @@ fn start_method_group(
 impl LaunchWizardState {
     /// Expose the Wizard's catalogs without applying its launch-time fallback
     /// normalization to the profiles the Settings window is editing.
-    pub fn issue_monitor_profile_choices(
+    pub fn scheduler_profile_choices(
         &self,
-        profiles: &[crate::IssueMonitorLaunchProfile],
-    ) -> IssueMonitorProfileChoices {
-        IssueMonitorProfileChoices {
-            agents: self.issue_monitor_agent_choices(profiles),
+        profiles: &[crate::SchedulerLaunchProfile],
+    ) -> SchedulerProfileChoices {
+        SchedulerProfileChoices {
+            agents: self.scheduler_agent_choices(profiles),
             docker_services: self.docker_service_options(),
             default_docker_service: self
                 .context
@@ -35,10 +47,10 @@ impl LaunchWizardState {
     }
 
     /// Pure input assistance; no launch, Monitor or Docker discovery.
-    pub fn issue_monitor_agent_choices(
+    pub fn scheduler_agent_choices(
         &self,
-        profiles: &[crate::IssueMonitorLaunchProfile],
-    ) -> Vec<IssueMonitorAgentChoices> {
+        profiles: &[crate::SchedulerLaunchProfile],
+    ) -> Vec<SchedulerAgentChoices> {
         self.detected_agents
             .iter()
             .map(|agent| {
@@ -51,7 +63,7 @@ impl LaunchWizardState {
                     .into_iter()
                     .map(|option| {
                         state.model = option.value.clone();
-                        IssueMonitorModelChoices {
+                        SchedulerModelChoices {
                             value: option.value,
                             label: option.label,
                             reasoning_options: state.reasoning_options_view(),
@@ -60,6 +72,12 @@ impl LaunchWizardState {
                                 .iter()
                                 .find(|option| option.is_default)
                                 .map(|option| option.stored_value.to_string()),
+                            ultrafast_unavailable_reason: state
+                                .agent_is_codex()
+                                .then(|| {
+                                    super::codex_models::ultrafast_unavailable_reason(&state.model)
+                                })
+                                .flatten(),
                         }
                     })
                     .collect();
@@ -87,7 +105,7 @@ impl LaunchWizardState {
                 if state.current_agent_supports_resume_picker() {
                     session_modes.push(gwt_agent::SessionMode::Resume);
                 }
-                IssueMonitorAgentChoices {
+                SchedulerAgentChoices {
                     id: agent.id.clone(),
                     name: agent.name.clone(),
                     is_custom: agent.custom_agent.is_some(),
@@ -97,11 +115,6 @@ impl LaunchWizardState {
                     supports_model_input: !models.is_empty()
                         || state.current_agent_supports_freetext_model(),
                     models,
-                    model_suggestions: if state.current_agent_supports_hermes_options() {
-                        state.hermes_choices.models_for(&state.hermes_provider)
-                    } else {
-                        Vec::new()
-                    },
                     default_model,
                     reasoning_options: state.reasoning_options_view(),
                     default_reasoning: state
@@ -127,10 +140,11 @@ impl LaunchWizardState {
         let show_manual_setup = self.show_manual_setup();
         let show_runtime_confirmation = self.show_runtime_confirmation();
         let fast_mode = self.fast_mode_enabled_for_current_agent();
-        // Issue #7771: the assignee stage stands where the settings form was.
+        // Issue #7771: the tool stage stands where the settings form was.
         let show_setup_form = show_manual_setup && !self.issue_plan_active();
-        let show_hermes_options = show_setup_form && self.current_agent_supports_hermes_options();
-        let show_opencode_options = show_setup_form && self.current_agent_is_opencode();
+        // Nobody picks a model or its reasoning where gwt knows the tool's
+        // models (Issue #9052), so the form offers neither.
+        let work_model_is_chosen = self.work_model_is_chosen();
         LaunchWizardView {
             title: match self.wizard_mode {
                 LaunchWizardMode::StartWork => "Start Work".to_string(),
@@ -162,9 +176,15 @@ impl LaunchWizardState {
             launch_target_options: launch_target_options_view(),
             selected_launch_target: launch_target_value(self.launch_target).to_string(),
             agent_options: self.agent_options_view(),
-            agent_member_options: Vec::new(),
             selected_agent_member_id: None,
             selected_agent_id: self.effective_agent_id().to_string(),
+            account_options: self.account_options_view(),
+            selected_account: self
+                .chosen_account()
+                .map(|account| account.id.clone())
+                .unwrap_or_default(),
+            account_model: self.chosen_account().map(|account| account.model.clone()),
+            model_is_chosen: work_model_is_chosen,
             model_options: self.model_options_view(),
             selected_model: self.model.clone(),
             reasoning_options: self.reasoning_options_view(),
@@ -189,7 +209,8 @@ impl LaunchWizardState {
             show_agent_settings: show_setup_form && self.launch_target_is_agent(),
             show_reasoning: show_setup_form
                 && self.launch_target_is_agent()
-                && self.agent_uses_reasoning_step(),
+                && self.agent_uses_reasoning_step()
+                && !work_model_is_chosen,
             show_runtime_target: show_runtime_confirmation && self.has_docker_workflow(),
             show_windows_shell: self.runtime_context_resolved
                 && show_setup_form
@@ -201,33 +222,28 @@ impl LaunchWizardState {
                 && show_runtime_confirmation,
             show_execution_mode: false,
             show_skip_permissions: false,
-            show_fast_mode: show_setup_form && self.effective_agent_id() == "claude",
+            show_fast_mode: show_setup_form
+                && self.effective_agent_id() == "claude"
+                && !work_model_is_chosen,
             show_codex_speed: show_setup_form && self.agent_is_codex(),
+            codex_ultrafast_unavailable_reason: self
+                .agent_is_codex()
+                .then(|| super::codex_models::ultrafast_unavailable_reason(&self.model))
+                .flatten(),
             codex_speed: self.codex_speed,
-            show_hermes_options,
-            hermes_needs_setup: show_hermes_options && self.agent_needs_configuration("hermes"),
-            show_opencode_options,
-            opencode_needs_setup: show_opencode_options
-                && self.agent_needs_configuration("opencode"),
             agent_setup: self.agent_setup_view(show_setup_form),
+            safety_hooks_notice: self
+                .launch_target_is_agent()
+                .then(|| agent_id_from_key(self.effective_agent_id()).safety_hooks_notice())
+                .flatten()
+                .map(str::to_string),
             // Issue #4079 AC-2: only the app runtime knows the saved candidate
             // pool, so it fills this in when the wizard is Issues
             // Agent Settings form.
-            issue_monitor_pool_impact: None,
-            issue_monitor_pool: None,
+            scheduler_pool_impact: None,
+            scheduler_pool: None,
             execution_environment: None,
             issue_plan: self.issue_plan_view(),
-            hermes_provider: self.hermes_provider.clone(),
-            hermes_provider_options: self.hermes_choices.providers.clone(),
-            hermes_model_options: self.hermes_choices.models_for(&self.hermes_provider),
-            hermes_profile: self.hermes_profile.clone(),
-            hermes_profile_options: self.hermes_choices.profiles.clone(),
-            hermes_toolsets: self.hermes_toolsets.clone(),
-            hermes_toolset_options: self.hermes_choices.toolsets.clone(),
-            hermes_skills: self.hermes_skills.clone(),
-            hermes_skill_options: self.hermes_choices.skills.clone(),
-            hermes_max_turns: self.hermes_max_turns.clone(),
-            hermes_safe_mode: self.hermes_safe_mode,
             show_branch_controls: self.wizard_mode == LaunchWizardMode::Branch
                 && if self.issue_plan_active() {
                     show_runtime_confirmation
@@ -246,6 +262,9 @@ impl LaunchWizardState {
             runtime_resolution_pending: self.runtime_resolution_pending,
             runtime_resolution_message: self.runtime_resolution_message.clone(),
             launch_materialization_pending: self.launch_materialization_pending,
+            answered_actions: self.answered_actions,
+            one_go: self.one_go.is_some(),
+            from_queue: self.from_queue,
             launch_materialization_message: self.launch_materialization_message.clone(),
             primary_action_label: self.primary_action_label(),
             primary_action_enabled: self.primary_action_enabled(),
@@ -267,7 +286,10 @@ impl LaunchWizardState {
         if self.wizard_mode == LaunchWizardMode::ExistingBranch && self.branch_name.is_empty() {
             return Vec::new();
         }
-        let has_previous_settings = self.has_previous_start_settings();
+        let settings_refusal = self.last_settings_refusal();
+        let session_refusal = self.last_session_refusal();
+        let has_previous_settings =
+            self.has_previous_start_settings() && settings_refusal.is_none();
         let latest_session = self.latest_quick_start_entry().map(|(_, entry)| entry);
         let latest_live = self.latest_running_session().map(|(_, session)| session);
         let latest_session_can_continue = latest_session
@@ -322,7 +344,8 @@ impl LaunchWizardState {
                 .to_string(),
                 detail: None,
                 enabled: has_previous_settings,
-                disabled_reason: (!has_previous_settings).then(|| "None saved yet".to_string()),
+                disabled_reason: (!has_previous_settings)
+                    .then(|| settings_refusal.unwrap_or_else(|| "None saved yet".to_string())),
             },
             LaunchWizardStartMethodView {
                 kind: LaunchWizardStartMethodKind::ContinueLastSession
@@ -352,7 +375,9 @@ impl LaunchWizardState {
                     .and_then(|entry| entry.resume_session_id.as_deref())
                     .map(|resume_id| format!("Resume ID · {resume_id}")),
                 enabled: latest_session_can_continue,
-                disabled_reason: if latest_session.is_some() && !latest_session_can_continue {
+                disabled_reason: if session_refusal.is_some() {
+                    session_refusal.clone()
+                } else if latest_session.is_some() && !latest_session_can_continue {
                     Some("Not supported by agent".to_string())
                 } else if latest_session.is_none() {
                     Some("No saved session".to_string())
@@ -370,14 +395,14 @@ impl LaunchWizardState {
                 badge: "Picker".to_string(),
                 group: start_method_group(
                     LaunchWizardStartMethodKind::OpenSessionPicker,
-                    true,
+                    session_refusal.is_none(),
                     recommended_method,
                 ),
                 recommended: recommended_method == LaunchWizardStartMethodKind::OpenSessionPicker,
                 summary: "Choose a saved session".to_string(),
                 detail: Some("Opens the agent's session picker".to_string()),
-                enabled: true,
-                disabled_reason: None,
+                enabled: session_refusal.is_none(),
+                disabled_reason: session_refusal,
             });
         }
         methods.push(LaunchWizardStartMethodView {
@@ -409,7 +434,7 @@ impl LaunchWizardState {
         if self.issue_plan_enabled() {
             // Issue #7771: "Configure and start" plans the Issue's agent, so
             // a plain shell gets its own way in.
-            methods[0].summary = "Choose the assignee and plan the launch".to_string();
+            methods[0].summary = "Choose the tool and plan the launch".to_string();
             methods.push(LaunchWizardStartMethodView {
                 kind: LaunchWizardStartMethodKind::OpenShell.value().to_string(),
                 label: "Open a shell".to_string(),
@@ -500,15 +525,7 @@ impl LaunchWizardState {
     }
 
     fn model_options_view(&self) -> Vec<LaunchWizardOptionView> {
-        model_display_options(self.effective_agent_id())
-            .iter()
-            .map(|option| LaunchWizardOptionView {
-                value: option.stored_value.to_string(),
-                label: option.label.to_string(),
-                description: Some(option.description.to_string()),
-                color: None,
-            })
-            .collect()
+        model_choices_for_tool(self.effective_agent_id())
     }
 
     fn reasoning_options_view(&self) -> Vec<LaunchWizardOptionView> {
@@ -579,12 +596,32 @@ impl LaunchWizardState {
         }
     }
 
+    fn account_options_view(&self) -> Vec<LaunchWizardOptionView> {
+        let mut accounts = self.usable_accounts().peekable();
+        if accounts.peek().is_none() {
+            return Vec::new();
+        }
+        let option = |value: &str, label: &str, description: &str| LaunchWizardOptionView {
+            value: value.to_string(),
+            label: label.to_string(),
+            description: Some(description.to_string()),
+            color: None,
+        };
+        std::iter::once(option(
+            "",
+            "gwt picks the account",
+            "In the order of your accounts",
+        ))
+        .chain(accounts.map(|account| option(&account.id, &account.name, &account.model)))
+        .collect()
+    }
+
     fn launch_summary_view(&self) -> Vec<LaunchWizardSummaryView> {
         let mut summary = self.issue_plan_summary_view();
         summary.extend(if self.wizard_mode == LaunchWizardMode::StartWork {
             vec![LaunchWizardSummaryView {
-                label: "Workspace".to_string(),
-                value: "Current project".to_string(),
+                label: "Project".to_string(),
+                value: "This project".to_string(),
             }]
         } else {
             vec![LaunchWizardSummaryView {
@@ -608,7 +645,18 @@ impl LaunchWizardState {
                     .map(|agent| agent.name.clone())
                     .unwrap_or_else(|| "Unavailable".to_string()),
             });
-            if let Some(model) = self.explicit_model_for_launch() {
+            let account = self.chosen_account();
+            if let Some(account) = account {
+                summary.push(LaunchWizardSummaryView {
+                    label: "Account".to_string(),
+                    value: account.name.clone(),
+                });
+            }
+            let model = match account {
+                Some(account) => Some(account.model.as_str()),
+                None => self.explicit_model_for_launch(),
+            };
+            if let Some(model) = model {
                 summary.push(LaunchWizardSummaryView {
                     label: "Model".to_string(),
                     value: model.to_string(),
@@ -1029,7 +1077,7 @@ mod tests {
         );
         state.model = "private-model".into();
         state.reasoning = "high".into();
-        let choices = || serde_json::to_value(state.issue_monitor_agent_choices(&[])).unwrap();
+        let choices = || serde_json::to_value(state.scheduler_agent_choices(&[])).unwrap();
         for malformed in [None, Some("{broken")] {
             if let Some(body) = malformed {
                 std::fs::write(&path, body).unwrap();
@@ -1065,6 +1113,101 @@ mod tests {
         assert_eq!(state.reasoning, "high");
     }
 
+    #[test]
+    fn ultrafast_follows_the_accounts_codex_service_tiers() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("models_cache.json");
+        let _catalog = super::super::codex_models::test_override::set(path.clone());
+        let mut state = LaunchWizardState::open_with(
+            context(branch("feature/gui"), "feature/gui"),
+            sample_agent_options(),
+            Vec::new(),
+        );
+        state.set_agent_id("codex");
+        state.codex_speed = gwt_agent::CodexSpeed::Ultrafast;
+        state.model = "tiered".into();
+        let wizard_reason = |state: &LaunchWizardState| {
+            let view = serde_json::to_value(state.view()).unwrap();
+            assert_eq!(view["codex_speed"], "ultrafast", "a saved speed is kept");
+            view.get("codex_ultrafast_unavailable_reason")
+                .cloned()
+                .expect("the wizard reports Ultrafast availability")
+        };
+
+        // Without Codex's own catalog the bundled snapshot proves nothing.
+        assert!(wizard_reason(&state).as_str().unwrap().contains("unknown"));
+
+        std::fs::write(
+            &path,
+            r#"{"models":[
+                {"slug":"tiered","visibility":"list","priority":1,
+                 "service_tiers":[{"id":"priority"},{"id":"ultrafast"}]},
+                {"slug":"fast-only","visibility":"list","priority":2,
+                 "service_tiers":[{"id":"priority"}]},
+                {"slug":"unreported","visibility":"list","priority":3},
+                {"slug":"older-cache","visibility":"list","priority":4,
+                 "additional_speed_tiers":["fast","ultrafast"]},
+                {"slug":"unreadable","visibility":"list","priority":5,
+                 "service_tiers":"ultrafast"},
+                {"slug":"tiers-win","visibility":"list","priority":6,
+                 "service_tiers":[{"id":"ultrafast"}],"additional_speed_tiers":7},
+                {"slug":"odd-entry","visibility":"list","priority":7,
+                 "service_tiers":[{"id":7}]},
+                {"slug":"odd-older","visibility":"list","priority":8,
+                 "additional_speed_tiers":["ultrafast",7]},
+                {"slug":"no-tiers","visibility":"list","priority":9,"service_tiers":[]}
+            ]}"#,
+        )
+        .unwrap();
+        let expected = [
+            ("tiered", None),
+            ("fast-only", Some("does not offer")),
+            ("unreported", Some("unknown")),
+            ("older-cache", None),
+            ("unlisted", Some("unknown")),
+            // Unreadable speeds hide only the choice, never the live catalog.
+            ("unreadable", Some("unknown")),
+            ("tiers-win", None),
+            ("odd-entry", Some("unknown")),
+            ("odd-older", Some("unknown")),
+            ("no-tiers", Some("does not offer")),
+        ];
+        let choices = serde_json::to_value(state.scheduler_agent_choices(&[])).unwrap();
+        let codex = choices
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "codex")
+            .unwrap();
+        assert_eq!(codex["models"].as_array().unwrap().len(), 9);
+        for (model, reason) in expected {
+            state.model = model.into();
+            let mut reported = vec![wizard_reason(&state)];
+            if let Some(row) = codex["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["value"] == model)
+            {
+                reported.push(row["ultrafast_unavailable_reason"].clone());
+            }
+            for actual in reported {
+                match reason {
+                    None => assert!(actual.is_null(), "{model}: {actual}"),
+                    Some(text) => {
+                        assert!(
+                            actual.as_str().is_some_and(|value| value.contains(text)),
+                            "{model}: {actual}"
+                        );
+                    }
+                }
+            }
+        }
+        // Codex picks the model of a launch that names none.
+        state.model.clear();
+        assert!(wizard_reason(&state).as_str().unwrap().contains("unknown"));
+    }
+
     fn grok_manual_state() -> LaunchWizardState {
         let mut agents = sample_agent_options();
         agents.push(AgentOption {
@@ -1092,6 +1235,7 @@ mod tests {
         // SPEC-1921 T483: the Rust view model must expose the Grok launch
         // values without substituting a fixed model catalog.
         let mut state = grok_manual_state();
+        state.use_profile_launch_preferences();
         state.set_model("grok-4.20-beta");
         state.set_reasoning("high");
 
@@ -1119,6 +1263,43 @@ mod tests {
             .launch_summary
             .iter()
             .any(|item| item.label == "Effort" && item.value == "high"));
+    }
+
+    /// Issue #9054 AC-2 / AC-4: Muse Code offers its documented efforts, takes
+    /// a free-text model, and says gwt's safety hooks do not run there.
+    #[test]
+    fn muse_code_view_offers_efforts_and_warns_about_missing_safety_hooks() {
+        let mut state = grok_manual_state();
+        assert_eq!(state.view().safety_hooks_notice, None);
+        state.detected_agents.push(AgentOption {
+            id: "muse".to_string(),
+            name: "Muse Code".to_string(),
+            available: true,
+            installed_version: Some("1.5.5".to_string()),
+            custom_agent: None,
+        });
+        state.set_agent_id("muse");
+        state.set_model("muse-wonder-1.0");
+        assert_eq!(state.reasoning_level_for_launch(), None);
+        state.set_reasoning("xhigh");
+
+        let view = state.view();
+        let efforts: Vec<&str> = view
+            .reasoning_options
+            .iter()
+            .map(|option| option.value.as_str())
+            .collect();
+        assert_eq!(
+            efforts,
+            ["auto", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        );
+        assert!(view.show_reasoning);
+        assert_eq!(view.selected_model, "muse-wonder-1.0");
+        assert_eq!(state.reasoning_level_for_launch(), Some("xhigh"));
+        assert!(view
+            .safety_hooks_notice
+            .expect("notice")
+            .contains("safety hooks do not run in Muse Code"));
     }
 
     #[test]
@@ -1721,7 +1902,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
             windows_shell: None,
-            hermes: Default::default(),
         };
         let mut state = LaunchWizardState::open_start_work_with_previous_profile(
             context(branch("origin/develop"), "work/20260523-1406"),
@@ -2110,7 +2290,7 @@ mod tests {
         assert_eq!(view.selected_model, "gpt-6-luna");
         assert_eq!(view.selected_reasoning, "high");
         assert_eq!(view.selected_runtime_target, "host");
-        assert!(view.show_reasoning);
+        assert!(view.model_is_chosen && !view.show_reasoning);
         assert!(!view.show_fast_mode);
         let payload = serde_json::to_value(&view).expect("serialize wizard view");
         assert_eq!(payload["show_fast_mode"], false);
@@ -2470,7 +2650,6 @@ mod tests {
                     docker_service: None,
                     docker_lifecycle_intent: Default::default(),
                     windows_shell: None,
-                    hermes: Default::default(),
                 },
             ))
         };
@@ -2801,6 +2980,33 @@ mod tests {
             state.completion.is_none(),
             "SC-082: unchanged branch must not re-resolve on rail jump",
         );
+    }
+
+    #[test]
+    fn the_first_step_of_the_rail_returns_to_the_first_choice() {
+        for from in [
+            WizardPhase::Settings,
+            WizardPhase::Runtime,
+            WizardPhase::Confirm,
+        ] {
+            let mut state = manual_setup_to_runtime_step("feature/current");
+            state.apply(LaunchWizardAction::GotoStep { phase: from });
+            assert_eq!(state.view().phase, from);
+            state.apply(LaunchWizardAction::GotoStep {
+                phase: WizardPhase::Path,
+            });
+            let view = state.view();
+            assert_eq!(view.phase, WizardPhase::Path, "from {from:?}");
+            assert!(view.show_start_methods, "from {from:?}");
+
+            // The way forward is still there.
+            state.apply(LaunchWizardAction::UseStartMethod {
+                method: LaunchWizardStartMethodKind::ConfigureAndStart,
+            });
+            let view = state.view();
+            assert_ne!(view.phase, WizardPhase::Path, "from {from:?}");
+            assert!(view.show_back_button, "from {from:?}");
+        }
     }
 
     #[test]
@@ -3341,7 +3547,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
             windows_shell: None,
-            hermes: Default::default(),
         }
     }
 

@@ -9,6 +9,7 @@
  */
 import { test, expect } from "@playwright/test";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
+import { tellNotices } from "./_helpers/notices";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/";
 
@@ -76,10 +77,8 @@ test.describe("Update drain CTA", () => {
     await inject({ kind: "update_state", state: "available", current: "9.105.0", latest: "9.106.0" });
     await inject({ kind: "update_ready", version: "9.106.0", asset_path: "staged-test-payload" });
     await inject({ kind: "update_auto_apply", version: "9.106.0", phase: "elevation_required" });
-    await inject({
-      kind: "issue_monitor_toast", level: "warn", issue_number: 0,
-      message: "Update v9.106.0: Administrator privileges required; the update stays staged. Use the update button to apply manually.",
-    });
+    await tellNotices(page, { id: "elevation", project_key: null, level: "warn",
+      message: "Update v9.106.0: Administrator privileges required; the update stays staged. Use the update button to apply manually." });
 
     const cta = page.locator("#update-cta");
     await expect(cta).toHaveAttribute("data-status", "ready");
@@ -95,7 +94,7 @@ test.describe("Update drain CTA", () => {
     await expect(notice).toBeVisible();
     await expect(notice).toHaveAttribute("data-level", "warn");
     await expect(notice).toContainText("Use the update button to apply manually");
-    await page.getByRole("button", { name: "Close notifications", exact: true }).click();
+    await page.locator("#op-notifications-button").click();
 
     await cta.click();
     const modal = page.locator("#update-modal");
@@ -412,7 +411,7 @@ test.describe("Update drain CTA", () => {
     await expect(modal.locator(".modal-shell")).toHaveAttribute("role", "dialog");
     await expect(modal.locator(".modal-shell")).toHaveAttribute("aria-modal", "true");
     await expect(modal).toContainText("Restart gwt and stop active work?");
-    await expect(modal).toContainText("Running / Starting agents: 12. Pending claims: 2. Verification leases: 1.");
+    await expect(modal).toContainText("Now: 12 agents, 2 tasks about to start, 1 check of finished work");
     for (const number of issueNumbers) await expect(modal).toContainText(`#${number}`);
     await expect(modal).toContainText("Restart now stops these agents and interrupts pending claims and verification.");
     await expect(wait).toHaveText("Apply after all agents finish");

@@ -393,13 +393,12 @@ impl CaptureServer {
     }
 
     fn recv(&self) -> CapturedWorkspaceUpdate {
-        self.rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("expected workspace.update proxy request")
+        gwt_core::test_support::recv_event(&self.rx, "workspace.update proxy request")
     }
 
     fn assert_no_request(&self) {
         assert!(
+            // test-hygiene: allow-wall-clock-deadline A request that must not come has no event to await.
             self.rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "workspace.update must fail before contacting the proxy"
         );
@@ -407,6 +406,7 @@ impl CaptureServer {
 
     fn assert_no_additional_request(&self) {
         assert!(
+            // test-hygiene: allow-wall-clock-deadline A request that must not come has no event to await.
             self.rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "workspace.update must not replay the Host bridge request"
         );
@@ -480,10 +480,8 @@ impl DisconnectServer {
 
     fn receive(&mut self) {
         let _ = self.shutdown_tx.send(());
-        let accepted = self
-            .rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("expected disconnected bridge request count");
+        let accepted =
+            gwt_core::test_support::recv_event(&self.rx, "disconnected bridge request count");
         self.handle
             .take()
             .expect("disconnect server thread")
@@ -633,10 +631,8 @@ impl ApplyThenDisconnectServer {
 
     fn receive(&mut self) -> AppliedDisconnectObservation {
         let _ = self.shutdown_tx.send(());
-        let observation = self
-            .rx
-            .recv_timeout(Duration::from_secs(30))
-            .expect("expected apply-then-disconnect observation");
+        let observation =
+            gwt_core::test_support::recv_event(&self.rx, "apply-then-disconnect observation");
         self.handle
             .take()
             .expect("apply-then-disconnect server thread")
@@ -785,14 +781,13 @@ impl RedirectServer {
     }
 
     fn recv_source(&self) -> CapturedWorkspaceUpdate {
-        self.source_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("expected redirect source request")
+        gwt_core::test_support::recv_event(&self.source_rx, "redirect source request")
     }
 
     fn assert_no_redirect_request(&self) {
         assert!(
             self.redirect_rx
+                // test-hygiene: allow-wall-clock-deadline A request that must not come has no event to await.
                 .recv_timeout(Duration::from_millis(300))
                 .is_err(),
             "workspace.update must not follow redirects"

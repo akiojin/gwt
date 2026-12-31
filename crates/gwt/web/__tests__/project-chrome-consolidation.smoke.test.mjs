@@ -46,13 +46,3 @@ test("the top bar exposes explicit Close Project without a switcher", () => {
   assert.ok(document.getElementById("close-project-button"));
   assert.equal(document.getElementById("project-switcher-button"), null);
 });
-
-test("the 0-tab picker uses the consolidated Open Folder / Clone labels", () => {
-  const document = dom();
-  const open = document.getElementById("picker-open-project");
-  assert.ok(open, "expected #picker-open-project");
-  assert.match(open.textContent, /Open Folder/);
-  const clone = document.getElementById("picker-clone-project");
-  assert.ok(clone, "expected #picker-clone-project");
-  assert.match(clone.textContent, /Clone from GitHub/);
-});

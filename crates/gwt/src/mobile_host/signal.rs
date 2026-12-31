@@ -114,6 +114,9 @@ pub enum SignalError {
 /// `{"type":"end_of_candidates"}`, a claimed connection's
 /// `{"type":"pair_challenge","request_id","signing_payload"}` or a reconnected
 /// connection's `{"type":"auth_challenge","challenge_id","signing_payload"}`.
+/// Over a mailbox ([`super::mailbox`]) only the offer and answer are relayed;
+/// the rest, and `{"type":"paired","device_id","expires_at"}`, travel on the
+/// connection's own encrypted channel ([`super::handshake`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostSignal {
@@ -136,6 +139,12 @@ pub enum HostSignal {
         challenge_id: String,
         signing_payload: String,
     },
+    /// The PC approved this connection's proven pairing. The connection may
+    /// then prove the new device's key once, like a reconnected one.
+    Paired {
+        device_id: String,
+        expires_at: u64,
+    },
 }
 
 /// How far a connection's one key proof has gone: a pairing for a claimed
@@ -148,6 +157,8 @@ enum Proof {
     PairOpen,
     PairRequested,
     PairChallenged(String),
+    /// Proven, waiting for the PC's approval.
+    PairProven,
     AuthOpen,
     AuthChallenged(String),
     Done,
@@ -264,7 +275,7 @@ impl SignalSequence {
             }
             BrowserSignal::PairProof { request_id, .. } => match &self.proof {
                 Proof::PairChallenged(challenged) if challenged == request_id => {
-                    self.proof = Proof::Done
+                    self.proof = Proof::PairProven
                 }
                 Proof::PairChallenged(_) => return Err(SignalError::Invalid),
                 _ => return Err(SignalError::OutOfOrder),
@@ -312,6 +323,11 @@ impl SignalSequence {
             } if id.is_empty() || id.len() > MAX_REQUEST_ID_BYTES || signing_payload.is_empty() => {
                 return Err(SignalError::Invalid)
             }
+            HostSignal::Paired { device_id: id, .. }
+                if id.is_empty() || id.len() > MAX_REQUEST_ID_BYTES =>
+            {
+                return Err(SignalError::Invalid)
+            }
             _ => {}
         }
         let payload = serde_json::to_string(signal).map_err(|_| SignalError::Invalid)?;
@@ -330,6 +346,12 @@ impl SignalSequence {
                     return Err(SignalError::OutOfOrder);
                 }
                 self.proof = Proof::AuthChallenged(challenge_id.clone());
+            }
+            HostSignal::Paired { .. } => {
+                if !matches!(self.proof, Proof::PairProven) {
+                    return Err(SignalError::OutOfOrder);
+                }
+                self.proof = Proof::AuthOpen;
             }
             _ if self.host_ended => return Err(SignalError::OutOfOrder),
             HostSignal::Answer { .. } if !self.offered || self.answered => {

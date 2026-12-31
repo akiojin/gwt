@@ -410,6 +410,16 @@ fn run_with_covers_check_only_cancel_and_missing_asset_paths() {
     ));
     assert!(cancelled.stdout.contains("Update cancelled"));
 
+    // Standard input that ends before an answer is not an entered default.
+    let mut closed_input = FakeUpdateCliOps::available(Some("https://example.test/gwt.zip"));
+    closed_input.input_line = Ok(String::new());
+    assert!(matches!(
+        run_with(&mut closed_input, UpdateRunMode::Apply),
+        RunOutcome::Code(1)
+    ));
+    assert!(closed_input.stderr.contains("cancelled"));
+    assert!(closed_input.apply_calls.is_empty());
+
     let mut missing_asset = FakeUpdateCliOps::available(None);
     assert!(matches!(
         run_with(&mut missing_asset, UpdateRunMode::Apply),

@@ -1,3 +1,7 @@
+// Issue #8141: `print!`-family macros panic when the agent window has already
+// closed the stream. Use `cli::hook::diagnostics::stderr_line` for diagnostics.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
@@ -20,6 +24,9 @@ use crate::cli::hook::{
 };
 
 mod hook_delivery;
+#[cfg(unix)]
+pub(crate) use hook_delivery::move_untold_state;
+pub(crate) use hook_delivery::tell_untold_state;
 pub use hook_delivery::{hook_live_delivery_health, HookLiveDeliveryHealth};
 
 /// Per-attempt budget of a hook-live POST. Tests that assert delivery pin it
@@ -492,6 +499,9 @@ pub enum RuntimeHookEventKind {
 }
 
 pub const PM_STATUS_CHANGED_SOURCE_EVENT: &str = "PmStatusChanged";
+/// Claude Code's own word that the provider refused the turn. gwt registers it
+/// for the usage limit only.
+pub const TURN_REFUSED_SOURCE_EVENT: &str = "StopFailure";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeHookEvent {
@@ -507,6 +517,10 @@ pub struct RuntimeHookEvent {
     /// Internal native turn identity. Public browser events omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_prompt_id: Option<String>,
+    /// Internal cause of a turn that an error ended. Public browser events
+    /// omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_failure: Option<Box<HookTurnFailure>>,
     #[serde(default)]
     pub agent_session_id: Option<String>,
     #[serde(default)]
@@ -520,6 +534,16 @@ pub struct RuntimeHookEvent {
     #[serde(default)]
     pub message: Option<String>,
     pub occurred_at: String,
+}
+
+/// What a CLI said about the error that ended its turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookTurnFailure {
+    /// Its own name for the cause.
+    pub cause: String,
+    /// The words it shows the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -804,7 +828,9 @@ impl HostBridgeObservation {
         if let Some(observation) = &self.observation {
             if let Err(error) = observation.record(self.kind, transport_failed) {
                 tracing::error!(%error, "could not persist launch bridge diagnostic receipt");
-                eprintln!("gwt: launch bridge diagnostic receipt could not be persisted: {error}");
+                crate::cli::hook::diagnostics::stderr_line(format_args!(
+                    "gwt: launch bridge diagnostic receipt could not be persisted: {error}"
+                ));
             }
         }
     }
@@ -1726,6 +1752,25 @@ pub fn handle_forward_for_event(event: &str, input: &str) -> Result<(), HookErro
     forward_with_diagnostic_event(Some(event), input)
 }
 
+/// Tell the Host that an error ended this turn, and which one. It carries no
+/// status: what the pane shows follows from the cause.
+pub(crate) fn handle_turn_refused(input: &str) {
+    let failure =
+        parse_hook_event_best_effort(input).and_then(|event| event.turn_failure().cloned());
+    let mut notice = RuntimeHookEvent::from_hook(
+        RuntimeHookEventKind::Forward,
+        Some(TURN_REFUSED_SOURCE_EVENT),
+        None,
+        None,
+        current_session_from_env(),
+        parse_hook_event_best_effort(input),
+    );
+    notice.turn_failure = failure.map(Box::new);
+    // Exact, so that the Host knows this news when it hears it again.
+    notice.occurred_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis();
+    emit_live_event_fail_open(Some(TURN_REFUSED_SOURCE_EVENT), notice);
+}
+
 fn forward_with_diagnostic_event(event: Option<&str>, input: &str) -> Result<(), HookError> {
     forward::handle_with_input(input)?;
     emit_live_event_fail_open(
@@ -1776,6 +1821,7 @@ impl RuntimeHookEvent {
                 .as_ref()
                 .and_then(RawHookEvent::native_prompt_id)
                 .map(str::to_string),
+            turn_failure: None,
             project_root,
             branch,
             status,
@@ -1811,9 +1857,9 @@ fn live_event_agent_session_id(
                     gwt_core::env::var(GWT_SESSION_ID_ENV).unwrap_or_else(|_| "-".to_string());
                 let source_event = source_event.unwrap_or("-");
                 let tool_name = hook_event.and_then(RawHookEvent::tool_name).unwrap_or("-");
-                eprintln!(
+                crate::cli::hook::diagnostics::stderr_line(format_args!(
                     "gwtd hook live event: missing Codex hook session_id kind={kind:?} source_event={source_event} gwt_session_id={gwt_session_id} persisted_agent_session_id=- tool_name={tool_name}"
-                );
+                ));
             }
         }
         HookAgentSessionId::MissingOptional => {}
@@ -1869,9 +1915,9 @@ fn emit_live_event_fail_open(diagnostic_event: Option<&str>, event: RuntimeHookE
     let report_target = linked_issue
         .map(|number| format!("Board/Issue #{number}"))
         .unwrap_or_else(|| "Board/owning Issue".to_string());
-    eprintln!(
+    crate::cli::hook::diagnostics::stderr_line(format_args!(
         "gwtd hook live event: {source_event}/{handler} failed (fail-open): {detail} | diagnostic={diagnostic} report_status=not_sent report_target={report_target}"
-    );
+    ));
 }
 
 fn emit_live_event(event: &RuntimeHookEvent) -> Result<(), String> {
@@ -2064,7 +2110,7 @@ fn hook_live_http_client_with_deadline(
         return Err("hook live deadline expired before client initialization".to_string());
     }
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-http-client", move || {
         let client = reqwest::blocking::Client::builder()
             .build()
             .map_err(|error| format!("build hook live client failed: {error}"));
@@ -2206,7 +2252,7 @@ fn resolve_hook_live_addresses(
     }
     let host = host.to_string();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    gwt_core::named_thread::spawn("gwt-dns", move || {
         let resolved = (host.as_str(), port)
             .to_socket_addrs()
             .map(|addresses| addresses.collect::<Vec<_>>());
@@ -2237,10 +2283,10 @@ fn current_session_from_env() -> Option<Session> {
     match Session::load_and_migrate(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook live event: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -2384,6 +2430,7 @@ mod tests {
             gwt_session_id: Some("gwt-session-test".to_string()),
             continuation_readiness_nonce: readiness_nonce.map(str::to_string),
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("agent-session-test".to_string()),
             project_root: Some("/tmp/project".to_string()),
             branch: Some("work/issue-3480".to_string()),
@@ -2754,15 +2801,15 @@ mod tests {
         let server = HookLiveTestServer::start(vec![(Duration::ZERO, StatusCode::NO_CONTENT)]);
         let event = hook_live_test_event("UserPromptSubmit", None);
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-            Instant::now() + Duration::from_millis(250),
+            gwt_core::test_support::hang_deadline(),
         );
 
         emit_live_event_with_policy(
             &event,
             &server.target("private-forward-token"),
             HookLiveRetryPolicy {
-                per_attempt_timeout: Duration::from_millis(100),
-                overall_deadline: Duration::from_millis(100),
+                per_attempt_timeout: gwt_core::deadline_budget::HANG_GUARD,
+                overall_deadline: gwt_core::deadline_budget::HANG_GUARD,
                 retry_delay: Duration::ZERO,
             },
         )

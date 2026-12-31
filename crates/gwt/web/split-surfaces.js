@@ -1,75 +1,41 @@
+import { keepKeyboardOnScreen, mountIsland, nameMain, parkLiveView, showLiveView } from "./react/islands.js";
 import { surfaceForWindow } from "./surface-rail.js";
 
-const SURFACES = { themes: "Themes", issues: "Issues", works: "Works", agents: "Agents", board: "Board", settings: "Settings", environments: "Environments" };
-const PRESETS = { issues: "issue", board: "board", settings: "settings" };
+const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", request: "What you asked the PM", task: "Task", issues: "Tasks", agent: "Agent", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
+const PRESETS = { issues: "issue", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
-const HOSTED = ["agents", "works", "environments", "themes"];
+const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "request", "specs", "branches", "updates", "notifications"];
 
-// A client-local layout: move live views, never clone terminals or persist
-// geometry. One or two panes share the same host; inactive live views stay
-// connected in an inert cache so view lifecycle checks keep their state alive.
+// A client-local layout: one pane shows one surface (#7007 dropped the second
+// pane). It moves live views, never clones terminals or persists geometry;
+// inactive live views stay connected in an inert cache so view lifecycle
+// checks keep their state alive.
 export function createSplitSurfaces({
-  document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout,
-  onAgentsHost = () => {}, onWorksHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {},
+  document, windowCatalogModel, getWindows, getElement, isRead = () => true, mayShow = () => true, openSurface, onChange, onLayout, sendKey = () => {},
+  onAgentsHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onRequestHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
+  onBranchesHost = () => {}, onNotificationsHost = () => {}, onChatHost = () => {}, onTaskHost = () => {},
 }) {
-  const host = document.getElementById("split-surfaces");
-  const button = document.getElementById("split-view-button");
-  const area = host.parentElement;
-  let opened = false;
-  let split = false;
-  let active = 0;
-  let selections = ["issues", "board"];
-  let selectedWindowIds = [null, null];
+  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), task: onTaskHost, agents: onAgentsHost, environments: onEnvironmentsHost, themes: onThemesHost, request: onRequestHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
+  let active = null;
+  let activeWindowId = null;
   let renderedCatalog = null;
-  const parking = document.createElement("section");
-  parking.className = "surface-cache";
-  parking.hidden = true;
-  parking.setAttribute("inert", "");
-  parking.setAttribute("aria-hidden", "true");
-  host.appendChild(parking);
   const requested = new Map();
-  const mounted = new Map();
-  const panes = ["Left", "Right"].map((label, index) => {
-    const pane = document.createElement("section");
-    pane.className = "split-pane";
-    pane.hidden = index !== active;
-    pane.dataset.active = String(index === active);
-    pane.setAttribute("aria-label", index === active ? "Main pane" : `${label} pane`);
-    pane.innerHTML = `
-      <div class="split-pane__header">
-        <label>${label}<select aria-label="${label} pane surface"></select></label>
-        <span class="split-pane__focus" aria-hidden="true">Active pane</span>
-      </div>
-      <div class="split-pane__body"></div>
-      <p class="split-pane__empty" hidden></p>`;
-    const select = pane.querySelector("select");
-    for (const [value, text] of Object.entries(SURFACES)) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = text;
-      select.appendChild(option);
-    }
-    select.addEventListener("change", () => choose(select.value, index));
-    pane.addEventListener("pointerdown", () => focusPane(index));
-    pane.addEventListener("focusin", () => focusPane(index));
-    host.appendChild(pane);
-    return pane;
-  });
-  host.hidden = false;
-  host.dataset.split = "false";
-  area.classList.add("has-surface-layout");
-
-  function park(element) {
-    parking.appendChild(element);
+  let mounted = null;
+  let places = null;
+  const changed = () => { if (active) onChange(active); };
+  let view = {
+    surface: null, message: "", catalogVersion: undefined,
+    onPlaces: found => { places = found; }, onTouched: changed,
+    onKey: data => { if (mounted) sendKey(mounted.id, data); },
+  };
+  const island = mountIsland("split-surfaces", document.getElementById("split-surfaces"), view);
+  function draw(change) {
+    view = { ...view, ...change };
+    island.update(view);
   }
 
-  function focusPane(index) {
-    if (!split && index !== active) return;
-    const changed = active !== index;
-    active = index;
-    for (const [i, pane] of panes.entries()) pane.dataset.active = String(i === active);
-    if (changed && selections.every(surface => HOSTED.includes(surface))) sync();
-    onChange(selections[active]);
+  function park(element) {
+    parkLiveView(element, places.parking);
   }
 
   function settleRequested(windows) {
@@ -80,195 +46,96 @@ export function createSplitSurfaces({
     }
   }
 
-  function sync() {
-    const catalog = windowCatalogModel.read().catalog;
-    renderedCatalog = catalog;
-    const windows = getWindows(catalog);
-    host.dataset.catalogVersion = String(catalog.version);
-    settleRequested(windows);
-    if (!opened) return;
-    for (const [index, id] of selectedWindowIds.entries()) {
-      if (!id) continue;
-      const data = windows.find(data => data.id === id);
-      if (!data) selectedWindowIds[index] = null;
-      else if (surfaceForWindow(data)) selections[index] = surfaceForWindow(data);
-    }
-    const pm = selections[active] === "pm";
-    if (pm) split = false;
-    if (pm && !selectedWindowIds[active]) {
-      selectedWindowIds[active] = windows.find(data => data.is_pm)?.id || null;
-    }
-    const visiblePanes = panes.map((pane, index) => ({ pane, index }))
-      .filter(({ index }) => split || index === active);
-    host.hidden = false;
-    host.dataset.split = String(split);
-    area.classList.add("has-surface-layout");
-    area.classList.toggle("is-split", split);
-    button.setAttribute("aria-pressed", String(split));
-    button.disabled = pm;
-    button.textContent = split ? "Close split" : "Split view";
-    button.title = pm ? "PM is shown in a single pane" : split ? "Keep the active surface in a single pane" : "Show two surfaces side by side";
-    for (const [index, pane] of panes.entries()) {
-      pane.hidden = !split && index !== active;
-      pane.setAttribute("aria-label", split ? `${index === 0 ? "Left" : "Right"} pane` : "Main pane");
-    }
-    const desired = new Map();
-    const assigned = new Map();
-    // Reserve each existing pane's live view before allocating a second view.
-    for (const { index, pane } of visiblePanes) {
-      const data = windows.find(data => matchesSurface(data, selections[index], index) &&
-        getElement(data.id)?.parentElement === pane.querySelector(".split-pane__body"));
-      if (data) { assigned.set(index, data); desired.set(data.id, { element: getElement(data.id), index }); }
-    }
-    for (const { index, pane } of visiblePanes) {
-      const surface = selections[index];
-      pane.dataset.surface = surface;
-      for (const option of pane.querySelector(".split-pane__header select").options) {
-        option.selected = option.value === surface;
-        option.disabled = false;
-        option.textContent = SURFACES[option.value];
-      }
-      if (HOSTED.includes(surface)) {
-        pane.querySelector(".split-pane__empty").hidden = true;
-        continue;
-      }
-      const data = assigned.get(index) || windows.find(data => matchesSurface(data, surface, index) && !desired.has(data.id));
-      const empty = pane.querySelector(".split-pane__empty");
-      empty.hidden = Boolean(data);
-      empty.textContent = surface === "pm" ? "PM is not running. Open PM from the rail." : `Opening ${SURFACES[surface]}…`;
-      if (!data && surface !== "pm" && !requested.has(surface)) {
-        requested.set(surface, new Set(windows.filter(data => matchesSurface(data, surface)).map(data => data.id)));
-        openSurface(surface);
-      }
-      if (data) {
-        const element = getElement(data.id);
-        if (element) {
-          desired.set(data.id, { element, index });
-          selectedWindowIds[index] = data.id;
-        }
-      }
-    }
-    for (const [surface, onHost] of [["agents", onAgentsHost], ["works", onWorksHost], ["environments", onEnvironmentsHost], ["themes", onThemesHost]]) {
-      const surfacePanes = visiblePanes.filter(({ index }) => selections[index] === surface).map(({ pane }) => pane);
-      const livePane = selections[active] === surface ? panes[active] : surfacePanes[0];
-      const previewPane = surfacePanes.find(pane => pane !== livePane);
-      onHost(livePane?.querySelector(".split-pane__body") || null,
-        previewPane?.querySelector(".split-pane__body") || null);
-    }
-    const changed = [];
-    for (const [id, element] of mounted) {
-      if (desired.has(id)) continue;
-      // A backend removal may already have detached this view.
-      if (element.parentElement) park(element);
-      mounted.delete(id);
-      changed.push(id);
-    }
-    for (const [id, { element, index }] of desired) {
-      const body = panes[index].querySelector(".split-pane__body");
-      if (element.parentElement !== body) {
-        body.appendChild(element);
-        changed.push(id);
-      }
-      element.hidden = false;
-      mounted.set(id, element);
-    }
-    focusPane(active);
-    if (changed.length) onLayout(changed);
-  }
-
-  function matchesSurface(data, surface, index) {
-    const selectedId = selectedWindowIds[index];
-    if (selectedId) return data.id === selectedId && surfaceForWindow(data) === surface;
+  function matchesSurface(data, surface) {
     if (surface === "pm") return false;
     return data.preset === PRESETS[surface] && surfaceForWindow(data) !== "pm";
   }
 
-  function choose(surface, index = active) {
-    if (!opened || !SURFACES[surface] || (!split && index !== active)) return false;
-    selectedWindowIds[index] = null;
-    selections[index] = surface;
-    active = index;
-    sync();
-    return true;
+  function selectedWindow(windows) {
+    if (HOSTED.includes(active)) return null;
+    if (activeWindowId) return windows.find(data => data.id === activeWindowId && surfaceForWindow(data) === active);
+    // The view on screen stays while another of its kind arrives.
+    const matching = windows.filter(data => matchesSurface(data, active));
+    return matching.find(data => data.id === mounted?.id) || matching[0];
   }
 
-  function open(surface = "issues") {
-    if (opened && selections[active] === "pm") return;
-    if (opened && split) return;
-    if (!opened) {
-      selections = [SURFACES[surface] ? surface : "issues", surface === "board" ? "issues" : "board"];
-      active = 0;
-    } else if (!panes[1 - active].dataset.surface) {
-      selections[1 - active] = selections[active] === "board" ? "issues" : "board";
+  function sync() {
+    const catalog = windowCatalogModel.read().catalog;
+    renderedCatalog = catalog;
+    const windows = getWindows(catalog);
+    settleRequested(windows);
+    if (!active) return draw({ catalogVersion: catalog.version });
+    if (activeWindowId) {
+      const data = windows.find(data => data.id === activeWindowId);
+      if (!data) activeWindowId = null;
+      else if (surfaceForWindow(data)) active = surfaceForWindow(data);
     }
-    opened = true;
-    split = true;
-    sync();
+    if (active === "pm" && !activeWindowId) activeWindowId = windows.find(data => data.is_pm)?.id || null;
+    const data = selectedWindow(windows);
+    const missing = !HOSTED.includes(active) && !data;
+    // The agent on screen has gone, and none can be opened in its place.
+    if (missing && active === "agent" && isRead(catalog)) return void show("issues");
+    nameMain(document, SURFACES[active]);
+    draw({
+      surface: active, catalogVersion: catalog.version,
+      message: !missing ? "" : active === "pm" ? "PM is not running. Open PM from App tools." : `Opening ${SURFACES[active]}…`,
+    });
+    // Before the project is read, a window that is there looks missing too.
+    if (missing && active !== "pm" && !requested.has(active) && isRead(catalog)) {
+      requested.set(active, new Set(windows.filter(data => matchesSurface(data, active)).map(data => data.id)));
+      openSurface(active);
+    }
+    // The surface that leaves gives its place back before the next one takes it.
+    for (const [surface, onHost] of Object.entries(hosts)) if (surface !== active) onHost(null);
+    hosts[active]?.(places.body);
+    const element = data && getElement(data.id);
+    if (element) activeWindowId = data.id;
+    const moved = [];
+    if (mounted && mounted.element !== element) {
+      // A backend removal may already have detached this view.
+      if (mounted.element.parentElement) park(mounted.element);
+      moved.push(mounted.id);
+      mounted = null;
+    }
+    if (element) {
+      if (showLiveView(element, places.body)) moved.push(data.id);
+      mounted = { id: data.id, element };
+    }
+    changed();
+    if (moved.length) onLayout(moved);
   }
 
   function show(surface) {
-    if (!SURFACES[surface]) return false;
-    if (opened) return choose(surface);
-    selections = [surface, surface === "board" ? "issues" : "board"];
-    active = 0;
-    opened = true;
-    split = false;
+    if (!SURFACES[surface] || !mayShow(surface)) return false;
+    const before = active, keepKeyboard = keepKeyboardOnScreen(document);
+    active = surface;
+    activeWindowId = null;
     sync();
+    if (before && before !== surface) keepKeyboard();
     return true;
   }
 
   function showWindow(id) {
-    const windows = getWindows(windowCatalogModel.read().catalog);
-    const data = windows.find(data => data.id === id);
+    const data = getWindows(windowCatalogModel.read().catalog).find(data => data.id === id);
     const surface = surfaceForWindow(data);
-    if (!surface) return false;
-    const existingPane = mounted.get(id)?.closest(".split-pane");
-    if (existingPane) active = panes.indexOf(existingPane);
-    selectedWindowIds[active] = HOSTED.includes(surface) ? null : id;
-    selections[active] = surface;
-    opened = true;
-    if (surface === "pm") split = false;
+    if (!surface || !mayShow(surface)) return false;
+    const before = active, keepKeyboard = keepKeyboardOnScreen(document);
+    active = surface;
+    activeWindowId = HOSTED.includes(surface) ? null : id;
     sync();
+    if (before && before !== surface) keepKeyboard();
     return true;
   }
 
-  function collapse() {
-    if (!opened || !split) return;
-    split = false;
-    sync();
-    onLayout([...mounted.keys()]);
-  }
-
   function close() {
-    const ids = [...mounted.keys()];
-    for (const [id, element] of mounted) {
-      if (element.parentElement) park(element);
-    }
-    mounted.clear();
-    opened = false;
-    split = false;
-    selectedWindowIds = [null, null];
-    selections = ["issues", "board"];
-    active = 0;
+    const ids = mounted ? [mounted.id] : [];
+    if (mounted?.element.parentElement) park(mounted.element);
+    mounted = null;
+    active = null;
+    activeWindowId = null;
     requested.clear();
-    onAgentsHost(null, null);
-    onWorksHost(null, null);
-    onEnvironmentsHost(null, null);
-    onThemesHost(null, null);
-    host.hidden = false;
-    host.dataset.split = "false";
-    area.classList.remove("is-split");
-    for (const [index, pane] of panes.entries()) {
-      pane.hidden = index !== active;
-      pane.dataset.active = String(index === active);
-      delete pane.dataset.surface;
-      pane.setAttribute("aria-label", index === active ? "Main pane" : "Right pane");
-      pane.querySelector(".split-pane__empty").hidden = true;
-    }
-    button.setAttribute("aria-pressed", "false");
-    button.disabled = false;
-    button.textContent = "Split view";
-    button.title = "Show two surfaces side by side";
+    for (const onHost of Object.values(hosts)) onHost(null);
+    draw({ surface: null, message: "" });
     onLayout(ids);
     onChange(null);
   }
@@ -281,20 +148,14 @@ export function createSplitSurfaces({
     if (windowCatalogModel.read().catalog !== renderedCatalog) sync();
   });
   return {
-    dispose() { unsubscribeRequests(); unsubscribe(); },
-    open, show, showWindow, close, collapse, sync, park, select: choose,
-    isOpen: () => opened && split,
-    get hasLayout() { return true; },
-    activeSurface: () => opened ? selections[active] : null,
-    containsWindow: (id) => mounted.has(id),
-    focusSurface(surface) {
-      const index = selections[active] === surface ? active : split ? selections.indexOf(surface) : -1;
-      if (opened && index >= 0) focusPane(index);
-    },
+    dispose() { unsubscribeRequests(); unsubscribe(); island.unmount(); },
+    show, showWindow, close, sync, park,
+    activeSurface: () => active,
+    activeWindowId: () => activeWindowId,
+    containsWindow: (id) => mounted?.id === id,
     focusWindow(id) {
-      const pane = mounted.get(id)?.closest(".split-pane");
-      if (!pane) return false;
-      focusPane(panes.indexOf(pane));
+      if (mounted?.id !== id) return false;
+      changed();
       return true;
     },
   };

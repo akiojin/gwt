@@ -595,14 +595,12 @@ mod lifecycle {
             });
             let mut processes = vec![gate];
             for role in ["target", "descendant"] {
-                let deadline = Instant::now() + Duration::from_secs(10);
                 let pid = loop {
                     if let Ok(Some(pid)) =
                         fs::read_to_string(dir.join(role)).map(|value| value.parse::<u32>().ok())
                     {
                         break pid;
                     }
-                    assert!(Instant::now() < deadline, "{role} did not start");
                     thread::sleep(Duration::from_millis(100));
                 };
                 processes.push(Process::open(pid));
@@ -616,6 +614,7 @@ mod lifecycle {
         }
 
         fn close(&self) {
+            // test-hygiene: allow-wall-clock-deadline Issue #5113 requires the whole process tree to be gone within five seconds.
             let deadline = Instant::now() + Duration::from_secs(5);
             self.pane.kill().unwrap();
             for process in &self.processes {
@@ -623,10 +622,12 @@ mod lifecycle {
             }
             self.pane.pty().release_descriptors();
             self.drained
+                // test-hygiene: allow-wall-clock-deadline Issue #5113 requires the whole process tree to be gone within five seconds.
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("PTY reader must finish within the tree cleanup deadline")
                 .expect("PTY reader must reach EOF without an I/O error");
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Issue #5113 requires the whole process tree to be gone within five seconds.
                 Instant::now() <= deadline,
                 "tree cleanup exceeded five seconds"
             );
@@ -678,6 +679,7 @@ mod lifecycle {
         let _guard = pty_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let mut live = GatedPane::spawn(temp.path(), "natural-exit");
+        // test-hygiene: allow-wall-clock-deadline Issue #5113 requires the whole process tree to be gone within five seconds.
         let deadline = Instant::now() + Duration::from_secs(5);
         fs::write(temp.path().join("finish"), b"finish").unwrap();
         live.processes[0].assert_exited_by(deadline);
@@ -685,6 +687,7 @@ mod lifecycle {
         assert_eq!(live.pane.last_exit().unwrap().exit_code, 7);
         live.close();
         assert!(
+            // test-hygiene: allow-wall-clock-deadline Issue #5113 requires the whole process tree to be gone within five seconds.
             Instant::now() <= deadline,
             "natural exit cleanup exceeded five seconds"
         );

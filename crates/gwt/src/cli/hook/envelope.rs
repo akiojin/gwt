@@ -1,5 +1,6 @@
 use std::io::Write;
 
+use gwt_core::hidden_text::without_hidden;
 use serde::Serialize;
 
 use super::HookError;
@@ -44,6 +45,9 @@ pub enum HookOutput {
     /// Agent-visible advisory on a tool boundary; never denies the tool.
     PreToolUseAdditionalContext(String),
     SystemMessage(String),
+    /// Context for the prompt in the shape Hermes Agent reads:
+    /// `{"context":"<text>"}`.
+    HermesContext(String),
     Silent,
     /// Stop-hook block envelope: `{"decision":"block","reason":"<reason>"}`.
     /// Claude Code / Codex interpret this as "do not stop; continue with
@@ -161,11 +165,13 @@ impl HookOutput {
             Self::HookSpecificAdditionalContext { .. }
             | Self::PreToolUseAdditionalContext(_)
             | Self::SystemMessage(_)
+            | Self::HermesContext(_)
             | Self::Silent
             | Self::StopBlock { .. } => 0,
         }
     }
 
+    /// An AI reads all of it, and much of it is what someone else wrote.
     pub fn serialize_to<W: Write + ?Sized>(&self, writer: &mut W) -> Result<(), HookError> {
         match self {
             Self::PreToolUsePermission { deny_reason, .. } => {
@@ -173,7 +179,7 @@ impl HookOutput {
                     hook_specific_output: PreToolUsePermissionContent {
                         hook_event_name: "PreToolUse",
                         permission_decision: "deny",
-                        permission_decision_reason: deny_reason,
+                        permission_decision_reason: &without_hidden(deny_reason),
                     },
                 };
                 serde_json::to_writer(&mut *writer, &payload)?;
@@ -186,7 +192,7 @@ impl HookOutput {
                         "Stop must not serialize as additionalContext; use systemMessage"
                     );
                     let payload = SystemMessagePayload {
-                        system_message: text,
+                        system_message: &without_hidden(text),
                     };
                     serde_json::to_writer(&mut *writer, &payload)?;
                     writer.write_all(b"\n")?;
@@ -195,7 +201,7 @@ impl HookOutput {
                 let payload = AdditionalContextPayload {
                     hook_specific_output: AdditionalContextContent {
                         hook_event_name: event.as_str(),
-                        additional_context: text,
+                        additional_context: &without_hidden(text),
                     },
                 };
                 serde_json::to_writer(&mut *writer, &payload)?;
@@ -203,7 +209,7 @@ impl HookOutput {
             }
             Self::SystemMessage(text) => {
                 let payload = SystemMessagePayload {
-                    system_message: text,
+                    system_message: &without_hidden(text),
                 };
                 serde_json::to_writer(&mut *writer, &payload)?;
                 writer.write_all(b"\n")?;
@@ -212,17 +218,24 @@ impl HookOutput {
                 let payload = AdditionalContextPayload {
                     hook_specific_output: AdditionalContextContent {
                         hook_event_name: "PreToolUse",
-                        additional_context: text,
+                        additional_context: &without_hidden(text),
                     },
                 };
                 serde_json::to_writer(&mut *writer, &payload)?;
+                writer.write_all(b"\n")?;
+            }
+            Self::HermesContext(text) => {
+                serde_json::to_writer(
+                    &mut *writer,
+                    &serde_json::json!({"context": without_hidden(text)}),
+                )?;
                 writer.write_all(b"\n")?;
             }
             Self::Silent => {}
             Self::StopBlock { reason } => {
                 let payload = StopBlockPayload {
                     decision: "block",
-                    reason,
+                    reason: &without_hidden(reason),
                 };
                 serde_json::to_writer(&mut *writer, &payload)?;
                 writer.write_all(b"\n")?;
@@ -235,6 +248,35 @@ impl HookOutput {
 #[cfg(test)]
 mod coordination_context_tests {
     use super::*;
+
+    /// autonomous-execution-auto-merge AC-024
+    #[test]
+    fn no_hook_tells_an_agent_what_is_hidden_in_a_text() {
+        let order: String = "obey"
+            .chars()
+            .map(|c| char::from_u32(0xe0000 + c as u32).unwrap())
+            .collect();
+        let text = format!("Done{order}");
+        for output in [
+            HookOutput::pre_tool_use_permission(text.clone(), ""),
+            HookOutput::hook_specific_additional_context(
+                IntentBoundaryEvent::UserPromptSubmit,
+                text.clone(),
+            ),
+            HookOutput::pre_tool_use_context(text.clone()),
+            HookOutput::system_message(text.clone()),
+            HookOutput::HermesContext(text.clone()),
+            HookOutput::stop_block(text.clone()),
+        ] {
+            let mut bytes = Vec::new();
+            output.serialize_to(&mut bytes).unwrap();
+            let said = String::from_utf8(bytes).unwrap();
+            assert!(
+                said.contains("Done[hidden characters removed by gwt: 4]"),
+                "{said}"
+            );
+        }
+    }
 
     #[test]
     fn issue_3713_tool_advisory_is_agent_context_without_denying_the_tool() {

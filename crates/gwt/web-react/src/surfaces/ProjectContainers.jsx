@@ -1,0 +1,69 @@
+// The containers of this project (docker-devcontainer-ui FR-030 to FR-032).
+// A project that does not use Compose shows nothing here.
+import { useState } from "react";
+import { Help, SettingsRow } from "../components/SettingsRow.jsx";
+import { SettingsButton } from "../components/SettingsControls.jsx";
+import { useStoreSelector } from "../store/useStoreSelector.js";
+
+const selectState = state => state;
+const LABELS = { start: "Start", stop: "Stop", restart: "Restart", recreate: "Recreate" };
+const DOING = { start: "Starting…", stop: "Stopping…", restart: "Restarting…", recreate: "Recreating…" };
+const STATES = { running: "Running", stopped: "Stopped", working: "gwt is changing it" };
+const OFFERED = { running: ["stop", "restart", "recreate"], stopped: ["start", "recreate"], working: [] };
+const same = (left, right) => left?.folder === right?.folder && left?.service === right?.service;
+const place = ({ branch, folder }) => branch || folder.split(/[\\/]/).filter(Boolean).at(-1);
+
+function consequences({ action, agents }) {
+  const stops = agents.length === 1 ? `${agents[0]} works in it and stops too.`
+    : agents.length ? `${agents.join(", ")} work in it and stop too.` : "";
+  const then = {
+    stop: "gwt starts the container again when their task goes on.",
+    recreate: "What was changed inside the container is lost. Named volumes stay.",
+  }[action];
+  return [stops, then].filter(Boolean).join(" ");
+}
+
+function Container({ row, pressed, confirm, busy, onPress, onKeep }) {
+  const label = `${row.service} in ${place(row)}`;
+  const doing = busy && same(pressed, row) ? DOING[pressed.action] : "";
+  const agents = row.agents.length ? ` ${row.agents.join(", ")} ${row.agents.length === 1 ? "works" : "work"} in it.` : "";
+  return <SettingsRow title={row.service} help={`${place(row)}. ${doing || `${STATES[row.state]}.`}${doing ? "" : agents}`} data-container={row.service}
+    details={confirm ? <div className="settings-ask" role="group" aria-label={`${LABELS[confirm.action]} this container?`}>
+      <b>{LABELS[confirm.action]} this container?</b>
+      <Help>{consequences(confirm)}</Help>
+      <div className="settings-link-row">
+        <SettingsButton disabled={busy} onClick={onKeep}>Leave it</SettingsButton>
+        <SettingsButton disabled={busy} onClick={() => onPress(row, confirm.action, confirm.agents.length)}>{LABELS[confirm.action]}</SettingsButton>
+      </div>
+    </div> : null}>
+    {confirm ? null : <div className="settings-link-row">
+      {OFFERED[row.state].map(action => <SettingsButton key={action} disabled={busy} aria-label={`${LABELS[action]} ${label}`}
+        onClick={() => onPress(row, action)}>{LABELS[action]}</SettingsButton>)}
+    </div>}
+  </SettingsRow>;
+}
+
+export function ProjectContainers({ store, actions }) {
+  const { view, error, pending } = useStoreSelector(store, selectState);
+  const [pressed, setPressed] = useState(null);
+  const [left, setLeft] = useState(null);
+  if (!view?.uses_compose) return null;
+  const confirm = view.confirm && view.confirm !== left ? view.confirm : null;
+  const press = (row, action, agreed) => {
+    setPressed({ ...row, action });
+    actions.change(row, action, agreed);
+  };
+  return <div data-project-containers="">
+    <h3 className="settings-card-title">Containers</h3>
+    <div className="settings-card">
+      <Help>The containers that Docker Compose made for this project. gwt makes one when an agent starts in it.</Help>
+      {view.containers.map(row => <Container key={`${row.folder}\n${row.service}`} row={row} pressed={pressed} busy={Boolean(pending)}
+        confirm={same(confirm, row) ? confirm : null} onPress={press} onKeep={() => setLeft(confirm)} />)}
+      {view.containers.length || error ? null : <Help>None yet.</Help>}
+      {error ? <p className="settings-status" data-kind="error" role="alert">{error}</p> : null}
+      <SettingsRow title="Changed outside gwt?" help="gwt reads the containers when you open this.">
+        <SettingsButton disabled={Boolean(pending)} onClick={actions.refresh}>{pending === "status" ? "Checking…" : "Check again"}</SettingsButton>
+      </SettingsRow>
+    </div>
+  </div>;
+}

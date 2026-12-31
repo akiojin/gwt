@@ -125,6 +125,13 @@ pub fn cached_list_response_at_with(
     Ok((now, stdout))
 }
 
+/// Drop one kept list, so that the next reader asks GitHub again.
+pub(crate) fn forget_list_response(cache_dir: &Path, key: &str) {
+    if let Some(_lock) = list_cache_lock(cache_dir) {
+        let _ = std::fs::remove_file(cache_dir.join(list_cache_file_name(key)));
+    }
+}
+
 fn list_cache_file_name(key: &str) -> String {
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
@@ -279,30 +286,8 @@ where
         }
         let stdout = fetch(&path)?;
         requests += 1;
-        let (headers, body) = stdout
-            .split_once("\n\r\n")
-            .or_else(|| stdout.split_once("\n\n"))
-            .ok_or_else(|| format!("gh api {path}: missing HTTP headers"))?;
-        let mut lines = headers.lines();
-        let status = lines.next().unwrap_or_default();
-        if !status.starts_with("HTTP/")
-            || status
-                .split_whitespace()
-                .nth(1)
-                .and_then(|code| code.parse::<u16>().ok())
-                .is_none_or(|code| !(200..300).contains(&code))
-        {
-            return Err(format!("gh api {path}: invalid HTTP status {status}"));
-        }
-        for line in lines {
-            if let Some((name, value)) = line.split_once(':') {
-                if name.eq_ignore_ascii_case("link") {
-                    next = next_link(value)?.or(next);
-                }
-            }
-        }
-        let page_rows: Vec<Value> =
-            serde_json::from_str(body).map_err(|e| format!("gh api {path} JSON: {e}"))?;
+        let (page_rows, continuation) = parse_page_response(&path, &stdout)?;
+        next = continuation;
         rows.extend(page_rows);
         if max_pages == Some(requests) {
             break;
@@ -313,6 +298,41 @@ where
         requests,
         capped: next.is_some(),
     })
+}
+
+/// Parse one `gh api <path> --include` response: the rows of a successful page
+/// and its HTTP Link continuation, if any. A non-2xx status, missing headers or
+/// a body that is not a JSON array fail the page.
+pub fn parse_page_response(
+    path: &str,
+    stdout: &str,
+) -> Result<(Vec<Value>, Option<String>), String> {
+    let (headers, body) = stdout
+        .split_once("\n\r\n")
+        .or_else(|| stdout.split_once("\n\n"))
+        .ok_or_else(|| format!("gh api {path}: missing HTTP headers"))?;
+    let mut lines = headers.lines();
+    let status = lines.next().unwrap_or_default();
+    if !status.starts_with("HTTP/")
+        || status
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse::<u16>().ok())
+            .is_none_or(|code| !(200..300).contains(&code))
+    {
+        return Err(format!("gh api {path}: invalid HTTP status {status}"));
+    }
+    let mut next = None;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("link") {
+                next = next_link(value)?.or(next);
+            }
+        }
+    }
+    let rows: Vec<Value> =
+        serde_json::from_str(body).map_err(|e| format!("gh api {path} JSON: {e}"))?;
+    Ok((rows, next))
 }
 
 fn next_link(value: &str) -> Result<Option<String>, String> {
@@ -945,5 +965,26 @@ mod monitor_read_max_age_tests {
         assert_eq!(monitor_read_max_age_secs(), None);
         let _short = ScopedMonitorReadMaxAge::enter(std::time::Duration::from_secs(1));
         assert_eq!(monitor_list_cache_ttl_secs(), LIST_CACHE_TTL_SECS);
+    }
+
+    /// A task's review waited up to ten minutes for the end of a list that was
+    /// read just before its pull request was opened.
+    #[test]
+    fn a_pull_request_that_gwt_opened_is_in_the_next_scan() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("project");
+        std::fs::create_dir_all(&repo).unwrap();
+        let _scope = ScopedMonitorReadMaxAge::enter(std::time::Duration::from_secs(600));
+        let cache = gwt_core::paths::gwt_project_dir_for_repo_path(&repo).join("rest-list-pages");
+        let key = "api repos/{owner}/{repo}/pulls?state=open&per_page=100&page=1 --include";
+        let read = |answer: &str| {
+            cached_list_response_with(&cache, key, UtcTimestamp::now(), || Ok(answer.into()))
+                .unwrap()
+        };
+        assert_eq!(read("[]"), "[]");
+        assert_eq!(read(r#"[{"number":3}]"#), "[]", "a scan spares the read");
+        crate::pr_status::forget_open_pr_list(&repo);
+        assert_eq!(read(r#"[{"number":3}]"#), r#"[{"number":3}]"#);
     }
 }

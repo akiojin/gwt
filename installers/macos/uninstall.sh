@@ -7,7 +7,7 @@ usage() {
   cat <<'USAGE'
 Usage: uninstall.sh [--dir <install-dir>]
 
-Removes both gwt and gwtd from the target directory.
+Removes gwt, gwtd and gwtctl from the target directory.
 Defaults:
   dir: $GWT_INSTALL_DIR or $HOME/.local/bin
 USAGE
@@ -31,8 +31,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-for BIN in gwt gwtd; do
+for BIN in gwt gwtd gwtctl; do
   rm -f "$INSTALL_DIR/$BIN"
 done
 
-echo "Removed gwt and gwtd from $INSTALL_DIR"
+echo "Removed gwt, gwtd and gwtctl from $INSTALL_DIR"

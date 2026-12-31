@@ -220,6 +220,59 @@ pub(super) const GROK_REASONING_OPTIONS: [ReasoningDisplayOption; 8] = [
     },
 ];
 
+// Issue #9054: `muse --reasoning-effort` levels. `none` is left out because
+// Meta's provider rejects it.
+pub(super) const MUSE_REASONING_OPTIONS: [ReasoningDisplayOption; 8] = [
+    ReasoningDisplayOption {
+        label: "Auto",
+        stored_value: "auto",
+        description: "Use Muse Code's configured default effort",
+        is_default: true,
+    },
+    ReasoningDisplayOption {
+        label: "Minimal",
+        stored_value: "minimal",
+        description: "Use minimal reasoning for the fastest response",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "Low",
+        stored_value: "low",
+        description: "Use light reasoning for simple work",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "Medium",
+        stored_value: "medium",
+        description: "Balance speed and reasoning depth",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "High",
+        stored_value: "high",
+        description: "Use deeper reasoning for complex work",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "xHigh",
+        stored_value: "xhigh",
+        description: "Use extra-high reasoning depth",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "Max",
+        stored_value: "max",
+        description: "Use maximum reasoning depth",
+        is_default: false,
+    },
+    ReasoningDisplayOption {
+        label: "Ultra",
+        stored_value: "ultra",
+        description: "Use Ultra; Muse Code lowers it to xHigh where unsupported",
+        is_default: false,
+    },
+];
+
 // Full Codex reasoning ladder in ascending depth order. Per-model rows take a
 // prefix of this ladder up to the model's `max_effort` and mark the model's
 // `default_effort` row; descriptions mirror the Codex CLI picker copy.
@@ -304,6 +357,7 @@ pub(super) fn reasoning_options_for_agent_model(
     match agent_id {
         "codex" => codex_reasoning_options_for_model(model),
         "grok" => GROK_REASONING_OPTIONS.to_vec(),
+        "muse" => MUSE_REASONING_OPTIONS.to_vec(),
         "claude" if is_claude_opus_tier_model(model) => {
             let mut options = CLAUDE_OPUS_REASONING_OPTIONS.to_vec();
             if !ultracode_supported {
@@ -317,16 +371,20 @@ pub(super) fn reasoning_options_for_agent_model(
     }
 }
 
-// Issue #7778: the steps an Antigravity model's `agy models` labels carry.
+// The steps in which `agy models` lists a model.
 fn antigravity_reasoning_options_for_model(model: &str) -> Vec<ReasoningDisplayOption> {
     let Some(row) = gwt_agent::antigravity_model(model) else {
         return Vec::new();
     };
     CODEX_REASONING_LADDER
         .iter()
-        .filter(|option| row.efforts.contains(&option.stored_value))
+        .filter(|option| {
+            row.efforts
+                .iter()
+                .any(|effort| effort == option.stored_value)
+        })
         .map(|option| ReasoningDisplayOption {
-            is_default: row.default_effort == Some(option.stored_value),
+            is_default: row.default_effort() == Some(option.stored_value),
             ..*option
         })
         .collect()
@@ -358,50 +416,58 @@ pub(crate) fn default_launch_tuning(
 /// agent's level.
 const TRAIT_REASONING_STEPS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// Give the candidate the agent's fixed traits on the tool it is about to
-/// run (SPEC #7007 items 48 and 181).
-///
-/// The common level becomes the tool's own step of the same strength; a tool
-/// without that step takes the nearest one below it, and a tool with no
-/// reasoning steps is passed none. An unset level or speed keeps the
-/// candidate's value.
-pub(crate) fn apply_agent_traits(
-    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
-    traits: &crate::agent_names::AgentTraits,
+/// The tool's own step for a common reasoning level (SPEC #7007 items 48 and
+/// 181). A tool without that step takes the nearest one below it, and a tool
+/// with no reasoning steps is passed none.
+pub(crate) fn reasoning_step(
+    agent_id: &str,
+    model: Option<&str>,
+    level: crate::agent_names::TraitReasoningLevel,
+) -> Option<String> {
+    use crate::agent_names::TraitReasoningLevel;
+    let tool = gwt_agent::resolve_agent_id(agent_id);
+    let tool = tool.as_ref().map_or(agent_id, gwt_agent::AgentId::command);
+    let wanted = match level {
+        TraitReasoningLevel::Low => 0,
+        TraitReasoningLevel::Standard => 1,
+        TraitReasoningLevel::High => 2,
+        TraitReasoningLevel::Max => 4,
+    };
+    let models = current_model_options(tool);
+    let model = model.or(models.first().map(String::as_str)).unwrap_or("");
+    let offered = reasoning_options_for_agent_model(tool, model, false);
+    TRAIT_REASONING_STEPS[..=wanted]
+        .iter()
+        .rev()
+        .find(|step| offered.iter().any(|option| option.stored_value == **step))
+        .map(|step| (*step).to_string())
+}
+
+/// Give the candidate the tool's own step for a common reasoning level.
+pub(crate) fn apply_reasoning(
+    profile: &mut crate::scheduler::SchedulerLaunchProfile,
+    level: crate::agent_names::TraitReasoningLevel,
 ) {
-    use crate::agent_names::{TraitReasoningLevel, TraitSpeed};
+    profile.reasoning = reasoning_step(&profile.agent_id, profile.model.as_deref(), level);
+}
+
+/// Give the candidate the agent's fixed speed. An unset one keeps the
+/// candidate's value.
+pub(crate) fn apply_agent_speed(
+    profile: &mut crate::scheduler::SchedulerLaunchProfile,
+    speed: crate::agent_names::TraitSpeed,
+) {
+    use crate::agent_names::TraitSpeed;
     let tool = gwt_agent::resolve_agent_id(&profile.agent_id);
     let tool = tool
         .as_ref()
         .map_or(profile.agent_id.as_str(), gwt_agent::AgentId::command);
-    if let Some(level) = traits.reasoning_level {
-        let wanted = match level {
-            TraitReasoningLevel::Low => 0,
-            TraitReasoningLevel::Standard => 1,
-            TraitReasoningLevel::High => 2,
-            TraitReasoningLevel::Max => 4,
-        };
-        let models = current_model_options(tool);
-        let model = profile
-            .model
-            .as_deref()
-            .or(models.first().map(String::as_str))
-            .unwrap_or("");
-        let offered = reasoning_options_for_agent_model(tool, model, false);
-        profile.reasoning = TRAIT_REASONING_STEPS[..=wanted]
-            .iter()
-            .rev()
-            .find(|step| offered.iter().any(|option| option.stored_value == **step))
-            .map(|step| (*step).to_string());
-    }
-    if let Some(speed) = traits.speed {
-        profile.codex_speed = match (tool, speed) {
-            ("codex", TraitSpeed::Fast) => gwt_agent::CodexSpeed::Fast,
-            ("codex", TraitSpeed::Fastest) => gwt_agent::CodexSpeed::Ultrafast,
-            _ => gwt_agent::CodexSpeed::Off,
-        };
-        profile.fast_mode = tool == "claude" && speed != TraitSpeed::Normal;
-    }
+    profile.codex_speed = match (tool, speed) {
+        ("codex", TraitSpeed::Fast) => gwt_agent::CodexSpeed::Fast,
+        ("codex", TraitSpeed::Fastest) => gwt_agent::CodexSpeed::Ultrafast,
+        _ => gwt_agent::CodexSpeed::Off,
+    };
+    profile.fast_mode = tool == "claude" && speed != TraitSpeed::Normal;
 }
 
 pub(super) const EXECUTION_MODE_OPTIONS: [ExecutionModeOption; 3] = [
@@ -811,14 +877,15 @@ pub(super) fn model_display_options(agent_id: &str) -> Vec<ModelDisplayOption> {
                 description: row.description.clone(),
             })
             .collect(),
-        // Issue #7778: `agy --model` takes the `agy models` label; the
-        // reasoning suffix is chosen on the reasoning step.
-        "agy" => gwt_agent::ANTIGRAVITY_MODELS
-            .iter()
+        // What the signed-in account can use, the strongest first: the first
+        // one is chosen until the person changes it. The reasoning is chosen on
+        // the reasoning step.
+        "agy" => super::model_ranks::google_models()
+            .into_iter()
             .map(|model| ModelDisplayOption {
-                label: model.label.to_string(),
-                stored_value: model.label.to_string(),
-                description: model.description.to_string(),
+                label: model.name,
+                stored_value: model.id,
+                description: String::new(),
             })
             .collect(),
         _ => Vec::new(),
@@ -1062,15 +1129,9 @@ pub(super) fn agent_install_update_command(
 ) -> Option<String> {
     match descriptor.id {
         gwt_agent::AgentId::ClaudeCode if update => Some("claude update".to_string()),
-        gwt_agent::AgentId::ClaudeCode if cfg!(windows) => Some(
-            r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#
-                .to_string(),
-        ),
-        gwt_agent::AgentId::ClaudeCode => {
-            Some("curl -fsSL https://claude.ai/install.sh | bash".to_string())
-        }
-        gwt_agent::AgentId::Codex => Some("npm install -g @openai/codex".to_string()),
-        _ => descriptor.distribution.install_shell_command(),
+        // Each updates itself the way it was installed.
+        gwt_agent::AgentId::Codex if update => Some("codex update".to_string()),
+        _ => descriptor.official_install_command(),
     }
 }
 
@@ -1106,7 +1167,7 @@ pub fn agent_setup_affordance(
     }
     if !available && !descriptor.distribution.supports_runtime_latest() {
         let title = format!("{name} is not installed");
-        return Some(match descriptor.distribution.install_shell_command() {
+        return Some(match descriptor.official_install_command() {
             Some(command) => AgentSetupAffordance {
                 kind: AgentSetupKind::Install,
                 title,
@@ -1331,7 +1392,7 @@ mod tests {
     fn traits_candidate(
         agent_id: &str,
         model: Option<&str>,
-    ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
+    ) -> crate::scheduler::SchedulerLaunchProfile {
         serde_json::from_value(serde_json::json!({
             "agent_id": agent_id, "model": model, "reasoning": "saved",
         }))
@@ -1342,16 +1403,10 @@ mod tests {
     // the tool's own, rounded down when the tool has no such step.
     #[test]
     fn agent_traits_map_to_the_tool_level_rounding_down() {
-        use crate::agent_names::{AgentTraits, TraitReasoningLevel as Level, TraitSpeed as Speed};
+        use crate::agent_names::{TraitReasoningLevel as Level, TraitSpeed as Speed};
         let reasoning = |agent: &str, model: Option<&str>, level: Level| {
             let mut profile = traits_candidate(agent, model);
-            apply_agent_traits(
-                &mut profile,
-                &AgentTraits {
-                    reasoning_level: Some(level),
-                    ..AgentTraits::default()
-                },
-            );
+            apply_reasoning(&mut profile, level);
             profile.reasoning
         };
         for (level, expected) in [
@@ -1378,15 +1433,18 @@ mod tests {
             reasoning("grok", None, Level::Standard).as_deref(),
             Some("medium")
         );
-        // Issue #7778: Antigravity's label steps follow the same rounding.
-        assert_eq!(
-            reasoning("agy", Some("Gemini 3.1 Pro"), Level::Standard).as_deref(),
-            Some("low")
-        );
-        assert_eq!(
-            reasoning("agy", Some("Gemini 3.5 Flash"), Level::Max).as_deref(),
-            Some("high")
-        );
+        // The steps `agy models` lists follow the same rounding.
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        crate::antigravity_cli::tests::signed_in_with(&[
+            "gemini-4-neon-low",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+        ]);
+        for (level, expected) in [(Level::Standard, "low"), (Level::Max, "xhigh")] {
+            let chosen = reasoning("agy", Some("gemini-4-neon"), level);
+            assert_eq!(chosen.as_deref(), Some(expected));
+        }
         for (agent, model) in [("claude", Some("haiku")), ("opencode", None)] {
             assert_eq!(
                 reasoning(agent, model, Level::High),
@@ -1399,13 +1457,7 @@ mod tests {
             let mut profile = traits_candidate(agent, None);
             profile.fast_mode = true;
             profile.codex_speed = gwt_agent::CodexSpeed::Fast;
-            apply_agent_traits(
-                &mut profile,
-                &AgentTraits {
-                    speed: Some(speed),
-                    ..AgentTraits::default()
-                },
-            );
+            apply_agent_speed(&mut profile, speed);
             (profile.fast_mode, profile.codex_speed)
         };
         use gwt_agent::CodexSpeed::{Fast, Off, Ultrafast};
@@ -1420,18 +1472,6 @@ mod tests {
             "Claude Code has one fast step, so the fastest rounds down to it"
         );
         assert_eq!(speed("grok", Speed::Fastest), (false, Off));
-
-        let mut untouched = traits_candidate("codex", Some("unlisted-model"));
-        untouched.codex_speed = Fast;
-        let before = untouched.clone();
-        apply_agent_traits(
-            &mut untouched,
-            &AgentTraits {
-                personality: Some("Verify first.".into()),
-                ..AgentTraits::default()
-            },
-        );
-        assert_eq!(untouched, before, "an unset level or speed changes nothing");
     }
 
     #[test]
@@ -1465,6 +1505,14 @@ mod tests {
             Some(gwt_agent::AgentColor::Magenta)
         );
         assert_eq!(agent_option_color("gh"), Some(gwt_agent::AgentColor::Blue));
+        assert_eq!(
+            agent_option_color("muse"),
+            Some(gwt_agent::AgentColor::Blue)
+        );
+        assert_eq!(
+            agent_option_color("qwen"),
+            Some(gwt_agent::AgentColor::Magenta)
+        );
         assert_eq!(
             agent_option_color("my-custom"),
             Some(gwt_agent::AgentColor::Gray)
@@ -1584,17 +1632,17 @@ mod tests {
     fn build_builtin_agent_options_marks_undetected_builtins_unavailable() {
         // SPEC-3864 FR-004: `available` is a detection result, not a label.
         let options = build_builtin_agent_options(vec![gwt_agent::DetectedAgent {
-            agent_id: gwt_agent::AgentId::OpenClaw,
+            agent_id: gwt_agent::AgentId::MuseCode,
             version: Some("2026.1.0".to_string()),
-            path: PathBuf::from("/opt/homebrew/bin/openclaw"),
+            path: PathBuf::from("/opt/homebrew/bin/muse"),
         }]);
-        let openclaw = options
+        let muse = options
             .iter()
-            .find(|option| option.id == "openclaw")
-            .expect("OpenClaw option");
-        assert!(openclaw.available);
-        assert_eq!(openclaw.installed_version.as_deref(), Some("2026.1.0"));
-        assert_eq!(agent_description(openclaw), "Detected · 2026.1.0");
+            .find(|option| option.id == "muse")
+            .expect("Muse Code option");
+        assert!(muse.available);
+        assert_eq!(muse.installed_version.as_deref(), Some("2026.1.0"));
+        assert_eq!(agent_description(muse), "Detected · 2026.1.0");
 
         let agy = options
             .iter()
@@ -1609,7 +1657,7 @@ mod tests {
     /// npm-routed or detected agents surface none.
     #[test]
     fn agent_setup_affordance_covers_preinstall_builtins_when_missing() {
-        for command in ["agy", "hermes", "gh"] {
+        for command in ["agy", "gh", "muse"] {
             let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command)
                 .expect("built-in descriptor");
             let affordance = agent_setup_affordance(descriptor, false, false)
@@ -1621,8 +1669,7 @@ mod tests {
                 affordance.title
             );
             let install_command = descriptor
-                .distribution
-                .install_shell_command()
+                .official_install_command()
                 .expect("install command");
             assert!(
                 affordance.detail.contains(&install_command),
@@ -1630,20 +1677,6 @@ mod tests {
                 affordance.detail
             );
             assert!(affordance.action_label.is_some(), "{command}");
-        }
-        for command in ["openclaw", "opencode"] {
-            let descriptor = gwt_agent::builtin_agent_descriptor_for_command(command)
-                .expect("built-in descriptor");
-            assert_eq!(
-                agent_setup_affordance(descriptor, false, false),
-                None,
-                "{command} can run latest at launch and needs no install affordance"
-            );
-            assert_eq!(
-                agent_setup_affordance(descriptor, true, false),
-                None,
-                "{command}"
-            );
         }
     }
 
@@ -1767,18 +1800,12 @@ mod tests {
         let options = build_builtin_agent_options(Vec::new());
         let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
 
-        assert_eq!(
-            ids,
-            vec!["claude", "codex", "grok", "agy", "opencode", "openclaw", "hermes", "gh"]
-        );
+        assert_eq!(ids, vec!["claude", "codex", "grok", "agy", "gh", "muse"]);
         assert!(options.iter().any(|option| option.name == "Grok Build"));
         assert!(options
             .iter()
             .any(|option| option.name == "Antigravity CLI"));
         assert!(options.iter().all(|option| !option.id.contains("gemini")));
-        assert!(options.iter().any(|option| option.name == "OpenCode"));
-        assert!(options.iter().any(|option| option.name == "OpenClaw"));
-        assert!(options.iter().any(|option| option.name == "Hermes Agent"));
     }
 
     #[test]
@@ -1949,6 +1976,9 @@ mod tests {
         assert_eq!(agent_id_from_key("opencode"), gwt_agent::AgentId::OpenCode);
         assert_eq!(agent_id_from_key("openclaw"), gwt_agent::AgentId::OpenClaw);
         assert_eq!(agent_id_from_key("hermes"), gwt_agent::AgentId::Hermes);
+        assert_eq!(agent_id_from_key("muse"), gwt_agent::AgentId::MuseCode);
+        assert_eq!(agent_id_from_key("qwen"), gwt_agent::AgentId::QwenCode);
+        assert_eq!(agent_id_from_key("zcode"), gwt_agent::AgentId::ZCode);
         for builtin_alias in ["codex", "Codex", "CODEX"] {
             assert_eq!(agent_id_from_key(builtin_alias), gwt_agent::AgentId::Codex);
         }
@@ -2013,6 +2043,7 @@ mod tests {
             current_model_options("codex"),
             vec![
                 "gpt-6.1-sol",
+                "gpt-6.3-astra",
                 "gpt-6-astra",
                 "gpt-6.1-terra",
                 "gpt-6-sol",
@@ -2024,23 +2055,35 @@ mod tests {
         );
         assert!(current_model_options("gemini").is_empty());
         assert!(model_display_options("gemini").is_empty());
-        // Issue #7778: Antigravity offers `agy models` labels, never slugs.
-        let agy = current_model_options("agy");
-        assert!(agy.contains(&"Gemini 3.1 Pro".to_string()));
-        assert!(agy.iter().all(|model| model.contains(' ')));
-        let pro: Vec<_> = reasoning_options_for_agent_model("agy", "Gemini 3.1 Pro", false)
+        // Antigravity offers what its account lists, and nothing before.
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        assert!(current_model_options("agy").is_empty());
+        crate::antigravity_cli::tests::signed_in_with(&[
+            "gemini-3-other",
+            "gemini-4-hydrogen-high",
+            "gemini-4-hydrogen-medium",
+        ]);
+        assert_eq!(
+            current_model_options("agy"),
+            ["gemini-4-hydrogen", "gemini-3-other"]
+        );
+        let steps = reasoning_options_for_agent_model("agy", "gemini-4-hydrogen", false);
+        let steps = steps
             .iter()
-            .map(|option| (option.stored_value, option.is_default))
-            .collect();
-        assert_eq!(pro, vec![("low", false), ("high", true)]);
-        assert!(reasoning_options_for_agent_model("agy", "Claude Opus 4.6", false).is_empty());
+            .map(|option| (option.stored_value, option.is_default));
+        assert_eq!(
+            steps.collect::<Vec<_>>(),
+            [("medium", true), ("high", false)]
+        );
+        assert!(reasoning_options_for_agent_model("agy", "gemini-3-other", false).is_empty());
         assert!(current_model_options("custom").is_empty());
         assert!(model_display_options("custom").is_empty());
         assert!(!model_display_options("codex").is_empty());
     }
 
     // Issue #6933 AC-1/2: without a usable Codex cache the picker shows the
-    // bundled snapshot (2026-11-09 codex-cli 0.167.0 `list` rows) with
+    // bundled snapshot with
     // Codex's display names.
     #[test]
     fn codex_model_catalog_matches_bundled_snapshot() {
@@ -2052,6 +2095,7 @@ mod tests {
             rows,
             vec![
                 ("gpt-6.1-sol".into(), "GPT-6.1-Sol".into()),
+                ("gpt-6.3-astra".into(), "GPT-6.3-Astra".into()),
                 ("gpt-6-astra".into(), "GPT-6-Astra".into()),
                 ("gpt-6.1-terra".into(), "GPT-6.1 Terra".into()),
                 ("gpt-6-sol".into(), "GPT-6-Sol".into()),
@@ -2121,6 +2165,10 @@ mod tests {
 
         assert_eq!(codex_capability_row("gpt-6.1-sol"), (SIX.to_vec(), "low"));
         assert_eq!(
+            codex_capability_row("gpt-6.3-astra"),
+            (SIX.to_vec(), "medium")
+        );
+        assert_eq!(
             codex_capability_row("gpt-6-astra"),
             (FIVE.to_vec(), "medium")
         );
@@ -2146,6 +2194,7 @@ mod tests {
         // future snapshot cannot add a model whose effort ladder goes untested.
         let covered = [
             "gpt-6.1-sol",
+            "gpt-6.3-astra",
             "gpt-6-astra",
             "gpt-6.1-terra",
             "gpt-6-sol",

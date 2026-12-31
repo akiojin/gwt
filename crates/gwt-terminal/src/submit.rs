@@ -1,0 +1,750 @@
+//! Whether an Enter that gwt presses by itself submits the text it typed.
+//!
+//! A tool can put a menu in place of its input line at any time, such as the
+//! one at a usage limit, and the Enter would choose from it. Some of its rows
+//! cost money. So gwt presses Enter for the text it can see, and for nothing
+//! else.
+
+/// What a tool marks its input line with, and the row of a menu it is on.
+pub(crate) const POINTERS: [char; 4] = ['❯', '›', '▸', '▶'];
+
+/// The same, with the `!` of a shell line in Claude Code.
+const INPUT_MARKS: [char; 5] = ['❯', '›', '▸', '▶', '!'];
+
+/// How much of a text and of the screen are held against each other.
+const ENOUGH: usize = 60;
+const TAIL: usize = 16;
+
+/// Why gwt does not press Enter. Nobody chose what it would choose.
+pub const ENTER_IS_NOT_FOR_THE_TEXT: &str = "The text that gwt typed is not in the agent's input line, so gwt did not press Enter. Look at its terminal.";
+
+/// The last text that gwt typed, and where the screen shows it since.
+#[derive(Debug, Default)]
+pub(crate) struct TypedText {
+    text: String,
+    /// As it was typed.
+    whole: String,
+    /// Claude Code shows `!` in place of its pointer, and runs the rest.
+    is_command: bool,
+    /// gwt wrote it to wake the Project Manager.
+    is_wake: bool,
+    /// The screen was read since the text was typed.
+    seen: bool,
+    /// Which pointer stands at the text, counted from the lowest.
+    at: Option<usize>,
+    /// Where it stood when Enter was pressed for it.
+    entered_at: Option<usize>,
+    entered: bool,
+    /// The input line ends right below the text, as in the tools that draw one.
+    closed: bool,
+    /// The lowest pointer is on something that gwt did not type.
+    elsewhere: bool,
+    menu: bool,
+    /// The input line holds this text and nothing else.
+    alone: bool,
+    /// The same, and all of it is drawn.
+    in_full: bool,
+    /// The input line has no room for all of it, and shows its last part and
+    /// nothing else: whatever a person types stands behind it.
+    is_end: bool,
+    /// The input line holds any words.
+    has_words: bool,
+    /// Other words stand before this text in its input line.
+    behind_words: bool,
+}
+
+/// What a text that gwt could not submit means for the next one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LeftBehind {
+    Nothing,
+    /// The next one is the same, so it stands there already.
+    Same,
+    /// It goes first, with this many keys.
+    Other(usize),
+    /// A wake of gwt that has more lines than its room, so gwt does not take it
+    /// away. It is for the agent, and goes first with Enter.
+    Wake,
+    /// Something else stands there with it.
+    Mixed,
+}
+
+/// What every wake of the Project Manager ends with.
+const WAKE_MARK: &str = " [gwt-delivery:";
+
+/// Why gwt types no wake behind the one that it sent just now. The turn of that
+/// one begins before the Enter of the next, which would stay there in its place.
+pub(crate) const A_WAKE_WENT_FIRST: &str = "An earlier wake of gwt was still in the agent's input line. gwt sent that one now, and the next one waits.";
+
+/// Why gwt types nothing behind words that wait in the input line.
+pub(crate) const WORDS_WAIT: &str = "The agent's input line holds text that was not sent, so gwt sent nothing and waits. Send or clear the text in its terminal: Enter sends it, and Ctrl+U or Ctrl+C clears it.";
+
+fn is_wake(text: &str) -> bool {
+    text.trim_end().ends_with(']') && text.contains(WAKE_MARK)
+}
+
+impl TypedText {
+    pub(crate) fn new(text: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(text);
+        let text = text.trim_start_matches("\x1b[200~");
+        let text = text.trim_end_matches("\x1b[201~");
+        Self {
+            text: shape(text),
+            whole: text.into(),
+            is_command: text.starts_with('!'),
+            is_wake: is_wake(text),
+            ..Self::default()
+        }
+    }
+
+    /// What the input line means for `next`. This text waits there if gwt did not
+    /// press Enter for it. `wrote` tells of words that a person typed and did not
+    /// send, which the screen may not show yet, and `recalled` of earlier words
+    /// that a key of theirs brought back, which can be this text.
+    pub(crate) fn left_behind(&self, next: &[u8], wrote: bool, recalled: bool) -> LeftBehind {
+        let is_there = self.at == Some(0) && self.closed && !self.menu;
+        let waits = is_there && (!self.entered || (recalled && self.in_full));
+        let is_end = self.is_end && !self.entered && !recalled;
+        if !(waits || recalled || (!self.entered && self.has_words && wrote)) {
+            LeftBehind::Nothing
+        } else if wrote || !waits || !(self.alone || is_end) {
+            LeftBehind::Mixed
+        } else if self.whole == Self::new(next).whole {
+            LeftBehind::Same
+        } else if !self.alone && self.is_wake {
+            LeftBehind::Wake
+        } else if !self.alone {
+            LeftBehind::Mixed
+        } else {
+            // One key takes away one letter, or more of a drawn one.
+            LeftBehind::Other(self.whole.chars().count())
+        }
+    }
+
+    pub(crate) fn is_wake(&self) -> bool {
+        self.is_wake
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Whether the input line holds this text and nothing else.
+    pub(crate) fn is_all_of(&self, words: &str) -> bool {
+        !self.text.is_empty() && self.text == shape(words)
+    }
+
+    /// Whether the text left the input line, so that no later screen matters.
+    pub(crate) fn is_over(&self) -> bool {
+        self.seen && self.entered && !self.waits_again()
+    }
+
+    pub(crate) fn look(&mut self, screen: &str, cols: u16) {
+        let rows: Vec<&str> = screen.lines().map(unboxed).collect();
+        let marked = |pointers: &[char]| -> Vec<usize> {
+            let points = |at: &usize| rows[*at].starts_with(pointers);
+            (0..rows.len()).rev().filter(points).collect()
+        };
+        let mut pointers = marked(&POINTERS);
+        if self.is_command {
+            let command = marked(&['!']);
+            pointers.extend(command.iter().find(|at| is_input(&rows, **at)));
+            pointers.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        if pointers.is_empty() {
+            pointers = marked(&['>']);
+        }
+        let body = |at: usize| {
+            rows[at].trim_start_matches(|c| POINTERS.contains(&c) || matches!(c, '>' | '!'))
+        };
+        let holds = |at: usize| {
+            let row = body(at).trim();
+            // A long paste is drawn as one mark.
+            if row.contains("[Pasted ") {
+                return true;
+            }
+            let letters = |row: &str| self.as_typed(row);
+            let shown = letters(row);
+            if shown.is_empty() || self.text.is_empty() {
+                return false;
+            }
+            let below = shown.clone() + &letters(&rows[at + 1..].concat());
+            let begins: String = self.text.chars().take(ENOUGH).collect();
+            let ends: String = {
+                let all: Vec<char> = self.text.chars().collect();
+                all[all.len().saturating_sub(TAIL)..].iter().collect()
+            };
+            // The whole of a short text, or a row that is full of a long one.
+            let is_full = row.chars().count() * 2 >= usize::from(cols);
+            let mut whole = shown.clone();
+            let mut rest = rows[at + 1..].iter();
+            while whole.len() < self.text.len() {
+                let Some(row) = rest.next() else { break };
+                whole += &letters(row);
+            }
+            // It stands behind a picture, or behind what a person left there, and
+            // so at the very end. The rows of a menu in a box can hold it too.
+            let end = end_of_input(&rows, at).unwrap_or(rows.len());
+            let inside = letters(&rows[at..end].concat());
+            let closed = is_input(&rows, at);
+            let behind = at == pointers[0]
+                && !is_numbered(rows[at])
+                && (closed || rows[at].starts_with('›'))
+                && inside.ends_with(&self.text);
+            behind
+                || (whole == self.text && (!closed || inside == self.text))
+                || (begins.chars().count() >= TAIL && below.starts_with(&begins))
+                || (is_full && self.text.starts_with(&shown))
+                // A line longer than its room shows its end.
+                || (is_full && at == pointers[0] && ends.chars().count() == TAIL && below.contains(&ends))
+        };
+        self.at = pointers
+            .iter()
+            .enumerate()
+            .position(|(nth, at)| holds(*at) && (nth == 0 || is_input(&rows, *at)));
+        self.behind_words = self.at.is_some_and(|nth| {
+            let at = pointers[nth];
+            let end = end_of_input(&rows, at).unwrap_or(rows.len());
+            let inside = self.as_typed(&rows[at..end].concat());
+            let mark = body(at).find("[Pasted ");
+            // Signs alone are words too.
+            let (all, mine) = (input_from(&rows, at, end), drawn(&self.whole));
+            // Where nothing else points, `>` is the pointer of the tool.
+            let all = match all.strip_prefix('>') {
+                Some(all) if rows[at].starts_with('>') => all,
+                _ => &all,
+            };
+            let has_more = |all: &str, mine: &str| all != mine && all.ends_with(mine);
+            mark.map_or(
+                has_more(&inside, &self.text) || has_more(all, &mine),
+                |mark| !body(at)[..mark].trim().is_empty(),
+            )
+        });
+        // Codex draws its pointer alone, and keeps its input line at the bottom.
+        self.closed = self.at.is_some_and(|nth| {
+            let at = pointers[nth];
+            rows[at].starts_with('›') || is_input(&rows, at) || (nth == 0 && self.fills(&rows, at))
+        });
+        self.elsewhere = self.at != Some(0)
+            && pointers
+                .first()
+                .is_some_and(|at| !body(*at).trim().is_empty());
+        // What stands in a shell line runs as a command.
+        let runs = |at: &usize| is_shell_line(&rows, *at);
+        if !self.is_command
+            && (pointers.first().map_or(0, |at| at + 1)..rows.len()).any(|at| runs(&at))
+        {
+            (self.at, self.elsewhere) = (None, true);
+        }
+        // A tool that marks its input line and its menus differently.
+        let dotted = rows
+            .iter()
+            .rposition(|row| row.starts_with('●') && is_numbered(row))
+            .is_some_and(|dot| pointers.first().is_none_or(|at| *at < dot));
+        let is_there = self.at == Some(0) && self.closed;
+        self.menu = dotted
+            || self.asks_for_enter(&rows, is_there.then(|| pointers[0]))
+            || (self.at != Some(0) && pointers.first().is_some_and(|at| is_numbered(rows[*at])));
+        self.has_words = pointers.first().is_some_and(|at| {
+            let is_open = rows[*at].starts_with('›') || end_of_input(&rows, *at).is_some();
+            is_open && !body(*at).trim().is_empty()
+        });
+        self.alone = is_there && !self.menu && self.fills(&rows, pointers[0]);
+        self.in_full = self.alone && self.is_drawn_in_full(&rows, pointers[0]);
+        self.is_end = is_there && !self.menu && !self.alone && self.ends_with(&rows, pointers[0]);
+        self.seen = true;
+    }
+
+    /// Whether the input line at `at` holds this text and nothing else. The text
+    /// can have empty lines, which end an input line otherwise.
+    fn fills(&self, rows: &[&str], at: usize) -> bool {
+        let Some(end) = end_of_input(rows, at) else {
+            return false;
+        };
+        let input = input_from(rows, at, end);
+        // Such a mark tells the lines after the first, or the letters.
+        let is_mine = |mark: &str| {
+            let numbers = mark.split(|c: char| !c.is_ascii_digit());
+            let number = numbers.filter_map(|number| number.parse().ok()).next_back();
+            if mark.contains('+') {
+                number == Some(self.whole.matches('\n').count())
+            } else {
+                !mark.ends_with("chars") || number == Some(self.whole.chars().count())
+            }
+        };
+        let pasted = input
+            .strip_prefix("[Pasted")
+            .and_then(|rest| rest.split_once(']'))
+            .filter(|(mark, _)| is_mine(mark));
+        !rows[end - 1].is_empty()
+            && (input == drawn(&self.whole) || pasted.is_some_and(|(_, rest)| rest.is_empty()))
+    }
+
+    fn is_drawn_in_full(&self, rows: &[&str], at: usize) -> bool {
+        end_of_input(rows, at).is_some_and(|end| input_from(rows, at, end) == drawn(&self.whole))
+    }
+
+    fn ends_with(&self, rows: &[&str], at: usize) -> bool {
+        end_of_input(rows, at).is_some_and(|end| {
+            let shown = input_from(rows, at, end);
+            shown.chars().count() >= TAIL && drawn(&self.whole).ends_with(&shown)
+        })
+    }
+
+    /// The letters of `row`, or its signs where gwt typed nothing but signs.
+    fn as_typed(&self, row: &str) -> String {
+        if self.text.chars().any(char::is_alphanumeric) {
+            letters(row)
+        } else {
+            signs(row)
+        }
+    }
+
+    /// The last rows of a menu tell what Enter does there. Those of the input
+    /// line are words of a person, or of gwt, and can say the same.
+    fn asks_for_enter(&self, rows: &[&str], input: Option<usize>) -> bool {
+        let below = input.and_then(|at| {
+            let end = rows[at + 1..].iter().position(|row| ends_the_input(row))?;
+            Some(at + 1 + end)
+        });
+        let closing = rows[below.unwrap_or(0)..].iter().rev();
+        let mut closing = closing.filter(|row| !row.is_empty()).take(3);
+        closing.any(|row| {
+            let row = letters(row);
+            let says = row.to_lowercase();
+            let asks = |act| says.contains(&format!("enterto{act}"));
+            // A tool can say of its input line that Enter submits it.
+            !self.text.contains(&row)
+                && (["confirm", "select", "continue"].iter().any(asks)
+                    || (below.is_none() && asks(&"submit")))
+        })
+    }
+
+    fn waits_again(&self) -> bool {
+        self.closed && !self.menu && (self.at == Some(0) || self.at == self.entered_at)
+    }
+
+    /// Whether Enter submits the text now. `rests` tells that the tool is known
+    /// to rest at its input line, whatever that shows.
+    pub(crate) fn takes_enter(&self, choice_is_open: bool, rests: bool) -> bool {
+        if self.text.is_empty() {
+            return false;
+        }
+        if self.entered {
+            // Without the text in its place the first Enter was enough, and
+            // whatever the screen shows is not what gwt typed.
+            return self.waits_again();
+        }
+        match self.at {
+            Some(_) => !self.menu,
+            // Some tools draw no pointer, and a busy one may not have drawn yet.
+            None => !self.menu && (rests || !self.elsewhere) && (self.seen || !choice_is_open),
+        }
+    }
+
+    /// Whether Enter would submit other words together with the text.
+    pub(crate) fn is_behind_words(&self) -> bool {
+        self.behind_words
+    }
+
+    pub(crate) fn enter(&mut self) {
+        self.entered = true;
+        self.entered_at = self.at;
+    }
+}
+
+/// Dim, or a gray that hardly stands out: Grok Build draws its hint so.
+fn is_faint(cell: &vt100::Cell) -> bool {
+    use vt100::Color::{Default, Idx, Rgb};
+    let light = |r: u8, g: u8, b: u8| {
+        let part = |value: u8| (f64::from(value) / 255.0).powf(2.2);
+        0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b)
+    };
+    cell.dim()
+        || match (cell.fgcolor(), cell.bgcolor()) {
+            (Rgb(r, g, b), Rgb(x, y, z)) => {
+                let (one, other) = (light(r, g, b) + 0.05, light(x, y, z) + 0.05);
+                one.max(other) / one.min(other) < 4.5
+            }
+            (Idx(8 | 240..=246), Default) => true,
+            _ => false,
+        }
+}
+
+/// The words in the input line of a tool, without its faint hint and the letter
+/// under the cursor. Nothing where the screen shows no input line.
+pub(crate) fn words_in_input_line(screen: &vt100::Screen) -> Option<String> {
+    let lowest = screen.lowest_marked_row(&INPUT_MARKS)?;
+    // A status line of the person can have a pointer below the input line. Only
+    // then the rows above are read too.
+    words_from(screen, lowest.saturating_sub(1)).or_else(|| words_from(screen, 0))
+}
+
+fn words_from(screen: &vt100::Screen, top: u16) -> Option<String> {
+    let (height, width) = screen.size();
+    let read = |row| screen.row_contents(row).unwrap_or_default();
+    let rows: Vec<String> = (top..height).map(read).collect();
+    let rows: Vec<&str> = rows.iter().map(|row| unboxed(row)).collect();
+    let (at, end) = (0..rows.len()).rev().find_map(|at| {
+        let opens = rows[at].starts_with(POINTERS) || is_shell_line(&rows, at);
+        let end = opens.then(|| end_of_input(&rows, at)).flatten()?;
+        Some((at, end))
+    })?;
+    let is_word = |cell: &&vt100::Cell| {
+        let drawn = cell.contents();
+        !is_faint(cell)
+            && !cell.inverse()
+            && !unboxed(drawn).is_empty()
+            && !drawn.starts_with(POINTERS)
+    };
+    let cells = (top..height).skip(at).take(end - at);
+    let cells = cells.flat_map(|row| (0..width).filter_map(move |col| screen.cell(row, col)));
+    let words: String = cells.filter(is_word).map(vt100::Cell::contents).collect();
+    let is_shell = rows[at].starts_with('!');
+    Some(
+        words
+            .strip_prefix('!')
+            .filter(|_| is_shell)
+            .map_or(words.clone(), Into::into),
+    )
+}
+
+/// Whether the lowest pointer of the screen is on a numbered row.
+pub(crate) fn numbered_menu(screen: &str) -> bool {
+    screen
+        .lines()
+        .rev()
+        .map(unboxed)
+        .find(|row| row.starts_with(POINTERS) || (row.starts_with('●') && is_numbered(row)))
+        .is_some_and(is_numbered)
+}
+
+/// Whether the rows from the lowest pointer on show a menu, numbered or not, or
+/// anything else that is no input line. An input line has its end below it.
+pub(crate) fn points_at_a_choice(rows: &[String]) -> bool {
+    let mut rows = rows.iter().map(|row| unboxed(row));
+    let Some(first) = rows.next() else {
+        return false;
+    };
+    !first.trim_start_matches(POINTERS).trim().is_empty()
+        && (is_numbered(first)
+            || rows
+                .find(|row| row.is_empty() || ends_the_input(row))
+                .is_none_or(|row| row.is_empty()))
+}
+
+/// Only what a person has below the input line, such as a status line, has a
+/// pointer under it. The text in the conversation is no input.
+fn is_input(rows: &[&str], at: usize) -> bool {
+    rows[at + 1..]
+        .iter()
+        .find(|row| row.is_empty() || ends_the_input(row))
+        .is_some_and(|row| !row.is_empty())
+}
+
+/// Where the input line at `at` ends, empty lines in it included. Codex draws no
+/// border, but one empty line and one line about the model.
+fn end_of_input(rows: &[&str], at: usize) -> Option<usize> {
+    if !rows[at].starts_with('›') {
+        let end = rows[at..].iter().position(|row| ends_the_input(row))?;
+        return Some(at + end);
+    }
+    let about = rows.iter().rposition(|row| !row.is_empty())?;
+    let is_there = about > at + 1 && rows[about].contains(" · ") && rows[about - 1].is_empty();
+    is_there.then(|| about - 1)
+}
+
+/// What the input line at `at` holds, without the breaks of the screen.
+fn input_from(rows: &[&str], at: usize, end: usize) -> String {
+    let first = rows[at].trim_start_matches(POINTERS);
+    drawn(&(first.to_string() + &rows[at + 1..end].concat()))
+}
+
+/// Claude Code shows `!` in place of its pointer where it runs a command.
+fn is_shell_line(rows: &[&str], at: usize) -> bool {
+    rows[at].starts_with('!')
+        && at > 0
+        && ends_the_input(rows[at - 1])
+        && end_of_input(rows, at).is_some()
+}
+
+fn ends_the_input(row: &str) -> bool {
+    row.starts_with("───") || row.starts_with('╰')
+}
+
+/// The row without the box that some tools draw around their input line.
+fn unboxed(row: &str) -> &str {
+    row.trim_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃'))
+}
+
+/// The text without what a terminal draws in another way, such as its breaks.
+fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn signs(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The signs without those that change how the one before them is drawn.
+fn drawn(text: &str) -> String {
+    let changes = |c: &char| matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}');
+    signs(text).chars().filter(|c| !changes(c)).collect()
+}
+
+fn shape(text: &str) -> String {
+    let letters = letters(text);
+    if letters.is_empty() {
+        signs(text)
+    } else {
+        letters
+    }
+}
+
+fn is_numbered(row: &str) -> bool {
+    let row = row.trim_start_matches(|c| POINTERS.contains(&c) || matches!(c, '>' | '●'));
+    let row = row.trim_start();
+    let digits = row.len() - row.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    digits > 0 && row[digits..].starts_with('.')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LeftBehind, TypedText};
+
+    const LIMIT: &str = "What do you want to do?\n\n❯ 1. Stop and wait for limit to reset\n  2. Wait here, then continue automatically at 6am\n  3. Add funds to continue with usage credits\n\nEnter to confirm · Esc to cancel";
+    /// The same menu, should it ever put what costs money first.
+    const PAYS_FIRST: &str = "What do you want to do?\n\n❯ 1. Add funds to continue with usage credits\n  2. Stop and wait for limit to reset\n\nEnter to confirm · Esc to cancel";
+    /// A menu in a box, or over a line, that tells nothing of Enter.
+    const BOXED: &str = "╭──────╮\n│ Buy more? │\n│ ❯ Yes │\n│   Go on │\n│   No │\n╰──────╯";
+    const LINED: &str = "❯ Buy credits\n  OK, wait\n  Go on\n  Not now\n────────";
+    const YES: &str = "Use this?\n❯ Yes\n  No\n\nEnter to confirm · Esc to cancel";
+    const SPEND_LIMIT: &str = "❯ Remove limit\n  Adjust monthly spend limit: $20";
+
+    fn typed(text: &str, screens: &[&str]) -> TypedText {
+        let mut typed = TypedText::new(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+        for screen in screens {
+            typed.look(screen, 80);
+        }
+        typed
+    }
+
+    #[test]
+    fn enter_is_pressed_for_a_text_in_the_input_line() {
+        let long = "[gwt] Scheduled supervision tick: reconcile now, and read a fresh snapshot of every task before you answer.";
+        for (text, screen) in [
+            ("How is it going?", "────\n❯ How is it going?\n────\n  ? for shortcuts"),
+            ("1", "❯ 1\n────"),
+            // A list is no menu while gwt typed it.
+            ("1. Read it\n2. Fix it", "❯ 1. Read it\n  2. Fix it\n────"),
+            (long, "❯ [gwt] Scheduled supervision tick: reconcile now, and read a fresh snapshot of\n  every task before you answer.\n────"),
+            (long, "❯ [gwt] Scheduled supervision tick: reconcile now, and read a fresh snaps\n────"),
+            (long, "❯ reconcile now, and read a fresh snapshot of every task before you answer.\n────"),
+            (long, "❯ [Pasted text #1 +12 lines]\n────"),
+            (long, "› [Pasted Content 1024 chars]\n\n  gpt-6 · 82% left"),
+            ("notification", "╭────╮\n│ ❯ notification │\n╰────╯\nEnter send  Shift+Tab mode"),
+            // A status line of the person that begins with a pointer.
+            ("How is it going?", "❯ How is it going?\n────\n❯ main ✓"),
+            // The same words were sent before.
+            ("Go on", "❯ Go on\n⏺ Done.\n❯ Go on\n────"),
+            // An unknown tool, and one that has not drawn the text yet.
+            ("How is it going?", "Tell me what to do\n How is it going?"),
+            ("How is it going?", "❯ \n────"),
+        ] {
+            assert!(typed(text, &[screen]).takes_enter(false, false), "{text}: {screen}");
+        }
+        // Nothing was drawn since. An open choice was there before the text.
+        assert!(typed("How is it going?", &[]).takes_enter(false, false));
+        assert!(!typed("How is it going?", &[]).takes_enter(true, false));
+    }
+
+    /// agent-interruption-lifecycle FR-083: gwt never chooses to pay.
+    #[test]
+    fn enter_is_never_pressed_for_a_menu() {
+        for menu in [LIMIT, PAYS_FIRST, SPEND_LIMIT, YES, BOXED, LINED] {
+            for text in [
+                "1",
+                "Go on",
+                "Add funds",
+                "Remove",
+                "Yes",
+                "OK",
+                "Buy",
+                "How is it going?",
+            ] {
+                let told = format!("❯ {text}\n\n{menu}");
+                for screen in [menu, told.as_str()] {
+                    assert!(
+                        !typed(text, &[screen]).takes_enter(false, false),
+                        "{text}: {screen}"
+                    );
+                    let mut typed = typed(text, &[&format!("❯ {text}\n────")]);
+                    typed.enter();
+                    typed.look(screen, 80);
+                    assert!(!typed.takes_enter(false, false), "again {text}: {screen}");
+                }
+            }
+        }
+        assert!(
+            !TypedText::default().takes_enter(false, false),
+            "nothing was typed"
+        );
+    }
+
+    /// agent-interruption-lifecycle FR-083: only what gwt typed goes away.
+    #[test]
+    fn only_a_text_that_stands_alone_makes_room() {
+        let left =
+            |text: &str, screen: &str| typed(text, &[screen]).left_behind(b"next", false, false);
+        for (text, screen) in [
+            ("Go on.", "❯ Go on.\n────"),
+            ("👍🏽 two\nlines", "❯ 👍 two\n  lines\n────"),
+            ("一つ目\n\n二つ目", "❯ 一つ目\n\n  二つ目\n────"),
+            ("!echo hi", "❯ before\n────\n! echo hi\n────"),
+            ("> said", "❯ > said\n────"),
+            ("a\nb\nc", "❯ [Pasted text #1 +2 lines]\n────"),
+            (&"ab".repeat(512), "❯ [Pasted text #1]\n────"),
+            ("Go on.", "› Go on.\n\n  gpt-6 · 82% left"),
+            ("a\n\nb", "› a\n\n  b\n\n  gpt-6 · 82% left\n"),
+            (
+                &"ab".repeat(512),
+                "› [Pasted Content 1024 chars]\n\n  gpt-6 · 82% left",
+            ),
+        ] {
+            let length = text.chars().count();
+            assert_eq!(left(text, screen), LeftBehind::Other(length), "{screen}");
+        }
+        // Something stands before it, or is no text that gwt can compare.
+        for screen in [
+            "❯ my Go on.\n────",
+            "❯ Go on.??\n────",
+            "❯ [Pasted text #1 +2 lines]mine\n────",
+            "❯ [Pasted text #1 +2 lines]\n────",
+            "› [Pasted Content 1024 chars]\n\n  gpt-6 · 82% left",
+            "❯ [Image #1] Go on.\n────",
+            "› mine\n\n  Go on.\n\n  gpt-6 · 82% left",
+        ] {
+            assert_eq!(left("Go on.", screen), LeftBehind::Mixed, "{screen}");
+        }
+        for screen in [
+            "❯ \n────",
+            "❯ Go on.\n\n⏺ Done.",
+            "❯ Go on.\n\n────\n  Buy more?",
+            "› Explain this codebase\n\n  gpt-6 · 82% left",
+            LIMIT,
+        ] {
+            assert_eq!(left("Go on.", screen), LeftBehind::Nothing, "{screen}");
+        }
+        // A long wake can have more lines than its room, which shows the last ones.
+        // It is sent, not deleted, where nobody typed since. Any other text stays.
+        let wake = format!("[gwt] Look at {}. [gwt-delivery:1:2]", "it ".repeat(60));
+        let end = &wake[wake.len() - 78..];
+        let part = format!("❯ {end}\n────");
+        let waits = typed(&wake, &[&part]);
+        assert_eq!(waits.left_behind(b"next", false, false), LeftBehind::Wake);
+        for (wrote, recalled) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                waits.left_behind(b"next", wrote, recalled),
+                LeftBehind::Mixed
+            );
+        }
+        let whole = format!("❯ {wake}\n────");
+        let length = wake.chars().count();
+        assert_eq!(left(&wake, &whole), LeftBehind::Other(length));
+        let behind = format!("❯ mine {wake}\n────");
+        assert_eq!(left(&wake, &behind), LeftBehind::Mixed);
+        let other = wake.replace(" [gwt-delivery:1:2]", "");
+        let other_part = format!("❯ {}\n────", &other[other.len() - 78..]);
+        assert_eq!(left(&other, &other_part), LeftBehind::Mixed);
+        // The same one again is there already.
+        for (text, part) in [(&wake, &part), (&other, &other_part)] {
+            let again = typed(text, &[part]).left_behind(text.as_bytes(), false, false);
+            assert_eq!(again, LeftBehind::Same);
+        }
+        // Ctrl+U takes away one line of what a person typed behind it, and no key
+        // tells of the others. Nor does the start of a text, or its middle.
+        for shown in [
+            format!("{end} and mine"),
+            format!("{end}\n  mine\n"),
+            wake[..78].to_string(),
+            wake[9..90].to_string(),
+        ] {
+            let screen = format!("❯ {shown}\n────");
+            assert_ne!(left(&wake, &screen), LeftBehind::Wake, "{screen}");
+        }
+        // A person typed since, and the screen may not show it yet.
+        for (screen, means) in [
+            ("❯ Go on.\n────", LeftBehind::Mixed),
+            ("❯ Go on. And you?\n────", LeftBehind::Mixed),
+            ("❯ Go on.\n\n  mine\n────", LeftBehind::Mixed),
+            ("❯ [Pasted text #1 +2 lines]\n────", LeftBehind::Mixed),
+            (
+                "› Go on.\n\n  mine\n\n  gpt-6 · 82% left",
+                LeftBehind::Mixed,
+            ),
+            ("❯ \n────", LeftBehind::Nothing),
+        ] {
+            let typed = typed("Go on.", &[screen]);
+            assert_eq!(typed.left_behind(b"next", true, false), means, "{screen}");
+        }
+        let mut waits = typed("Go on.", &["❯ Go on.\n────"]);
+        assert_eq!(waits.left_behind(b"Go on.", false, false), LeftBehind::Same);
+        assert_eq!(
+            waits.left_behind(b"Go on?", false, false),
+            LeftBehind::Other(6)
+        );
+        // The arrows chose from a menu, and the text is what it was.
+        assert_eq!(
+            waits.left_behind(b"next", false, true),
+            LeftBehind::Other(6)
+        );
+        waits.enter();
+        assert_eq!(
+            waits.left_behind(b"next", false, false),
+            LeftBehind::Nothing
+        );
+        // Esc brought the text back that was sent already.
+        assert_eq!(
+            waits.left_behind(b"next", false, true),
+            LeftBehind::Other(6)
+        );
+        assert_eq!(waits.left_behind(b"next", true, true), LeftBehind::Mixed);
+        for screen in ["❯ Go on. Or not\n────", "❯ [Pasted text #1]\n────"] {
+            let mut sent = typed("Go on.", &["❯ Go on.\n────"]);
+            sent.enter();
+            sent.look(screen, 80);
+            assert_eq!(sent.left_behind(b"next", false, true), LeftBehind::Mixed);
+        }
+        // A key can bring an earlier text back in its place.
+        for screen in [
+            "❯ earlier words\n────",
+            "› earlier words\n\n  gpt-6 · 82% left",
+        ] {
+            let typed = typed("Go on.", &[screen]);
+            assert_eq!(typed.left_behind(b"next", false, true), LeftBehind::Mixed);
+        }
+    }
+
+    #[test]
+    fn enter_is_pressed_again_only_while_the_text_still_waits() {
+        let waits = "⏺ Done.\n❯ How is it going?\n────";
+        let mut again = typed("How is it going?", &[waits]);
+        again.enter();
+        assert!(again.takes_enter(false, false), "the tool has not taken it");
+        again.look("❯ How is it going?\n\n✻ Working…\n────\n❯ \n────", 80);
+        assert!(!again.takes_enter(false, false), "it was taken");
+        assert!(again.is_over());
+
+        // Alone in the conversation, with no input line on the screen.
+        again.look("❯ How is it going?\n\nOut of room. Go on?", 80);
+        assert!(!again.takes_enter(false, false));
+
+        // What was never seen in the input line is not known to wait there.
+        let mut unseen = typed("How is it going?", &[]);
+        unseen.enter();
+        assert!(!unseen.takes_enter(false, false));
+        unseen.look("Some other tool\nHow is it going?", 80);
+        assert!(!unseen.takes_enter(false, false));
+        unseen.look(waits, 80);
+        assert!(unseen.takes_enter(false, false), "a busy tool drew it late");
+    }
+}

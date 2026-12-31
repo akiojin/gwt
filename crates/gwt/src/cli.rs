@@ -16,12 +16,15 @@ mod completion_pr;
 mod concern;
 pub mod daemon;
 pub(crate) mod decision;
+mod deletion_approval;
 pub mod delivered_owner;
 pub(crate) mod delivery_paths;
+mod design;
 mod diagnostics;
 mod discuss;
 pub(crate) mod discussion;
 mod env;
+mod error_mapping;
 pub mod execution_state;
 mod feedback;
 mod feedback_owner_bootstrap;
@@ -32,16 +35,26 @@ mod fleet_disposition;
 mod github_budget;
 pub mod governance;
 pub mod gwtd_resolver;
+mod handover;
 pub mod hook;
 pub mod host_contract;
+mod host_operation;
 pub(crate) mod index;
 pub(crate) mod intake_inspection;
 pub(crate) mod intake_outcome;
 pub(crate) mod issue;
+mod rule_gate;
+pub use mobile::MobileCommand;
+pub use {
+    feedback::user_report,
+    issue::{force_stop_project_launch, stop_task_launch},
+};
 mod issue_spec;
 mod json_envelope;
 pub mod launch_packet;
 pub(crate) mod memory;
+mod mobile;
+pub(crate) mod obligation_suspension;
 pub mod open;
 pub mod operation_catalog;
 pub(crate) mod operation_warnings;
@@ -50,8 +63,10 @@ pub(crate) mod perf;
 pub mod permission_readiness;
 mod plan;
 mod pm;
+pub(crate) use pm::{caller_is_registered_pm, message_receipts_path};
 pub mod pm_authorization;
-mod pr;
+pub mod pm_overall;
+pub(crate) mod pr;
 mod project_execution_policy;
 mod provider_reset;
 pub(crate) mod register;
@@ -60,6 +75,7 @@ mod reliability;
 pub(crate) mod search;
 mod skill_state_runtime;
 pub(crate) mod spec_artifact_lint;
+mod spec_code;
 #[cfg(test)]
 mod test_support;
 mod title_summary_guard;
@@ -70,11 +86,10 @@ pub mod verification_lease;
 pub mod verification_record;
 pub(crate) mod verify_derivation;
 mod work_event_reconcile;
-mod workflow;
-mod workspace;
+pub(crate) mod workspace;
 pub(crate) mod worktree_gc;
 
-use std::{io, path::PathBuf};
+use std::path::PathBuf;
 
 /// Private fixed-binary feedback roles run before normal CLI initialization.
 /// Invalid frames and unsupported platforms fail without diagnostics or hooks.
@@ -97,22 +112,30 @@ pub fn run_feedback_private_role(argv: &[String]) -> Option<i32> {
 
 pub use actions::{ActionsCommand, ActionsDispatchCall, ActionsRerunTarget, ReleasePolicyContext};
 pub use board::{BoardCommand, BoardPostCommand};
-pub use commands::{IssueCommand, IssueLabelAction, IssueMonitorPriorityPosition, PrCommand};
+pub use commands::{
+    CriterionJudgment, IssueBodyEdit, IssueCommand, IssueLabelAction, PrCommand,
+    SchedulerPriorityPosition, StartGateAction,
+};
 pub use completion_pr::CompletionPrCandidate;
+pub use design::DesignCommand;
 pub use diagnostics::DiagnosticsCommand;
 pub use discuss::DiscussAction;
 pub use discussion::DiscussionCommand;
 pub(crate) use env::ClientRef;
 pub use env::{dispatch, CliEnv, DefaultCliEnv, TargetIssueCreateCall, TestEnv};
-use gwt_github::{ApiError, SpecOpsError};
+use error_mapping::{io_as_api_error, serde_as_api_error};
+use gwt_github::SpecOpsError;
+pub use handover::HandoverCommand;
 pub use index::{IndexCommand, IndexScope};
 pub use memory::MemoryCommand;
+pub(crate) use pm::session_is_registered_pm;
 pub use pr::head_check::HeadCheck as PrHeadCheck;
 pub use pr::types::{
     LinkedPrSummary, PrCheckItem, PrChecksSummary, PrCreateCall, PrEditCall, PrReview,
     PrReviewThread, PrReviewThreadComment, PrUpdateBranchOutcome, PrUpdateBranchResult,
 };
 pub use search::SearchCommand;
+pub use spec_code::{SpecCommand, SpecFileCommand};
 pub(crate) use title_summary_guard::validate_title_summary_work_name;
 pub use workspace::WorkspaceCommand;
 
@@ -142,6 +165,12 @@ pub enum CliCommand {
     /// SPEC-3248 P7A: `intake.outcome.record` JSON operation (FR-012).
     Intake(intake_outcome::IntakeCommand),
     Diagnostics(DiagnosticsCommand),
+    /// The design rules of the project (`design.*`).
+    Design(DesignCommand),
+    /// Specification files and the code that names them (`spec.*`).
+    Spec(SpecCommand),
+    SpecFile(SpecFileCommand),
+    Handover(HandoverCommand),
     Memory(MemoryCommand),
     /// Issue #7742: the gwtd decision queue (`decision.*`).
     Decision(decision::DecisionCommand),
@@ -153,15 +182,17 @@ pub enum CliCommand {
     Plan(PlanCommand),
     Build(BuildCommand),
     Register(RegisterCommand),
+    Mobile(MobileCommand),
     Update(UpdateCommand),
     PmAuthorization(pm_authorization::PmAuthorizationCommand),
+    /// A screen action the PM asks the running gwt to perform.
+    HostOperation(host_operation::HostOperationCommand),
     /// SPEC-3248 P8b: `verify.run` tool-generated verification records.
     Verify(verification_record::VerifyCommand),
     /// SPEC #3576: `verify.lease.*` host-wide heavy verification serialization.
     VerifyLease(verification_lease::VerificationLeaseCommand),
     Daemon(DaemonCommand),
     Workspace(WorkspaceCommand),
-    Workflow(WorkflowCommand),
     Pane(PaneCommand),
     Fleet(fleet_disposition::FleetCommand),
     /// SPEC #3700 FR-007: `perf.summary` / `perf.violations` read operations.
@@ -184,6 +215,9 @@ pub enum AgentRegistryCommand {
     Status { source_key: Option<String> },
     Reconcile(Box<crate::agent_registry::RegistryReconcileRequest>),
     RestoreSchema3,
+    RestoreSchema4,
+    RestoreSchema5,
+    RestoreClosedHistory,
 }
 
 /// SPEC-2077 command model for `daemon.*` JSON operations.
@@ -195,6 +229,9 @@ pub enum DaemonCommand {
     },
     /// `daemon.status` — print whether a daemon is registered for cwd scope.
     Status,
+    /// `daemon.stop_seats` — end every agent that a seat host keeps running,
+    /// in all projects, also when no daemon is left to end it.
+    StopSeats,
     /// `daemon.subscribe` — connect to the running daemon,
     /// subscribe to one or more broadcast channels, and print received events
     /// to stdout one JSON line at a time. Useful for debugging the Phase H1+
@@ -260,12 +297,6 @@ pub type BuildCommand = SkillStateAction;
 
 /// SPEC-2784 command model for `register.*`. Same skill-state lifecycle.
 pub type RegisterCommand = SkillStateAction;
-/// Issue #3267: command model for the `workflow.bypass` JSON operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkflowCommand {
-    /// `workflow.bypass` — arm or clear the self session's owner-guard bypass.
-    Bypass { mode: workflow::WorkflowBypassMode },
-}
 
 /// SPEC-1935 / Issue #2529: command model for `gwt-agent` pane inspection and lifecycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,18 +317,18 @@ pub enum PaneCommand {
         started_before: String,
         apply: bool,
     },
-    /// `pane.send` (SPEC-3050: self-only injection
-    /// into the calling agent's own pane).
+    /// `pane.send` (SPEC-3050): self-only injection into the agent's own pane.
     Send { id: Option<String>, text: String },
-    /// `pm.message.send` (SPEC-3431 FR-111 / T-206): PM-privileged delivery
-    /// into another agent pane of the same project. The authenticated server
-    /// principal is the sole caller authority; `project_root` only selects an
-    /// explicit project view with the same semantics as `pm.status`.
+    /// `pm.message.send` (SPEC-3431 FR-111, FR-211): a registered PM writes
+    /// into another pane of its project. The server principal is the sole
+    /// authority; `project_root` selects a view as in `pm.status`.
     PmSend {
         project_root: Option<String>,
-        id: String,
+        to: pane::PmMessageTarget,
         text: String,
         operation_id: Option<String>,
+        reply_timeout_secs: Option<u64>,
+        replaces: Option<String>,
     },
 }
 /// Sub-action for `plan.*` / `build.*` (SPEC-1935 FR-014q/r).
@@ -594,6 +625,11 @@ pub(crate) fn run_collect<E: CliEnv>(
                     crate::agent_registry::reconcile(&request)
                 }
                 AgentRegistryCommand::RestoreSchema3 => crate::agent_registry::restore_schema3(),
+                AgentRegistryCommand::RestoreSchema4 => crate::agent_registry::restore_schema4(),
+                AgentRegistryCommand::RestoreSchema5 => crate::agent_registry::restore_schema5(),
+                AgentRegistryCommand::RestoreClosedHistory => {
+                    crate::agent_registry::restore_closed_histories()
+                }
             }
             .map_err(io_as_api_error)?;
             out.push_str(&serde_json::to_string_pretty(&status).map_err(serde_as_api_error)?);
@@ -605,6 +641,9 @@ pub(crate) fn run_collect<E: CliEnv>(
         CliCommand::Worktree(inner) => worktree_gc::run(env, inner, &mut out)?,
         CliCommand::Index(inner) => index::run(env, inner, &mut out)?,
         CliCommand::Intake(inner) => intake_outcome::run(env, inner, &mut out)?,
+        CliCommand::Design(inner) => design::run(env, inner, &mut out)?,
+        CliCommand::Spec(inner) => spec_code::run(env, inner, &mut out)?,
+        CliCommand::SpecFile(inner) => spec_code::file::run(env, inner, &mut out)?,
         CliCommand::Memory(inner) => memory::run(env, inner, &mut out)?,
         CliCommand::Decision(inner) => decision::run(env, inner, &mut out)?,
         CliCommand::Concern(inner) => concern::run(env, *inner, &mut out)?,
@@ -669,12 +708,8 @@ pub(crate) fn run_collect<E: CliEnv>(
             expected_hook_bin,
             repair,
         }) => {
-            let worktree = if purpose == Some(hook::health::HookDoctorPurpose::ManagedBrowser) {
-                gwt_core::paths::resolve_current_worktree_root(env.repo_path())
-            } else {
-                env.repo_path().to_path_buf()
-            };
-            let mut input = hook::health::ManagedHookHealthInput::new(&worktree);
+            let mut input =
+                hook::health::ManagedHookHealthInput::for_doctor(env.repo_path(), purpose);
             if let Some(path) = runtime_state_path {
                 input = input.with_runtime_state_path(path);
             }
@@ -691,7 +726,10 @@ pub(crate) fn run_collect<E: CliEnv>(
             0
         }
         CliCommand::Diagnostics(inner) => diagnostics::run(env, inner, &mut out)?,
+        CliCommand::Handover(inner) => handover::run(inner, &mut out)?,
         CliCommand::PmAuthorization(inner) => pm_authorization::run(env, inner, &mut out)?,
+        CliCommand::HostOperation(inner) => host_operation::run(env, inner, &mut out)?,
+        CliCommand::Mobile(inner) => mobile::run(inner, &mut out)?,
         CliCommand::Update(UpdateCommand::SettingsStatus { project_root }) => {
             update::run_settings_status(env, project_root.as_deref(), &mut out)?
         }
@@ -709,7 +747,6 @@ pub(crate) fn run_collect<E: CliEnv>(
         }
         CliCommand::Daemon(inner) => daemon::run(env, inner, &mut out)?,
         CliCommand::Workspace(inner) => workspace::run(env, inner, &mut out)?,
-        CliCommand::Workflow(inner) => workflow::run(env, inner, &mut out)?,
         CliCommand::Pane(inner) => pane::run(env, inner, &mut out)?,
         CliCommand::Fleet(inner) => fleet_disposition::run(env, inner, &mut out)?,
         CliCommand::ProviderReset(inner) => provider_reset::run(env, inner, &mut out)?,
@@ -738,14 +775,6 @@ pub fn run<E: CliEnv>(env: &mut E, cmd: CliCommand) -> Result<i32, SpecOpsError>
         .write_all(out.as_bytes())
         .map_err(io_as_api_error)?;
     Ok(code)
-}
-
-fn io_as_api_error(err: io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
-}
-
-fn serde_as_api_error(err: serde_json::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
 }
 
 #[cfg(test)]
@@ -831,7 +860,7 @@ mod tests {
         );
 
         assert!(out.contains("#42 [OPEN] Coverage gate"));
-        assert!(out.contains("labels: gwt-spec, coverage"));
+        assert!(out.contains("labels: design, coverage"));
         assert!(out.contains("=== comment:7 (2026-04-20T01:00:00Z) ==="));
         assert!(out.contains("#128 [OPEN] Enforce coverage"));
         assert!(out.contains("ci: SUCCESS"));
@@ -918,9 +947,6 @@ mod tests {
             crate::cli::issue::issue_state_label(IssueState::Closed),
             "CLOSED"
         );
-        assert!(io_as_api_error(io::Error::other("boom"))
-            .to_string()
-            .contains("boom"));
         assert!(crate::cli::pr::edit_or_create_repo_guard("", "repo").is_err());
         assert!(crate::cli::pr::edit_or_create_repo_guard("akiojin", "gwt").is_ok());
     }

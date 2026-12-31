@@ -532,7 +532,8 @@ pub enum ClientFrame {
     /// Request a snapshot of the daemon's current runtime stats.
     Status,
     /// Read back a recent committed Issues control after its ACK was lost.
-    IssueMonitorControlReceipt { id: String },
+    #[serde(rename = "issue_monitor_control_receipt")]
+    SchedulerControlReceipt { id: String },
     /// Launch one verification command from the daemon instead of from the
     /// caller's process tree (Issue #4409).
     ///
@@ -649,7 +650,8 @@ pub struct DaemonStatus {
     /// daemons omit it; clients must not treat a missing projection from a live
     /// daemon as permission to reconstruct runtime state from stale cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue_monitor: Option<Value>,
+    #[serde(rename = "issue_monitor")]
+    pub scheduler: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -719,8 +721,8 @@ pub fn persist_endpoint(path: &Path, endpoint: &DaemonEndpoint) -> Result<()> {
     // Issue #3911: a plain write leaves the descriptor existing but empty
     // between create and fill, and the heal loop's readers check for the path
     // before parsing it — that gap is what fails them with "EOF while parsing
-    // a value" on a loaded host.
-    crate::atomic_file::write_atomic(path, &payload)?;
+    // a value" on a loaded host. The descriptor carries the auth token.
+    crate::atomic_file::write_atomic_private(path, &payload)?;
     Ok(())
 }
 

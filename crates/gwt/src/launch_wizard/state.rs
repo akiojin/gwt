@@ -65,17 +65,13 @@ impl LaunchWizardState {
             skip_permissions: false,
             codex_fast_mode: false,
             codex_speed: Default::default(),
-            hermes_provider: String::new(),
-            hermes_profile: String::new(),
-            hermes_toolsets: String::new(),
-            hermes_skills: String::new(),
-            hermes_max_turns: String::new(),
-            hermes_safe_mode: false,
-            hermes_choices: Default::default(),
+            accounts: Vec::new(),
+            account_id: String::new(),
             needs_configuration: std::collections::BTreeSet::new(),
             agent_update: None,
             branch_name: String::new(),
             initial_prompt: String::new(),
+            start_note: String::new(),
             completion: None,
             error: None,
             model_fallback_notice: None,
@@ -84,6 +80,7 @@ impl LaunchWizardState {
             runtime_resolution_pending: false,
             runtime_resolution_message: None,
             launch_materialization_pending: false,
+            answered_actions: 0,
             launch_materialization_message: None,
             hydration_error: None,
             linked_issue_number: context.linked_issue_number,
@@ -95,8 +92,11 @@ impl LaunchWizardState {
             settings_revisited: false,
             resolved_branch_name: None,
             open_branch_candidates: Vec::new(),
-            assignee_candidates: Vec::new(),
-            selected_assignee_id: None,
+            issue_tools: Vec::new(),
+            issue_tool: None,
+            issue_place: None,
+            one_go: None,
+            from_queue: false,
         };
         state.branch_name = state.context.normalized_branch_name.clone();
         state.sync_selected_agent_options();
@@ -340,6 +340,9 @@ impl LaunchWizardState {
         if refreshed_previous_profiles && self.launch_path != LaunchWizardLaunchPath::QuickStart {
             self.save_current_agent_draft();
             self.restore_agent_draft_or_defaults();
+            if self.manual_setup_initialized && !self.issue_plan_active() {
+                self.start_on_work_model();
+            }
         }
         self.sync_docker_lifecycle_default();
         self.selected = self
@@ -403,6 +406,7 @@ impl LaunchWizardState {
         self.runtime_confirmed = false;
         self.settings_revisited = false;
         self.resolved_branch_name = Some(self.branch_name.clone());
+        self.place_one_go();
     }
 
     pub fn set_hydration_error(&mut self, error: String) {
@@ -484,11 +488,18 @@ impl LaunchWizardState {
             LaunchWizardAction::SetLaunchTarget { target } => {
                 self.set_launch_target(target);
             }
-            LaunchWizardAction::SetAgentMember { agent_member_id } => {
-                self.select_assignee(&agent_member_id);
+            // Only the form with the saved agent settings has members, and it
+            // takes this action itself.
+            LaunchWizardAction::SetAgentMember { .. } => {}
+            LaunchWizardAction::SetIssueTool { tool } => {
+                self.select_issue_tool(tool.as_deref());
             }
             LaunchWizardAction::SetAgent { agent_id } => {
                 self.set_agent_id(&agent_id);
+                self.start_on_work_model();
+            }
+            LaunchWizardAction::SetAccount { account_id } => {
+                self.account_id = account_id;
             }
             LaunchWizardAction::SetModel { model } => {
                 self.set_model(&model);
@@ -530,12 +541,6 @@ impl LaunchWizardState {
             }
             LaunchWizardAction::SetCodexFastMode { enabled } => {
                 self.codex_fast_mode = enabled && self.agent_is_codex();
-            }
-            LaunchWizardAction::SetHermesOption { field, value } => {
-                self.set_hermes_option(&field, value);
-            }
-            LaunchWizardAction::SetHermesSafeMode { enabled } => {
-                self.hermes_safe_mode = enabled;
             }
             LaunchWizardAction::RunAgentSetup => {
                 self.run_agent_setup();
@@ -722,7 +727,7 @@ impl LaunchWizardState {
         }
 
         if self.issue_plan_blocks_submit() {
-            self.error = Some("Choose a registered agent that can take this launch".to_string());
+            self.error = Some("No tool can start this work now".to_string());
             return;
         }
 
@@ -789,7 +794,9 @@ impl LaunchWizardState {
         match target {
             WizardPhase::Path => {
                 self.start_method_selected = false;
-                self.settings_revisited = false;
+                // What was resolved is kept, as when Back leads here, and must
+                // not bring its own step back over the first choice.
+                self.settings_revisited = self.runtime_context_resolved;
                 self.runtime_confirmed = false;
                 self.completion = None;
             }
@@ -887,11 +894,22 @@ impl LaunchWizardState {
         {
             self.manual_setup_initialized = false;
         }
+        let refusal = match method {
+            LaunchWizardStartMethodKind::StartWithLastSettings => self.last_settings_refusal(),
+            LaunchWizardStartMethodKind::ContinueLastSession
+            | LaunchWizardStartMethodKind::OpenSessionPicker => self.last_session_refusal(),
+            _ => None,
+        };
+        if refusal.is_some() {
+            self.error = refusal;
+            return;
+        }
         match method {
             LaunchWizardStartMethodKind::ConfigureAndStart => {
                 if !self.manual_setup_initialized {
                     self.apply_latest_start_settings();
                     self.manual_setup_initialized = true;
+                    self.start_on_work_model();
                 }
                 self.launch_path = LaunchWizardLaunchPath::ManualSetup;
                 self.start_method_selected = true;
@@ -901,7 +919,7 @@ impl LaunchWizardState {
                 self.selected = step_default_selection(self.step, self);
                 self.completion = None;
                 if self.issue_plan_enabled() {
-                    // Sets the target and starts the assignee as its traits say.
+                    // Sets the target and the tool that is chosen.
                     self.set_launch_target(LaunchTargetKind::Agent);
                 }
             }
@@ -925,6 +943,7 @@ impl LaunchWizardState {
                     return;
                 }
                 self.apply_latest_start_settings();
+                self.start_on_work_model();
                 self.launch_path = LaunchWizardLaunchPath::ManualSetup;
                 self.start_method_selected = true;
                 // Issue #4543 AC-3: this launch's permission preference came
@@ -962,6 +981,25 @@ impl LaunchWizardState {
             self.mode = "normal".to_string();
             self.resume_session_id = None;
         }
+    }
+
+    /// Why the last session cannot go on: gwt no longer works with its tool
+    /// (tools-and-accounts FR-055). Another tool would not find it either.
+    pub(super) fn last_session_refusal(&self) -> Option<String> {
+        let (_, entry) = self.latest_quick_start_entry()?;
+        agent_id_from_key(&entry.agent_id).retired_notice()
+    }
+
+    /// The same for the settings used last.
+    pub(super) fn last_settings_refusal(&self) -> Option<String> {
+        if self.latest_quick_start_entry().is_some() {
+            return self.last_session_refusal();
+        }
+        let tool = self.previous_profiles.preferred_agent_id().or_else(|| {
+            let profile = self.previous_profiles.repo_local()?;
+            Some(profile.agent_id.as_str())
+        })?;
+        agent_id_from_key(tool).retired_notice()
     }
 
     pub(super) fn has_previous_start_settings(&self) -> bool {
@@ -1046,6 +1084,15 @@ impl LaunchWizardState {
             self.error = Some("Quick start entry is unavailable".to_string());
             return false;
         };
+        let shows_its_window =
+            mode == QuickStartLaunchMode::Resume && entry.live_window_id.is_some();
+        if let Some(notice) = agent_id_from_key(&entry.agent_id)
+            .retired_notice()
+            .filter(|_| !shows_its_window)
+        {
+            self.error = Some(notice);
+            return false;
+        }
 
         self.launch_target = LaunchTargetKind::Agent;
         self.agent_id = entry.agent_id.clone();
@@ -1058,6 +1105,17 @@ impl LaunchWizardState {
         self.skip_permissions = entry.skip_permissions;
         self.codex_fast_mode = self.restored_fast_mode(&entry.agent_id, entry.codex_fast_mode);
         self.codex_speed = entry.codex_speed;
+        // Saved before the user could turn paid speed off (Issue #9052).
+        if self.fast_mode_enabled_for_current_agent() {
+            let allowed =
+                crate::execution_environments::load().is_ok_and(|store| store.paid_speed_allowed);
+            self.codex_fast_mode = crate::execution_environments::paid_speed(
+                &self.agent_id,
+                Some(&self.model),
+                allowed,
+            )
+            .is_none();
+        }
         match mode {
             QuickStartLaunchMode::Resume => {
                 if let Some(window_id) = entry.live_window_id {
@@ -1075,6 +1133,7 @@ impl LaunchWizardState {
             QuickStartLaunchMode::StartNew => {
                 self.mode = "normal".to_string();
                 self.resume_session_id = None;
+                self.start_on_work_model();
                 true
             }
         }
@@ -1123,14 +1182,6 @@ impl LaunchWizardState {
         self.skip_permissions = profile.skip_permissions;
         self.codex_fast_mode = self.restored_fast_mode(&profile.agent_id, profile.fast_mode);
         self.codex_speed = profile.codex_speed;
-        // Issue #3863 AC-7: Hermes-specific values. `set_hermes_option` is
-        // agent-agnostic state, so these only carry values for Hermes profiles.
-        let hermes = profile.hermes;
-        self.hermes_provider = hermes.provider.unwrap_or_default();
-        self.hermes_profile = hermes.profile.unwrap_or_default();
-        self.hermes_toolsets = hermes.toolsets.unwrap_or_default();
-        self.hermes_skills = hermes.skills.unwrap_or_default();
-        self.hermes_max_turns = hermes.max_turns.unwrap_or_default();
     }
 
     fn focus_existing_session(&mut self, index: usize) {
@@ -1300,7 +1351,7 @@ impl LaunchWizardState {
             self.codex_speed = Default::default();
         } else {
             self.restore_agent_draft_or_defaults();
-            self.apply_assignee_profile();
+            self.apply_issue_tool_profile();
         }
     }
 
@@ -1322,6 +1373,44 @@ impl LaunchWizardState {
                 self.error = Some("Agent option is unavailable".to_string());
             }
         }
+    }
+
+    /// Whether gwt chooses the model and reasoning of the new session this
+    /// form starts. Nobody picks one (Issue #9052); a tool whose models gwt
+    /// does not know keeps the fields for its own settings, and so does
+    /// editing a saved profile.
+    pub(super) fn work_model_is_chosen(&self) -> bool {
+        !self.preserve_profile_launch_preferences
+            && self.launch_target_is_agent()
+            && super::model_ranks::has_levels(self.effective_agent_id())
+    }
+
+    /// Start on the model and reasoning of work nobody decided a level for.
+    /// What an earlier session saved stays saved and is not read. A session
+    /// that goes on keeps the model it had.
+    fn start_on_work_model(&mut self) {
+        if !self.work_model_is_chosen() || self.mode != "normal" {
+            return;
+        }
+        let tool = self.effective_agent_id().to_string();
+        let level = super::model_ranks::first_level_offered(
+            std::slice::from_ref(&tool),
+            crate::scheduler::first_level(None),
+        );
+        let model = match super::model_ranks::model_for(&tool, level) {
+            super::model_ranks::RankedModel::Model(model) => Some(model),
+            _ => None,
+        };
+        self.apply_saved_model(model.as_deref());
+        self.model_fallback_notice = None;
+        self.apply_restored_reasoning(super::options::reasoning_step(
+            &tool,
+            Some(&self.model),
+            crate::scheduler::first_reasoning(None),
+        ));
+        self.sync_reasoning_state();
+        self.codex_fast_mode &=
+            crate::execution_environments::paid_speed(&tool, Some(&self.model), true).is_none();
     }
 
     pub(super) fn set_model(&mut self, model: &str) {
@@ -1438,6 +1527,14 @@ impl LaunchWizardState {
     /// rewriting the profile or changing direct Session resume semantics.
     pub fn use_profile_launch_preferences(&mut self) {
         self.preserve_profile_launch_preferences = true;
+        // Issue #4777: the saved shell belongs to these launches too.
+        if let Some(shell) = self
+            .previous_profiles
+            .preferred_profile()
+            .and_then(|profile| profile.windows_shell)
+        {
+            self.windows_shell = shell;
+        }
     }
 
     /// L2: ordinary wizard launches silently interpret old interactive values
@@ -1491,7 +1588,9 @@ impl LaunchWizardState {
             } else {
                 self.model.clear();
             }
-        } else if self.model.is_empty() || !models.iter().any(|model| model == &self.model) {
+        } else if self.model.is_empty()
+            || !models.iter().any(|model| model == &self.model) && !self.company_has(&self.model)
+        {
             self.model = models[0].to_string();
         }
 
@@ -1502,24 +1601,37 @@ impl LaunchWizardState {
         self.sync_reasoning_state();
     }
 
+    /// Whether `model` is one of another company's key. It decides that the
+    /// work goes there (tools-and-accounts FR-046).
+    fn company_has(&self, model: &str) -> bool {
+        let agent = self.effective_agent_id();
+        crate::execution_environments::companies::company_of(agent, Some(model)).is_some()
+    }
+
     fn apply_saved_model(&mut self, model: Option<&str>) {
         let Some(model) = model else {
             if self.effective_agent_id() == "claude" || self.current_agent_supports_freetext_model()
             {
                 self.model.clear();
+            } else if self.effective_agent_id() == "codex" {
+                // Codex keeps names outside its catalog, so the model of the
+                // previously selected agent would otherwise pass as a saved one.
+                self.model = current_model_options("codex")
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                self.model_fallback_notice = None;
             }
             return;
         };
         let options = current_model_options(self.effective_agent_id());
         if self.effective_agent_id() == "codex" {
             self.model = model.to_string();
-            self.model_fallback_notice = (!options.iter().any(|candidate| candidate == model))
-                .then(|| {
-                    format!(
-                        "Codex no longer offers {model}; the saved model is kept and not replaced."
-                    )
-                });
-        } else if options.iter().any(|candidate| candidate == model) {
+            let known = options.iter().any(|candidate| candidate == model);
+            self.model_fallback_notice = (!known && !self.company_has(model)).then(|| {
+                format!("Codex no longer offers {model}; the saved model is kept and not replaced.")
+            });
+        } else if options.iter().any(|candidate| candidate == model) || self.company_has(model) {
             self.model = model.to_string();
         } else if self.current_agent_supports_freetext_model() {
             self.model = model.trim().to_string();
@@ -1595,7 +1707,11 @@ impl LaunchWizardState {
             .docker_lifecycle_options()
             .iter()
             .any(|option| option.intent == self.docker_lifecycle_intent);
-        if !supported {
+        // Issue #4777: the service's state is unknown until launch, so the
+        // choice list cannot rule out what was saved for these launches.
+        let saved = self.preserve_profile_launch_preferences
+            && self.context.docker_service_status == gwt_docker::ComposeServiceStatus::Unknown;
+        if !supported && !saved {
             self.docker_lifecycle_intent =
                 default_docker_lifecycle_intent(self.context.docker_service_status);
         }
@@ -1604,7 +1720,7 @@ impl LaunchWizardState {
     pub(super) fn reasoning_level_for_launch(&self) -> Option<&str> {
         match self.effective_agent_id() {
             "codex" | "agy" if !self.reasoning.is_empty() => Some(self.reasoning.as_str()),
-            "grok"
+            "grok" | "muse"
                 if !self.reasoning.trim().is_empty()
                     && !self.reasoning.trim().eq_ignore_ascii_case("auto") =>
             {
@@ -1706,37 +1822,41 @@ impl LaunchWizardState {
             && self.current_agent_supports_fast_mode()
     }
 
-    /// SPEC-3152: whether the current agent exposes Hermes-style launch
-    /// options (provider / profile / free-text model / advanced) in the
-    /// Settings form.
-    pub(super) fn current_agent_supports_hermes_options(&self) -> bool {
-        self.launch_target_is_agent()
-            && agent_id_from_key(self.effective_agent_id()).supports_provider_selection()
-    }
-
     /// SPEC-3152: whether the current agent takes a free-text model string
-    /// rather than a fixed gwt model list (Hermes / OpenCode).
+    /// rather than a fixed gwt model list (Grok Build, Muse Code).
     pub(super) fn current_agent_supports_freetext_model(&self) -> bool {
         self.launch_target_is_agent()
             && agent_id_from_key(self.effective_agent_id()).supports_freetext_model()
     }
 
-    /// SPEC-3151 FR-008: whether the current agent is OpenCode, which exposes a
-    /// free-text `provider/model` field and the in-pane setup launcher in the
-    /// Settings form.
-    pub(super) fn current_agent_is_opencode(&self) -> bool {
-        self.launch_target_is_agent()
-            && agent_id_from_key(self.effective_agent_id()) == gwt_agent::AgentId::OpenCode
+    /// The accounts that are used only when the person chooses them.
+    pub fn set_accounts(&mut self, accounts: Vec<LaunchWizardAccount>) {
+        self.accounts = accounts;
     }
 
-    /// SPEC-3152 / Issue #3863: launch-option candidates enumerated from the
-    /// user's Hermes home, populated by the app runtime at wizard open.
-    pub fn set_hermes_launch_choices(&mut self, choices: gwt_skills::HermesLaunchChoices) {
-        self.hermes_choices = choices;
+    /// Those the new session of the selected tool can use. A session that
+    /// goes on stays on its account, and a saved profile names none. They stay
+    /// listed for Docker, where the launch says why it cannot use one: gwt
+    /// must not take the work to another account in silence.
+    pub(super) fn usable_accounts(&self) -> impl Iterator<Item = &LaunchWizardAccount> {
+        let tool = (self.launch_target_is_agent()
+            && self.mode == "normal"
+            && !self.preserve_profile_launch_preferences
+            && !self.issue_plan_active())
+        .then(|| gwt_agent::resolve_agent_id(self.effective_agent_id()))
+        .flatten();
+        self.accounts.iter().filter(move |account| {
+            tool.is_some()
+                && (account.tools.iter()).any(|name| gwt_agent::resolve_agent_id(name) == tool)
+        })
     }
 
-    /// SPEC-3152 FR-005: whether the user's global Hermes home is unconfigured,
-    /// populated by the app runtime at wizard open.
+    pub(super) fn chosen_account(&self) -> Option<&LaunchWizardAccount> {
+        self.usable_accounts()
+            .find(|account| account.id == self.account_id)
+    }
+
+    /// SPEC-3864 FR-006: whether the agent's first-time configuration is missing.
     pub fn set_agent_needs_configuration(&mut self, agent_id: &str, needs_configuration: bool) {
         if needs_configuration {
             self.needs_configuration.insert(agent_id.to_string());
@@ -1803,12 +1923,7 @@ impl LaunchWizardState {
                     ));
                     return;
                 };
-                let (shell, flag) = if cfg!(windows) {
-                    ("cmd", "/C")
-                } else {
-                    ("sh", "-c")
-                };
-                (shell.to_string(), vec![flag.to_string(), install_command])
+                crate::agent_maintenance::shell_command(install_command)
             }
             AgentSetupKind::Configure => (
                 agent_id.command().to_string(),
@@ -1822,7 +1937,9 @@ impl LaunchWizardState {
 
         let config = ShellLaunchConfig {
             working_dir: self.context.worktree_path.clone(),
-            branch: (!self.branch_name.is_empty()).then(|| self.branch_name.clone()),
+            // Setup state is host-global. Naming the wizard's branch here would
+            // create it, its worktree and its remote branch for an installer.
+            branch: None,
             base_branch: None,
             display_name: format!("{} Setup", descriptor.display_name),
             runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
@@ -1830,7 +1947,10 @@ impl LaunchWizardState {
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::default(),
             windows_shell: self.windows_shell_for_launch(),
             env_vars: HashMap::new(),
-            remove_env: Vec::new(),
+            remove_env: match command_override.as_str() {
+                "powershell" => vec![crate::agent_maintenance::POWERSHELL_MODULES.into()],
+                _ => Vec::new(),
+            },
             command_override: Some(command_override),
             command_args_override: Some(args),
         };
@@ -1882,18 +2002,6 @@ impl LaunchWizardState {
                 }
             }
             Err(error) => update.status = format!("Update failed: {error}"),
-        }
-    }
-
-    /// SPEC-3152: persist a Hermes free-text launch option by field key.
-    pub(super) fn set_hermes_option(&mut self, field: &str, value: String) {
-        match field {
-            "provider" => self.hermes_provider = value,
-            "profile" => self.hermes_profile = value,
-            "toolsets" => self.hermes_toolsets = value,
-            "skills" => self.hermes_skills = value,
-            "max_turns" => self.hermes_max_turns = value,
-            _ => self.error = Some(format!("Unknown Hermes option: {field}")),
         }
     }
 
@@ -1956,6 +2064,12 @@ impl LaunchWizardState {
         &self,
         entry: &QuickStartEntry,
     ) -> bool {
+        if agent_id_from_key(&entry.agent_id)
+            .retired_notice()
+            .is_some()
+        {
+            return false;
+        }
         if entry.resume_session_id.is_some() {
             self.agent_supports_resume_session_id(&entry.agent_id)
         } else {
@@ -1975,7 +2089,7 @@ impl LaunchWizardState {
         if self.agent_is_codex() {
             return true;
         }
-        self.effective_agent_id() == "grok"
+        matches!(self.effective_agent_id(), "grok" | "muse")
             || (self.effective_agent_id() == "claude"
                 && is_claude_effort_capable_model(self.model.as_str()))
             || (self.effective_agent_id() == "agy" && !self.current_reasoning_options().is_empty())
@@ -2239,6 +2353,15 @@ impl LaunchWizardState {
             }
             QuickStartAction::FocusExistingSession | QuickStartAction::ChooseDifferent => return,
         };
+        let shows_its_window = matches!(selected_action, QuickStartAction::ReuseEntry { .. })
+            && entry.live_window_id.is_some();
+        if let Some(notice) = agent_id_from_key(&entry.agent_id)
+            .retired_notice()
+            .filter(|_| !shows_its_window)
+        {
+            self.error = Some(notice);
+            return;
+        }
         self.launch_path = LaunchWizardLaunchPath::QuickStart;
         self.selected_quick_start_index = Some(selected_index);
 
@@ -2429,7 +2552,7 @@ mod tests {
                 tool_label: "Grok Build".to_string(),
                 model: Some("grok-4.20-beta".to_string()),
                 reasoning: Some("provider-experimental".to_string()),
-                resume_session_id: None,
+                resume_session_id: Some("saved".to_string()),
                 live_window_id: None,
                 skip_permissions: false,
                 codex_fast_mode: false,
@@ -2442,7 +2565,7 @@ mod tests {
 
         state.apply(LaunchWizardAction::ApplyQuickStart {
             index: 0,
-            mode: QuickStartLaunchMode::StartNew,
+            mode: QuickStartLaunchMode::Resume,
         });
 
         assert_eq!(state.model, "grok-4.20-beta");
@@ -2492,7 +2615,7 @@ mod tests {
                 tool_label: "Grok Build".to_string(),
                 model: None,
                 reasoning: None,
-                resume_session_id: None,
+                resume_session_id: Some("saved".to_string()),
                 live_window_id: None,
                 skip_permissions: false,
                 codex_fast_mode: false,
@@ -2508,7 +2631,7 @@ mod tests {
 
         state.apply(LaunchWizardAction::ApplyQuickStart {
             index: 0,
-            mode: QuickStartLaunchMode::StartNew,
+            mode: QuickStartLaunchMode::Resume,
         });
 
         assert_eq!(state.model, "");
@@ -2559,6 +2682,46 @@ mod tests {
             agent_id: "codex".into(),
         });
         assert_eq!(state.codex_speed, gwt_agent::CodexSpeed::Ultrafast);
+    }
+
+    #[test]
+    fn a_new_launch_starts_on_the_model_of_the_work_and_offers_no_choice() {
+        let mut state = LaunchWizardState::open_with_previous_profile(
+            context(branch("feature/gui"), "feature/gui"),
+            sample_agent_options(),
+            Vec::new(),
+            Some(LaunchWizardPreviousProfile {
+                agent_id: "claude".to_string(),
+                model: Some("haiku".to_string()),
+                reasoning: Some("high".to_string()),
+                session_mode: gwt_agent::SessionMode::Normal,
+                skip_permissions: true,
+                fast_mode: true,
+                codex_speed: Default::default(),
+                runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                docker_service: None,
+                docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
+                windows_shell: None,
+            }),
+        );
+        state.apply(LaunchWizardAction::UseStartMethod {
+            method: LaunchWizardStartMethodKind::ConfigureAndStart,
+        });
+
+        let view = state.view();
+        assert!(view.model_is_chosen);
+        assert_eq!(view.selected_model, "opus");
+        assert_eq!(view.selected_reasoning, "medium");
+        assert!(!view.show_reasoning && !view.show_fast_mode);
+        assert_eq!(view.model_fallback_notice, None);
+        let config = state.build_launch_config().expect("launch config");
+        assert_eq!(config.model.as_deref(), Some("opus"));
+        assert!(!config.fast_mode, "Fast mode costs usage credits");
+        assert!(config.skip_permissions, "other saved settings stay");
+
+        // Editing a saved profile is not a launch and keeps what it holds.
+        state.use_profile_launch_preferences();
+        assert!(!state.view().model_is_chosen);
     }
 
     #[test]
@@ -2684,7 +2847,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
             windows_shell: None,
-            hermes: Default::default(),
         };
         let mut state = LaunchWizardState::open_with_previous_profile(
             context(branch("feature/gui"), "feature/gui"),
@@ -2714,6 +2876,50 @@ mod tests {
         );
         state.set_model("gpt-6.1-sol");
         assert!(state.view().model_fallback_notice.is_none());
+    }
+
+    // A saved Codex profile without a model must not launch Codex with the
+    // model name of the agent that was selected before it.
+    #[test]
+    fn codex_profile_without_model_does_not_inherit_the_previous_agents_model() {
+        let profile = |agent_id: &str, model: Option<&str>| LaunchWizardPreviousProfile {
+            agent_id: agent_id.to_string(),
+            model: model.map(str::to_string),
+            reasoning: None,
+            session_mode: gwt_agent::SessionMode::Normal,
+            skip_permissions: false,
+            fast_mode: false,
+            codex_speed: Default::default(),
+            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+            docker_service: None,
+            docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
+            windows_shell: None,
+        };
+        let mut state = LaunchWizardState::open_with_previous_profiles(
+            context(branch("feature/gui"), "feature/gui"),
+            sample_agent_options(),
+            Vec::new(),
+            LaunchWizardPreviousProfiles {
+                default_agent_id: Some("claude".to_string()),
+                by_agent: HashMap::from([
+                    ("claude".to_string(), profile("claude", Some("opus"))),
+                    ("codex".to_string(), profile("codex", None)),
+                ]),
+                repo_local: None,
+            },
+        );
+        assert_eq!(state.view().selected_model, "opus");
+
+        state.apply(LaunchWizardAction::SetAgent {
+            agent_id: "codex".to_string(),
+        });
+
+        let view = state.view();
+        assert_eq!(
+            Some(&view.selected_model),
+            current_model_options("codex").first()
+        );
+        assert_eq!(view.model_fallback_notice, None);
     }
 
     // SPEC-1921 US-20 / FR-123: an explicit choice survives model changes when
@@ -2778,7 +2984,7 @@ mod tests {
                 tool_label: "Codex".to_string(),
                 model: Some("gpt-6-luna".to_string()),
                 reasoning: None,
-                resume_session_id: None,
+                resume_session_id: Some("saved".to_string()),
                 live_window_id: None,
                 skip_permissions: false,
                 codex_fast_mode: false,
@@ -2795,7 +3001,7 @@ mod tests {
 
         state.apply(LaunchWizardAction::ApplyQuickStart {
             index: 0,
-            mode: QuickStartLaunchMode::StartNew,
+            mode: QuickStartLaunchMode::Resume,
         });
 
         assert_eq!(state.model, "gpt-6-luna");
@@ -2815,7 +3021,7 @@ mod tests {
     // is normalized before launch, so an unsupported saved stop clamps to the
     // target model's highest stop instead of reaching the launch request.
     #[test]
-    fn quick_start_with_unsupported_codex_reasoning_clamps_before_launch() {
+    fn quick_start_of_a_new_session_starts_on_the_model_of_the_work() {
         let mut state = LaunchWizardState::open_with(
             context(branch("feature/gui"), "feature/gui"),
             sample_agent_options(),
@@ -2842,75 +3048,17 @@ mod tests {
             mode: QuickStartLaunchMode::StartNew,
         });
 
-        assert_eq!(state.model, "gpt-6-luna");
-        assert_eq!(state.reasoning, "max");
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(config)) => match config.as_ref() {
                 LaunchWizardLaunchRequest::Agent(config) => {
-                    assert_eq!(config.reasoning_level.as_deref(), Some("max"));
+                    // New work starts at its own reasoning (Issue #9052).
+                    assert_eq!(config.model.as_deref(), Some("gpt-6.1-sol"));
+                    assert_eq!(config.reasoning_level.as_deref(), Some("medium"));
                 }
                 other => panic!("expected agent launch request, got {other:?}"),
             },
             other => panic!("expected launch completion, got {other:?}"),
         }
-    }
-
-    // Issue #3863 AC-7: selecting Hermes restores the Hermes-specific values
-    // from the previous Hermes profile alongside model / version / mode.
-    #[test]
-    fn previous_hermes_profile_restores_hermes_options_on_agent_select() {
-        let previous = LaunchWizardPreviousProfile {
-            agent_id: "hermes".to_string(),
-            model: Some("qwen3.5".to_string()),
-            reasoning: None,
-            session_mode: gwt_agent::SessionMode::Normal,
-            skip_permissions: false,
-            fast_mode: false,
-            codex_speed: Default::default(),
-            runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
-            docker_service: None,
-            docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
-            windows_shell: None,
-            hermes: HermesLaunchPreferences {
-                provider: Some("ollama-launch".to_string()),
-                profile: Some("concise".to_string()),
-                toolsets: Some("terminal,web".to_string()),
-                skills: Some("github".to_string()),
-                max_turns: Some("40".to_string()),
-            },
-        };
-        let mut options = sample_agent_options();
-        options.push(AgentOption {
-            id: "hermes".to_string(),
-            name: "Hermes Agent".to_string(),
-            available: true,
-            installed_version: Some("1.0.0".to_string()),
-            custom_agent: None,
-        });
-        let mut state = LaunchWizardState::open_with_previous_profiles(
-            context(branch("feature/gui"), "feature/gui"),
-            options,
-            Vec::new(),
-            LaunchWizardPreviousProfiles::from_profile(Some(previous)),
-        );
-        state.mark_runtime_context_unresolved();
-        state.apply(LaunchWizardAction::UseStartMethod {
-            method: LaunchWizardStartMethodKind::ConfigureAndStart,
-        });
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "hermes".to_string(),
-        });
-
-        let view = state.view();
-        assert_eq!(view.selected_model, "qwen3.5");
-        assert_eq!(view.hermes_provider, "ollama-launch");
-        assert_eq!(view.hermes_profile, "concise");
-        assert_eq!(view.hermes_toolsets, "terminal,web");
-        assert_eq!(view.hermes_skills, "github");
-        assert_eq!(view.hermes_max_turns, "40");
-        // Safe mode disables gwt hooks, so it is a deliberate per-launch
-        // choice and is never restored.
-        assert!(!view.hermes_safe_mode);
     }
 
     // SPEC-1921 US-20 / FR-123 + SC-029: saved-profile restore uses the same
@@ -2930,7 +3078,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
             windows_shell: None,
-            hermes: Default::default(),
         };
         let mut state = LaunchWizardState::open_start_work_with_previous_profile(
             context(branch("origin/develop"), "work/20260710-0900"),
@@ -2949,7 +3096,8 @@ mod tests {
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(config)) => match config.as_ref() {
                 LaunchWizardLaunchRequest::Agent(config) => {
-                    assert_eq!(config.reasoning_level.as_deref(), Some("max"));
+                    // New work starts at its own reasoning (Issue #9052).
+                    assert_eq!(config.reasoning_level.as_deref(), Some("medium"));
                 }
                 other => panic!("expected agent launch request, got {other:?}"),
             },
@@ -3110,7 +3258,6 @@ mod tests {
                 docker_service: Some("gwt".to_string()),
                 docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Restart,
                 windows_shell: None,
-                hermes: Default::default(),
             }),
         );
 
@@ -3169,7 +3316,6 @@ mod tests {
                 docker_service: None,
                 docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
                 windows_shell: None,
-                hermes: Default::default(),
             }),
         );
         assert_eq!(state.view().selected_runtime_target, "host");
@@ -3219,7 +3365,6 @@ mod tests {
                 docker_service: Some("missing".to_string()),
                 docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Restart,
                 windows_shell: None,
-                hermes: Default::default(),
             }),
         );
 
@@ -3253,7 +3398,6 @@ mod tests {
                 docker_service: None,
                 docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
                 windows_shell: None,
-                hermes: Default::default(),
             }),
         );
 
@@ -3290,7 +3434,6 @@ mod tests {
                 docker_service: Some("worker".to_string()),
                 docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Restart,
                 windows_shell: None,
-                hermes: Default::default(),
             }),
         );
 
@@ -3477,7 +3620,6 @@ mod tests {
                 docker_service: Some("missing".to_string()),
                 docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Restart,
                 windows_shell: None,
-                hermes: Default::default(),
             }),
         );
 
@@ -3504,7 +3646,6 @@ mod tests {
                 docker_service: Some("gwt".to_string()),
                 docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Restart,
                 windows_shell: None,
-                hermes: Default::default(),
             }),
         );
 
@@ -3538,7 +3679,6 @@ mod tests {
                 docker_service: None,
                 docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
                 windows_shell: None,
-                hermes: Default::default(),
             }),
         );
 
@@ -3606,7 +3746,6 @@ mod tests {
                     docker_service: None,
                     docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::CreateAndStart,
                     windows_shell: None,
-                    hermes: Default::default(),
                 },
             ))),
             open_branch_candidates: Vec::new(),
@@ -3908,20 +4047,80 @@ mod tests {
         assert_eq!(state.reasoning, "high");
     }
 
+    // tools-and-accounts FR-055, AC-061.
+    #[test]
+    fn work_of_a_tool_gwt_no_longer_works_with_only_starts_anew() {
+        let notice = gwt_agent::AgentId::Hermes.retired_notice().unwrap();
+        let entry = |resume| {
+            let host = gwt_agent::LaunchRuntimeTarget::Host;
+            quick_start_entry("session-1", "hermes", resume, None, host, None)
+        };
+        let open = |entries| {
+            let context = context(branch("feature/current"), "feature/current");
+            LaunchWizardState::open_with(context, sample_agent_options(), entries)
+        };
+        let uses_it = [
+            (
+                "start_with_last_settings",
+                LaunchWizardStartMethodKind::StartWithLastSettings,
+            ),
+            (
+                "continue_last_session",
+                LaunchWizardStartMethodKind::ContinueLastSession,
+            ),
+            (
+                "open_session_picker",
+                LaunchWizardStartMethodKind::OpenSessionPicker,
+            ),
+        ];
+        for resume in [None, Some("conversation")] {
+            let state = open(vec![entry(resume)]);
+            let methods = state.view().start_methods;
+            let recommended = methods.iter().find(|method| method.recommended).unwrap();
+            assert_eq!(recommended.kind, "configure_and_start");
+            for (kind, method) in uses_it {
+                let shown = methods.iter().find(|method| method.kind == kind).unwrap();
+                assert!(!shown.enabled, "{kind}");
+                assert_eq!(shown.disabled_reason.as_ref(), Some(&notice), "{kind}");
+
+                let mut state = open(vec![entry(resume)]);
+                state.apply(LaunchWizardAction::UseStartMethod { method });
+                assert_eq!(state.error.as_ref(), Some(&notice), "{kind}");
+                assert!(state.completion.is_none(), "{kind}");
+            }
+            for mode in [QuickStartLaunchMode::Resume, QuickStartLaunchMode::StartNew] {
+                let mut state = open(vec![entry(resume)]);
+                state.apply(LaunchWizardAction::ApplyQuickStart { index: 0, mode });
+                assert_eq!(state.error.as_ref(), Some(&notice), "{mode:?}");
+                assert!(state.completion.is_none(), "{mode:?}");
+            }
+
+            // Another tool goes on, and not as the same session.
+            let mut state = open(vec![entry(resume)]);
+            state.apply(LaunchWizardAction::UseStartMethod {
+                method: LaunchWizardStartMethodKind::ConfigureAndStart,
+            });
+            assert_eq!(state.error, None);
+            let config = state.build_launch_config().expect("another tool");
+            assert_eq!(config.agent_id, gwt_agent::AgentId::ClaudeCode);
+            assert_eq!(config.predecessor_session_id, None);
+        }
+    }
+
     #[test]
     fn continue_last_session_is_unavailable_when_agent_cannot_continue_latest() {
         let mut state = LaunchWizardState::open_with(
             context(branch("feature/current"), "feature/current"),
             vec![AgentOption {
-                id: "openclaw".to_string(),
-                name: "OpenClaw".to_string(),
+                id: "muse".to_string(),
+                name: "Muse Code".to_string(),
                 available: true,
                 installed_version: Some("1.0.0".to_string()),
                 custom_agent: None,
             }],
             vec![quick_start_entry(
                 "session-1",
-                "openclaw",
+                "muse",
                 None,
                 None,
                 gwt_agent::LaunchRuntimeTarget::Host,
@@ -3962,15 +4161,15 @@ mod tests {
         let mut state = LaunchWizardState::open_with(
             context(branch("feature/current"), "feature/current"),
             vec![AgentOption {
-                id: "openclaw".to_string(),
-                name: "OpenClaw".to_string(),
+                id: "grok".to_string(),
+                name: "Grok Build".to_string(),
                 available: true,
                 installed_version: Some("1.0.0".to_string()),
                 custom_agent: None,
             }],
             vec![quick_start_entry(
                 "session-1",
-                "openclaw",
+                "grok",
                 Some("resume-1"),
                 None,
                 gwt_agent::LaunchRuntimeTarget::Host,
@@ -3994,7 +4193,7 @@ mod tests {
         match state.completion.as_ref() {
             Some(LaunchWizardCompletion::Launch(config)) => match config.as_ref() {
                 LaunchWizardLaunchRequest::Agent(config) => {
-                    assert_eq!(config.agent_id, gwt_agent::AgentId::OpenClaw);
+                    assert_eq!(config.agent_id, gwt_agent::AgentId::GrokBuild);
                     assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
                     assert_eq!(config.resume_session_id.as_deref(), Some("resume-1"));
                 }
@@ -4061,6 +4260,8 @@ mod tests {
             Vec::new(),
             None,
         );
+        // Only a saved profile still offers Fast mode (Issue #9052).
+        state.use_profile_launch_preferences();
         state.mark_runtime_context_unresolved();
 
         state.apply(LaunchWizardAction::UseStartMethod {
@@ -4313,6 +4514,7 @@ mod tests {
                 None,
             );
             entry.model = saved.map(str::to_string);
+            entry.resume_session_id = Some("saved".to_string());
             let mut state = LaunchWizardState::open_with(
                 context(branch("feature/gui"), "feature/gui"),
                 sample_agent_options(),
@@ -4320,7 +4522,7 @@ mod tests {
             );
             state.set_agent_id("claude");
             state.set_model("opus");
-            assert!(state.prepare_quick_start_launch(0, QuickStartLaunchMode::StartNew, false));
+            assert!(state.prepare_quick_start_launch(0, QuickStartLaunchMode::Resume, false));
 
             let config = state.build_launch_config().expect("Claude launch config");
             assert!(

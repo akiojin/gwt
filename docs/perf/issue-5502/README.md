@@ -1,5 +1,10 @@
 # Issue #5502 PM Reports idle CPU measurement
 
+> **Retired.** The harness opened the PM Reports tab, which the app no longer
+> has, so `scripts/verify-issue-5502.mjs` was removed (Issue #5016). The text
+> below describes how the recorded results in this directory were measured.
+> The script remains in the git history.
+
 Build `gwt` and `gwtd` in this checkout before each measurement. On Windows,
 run `node scripts/verify-issue-5502.mjs --label before --measure-only` before
 the source change, then rebuild and run

@@ -13,43 +13,393 @@
 //! storage; loading it likewise grants no registration or device authority.
 
 pub mod admin;
+pub mod consent;
 pub mod credential;
+pub mod github;
+pub mod handshake;
+pub mod host_key;
+pub mod link;
+pub mod mailbox;
+pub mod panel;
 pub mod registration_client;
 pub mod signal;
+pub mod sockets;
 pub mod transport;
 
 mod config;
 pub use config::{HostConfigError, MobileHostConfig};
 
-use crate::mobile_connection::MobileAuthorization;
+use self::registration_client::RegistrationClientError;
+use crate::mobile_connection::{AuthorizationError, DeviceUpdateError, MobileAuthorization};
 use std::{
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 
+/// PC-only view of a paired device. Keep keys and storage fields out of the response.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceSummary {
+    pub device_id: String,
+    pub name: String,
+    pub project: String,
+    pub expires_at: u64,
+    pub revoked: bool,
+}
+
+fn summaries(authority: &MobileAuthorization) -> Vec<DeviceSummary> {
+    authority
+        .devices()
+        .into_iter()
+        .map(|device| DeviceSummary {
+            device_id: device.id().to_owned(),
+            name: device.name().to_owned(),
+            project: device.project().to_owned(),
+            expires_at: device.expires_at(),
+            revoked: device.is_revoked(),
+        })
+        .collect()
+}
+
 /// One PC runtime's shared authority. Starts disabled and deliberately cannot
 /// be cloned. Trusted PC/transport adapters must use this same authority;
 /// obtaining it neither enables access nor authenticates a registration.
 #[derive(Default)]
 pub struct MobileHost {
+    // The sole receiver lives for one registration. Dropping the Host closes it.
+    registration: tokio::sync::watch::Sender<()>,
     authorization: Arc<RwLock<MobileAuthorization>>,
+    unsaved_revocation: bool,
+    // Keep the private device store exclusive across registration restarts.
+    device_store: Option<Arc<crate::mobile_coordinator::storage::LockedDirectory>>,
+    /// Connections signalled through the person's GitHub, while enabled.
+    link: Option<Arc<link::Link>>,
+    /// The link stopped last, while it still holds the private directory.
+    closing: std::sync::Weak<link::Link>,
+    /// Why gwt itself cut every phone off, until the person turns it on again.
+    stopped: Option<Stopped>,
+}
+
+/// A change to the allowed phones that could not be saved. gwt then lets no
+/// phone in, because a restart would go back to the list on disk.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Stopped {
+    pub unsaved: UnsavedChange,
+    /// The error of the operating system.
+    pub cause: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnsavedChange {
+    EndedAccess,
+    AllowedPhone,
+    /// Not every access could be ended, so that no key was removed.
+    RemovedKeys,
+}
+
+/// PC-only snapshot. This flag does not authorize any operation.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobileStatus {
+    pub enabled: bool,
 }
 
 impl MobileHost {
+    pub(crate) fn has_registration(&self) -> bool {
+        self.registration.receiver_count() != 0
+    }
+
+    pub(crate) fn begin_registration(
+        &mut self,
+    ) -> Result<tokio::sync::watch::Receiver<()>, RegistrationClientError> {
+        if self.has_registration() {
+            return Err(RegistrationClientError::AlreadyRunning);
+        }
+        if self.unsaved_revocation {
+            return Err(AuthorizationError::Disabled.into());
+        }
+        Ok(self.registration.subscribe())
+    }
+
+    /// Stop PC access. Only a durable snapshot can safely replace the live
+    /// device list on a later restore.
+    pub fn disable(&mut self) {
+        self.stop_link();
+        if !self.unsaved_revocation {
+            let closing = std::mem::take(&mut self.closing);
+            *self = Self::default();
+            self.closing = closing;
+            return;
+        }
+        // Wake the registration task but keep its receiver counted until exit.
+        self.registration.send_replace(());
+        self.disable_authority();
+    }
+
+    /// Whether a link was running.
+    fn stop_link(&mut self) -> bool {
+        let Some(link) = self.link.take() else {
+            return false;
+        };
+        link.stop();
+        self.closing = Arc::downgrade(&link);
+        true
+    }
+
+    /// Why gwt itself cut every phone off, if it did.
+    pub fn stopped(&self) -> Option<&Stopped> {
+        self.stopped.as_ref()
+    }
+
+    fn disable_authority(&self) {
+        self.authorization
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .disable();
+    }
+
+    /// Read the live authority, which can retain revocations not yet saved to disk.
+    /// An unavailable store must not look like an empty device list.
+    pub fn device_summaries(&self) -> Result<Vec<DeviceSummary>, AuthorizationError> {
+        self.device_store
+            .as_ref()
+            .ok_or(AuthorizationError::Unavailable)?
+            .checked_path()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        let authority = self
+            .authorization
+            .read()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        Ok(summaries(&authority))
+    }
+
+    /// The phones and their mailboxes while phone connections are off. `None`
+    /// when they were never on, or their files are not to be had now.
+    fn link_while_off(
+        &mut self,
+        home: &std::path::Path,
+        setup: impl FnOnce() -> Option<link::LinkSetup>,
+    ) -> Option<Arc<link::Link>> {
+        if self.link.is_some() || self.device_store.is_some() || self.has_registration() {
+            return None;
+        }
+        if let Some(link) = self.closing.upgrade() {
+            return Some(link);
+        }
+        let opened = link::was_used(home)
+            .then(setup)
+            .flatten()
+            .and_then(|setup| link::Link::open(home, setup).ok())?;
+        self.closing = Arc::downgrade(&opened.link);
+        Some(opened.link)
+    }
+
+    /// Trusted PC only. Keep the revocation even if the private store fails.
+    /// A successful return requires a durable snapshot under the original lock.
+    pub fn revoke_device(&mut self, device_id: Uuid) -> Result<(), DeviceUpdateError> {
+        let store = self
+            .device_store
+            .as_ref()
+            .ok_or(AuthorizationError::Unavailable)?;
+        let mut authority = self
+            .authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        authority.revoke(&device_id.to_string())?;
+        let result = save_devices(store, &authority);
+        self.unsaved_revocation = result.is_err();
+        if let Err(error) = result {
+            authority.disable();
+            drop(authority);
+            keep_back_words_of(&device_id.to_string());
+            if let Some(link) = &self.link {
+                link.release_device(&device_id.to_string());
+            }
+            if self.stop_link() {
+                self.stopped = Some(Stopped {
+                    unsaved: UnsavedChange::EndedAccess,
+                    cause: error.to_string(),
+                });
+            }
+            return Err(DeviceUpdateError::Storage(error));
+        }
+        drop(authority);
+        keep_back_words_of(&device_id.to_string());
+        if let Some(link) = &self.link {
+            link.release_device(&device_id.to_string());
+        }
+        Ok(())
+    }
+
+    /// The running GitHub-signalled link, if mobile access is enabled.
+    pub fn link(&self) -> Option<&Arc<link::Link>> {
+        self.link.as_ref()
+    }
+
+    /// Trusted PC only: enable access signalled through GitHub (FR-009). The
+    /// first call creates this PC's identity in private storage. `home` is the
+    /// user's home directory.
+    pub fn enable_link(
+        &mut self,
+        launcher: &crate::mobile_transport::MobileSessionLauncher,
+        home: &std::path::Path,
+        setup: link::LinkSetup,
+    ) -> Result<(), link::LinkError> {
+        if self.stopped.is_some() {
+            if self.unsaved_revocation {
+                self.save_ended_access()?;
+            } else if self.device_store.is_some() {
+                // Another way of ending the access saved it since.
+                self.disable();
+            }
+        }
+        if self.link.is_some() || self.device_store.is_some() || self.has_registration() {
+            return Err(link::LinkError::AlreadyEnabled);
+        }
+        if self.unsaved_revocation {
+            return Err(AuthorizationError::Disabled.into());
+        }
+        if self.closing.strong_count() > 0 {
+            return Err(link::LinkError::Closing);
+        }
+        let opened = link::Link::open(home, setup)?;
+        self.authorization = opened.authorization.clone();
+        self.device_store = Some(opened.store.clone());
+        self.link = Some(opened.link.clone());
+        self.authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable)?
+            .enable();
+        opened.link.start(launcher);
+        self.stopped = None;
+        Ok(())
+    }
+
+    /// The ended access is only in memory: it goes to disk before any phone
+    /// can come back (B4). Then this Host starts over from the saved list.
+    fn save_ended_access(&mut self) -> Result<(), DeviceUpdateError> {
+        let store = self
+            .device_store
+            .as_ref()
+            .ok_or(AuthorizationError::Unavailable)?;
+        let authority = self
+            .authorization
+            .read()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        if let Err(error) = save_devices(store, &authority) {
+            if let Some(stopped) = &mut self.stopped {
+                stopped.cause = error.to_string();
+            }
+            return Err(DeviceUpdateError::Storage(error));
+        }
+        drop(authority);
+        self.unsaved_revocation = false;
+        self.disable();
+        Ok(())
+    }
+
+    /// The person's answer in this PC's own window for one waiting phone.
+    /// Without an answer the phone keeps waiting.
+    pub fn answer_phone(&mut self, request_id: &str, answer: Result<bool, String>, now: u64) {
+        let problem = match answer {
+            Ok(true) => match self.approve_phone(request_id, now) {
+                Ok(_) => return,
+                Err(error) => error.to_string(),
+            },
+            Ok(false) => {
+                if let Some(link) = &self.link {
+                    link.desk().refuse(request_id);
+                }
+                return;
+            }
+            Err(problem) => problem,
+        };
+        // Without a link nobody waits any more, and the view says why.
+        if let Some(link) = &self.link {
+            link.desk().ask_again(request_id, problem.clone());
+            link.note_failure(problem);
+        }
+    }
+
+    /// Trusted PC only: approve the waiting phone. Success means that the
+    /// device is saved; only then does the phone learn of it.
+    fn approve_phone(&mut self, request_id: &str, now: u64) -> Result<String, link::LinkError> {
+        let approved = self.approve_waiting_phone(request_id, now);
+        if let Err(link::LinkError::Device(DeviceUpdateError::Storage(error))) = &approved {
+            // The phone never learned of it, so nothing has to be kept.
+            let cause = error.to_string();
+            self.disable();
+            self.stopped = Some(Stopped {
+                unsaved: UnsavedChange::AllowedPhone,
+                cause,
+            });
+        }
+        approved
+    }
+
+    fn approve_waiting_phone(&self, request_id: &str, now: u64) -> Result<String, link::LinkError> {
+        let link = self.link.as_ref().ok_or(link::LinkError::NotEnabled)?;
+        let store = self
+            .device_store
+            .as_ref()
+            .ok_or(link::LinkError::NotEnabled)?;
+        link.desk()
+            .approve(request_id, || {
+                let path = store.checked_path()?.join("devices.json");
+                let mut authority = self
+                    .authorization
+                    .write()
+                    .map_err(|_| AuthorizationError::Unavailable)?;
+                let device = authority.approve_proven(request_id, now)?;
+                if let Err(error) = authority.save(&path) {
+                    authority.disable();
+                    return Err(DeviceUpdateError::Storage(error).into());
+                }
+                drop(authority);
+                link.adopt_device(device.id())?;
+                Ok((device.id().to_owned(), device.expires_at()))
+            })
+            .ok_or(link::LinkError::NoWaitingPhone)?
+    }
+
+    pub fn refuse_phone(&self, request_id: &str) -> Result<(), link::LinkError> {
+        let link = self.link.as_ref().ok_or(link::LinkError::NotEnabled)?;
+        link.desk()
+            .refuse(request_id)
+            .then_some(())
+            .ok_or(link::LinkError::NoWaitingPhone)
+    }
+
     pub fn authorization(&self) -> &Arc<RwLock<MobileAuthorization>> {
         &self.authorization
     }
+}
+
+/// Write the device list while the store's own lock still holds.
+/// What the phone left for a PM that could not take it yet stays here.
+fn keep_back_words_of(device_id: &str) {
+    if let Err(error) = crate::overall_pm::delivery::end_phone(device_id) {
+        tracing::warn!(%error, "the waiting words of a phone could not be kept back");
+    }
+}
+
+fn save_devices(
+    store: &crate::mobile_coordinator::storage::LockedDirectory,
+    authority: &MobileAuthorization,
+) -> std::io::Result<()> {
+    let directory = store.checked_path().map_err(std::io::Error::other)?;
+    authority.save(&directory.join("devices.json"))?;
+    store.checked_path().map_err(std::io::Error::other)?;
+    Ok(())
 }
 
 impl Drop for MobileHost {
     fn drop(&mut self) {
         // Retained connections and queued native workers may outlive the PC
         // runtime. Invalidate them without taking their session locks or RPCs.
-        self.authorization
-            .write()
-            .unwrap_or_else(|error| error.into_inner())
-            .disable();
+        self.disable_authority();
     }
 }
 

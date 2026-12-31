@@ -1,6 +1,6 @@
 /* Issue #4777 T-1 — the rail separates Works from the Agents roster.
  *
- * The PM sits alone above a rule; Issues / Works / Agents / Board / Settings follow
+ * The project rail and application tools share a dock
  * with an icon and a visible label. The pressed entry is the surface of the focused window, a
  * click opens (or focuses) that surface, and at 860px and below the rail is a
  * strip across the top of the surfaces. Runs against the embedded frontend with
@@ -8,7 +8,11 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
+import { chooseInNavigation } from "./_helpers/navigation";
+import { tellNotices } from "./_helpers/notices";
+import { MACHINE_SETTINGS, openSettingsTab } from "./_helpers/settings";
+import { openPmSettings, openPmTerminal } from "./_helpers/pm-settings";
 
 // browser-check supplies an isolated checkout server; fixture mode remains
 // useful for fast development while both modes exercise the same UI code.
@@ -35,11 +39,52 @@ test.describe("Surface rail", () => {
     viewport: { width: 1440, height: 900 },
   });
 
+  test("Issue #8708 keeps project navigation local after visiting a shared screen", async ({ page }) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page);
+    await page.goto(surfaceAppUrl);
+    await expect(windowById(page, "logs-window")).toBeVisible();
+    const rail = page.locator(".project-screens");
+    await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Agent history", "Specs", "Search", "Branches", "Logs", "Settings"]);
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
+    await expect(page.locator('.agents-surface')).toBeVisible();
+    await expect(rail.locator('[data-surface="agents"]')).toHaveAttribute("aria-current", "page");
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    await expect(rail.locator('[aria-current="page"]')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  // gui-full-refresh FR-010, AC-012
+  test("the browser's Back and Forward go between the screens of the project", async ({ page }) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page);
+    await page.goto(surfaceAppUrl);
+    await expect(windowById(page, "logs-window")).toBeVisible();
+    const address = page.url();
+    const open = (surface: string) => expect(page.locator(`.project-screens [data-surface="${surface}"]`)).toHaveAttribute("aria-current", "page");
+    for (const surface of ["agents", "specs", "logs"]) {
+      await chooseInNavigation(page, `.project-screens [data-surface="${surface}"]`);
+      await open(surface);
+    }
+    await page.goBack();
+    await open("specs");
+    await page.goBack();
+    await open("agents");
+    await page.goForward();
+    await open("specs");
+    await page.goForward();
+    await open("logs");
+    expect(page.url()).toBe(address);
+    expect(errors).toEqual([]);
+  });
+
   test.afterEach(async ({ page }) => {
     await expect(page.locator(".render-degradation-banner")).toHaveCount(0);
   });
 
-  for (const [surface, focusedId] of [["settings", "settings-grouped"], ["board", "board-window"], ["issues", "legacy-issues-window"]] as const) {
+  for (const [surface, focusedId] of [["settings", "settings-grouped"], ["logs", "logs-window"], ["issues", "legacy-issues-window"]] as const) {
     test(`restoring ${surface} ignores legacy canvas geometry and grouping`, async ({ page }, testInfo) => {
       const errors = captureBrowserErrors(page);
       await installSurfaceAssets(page);
@@ -47,11 +92,12 @@ test.describe("Surface rail", () => {
       await page.goto(surfaceAppUrl);
       const main = page.getByRole("region", { name: "Main pane", exact: true });
       // Restored Settings stays configuration-only, independent of Issues.
-      const visibleSurface = surface;
+      // The Logs window shares the Settings pane, and keeps its own entry.
+      const visibleSurface = surface === "logs" ? "settings" : surface;
       await expect(main).toHaveAttribute("data-surface", visibleSurface);
       await expect(main.locator(`.workspace-window[data-id='${focusedId}']`)).toBeVisible();
       if (surface === "settings") {
-        await expect(main.getByRole("tab", { name: "System", exact: true })).toHaveAttribute("aria-selected", "true");
+        await expect(main.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true");
         await expect(main.locator(".issue-bridge-root")).toHaveCount(0);
       }
       await expectSurfaceOnly(page);
@@ -61,13 +107,12 @@ test.describe("Surface rail", () => {
       // A project change closes the previous layout before restoring the
       // next catalog. Returning must restore the saved surface as well.
       await page.evaluate(() => (window as any).__switchSurfaceProject("tab-2"));
-      await expect(main).toHaveAttribute("data-surface", "board");
-      await expect(main.locator('[data-id="second-board"]')).toBeVisible();
+      await expect(main).toHaveAttribute("data-surface", "settings");
+      await expect(main.locator('[data-id="second-logs"]')).toBeVisible();
       await expectSurfaceOnly(page);
       await page.evaluate(() => (window as any).__switchSurfaceProject("tab-1"));
       await expect(main).toHaveAttribute("data-surface", visibleSurface);
       await expect(main.locator(`.workspace-window[data-id='${focusedId}']`)).toBeVisible();
-      await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "false");
       await expectSurfaceOnly(page);
       await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
       await page.screenshot({ path: testInfo.outputPath(`restored-${surface}.png`) });
@@ -78,18 +123,125 @@ test.describe("Surface rail", () => {
   test("rail choice survives delayed initial windows", async ({ page }, testInfo) => {
     const errors = captureBrowserErrors(page);
     await installSurfaceAssets(page);
-    await installSurfaceRailBackend(page, false, false, "board-window", true);
+    await installSurfaceRailBackend(page, false, false, "logs-window", true);
     await page.goto(surfaceAppUrl);
     await expect(page).toHaveTitle(/Surface Rail Fixture/);
-    await expect(page.locator('.workspace-window[data-id="board-window"]')).toHaveCount(0);
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
+    await expect(page.locator('.workspace-window[data-id="logs-window"]')).toHaveCount(0);
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     const main = page.getByRole("region", { name: "Main pane", exact: true });
     await expect(main).toHaveAttribute("data-surface", "agents");
     await page.evaluate(() => (window as any).__releaseSurfaceWindows());
-    await expect(page.locator('.workspace-window[data-id="board-window"]')).toBeAttached();
+    await expect(page.locator('.workspace-window[data-id="logs-window"]')).toBeAttached();
     await expect(main).toHaveAttribute("data-surface", "agents");
-    await expect(page.locator('.op-rail__surface[data-surface="agents"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('.project-screens [data-surface="agents"]')).toHaveAttribute("aria-current", "page");
     await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
+    expect(errors).toEqual([]);
+  });
+
+  // Issue #8516: the status strip stays on one line without overflowing at
+  // 1278px and narrower; a long "Run automatically" value keeps its full text in title.
+  test("status strip does not overflow at 1278px and narrower widths", async ({ page }, testInfo) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page);
+    await page.goto(surfaceAppUrl);
+    await expect(windowById(page, "logs-window")).toBeVisible({ timeout: 10_000 });
+    const strip = page.locator("#op-status-strip");
+    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "issue_monitor_status", status: {
+      enabled: true, state: "idle", active_count: 0, max_active_agents: 16, terminal_queue: [], queue_len: 0,
+      decision_waits: { count: 128, since: new Date(Date.now() - 125 * 60_000).toISOString() },
+    } }));
+    await expect(page.locator("#op-strip-decision-waits")).toHaveText("128 wait for the PM · 2 h");
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /128 tasks wait for the Project Manager's decision/);
+    await page.locator("#op-strip-issue-monitor-value").evaluate(node => { node.textContent = "Idle · 128 queued · 12 of 16 active"; });
+    await page.locator("#op-strip-needs-human").evaluate(node => {
+      node.removeAttribute("hidden");
+      node.textContent = "Needs attention: 2";
+    });
+    await page.locator("#op-strip-runtime-health-value").evaluate(node => {
+      node.innerHTML = '<span>High</span><span class="op-status-strip__usage"> · CPU 100% · Memory 5.0 GiB</span>';
+    });
+    const counts = strip.locator("#op-strip-running, #op-strip-waiting, #op-strip-error");
+    await counts.evaluateAll(nodes => nodes.forEach(node => { node.textContent = "12"; }));
+    for (const width of [1278, 1024, 900, 899, 800, 720, 640, 480, 375, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      const box = await strip.evaluate(node => ({ scroll: node.scrollWidth, client: node.clientWidth, height: node.getBoundingClientRect().height,
+        line: parseFloat(getComputedStyle(node).fontSize) * 3 }));
+      const overflowing = await strip.locator(".op-status-strip__cell:visible").evaluateAll(cells =>
+        cells.filter(cell => cell.scrollWidth > cell.clientWidth).map(cell => cell.className));
+      expect(overflowing, `card contents fit at ${width}px`).toEqual([]);
+      const shown = strip.locator("#op-strip-running:visible, #op-strip-waiting:visible, #op-strip-error:visible");
+      await expect(shown, `counts at ${width}px`).toHaveCount(3);
+      expect(await shown.evaluateAll(nodes => nodes.every(node =>
+        node.scrollWidth <= node.clientWidth)), `counts fit at ${width}px`).toBe(true);
+      expect(box.scroll, `strip fits at ${width}px`).toBeLessThanOrEqual(box.client);
+      expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
+      await expect(page.locator("#op-strip-idle")).toBeHidden();
+    }
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /tasks start in the PM's order as places open/);
+    await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Error");
+    await page.setViewportSize({ width: 1278, height: 900 });
+    // What needs a person is read whole, and no wait is cut to a letter.
+    const needs = page.locator("#op-strip-needs-human"), cell = page.locator("#op-strip-issue-monitor");
+    for (const width of [1920, 1600, 1440, 1278]) {
+      await page.setViewportSize({ width, height: 900 });
+      const [bar, box] = [(await cell.boundingBox())!, (await needs.boundingBox())!];
+      expect(await needs.evaluate(node => node.scrollWidth <= node.clientWidth), `"Needs attention" at ${width}px`).toBe(true);
+      expect(box.y, `"Needs attention" stands in the bar at ${width}px`).toBeLessThan(bar.y + bar.height / 2);
+      expect(await page.locator("#op-strip-decision-waits").evaluate(node => node.scrollWidth <= node.clientWidth), `waits at ${width}px`).toBe(true);
+    }
+    const load = page.locator("#op-strip-runtime-health-value");
+    // The same beside a version that waits to be installed (gui-full-refresh FR-020).
+    await page.locator("#app-version").evaluate(node => { node.removeAttribute("hidden"); node.textContent = "v9.108.0 -> v9.109.0"; });
+    for (const width of [1500, 1440, 1366, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      const [bar, box] = [(await cell.boundingBox())!, (await needs.boundingBox())!];
+      expect(await needs.evaluate(node => node.scrollWidth <= node.clientWidth), `"Needs attention" beside an update at ${width}px`).toBe(true);
+      expect(box.y, `"Needs attention" stands in the bar beside an update at ${width}px`).toBeLessThan(bar.y + bar.height / 2);
+      expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth), `the load beside an update at ${width}px`).toBe(true);
+    }
+    await page.setViewportSize({ width: 1278, height: 900 });
+    expect(await load.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    // Dismiss transient notices before capturing the Load and "Run automatically" cards.
+    await page.locator(".toast-alerts__dismiss").evaluateAll(buttons => buttons.forEach(button => (button as HTMLElement).click()));
+    await expect(page.locator(".toast-alerts__item")).toHaveCount(0);
+    await strip.screenshot({ path: testInfo.outputPath("status-strip-1278.png") });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
+    expect(errors).toEqual([]);
+  });
+
+  test("Tasks' Open terminal returns to the shell that is running", async ({ page }) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page, true, false, "shell-window");
+    await page.goto(surfaceAppUrl);
+    const main = page.getByRole("region", { name: "Main pane", exact: true });
+    await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
+    await openTasks(page);
+    await expect(windowById(page, "shell-window")).toBeHidden();
+    await clearMessages(page);
+    await main.locator('[data-action="task-views"]').click();
+    await main.locator('[data-action="open-shell"]').click();
+    await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
+    expect((await sentMessages(page)).filter(message => message.kind === "create_window")).toEqual([]);
+
+    // An agent started by hand and a terminal belong to no task, so the list ends with them.
+    await openTasks(page);
+    await page.screenshot({ path: test.info().outputPath("tasks-one-off.png") });
+    const terminals = main.getByRole("list", { name: "Open terminals", exact: true });
+    await terminals.getByRole("button", { name: /^Open / }).click();
+    await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
+    await openTasks(page);
+    await main.getByRole("list", { name: "One-off tasks", exact: true }).locator('[data-window-id="agent-one"] button').click();
+    // It opens as every task does, without an Issue.
+    const task = page.locator(".split-pane .task-talk");
+    await expect(task.getByRole("group", { name: "View" })).toHaveText("ConversationTerminal");
+    await task.locator('[data-view="terminal"]').click();
+    await expect(task.locator('.terminal-root[data-window-id="agent-one"]')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("one-off-task.png") });
+    await task.locator('[data-action="back"]').click();
+    await terminals.getByRole("button", { name: /^Close / }).click();
+    await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "close_window")).toEqual([{ kind: "close_window", id: "shell-window" }]);
     expect(errors).toEqual([]);
   });
 
@@ -100,6 +252,11 @@ test.describe("Surface rail", () => {
       await installSurfaceRailBackend(page, true, false, id);
       await page.goto(surfaceAppUrl);
       const surface = page.getByRole("region", { name: "Main pane", exact: true });
+      if (id === "pm-window") {
+        // A project opens on the talk with its PM; the terminal is one step away.
+        await expect(surface).toHaveAttribute("data-surface", "chat");
+        await openPmTerminal(page);
+      }
       const content = surface.locator(`[data-id="${id}"]`);
       const assertFixed = async () => {
         await expect(content).toBeVisible();
@@ -110,6 +267,7 @@ test.describe("Surface rail", () => {
       await assertFixed();
       if (id === "pm-window") {
         const header = content.locator(".titlebar");
+        await expect(header.locator(':scope > [data-action="pm-home"]:first-child')).toBeVisible();
         const before = await content.boundingBox();
         await header.click();
         const box = await header.boundingBox();
@@ -150,64 +308,233 @@ test.describe("Surface rail", () => {
     await installSurfaceRailBackend(page, true);
     await page.goto(surfaceAppUrl);
     const main = page.getByRole("region", { name: "Main pane", exact: true });
-    await expect(main).toHaveAttribute("data-surface", "board");
+    await expect(main).toHaveAttribute("data-surface", "settings");
     await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
     await expect(main).toHaveAttribute("data-surface", "settings");
-    await expect(main.getByRole("tab", { name: "System", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(main.getByRole("tab", { name: "Phone & system", exact: true })).toHaveAttribute("aria-selected", "true");
     await expectSurfaceOnly(page);
     // Runtime attention uses the real frameWindow entry point.
+    await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { purpose_title: "Split the report" }, true));
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "waiting" }));
-    const notice = page.locator(".toast-alerts__item").filter({ hasText: "agent-one" });
+    await tellNotices(page, { id: "wait", category: "decision", level: "warn", title: "Waiting for input",
+      message: "Split the report is waiting for your input.", window_id: "agent-one" });
+    const notice = page.locator(".toast-alerts__item").filter({ hasText: "Split the report is waiting for your input." });
     await expect(notice).toBeVisible();
+    await expect(notice).not.toContainText("agent-one");
     await notice.click();
-    await expect(main).toHaveAttribute("data-surface", "works");
-    await expect(main.locator('.works-full .works-terminal[data-window-id="agent-one"] .xterm')).toBeVisible();
+    await expect(main).toHaveAttribute("data-surface", "agent");
+    await expect(main.locator('.workspace-window[data-id="agent-one"] .xterm')).toBeVisible();
     await expectSurfaceOnly(page);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    await page.getByRole("combobox", { name: "Right pane surface" }).selectOption("board");
     await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "issues" } })));
-    await expect(page.getByRole("region", { name: "Right pane", exact: true })).toHaveAttribute("data-surface", "settings");
-    await expect(page.getByRole("region", { name: "Right pane", exact: true }).locator(".issue-bridge-root")).toHaveCount(0);
-    await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "true");
+    await expect(main).toHaveAttribute("data-surface", "settings");
+    await expect(main.locator(".issue-bridge-root")).toHaveCount(0);
     await expectSurfaceOnly(page);
     await page.screenshot({ path: testInfo.outputPath("fixed-layout-entry-points.png") });
     expect(errors).toEqual([]);
   });
 
-  test("Board origin Agent links reveal live and resumed agents in the rail layout", async ({ page }) => {
-    const errors = captureBrowserErrors(page);
-    await installSurfaceAssets(page);
-    await installSurfaceRailBackend(page);
-    await page.goto(surfaceAppUrl);
-    const main = page.getByRole("region", { name: "Main pane", exact: true });
-    await expect(main).toHaveAttribute("data-surface", "board");
-    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({
-      kind: "board_entries", id: "board-window", has_more_before: false,
-      entries: ["session-one", "session-resumed"].map((session, index) => ({
-        id: session, author_kind: "agent", author: "Codex", body: `Agent update ${index}`,
-        origin_agent_id: "codex", origin_session_id: session,
-        created_at: `2026-10-16T00:00:0${index}Z`,
-      })),
-    }));
-    await main.locator('[data-board-entry-id="session-one"] .board-origin-button').click();
-    await expect(main).toHaveAttribute("data-surface", "works");
-    await expect(main.locator('.works-full .works-terminal[data-window-id="agent-one"] .xterm')).toBeVisible();
-    await expect(main.locator(".works-full-name")).toHaveText("Aster");
-    await page.locator('.op-rail__surface[data-surface="board"]').click();
-    await main.locator('[data-board-entry-id="session-resumed"] .board-origin-button').click();
-    await expect(main).toHaveAttribute("data-surface", "works");
-    const resumed = main.locator('.work-row[data-window-id="agent-resumed"]');
-    await expect(resumed.locator(".terminal-text-preview")).toBeVisible();
-    await resumed.locator(".work-open").click();
-    await expect(main.locator(".works-full")).toBeVisible();
-    await expect(main.locator('.works-full .works-terminal[data-window-id="agent-resumed"] .xterm')).toBeVisible();
-    expect((await sentMessages(page)).filter(message => message.kind === "open_board_origin_agent")
-      .map(message => message.origin_session_id)).toEqual(["session-one", "session-resumed"]);
-    await expectSurfaceOnly(page);
-    expect(errors).toEqual([]);
-  });
+  // SPEC pm-conversation-home FR-032 to FR-034 (AC-030 to AC-032).
+  for (const width of [1440, 390]) {
+    test(`Needs you keeps the questions, what the PM changed and what is settled on one page at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      const card = (id: string, extra: object) => ({ id, issue: 42, kind: "product", target: id, question: `Question ${id}?`, materials: `What led to ${id}.`,
+        options: ["Keep it", "Change it"], option_effects: [], recommendation: "Keep it", reason: "Nothing else has to change.",
+        impact: "Only the list changes.", status: "open", created_at: at(12), deferred_seq: null, ...extra });
+      const queue = {
+        decisions: [
+          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."],
+            against: "Two of the five people asked look for it in its own tab first.", unknowns: "How it reads with more than 200 tasks. Nobody has tried it." }),
+          card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:update.settings.set", question: "The PM changed whether gwt updates itself. Keep or undo it?",
+            materials: '- t0: {"auto_apply_updates":false} (attempt old)\n- t1: {"auto_apply_updates":true} (attempt run-1)\n- t2: {"auto_apply_updates":false} (attempt run-2)',
+            changed: { place: "gwt on this computer", older: 1, changes: [
+              { at: at(20), attempt_id: "run-2", rows: [{ label: "Update gwt by itself", before: "On", after: "Off" }] },
+              { at: at(300), attempt_id: "run-1", reason: "The next version fixes the import.", rows: [{ label: "Update gwt by itself", before: "Off", after: "On" }] }] }, options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
+          card("allow", { issue: null, kind: "pm_decision", target: "pm-confirm:settings.machine.set:1", confirms: { operation: "settings.machine.set", params_sha256: "0" },
+            question: "Allow the PM to change the settings of this computer, just this once?", materials: 'Requested values:\n- projects_folder: "/work/projects"',
+            options: ["Approve — run it once", "Decline — do not run it"], recommendation: null, reason: "gwt runs this only after you approve it, and only once with these values.", impact: null,
+            changed: { place: "gwt on this computer", effect: "Changes the shell of new terminals, where new projects are put, what gwt shows when it is opened, or whether gwt measures itself and how long it keeps the results.",
+              changes: [{ at: at(12), reason: "The old folder is on a disk that is almost full.", rows: [{ label: "Folder for new projects", before: '"/old/projects"', after: '"/work/projects"' }] }] } }),
+        ],
+        answered: [{ id: "old", issue: 7, question: "Which storage should the queue use?", can_take_back: true, answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) } }],
+        withdrawn: [card("gone", { question: "Merge the first screen as it is?", withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It was merged before you answered.", withdrawn_at: at(240) } })],
+      };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, queue);
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '[data-destination="needs"]');
+      const needs = page.locator(".needs-you");
+      await expect(needs.locator(".need-card")).toHaveCount(3);
+      // SPEC decision-queue FR-033: in words, the newest first, with no raw record.
+      const changed = needs.locator('[data-needs="changed"]');
+      await expect(changed.locator("[data-need-change]")).toHaveText([/Update gwt by itselfOn → Off/, /Update gwt by itselfOff → On.*The next version fixes the import\./s]);
+      await expect(changed).not.toContainText(/auto_apply_updates|run-1/);
+      await expect(needs.locator('[data-home-topic$=":allow"]')).toContainText('Folder for new projects"/old/projects" → "/work/projects"');
+      // SPEC decision-queue FR-031: both stand on the card, the details closed.
+      await expect(needs.locator('[data-home-topic$=":list"] .need-facts')).toHaveText(/Speaks against it.*its own tab first\..*Still unknown.*Nobody has tried it\./s);
+      await expect(needs.locator('[data-needs="answered"]')).toContainText("Answer: Keep JSON");
+      await needs.getByRole("button", { name: "Show these questions" }).click();
+      const back = needs.locator('[data-need-taken-back="gone"]');
+      await back.getByRole("button").first().click();
+      await expect(back).toContainText("PR #9 was merged");
+      expect(await needs.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-${width}.png`) });
+      await changed.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-changed-${width}.png`) });
+      await needs.locator('[data-home-topic$=":allow"]').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-allow-${width}.png`) });
+      await back.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-end-${width}.png`) });
+      // decision-queue FR-028 and FR-029: both ended questions can be put back.
+      await expect(back.getByRole("button", { name: "Decide this myself" })).toBeVisible();
+      await expect(needs.locator('[data-need-answered="old"] [data-need-reopen]')).toHaveText("Take back the answer");
+      await needs.getByRole("button", { name: "Undo", exact: true }).click();
+      await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "home_answer_decision").map(message => message.answer))
+        .toEqual(["2. Undo — the PM rolls the change back"]);
+      await needs.locator('[data-home-topic$=":list"] [data-need-ask]').click();
+      await expect(page.locator(".gwt-home__draft")).toHaveValue("About “Where should the task list stand?” (#42): ");
+      expect(errors).toEqual([]);
+    });
+  }
 
-  test("PM owns only its terminal and opens Agents settings across reload with nearby agents and Start Work", async ({ page }, testInfo) => {
+  // SPEC decision-queue FR-032 (AC-021), pm-conversation-home FR-051 (AC-051).
+  for (const width of [1440, 390, 320]) {
+    test(`earlier answers say where they are written and can be found at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      const row = (id: string, minutes: number, question: string, text: string, extra: object) => ({ id, issue: 42, question, can_take_back: true,
+        answer: { text, by: "user", answered_at: at(minutes) }, ...extra });
+      const queue = { decisions: [], answered_count: 26, unrecorded_count: 1, answered: [
+        row("list", 4, "Where should the task list stand?", "1. Keep it", { waits_for_record: true }),
+        row("store", 90, "Which storage should the queue use?", "1. Keep JSON", { record: { place: "#42 and the decision-queue spec", recorded_at: at(60) } }),
+        row("name", 300, "What should the tab be called?", "Call it Tasks", { record: { unneeded: "The spec says so already", recorded_at: at(280) } }),
+      ] };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, queue);
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '[data-destination="needs"]');
+      const answers = page.locator('[data-needs="answered"]');
+      await expect(answers.locator("h2")).toContainText("1 not written down yet");
+      await expect(answers.locator('[data-need-answered="list"] [data-need-record]')).toHaveText("Not written down yet");
+      await expect(answers.locator('[data-need-answered="store"] [data-need-record]')).toHaveText("Written in #42 and the decision-queue spec");
+      expect(await answers.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`needs-answers-${width}.png`) });
+      await answers.getByRole("button", { name: "Show older answers" }).click();
+      await answers.getByRole("searchbox", { name: "Find an earlier answer" }).fill("storage");
+      const asked = async () => (await sentMessages(page)).filter(message => message.kind === "load_home_conversation").map(message => message.answers).filter(Boolean);
+      await expect.poll(asked).toContainEqual({ words: "", limit: 40 });
+      await expect.poll(asked).toContainEqual({ words: "storage", limit: 20 });
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC team-work-on-github FR-035 (AC-024).
+  for (const width of [1440, 390]) {
+    test(`a mark says that the project is shared and opens Team at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      await page.addInitScript(() => { (window as any).__projectShared = true; });
+      await page.goto(surfaceAppUrl);
+      const mark = page.locator("[data-project-sharing]");
+      await expect(mark).toHaveAttribute("data-project-sharing", "on");
+      await expect(mark).toHaveAccessibleName(/Shared through GitHub/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`project-shared-${width}.png`) });
+      await mark.click();
+      await expect(page.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC pm-conversation-home FR-042 (AC-041).
+  for (const width of [1440, 390]) {
+    test(`the PM tab says why the PM does not answer and puts it right at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const hold = { decisions: [], pm_hold: { why: "stopped", block: { kind: "launch_failed", restart_clears_it: true,
+        reason: "Claude Code was not found on this computer.", required_operation: "Retry it." } } };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, hold);
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const chat = page.locator("[data-home]");
+      const notice = chat.locator('[data-chat-notice="pm"]');
+      await expect(notice).toContainText("Claude Code was not found on this computer.");
+      await expect(chat.locator(".gwt-home__composer-status")).toContainText("nothing can be sent");
+      await expect(chat.locator("[data-home-terminal]")).toBeDisabled();
+      expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`pm-stopped-${width}.png`) });
+      await notice.getByRole("button", { name: "Try again" }).click();
+      await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "restart_pm_agent").length).toBe(1);
+      await expect(notice.getByRole("button", { name: "Starting…" })).toBeDisabled();
+      await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "pm_restart_rejected",
+        project_key: location.pathname.split("/").filter(Boolean).at(-1), message: "Restart request declined. The project is stopped." }));
+      await expect(notice).toContainText("The project is stopped.");
+      await page.screenshot({ path: testInfo.outputPath(`pm-start-refused-${width}.png`) });
+      await notice.getByRole("button", { name: "Open PM settings" }).click();
+      const main = page.getByRole("region", { name: "Main pane", exact: true });
+      await expect(main).toHaveAttribute("data-surface", "settings");
+      // AC-048: a PM that runs opens on its terminal from its conversation.
+      await page.evaluate(() => { (window as any).__needsYouQueue = { decisions: [], pm_window_id: "pm-window" }; });
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const terminal = chat.getByRole("button", { name: "Terminal", exact: true });
+      await expect(terminal).toBeEnabled();
+      await page.screenshot({ path: testInfo.outputPath(`pm-chat-terminal-${width}.png`) });
+      await terminal.click();
+      await expect(main).toHaveAttribute("data-surface", "pm");
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC pm-conversation-home FR-050 (AC-050).
+  for (const width of [1440, 390, 320]) {
+    test(`the PM tab says what the PM is on and how old that is at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+      const present = {
+        items: [{ kind: "working", text: "Splitting the export work into three tasks, so that two agents can start today", started_at: ago(52) },
+          { kind: "waiting", text: "The checks of #42", started_at: ago(47) }],
+        next_trigger: "The checks of #42 end", user_action: "Look at the two pictures in #42", updated_at: ago(41), stale_minutes: 41,
+      };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, { decisions: [], pm_present: present });
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const chat = page.locator("[data-home]");
+      const line = chat.locator("[data-pm-present]");
+      await expect(line).toContainText("Splitting the export work");
+      await expect(line.locator("[data-pm-present-stale]")).toHaveText("No update for 41 min");
+      await expect(line.locator("[data-pm-present-ask]")).toContainText("Look at the two pictures in #42");
+      await expect(line.locator("dl")).toBeHidden();
+      await page.screenshot({ path: testInfo.outputPath(`pm-present-${width}.png`) });
+      await line.locator("summary").click();
+      await expect(line.locator("dl")).toContainText("Waiting for");
+      expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`pm-present-open-${width}.png`) });
+      expect(errors).toEqual([]);
+    });
+  }
+
+  test("PM owns only its terminal, and Settings opens it across reload with nearby agents and Start Work", async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
     page.on("pageerror", error => errors.push(String(error)));
@@ -216,8 +543,7 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     const main = page.getByRole("region", { name: "Main pane", exact: true });
     const openPm = async () => {
-      await page.locator("#op-pm-entry").click();
-      await page.getByRole("button", { name: "Open PM terminal" }).click();
+      await openPmTerminal(page);
     };
     const expectPm = async () => {
       await expect(main).toHaveAttribute("data-surface", "pm");
@@ -225,7 +551,6 @@ test.describe("Surface rail", () => {
       await expect(main.locator('.workspace-window')).toHaveCount(1);
       for (const id of ["agent-one", "agent-two", "naming-window", "start-work-shell"]) await expect(windowById(page, id)).toBeHidden();
       await expectSurfaceOnly(page);
-      await expect(page.locator("#split-view-button")).toBeDisabled();
     };
     await openPm();
     await expectPm();
@@ -236,52 +561,44 @@ test.describe("Surface rail", () => {
     } }));
     await expectPm();
     await main.locator('[data-id="pm-window"] .xterm').evaluate(node => { (window as any).__ownedPmTerminal = node; });
-    const operations = main.locator('.agents-surface [data-role="pm-project-operations"]');
+    const operations = main.locator('[data-settings-panel="pm"]');
     const expectPmOperations = async () => {
-      await expect(main).toHaveAttribute("data-surface", "agents");
+      await expect(main).toHaveAttribute("data-surface", "settings");
       await expect(operations).toBeVisible();
       await expect(windowById(page, "pm-window")).toBeHidden();
       await expect(operations.locator('[data-action="close"]')).toHaveCount(0);
       expect((await sentMessages(page)).filter(message => message.kind === "create_window" && message.surface_owner === "pm")).toEqual([]);
       await expectSurfaceOnly(page);
     };
-    await page.locator("#op-pm-settings-button").click();
+    await expect(page.locator(".project-screens [data-surface=pm], #op-pm-settings-button")).toHaveCount(0);
+    await openPm();
+    await openPmSettings(page);
     await expectPmOperations();
     await operations.evaluate(node => { (window as any).__ownedPmOperations = node; });
     await openPm();
     expect(await main.locator('[data-id="pm-window"] .xterm').evaluate(node => node === (window as any).__ownedPmTerminal)).toBe(true);
-    await openWorks(page);
-    await expect(main.locator(".work-row")).toHaveCount(4);
+    await openTasks(page);
     await openPm();
-    await page.locator("#op-pm-settings-button").click();
+    await openPmSettings(page);
     await expectPmOperations();
     expect(await operations.evaluate(node => node === (window as any).__ownedPmOperations)).toBe(true);
     await page.reload();
     await openPm();
     await expectPm();
     await main.locator('[data-id="pm-window"] .xterm').evaluate(node => { (window as any).__ownedPmTerminal = node; });
-    await page.locator("#op-pm-settings-button").click();
-    await expectPmOperations();
-    // The Agents editor does not depend on a Settings window remaining open.
-    await page.evaluate(() => (window as any).__removeSurfaceAgent("settings-window"));
-    await expect(windowById(page, "settings-window")).toHaveCount(0);
+    await openPmSettings(page);
     await expectPmOperations();
     await openPm();
     await expectPm();
     expect(await main.locator('[data-id="pm-window"] .xterm').evaluate(node => node === (window as any).__ownedPmTerminal)).toBe(true);
-    await page.locator("#op-pm-settings-button").click();
+    await openPmSettings(page);
     await expectPmOperations();
-    await expect(windowById(page, "settings-window")).toHaveCount(0);
     await openPm();
     await expectPm();
-    await openWorks(page);
-    await expect(main.locator(".work-row")).toHaveCount(4);
-    await expect(main.locator('.work-row[data-window-id="start-work-shell"]')).toHaveCount(0);
-    await expect(main.locator('.work-row[data-window-id="pm-window"]')).toHaveCount(1);
-    await expect(page.locator("#split-view-button")).toBeEnabled();
+    await openTasks(page);
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "launch_wizard_open_error", title: "Start Work", message: "Fixture opening state" }));
     await expect(page.locator("#wizard-modal")).toBeVisible();
-    await expect(main).toHaveAttribute("data-surface", "works");
+    await expect(main).toHaveAttribute("data-surface", "issues");
     await page.locator("#wizard-cancel-button").click();
     await openPm();
     await expectPm();
@@ -290,14 +607,14 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
-  test("rail surfaces fill one fixed pane and split collapses to the active live view", async ({ page }, testInfo) => {
+  test("rail surfaces fill one fixed pane and keep their live views", async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
     page.on("pageerror", (error) => errors.push(String(error)));
     await installSurfaceAssets(page);
     await installSurfaceRailBackend(page);
     await page.goto(surfaceAppUrl);
-    await expect(windowById(page, "board-window")).toBeVisible();
+    await expect(windowById(page, "logs-window")).toBeVisible();
     const geometry = () => page.locator(".workspace-window").evaluateAll((elements) =>
       Object.fromEntries(elements.map((element) => {
         const node = element as HTMLElement;
@@ -305,35 +622,27 @@ test.describe("Surface rail", () => {
       })),
     );
     const original = await geometry();
-    await page.locator('.op-rail__surface[data-surface="board"]').click();
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     const main = page.getByRole("region", { name: "Main pane", exact: true });
-    await expect(main.locator('[data-id="board-window"]')).toBeVisible();
+    await expect(main.locator('[data-id="logs-window"]')).toBeVisible();
     await expectSurfaceOnly(page);
     const areaBox = await page.locator(".surface-area").boundingBox();
     const mainBox = await main.boundingBox();
     expect(mainBox!.width).toBeCloseTo(areaBox!.width, 0);
-    await main.locator('[data-id="board-window"]').evaluate(node => { (window as any).__singleBoardView = node; });
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const left = page.getByRole("region", { name: "Left pane", exact: true });
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await expect(left).toHaveAttribute("data-surface", "board");
-    expect(await left.locator('[data-id="board-window"]').evaluate(node => node === (window as any).__singleBoardView)).toBe(true);
-    await expect(right).toHaveAttribute("data-surface", "issues");
-    const leftBox = await left.boundingBox();
-    const rightBox = await right.boundingBox();
-    expect(leftBox!.x + leftBox!.width).toBeLessThanOrEqual(rightBox!.x);
-    expect(Math.abs(leftBox!.width - rightBox!.width)).toBeLessThan(2);
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(right).toHaveAttribute("data-active", "true");
-    await expect(left).toHaveAttribute("data-surface", "board");
-    await expect(right.locator(".work-row")).toHaveCount(3);
-    await expect(right.locator(".work-row[data-window-id='agent-one']")).toBeVisible();
-    await expect(right.locator(".work-row[data-window-id='agent-two']")).toBeVisible();
-    await expect(right.locator("[data-id='pm-window']")).toHaveCount(0);
+    await main.locator('[data-id="logs-window"]').evaluate(node => { (window as any).__singleLogsView = node; });
+    await expect(page.getByRole("button", { name: "Split view", exact: true })).toHaveCount(0);
+    await openAgent(page, "agent-one");
+    await expect(main.locator("[data-id='agent-two']")).toHaveCount(0);
+    await expect(main.locator("[data-id='pm-window']")).toHaveCount(0);
+    // The answer to opening the agent waits for its frame, but the burst below
+    // is applied at once: read after it, that answer would put the old name
+    // back. Once a later state is on screen, no earlier one is waiting.
+    await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { dynamic_title: "Before the burst" }));
+    await expect(main.locator("[data-id='agent-one'] .title-text")).toContainText("Before the burst");
     const frameResults = [];
     for (const suspended of [false, true]) {
       const result = await page.evaluate(async suspended => {
-        const host = document.getElementById("split-surfaces")!;
+        const host = document.querySelector<HTMLElement>(".split-pane")!;
         const before = host.dataset.catalogVersion;
         const originalFrame = window.requestAnimationFrame;
         let renders = 0;
@@ -346,11 +655,11 @@ test.describe("Surface rail", () => {
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
           for (let index = 0; index < 50; index++) {
-            (window as any).__updateSurfaceAgent("agent-one", { dynamic_title: `Split burst ${index}` }, true);
+            (window as any).__updateSurfaceAgent("agent-one", { dynamic_title: `Burst ${index}` }, true);
           }
           const beforeFlush = host.dataset.catalogVersion;
           await Promise.race([changed, new Promise<never>((_, reject) => {
-            deadline = setTimeout(() => reject(new Error("Split frame did not render within one second")), 1000);
+            deadline = setTimeout(() => reject(new Error("Surface frame did not render within one second")), 1000);
           })]);
           return { before, beforeFlush, after: host.dataset.catalogVersion, renders, elapsed: performance.now() - started };
         } finally {
@@ -359,166 +668,37 @@ test.describe("Surface rail", () => {
           window.requestAnimationFrame = originalFrame;
         }
       }, suspended);
-      expect(result.beforeFlush, "receipt leaves Split presentation unchanged until the frame").toBe(result.before);
+      expect(result.beforeFlush, "receipt leaves the presentation unchanged until the frame").toBe(result.before);
       expect(result.after).not.toBe(result.before);
-      expect(result.renders, "Split reconciles a catalog burst once").toBe(1);
+      expect(result.renders, "the host reconciles a catalog burst once").toBe(1);
       expect(result.elapsed).toBeLessThan(1000);
-      await expect(right.locator("[data-window-id='agent-one'] .work-purpose")).toContainText("Split burst 49");
+      await expect(main.locator("[data-id='agent-one'] .title-text")).toContainText("Burst 49");
       frameResults.push({ suspended, ...result });
     }
-    await testInfo.attach("Split frame results", { body: JSON.stringify(frameResults, null, 2), contentType: "application/json" });
-    // Focus selects which pane the fixed rail controls.
-    await left.getByRole("combobox", { name: "Left pane surface" }).focus();
-    await left.getByRole("combobox", { name: "Left pane surface" }).hover();
-    await expect(left.getByRole("combobox", { name: "Left pane surface" })).toBeFocused();
-    await page.locator(".op-rail__surface[data-surface='settings']").click();
-    await expect(left).toHaveAttribute("data-surface", "settings");
-    await expect(left.locator(".workspace-window[data-preset='settings']")).toBeVisible();
-    await expect(right).toHaveAttribute("data-surface", "works");
-    await expect(left.getByRole("option", { name: "Works", exact: true })).toHaveJSProperty("disabled", false);
-    await page.setViewportSize({ width: 1000, height: 800 });
-    await expect(right.locator(".work-row").first()).toBeVisible();
-    await expect(left).toHaveAttribute("data-surface", "settings");
-    const splitGeometry = await geometry();
-    for (const [id, value] of Object.entries(original)) expect(splitGeometry[id]).toEqual(value);
-    await page.screenshot({ path: testInfo.outputPath("split-surfaces.png") });
+    await testInfo.attach("Surface frame results", { body: JSON.stringify(frameResults, null, 2), contentType: "application/json" });
     await clearMessages(page);
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
-    await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "false");
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
+    expect(await main.locator('[data-id="logs-window"]').evaluate(node => node === (window as any).__singleLogsView)).toBe(true);
+    await chooseInNavigation(page, ".project-screens [data-surface='settings']");
     await expect(main).toHaveAttribute("data-surface", "settings");
     await expect(main.locator(".workspace-window[data-preset='settings']")).toBeVisible();
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await expect(main).toHaveAttribute("data-surface", "settings");
+    const narrowGeometry = await geometry();
+    for (const [id, value] of Object.entries(original)) expect(narrowGeometry[id]).toEqual(value);
+    expect(await page.locator(".workspace-tools").evaluate(rail => {
+      const edge = rail.getBoundingClientRect();
+      return [...rail.querySelectorAll(".side-heading, .app-head__label")].filter(label => {
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const text = range.getBoundingClientRect();
+        return text.left < edge.left || text.right > edge.right;
+      }).map(label => label.textContent);
+    }), "the narrow navigation shows every name whole").toEqual([]);
     await expectSurfaceOnly(page);
     await page.screenshot({ path: testInfo.outputPath("single-surface.png") });
     expect((await sentMessages(page)).filter((message) => message.kind === "close_window")).toEqual([]);
     expect(errors).toEqual([]);
-  });
-
-  test("the same non-Agent surfaces open as two live views with pane-local Settings labels", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("pageerror", error => errors.push(String(error)));
-    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-    await installSurfaceAssets(page);
-    await installSurfaceRailBackend(page);
-    await page.goto(surfaceAppUrl);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const left = page.getByRole("region", { name: "Left pane", exact: true });
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    for (const surface of ["board", "issues", "settings"]) {
-      await left.getByRole("combobox", { name: "Left pane surface" }).selectOption(surface);
-      await right.getByRole("combobox", { name: "Right pane surface" }).selectOption(surface);
-      const preset = surface === "issues" ? "issue" : surface;
-      const view = `.workspace-window[data-preset='${preset}']`;
-      await expect(left.locator(view)).toBeVisible();
-      await expect(right.locator(view)).toBeVisible();
-      expect(await left.locator(view).getAttribute("data-id")).not.toBe(await right.locator(view).getAttribute("data-id"));
-      await expect(right).toHaveAttribute("data-active", "true");
-    }
-    for (const pane of [left, right]) {
-      await pane.getByRole("tab", { name: "System", exact: true }).click();
-      const language = pane.getByLabel("Output Language", { exact: true });
-      await expect(language).toBeVisible();
-      expect(await language.evaluate(node => node.closest(".split-pane")?.getAttribute("aria-label")))
-        .toBe(await pane.getAttribute("aria-label"));
-      await pane.getByRole("tab", { name: "Custom Agents", exact: true }).click();
-      await expect(pane.getByRole("tab", { name: "Custom Agents", exact: true })).toHaveAttribute("aria-selected", "true");
-    }
-    expect((await sentMessages(page)).filter(message => message.kind === "create_window").length).toBe(3);
-    for (const message of (await sentMessages(page)).filter(message => message.kind === "create_window")) {
-      expect(message).not.toHaveProperty("bounds");
-      expect(message).not.toHaveProperty("geometry");
-    }
-    const activeViewId = await right.locator(".workspace-window").getAttribute("data-id");
-    await clearMessages(page);
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
-    await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator(".workspace-window")).toHaveAttribute("data-id", activeViewId!);
-    await expectSurfaceOnly(page);
-    expect((await sentMessages(page)).filter(message => message.kind === "close_window")).toEqual([]);
-    expect(errors).toEqual([]);
-  });
-
-  test("the same work stays live in both panes and input follows the selected pane", async ({ page }, info) => {
-    const errors = captureBrowserErrors(page);
-    await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
-    await openWorks(page);
-    await page.locator('.work-row[data-window-id="agent-one"] .work-open').click();
-    await page.locator('.works-full .xterm').evaluate(node => { (window as any).__splitAgentTerminal = node; });
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const left = page.getByRole("region", { name: "Left pane", exact: true });
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(right.locator('.works-full .xterm')).toBeVisible();
-    await expect(left.locator('.works-preview-output pre')).toBeVisible();
-    await expect(left.locator("textarea")).toHaveCount(0);
-    const output = "SAME AGENT BOTH PANES";
-    await page.evaluate(text => (window as any).__surfaceRailSocket().emit({ kind: "terminal_output", id: "agent-one", data_base64: btoa(text + "\r\n") }), output);
-    await expect(left.locator('.works-preview-output pre')).toContainText(output);
-    await expect(right.locator('.works-full .xterm-rows')).toContainText(output);
-    const previousRevision = Number(await right.locator(".works-surface:not(.works-surface--preview)").getAttribute("data-catalog-version"));
-    await page.evaluate(() => {
-      (window as any).__catalogRaf = window.requestAnimationFrame; window.requestAnimationFrame = () => 0;
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-      (window as any).__updateSurfaceAgent("agent-one", { dynamic_title: "Updated agent" });
-    });
-    for (const pane of [left, right]) await expect(pane.locator('.works-full-meta, .works-full-header .works-full-meta')).toContainText("Updated agent", { timeout: 1000 });
-    await expect.poll(() => page.evaluate(() => {
-      const revisions = [...document.querySelectorAll(".works-surface, #split-surfaces")].map(node => Number((node as HTMLElement).dataset.catalogVersion));
-      return revisions.length === 3 && revisions.every(value => value > 0 && value === revisions[0]) ? revisions[0] : 0;
-    }), { timeout: 1000 }).toBeGreaterThan(previousRevision);
-    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "error" }));
-    await expect(right.locator('.works-full-meta')).toContainText("Input unavailable", { timeout: 1000 });
-    await page.evaluate(() => { window.requestAnimationFrame = (window as any).__catalogRaf; delete (document as any).visibilityState;
-      (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "running" }); });
-    await left.getByRole("combobox", { name: "Left pane surface" }).focus();
-    const input = left.locator('.works-full .xterm-helper-textarea'); await input.focus();
-    await clearMessages(page); await input.press("a");
-    await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "terminal_input")).toEqual([{ kind: "terminal_input", id: "agent-one", data: "a" }]);
-    await right.getByRole("combobox", { name: "Right pane surface" }).focus();
-    expect(await right.locator('.works-full .xterm').evaluate(node => node === (window as any).__splitAgentTerminal)).toBe(true);
-    await page.setViewportSize({ width: 1000, height: 800 });
-    await expect(left.locator('.works-preview-output pre')).toContainText(output);
-    await page.screenshot({ path: info.outputPath("same-agent-both-panes.png") });
-    await right.locator('.works-full [data-action="back"]').click();
-    await expect(left.locator('.work-row')).toHaveCount(3);
-    await right.locator('.work-row[data-window-id="agent-one"] .work-open').click();
-    await page.evaluate(() => (window as any).__removeSurfaceAgent("agent-one", { id: "agent-two", status: "error" }));
-    await expect(right.locator('.work-row[data-window-id="agent-one"]')).toHaveCount(0);
-    expect(await page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("agent-one").hasRuntime)).toBe(false);
-    await expect(right.locator('.works-overview')).toBeVisible();
-    await right.locator('.work-row[data-window-id="agent-two"] .work-open').click();
-    await expect(right.locator('.works-full-meta')).toContainText("Input unavailable");
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
-    await expect(page.locator(".works-surface--preview")).toHaveCount(0);
-    await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator('.works-full .xterm')).toBeVisible();
-    expect((await sentMessages(page)).filter(message => ["close_window", "stop_agent"].includes(message.kind || ""))).toEqual([]);
-    expect(errors).toEqual([]);
-  });
-
-  test("long work headlines preserve the fixed name, scrollable purpose and accessible full title", async ({ page }, info) => {
-    const errors = captureBrowserErrors(page);
-    await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
-    await openWorks(page);
-    const row = page.locator('.work-row[data-window-id="agent-one"]');
-    const name = row.locator('.work-name'), purposeNode = row.locator('.work-purpose');
-    const purpose = "Investigate terminal output, preserve agent identity, and deliver the smallest verified change across the existing application surfaces. ".repeat(3).trim();
-    await page.evaluate(purpose => (window as any).__updateSurfaceAgent("agent-one", { dynamic_title: purpose }), purpose);
-    await expect(name).toHaveText("Aster"); await expect(purposeNode).toHaveText(purpose);
-    await expect(purposeNode).toHaveAttribute("title", `Aster — ${purpose}`);
-    await expect(row).toHaveAttribute("aria-label", new RegExp(`Aster.*${purpose.slice(0, 24)}`));
-    for (const headline of [name, purposeNode]) expect(await headline.evaluate(node => getComputedStyle(node).whiteSpace)).toBe("nowrap");
-    const before = await name.boundingBox();
-    expect(await purposeNode.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
-    await purposeNode.hover(); await page.mouse.wheel(250, 0);
-    await expect.poll(() => purposeNode.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
-    expect((await name.boundingBox())!.x).toBe(before!.x);
-    await row.focus(); await expect(row).toBeFocused();
-    await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { agent_name: "Vireo" }));
-    await expect(name).toHaveText("Vireo");
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    const right = page.getByRole("region", { name: "Right pane", exact: true });
-    await right.getByRole("combobox", { name: "Right pane surface" }).selectOption("works");
-    await expect(page.locator('.works-surface--preview .work-row[data-window-id="agent-one"] .work-name')).toHaveText("Vireo");
-    await expect(page.locator('.works-surface--preview .work-row[data-window-id="agent-one"] .work-purpose')).toHaveAttribute("title", `Vireo — ${purpose}`);
-    await page.screenshot({ path: info.outputPath("agent-title-one-line.png") }); expect(errors).toEqual([]);
   });
 
   test("Settings launch controls and PM controls share hover and keyboard explanations without changing settings", async ({ page }, testInfo) => {
@@ -531,8 +711,8 @@ test.describe("Surface rail", () => {
     await page.evaluate(() => {
       (window as any).__surfaceRailSocket().emit({ kind: "issue_monitor_status", status: {
         enabled: true, state: "active", active_count: 1, max_active_agents: 2, max_active_agents_override: 2,
-        max_active_agents_mode: "manual", terminal_queue_auto_refill: true, terminal_queue_auto_refill_limit: 3,
-        allowed_labels: ["bug"], terminal_queue: [], queue_len: 0,
+        max_active_agents_mode: "manual", 
+        terminal_queue: [], queue_len: 0,
       } });
       (window as any).__surfaceRailSocket().emit({ kind: "pm_status", project_key: location.pathname.split("/").filter(Boolean).at(-1), available: true, paused: false,
         auto_start: true, configured_agent_id: "claude", configured_model: "next-model", loop_interval_secs: 60,
@@ -540,35 +720,16 @@ test.describe("Surface rail", () => {
         agent_options: [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }],
       });
     });
-    await page.locator('.op-rail__surface[data-surface="settings"]').click();
+    await chooseInNavigation(page, MACHINE_SETTINGS);
     const settings = page.locator('.workspace-window[data-preset="settings"]');
-    const railPopup = page.locator("#rail-control-explanation");
-    const systemTab = settings.getByRole("tab", { name: "System", exact: true });
-    // The rail entry level with the Settings tabs: its explanation overlaps
-    // the System tab. (Issues, since Themes leads the rail — Issue #7643.)
-    await page.locator('.op-rail__surface[data-surface="issues"]').hover();
-    await expect(railPopup).toBeVisible();
-    const popupBounds = await railPopup.boundingBox(), tabBounds = await systemTab.boundingBox();
-    expect(popupBounds && tabBounds).toBeTruthy();
-    const left = Math.max(popupBounds!.x, tabBounds!.x), right = Math.min(popupBounds!.x + popupBounds!.width, tabBounds!.x + tabBounds!.width);
-    const top = Math.max(popupBounds!.y, tabBounds!.y), bottom = Math.min(popupBounds!.y + popupBounds!.height, tabBounds!.y + tabBounds!.height);
-    expect(right - left).toBeGreaterThan(0); expect(bottom - top).toBeGreaterThan(0);
-    const point = { x: (left + right) / 2, y: (top + bottom) / 2 };
-    await page.mouse.move(point.x, point.y);
-    await expect(railPopup).toBeVisible();
-    // This is an ordinary native click at a point inside both existing UI
-    // rectangles; the explanation must not consume the underlying tab action.
-    await systemTab.click({ position: { x: point.x - tabBounds!.x, y: point.y - tabBounds!.y } });
-    await expect(systemTab).toHaveAttribute("aria-selected", "true");
-    await expect(railPopup).toBeHidden();
-    await page.locator('.op-rail__surface[data-surface="issues"]').click();
+    const firstTab = settings.getByRole("tab", { name: "General", exact: true });
+    await settings.getByRole("tab", { name: "PM", exact: true }).click();
+    await expect(firstTab).toHaveAttribute("aria-selected", "false");
+    await firstTab.click();
+    await expect(firstTab).toHaveAttribute("aria-selected", "true");
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
     const issueView = page.locator('.workspace-window[data-preset="issue"]');
-    await page.locator('.op-rail__surface[data-surface="agents"]').hover();
-    await expect(railPopup).toBeVisible();
-    await issueView.locator(".knowledge-monitor-pill").focus();
-    await expect(railPopup).toBeHidden();
-    await expect(page.locator('.issue-control-explanation[role="tooltip"]:visible')).toHaveCount(1);
-    await issueView.getByRole("button", {name:"Issues settings",exact:true}).click();
+    await issueView.locator('[data-action="monitor-settings"]').click();
     const issues = settings.locator('[data-settings-panel="issues"]');
     await expect(issues.getByRole("spinbutton", { name: "Max active", exact: true })).toHaveCount(0);
     await clearMessages(page);
@@ -587,29 +748,22 @@ test.describe("Surface rail", () => {
       await expect(popup).toBeHidden();
     };
     for (const [name, pattern] of [
-      ["Autonomous", /human approval/i],
-      ["Auto-refill", /queue/i], ["Refill limit", /on with 0.*default limit of 3/i], ["Allowed labels", /matching issues/i],
+      ["Work without asking", /your approval/i],
     ] as const) await explain(issues.locator("[data-settings-issues-controls]").getByLabel(name, { exact: true }), pattern);
-    await page.locator("#op-pm-settings-button").click();
-    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agents");
-    const pm = page.locator('.agents-surface [data-role="pm-project-operations"]');
-    await expect(pm).toBeVisible();
+    const pm = await openPmSettings(page);
     for (const [role, pattern] of [
       ["pm-autonomy-status", /follows the project stop\/start/i],
-      ["pm-running-as", /agent, model and effort.*after restart/],
-      ["pm-pending-chip", /Agent, model, and effort.*after restart/],
+      ["pm-running-as", /tool, model and effort of the conversation that runs now/],
+      ["pm-pending-chip", /keeps the tool, model and effort it started with/],
       ["pm-loop-interval", /Minimum: 10 seconds/], ["pm-auto-start", /automatically/],
-      ["pm-restart", /new conversation[\s\S]*configured agent/],
+      ["pm-restart", /resume the previous conversation/i],
+      ["pm-restart-new", /history is not carried over/i],
     ] as const) await explain(pm.locator(`[data-role="${role}"]`), pattern);
     await page.screenshot({ path: testInfo.outputPath("settings-control-explanations.png") });
     await pm.locator('[data-role="pm-autonomy-status"]').focus();
     const popupId = (await pm.locator('[data-role="pm-autonomy-status"]').getAttribute("aria-describedby"))!.split(/\s+/).at(-1);
     await expect(page.locator(`#${popupId}`)).toBeVisible();
-    await page.evaluate(() => (window as any).__removeSurfaceAgent("settings-window"));
-    await expect(windowById(page, "settings-window")).toHaveCount(0);
-    await expect(pm).toBeVisible();
-    await expect(page.locator(`#${popupId}`)).toBeVisible();
-    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     await expect(pm).toBeHidden();
     await expect(page.locator(`#${popupId}`)).toBeHidden();
     expect((await sentMessages(page)).filter(message => message.kind === "create_window" && message.surface_owner === "pm")).toEqual([]);
@@ -618,119 +772,61 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
-  // Retired Columns/grid/terminal-tab mechanics are covered by the approved
-  // baseline in works-agents.spec.ts. Keep their native runtime invariants here.
   test("legacy Columns storage cannot restore a terminal grid", async ({ page }) => {
     const errors = captureBrowserErrors(page);
     await page.addInitScript(() => localStorage.setItem("gwt:ui:agent-columns", "3"));
     await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
-    await openWorks(page);
-    await expect(page.locator('.work-row')).toHaveCount(3);
+    await openTasks(page);
     await expect(page.locator('.agents-grid, .agents-tabs')).toHaveCount(0);
     await expect(page.getByRole("spinbutton", { name: "Agent columns" })).toHaveCount(0);
     await page.reload();
-    const issues = page.locator('.op-rail__surface[data-surface="issues"]');
-    const agents = page.locator('.op-rail__surface[data-surface="agents"]');
-    const explanation = page.locator("#rail-control-explanation");
-    await issues.hover();
-    await expect(explanation).toBeVisible();
-    const tip = await explanation.boundingBox(), railBox = await page.locator(".op-rail").boundingBox();
-    expect(tip && railBox).toBeTruthy();
-    expect(tip!.x).toBeGreaterThanOrEqual(railBox!.x + railBox!.width);
-    await page.mouse.move(tip!.x + tip!.width / 2, tip!.y + tip!.height / 2);
-    await expect(explanation).toBeVisible();
-    await page.mouse.move(1439, 899);
-    await expect(explanation).toBeHidden();
-    await agents.click();
+    const agents = '.project-screens [data-surface="agents"]';
+    await chooseInNavigation(page, agents);
     await expect(page.getByRole("tab", { name: "Team", exact: true })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Past", exact: true })).toBeVisible();
     await page.setViewportSize({ width: 400, height: 700 });
-    await issues.hover();
-    await expect(explanation).toBeVisible();
-    const narrowTip = await explanation.boundingBox(), narrowRail = await page.locator(".op-rail").boundingBox();
-    expect(narrowTip && narrowRail).toBeTruthy();
-    expect(narrowTip!.y).toBeGreaterThanOrEqual(narrowRail!.y + narrowRail!.height);
-    expect(narrowTip!.x + narrowTip!.width).toBeLessThanOrEqual(392);
-    await page.mouse.move(narrowTip!.x + narrowTip!.width / 2, narrowTip!.y + narrowTip!.height / 2);
-    await expect(explanation).toBeVisible();
-    await page.mouse.move(399, 699);
-    await issues.focus();
-    await expect(issues).toHaveAttribute("aria-describedby", "rail-control-explanation");
-    await expect(explanation).toBeVisible();
-    await agents.click();
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await chooseInNavigation(page, agents);
     await expect(page.getByRole("tab", { name: "Team", exact: true })).toBeVisible();
     expect(errors).toEqual([]);
   });
 
-  test("Work previous and next retain direct input without terminal tabs", async ({ page }) => {
+  test("Leaving an agent keeps its terminal live and reopening preserves its identity", async ({ page }) => {
     const errors = captureBrowserErrors(page);
     await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
-    await openWorks(page);
-    await page.locator('.work-row[data-window-id="agent-one"] .work-open').click();
-    await page.locator('.works-full [data-action="next"]').click();
-    await expect(page.locator('.works-full-name')).toHaveText("Birch");
-    await page.locator('.works-full .xterm-helper-textarea').press("b");
-    await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "terminal_input")).toContainEqual({ kind: "terminal_input", id: "agent-two", data: "b" });
-    await page.locator('.works-full [data-action="previous"]').click();
-    await expect(page.locator('.works-full-name')).toHaveText("Aster"); expect(errors).toEqual([]);
-  });
-
-  test("Back keeps the native terminal live and reopening preserves its identity", async ({ page }) => {
-    const errors = captureBrowserErrors(page);
-    await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
-    await openWorks(page);
-    const row = page.locator('.work-row[data-window-id="agent-one"]'); await row.locator('.work-open').click();
-    await page.locator('.works-full .xterm').evaluate(node => { (window as any).__returnedWorkTerminal = node; });
-    await clearMessages(page); await page.locator('.works-full [data-action="back"]').click();
-    await expect(row).toBeFocused();
+    const terminal = await openAgent(page, "agent-one");
+    await terminal.locator(".xterm").evaluate(node => { (window as any).__returnedAgentTerminal = node; });
+    await clearMessages(page); await openTasks(page);
+    await expect(terminal).toBeHidden();
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_output", id: "agent-one", data_base64: btoa("LIVE AFTER BACK\r\n") }));
-    await expect(row.locator('.work-tail > pre')).toContainText("LIVE AFTER BACK");
-    await row.press("Enter");
-    expect(await page.locator('.works-full .xterm').evaluate(node => node === (window as any).__returnedWorkTerminal)).toBe(true);
-    await page.locator('.works-full .xterm-helper-textarea').press("c");
+    await openAgent(page, "agent-one");
+    await expect(terminal.locator(".xterm-rows")).toContainText("LIVE AFTER BACK");
+    expect(await terminal.locator(".xterm").evaluate(node => node === (window as any).__returnedAgentTerminal)).toBe(true);
+    await terminal.locator(".xterm-helper-textarea").press("c");
     await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "terminal_input")).toContainEqual({ kind: "terminal_input", id: "agent-one", data: "c" });
     expect((await sentMessages(page)).filter(message => ["close_window", "stop_agent"].includes(message.kind || ""))).toEqual([]); expect(errors).toEqual([]);
   });
 
-  test("opening an inactive grouped surface keeps the split open", async ({ page }) => {
+  test("opening an inactive grouped surface shows it without changing the active tab", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error)));
     page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
     await installSurfaceAssets(page);
     await installSurfaceRailBackend(page, true);
     await page.goto(surfaceAppUrl);
-    await expect(windowById(page, "board-window")).toBeVisible();
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    await page.getByRole("combobox", { name: "Left pane surface" }).selectOption("settings");
-    await expect(page.locator("#split-surfaces")).toBeVisible();
-    await expect(page.locator(".split-pane[data-surface='settings'] [data-id='settings-grouped']")).toBeVisible();
-    expect(errors).toEqual([]);
-  });
-
-  test("two surfaces in one tab group stay visible without changing the active tab", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(String(error)));
-    page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
-    await installSurfaceAssets(page);
-    await installSurfaceRailBackend(page, true);
-    await page.goto(surfaceAppUrl);
-    await expect(windowById(page, "board-window")).toBeVisible();
+    await expect(windowById(page, "logs-window")).toBeVisible();
     await clearMessages(page);
-    await page.getByRole("button", { name: "Split view", exact: true }).click();
-    // Keep the other Settings view in the right pane while selecting the
-    // inactive grouped view, then show its Board peer beside it.
-    await page.getByRole("combobox", { name: "Left pane surface" }).selectOption("settings");
-    await page.getByRole("combobox", { name: "Right pane surface" }).selectOption("board");
+    await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
     await expect(page.locator(".split-pane[data-surface='settings'] [data-id='settings-grouped']")).toBeVisible();
-    await expect(page.locator(".split-pane[data-surface='board'] [data-id='board-window']")).toBeVisible();
-    expect((await sentMessages(page)).filter((message) => message.kind === "activate_window_tab")).toEqual([]);
-    await page.getByRole("button", { name: "Close split", exact: true }).click();
+    await expect(windowById(page, "logs-window")).toBeHidden();
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     await expect(windowById(page, "settings-grouped")).toBeHidden();
-    await expect(windowById(page, "board-window")).toBeVisible();
+    await expect(windowById(page, "logs-window")).toBeVisible();
+    expect((await sentMessages(page)).filter((message) => message.kind === "activate_window_tab")).toEqual([]);
     expect(errors).toEqual([]);
   });
 
-  test("selects Issues / Works / Agents / Board / Settings and folds to a top strip when narrow", async ({
+  test("opens every screen of a project from its tabs, and folds the navigation when narrow", async ({
     page,
   }, testInfo) => {
     const consoleErrors: string[] = [];
@@ -744,83 +840,50 @@ test.describe("Surface rail", () => {
     await installSurfaceRailBackend(page);
     await page.goto(surfaceAppUrl);
 
-    const rail = page.locator("#op-rail");
-    const surfaces = rail.locator(".op-rail__surface[data-surface]");
-    const entry = (surface: string) => rail.locator(`[data-surface='${surface}']`);
+    const rail = page.locator("#workspace-tools");
+    const screens = page.locator(".project-screens");
+    const more = page.locator("[data-project-more]");
+    const entry = (surface: string) => screens.locator(`[data-surface='${surface}']`);
+    const open = (surface: string) => chooseInNavigation(page, `.project-screens [data-surface='${surface}']`);
 
-    await expect(windowById(page, "board-window")).toBeVisible({ timeout: 10_000 });
-    await expect(surfaces.locator(".op-rail__surface-label")).toHaveText(["Themes", "Issues", "Agents", "Board", "Settings"]);
-    // The PM leads the rail, cut off from the surfaces by a rule. Themes
-    // comes first: it groups the Issues below it (Issue #7643).
-    const railOrder = await rail.evaluate((element) =>
-      Array.from(element.querySelectorAll("[data-surface], .op-rail__divider")).map((node) =>
-        node.classList.contains("op-rail__divider")
-          ? "|"
-          : (node as HTMLElement).dataset.surface ?? "",
-      ),
-    );
-    expect(railOrder.slice(0, 7)).toEqual(["pm", "|", "themes", "issues", "agents", "board", "settings"]);
-    // Issue #7880 (design item 137): Works is folded into Issues.
-    await expect(entry("works")).toHaveCount(0);
-    await expect(entry("pm")).toHaveText("PM");
-    for (const surface of ["themes", "issues", "agents", "board", "settings"]) {
-      await expect(entry(surface).locator("svg")).toBeVisible();
-    }
+    await expect(windowById(page, "logs-window")).toBeVisible({ timeout: 10_000 });
+    await expect(entry("pm")).toHaveCount(0);
 
-    // The topmost window is the Board, so the Board surface starts pressed.
-    await expect(windowById(page, "board-window")).toHaveClass(/focused/);
-    await expect(pressedSurfaces(page)).resolves.toEqual(["board"]);
+    // The topmost window is the Logs, so the Logs screen is current from the start.
+    await expect(windowById(page, "logs-window")).toHaveClass(/focused/);
+    await expect(pressedSurfaces(page)).resolves.toEqual(["logs"]);
     const railWidth = await rail.evaluate((element) => element.getBoundingClientRect().width);
-    expect(railWidth).toBe(64);
-    // Move from another rail entry so a fresh headed context cannot reuse
-    // an unchanged OS pointer position before Chromium receives hover state.
-    await entry("agents").hover();
-    await entry("pm").hover();
-    const pmGear = page.locator("#op-pm-settings-button");
-    const railBounds = await rail.boundingBox();
-    const gearBounds = await pmGear.boundingBox();
-    expect(gearBounds!.x + gearBounds!.width + 2).toBeLessThanOrEqual(railBounds!.x + railBounds!.width);
-    await pmGear.focus();
-    await expect(pmGear).toHaveCSS("opacity", "1");
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Escape");
-    // The pressed entry carries a 2px accent edge, not only a color change.
-    await expect(entry("board")).toHaveCSS("border-left-width", "2px");
-    const accent = await entry("board").evaluate(
-      (element) => getComputedStyle(element).borderLeftColor,
-    );
-    const idleEdge = await entry("issues").evaluate(
-      (element) => getComputedStyle(element).borderLeftColor,
-    );
-    expect(accent).not.toBe(idleEdge);
+    expect(railWidth).toBe(256);
+    await expect(page.locator("[data-destination=pm]")).toBeVisible();
+    // More names the screen it leads to, and its edge marks it as a tab would.
+    await expect(more).toHaveText("Logs");
+    const edge = (tab: ReturnType<Page["locator"]>) => tab.evaluate(element => getComputedStyle(element, "::after").borderBottomWidth);
+    expect(await edge(more)).toBe("2px");
+    expect(await edge(entry("issues"))).toBe("0px");
 
-    // Works lists canonical local agents and the PM without canvas controls.
-    // It has no rail entry, so no rail entry is pressed while it shows.
+    // Tasks opens without creating or focusing a window.
     await clearMessages(page);
-    await openWorks(page);
-    await expect.poll(() => pressedSurfaces(page)).toEqual([]);
+    await openTasks(page);
+    await expect.poll(() => pressedSurfaces(page)).toEqual(["issues"]);
     await expectSurfaceOnly(page);
     expect(
       (await sentMessages(page)).filter(
         (message) => message.kind === "create_window" || message.kind === "focus_window",
       ),
     ).toEqual([]);
-    await expect(page.locator(".work-row[data-window-id=agent-one]")).toBeVisible();
-    await expect(page.locator(".work-row[data-window-id=agent-two]")).toBeVisible();
     await expect(windowById(page, "pm-window")).toBeHidden();
-    await expect(page.locator(".work-row[data-window-id=pm-window]")).toHaveCount(1);
 
-    // The PM entry leads to Agents. The registered PM's identity selects its terminal.
+    // Settings opens the Project Manager's terminal.
     await clearMessages(page);
-    await entry("pm").click();
-    await page.getByRole("button", { name: "Open PM terminal" }).click();
+    await openPmTerminal(page);
     await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator('[data-id="pm-window"]')).toBeVisible();
     await windowById(page, "pm-window").locator(".titlebar").click();
-    await expect.poll(() => pressedSurfaces(page)).toEqual(["pm"]);
+    await expect.poll(() => pressedSurfaces(page)).toEqual([]);
+    await expect(entry("pm")).toHaveCount(0);
 
     // Issues selects its own live host without Settings chrome.
     await clearMessages(page);
-    await entry("issues").click();
+    await open("issues");
     await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator('[data-id="issue-window"]')).toBeVisible();
     await expect.poll(() => pressedSurfaces(page)).toEqual(["issues"]);
     await expect(windowById(page, "issue-window").locator(".settings-root, .settings-tabs")).toHaveCount(0);
@@ -829,68 +892,64 @@ test.describe("Surface rail", () => {
 
     // Settings selects its independent configuration host.
     await clearMessages(page);
-    await entry("settings").click();
+    await open("settings");
     await expect(page.getByRole("region", { name: "Main pane", exact: true }).locator('[data-id="settings-window"]')).toBeVisible();
     await expect(windowById(page, "settings-window").locator(".issue-bridge-root")).toHaveCount(0);
     expect(await createdPresets(page)).toEqual([]);
 
     // Every entry explains itself on hover.
-    for (const surface of ["issues", "agents", "board", "settings"]) {
+    for (const surface of ["issues", "agents", "logs", "settings"]) {
       await expect(entry(surface)).toHaveAttribute("title", /\S/);
     }
-    await expect(entry("issues")).toHaveAttribute("title", /⌘G/);
+    await expect(page.locator("#op-notifications-button")).toHaveAttribute("title", /\S/);
+    await expect(entry("issues")).toHaveAttribute("title", /⌘3/);
 
     // The retired picker/list/kill-switch do not leave hidden controls behind.
-    await expect(page.locator('#window-list-button, #window-list-panel, #op-rail-window-count, #add-button, #preset-modal, .op-rail__item[data-cmd="stop-all-windows"]')).toHaveCount(0);
-    for (const preset of ["logs", "index", "profile"]) {
-      const tool = rail.locator(`[data-cmd="open-${preset}"]`);
+    await expect(page.locator('#window-list-button, #window-list-panel, #op-rail, #add-button, #preset-modal, [data-cmd="stop-all-windows"]')).toHaveCount(0);
+    for (const preset of ["index"]) {
       await clearMessages(page);
-      await tool.click();
+      await open(preset);
       const opened = page.locator(`.workspace-window[data-preset="${preset}"]`);
       await expect(opened).toBeVisible();
       expect(await createdPresets(page)).toEqual([preset]);
-      await tool.click();
+      await open(preset);
       expect(await createdPresets(page)).toEqual([preset]);
     }
     await page.screenshot({ path: testInfo.outputPath("sidebar-direct-surfaces.png") });
     await page.setViewportSize({ width: 1440, height: 400 });
-    await expect(rail).toHaveCSS("overflow-y", "auto");
     expect(await rail.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
-    // #7879: the retired command palette leaves no rail entry; the last
-    // entry (Env vars) stays reachable by scrolling the short rail.
+    // #7879: the retired command palette leaves no entry; the last entry of
+    // the navigation stays reachable by scrolling a short window.
     await expect(rail.locator("#op-palette-button")).toHaveCount(0);
-    const lastEntry = rail.locator('.op-rail__item[data-cmd="open-profile"]');
+    const lastEntry = page.locator('[data-destination="bug"]');
     await lastEntry.scrollIntoViewIfNeeded();
-    await lastEntry.hover();
-    await expect(page.locator("#rail-control-explanation")).toBeVisible();
-    await expect(page.locator("#rail-control-explanation")).toContainText("environment variable");
-    await lastEntry.focus();
-    await expect(page.locator("#rail-control-explanation")).toBeVisible();
-    await entry("issues").click();
+    await expect(lastEntry).toBeInViewport({ ratio: 1 });
+    await open("issues");
     await page.screenshot({ path: testInfo.outputPath("sidebar-short-scroll.png") });
 
-    // At 860px and below the rail is a strip across the top of the surfaces.
+    // At 860px and below the navigation is a sheet that the More tab opens.
     await page.setViewportSize({ width: 800, height: 900 });
-    await expect
-      .poll(() => rail.evaluate((element) => element.getBoundingClientRect().width))
-      .toBe(800);
-    const railBox = await rail.boundingBox();
+    await expect(rail).toBeHidden();
+    const headerBox = await page.locator(".project-bar").boundingBox();
+    const screensBox = await screens.boundingBox();
     const surfaceBox = await page.locator(".surface-area").boundingBox();
-    expect(railBox && surfaceBox).toBeTruthy();
-    expect(railBox!.height).toBeLessThan(160);
-    expect(railBox!.y + railBox!.height).toBeLessThanOrEqual(surfaceBox!.y + 1);
-    await expect(entry("issues")).toHaveCSS("border-bottom-width", "2px");
-    await expect(entry("issues")).toHaveCSS("border-left-width", "0px");
-    const surfaceTops = await surfaces.evaluateAll((elements) =>
-      elements.map((element) => Math.round(element.getBoundingClientRect().top)),
-    );
-    expect(new Set(surfaceTops).size).toBe(1);
+    expect(headerBox && screensBox && surfaceBox).toBeTruthy();
+    expect(screensBox!.y).toBe(headerBox!.y + headerBox!.height);
+    expect(surfaceBox!.y).toBe(screensBox!.y + screensBox!.height);
+    expect(surfaceBox!.width).toBe(800);
 
     await page.setViewportSize({ width: 400, height: 900 });
-    for (const preset of ["logs", "index", "profile"]) {
-      await expect(rail.locator(`[data-cmd="open-${preset}"]`)).toBeInViewport({ ratio: 1 });
+    await more.click();
+    for (const surface of ["logs", "index"]) {
+      await entry(surface).scrollIntoViewIfNeeded();
+      await expect(entry(surface)).toBeInViewport({ ratio: 1 });
     }
+    await page.screenshot({ path: testInfo.outputPath("project-more-400.png") });
+    await page.keyboard.press("Escape");
+    await page.locator('[data-destination="tab-more"]').click();
+    await expect(page.locator('[data-destination="projects"]')).toBeVisible();
 
+    await expect(page.locator(".toast-alerts__item:visible"), "no card covers the list").toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("sidebar-400.png") });
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
@@ -901,24 +960,35 @@ test.describe("Surface rail", () => {
   test.describe("Settings touch navigation", () => {
     test.use({ hasTouch: true });
     const settingsPanelIds = [
-      "system", "supported-agents", "custom-agents", "agent-backends",
-      "usage", "issues", "hooks",
+      "general", "pm", "work", "environment", "board", "metrics", "system", "issues", "team",
     ];
+    // Issue #6476: a turned-on phone connection, so its buttons are measured too.
+    // Registered after the embedded routes, which otherwise answer 404 first.
+    const installPhoneConnection = (page: Page) => page.route("**/internal/mobile/panel", route => route.fulfill({ json: {
+      available: true, enabled: true, page: "https://phone.example", pairing: { stage: "none" },
+      devices: [{ device_id: "d1", name: "Phone", project: "p", expires_at: 1893456000, revoked: false }],
+      link: { repository: "owner/gwt-mobile-link", github_problem: null, revocations_left: 0, last_failure: null },
+    } }));
     test("Settings navigation tabs are 44px tap targets on a phone", async ({ page }, info) => {
       const errors = captureBrowserErrors(page);
       await installSurfaceAssets(page);
+      await installPhoneConnection(page);
       await installSurfaceRailBackend(page);
       await page.goto(surfaceAppUrl);
-      await page.locator("#op-rail [data-surface='settings']").click();
       const settings = page.locator(".settings-root:visible");
-      const tabs = settings.locator(".settings-tabs [role='tab']");
-      await expect(tabs).toHaveCount(settingsPanelIds.length);
-      expect(await tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab"))))
-        .toEqual(settingsPanelIds);
+      const tabs = settings.locator(".settings-tab-group:not([hidden]) [role='tab']");
+      const ids = () => tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab")));
+      await chooseInNavigation(page, ".project-screens [data-surface='settings']");
+      await expect(tabs).toHaveCount(2);
+      expect(await ids()).toEqual(settingsPanelIds.slice(7));
+      await chooseInNavigation(page, MACHINE_SETTINGS);
+      await expect(tabs).toHaveCount(7);
+      expect(await ids()).toEqual(settingsPanelIds.slice(0, 7));
       const heights = () => tabs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
-      expect(await heights()).toEqual(Array(settingsPanelIds.length).fill(30));
+      const desktopHeights = settingsPanelIds.slice(0, 7).map(() => 40);
+      expect(await heights()).toEqual(desktopHeights);
       await page.setViewportSize({ width: 601, height: 900 });
-      expect(await heights(), "601px retains desktop tab heights").toEqual(Array(settingsPanelIds.length).fill(30));
+      expect(await heights(), "601px retains desktop tab heights").toEqual(desktopHeights);
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         const sizes = await tabs.evaluateAll(nodes => nodes.map(node => {
@@ -933,12 +1003,12 @@ test.describe("Surface rail", () => {
           "tab labels fit the navigation width").toBe(true);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
           "the page does not scroll sideways").toBe(true);
-        await tabs.filter({ hasText: "Custom Agents" }).tap();
-        await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeVisible();
-        await expect(tabs.filter({ hasText: "Custom Agents" })).toHaveAttribute("aria-selected", "true");
-        await settings.getByRole("tab", { name: "System", exact: true }).tap();
+        await tabs.filter({ hasText: "Measurement" }).tap();
+        await expect(settings.locator('[data-settings-panel="metrics"]')).toBeVisible();
+        await expect(tabs.filter({ hasText: "Measurement" })).toHaveAttribute("aria-selected", "true");
+        await settings.getByRole("tab", { name: "Phone & system", exact: true }).tap();
         await expect(settings.locator('[data-settings-panel="system"]')).toBeVisible();
-        await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeHidden();
+        await expect(settings.locator('[data-settings-panel="metrics"]')).toBeHidden();
         await page.screenshot({ path: info.outputPath(`settings-tabs-${width}.png`) });
       }
       expect(errors, "zero console/page errors").toEqual([]);
@@ -946,29 +1016,26 @@ test.describe("Surface rail", () => {
 
     // SPEC #6476 T-005sf: inside the panels, checkboxes were 13-16px, selects
     // and inputs 32px and buttons 36px on a phone. A checkbox's tap target is
-    // its label when it has one, otherwise the box itself.
+    // its label when it has one, otherwise the box itself. A switch is its own.
     test("Settings panel form controls are 44px tap targets on a phone", async ({ page }, info) => {
       const errors = captureBrowserErrors(page);
       await installSurfaceAssets(page);
+      await installPhoneConnection(page);
       await installSurfaceRailBackend(page);
       await page.goto(surfaceAppUrl);
-      await page.locator("#op-rail [data-surface='settings']").click();
+      await chooseInNavigation(page, ".project-screens [data-surface='settings']");
       const settings = page.locator(".settings-root:visible");
       const tabs = settings.locator(".settings-tabs [role='tab']");
       await expect(tabs).toHaveCount(settingsPanelIds.length);
       expect(await tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab"))))
         .toEqual(settingsPanelIds);
-      // Render a custom agent row so its 24px icon buttons are measured too.
-      await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "custom_agent_list", agents: [{
-        id: "fixture-cli", display_name: "Fixture CLI", command: "fixture-command", default_args: [],
-        mode_args: { normal: [], continue: [], resume: [] }, skip_permissions_args: [], env: {} }] }));
-      await tabs.filter({ hasText: "Custom Agents" }).click();
-      await expect(settings.locator(".icon-button:visible")).not.toHaveCount(0);
+      await openSettingsTab(settings, "system");
+      await expect(settings.getByRole("button", { name: "Show QR code" })).toBeVisible();
       const targets = () => settings.evaluate(root => [...root.querySelectorAll(":is(button, input, select, textarea)")]
         .filter(node => !node.closest(".settings-tabs") && (node as HTMLElement).offsetParent !== null)
         .map(node => {
           const input = node as HTMLInputElement;
-          const label = input.type === "checkbox"
+          const label = input.type === "checkbox" && input.getAttribute("role") !== "switch"
             ? input.closest("label") || (input.id ? root.querySelector(`label[for="${input.id}"]`) : null)
             : null;
           const target = (label || node) as HTMLElement;
@@ -976,23 +1043,31 @@ test.describe("Surface rail", () => {
           return { name: input.getAttribute("aria-label") || target.textContent!.trim().slice(0, 30) || input.name || input.type || node.tagName,
             width: box.width, height: box.height, minHeight: getComputedStyle(target).minHeight };
         }));
+      // Two panels draw their controls once gwt has answered.
+      const answered = async (index: number) => {
+        if (settingsPanelIds[index] === "system") await expect(settings.getByRole("button", { name: "Connect my computers", exact: true })).toBeVisible();
+        if (settingsPanelIds[index] === "team") await expect(settings.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
+      };
       const desktop: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
-        await tabs.nth(index).click();
+        await openSettingsTab(settings, settingsPanelIds[index]);
+        await answered(index);
         desktop.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
       expect(desktop.join("\n")).not.toContain(":44px");
       await page.setViewportSize({ width: 601, height: 900 });
       const at601: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
-        await tabs.nth(index).click();
+        await openSettingsTab(settings, settingsPanelIds[index]);
+        await answered(index);
         at601.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
       expect(at601, "601px keeps each panel control's desktop size").toEqual(desktop);
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         for (let index = 0; index < settingsPanelIds.length; index++) {
-          await tabs.nth(index).tap();
+          await openSettingsTab(settings, settingsPanelIds[index]);
+          await answered(index);
           const panel = (await tabs.nth(index).textContent())!.trim();
           for (const target of await targets()) {
             expect(target.width, `${panel} ${target.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -1005,58 +1080,107 @@ test.describe("Surface rail", () => {
             .map(label => getComputedStyle(label).minHeight));
           expect(captions, `${panel} caption labels keep their own height`).not.toContain("44px");
         }
-        await settings.getByRole("tab", { name: "System", exact: true }).tap();
+        await openSettingsTab(settings, "system");
+        // A long project name gives way, so the button beside it is not cut off.
+        const row = (await page.locator(".app-head__row").boundingBox())!, close = (await page.locator("#close-project-button").boundingBox())!;
+        expect(close.x + close.width, `Close Project is whole at ${width}px`).toBeLessThanOrEqual(row.x + row.width + 0.5);
         await page.screenshot({ path: info.outputPath(`settings-form-${width}.png`) });
       }
       const trust = settings.locator('input[type="checkbox"][id$="settings-system-codex-hooks"]');
-      const label = settings.locator("label", { has: page.locator('input[id$="settings-system-codex-hooks"]') });
+      await settings.getByRole("tab", { name: "Tasks", exact: true }).tap();
       await expect(trust).toBeEnabled();
       const before = await trust.isChecked();
-      const box = (await label.boundingBox())!;
-      await label.tap({ position: { x: box.width - 4, y: box.height - 4 } });
+      const box = (await trust.boundingBox())!;
+      await trust.tap({ position: { x: box.width - 4, y: box.height - 4 } });
       await expect(trust).toBeChecked({ checked: !before });
       expect(errors, "zero console/page errors").toEqual([]);
     });
   });
 
-  // SPEC #6476 T-005b2 (AC-1): on a phone the Board header filters were 19px
-  // tall, Refresh 24px, the destination chip 27px and the composer recipient
-  // 32px and Post 36px. Below 601px the header and composer controls are
-  // 44px tap targets; wider layouts keep their sizes.
-  test("Board header and composer controls are 44px tap targets on a phone", async ({ page }, info) => {
+  // tools-and-accounts FR-054.
+  test("Custom Agents and Agent Backends are under the tools, with 44px tap targets on a phone", async ({ page }, info) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page);
+    await page.goto(surfaceAppUrl);
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    const screen = page.locator(".exec-env:visible");
+    const open = async (title: string) => {
+      await screen.locator('[data-tool-section="tools"]').click();
+      await screen.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+      await expect(screen.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
+    };
+    for (const width of [1440, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const title of ["Agent Backends", "Custom Agents"]) {
+        await open(title);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+          `${title} does not scroll sideways at ${width}px`).toBe(true);
+      }
+      await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "custom_agent_list", agents: [{
+        id: "fixture-cli", display_name: "Fixture CLI", command: "fixture-command", default_args: [],
+        mode_args: { normal: [], continue: [], resume: [] }, skip_permissions_args: [], env: { FIXTURE: "value" } }] }));
+      const edit = screen.getByLabel("Edit agent environment", { exact: true });
+      await edit.click();
+      await expect(screen.getByLabel("Environment value", { exact: true })).toBeVisible();
+      if (width < 600) for (const box of await screen.locator(".agent-tools :is(button, input)").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))) {
+        expect(Math.min(box.width, box.height), `tap target at ${width}px`).toBeGreaterThanOrEqual(44);
+      }
+      await page.screenshot({ path: info.outputPath(`custom-agents-${width}.png`) });
+      await edit.click();
+    }
+    // A link of an earlier version still leads there.
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "agent-backends" } })));
+    await expect(screen.getByRole("heading", { level: 1, name: "Agent Backends", exact: true })).toBeVisible();
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  // Issue #5016 AC-14: the transport drops live Logs appends under queue
+  // pressure and then sends one log_stream_gap. The open Logs surface re-reads
+  // its slice and converges on the recovered snapshot.
+  test("Logs re-reads its slice after a transport gap notice", async ({ page }, info) => {
     const errors = captureBrowserErrors(page);
     await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
-    await page.locator("#op-rail [data-surface='board']").click();
-    const board = page.locator(".board-root:visible");
-    await expect(board.locator(".board-composer-to-select")).toBeVisible({ timeout: 10_000 });
-    const controls = ".board-root:visible :is(.workspace-toolbar-actions button, .board-composer-bar :is(button, input, select, textarea)):visible";
-    const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.filter(node => node.isConnected).map(node => {
-      const box = node.getBoundingClientRect();
-      return { name: node.getAttribute("aria-label") || node.textContent!.trim().slice(0, 30) || node.className, width: box.width, height: box.height };
-    }));
-    const minHeights = () => page.locator(controls).evaluateAll(nodes => [...new Set(nodes.filter(node => node.isConnected).map(node => getComputedStyle(node).minHeight))].sort());
-    expect((await sizes()).some(control => control.height < 44), "the fixture has desktop-sized controls").toBe(true);
-    const desktop = await minHeights();
-    expect(desktop).not.toContain("44px");
-    await page.setViewportSize({ width: 601, height: 900 });
-    await expect.poll(minHeights, { message: "601px keeps the desktop control sizes" }).toEqual(desktop);
-    for (const width of [320, 390]) {
-      await page.setViewportSize({ width, height: 844 });
-      const measured = await sizes();
-      expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["All", "For you", "Work", "Refresh board", "Board destination settings", "Post"]));
-      for (const control of measured) {
-        expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
-        expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
-      }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
-        "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-      const heading = (await board.locator(".workspace-toolbar-main").boundingBox())!;
-      const actions = (await board.locator(".workspace-toolbar-actions").boundingBox())!;
-      expect(actions.y, "the controls sit below the Board heading, not over it").toBeGreaterThanOrEqual(heading.y + heading.height - 1);
-      expect(await board.locator(".workspace-toolbar-main .knowledge-heading").evaluate(element => element.scrollWidth <= element.clientWidth + 1),
-        "the Board heading is not clipped").toBe(true);
-      await page.screenshot({ path: info.outputPath(`board-controls-${width}.png`) });
-    }
+    await chooseInNavigation(page, ".project-screens [data-surface='logs']");
+    const logs = page.locator(".logs-root:visible");
+    await expect(logs.locator(".logs-search-input")).toBeVisible({ timeout: 10_000 });
+    const windowId = await page.locator(".workspace-window[data-preset='logs']").getAttribute("data-id");
+    const loadLogs = async () => (await sentMessages(page))
+      .filter(message => message.kind === "load_logs" && (message as { id?: string }).id === windowId).length;
+    const emit = (event: unknown) => page.evaluate(event => (window as any).__surfaceRailSocket().emit(event), event);
+    await emit({ kind: "log_entries", id: windowId, entries: [] });
+    await logs.locator('[data-log-scope="global"]').click();
+    await emit({ kind: "log_entries", id: windowId, entries: [] });
+    await emit({ kind: "log_entry_appended", entry:
+      { id: "lgap-live", severity: "info", source: "gwt::test", message: "Live before the gap", timestamp: "2026-12-20T00:00:00Z", fields: {} } });
+    await expect(logs.locator(".logs-entry")).toHaveCount(1);
+    const before = await loadLogs();
+
+    await emit({ kind: "log_stream_gap" });
+    await expect.poll(loadLogs, { message: "the gap re-requests this Logs slice" }).toBe(before + 1);
+    await emit({ kind: "log_entries", id: windowId, entries: [
+      { id: "lgap-1", severity: "warn", source: "gwt::test", message: "Dropped in transit", timestamp: "2026-12-20T00:00:01Z", fields: {} },
+      { id: "lgap-2", severity: "info", source: "gwt::test", message: "Recovered tail", timestamp: "2026-12-20T00:00:02Z", fields: { kind: "git" } },
+    ] });
+    await expect(logs.locator(".logs-entry")).toHaveCount(2);
+    await expect(logs).toContainText("Dropped in transit");
+    await expect(logs).not.toContainText("Live before the gap");
+    await expect(logs.locator(".logs-status")).toHaveText("2 visible / 2 total");
+    await expect(logs.locator('[data-log-scope="global"]')).toHaveAttribute("aria-pressed", "true");
+    await page.screenshot({ path: info.outputPath("logs-stream-gap.png") });
+    const processFilter = logs.locator(".logs-process-kind-select");
+    await processFilter.selectOption("git");
+    await expect(logs.locator(".logs-entry")).toHaveText(/Recovered tail/);
+    const search = logs.locator(".logs-search-input");
+    await search.fill("dropped");
+    await expect(logs.locator(".logs-status")).toHaveText("0 visible / 2 total");
+    await expect(search).toBeFocused();
+    await processFilter.selectOption("");
+    await expect(logs.locator(".logs-entry")).toHaveText(/Dropped in transit/);
+    await logs.getByRole("button", { name: "Refresh logs" }).click();
+    await expect.poll(loadLogs).toBe(before + 2);
+    await expect(logs.locator(".logs-status")).toHaveText("Loading logs...");
+    await expect(search).toHaveValue("dropped");
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -1067,7 +1191,7 @@ test.describe("Surface rail", () => {
     test("Logs controls and entries are 44px tap targets on a phone", async ({ page }, info) => {
       const errors = captureBrowserErrors(page);
       await installSurfaceAssets(page); await installSurfaceRailBackend(page); await page.goto(surfaceAppUrl);
-      await page.locator("#op-rail [data-cmd='open-logs']").click();
+      await chooseInNavigation(page, ".project-screens [data-surface='logs']");
       const logs = page.locator(".logs-root:visible");
       await expect(logs.locator(".logs-search-input")).toBeVisible({ timeout: 10_000 });
       const windowId = await page.locator(".workspace-window[data-preset='logs']").getAttribute("data-id");
@@ -1077,7 +1201,7 @@ test.describe("Surface rail", () => {
         (window as any).__surfaceRailSocket().emit({ kind: "log_entries", id, entries }), { id: windowId, entries });
       await emitLogs([]);
       await expect(logs.locator(".logs-status")).toHaveText("0 visible / 0 total");
-      await logs.locator(".logs-scope-select").selectOption("global");
+      await logs.locator('[data-log-scope="global"]').click();
       await emitLogs([
         { id: "t005lg-1", severity: "error", source: "gwt::launch", message: "Launch timed out", timestamp: "2026-11-14T00:00:00Z", detail: "after 30s", fields: {} },
         { id: "t005lg-2", severity: "info", source: "gwt::scan", message: "Scan finished", timestamp: "2026-11-14T00:01:00Z", fields: { count: 3 } },
@@ -1086,8 +1210,8 @@ test.describe("Surface rail", () => {
       // A live warning shows the unread-alerts button, which must be tappable too.
       await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "log_entry_appended", entry:
         { id: "t005lg-3", severity: "warn", source: "gwt::pm", message: "Slot released", timestamp: "2026-11-14T00:02:00Z", fields: {} } }));
-      await expect(logs.locator(".logs-unread-button")).toHaveText("1 unread alert");
-      const controls = ".logs-root:visible :is(.workspace-toolbar-actions button, .logs-filter-bar :is(select, input), .logs-entry):visible";
+      await expect(logs.locator(".logs-unread-button")).toHaveText(/^Next unread: 1 (error|warning)$/);
+      const controls = ".logs-root:visible :is(.logs-filter-bar :is(button, select, input), .logs-entry-main, .logs-copy-button):visible";
       const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.map(node => {
         const box = node.getBoundingClientRect();
         return { name: node.getAttribute("aria-label") || node.className, left: box.left, right: box.right, width: box.width, height: box.height };
@@ -1098,34 +1222,45 @@ test.describe("Surface rail", () => {
       expect(desktop).not.toContain("44px");
       await page.setViewportSize({ width: 601, height: 900 });
       await expect.poll(minHeights, { message: "601px keeps the desktop control sizes" }).toEqual(desktop);
-      expect(await logs.locator(".logs-layout").evaluate(node => getComputedStyle(node).gridTemplateColumns.split(" ").length),
-        "601px keeps the timeline and detail side by side").toBe(2);
       for (const [width, height] of [[320, 568], [390, 844]]) {
         await page.setViewportSize({ width, height });
+        // logs-window FR-027: a phone opens the controls that are used less with one tap.
+        if (await logs.locator(".logs-more-toggle").getAttribute("aria-expanded") === "false") await logs.locator(".logs-more-toggle").tap();
         const viewport = await page.evaluate(() => document.documentElement.clientWidth);
         const measured = await sizes();
-        expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["Refresh logs", "text-button logs-unread-button", "logs-scope-select", "logs-search-input"]));
+        expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["Refresh logs", "text-button logs-unread-button", "Process", "Filter by text", "logs-entry-main"]));
         for (const control of measured) {
           expect(control.height, `${control.name} height at ${width}px`).toBeGreaterThanOrEqual(44);
           expect(control.width, `${control.name} width at ${width}px`).toBeGreaterThanOrEqual(44);
+          // The level buttons scroll sideways in their own row.
+          if (control.name === "") continue;
           expect(control.left, `${control.name} is on screen at ${width}px`).toBeGreaterThanOrEqual(0);
           expect(control.right, `${control.name} is on screen at ${width}px`).toBeLessThanOrEqual(viewport);
         }
         expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
           "the page itself must not scroll sideways").toBeLessThanOrEqual(0);
-        const timeline = (await logs.locator(".logs-timeline").boundingBox())!;
-        const detail = (await logs.locator(".logs-detail-pane").boundingBox())!;
-        expect(detail.width, `the detail pane uses the window width at ${width}px`).toBeGreaterThanOrEqual(width / 2);
-        expect(detail.y, `the detail sits below the timeline at ${width}px`).toBeGreaterThanOrEqual(timeline.y + timeline.height - 1);
-        for (const pane of [timeline, detail]) expect(pane.height, `neither pane collapses at ${width}x${height}`).toBeGreaterThanOrEqual(120);
-        await logs.locator(".logs-entry", { hasText: "Scan finished" }).tap();
-        await expect(logs.locator(".logs-detail-message")).toHaveText("Scan finished");
-        await logs.locator(".logs-severity-select").selectOption("error");
+        expect(await logs.locator(".logs-process-kind-select").evaluate(node => node.scrollWidth - node.clientWidth),
+          `the process name is whole at ${width}px`).toBeLessThanOrEqual(0);
+        expect((await logs.locator(".logs-search-input").boundingBox())!.width,
+          `the search has its own row at ${width}px`).toBeGreaterThanOrEqual(width - 48);
+        const scan = logs.locator(".logs-entry", { hasText: "Scan finished" });
+        await scan.locator(".logs-entry-main").tap();
+        await expect(scan.locator(".logs-entry-more")).toContainText('"count": 3');
+        const detail = (await scan.locator(".logs-entry-more").boundingBox())!;
+        expect(detail.width, `the detail uses the window width at ${width}px`).toBeGreaterThanOrEqual(width / 2);
+        await scan.locator(".logs-entry-main").tap();
+        await expect(scan.locator(".logs-entry-more")).toHaveCount(0);
+        await logs.locator('[data-log-level="error"]').tap();
         await expect(logs.locator(".logs-entry")).toHaveCount(1);
         await expect(logs.locator(".logs-unread-button")).toBeVisible();
-        await logs.locator(".logs-severity-select").selectOption("debug");
+        await logs.locator('[data-log-level="debug"]').tap();
+        await expect(logs.getByText("Records are deleted after 30 days.")).toBeInViewport();
         await page.screenshot({ path: info.outputPath(`logs-controls-${width}.png`) });
       }
+      await logs.locator(".logs-unread-button").tap();
+      expect(errors, "jump to the unread alert").toEqual([]);
+      await expect(logs.locator(".logs-entry.selected")).toContainText("Slot released");
+      await expect(logs.locator(".logs-unread-button")).toBeHidden();
       expect(errors, "zero console/page errors").toEqual([]);
     });
   });
@@ -1149,7 +1284,7 @@ async function expectSurfaceOnly(page: Page): Promise<void> {
 
 async function pressedSurfaces(page: Page): Promise<string[]> {
   return page.evaluate(() =>
-    Array.from(document.querySelectorAll(".op-rail [data-surface][aria-pressed='true']")).map(
+    Array.from(document.querySelectorAll(".project-screens [data-surface][aria-current='page']")).map(
       (element) => (element as HTMLElement).dataset.surface ?? "",
     ),
   );
@@ -1174,7 +1309,7 @@ async function clearMessages(page: Page): Promise<void> {
   });
 }
 
-async function installSurfaceRailBackend(page: Page, groupedSettings = false, ownership = false, focusedId = "board-window", deferWindows = false): Promise<void> {
+async function installSurfaceRailBackend(page: Page, groupedSettings = false, ownership = false, focusedId = "logs-window", deferWindows = false): Promise<void> {
   await page.addInitScript(({ groupedSettings, ownership, focusedId, deferWindows }) => {
     (window as any).__gwtPlaywrightTestBridge = true;
     const surfaceWindow = (id: string, overrides: Record<string, unknown>) => ({
@@ -1231,9 +1366,9 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
         geometry: { x: 80, y: 80, width: 640, height: 420 },
         z_index: 9,
       }),
-      surfaceWindow("board-window", {
-        title: "Board",
-        preset: "board",
+      surfaceWindow("logs-window", {
+        title: "Logs",
+        preset: "logs",
         geometry: { x: 760, y: 80, width: 520, height: 420 },
         z_index: 20,
       }),
@@ -1257,7 +1392,7 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
       }),
     ];
     if (groupedSettings) {
-      Object.assign(windows.find((data) => data.id === "board-window")!, { tab_group_id: "group", tab_group_active: true });
+      Object.assign(windows.find((data) => data.id === "logs-window")!, { tab_group_id: "group", tab_group_active: true });
       Object.assign(windows.find((data) => data.id === "settings-window")!, { id: "settings-grouped", tab_group_id: "group", tab_group_active: false });
     }
     if (focusedId === "shell-window") {
@@ -1321,8 +1456,8 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
             kind: "git",
             workspace: {
               viewport: { x: -5000, y: 3000, zoom: 0.4 },
-              windows: [surfaceWindow("second-board", {
-                preset: "board", geometry: { x: -5000, y: 3000, width: 520, height: 420 },
+              windows: [surfaceWindow("second-logs", {
+                preset: "logs", geometry: { x: -5000, y: 3000, width: 520, height: 420 },
               })],
             },
           },
@@ -1363,24 +1498,20 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
           return;
         }
         (window as any).__surfaceRailSent.push(message);
+        // The project's decision queue, once a test has put one there.
+        const queue = (window as any).__needsYouQueue;
+        if (message.kind === "load_home_conversation" && queue) {
+          this.emit({ kind: "home_conversation", request_id: message.request_id, pm: null, projects: [{
+            project_key: message.project_key, title: "Surface Rail Fixture", pm_available: true, waiting_count: queue.decisions.length, ...queue }] });
+        }
         if (message.kind === "focus_window") {
           const target = windows.find((windowData) => windowData.id === message.id);
           if (target) {
             zCounter += 1;
             target.z_index = zCounter;
-            this.emit(workspaceState());
+            // Read when it is delivered: a test may change a window before that.
+            this.emit(workspaceState);
           }
-        }
-        if (message.kind === "open_board_origin_agent") {
-          let target = windows.find(data => data.session_id === message.origin_session_id);
-          if (!target) {
-            target = surfaceWindow("agent-resumed", { session_id: message.origin_session_id, status: "running" });
-            windows.push(target);
-            liveAgents.push({ window_id: "agent-resumed", session_id: message.origin_session_id!, runtime_incarnation: 1, is_pm: false, issue_number: null });
-            this.emit(activity());
-          }
-          target.z_index = ++zCounter;
-          this.emit(workspaceState());
         }
         if (message.kind === "create_window" && message.preset) {
           zCounter += 1;
@@ -1388,6 +1519,13 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
           windows.push(surfaceWindow(windows.some(data => data.id === id) ? `${id}-${zCounter}` : id, { preset: message.preset, surface_owner: message.surface_owner, z_index: zCounter }));
           this.emit(workspaceState());
         }
+        // Their controls are drawn from gwt's answer.
+        const asked = message as any;
+        if (asked.kind === "team") this.emit({ kind: "team", request_id: asked.request_id, repository: "octo/app", visibility: "PRIVATE",
+          // The mark beside the project's name has a test of its own.
+          board_shared: asked.action !== "sharing" || Boolean((window as any).__projectShared), share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
+        if (asked.kind === "own_machines") this.emit({ kind: "own_machines", request_id: asked.request_id, address: null,
+          this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null });
         if (message.kind === "close_window") {
           const index = windows.findIndex(data => data.id === message.id);
           if (index >= 0) windows.splice(index, 1);
@@ -1404,7 +1542,7 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
 
       emit(payload: unknown): void {
         setTimeout(() => {
-          this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(payload) }));
+          this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(typeof payload === "function" ? payload() : payload) }));
         }, 0);
       }
     }
@@ -1439,3 +1577,64 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
     };
   }, { groupedSettings, ownership, focusedId, deferWindows });
 }
+
+test("#8715 the shared header does not present a partial queue total as zero", async ({ page }) => {
+  await installSurfaceAssets(page);
+  await installSurfaceRailBackend(page);
+  await page.goto(surfaceAppUrl);
+  const pm = page.locator('[data-destination="pm"]');
+  await expect(pm).toBeVisible();
+  const counts = (id: number, other: number | null) => page.evaluate(({ id, other }) => {
+    (window as any).__surfaceRailSocket().emit({ kind: "decision_counts", request_id: id, projects: [
+      { project_key: location.pathname.split("/").filter(Boolean).at(-1), waiting_count: 0 },
+      { project_key: "fedcba9876543210", waiting_count: other },
+    ] });
+  }, { id, other });
+  await counts(1, 1);
+  await expect(pm).toHaveAttribute("aria-label", /1 needs you$/);
+  await counts(2, null);
+  await expect(pm).toHaveAttribute("aria-label", /decision count unavailable$/);
+  await counts(3, 0);
+  await expect(pm).toHaveAttribute("aria-label", /nothing needs you$/);
+});
+
+// gui-full-refresh FR-009, AC-026 and AC-027.
+test("the bar at the foot and the browser tab count what the navigation counts, and a phone marks one tab", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installSurfaceAssets(page);
+  await installSurfaceRailBackend(page);
+  await page.goto(surfaceAppUrl);
+  await expect(page.locator('[data-destination="pm"]')).toBeVisible();
+  const send = (kinds: Array<Record<string, unknown>>) => page.evaluate(events => {
+    const key = location.pathname.split("/").filter(Boolean).at(-1);
+    for (const event of events) (window as any).__surfaceRailSocket().emit(JSON.parse(JSON.stringify(event).replaceAll("$key", key!)));
+  }, kinds);
+  const task = (id: string, state: string, issue_number: number) => ({ id, project_key: "$key", title: `Task ${issue_number}`, state, issue_number, started_at_ms: issue_number });
+  // One agent works, two wait for their limit, and the person stopped one.
+  await send([
+    { kind: "project_agent_aggregate", aggregate: { running_count: 1, block_count: 3, waiting_count: 2, idle_count: 0, error_count: 0, unread: false, revision: 90 } },
+    { kind: "decision_counts", request_id: 90, projects: [{ project_key: "$key", waiting_count: 0 }] },
+    { kind: "side_list", full: true, projects: [{ project_key: "$key", title: "gwt", project_root: "/fixture", running: 1, pm: "limit" }],
+      tasks: [task("run", "running", 41), task("limit-a", "paused", 42), task("limit-b", "paused", 43), task("halt", "stopped", 44)] },
+  ]);
+  const count = (state: string) => page.locator(`#op-strip-${state}`);
+  await expect(count("running")).toHaveText("1");
+  await expect(count("waiting")).toHaveText("0");
+  await expect(page).toHaveTitle(/1 running · 0 need you/);
+  await page.screenshot({ path: info.outputPath("foot-limit-1440.png") });
+  // A question is asked: every place says one.
+  await send([{ kind: "decision_counts", request_id: 91, projects: [{ project_key: "$key", waiting_count: 1 }] }]);
+  await expect(count("waiting")).toHaveText("1");
+  await expect(page).toHaveTitle(/1 running · 1 needs you/);
+  await page.screenshot({ path: info.outputPath("foot-question-1440.png") });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const marked = page.locator('.app-tabs [aria-current="page"], .app-tabs [aria-expanded="true"]');
+  for (const tab of ["tab-tasks", "tab-more"]) {
+    await page.locator(`[data-destination="${tab}"]`).click();
+    await expect(marked).toHaveCount(1);
+    await expect(marked).toHaveAttribute("data-destination", tab);
+    await page.screenshot({ path: info.outputPath(`foot-${tab}-390.png`) });
+    await page.keyboard.press("Escape");
+  }
+});

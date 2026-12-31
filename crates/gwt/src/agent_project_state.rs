@@ -1353,11 +1353,10 @@ impl ExecutionRecoveryContext {
                 require_exclusive_container: true,
             },
         )?;
-        let works =
-            gwt_core::workspace_projection::load_workspace_work_items(&self.project_state_root)?
-                .ok_or_else(|| {
-                    workspace_ensure_error(&self.session.id, "canonical Work is missing")
-                })?;
+        let works = gwt_core::workspace_projection::load_shared_workspace_work_items(
+            &self.project_state_root,
+        )?
+        .ok_or_else(|| workspace_ensure_error(&self.session.id, "canonical Work is missing"))?;
         if gwt_core::workspace_projection::current_work_id(
             &works,
             &self.project_state_root,
@@ -1672,8 +1671,9 @@ pub fn continuation_requires_new_session(
     session: &Session,
 ) -> std::result::Result<bool, AgentWorkspaceUpdateError> {
     let session_id = session.id.as_str();
-    let works = gwt_core::workspace_projection::load_workspace_work_items(project_state_root)
-        .map_err(|_| execution_binding_error("execution_continuation_work_unreadable"))?;
+    let works =
+        gwt_core::workspace_projection::load_shared_workspace_work_items(project_state_root)
+            .map_err(|_| execution_binding_error("execution_continuation_work_unreadable"))?;
     let projection = load_workspace_projection(project_state_root)
         .map_err(|_| execution_binding_error("execution_continuation_assignment_unreadable"))?;
     // Terminal membership survives Unassigned history and must never move to
@@ -2651,7 +2651,7 @@ pub fn observe_agent_runtime(
     // resident PM's own worktree is detached by design, so it is reported
     // branchlessly and the authority layer decides. The canonical-path shape
     // alone grants nothing — the Work mutation paths still require a live
-    // `pm.json` registration naming this Session and this worktree. Every
+    // `agents.json` registration naming this Session and this worktree. Every
     // other detached worktree keeps the rejection above.
     let branch = match read_git_branch(&git_toplevel) {
         Ok(branch) => Some(branch),
@@ -3006,11 +3006,8 @@ where
         }
     }
     if is_done {
-        if let Err(error) = crate::issue_monitor::record_work_done_tier_landing(&target) {
-            tracing::warn!(
-                ?error,
-                "Work done persisted; auto tier landing observation could not be saved"
-            );
+        if let Err(error) = crate::scheduler::record_work_done_landing(&target) {
+            tracing::warn!(?error, "Work done persisted; its result could not be saved");
         }
     }
     Ok(AgentWorkspaceUpdateReceipt {
@@ -3709,12 +3706,12 @@ fn resolve_authenticated_session_terminal_target(
 
     let principal_root =
         canonicalize_mutation_path(authenticated_project_root, "authenticated project")
-            .map_err(|_| relaunch_required_error())?;
+            .map_err(relaunch_required_because)?;
     let configured_project_root =
         strict_project_state_root(&session).map_err(classify_target_error)?;
     let project_state_root =
         canonicalize_mutation_path(&configured_project_root, "canonical repository")
-            .map_err(|_| relaunch_required_error())?;
+            .map_err(relaunch_required_because)?;
     if principal_root != project_state_root {
         return Err(AgentWorkspaceUpdateError::new(
             AgentWorkspaceUpdateErrorCode::ProvenanceMismatch,
@@ -3723,9 +3720,9 @@ fn resolve_authenticated_session_terminal_target(
     }
 
     let session_worktree = canonicalize_mutation_path(&session.worktree_path, "worktree")
-        .map_err(|_| relaunch_required_error())?;
+        .map_err(relaunch_required_because)?;
     let session_git_root =
-        git_toplevel(&session_worktree, "worktree").map_err(|_| relaunch_required_error())?;
+        git_toplevel(&session_worktree, "worktree").map_err(relaunch_required_because)?;
     if session_worktree != session_git_root {
         return Err(relaunch_required_error());
     }
@@ -3742,9 +3739,9 @@ fn resolve_authenticated_session_terminal_target(
         branch_authority,
         &session,
     )
-    .map_err(|_| relaunch_required_error())?;
+    .map_err(relaunch_required_because)?;
     validate_visible_project_state_root(&project_state_root, &declared_repo_hash, session_id)
-        .map_err(|_| relaunch_required_error())?;
+        .map_err(relaunch_required_because)?;
 
     // The resident PM observes no branch because its worktree has none. That
     // is a positive requirement, not a waiver: an observation carrying a
@@ -3886,6 +3883,14 @@ fn relaunch_required_error() -> AgentWorkspaceUpdateError {
         AgentWorkspaceUpdateErrorCode::RelaunchRequired,
         "workspace.update launch binding is missing or stale; relaunch the Session before retrying",
     )
+}
+
+/// The same refusal with what the check found, so an agent that only switched
+/// branches is not told to relaunch without knowing why.
+fn relaunch_required_because(reason: GwtError) -> AgentWorkspaceUpdateError {
+    let mut error = relaunch_required_error();
+    error.message = format!("{}: {reason}", error.message);
+    error
 }
 
 fn execution_binding_error(reason: &'static str) -> AgentWorkspaceUpdateError {
@@ -4965,6 +4970,10 @@ fn diagnose_native_session_work_mutation_target(
             let normalized = message.to_ascii_lowercase();
             let reason = if normalized.contains("invalid or unsafe session id") {
                 WorkspaceUpdateApplicabilityReason::InvalidSession
+            } else if normalized.contains("session branch mismatch") {
+                // Before the ledger check: a detached worktree's message also
+                // names the Session ledger, whose record is intact.
+                WorkspaceUpdateApplicabilityReason::BranchMismatch
             } else if normalized.contains("session ledger")
                 || normalized.contains("ledger id mismatch")
             {
@@ -4980,8 +4989,6 @@ fn diagnose_native_session_work_mutation_target(
                 || normalized.contains("project state")
             {
                 WorkspaceUpdateApplicabilityReason::RepositoryMismatch
-            } else if normalized.contains("session branch mismatch") {
-                WorkspaceUpdateApplicabilityReason::BranchMismatch
             } else if normalized.contains("workspace.ensure") || normalized.contains("work target")
             {
                 WorkspaceUpdateApplicabilityReason::WorkspaceEnsureRequired
@@ -5246,7 +5253,7 @@ fn attached_branch_for_mutation(
         mutation_error(format!(
             "Session branch mismatch for Session {}: {identity} {} has a detached HEAD but the Session ledger declares branch {branch_identity}. \
 A detached worktree carries Work authority only as this project's resident PM, and no PM registration names this Session and this worktree. \
-Recovery: relaunch the Session on branch {branch_identity}, or register the resident PM for this project so pm.json names them.",
+Recovery: relaunch the Session on branch {branch_identity}, or register the resident PM for this project so agents.json names them.",
             session.id,
             worktree.display()
         ))
@@ -5274,7 +5281,8 @@ fn validate_runtime_repo_and_branch(
         attached_branch_for_mutation(session, git_root, branch_identity, "runtime")?;
     if canonical_branch_identity(&observed_branch) != branch_identity {
         return Err(mutation_error(format!(
-            "Session branch mismatch for Session {}: ledger={}, runtime={observed_branch}",
+            "Session branch mismatch for Session {}: ledger={}, runtime={observed_branch}. \
+Check out {branch_identity} again to keep this Session, or relaunch it for {observed_branch}",
             session.id, session.branch
         )));
     }
@@ -7105,7 +7113,7 @@ mod tests {
     /// SPEC-3431 FR-032 / Issue #3477: the production shape of a resident PM.
     ///
     /// A project repository, the canonical PM worktree under the gwt projects
-    /// dir checked out at a *detached* HEAD, the project-state `pm.json`
+    /// dir checked out at a *detached* HEAD, the project-state `agents.json`
     /// registration naming that Session, and a canonical assignment to the
     /// PM's ownerless resident Work.
     struct ResidentPmFixture {
@@ -7312,7 +7320,7 @@ mod tests {
             };
             update("常駐 PM 運用", "起動直後の照合を完了");
 
-            // Crash resume: the pane is gone but `pm.json` still names this
+            // Crash resume: the pane is gone but `agents.json` still names this
             // Session, so the successor reloads the same ledger entry.
             let resumed = load_session_for_mutation(&fixture.session.id).expect("resume ledger");
             assert_eq!(resumed.id, fixture.session.id);
@@ -7340,7 +7348,7 @@ mod tests {
     /// breaks exactly one identity fact, and none of them may resolve a Work.
     #[test]
     fn detached_pm_authority_fails_closed_for_foreign_stale_and_ambiguous_identity() {
-        // Foreign Session: `pm.json` registers somebody else.
+        // Foreign Session: `agents.json` registers somebody else.
         with_resident_pm_fixture(|fixture| {
             write_pm_registration(
                 &fixture.project_state_root,
@@ -7376,7 +7384,7 @@ mod tests {
                 .expect_err("missing PM registration must fail closed");
         });
 
-        // Foreign project: another project's `pm.json` names this Session, but
+        // Foreign project: another project's `agents.json` names this Session, but
         // authority is only ever read from the Session's own project.
         with_resident_pm_fixture(|fixture| {
             let prefs_path =
@@ -7520,6 +7528,32 @@ mod tests {
             message.contains("PM registration"),
             "error must name the missing PM registration: {message}"
         );
+        let failure = diagnose_session_work_mutation_target(&pm_worktree, &session.id)
+            .expect_err("the diagnosis refuses it too");
+        assert_eq!(
+            failure.reason,
+            WorkspaceUpdateApplicabilityReason::BranchMismatch,
+            "the Session ledger itself is intact"
+        );
+    }
+
+    /// An agent that only switched branches can switch back. A bare "relaunch
+    /// the agent" hides that the branch is the reason.
+    #[test]
+    fn terminal_target_refusal_names_the_switched_branch() {
+        with_strict_target_fixture(|repo, session| {
+            let observation = observe_agent_runtime(repo).expect("runtime observation");
+            run_git(&["checkout", "-b", "work/switched-away"], repo);
+
+            let error =
+                resolve_authenticated_session_terminal_target(repo, &session.id, &observation)
+                    .expect_err("a switched branch is no longer the launched Work");
+
+            assert_eq!(error.code, AgentWorkspaceUpdateErrorCode::RelaunchRequired);
+            for branch in ["work/strict-target", "work/switched-away"] {
+                assert!(error.message.contains(branch), "{}", error.message);
+            }
+        });
     }
 
     fn bind_session_to_current_execution(
@@ -8228,6 +8262,7 @@ mod tests {
                 repo,
                 "build-spec",
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(binding.owner_number),
@@ -8899,6 +8934,63 @@ mod tests {
         );
     }
 
+    /// skill-system-and-hooks FR-234: the repository's bans need no record of
+    /// gwt, so a record that can't be read must not switch them off.
+    #[test]
+    fn an_unreadable_work_record_keeps_the_repository_bans() {
+        use crate::cli::hook::{workflow_policy, HookEvent, HookOutput};
+        with_split_root_exact_unbound_fixture(
+            |project_state_root, worktree, _nested, _sibling, session| {
+                let mut session = session.clone();
+                session.linked_issue_number = Some(3393);
+                save_session_fixture(&session);
+                seed_work_mutation_surfaces(project_state_root, worktree);
+                let work_id = gwt_core::workspace_projection::canonical_work_id(
+                    project_state_root,
+                    Some(&session.branch),
+                    Some(worktree),
+                )
+                .expect("canonical Work id");
+                seed_unique_mutation_target(project_state_root, worktree, &session, &work_id);
+                std::fs::create_dir_all(worktree.join(".codex")).unwrap();
+                std::fs::write(
+                    worktree.join(".codex/gwt-direct-bans.json"),
+                    r#"{"bans":["ENV","RESET","CLEAN","STASH"]}"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    gwt_core::paths::gwt_workspace_projection_path_for_repo_path(worktree),
+                    "{",
+                )
+                .unwrap();
+                let _session = gwt_core::test_support::ScopedEnvOverride::set(
+                    gwt_agent::GWT_SESSION_ID_ENV,
+                    &session.id,
+                );
+                let look = |command: &str| {
+                    let input = serde_json::json!({
+                        "turn_id": "t", "tool_name": "Bash", "tool_input": {"command": command}
+                    })
+                    .to_string();
+                    let event = HookEvent::read_from_str(&input).unwrap().unwrap();
+                    workflow_policy::evaluate_input(&event, &input, worktree)
+                };
+                for command in [
+                    "cat .env",
+                    "git reset --hard",
+                    "git clean -fd",
+                    "git stash drop",
+                ] {
+                    assert!(
+                        matches!(look(command), Ok(HookOutput::PreToolUsePermission { .. })),
+                        "{command}"
+                    );
+                }
+                assert_eq!(look("git status").unwrap(), HookOutput::Silent);
+            },
+        );
+    }
+
     /// Issue #5078 (AC-1): the binding `execution.continue` validates for a
     /// Blocked generation must also be the one the Host workspace bridge
     /// accepts, or the identity gate can never lift and the verification the
@@ -9061,18 +9153,16 @@ mod tests {
                 })),
                 ..blocked.clone()
             };
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(repo);
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(repo);
             let set_monitor_launch_row = |present| {
-                let mut prefs = crate::IssueMonitorPrefs::default();
+                let mut prefs = crate::SchedulerPrefs::default();
                 if present {
-                    prefs
-                        .launched_issues
-                        .push(crate::IssueMonitorLaunchedIssue {
-                            issue_number: binding.owner_number,
-                            window_id: "tab-1::identity-gate".to_string(),
-                        });
+                    prefs.launched_issues.push(crate::SchedulerLaunchedIssue {
+                        issue_number: binding.owner_number,
+                        window_id: "tab-1::identity-gate".to_string(),
+                    });
                 }
-                crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save Monitor rows");
+                crate::save_scheduler_prefs(&prefs_path, &prefs).expect("save Monitor rows");
             };
             for present in [false, true] {
                 set_monitor_launch_row(present);
@@ -9220,24 +9310,23 @@ mod tests {
                 );
             }
 
-            let observations =
-                crate::issue_monitor_worker::read_execution_observations(repo, &[2359]);
+            let observations = crate::scheduler_worker::read_execution_observations(repo, &[2359]);
             assert_eq!(
                 serde_json::to_value(observations[&2359].settlement).unwrap(),
                 serde_json::json!("recovery_exhausted"),
             );
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::IssueMonitorPrefs {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs {
                     enabled: true,
-                    launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                    launched_issues: vec![crate::SchedulerLaunchedIssue {
                         issue_number: 2359,
                         window_id: "tab-1::exhausted".to_string(),
                     }],
-                    ..crate::IssueMonitorPrefs::default()
+                    ..crate::SchedulerPrefs::default()
                 },
             );
-            monitor.record_window_snapshot(crate::IssueMonitorWindowSnapshot {
+            monitor.record_window_snapshot(crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab-1".to_string(),
                 observed_at: "2027-01-01T00:00:00Z".to_string(),
                 windows: Vec::new(),
@@ -11738,6 +11827,7 @@ mod tests {
                         repo,
                         "build-spec",
                         &gwt_core::skill_state::SkillState {
+                            conversation_id: None,
                             start_evidence: None,
                             active: true,
                             owner_spec: Some(terminal_binding.owner_number),
@@ -11817,6 +11907,7 @@ mod tests {
                 repo,
                 "build-spec",
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(binding.owner_number),
@@ -11897,6 +11988,7 @@ mod tests {
                         repo,
                         "build-spec",
                         &gwt_core::skill_state::SkillState {
+                            conversation_id: None,
                             start_evidence: None,
                             active: true,
                             owner_spec: Some(if case == "owner-mismatch" {
@@ -12249,13 +12341,6 @@ mod tests {
         with_strict_target_fixture(|repo, session| {
             let (session, binding) = bind_session_to_current_execution(repo, session);
             seed_unique_mutation_target(repo, repo, &session, "work-authenticated-terminal");
-            let mut prefs = crate::IssueMonitorPrefs {
-                launch_auto: true,
-                ..Default::default()
-            };
-            prefs.record_tier_launch(2359, 1);
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(repo);
-            crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
 
             apply_bound_authenticated_workspace_update(
                 repo,
@@ -12282,13 +12367,6 @@ mod tests {
                 .expect("Host terminal update must create a settlement obligation");
             assert!(record.obligation_open);
             assert_eq!(record.session_id, session.id);
-            assert_eq!(
-                crate::load_issue_monitor_prefs(&prefs_path)
-                    .unwrap()
-                    .issue_tiers[&2359]
-                    .landing_tier,
-                Some(1)
-            );
         });
     }
 

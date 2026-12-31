@@ -17,8 +17,11 @@ test('Project readiness works on HTTP origins without randomUUID', () => {
     if (descriptor) Object.defineProperty(crypto, 'randomUUID', descriptor); else delete crypto.randomUUID;
   }
 });
-import { createProjectExecutionPolicyModel, createProjectViewReadiness, mountProjectExecutionStatus } from '../project-execution-policy-model.js';
+import { createProjectExecutionPolicyModel, createProjectViewReadiness, projectExecutionStatus } from '../project-execution-policy-model.js';
+import { createProjectAutonomyControl } from '../project-autonomy.js';
 const key = '0123456789abcdef';
+const mountStatus = (host, model, options) => host.appendChild(createProjectAutonomyControl({
+  document: host.ownerDocument, send() {}, execution: projectExecutionStatus(model, options) }).element);
 const status = (overrides = {}) => ({ project_key: key, generation: 2, revision: 4, choice: 'continue',
   effective_state: 'running', start_reason: 'user_continue', observed_at: '2026-11-03T10:00:00Z', view_set_revision: 6, degraded: false, ...overrides });
 test('policy snapshots reject foreign projects and stale generation or revision', () => {
@@ -40,18 +43,28 @@ test('shared projection shows missing observations as unknown and preserves save
   const { document } = parseHTML('<html><body><div id="hub"></div><div id="pm"></div></body></html>');
   const policy = createProjectExecutionPolicyModel(key);
   const hub = document.getElementById('hub'), pm = document.getElementById('pm');
-  mountProjectExecutionStatus(hub, policy.model, { projectTitle: 'Alpha' });
-  mountProjectExecutionStatus(pm, policy.model, { projectTitle: 'Alpha' });
+  mountStatus(hub, policy.model, { projectTitle: 'Alpha' });
+  mountStatus(pm, policy.model, { projectTitle: 'Alpha' });
   assert.match(hub.textContent, /unknown/i);
   policy.applyStatus(status());
   assert.equal(hub.textContent, pm.textContent);
-  assert.match(hub.textContent, /Alpha.*Running.*Continue.*user continue.*2026-11-03/i);
+  // Issue #8515: a readable reason and time, never the internal value or ISO text.
+  assert.match(hub.textContent, /Alpha: Running · Continued by you · Checked .*ago \(/i);
+  assert.doesNotMatch(hub.textContent, /user_continue|user continue|2026-11-03T/);
+  assert.equal(hub.querySelector('[data-project-execution-status]').title, '2026-11-03T10:00:00Z');
   policy.connectionLost();
-  assert.match(hub.textContent, /unknown.*last known.*Running/i);
-  assert.match(hub.textContent, /Continue/);
-  policy.applyStatus(status({ effective_state: 'unknown', degraded: true, start_reason: 'observation_unavailable', view_set_revision: 0 }));
-  assert.match(hub.textContent, /Unknown.*Last known: Running/);
-  assert.match(hub.textContent, /Continue/);
+  const line = hub.querySelector('[data-project-execution-status]');
+  assert.match(line.textContent, /Unknown.*Last known: Running.*ago .*\d{2}:\d{2}/);
+  assert.doesNotMatch(line.textContent, /2026-11-03T/);
+  assert.equal(line.title, status().observed_at);
+  assert.equal(line.textContent.match(/ago \(/g)?.length, 1);
+  assert.match(hub.textContent, /continue/i);
+  policy.applyStatus(status({ effective_state: 'unknown', degraded: true, start_reason: 'observation_unavailable',
+    observed_at: '2026-11-03T10:05:00Z', view_set_revision: 0 }));
+  assert.match(line.textContent, /Unknown.*Last known: Running.*ago .*Checked .*ago /);
+  assert.doesNotMatch(line.textContent, /2026-11-03T|observation_unavailable/);
+  assert.equal(line.title, 'Last known: 2026-11-03T10:00:00Z\nObserved: 2026-11-03T10:05:00Z');
+  assert.match(hub.textContent, /continue/i);
 });
 test('actual view readiness waits for visible render and binds the received challenge once', () => {
   const sent = [], document = { visibilityState: 'hidden' };
@@ -90,4 +103,17 @@ test('a fresh connection accepts a restarted backend incarnation without losing 
   policy.applyStatus(status({ generation: 8, revision: 9 }));
   assert.equal(policy.model.read().snapshot.generation, 1);
   assert.equal(policy.model.read().disconnected, false);
+});
+
+test('project status explains stale observations until a healthy snapshot arrives', () => {
+  const { document } = parseHTML('<html><body></body></html>');
+  const policy = createProjectExecutionPolicyModel(key);
+  mountStatus(document.body, policy.model);
+  policy.applyStatus(status());
+  policy.connectionLost();
+  assert.match(document.body.textContent, /Connection lost.*out of date.*Reload/);
+  policy.applyStatus(status({ effective_state: 'unknown', degraded: true, start_reason: 'runtime_status_unavailable' }));
+  assert.match(document.body.textContent, /could not be verified.*out of date.*Reload/);
+  policy.applyStatus(status({ revision: 5 }));
+  assert.doesNotMatch(document.body.textContent, /Reload/);
 });

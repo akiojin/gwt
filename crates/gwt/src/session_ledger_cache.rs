@@ -34,7 +34,7 @@ impl SessionLedgerCache {
 }
 
 #[cfg(not(test))]
-fn schedule_retention(sessions_dir: &Path) {
+pub(crate) fn schedule_retention(sessions_dir: &Path) {
     static LAST_SWEEPS: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
     let mut sweeps = LAST_SWEEPS
         .get_or_init(Mutex::default)

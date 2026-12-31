@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -158,6 +159,14 @@ pub struct PersistedWindowState {
     /// `None` is a session with no Issue behind it, which stays a bare terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_issue_number: Option<u64>,
+    /// gwt ended this agent's process because the seat had no work. The window
+    /// stays `Stopped` until Restart, without asking for the person's attention.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
+    /// The agent waits for the end of a usage limit, or for the account that
+    /// takes its work over. Kept, because gwt can end before that comes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_limit: bool,
     /// SPEC-3885 T-020: wire-only moment this window's agent runtime started,
     /// in milliseconds since the Unix epoch. The Issue row's elapsed time reads
     /// it so a frontend reload does not restart the clock from the last state
@@ -169,7 +178,7 @@ pub struct PersistedWindowState {
     /// SPEC-3431 FR-020: wire-only marker for the project's resident PM
     /// window, recomputed per broadcast from the durable PM registration. It
     /// is never deserialized from disk — a stored flag would drift from
-    /// `pm.json` — matching the `agent_color` wire-only convention above.
+    /// `agents.json` — matching the `agent_color` wire-only convention above.
     #[serde(default, skip_deserializing)]
     pub is_pm: bool,
     /// The current PM runtime's operation-derived title activity; never restored.
@@ -216,6 +225,17 @@ pub struct RecentProjectEntry {
     pub path: PathBuf,
     pub title: String,
     pub kind: ProjectKind,
+    /// The address (`/p/<key>`) this project had when its folder was last
+    /// read. It names the project while the folder is not there to ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    /// When it was opened last. Absent on entries from before gwt kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<String>,
+    /// A person took it off the list of closed projects. The entry stays: it
+    /// is how gwt knows that the project's records are still somebody's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off_list: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +244,10 @@ pub struct PersistedSessionTabState {
     pub title: String,
     pub project_root: PathBuf,
     pub kind: ProjectKind,
+    /// The folder's layout has to change before anything starts in it. Kept,
+    /// so that a restart does not start without asking (SPEC-1934 FR-057).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub migration_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +364,8 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 session_id: None,
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
+                at_limit: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -362,6 +388,8 @@ pub fn default_workspace_state() -> PersistedWindowRegistry {
                 session_id: None,
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
+                at_limit: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -392,6 +420,27 @@ pub fn pause_process_windows_for_restore(state: &mut PersistedWindowRegistry) {
     }
 }
 
+/// `Interrupted` is also what a live agent shows after its turn was cut short.
+/// Only its Session says that the process itself had ended by then.
+fn windows_that_ended_mid_turn(
+    state: &PersistedWindowRegistry,
+    sessions_dir: &Path,
+) -> std::collections::HashSet<String> {
+    state
+        .windows
+        .iter()
+        .filter(|window| {
+            window.preset.is_agent_terminal()
+                && window.status == WindowState::Interrupted
+                && window.session_id.as_deref().is_some_and(|id| {
+                    gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml")))
+                        .is_ok_and(|session| session.ended_mid_turn())
+                })
+        })
+        .map(|window| window.id.clone())
+        .collect()
+}
+
 pub const OWNER_OPERATION_PANE_PREFIX: &str = "project-pane";
 
 pub(crate) fn is_owner_operation_pane_id(id: &str) -> bool {
@@ -402,30 +451,42 @@ pub(crate) fn is_owner_operation_pane_id(id: &str) -> bool {
         })
 }
 
-fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
-    state
-        .windows
-        .retain(|window| {
-            if window.preset == WindowPreset::Shell
-                && window.status == WindowState::Stopped
-                && window.session_id.is_none()
-                && window.agent_id.is_none()
-                && is_owner_operation_pane_id(&window.id)
-            {
-                // Older owners retained their launch-scoped Shell rows after exit.
-                false
-            } else if window.preset.is_removed_legacy() {
-                tracing::info!(id = %window.id, preset = ?window.preset, "Dropping retired legacy surface during workspace restore");
-                false
-            } else {
-                true
-            }
-        });
+/// Saved windows that a load leaves out. Many readers load the file, so only a
+/// restore tells about them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LeftOutWindows {
+    retired: usize,
+    repeated: usize,
+}
+
+fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) -> LeftOutWindows {
+    let mut retired = 0;
+    for window in &mut state.windows {
+        // Saved by an earlier version.
+        window
+            .purpose_title
+            .take_if(|title| crate::window_registry::names_no_work(title));
+    }
+    state.windows.retain(|window| {
+        if window.preset == WindowPreset::Shell
+            && window.status == WindowState::Stopped
+            && window.session_id.is_none()
+            && window.agent_id.is_none()
+            && is_owner_operation_pane_id(&window.id)
+        {
+            // Older owners retained their launch-scoped Shell rows after exit.
+            false
+        } else if window.preset.is_removed_legacy() {
+            retired += 1;
+            false
+        } else {
+            true
+        }
+    });
     for window in &mut state.windows {
         let canonical = window.preset.canonical_surface_preset();
         if window.preset != canonical {
-            // Keep the window identity: IssuePreview placements reference it,
-            // and distinct Issues views remain valid for split panes.
+            // Keep the window identity: IssuePreview placements reference it.
             window.preset = canonical;
             window.title = canonical.title().to_string();
         }
@@ -469,6 +530,66 @@ fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
             }
         }
     }
+    LeftOutWindows {
+        retired,
+        repeated: drop_repeated_surfaces(state),
+    }
+}
+
+/// The project shows one surface at a time, so a second window of the same
+/// screen is never seen, yet every page load reads it again. The one looked at
+/// last stays, and what the others held moves to it.
+fn drop_repeated_surfaces(state: &mut PersistedWindowRegistry) -> usize {
+    let mut kept: Vec<(WindowPreset, Option<WindowSurfaceOwner>, String, u32)> = Vec::new();
+    for window in &state.windows {
+        if !window.preset.is_singleton_surface() {
+            continue;
+        }
+        match kept
+            .iter_mut()
+            .find(|(preset, owner, ..)| *preset == window.preset && *owner == window.surface_owner)
+        {
+            Some((.., id, z_index)) if window.z_index > *z_index => {
+                (*id, *z_index) = (window.id.clone(), window.z_index);
+            }
+            Some(_) => {}
+            None => kept.push((
+                window.preset,
+                window.surface_owner,
+                window.id.clone(),
+                window.z_index,
+            )),
+        }
+    }
+    let moved: HashMap<String, String> = state
+        .windows
+        .iter()
+        .filter_map(|window| {
+            let (.., id, _) = kept.iter().find(|(preset, owner, ..)| {
+                *preset == window.preset && *owner == window.surface_owner
+            })?;
+            (*id != window.id).then(|| (window.id.clone(), id.clone()))
+        })
+        .collect();
+    if moved.is_empty() {
+        return 0;
+    }
+    state
+        .windows
+        .retain(|window| !moved.contains_key(&window.id));
+    for window in &mut state.windows {
+        if let WindowPlacement::IssuePreview {
+            issue_window_id: host,
+            ..
+        }
+        | WindowPlacement::AgentKanban { board_id: host, .. } = &mut window.placement
+        {
+            if let Some(id) = moved.get(host) {
+                *host = id.clone();
+            }
+        }
+    }
+    moved.len()
 }
 
 fn default_persist_window() -> bool {
@@ -498,32 +619,251 @@ pub fn load_session_state(path: &Path) -> std::io::Result<PersistedSessionState>
     serde_json::from_str(&content).map_err(Into::into)
 }
 
+/// A recent project's place as a person writes it, beside the real one.
+const HOME_PLACE: &str = "home_path";
+
+/// The `~/…` that the file at `path` holds for each recent project. A file that
+/// cannot be read holds none: this only helps to find a project again.
+fn saved_home_places(path: &Path) -> HashMap<PathBuf, String> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Saved {
+        recent_projects: Vec<Place>,
+    }
+    #[derive(Deserialize)]
+    struct Place {
+        path: PathBuf,
+        #[serde(default)]
+        home_path: Option<String>,
+    }
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<Saved>(&content).ok())
+        .unwrap_or_default()
+        .recent_projects
+        .into_iter()
+        .filter_map(|place| Some((place.path, place.home_path?)))
+        .collect()
+}
+
+/// project-data-directory FR-033: a project whose folder is gone from its real
+/// place, and is found under the `~/…` it was saved with, is there now. The
+/// link in the person's folder leads to another disk since then. Only the same
+/// repository counts, so another project that took the name is left alone.
+/// Whether a project was followed.
+fn follow_moved_projects(
+    state: &mut PersistedSessionState,
+    home_places: impl FnOnce() -> HashMap<PathBuf, String>,
+) -> bool {
+    let is_gone = |path: &Path| matches!(path.try_exists(), Ok(false));
+    let gone: Vec<_> = state
+        .recent_projects
+        .iter_mut()
+        .filter(|entry| is_gone(&entry.path))
+        .collect();
+    if gone.is_empty() {
+        return false;
+    }
+    let home_places = home_places();
+    let holds = |place: &Path, key: &str| {
+        place.is_dir() && gwt_core::paths::project_scope_hash(place).as_str() == key
+    };
+    let mut moved = Vec::new();
+    for entry in gone {
+        let (Some(key), Some(shown)) = (entry.project_key.clone(), home_places.get(&entry.path))
+        else {
+            continue;
+        };
+        let place = crate::home_path::read(shown);
+        if holds(&place, &key) {
+            moved.push((
+                std::mem::replace(&mut entry.path, place.clone()),
+                place,
+                key,
+            ));
+        }
+    }
+    // An open project goes with its folder. One that was open at a worktree
+    // stays there only while Git still knows the worktree at its new place.
+    for tab in &mut state.tabs {
+        let followed = moved
+            .iter()
+            .filter_map(|(from, to, key)| {
+                Some((tab.project_root.strip_prefix(from).ok()?, to, key))
+            })
+            .min_by_key(|(rest, ..)| rest.components().count());
+        if let Some((rest, to, key)) = followed {
+            let place = to.join(rest);
+            let root = if holds(&place, key) { &place } else { to };
+            // Without what `join` may leave behind an empty rest.
+            tab.project_root = root.components().collect();
+        }
+    }
+    !moved.is_empty()
+}
+
 pub fn save_session_state(path: &Path, state: &PersistedSessionState) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         gwt_core::paths::ensure_dir(parent)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
     }
-    let content = serde_json::to_string_pretty(state)?;
-    atomic_write(path, content.as_bytes())
+    let mut saved = serde_json::to_value(state)?;
+    let mut before = None;
+    for (entry, item) in state.recent_projects.iter().zip(
+        saved["recent_projects"]
+            .as_array_mut()
+            .into_iter()
+            .flatten(),
+    ) {
+        // A link that leads elsewhere now no longer names the old place. What
+        // named it before is how the project is found again.
+        let shown = Some(crate::home_path::shown(&entry.path))
+            .filter(|shown| shown.starts_with('~'))
+            .or_else(|| {
+                before
+                    .get_or_insert_with(|| saved_home_places(path))
+                    .get(&entry.path)
+                    .cloned()
+            });
+        if let Some(shown) = shown {
+            item[HOME_PLACE] = shown.into();
+        }
+    }
+    atomic_write(path, serde_json::to_string_pretty(&saved)?.as_bytes())
+}
+
+/// Load the saved tabs for startup. One file that cannot be read must not keep
+/// gwt from starting: it is set aside and gwt starts without saved tabs.
+pub fn load_startup_session_state(path: &Path) -> std::io::Result<PersistedSessionState> {
+    let mut state = load_or_set_aside(path, load_session_state, default_session_state)?;
+    if follow_moved_projects(&mut state, || saved_home_places(path)) {
+        // Hooks and the daemon read the file themselves. The next save writes
+        // the same, so one that fails now is not lost.
+        if let Err(error) = save_session_state(path, &state) {
+            tracing::warn!(%error, "the new places of moved projects are not saved yet");
+        }
+    }
+    Ok(state)
+}
+
+/// Tries for a file that could not be opened or read, 100 ms apart.
+const PASSING_READ_ERROR_RETRIES: u32 = 10;
+
+/// Load `path`, or move a file whose content cannot be read next to itself and
+/// go on with `fallback`. The next save then cannot overwrite the only copy,
+/// so a file that cannot be moved stays an error.
+///
+/// Only the content says that a file is broken. Any other error (no free
+/// descriptor, a scanner holding the file) can pass, and would cost a project
+/// its windows for a file that is fine, so it is tried again first.
+fn load_or_set_aside<T>(
+    path: &Path,
+    load: impl Fn(&Path) -> std::io::Result<T>,
+    fallback: impl FnOnce() -> T,
+) -> std::io::Result<T> {
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+
+    let mut retries = PASSING_READ_ERROR_RETRIES;
+    let error = loop {
+        match load(path) {
+            Ok(state) => return Ok(state),
+            Err(error) if retries == 0 || matches!(error.kind(), InvalidData | UnexpectedEof) => {
+                break error
+            }
+            Err(_) => retries -= 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".unreadable-{}", uuid::Uuid::new_v4().simple()));
+    let set_aside = path.with_file_name(name);
+    std::fs::rename(path, &set_aside).map_err(|rename| {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "{} cannot be read ({error}) and could not be set aside: {rename}",
+                path.display()
+            ),
+        )
+    })?;
+    tracing::error!(
+        path = %path.display(),
+        set_aside = %set_aside.display(),
+        %error,
+        "saved state could not be read; it was set aside and gwt goes on without it"
+    );
+    Ok(fallback())
+}
+
+/// A seat whose every account is at its limit has no process, and goes on with
+/// this very work once one has room again.
+pub fn waits_at_a_limit(worktree: &Path, session_id: &str) -> bool {
+    load_workspace_state(&workspace_state_path(worktree)).is_ok_and(|saved| {
+        let mut rows = saved.windows.iter();
+        rows.any(|row| row.at_limit && row.session_id.as_deref() == Some(session_id))
+    })
 }
 
 pub fn load_workspace_state(path: &Path) -> std::io::Result<PersistedWindowRegistry> {
+    read_workspace_state(path).map(|(workspace, _)| workspace)
+}
+
+fn read_workspace_state(path: &Path) -> std::io::Result<(PersistedWindowRegistry, LeftOutWindows)> {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(empty_workspace_state());
+            return Ok((empty_workspace_state(), LeftOutWindows::default()));
         }
         Err(error) => return Err(error),
     };
     let mut workspace: PersistedWindowRegistry = serde_json::from_str(&content)?;
-    normalize_loaded_workspace_state(&mut workspace);
-    Ok(workspace)
+    let left_out = normalize_loaded_workspace_state(&mut workspace);
+    Ok((workspace, left_out))
+}
+
+/// The Sessions of all saved windows, those of a retired screen included.
+///
+/// This is for readers of every project store: it neither restores the windows
+/// nor reports what a restore would drop.
+pub fn saved_window_session_ids(path: &Path) -> std::io::Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Saved {
+        windows: Vec<SavedWindow>,
+    }
+    #[derive(Deserialize)]
+    struct SavedWindow {
+        #[serde(default)]
+        session_id: Option<String>,
+    }
+    let content = match std::fs::read(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let saved: Saved = serde_json::from_slice(&content)?;
+    Ok(saved
+        .windows
+        .into_iter()
+        .filter_map(|window| window.session_id)
+        .collect())
 }
 
 pub fn load_restored_workspace_state(
     project_root: &Path,
 ) -> std::io::Result<PersistedWindowRegistry> {
-    let mut workspace = load_workspace_state(&workspace_state_path(project_root))?;
+    let (mut workspace, left_out) = load_or_set_aside(
+        &workspace_state_path(project_root),
+        read_workspace_state,
+        || (empty_workspace_state(), LeftOutWindows::default()),
+    )?;
+    if left_out != LeftOutWindows::default() {
+        tracing::info!(
+            project_root = %project_root.display(),
+            retired = left_out.retired,
+            repeated = left_out.repeated,
+            "restored without the windows of retired and repeated screens"
+        );
+    }
     let names = workspace
         .windows
         .iter()
@@ -532,12 +872,26 @@ pub fn load_restored_workspace_state(
         .collect();
     // Reserve legacy identities before a restored window can be closed or renamed
     // by any runtime action, including actions before the first naming tick.
-    crate::agent_names::remember(
+    // The naming tick seeds them again, so a history that cannot be written
+    // now is no reason to keep the project closed.
+    if let Err(error) = crate::agent_names::remember(
         &gwt_core::paths::gwt_project_dir_for_repo_path(project_root).join("agent-names.jsonl"),
         &names,
-    )
-    .map_err(std::io::Error::other)?;
+    ) {
+        tracing::warn!(
+            project_root = %project_root.display(),
+            %error,
+            "restored agent names could not be reserved"
+        );
+    }
+    let ended_mid_turn =
+        windows_that_ended_mid_turn(&workspace, &gwt_core::paths::gwt_sessions_dir());
     pause_process_windows_for_restore(&mut workspace);
+    for window in &mut workspace.windows {
+        if ended_mid_turn.contains(&window.id) {
+            window.status = WindowState::Interrupted;
+        }
+    }
     Ok(workspace)
 }
 
@@ -657,6 +1011,7 @@ pub fn migrate_legacy_workspace_state(
                         title: tab.title.clone(),
                         project_root: tab.project_root.clone(),
                         kind: tab.kind,
+                        migration_pending: false,
                     })
                     .collect(),
                 legacy_active_tab_id: legacy.active_tab_id,
@@ -678,12 +1033,16 @@ pub fn migrate_legacy_workspace_state(
                     title: title.clone(),
                     project_root: fallback_project_root.to_path_buf(),
                     kind: fallback_kind,
+                    migration_pending: false,
                 }],
                 legacy_active_tab_id: Some("project-1".to_string()),
                 recent_projects: vec![RecentProjectEntry {
                     path: fallback_project_root.to_path_buf(),
                     title,
                     kind: fallback_kind,
+                    project_key: None,
+                    opened_at: None,
+                    off_list: false,
                 }],
             },
             vec![(fallback_project_root.to_path_buf(), workspace)],
@@ -699,9 +1058,25 @@ pub fn migrate_legacy_workspace_state(
         save_workspace_state(&path, &workspace)?;
     }
 
-    save_session_state(session_path, &session_state)?;
-    std::fs::remove_file(legacy_path)?;
-    Ok(())
+    // The old file stays, so an older gwt still finds the state it knows
+    // (SPEC project-data-directory FR-027). It is not read again: a saved
+    // session state ends this migration above.
+    save_session_state(session_path, &session_state)
+}
+
+/// What a project is called from one of its worktrees: `notes` for
+/// `notes/develop` beside `notes/notes.git`, and the folder's own name for a
+/// plain clone. It looks at a few names and starts no git.
+pub fn project_title_from_worktree(path: &Path) -> String {
+    let home = path.ancestors().skip(1).take(3).find(|folder| {
+        folder.file_name().is_some_and(|name| {
+            let mut bare = name.to_os_string();
+            bare.push(".git");
+            let bare = folder.join(bare);
+            bare.join("HEAD").is_file() && bare.join("objects").is_dir()
+        })
+    });
+    project_title_from_path(home.unwrap_or(path))
 }
 
 pub fn project_title_from_path(path: &Path) -> String {
@@ -720,6 +1095,18 @@ mod tests {
 
     fn scoped_home(path: &std::path::Path) -> ScopedGwtHome {
         ScopedGwtHome::set(path)
+    }
+
+    #[test]
+    fn a_worktree_is_called_like_its_project() {
+        let temp = tempdir().unwrap();
+        let home = temp.path().join("notes");
+        std::fs::create_dir_all(home.join("notes.git/objects")).unwrap();
+        std::fs::write(home.join("notes.git/HEAD"), "ref: refs/heads/main").unwrap();
+        let title = |path: &str| project_title_from_worktree(&temp.path().join(path));
+        assert_eq!(title("notes/develop"), "notes");
+        assert_eq!(title("notes/work/issue-2"), "notes");
+        assert_eq!(title("clone"), "clone");
     }
 
     #[test]
@@ -806,6 +1193,7 @@ mod tests {
             title: id.to_string(),
             project_root: PathBuf::from(project_root),
             kind: ProjectKind::Git,
+            migration_pending: false,
         }
     }
 
@@ -886,6 +1274,131 @@ mod tests {
         assert_eq!(loaded, default_session_state());
     }
 
+    /// project-data-directory FR-033: `~/Workspace` leads to another disk since
+    /// gwt was closed, and the projects went there with it.
+    #[test]
+    fn a_project_is_followed_to_where_its_place_in_the_home_folder_leads_now() {
+        use std::fs;
+
+        use gwt_core::test_support::link_folder;
+
+        let temp = tempdir().unwrap();
+        let place = dunce::canonicalize(temp.path()).unwrap();
+        let home = place.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(&home);
+        let git = |folder: &Path, args: &[&str]| {
+            let git = gwt_core::process::hidden_command("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(folder)
+                .output()
+                .unwrap();
+            assert!(git.status.success(), "{git:?}");
+        };
+        let repository = |folder: &Path, name: &str| {
+            fs::create_dir_all(folder).unwrap();
+            git(folder, &["init", "-q"]);
+            let origin = format!("https://github.com/example/{name}.git");
+            git(folder, &["remote", "add", "origin", &origin]);
+        };
+        let (old, new) = (place.join("old/Workspace"), place.join("new/Workspace"));
+        for name in ["shop", "blog"] {
+            repository(&old.join(name), name);
+        }
+        // The layout gwt makes: a bare repository, and worktrees beside it.
+        // `docs` was open at its worktree.
+        let docs = old.join("docs");
+        repository(&docs.join("docs.git"), "docs");
+        git(
+            &docs.join("docs.git"),
+            &["commit", "-q", "--allow-empty", "-m", "x"],
+        );
+        git(
+            &docs.join("docs.git"),
+            &["worktree", "add", "-q", "../main-tree"],
+        );
+        fs::rename(docs.join("docs.git/.git"), docs.join("bare")).unwrap();
+        fs::remove_dir_all(docs.join("docs.git")).unwrap();
+        fs::rename(docs.join("bare"), docs.join("docs.git")).unwrap();
+        git(&docs.join("docs.git"), &["config", "core.bare", "true"]);
+        git(
+            &docs.join("docs.git"),
+            &["worktree", "repair", "../main-tree"],
+        );
+
+        let link = home.join("Workspace");
+        link_folder(&old, &link);
+        let entry = |name: &str| RecentProjectEntry {
+            path: old.join(name),
+            title: name.to_owned(),
+            kind: ProjectKind::Git,
+            project_key: Some(gwt_core::paths::project_scope_hash(&old.join(name)).to_string()),
+            opened_at: None,
+            off_list: false,
+        };
+        let tab = |root: PathBuf| PersistedSessionTabState {
+            id: root.display().to_string(),
+            title: "a project".to_owned(),
+            project_root: root,
+            kind: ProjectKind::Git,
+            migration_pending: false,
+        };
+        let state = PersistedSessionState {
+            tabs: vec![tab(old.join("shop")), tab(docs.join("main-tree"))],
+            legacy_active_tab_id: None,
+            recent_projects: vec![entry("shop"), entry("blog"), entry("docs")],
+        };
+        let path = place.join("session.json");
+        save_session_state(&path, &state).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("\"~/Workspace/shop\""), "{written}");
+        assert_eq!(load_startup_session_state(&path).unwrap(), state);
+
+        // Two moved along; another project took the name of the third.
+        fs::create_dir_all(&new).unwrap();
+        for name in ["shop", "docs"] {
+            fs::rename(old.join(name), new.join(name)).unwrap();
+        }
+        fs::remove_dir_all(old.join("blog")).unwrap();
+        repository(&new.join("blog"), "another-blog");
+        #[cfg(windows)]
+        fs::remove_dir(&link).unwrap();
+        #[cfg(not(windows))]
+        fs::remove_file(&link).unwrap();
+        // gwt was still open, and saved once more while no link named the old
+        // place: the names it had then have to stay.
+        let named = saved_home_places(&path);
+        crate::home_path::forget_names();
+        save_session_state(&path, &state).unwrap();
+        assert_eq!(saved_home_places(&path), named);
+        link_folder(&new, &link);
+        crate::home_path::forget_names();
+
+        assert_eq!(
+            load_session_state(&path).unwrap(),
+            state,
+            "only a start looks"
+        );
+        let found = load_startup_session_state(&path).unwrap();
+        let recent: Vec<_> = found
+            .recent_projects
+            .iter()
+            .map(|entry| &entry.path)
+            .collect();
+        assert_eq!(
+            recent,
+            [&new.join("shop"), &old.join("blog"), &new.join("docs")]
+        );
+        let open: Vec<_> = found.tabs.iter().map(|tab| &tab.project_root).collect();
+        assert_eq!(
+            open,
+            [&new.join("shop"), &new.join("docs")],
+            "Git lost the worktree, so its project opens"
+        );
+        assert_eq!(load_session_state(&path).unwrap(), found, "and it is saved");
+    }
+
     #[test]
     fn save_and_load_session_state_round_trip() {
         let dir = tempdir().expect("tempdir");
@@ -898,11 +1411,17 @@ mod tests {
                     path: project_root.clone(),
                     title: "demo".to_string(),
                     kind: ProjectKind::Git,
+                    project_key: None,
+                    opened_at: None,
+                    off_list: false,
                 },
                 RecentProjectEntry {
                     path: dir.path().join("notes"),
                     title: "notes".to_string(),
                     kind: ProjectKind::NonRepo,
+                    project_key: None,
+                    opened_at: None,
+                    off_list: false,
                 },
             ],
             tabs: vec![
@@ -911,12 +1430,14 @@ mod tests {
                     title: "demo".to_string(),
                     project_root,
                     kind: ProjectKind::Git,
+                    migration_pending: false,
                 },
                 PersistedSessionTabState {
                     id: "project-2".to_string(),
                     title: "notes".to_string(),
                     project_root: dir.path().join("notes"),
                     kind: ProjectKind::NonRepo,
+                    migration_pending: false,
                 },
             ],
         };
@@ -1012,6 +1533,8 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -1034,6 +1557,8 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -1390,7 +1915,7 @@ mod tests {
         for preset in [
             WindowPreset::Settings,
             WindowPreset::Issue,
-            WindowPreset::IssueMonitor,
+            WindowPreset::Scheduler,
             WindowPreset::Spec,
             WindowPreset::Work,
             WindowPreset::Branches,
@@ -1420,41 +1945,82 @@ mod tests {
         save_workspace_state(&path, &state).expect("save legacy workspace");
 
         let loaded = load_workspace_state(&path).expect("restore legacy workspace");
-        assert_eq!(
-            loaded.windows.len(),
-            8,
-            "distinct Issue and Settings views are preserved"
-        );
-        for (index, id) in [
-            "settings",
-            "issue",
-            "issue-monitor",
-            "spec",
-            "work",
-            "branches",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert_eq!(loaded.windows[index].id, id);
-            let preset = if id == "settings" {
-                WindowPreset::Settings
-            } else {
-                WindowPreset::Issue
-            };
-            assert_eq!(loaded.windows[index].preset, preset);
-            assert_eq!(loaded.windows[index].title, preset.title());
+        // The project shows one Issues screen: the legacy hosts become one.
+        let ids: Vec<_> = loaded.windows.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ids, ["settings", "issue", "agent-1", "agent-2"]);
+        assert_eq!(loaded.windows[0].preset, WindowPreset::Settings);
+        assert_eq!(loaded.windows[1].preset, WindowPreset::Issue);
+        assert_eq!(loaded.windows[1].title, WindowPreset::Issue.title());
+        for (index, issue_number) in [(2, 5321), (3, 4777)] {
+            assert_eq!(
+                loaded.windows[index].placement,
+                WindowPlacement::IssuePreview {
+                    issue_window_id: "issue".to_string(),
+                    issue_number,
+                }
+            );
         }
-        assert_eq!(loaded.windows[6].placement, state.windows[6].placement);
-        assert_eq!(
-            loaded.windows[7].placement,
-            WindowPlacement::IssuePreview {
-                issue_window_id: "issue".to_string(),
-                issue_number: 4777,
-            }
-        );
         save_workspace_state(&path, &loaded).expect("save migrated workspace");
         assert_eq!(load_workspace_state(&path).expect("reload"), loaded);
+    }
+
+    /// Opening a link used to add one more hidden window each time.
+    #[test]
+    fn load_workspace_state_keeps_one_window_of_each_screen() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("workspace.json");
+        let template = default_workspace_state().windows.remove(0);
+        let mut state = empty_workspace_state();
+        let mut add = |id: &str, preset, z_index, surface_owner| {
+            let mut window = template.clone();
+            (window.id, window.preset, window.z_index) = (id.to_string(), preset, z_index);
+            window.surface_owner = surface_owner;
+            state.windows.push(window);
+        };
+        add("issue-1", WindowPreset::Issue, 1, None);
+        add("issue-2", WindowPreset::Issue, 5, None);
+        add("logs-1", WindowPreset::Logs, 4, None);
+        add("logs-2", WindowPreset::Logs, 2, None);
+        add("settings-1", WindowPreset::Settings, 3, None);
+        add(
+            "settings-2",
+            WindowPreset::Settings,
+            6,
+            Some(WindowSurfaceOwner::Pm),
+        );
+        add("shell-1", WindowPreset::Shell, 7, None);
+        add("shell-2", WindowPreset::Shell, 8, None);
+        add("agent-1", WindowPreset::Agent, 9, None);
+        add("agent-2", WindowPreset::Agent, 10, None);
+        state.windows[8].placement = WindowPlacement::IssuePreview {
+            issue_window_id: "issue-1".to_string(),
+            issue_number: 12,
+        };
+        save_workspace_state(&path, &state).expect("save");
+
+        let loaded = load_workspace_state(&path).expect("load");
+        let ids: Vec<_> = loaded.windows.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "issue-2",
+                "logs-1",
+                "settings-1",
+                "settings-2",
+                "shell-1",
+                "shell-2",
+                "agent-1",
+                "agent-2"
+            ]
+        );
+        assert_eq!(
+            loaded.windows[6].placement,
+            WindowPlacement::IssuePreview {
+                issue_window_id: "issue-2".to_string(),
+                issue_number: 12,
+            },
+            "a preview goes with the screen that stays"
+        );
     }
 
     #[test]
@@ -1562,7 +2128,7 @@ mod tests {
                 .iter()
                 .map(|window| window.id.as_str())
                 .collect::<Vec<_>>(),
-            ["board", "logs", "shell"]
+            ["logs", "shell"]
         );
         assert_eq!(loaded.next_z_index, 7);
     }
@@ -1585,9 +2151,9 @@ mod tests {
       "persist": true
     },
     {
-      "id": "board-1",
-      "title": "Board",
-      "preset": "board",
+      "id": "logs-1",
+      "title": "Logs",
+      "preset": "logs",
       "geometry": { "x": 40.0, "y": 60.0, "width": 520.0, "height": 480.0 },
       "z_index": 2,
       "status": "running",
@@ -1601,9 +2167,37 @@ mod tests {
 
         let loaded = load_workspace_state(&path).expect("legacy memo load should not fail");
         assert_eq!(loaded.windows.len(), 1);
-        assert_eq!(loaded.windows[0].id, "board-1");
-        assert_eq!(loaded.windows[0].preset, WindowPreset::Board);
+        assert_eq!(loaded.windows[0].id, "logs-1");
+        assert_eq!(loaded.windows[0].preset, WindowPreset::Logs);
         assert_eq!(loaded.next_z_index, 3);
+    }
+
+    // The Board screen went on 2026-12-25; what it showed is read in the Logs.
+    #[test]
+    fn load_workspace_state_drops_board_windows() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("workspace.json");
+        std::fs::write(
+            &path,
+            r#"{
+  "windows": [
+    {
+      "id": "board-1",
+      "title": "Board",
+      "preset": "board",
+      "geometry": { "x": 40.0, "y": 60.0, "width": 520.0, "height": 480.0 },
+      "z_index": 1,
+      "status": "running",
+      "persist": true
+    }
+  ],
+  "next_z_index": 2
+}"#,
+        )
+        .expect("workspace write");
+
+        let loaded = load_workspace_state(&path).expect("a saved Board must not fail the restore");
+        assert!(loaded.windows.is_empty());
     }
 
     // Issue #3164: the Improvement Inbox preset was retired outright rather
@@ -1629,9 +2223,9 @@ mod tests {
       "persist": true
     },
     {
-      "id": "board-1",
-      "title": "Board",
-      "preset": "board",
+      "id": "logs-1",
+      "title": "Logs",
+      "preset": "logs",
       "geometry": { "x": 40.0, "y": 60.0, "width": 520.0, "height": 480.0 },
       "z_index": 2,
       "status": "running",
@@ -1645,8 +2239,8 @@ mod tests {
 
         let loaded = load_workspace_state(&path).expect("unknown preset must not fail the restore");
         assert_eq!(loaded.windows.len(), 1);
-        assert_eq!(loaded.windows[0].id, "board-1");
-        assert_eq!(loaded.windows[0].preset, WindowPreset::Board);
+        assert_eq!(loaded.windows[0].id, "logs-1");
+        assert_eq!(loaded.windows[0].preset, WindowPreset::Logs);
         assert_eq!(loaded.next_z_index, 3);
     }
 
@@ -1716,6 +2310,8 @@ mod tests {
                 session_id: Some("sess-1".into()),
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
+                at_limit: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,
@@ -1738,6 +2334,46 @@ mod tests {
                 "a diagnostic window must not become an empty stopped placeholder"
             );
         }
+    }
+
+    /// AC-016 of SPEC core/agent-interruption-lifecycle: a live agent whose turn
+    /// was cut short shows the same state, and comes back paused as before.
+    #[test]
+    fn only_an_agent_that_ended_mid_turn_stays_interrupted_after_a_restart() {
+        let temp = tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let mut state = default_workspace_state();
+        let template = state.windows.remove(0);
+        state.windows.clear();
+        for (id, ended) in [("ended", true), ("live", false)] {
+            let mut session =
+                gwt_agent::Session::new(&project, "work", gwt_agent::AgentId::ClaudeCode);
+            session.status = gwt_agent::AgentStatus::Interrupted;
+            session.restore_window_on_startup = !ended;
+            session.last_exit_code = ended.then_some(0);
+            session.save(&sessions).expect("session");
+            let mut window = template.clone();
+            window.id = id.into();
+            window.preset = WindowPreset::Agent;
+            window.status = WindowState::Interrupted;
+            window.persist = true;
+            window.session_id = Some(session.id);
+            state.windows.push(window);
+        }
+        save_workspace_state(&workspace_state_path(&project), &state).expect("save");
+        let restored = load_restored_workspace_state(&project).expect("restore");
+        let status = |id: &str| {
+            restored
+                .windows
+                .iter()
+                .find(|window| window.id == id)
+                .map(|window| window.status)
+        };
+        assert_eq!(status("ended"), Some(WindowState::Interrupted));
+        assert_eq!(status("live"), Some(WindowState::Stopped));
     }
 
     #[test]
@@ -1792,6 +2428,8 @@ mod tests {
             session_id: None,
             linked_issue_number: None,
             runtime_started_at_ms: None,
+            released: false,
+            at_limit: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -1852,6 +2490,77 @@ mod tests {
         assert_eq!(std::fs::read_to_string(history).unwrap(), "\"Alice\"\n");
     }
 
+    /// One broken file must cost that project its windows, not every project
+    /// its start, and its content must stay on disk.
+    #[test]
+    fn unreadable_saved_state_is_set_aside_and_the_rest_is_restored() {
+        let home = tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let set_aside = |path: &Path| -> Vec<String> {
+            std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|entry| {
+                    let name = entry.file_name().unwrap().to_string_lossy();
+                    name.starts_with(&format!(
+                        "{}.unreadable-",
+                        path.file_name().unwrap().to_string_lossy()
+                    ))
+                })
+                .map(|entry| std::fs::read_to_string(entry).unwrap())
+                .collect()
+        };
+        let (broken, healthy) = (tempdir().unwrap(), tempdir().unwrap());
+        save_workspace_state(
+            &workspace_state_path(healthy.path()),
+            &default_workspace_state(),
+        )
+        .unwrap();
+        let broken_path = workspace_state_path(broken.path());
+        std::fs::create_dir_all(broken_path.parent().unwrap()).unwrap();
+        std::fs::write(&broken_path, "{\"windows\": [").unwrap();
+
+        let restored = load_restored_workspace_state(broken.path()).unwrap();
+        assert!(restored.windows.is_empty());
+        assert!(!broken_path.exists());
+        assert_eq!(set_aside(&broken_path), ["{\"windows\": ["]);
+        assert_eq!(
+            load_restored_workspace_state(healthy.path())
+                .unwrap()
+                .windows
+                .len(),
+            default_workspace_state().windows.len()
+        );
+
+        let session_path = home.path().join("session.json");
+        std::fs::write(&session_path, "not json").unwrap();
+        let session = load_startup_session_state(&session_path).unwrap();
+        assert!(session.tabs.is_empty());
+        assert_eq!(set_aside(&session_path), ["not json"]);
+    }
+
+    #[test]
+    fn a_passing_read_error_does_not_cost_the_saved_state() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        std::fs::write(&path, "saved").unwrap();
+        let tries = std::cell::Cell::new(0);
+        let loaded = load_or_set_aside(
+            &path,
+            |path| {
+                tries.set(tries.get() + 1);
+                if tries.get() < 3 {
+                    return Err(std::io::Error::other("too many open files"));
+                }
+                std::fs::read_to_string(path)
+            },
+            String::new,
+        )
+        .unwrap();
+        assert_eq!(loaded, "saved");
+        assert!(path.exists(), "a file that is fine stays where it is");
+    }
+
     #[test]
     fn load_restored_workspace_state_pauses_process_windows() {
         let _env_lock = crate::env_test_lock()
@@ -1881,6 +2590,8 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -1888,7 +2599,7 @@ mod tests {
                 PersistedWindowState {
                     id: "board-1".to_string(),
                     title: "Files".to_string(),
-                    preset: WindowPreset::Board,
+                    preset: WindowPreset::Logs,
                     z_index: 2,
                     status: WindowState::Running,
                     placement: WindowPlacement::Surface,
@@ -1903,6 +2614,8 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -1986,7 +2699,7 @@ mod tests {
         let workspace_two = load_workspace_state(&workspace_state_path(&project_two)).expect("two");
         assert_eq!(workspace_one.next_z_index, 3);
         assert_eq!(workspace_two.next_z_index, 5);
-        assert!(!legacy_path.exists());
+        assert!(legacy_path.exists(), "an older gwt can still be started");
     }
 
     #[test]
@@ -2025,7 +2738,7 @@ mod tests {
         let workspace =
             load_workspace_state(&workspace_state_path(&project_root)).expect("workspace");
         assert_eq!(workspace.next_z_index, 2);
-        assert!(!legacy_path.exists());
+        assert!(legacy_path.exists(), "an older gwt can still be started");
     }
 
     #[test]
@@ -2083,7 +2796,7 @@ mod tests {
         let workspace =
             load_workspace_state(&workspace_state_path(&project_root)).expect("workspace");
         assert_eq!(workspace, existing);
-        assert!(!legacy_path.exists());
+        assert!(legacy_path.exists(), "an older gwt can still be started");
     }
 
     #[test]
@@ -2108,6 +2821,8 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,
@@ -2130,6 +2845,8 @@ mod tests {
                     session_id: None,
                     linked_issue_number: None,
                     runtime_started_at_ms: None,
+                    released: false,
+                    at_limit: false,
                     surface_owner: None,
                     is_pm: false,
                     pm_activity: None,

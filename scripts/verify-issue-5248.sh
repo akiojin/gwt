@@ -199,4 +199,4 @@ printf '%s' "$HOOK_HEALTH_JSON" | assert_hook_health
 GWT_PLAYWRIGHT_BASE_URL="$CHECK_URL" GWT_PLAYWRIGHT_CHECK_HOME="$CHECK_HOME" \
   GWT_PLAYWRIGHT_PROJECT_ROOT="$REPO_ROOT" \
   bash "$REPO_ROOT/scripts/run-visual-tests.sh" \
-    --workers=1 crates/gwt/playwright/tests/issue-monitor-close-snapshot-live.spec.ts "$@"
+    --workers=1 crates/gwt/playwright/tests/scheduler-close-snapshot-live.spec.ts "$@"

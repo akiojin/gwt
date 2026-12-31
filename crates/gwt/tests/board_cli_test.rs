@@ -327,7 +327,7 @@ fn pm_runtime_records_manual_recovery_without_a_producing_binding() {
     pm.project_state_root = Some(root.to_path_buf());
     pm.agent_name = Some("Fixture PM".into());
     pm.save(&home.join(".gwt/sessions")).unwrap();
-    let prefs_path = store.join("project-state/pm.json");
+    let prefs_path = store.join("project-state/agents.json");
     let registration = PmRegistration {
         session_id: pm.id.clone(),
         agent_id: "codex".into(),
@@ -360,7 +360,8 @@ fn pm_runtime_records_manual_recovery_without_a_producing_binding() {
         &pm.id,
         r#"{"schema_version":1,"operation":"board.show","params":{"all":true}}"#,
     );
-    let board = show["output"].as_str().unwrap();
+    // The PM reads the entries in `data`; `output` does not repeat them.
+    let board = show["data"].to_string();
     assert_eq!(board.matches("Released the stopped generation.").count(), 1);
     assert!(board.contains("Fixture PM"));
 

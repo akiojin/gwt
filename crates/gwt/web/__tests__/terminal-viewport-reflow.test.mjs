@@ -27,6 +27,10 @@ import {
   decodeTerminalSnapshotBoundary,
   elementHasLayoutBox,
   gateTerminalInputForReadiness,
+  dropTypedEarly,
+  holdTypedEarly,
+  isOneAsciiByte,
+  takeTypedEarly,
   rearmRefreshOnVisible,
   runTerminalActivationSequence,
   viewportEligibleForRefresh,
@@ -2396,11 +2400,6 @@ test("app.js wires the reflow controller for resize, transition, and predicate",
     && /pendingOutputCount:/.test(fitTerminalSource)
     && /hasPendingRefresh:/.test(fitTerminalSource),
   "ordinary fit must use the tested same-grid path with pending-work and geometry guards");
-  const worksLayoutSource = appSource.slice(appSource.indexOf("onLayout: () => {"),
-    appSource.indexOf("worksSurface.element.hidden = true"));
-  assert.ok(!/scheduleTerminalFit\(id,\s*true\)/.test(worksLayoutSource)
-    && /viewportRefreshPending\s*===\s*true/.test(worksLayoutSource),
-  "Works activation must reserve forced geometry for pending authoritative refresh");
   assert.doesNotMatch(
     fitTerminalSource,
     /sendGeometry\(windowId,\s*runtime\.terminal\.cols,\s*runtime\.terminal\.rows\)/,
@@ -2687,6 +2686,37 @@ test("gateTerminalInputForReadiness drops onData firings before the initial-fit 
   );
 });
 
+test("a key typed before the first fit is held on its own terminal, sent once, and ends with it", () => {
+  const ended = { isReady: false }, next = { isReady: false };
+  for (const [runtime, letters] of [[ended, "ls"], [next, "a\r"]]) for (const data of letters) {
+    const gate = gateTerminalInputForReadiness({ runtime, data, typed: true });
+    assert.deepEqual(gate, { forward: false, hold: true, reason: "typed-before-ready" });
+    holdTypedEarly(runtime, data, 100);
+  }
+  // The first never became ready: what was typed there stays there.
+  assert.deepEqual(takeTypedEarly(next, 2_100), ["a", "\r"], "one by one, as a terminal that is ready sends them");
+  assert.deepEqual(takeTypedEarly(next, 2_100), []);
+  assert.deepEqual(takeTypedEarly({ isReady: false }), []);
+  // By now the program may ask something else. All of it goes, never a part.
+  holdTypedEarly(next, "y", 3_000);
+  holdTypedEarly(next, "\r", 4_900);
+  assert.deepEqual(takeTypedEarly(next, 5_001), []);
+  // Keys that only choose would answer a question that nobody has seen yet.
+  for (const data of ["\x1b[B", "\r"]) holdTypedEarly(next, data, 6_000);
+  assert.deepEqual(takeTypedEarly(next, 6_100), []);
+  // A paste is not held. "\r" after it is no answer of its own, nor "a" before it.
+  holdTypedEarly(next, "a", 7_000);
+  dropTypedEarly(next);
+  holdTypedEarly(next, "\r", 7_100);
+  assert.deepEqual(takeTypedEarly(next, 7_200), []);
+  // app.js holds it on that runtime alone, and sends it when it is ready.
+  assert.match(appSource, /if \(gate\.hold\) \{[^}]*if \(wsState === WebSocket\.OPEN\) holdTypedEarly\(current, settled\.data\);\s*else \{\s*dropTypedEarly\(current\);\s*connectionOverlay\.reportInputDropped\(\);\s*\}\s*return;/);
+  // So is what comes from a menu, a list of emoji or dictation. The contaminant is one byte.
+  assert.deepEqual(["\r", "a", "ab", "あ", "🙂"].map(isOneAsciiByte), [true, true, false, false, false]);
+  assert.match(appSource, /if \(commitGate\.pasting\(\) \|\| !isOneAsciiByte\(data\)\) dropTypedEarly\(current\);/);
+  assert.match(appSource, /runtime\.isReady = true;[\s\S]{0,300}const typed = takeTypedEarly\(runtime\);\s*if \(typed\.length && !runtime\.readOnly && !writeInConversation\(windowId, draftOfKeys\(typed\)\)\) \{\s*for \(const data of typed\) send\(\{ kind: "terminal_input", id: windowId, data \}\);/);
+});
+
 test("gateTerminalInputForReadiness forwards onData firings once the runtime is ready", () => {
   assert.deepEqual(
     gateTerminalInputForReadiness({ runtime: { isReady: true }, data: "hello" }),
@@ -2893,4 +2923,58 @@ test("ready fit and refresh queues run without hidden animation frames", (t) => 
   assert.deepEqual(fitted, [["ready", true]]);
   assert.deepEqual(refreshed, ["ready"]);
   assert.equal(fits.pendingCount() + refreshes.pendingCount(), 0);
+});
+
+// mobile-remote-access FR-030, AC-041
+test("a terminal a phone uses keeps the phone's size here, until it is used here", () => {
+  const calls = [];
+  const grids = terminalViewportReflow.createPhoneGrids({
+    refit: (...fit) => calls.push(["refit", ...fit]),
+    release: id => calls.push(["release", id]),
+    changed: id => calls.push(["changed", id]),
+  });
+  const terminal = { options: { fontSize: 14 }, cols: 120, rows: 32, resize(cols, rows) { Object.assign(this, { cols, rows }); calls.push(["resize", cols, rows]); } };
+  const room = () => Math.floor(32 * 14 / terminal.options.fontSize);
+  const own = { proposeDimensions: () => ({ cols: 120, rows: room() }), fit: () => terminal.resize(120, 32) };
+  const addon = grids.fitAddon("one", terminal, own);
+  const took = () => calls.splice(0);
+  assert.deepEqual(addon.proposeDimensions(), { cols: 120, rows: 32 });
+  assert.equal(grids.use("one"), false, "a press here sends nothing while no phone has it");
+  assert.deepEqual(took(), []);
+
+  grids.receive({ id: "one", grid: [45, 28] });
+  assert.deepEqual(took(), [["changed", "one"], ["refit", "one", false]]);
+  // However often the page fits, the program is sized once.
+  for (let turn = 0; turn < 3; turn += 1) addon.fit();
+  assert.deepEqual(took(), [["resize", 45, 28]]);
+  assert.deepEqual(addon.proposeDimensions(), { cols: 45, rows: 28 });
+  grids.receive({ id: "one", grid: [45, 28] });
+  assert.deepEqual(took(), [], "the answer to a refused size starts nothing new");
+
+  assert.equal(grids.use("one"), true);
+  assert.deepEqual(took(), [["release", "one"], ["changed", "one"], ["refit", "one", true]]);
+  addon.fit();
+  assert.deepEqual(took(), [["resize", 120, 32]]);
+  grids.receive({ id: "one", grid: null });
+  assert.deepEqual(took(), [], "the word that it is free again is this page's own");
+
+  // A phone taller than this window: every line shows, in smaller letters.
+  grids.receive({ id: "one", grid: [45, 44] });
+  addon.fit();
+  assert.deepEqual([terminal.rows, terminal.options.fontSize], [44, 10]);
+  grids.use("one");
+  addon.fit();
+  assert.deepEqual([terminal.rows, terminal.options.fontSize], [32, 14]);
+
+  // Another window of this project used it, or gwt started again.
+  grids.receive({ id: "one", grid: [45, 28] });
+  grids.receive({ id: "one", grid: null });
+  assert.deepEqual(took().at(-1), ["refit", "one", false], "the page it was used in sizes it");
+  grids.receive({ id: "one", grid: [45, 28] });
+  grids.reconnect();
+  assert.equal(grids.has("one"), false);
+  assert.deepEqual(took().at(-1), ["refit", "one", true]);
+  grids.receive({ id: "one", grid: [45, 28] });
+  grids.forget("one");
+  assert.equal(grids.has("one"), false, "a closed terminal's id starts afresh");
 });

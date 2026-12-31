@@ -7,6 +7,7 @@
 use crate::timestamp::UtcTimestamp;
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -20,7 +21,6 @@ use sha2::{Digest, Sha256};
 /// No generic command, credential, arbitrary-repository or destructive API grant.
 pub const OPERATIONS: &[&str] = &[
     "discussion.create",
-    "board.config.set",
     "repository.required_checks.update",
     "update.settings.set",
     "actions.release_policy.add",
@@ -39,15 +39,88 @@ pub const OPERATIONS: &[&str] = &[
     "project.execution.choose",
 ];
 
+/// Operations that need GitHub's repository-administration permission. The PM
+/// carries out only the part the owner delegated (Issue #8617).
+pub const ADMINISTRATION: &[&str] = &[
+    "repository.required_checks.update",
+    "repository.settings.set",
+    "repository.branch_protection.update",
+];
+
+/// Screen actions the PM asks the running gwt to perform (Issue #7518). The
+/// flag says whether the user must approve each exact run first. gwt's
+/// `host_operations` table owns their parameters and handlers.
+pub const HOST_OPERATIONS: &[(&str, bool)] = &[
+    ("agent.backend.delete", true),
+    ("agent.custom.delete", true),
+    ("agent.tool.auto_update.set", true),
+    ("agent.tool.maintain", true),
+    ("container.change", true),
+    ("pane.restart", true),
+    ("pm.loop_interval.set", true),
+    ("pm.theme.delete", true),
+    ("project.base_branch.set", true),
+    ("project.clone", true),
+    ("project.container_use.set", true),
+    ("project.environment_set.set", true),
+    ("project.mark.set", true),
+    ("settings.agent_resource.set", true),
+    ("settings.autostart.set", true),
+    ("settings.board_provider.set", true),
+    ("settings.environment_set.create", false),
+    ("settings.environment_set.default.set", true),
+    ("settings.environment_set.delete", true),
+    ("settings.machine.set", true),
+    ("settings.notifications.set", true),
+    ("settings.system.set", false),
+    ("update.apply_when_idle", true),
+    ("update.auto_apply.cancel", false),
+    ("update.download", true),
+    ("update.download.cancel", false),
+    ("update.hours.set", true),
+    ("usage.claude_account.set", true),
+    ("usage.refresh", false),
+];
+
+/// Operations of gwtd itself that delete the PM's finished folders or branches.
+/// Their caller settles what is deleted; the user approves that exact list
+/// (gui-gwtd-operation-parity FR-025).
+pub const CONFIRMED_DELETIONS: &[&str] = &["branch.prune_merged", "worktree.remove_merged"];
+
+/// Whether an operation runs only after the user approved that exact run.
+/// Neither autonomous authority, an instruction nor a stored approval replaces
+/// it.
+pub fn needs_confirmation(operation: &str) -> bool {
+    CONFIRMED_DELETIONS.contains(&operation)
+        || HOST_OPERATIONS
+            .iter()
+            .any(|(name, confirm)| *name == operation && *confirm)
+}
+
+fn is_supported(operation: &str) -> bool {
+    OPERATIONS.contains(&operation)
+        || CONFIRMED_DELETIONS.contains(&operation)
+        || HOST_OPERATIONS.iter().any(|(name, _)| *name == operation)
+}
+
 /// Permission stage of an operation that ran without a human authority id.
 pub const AUTONOMOUS: &str = "autonomous";
+
+/// Why the same question is there a second time.
+const ASKED_AGAIN: &str =
+    "You approved this before, but the settings changed before it ran, so nothing was done.";
+const DELETION_ASKED_AGAIN: &str =
+    "You approved this before, but the list changed before it ran, so nothing was deleted.";
+
+/// Permission stage of an operation the user approved on its Decide card.
+pub const CONFIRMED: &str = "confirmation";
 
 /// Operations whose autonomous runs leave a keep-or-undo Decide card.
 /// Routine PR delivery stays gated by CI, reviewers and branch protection,
 /// message relay and build-artifact cleanup have nothing to undo, and a
 /// rollback is itself the undo of an earlier change.
 pub fn needs_ratification(operation: &str) -> bool {
-    OPERATIONS.contains(&operation)
+    is_supported(operation)
         && !matches!(
             operation,
             "pr.auto_merge.enable"
@@ -56,6 +129,9 @@ pub fn needs_ratification(operation: &str) -> bool {
                 | "worktree.gc_build_artifacts"
                 | "actions.release_policy.rollback"
                 | "actions.diagnostic.policy.rollback"
+                | "update.auto_apply.cancel"
+                | "update.download.cancel"
+                | "usage.refresh"
         )
 }
 
@@ -74,7 +150,7 @@ pub struct OperationScope {
 
 impl OperationIntent {
     pub fn scope(&self) -> io::Result<OperationScope> {
-        if !OPERATIONS.contains(&self.operation.as_str()) || !self.params.is_object() {
+        if !is_supported(&self.operation) || !self.params.is_object() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unsupported authorization scope; use a named PM operation and object params",
@@ -146,6 +222,13 @@ struct Store {
     consumed_instructions: Vec<String>,
     #[serde(default)]
     project_choice_attempts: Vec<Attempt>,
+    /// Decide cards whose approval already ran once.
+    #[serde(default)]
+    consumed_confirmations: Vec<String>,
+    /// The settings each waiting Decide card showed as the current ones, as a
+    /// digest by card.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    confirmed_settings: BTreeMap<String, String>,
 }
 
 fn store_path(repo: &Path) -> PathBuf {
@@ -195,6 +278,38 @@ fn audit(repo: &Path, value: Value) -> io::Result<()> {
     bytes.push(b'\n');
     file.write_all(&bytes)?;
     file.sync_all()
+}
+
+/// One operation the Project Manager ran, as the record of it says.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct OperationOutcome {
+    pub event: String,
+    pub at: UtcTimestamp,
+    pub operation: String,
+    #[serde(default)]
+    pub params: Value,
+    pub permission_stage: String,
+    #[serde(default)]
+    pub after: Value,
+}
+
+/// The operations that ended after `since`, the oldest first. Reads the whole
+/// record, so it is for a rare look and not for a screen.
+pub fn outcomes_since(repo: &Path, since: UtcTimestamp) -> io::Result<Vec<OperationOutcome>> {
+    let content = match fs::read_to_string(audit_path(repo)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let ended = |outcome: &OperationOutcome| {
+        matches!(outcome.event.as_str(), "succeeded" | "failed") && outcome.at > since
+    };
+    // Other lines are approvals and starts, which have no end.
+    Ok(content
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(ended)
+        .collect())
 }
 
 /// Only call after a native human decision; no JSON caller supplies that decision.
@@ -289,6 +404,15 @@ fn select_authority(
     authorization: &Authorization,
     replay: Option<&Attempt>,
 ) -> io::Result<Selection> {
+    if needs_confirmation(&scope.operation) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "`{}` runs only after the user approves that exact run on its Decide card",
+                scope.operation
+            ),
+        ));
+    }
     if authorization.instruction_id.is_some() && authorization.approval_id.is_some() {
         return Err(permission_denied("choose one authority id"));
     }
@@ -507,6 +631,243 @@ pub fn authorize(
     })
 }
 
+/// What happens to one call of an operation the user must confirm.
+#[derive(Debug, Clone)]
+pub enum ConfirmedAuthorization {
+    /// The approval is spent and the audit written; run the effect once.
+    Granted(Box<Attempt>),
+    /// Nothing ran. The user has this Decide card to answer.
+    Waiting(String),
+    /// Nothing ran. The user answered this card without approving it.
+    Declined(String),
+}
+
+/// What the card that asks for an approval says.
+#[derive(Debug, Clone, Default)]
+pub struct ConfirmationText {
+    /// The exact text of what is allowed.
+    pub materials: String,
+    /// What gwt does with the answer.
+    pub note: String,
+    /// What the run does, in one or two sentences.
+    pub effect: String,
+    /// Why the PM asks for it.
+    pub reason: Option<String>,
+    /// What the card names beside the parameters.
+    pub about: Vec<crate::pm_change::ChangeRow>,
+}
+
+/// Spend the user's approval of this exact operation, or ask for it.
+///
+/// `settings` are the ones the run changes, as they are now. An approval given
+/// while the card showed other ones is spent without running anything.
+/// `describe` supplies the card text only when a new card is needed. The
+/// approval is checked and spent under one lock, so two calls racing on it run
+/// the effect once.
+pub fn authorize_confirmed(
+    repo: &Path,
+    intent: &OperationIntent,
+    caller: &str,
+    before: Value,
+    settings: Option<&Value>,
+    describe: impl FnOnce() -> ConfirmationText,
+) -> io::Result<ConfirmedAuthorization> {
+    use crate::decision_queue::{self as queue, OperationConfirmation};
+    let scope = intent.scope()?;
+    if !needs_confirmation(&scope.operation) || caller.trim().is_empty() {
+        return Err(permission_denied(
+            "a confirmed operation and a PM Session identity are required",
+        ));
+    }
+    let settings = settings
+        .map(|settings| serde_json::to_vec(&canonical_value(settings)))
+        .transpose()?
+        .map(|settings| digest(&settings));
+    locked(repo, |store| {
+        let mut asked_again = false;
+        match queue::operation_confirmation(repo, &scope).map_err(io::Error::other)? {
+            // The user approved a change to settings that are no longer there.
+            // The approval is spent, and the card that follows shows today's.
+            OperationConfirmation::Approved(id)
+                if !store.consumed_confirmations.contains(&id)
+                    && store.confirmed_settings.get(&id).map_or(
+                        // Nothing says what this card named: no list is approved.
+                        CONFIRMED_DELETIONS.contains(&scope.operation.as_str()),
+                        |shown| settings.as_ref() != Some(shown),
+                    ) =>
+            {
+                asked_again = true;
+                store.confirmed_settings.remove(&id);
+                store.consumed_confirmations.push(id.clone());
+                audit(
+                    repo,
+                    serde_json::json!({"event":"confirmation_outdated", "at":UtcTimestamp::now(),
+                        "decision_id":id, "scope":scope, "caller_session":caller}),
+                )?;
+            }
+            OperationConfirmation::Approved(id) if !store.consumed_confirmations.contains(&id) => {
+                store.confirmed_settings.remove(&id);
+                store.consumed_confirmations.push(id.clone());
+                let attempt = Attempt {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    scope: scope.clone(),
+                    authority_id: id,
+                    permission_stage: CONFIRMED.into(),
+                    caller_session: Some(caller.to_owned()),
+                    before,
+                    params: crate::user_instruction::redact_json(intent.params.clone()),
+                };
+                audit(
+                    repo,
+                    serde_json::json!({"event":"authorized", "at":UtcTimestamp::now(), "attempt":attempt}),
+                )?;
+                return Ok(ConfirmedAuthorization::Granted(Box::new(attempt)));
+            }
+            OperationConfirmation::Waiting(id) => return Ok(ConfirmedAuthorization::Waiting(id)),
+            // A "no" is for the list the card showed, not for a later one.
+            OperationConfirmation::Declined(id)
+                if CONFIRMED_DELETIONS.contains(&scope.operation.as_str())
+                    && store
+                        .confirmed_settings
+                        .get(&id)
+                        .is_some_and(|shown| settings.as_ref() != Some(shown)) =>
+            {
+                store.confirmed_settings.remove(&id);
+            }
+            OperationConfirmation::Declined(id) => return Ok(ConfirmedAuthorization::Declined(id)),
+            OperationConfirmation::Approved(_) | OperationConfirmation::None => {}
+        }
+        let text = describe();
+        let mut card = crate::pm_change::ChangeCard::new(&scope.operation, 0);
+        card.effect = Some(if asked_again {
+            let why = if CONFIRMED_DELETIONS.contains(&scope.operation.as_str()) {
+                DELETION_ASKED_AGAIN
+            } else {
+                ASKED_AGAIN
+            };
+            format!("{why} {}", text.effect)
+        } else {
+            text.effect
+        });
+        card.add(crate::pm_change::asked(
+            &scope.operation,
+            &intent.params,
+            &before,
+            text.reason.as_deref(),
+            text.about,
+        ));
+        let item = queue::register_operation_confirmation(
+            repo,
+            &scope,
+            &text.materials,
+            &text.note,
+            Some(card),
+        )
+        .map_err(io::Error::other)?;
+        audit(
+            repo,
+            serde_json::json!({"event":"confirmation_requested", "at":UtcTimestamp::now(),
+                "decision_id":item.id, "scope":scope, "caller_session":caller}),
+        )?;
+        if let Some(settings) = settings {
+            store.confirmed_settings.insert(item.id.clone(), settings);
+        }
+        Ok(ConfirmedAuthorization::Waiting(item.id))
+    })
+}
+
+/// One call of an operation that the user's ask-first rule holds back.
+#[derive(Debug, Clone)]
+pub struct HeldStep<'a> {
+    pub operation: &'a str,
+    pub params: &'a Value,
+    pub caller: &'a str,
+    pub waiter: crate::decision_queue::Waiter,
+    pub issue: Option<u64>,
+    pub rule: &'a crate::user_rule::Rule,
+    /// Whether this call takes the step. One that only hands it on leaves the
+    /// approval for the call that does.
+    pub takes_it: bool,
+}
+
+/// Where a [`HeldStep`] stands with the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldAnswer {
+    /// The user allowed this exact step once.
+    Allowed,
+    Waiting(String),
+    Declined(String),
+}
+
+/// Spend the user's approval of one held step, or ask for it. It adds an
+/// approval to an operation and replaces none: whatever else the operation
+/// needs is checked after it.
+pub fn ask_for_held_step(repo: &Path, step: &HeldStep<'_>) -> io::Result<HeldAnswer> {
+    use crate::decision_queue::{self as queue, OperationConfirmation};
+    let scope = OperationScope {
+        operation: step.operation.into(),
+        params_sha256: digest(&serde_json::to_vec(&canonical_value(step.params))?),
+    };
+    locked(repo, |store| {
+        match queue::operation_confirmation(repo, &scope).map_err(io::Error::other)? {
+            OperationConfirmation::Approved(id) if !store.consumed_confirmations.contains(&id) => {
+                if step.takes_it {
+                    store.consumed_confirmations.push(id.clone());
+                    audit(
+                        repo,
+                        serde_json::json!({"event":"rule_step_allowed", "at":UtcTimestamp::now(),
+                            "decision_id":id, "scope":scope, "caller_session":step.caller,
+                            "rule":step.rule.text}),
+                    )?;
+                }
+                return Ok(HeldAnswer::Allowed);
+            }
+            OperationConfirmation::Declined(id) => return Ok(HeldAnswer::Declined(id)),
+            // Whoever else wants the same step waits on the same card.
+            OperationConfirmation::Waiting(_)
+            | OperationConfirmation::Approved(_)
+            | OperationConfirmation::None => {}
+        }
+        let materials = serde_json::to_string_pretty(step.params)?;
+        if !crate::pm_change::shows_in_full(&materials) {
+            return Err(permission_denied(
+                "the step has a value that looks like a secret, so its card could not show all of it; ask in your own words with `decision.register`",
+            ));
+        }
+        let act = crate::user_rule::act_words(step.operation)
+            .ok_or_else(|| permission_denied("no rule can hold this operation"))?;
+        let mut changed = crate::pm_change::ChangeCard::new(step.operation, 0);
+        changed.effect = Some(format!("Your rule holds this back: {}", step.rule.title()));
+        changed.add(crate::pm_change::asked(
+            step.operation,
+            step.params,
+            &Value::Null,
+            None,
+            Vec::new(),
+        ));
+        let item = queue::register_rule_question(
+            repo,
+            queue::RuleQuestion {
+                scope: &scope,
+                waiter: step.waiter.clone(),
+                issue: step.issue,
+                act,
+                rule: &step.rule.text,
+                materials: &materials,
+                changed,
+            },
+        )
+        .map_err(io::Error::other)?;
+        audit(
+            repo,
+            serde_json::json!({"event":"rule_step_asked", "at":UtcTimestamp::now(),
+                "decision_id":item.id, "scope":scope, "caller_session":step.caller,
+                "rule":step.rule.text}),
+        )?;
+        Ok(HeldAnswer::Waiting(item.id))
+    })
+}
+
 /// A validated PM choice holds revoke/supersede locks until policy publication.
 pub struct ProjectChoiceAttemptGuard {
     attempt: Attempt,
@@ -624,6 +985,13 @@ impl Attempt {
                 repo,
                 &self.scope.operation,
                 &format!("- {at}: {} (attempt {})", self.target(), self.id),
+                crate::pm_change::done(
+                    at,
+                    &self.id,
+                    &self.scope.operation,
+                    &self.params,
+                    &self.before,
+                ),
             ) {
                 tracing::warn!(attempt = %self.id, %error, "PM operation Decide card was not registered");
             }
@@ -648,6 +1016,7 @@ impl Attempt {
         let authority = match self.permission_stage.as_str() {
             "instruction" => format!("instruction `{}`", self.authority_id),
             "approval" => format!("legacy approval `{}`", self.authority_id),
+            CONFIRMED => format!("approved by the user on decision `{}`", self.authority_id),
             _ => "autonomous PM execution (no instruction id)".to_string(),
         };
         format!(
@@ -1203,12 +1572,44 @@ mod tests {
     }
 
     #[test]
+    fn only_what_ended_after_the_time_asked_for_is_an_outcome() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        let at = |text: &str| UtcTimestamp::parse_rfc3339(text).unwrap();
+        assert!(outcomes_since(&repo, at("2026-12-01T00:00:00Z"))
+            .unwrap()
+            .is_empty());
+        fs::create_dir_all(audit_path(&repo).parent().unwrap()).unwrap();
+        for (event, time) in [
+            ("succeeded", "2026-12-01T00:00:00Z"),
+            ("started", "2026-12-02T00:00:00Z"),
+            ("failed", "2026-12-02T00:00:01Z"),
+        ] {
+            let line = serde_json::json!({
+                "event":event, "at":time, "operation":"issue.close",
+                "params":{"number":7}, "permission_stage":AUTONOMOUS, "after":null,
+            });
+            audit(&repo, line).unwrap();
+        }
+        audit(
+            &repo,
+            serde_json::json!({"event":"revoked","approval_id":"a"}),
+        )
+        .unwrap();
+        let since = outcomes_since(&repo, at("2026-12-01T00:00:00Z")).unwrap();
+        assert_eq!(since.len(), 1);
+        assert_eq!(since[0].event, "failed");
+        assert_eq!(since[0].params["number"], 7);
+    }
+
+    #[test]
     fn authorization_audit_redacts_nested_secrets_before_persistence() {
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let repo = home.path().join("repo");
         let intent = OperationIntent {
-            operation: "board.config.set".into(),
+            operation: "discussion.create".into(),
             params: serde_json::json!({"enabled":true}),
         };
         let approval =
@@ -1314,6 +1715,9 @@ mod tests {
         assert_eq!(card.waiters, vec![Waiter::Pm]);
         assert_eq!(card.options.len(), 2);
         assert_eq!(card.materials.lines().count(), 2);
+        let changed = card.changed.as_ref().unwrap();
+        assert_eq!(changed.changes.len(), 2);
+        assert_eq!(changed.changes[0].rows[0].label, "Update gwt by itself");
         assert_eq!(decision_queue::snapshot(&repo).unwrap().waiting_count, 1);
 
         // The owner's answer decides keep or undo and reaches the PM.
@@ -1329,5 +1733,11 @@ mod tests {
         assert_eq!(deliveries.len(), 1);
         assert_eq!(deliveries[0].waiter, Waiter::Pm);
         assert!(deliveries[0].message.contains("Undo"));
+        assert!(deliveries[0].message.contains("`update.settings.set`"));
+        for change in &changed.changes {
+            assert!(deliveries[0]
+                .message
+                .contains(change.attempt_id.as_deref().unwrap()));
+        }
     }
 }

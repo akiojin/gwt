@@ -60,6 +60,10 @@ impl LazyIssueClient {
 }
 
 impl IssueClient for LazyIssueClient {
+    fn authenticated_login(&self) -> Result<Option<String>, gwt_github::client::ApiError> {
+        self.resolve()?.authenticated_login()
+    }
+
     fn fetch_label_assignment(
         &self,
         number: IssueNumber,
@@ -174,6 +178,49 @@ impl IssueClient for LazyIssueClient {
     ) -> Result<Vec<gwt_github::client::SpecSummary>, gwt_github::client::ApiError> {
         self.resolve()?.list_spec_issues(filter)
     }
+
+    fn list_themes(
+        &self,
+    ) -> Result<gwt_github::client::ThemeListing, gwt_github::client::ApiError> {
+        self.resolve()?.list_themes()
+    }
+
+    fn fetch_issue_placement(
+        &self,
+        number: IssueNumber,
+    ) -> Result<gwt_github::client::IssuePlacement, gwt_github::client::ApiError> {
+        self.resolve()?.fetch_issue_placement(number)
+    }
+
+    fn add_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+        replace_parent: bool,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.resolve()?.add_sub_issue(parent, issue, replace_parent)
+    }
+
+    fn list_open_sub_issues(
+        &self,
+        parent: IssueNumber,
+    ) -> Result<Vec<IssueNumber>, gwt_github::client::ApiError> {
+        self.resolve()?.list_open_sub_issues(parent)
+    }
+
+    fn remove_sub_issue(
+        &self,
+        parent: IssueNumber,
+        issue: IssueNumber,
+    ) -> Result<(), gwt_github::client::ApiError> {
+        self.resolve()?.remove_sub_issue(parent, issue)
+    }
+
+    fn list_recent_open_issues(
+        &self,
+    ) -> Result<Vec<gwt_github::client::IssueSnapshot>, gwt_github::client::ApiError> {
+        self.resolve()?.list_recent_open_issues()
+    }
 }
 
 /// Default production [`CliEnv`] that defers GitHub auth until a command
@@ -257,6 +304,49 @@ impl DefaultCliEnv {
             }),
         )
     }
+
+    /// Aim GitHub and its Issue cache at the project the caller named, when
+    /// that is another repository than the one it runs in (Issue #5909). The
+    /// caller stays where it is: `repo_path` does not change.
+    pub fn for_named_project(self, project_root: &Path) -> Self {
+        self.for_named_project_with_factory(
+            project_root,
+            Arc::new(HttpIssueClient::from_runtime_environment),
+        )
+    }
+
+    pub(super) fn for_named_project_with_factory(
+        mut self,
+        project_root: &Path,
+        factory: Arc<IssueClientFactory>,
+    ) -> Self {
+        let project_root = self.repo_path.join(project_root);
+        if gwt_core::repo_hash::same_repository(&self.repo_path, &project_root) {
+            return self;
+        }
+        // Without a GitHub repository of its own there is nothing to talk to.
+        // The caller's repository must not answer in its place.
+        let (coordinates, factory): (_, Arc<IssueClientFactory>) =
+            match crate::scheduler_worker::github_remote_owner_and_repo(&project_root) {
+                Ok(coordinates) => (coordinates, factory),
+                Err(error) => {
+                    let message =
+                        format!("the named project has no usable GitHub repository: {error}");
+                    (
+                        Default::default(),
+                        Arc::new(move |_: &str, _: &str| {
+                            Err(gwt_github::client::ApiError::Network(message.clone()))
+                        }),
+                    )
+                }
+            };
+        (self.owner, self.repo) = coordinates;
+        self.cache_root =
+            crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&project_root);
+        self.client = LazyIssueClient::new_with_factory(&self.owner, &self.repo, factory.clone());
+        self.client_factory = factory;
+        self
+    }
 }
 
 impl CliEnv for DefaultCliEnv {
@@ -270,6 +360,9 @@ impl CliEnv for DefaultCliEnv {
     }
     fn repo_path(&self) -> &std::path::Path {
         &self.repo_path
+    }
+    fn client_repository(&self) -> Option<(String, String)> {
+        (!self.owner.is_empty()).then(|| (self.owner.clone(), self.repo.clone()))
     }
     fn github_writer(&self) -> Option<crate::session_launch::GithubWriter> {
         crate::session_launch::current_github_writer(self.repo_path())
@@ -330,11 +423,13 @@ impl CliEnv for DefaultCliEnv {
             labels: labels.to_vec(),
             draft,
         };
-        crate::cli::pr::create_pr_via_gh(
+        let created = crate::cli::pr::create_pr_via_gh(
             &format!("{}/{}", self.owner, self.repo),
             &self.repo_path,
             &request,
-        )
+        )?;
+        gwt_git::pr_status::forget_open_pr_list(&self.repo_path);
+        Ok(created)
     }
     fn fetch_ci_delivery_snapshot(
         &mut self,
@@ -425,6 +520,24 @@ impl CliEnv for DefaultCliEnv {
             number,
         )
     }
+    fn fetch_pr_head(&mut self, number: u64) -> io::Result<crate::cli::pr::PrHeadRead> {
+        crate::cli::pr::fetch_pr_head_via_gh(
+            &format!("{}/{}", self.owner, self.repo),
+            &self.repo_path,
+            number,
+        )
+    }
+    fn merged_required_ci_passed(&mut self, number: u64, reviewed_sha: &str) -> Result<(), String> {
+        let (owner, repo) = self
+            .github_repository()
+            .map_err(|error| error.to_string())?;
+        crate::scheduler_review::merged_required_ci_passed(
+            &self.repo_path,
+            &format!("{owner}/{repo}"),
+            number,
+            reviewed_sha,
+        )
+    }
     fn fetch_completion_pr(
         &mut self,
         number: u64,
@@ -474,6 +587,25 @@ impl CliEnv for DefaultCliEnv {
                 Ok(serde_json::json!({"number":number,"reviewed_head_sha":head_sha,"auto_merge_enabled":false,"state":"MERGED"})),
             _ => Err(io::Error::other("auto-merge result is unconfirmed or head changed; inspect the remote PR before retrying")),
         }
+    }
+    fn hidden_in_change(
+        &mut self,
+        base: &str,
+        head: &str,
+    ) -> io::Result<gwt_core::hidden_text::HiddenInChange> {
+        let remote = preferred_pr_remote_url(
+            &self.repo_path,
+            &format!("https://github.com/{}/{}.git", self.owner, self.repo),
+        )?;
+        crate::cli::pr::head_check::hidden_in(&self.repo_path, &remote, base, head)
+    }
+    fn hidden_in_pr(
+        &mut self,
+        number: u64,
+    ) -> io::Result<(String, gwt_core::hidden_text::HiddenInChange)> {
+        let pr = self.fetch_completion_pr(number)?;
+        let hidden = self.hidden_in_change(&pr.inventory.base_ref_name, &pr.head_sha)?;
+        Ok((pr.inventory.head_ref_name, hidden))
     }
     fn fetch_auto_merge_pr(
         &mut self,
@@ -596,7 +728,12 @@ impl CliEnv for DefaultCliEnv {
         )
     }
     fn comment_on_pr(&mut self, number: u64, body: &str) -> io::Result<()> {
-        crate::cli::pr::comment_on_pr_via_gh(&self.repo_path, number, body)
+        crate::cli::pr::comment_on_pr_via_gh(
+            &format!("{}/{}", self.owner, self.repo),
+            &self.repo_path,
+            number,
+            body,
+        )
     }
     fn fetch_pr_reviews(&mut self, number: u64) -> io::Result<Vec<PrReview>> {
         crate::cli::pr::fetch_pr_reviews_via_gh(&self.owner, &self.repo, number)
@@ -626,7 +763,12 @@ impl CliEnv for DefaultCliEnv {
         )
     }
     fn fetch_actions_run_log(&mut self, run_id: u64) -> io::Result<String> {
-        crate::cli::actions::fetch_actions_run_log_via_gh(&self.repo_path, run_id)
+        crate::cli::actions::fetch_actions_run_log_via_gh(
+            &self.owner,
+            &self.repo,
+            &self.repo_path,
+            run_id,
+        )
     }
     fn fetch_actions_job_log(&mut self, job_id: u64) -> io::Result<String> {
         crate::cli::actions::fetch_actions_job_log_via_gh(

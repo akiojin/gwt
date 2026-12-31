@@ -240,6 +240,7 @@ impl CoordinatorServer {
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::browser_route::{BROWSER_CLAIM_PATH, BROWSER_RECONNECT_PATH};
+    use super::super::config::ring_provider;
     use super::super::host_route::{SharedSessions, HOST_REGISTER_PATH};
     use super::super::{
         storage::{CoordinatorStore, StoreError},
@@ -382,13 +383,11 @@ mod tests {
 
         fn client_config(&self) -> Arc<rustls::ClientConfig> {
             Arc::new(
-                rustls::ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
-                ))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(self.roots.clone())
-                .with_no_client_auth(),
+                rustls::ClientConfig::builder_with_provider(ring_provider())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(self.roots.clone())
+                    .with_no_client_auth(),
             )
         }
 
@@ -1216,13 +1215,11 @@ mod tests {
             let authority = Arc::clone(&untrusted);
             let credential = Arc::clone(&credential);
             let tls = Arc::new(
-                rustls::ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
-                ))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(rustls::RootCertStore::empty())
-                .with_no_client_auth(),
+                rustls::ClientConfig::builder_with_provider(ring_provider())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(rustls::RootCertStore::empty())
+                    .with_no_client_auth(),
             );
             tokio::spawn(async move {
                 let tcp = TcpStream::connect(addr).await.unwrap();
@@ -2601,31 +2598,7 @@ mod tests {
 
         // The Host client reports only an approved device's reconnect, bound
         // to that device, and stays registered.
-        let mut approved =
-            MobileAuthorization::load_bound(&fixture.home.join("devices.json"), &binding).unwrap();
-        approved.enable();
-        let key = {
-            use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
-            let rng = ring::rand::SystemRandom::new();
-            let pkcs8 =
-                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                .unwrap()
-        };
-        let pending = approved
-            .request_pairing(
-                "Phone",
-                ring::signature::KeyPair::public_key(&key).as_ref(),
-                ProjectKey::parse(PROJECT).unwrap(),
-                wall,
-            )
-            .unwrap();
-        let approved_device: Uuid = approved
-            .approve(&pending.id, wall)
-            .unwrap()
-            .id()
-            .parse()
-            .unwrap();
+        let (approved, approved_device) = approved_phone(&fixture, &binding, wall);
         let authority = Arc::new(RwLock::new(approved));
         let client_host = credential.identity().host_id;
         let (stop, stopping) = watch::channel(false);
@@ -2788,6 +2761,293 @@ mod tests {
 
         stop.send(true).unwrap();
         assert!(matches!(bounded(client).await.unwrap(), Ok(())));
+        wait_until_closed(&sessions).await;
+        shutdown.send(()).unwrap();
+        bounded(task).await.unwrap().unwrap();
+    }
+
+    fn approved_phone(
+        fixture: &Fixture,
+        binding: &HostBinding,
+        wall: u64,
+    ) -> (MobileAuthorization, Uuid) {
+        let mut approved =
+            MobileAuthorization::load_bound(&fixture.home.join("devices.json"), binding).unwrap();
+        approved.enable();
+        let key = {
+            use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+            let rng = ring::rand::SystemRandom::new();
+            let pkcs8 =
+                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                .unwrap()
+        };
+        let pending = approved
+            .request_pairing(
+                "Phone",
+                ring::signature::KeyPair::public_key(&key).as_ref(),
+                ProjectKey::parse(PROJECT).unwrap(),
+                wall,
+            )
+            .unwrap();
+        let approved_device: Uuid = approved
+            .approve(&pending.id, wall)
+            .unwrap()
+            .id()
+            .parse()
+            .unwrap();
+        approved.disable();
+        (approved, approved_device)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn registered_launcher_answers_an_approved_reconnect_and_disables_on_stop() {
+        exercise_registered_revocation(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn registered_host_disables_on_unsafe_device_store_without_undoing_revocation() {
+        exercise_registered_revocation(true).await;
+    }
+
+    async fn exercise_registered_revocation(break_lock: bool) {
+        use crate::{
+            agent_capability::AgentCapabilityRegistry,
+            mobile_host::{credential::import_host_credential, MobileHost, MobileHostConfig},
+            mobile_transport::{ConfiguredReconnect, MobileSessionLauncher},
+            project_transport::{ClientHub, TransportState},
+        };
+        use futures_util::SinkExt as _;
+        use tokio::sync::watch;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let mut fixture = Fixture::new();
+        let wall = real_wall();
+        let (credential, binding) = fixture.issue_credential(wall);
+        let host_id = credential.identity().host_id;
+        let (approved, device_id) = approved_phone(&fixture, &binding, wall);
+        let directory = fixture.home.join(".gwt/mobile/host");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let source = fixture
+            .directory
+            .join(format!("host-{}.json", credential.identity().credential_id));
+        let imported =
+            import_host_credential(&fixture.home, &source, &binding, &project, || Ok(wall))
+                .unwrap();
+        let config = directory.join("config.json");
+        fs::write(&config, json!({
+            "schema_version":1, "binding":binding, "project":PROJECT, "identity":imported.identity
+        }).to_string()).unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        let home = fixture.home.clone();
+        let load = || MobileHostConfig::load(&home, &binding, &project, || Ok(wall)).unwrap();
+        let restore = || load().into_reconnect_host();
+        let devices = directory.join("devices.json");
+        assert!(restore().is_err());
+        let mut startup = MobileHost::default();
+        let previous = Arc::clone(startup.authorization());
+        assert!(startup.restore_disabled(load()).is_err());
+        assert!(Arc::ptr_eq(&previous, startup.authorization()));
+        assert!(!devices.exists());
+        fs::write(&devices, b"{").unwrap();
+        fs::set_permissions(&devices, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(restore().is_err());
+        let other =
+            HostBinding::new(&Uuid::new_v4().to_string(), "https://coordinator.example").unwrap();
+        MobileAuthorization::load_bound(&fixture.home.join("other.json"), &other)
+            .unwrap()
+            .save(&devices)
+            .unwrap();
+        assert!(restore().is_err());
+        approved.save(&devices).unwrap();
+        let mut expected = json!([{
+            "device_id": device_id,
+            "name": "Phone",
+            "project": PROJECT,
+            "expires_at": approved.devices()[0].expires_at(),
+            "revoked": false,
+        }]);
+        assert!(MobileHost::default().device_summaries().is_err());
+        previous.write().unwrap().enable();
+        let registration = startup.begin_registration().unwrap();
+        assert!(matches!(
+            startup.restore_disabled(load()),
+            Err(StoreError::Busy)
+        ));
+        assert!(Arc::ptr_eq(&previous, startup.authorization()));
+        drop(registration);
+        startup.restore_disabled(load()).unwrap();
+        assert!(!previous.read().unwrap().is_enabled());
+        assert!(!startup.has_registration());
+        let mut other_host = startup;
+        let restored_authority = Arc::clone(other_host.authorization());
+        assert!(matches!(
+            other_host.restore_disabled(load()),
+            Err(StoreError::Busy)
+        ));
+        assert!(Arc::ptr_eq(&restored_authority, other_host.authorization()));
+        assert!(!other_host.authorization().read().unwrap().is_enabled());
+        // Listing on the PC must neither expose keys nor enable the restored Host.
+        assert_eq!(json!(other_host.device_summaries().unwrap()), expected);
+        assert!(!other_host.authorization().read().unwrap().is_enabled());
+        other_host.authorization().write().unwrap().enable();
+        assert!(!other_host.authorization().read().unwrap().is_enabled());
+        assert!(matches!(restore(), Err(StoreError::Busy)));
+        let server = fixture.start_at(wall).await;
+        let addr = server.local_addr().unwrap();
+        let sessions = Arc::clone(&server.sessions);
+        let (shutdown, signal) = oneshot::channel();
+        let task = tokio::spawn(server.serve_until(async move {
+            let _ = signal.await;
+        }));
+        let hub = ClientHub::default();
+        let transport = TransportState::new(
+            hub.clone(),
+            AgentCapabilityRegistry::default(),
+            "host".into(),
+            Arc::new(|_| {}),
+        );
+        let (stop, stopping) = watch::channel(false);
+        let launcher = MobileSessionLauncher::new(
+            tokio::runtime::Handle::current(),
+            transport,
+            hub,
+            stopping,
+            real_wall,
+        );
+        let registration = |tcp| ConfiguredReconnect {
+            config: load(),
+            tls: fixture.client_config(),
+            tcp,
+            bind_ip: [127, 0, 0, 1].into(),
+            allows_pane: Arc::new(|_| false),
+        };
+        let mut host = MobileHost::default();
+        let original = Arc::clone(host.authorization());
+        let connect = || async { registration(TcpStream::connect(addr).await.unwrap()) };
+        // Another PC runtime owns the device store. A failed start cannot
+        // replace the application's authority.
+        assert!(matches!(
+            launcher.start_configured_reconnects(&mut host, connect().await),
+            Err(RegistrationClientError::DeviceStore(StoreError::Busy))
+        ));
+        assert!(Arc::ptr_eq(&original, host.authorization()));
+        // Moving the lock must not let a configured start replace the live store.
+        let lock = directory.join("registry.lock");
+        let moved = directory.join("moved.lock");
+        fs::rename(&lock, &moved).unwrap();
+        assert!(matches!(
+            launcher.start_configured_reconnects(&mut other_host, connect().await),
+            Err(RegistrationClientError::DeviceStore(StoreError::Busy))
+        ));
+        assert!(Arc::ptr_eq(&restored_authority, other_host.authorization()));
+        fs::rename(&moved, &lock).unwrap();
+        drop(other_host);
+        let mut client = launcher
+            .start_configured_reconnects(&mut host, connect().await)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&original, host.authorization()));
+        let active = Arc::clone(host.authorization());
+        assert!(matches!(
+            launcher.start_configured_reconnects(&mut host, connect().await),
+            Err(RegistrationClientError::AlreadyRunning)
+        ));
+        assert!(Arc::ptr_eq(&active, host.authorization()));
+        assert!(matches!(
+            host.begin_registration(),
+            Err(RegistrationClientError::AlreadyRunning)
+        ));
+        bounded(async {
+            while !host.authorization().read().unwrap().is_enabled() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        let origin = [("origin", "https://coordinator.example".to_string())];
+        let mut browser = open_path(&fixture, addr, BROWSER_RECONNECT_PATH, &origin)
+            .await
+            .unwrap();
+        let request = json!({"type":"request_reconnect","host_id":host_id,"project":PROJECT,"device_id":device_id});
+        bounded(browser.send(Message::text(request.to_string())))
+            .await
+            .unwrap();
+        assert_eq!(next_json(&mut browser).await["type"], "reconnect_routed");
+        let mut rtc = str0m::Rtc::new(std::time::Instant::now());
+        let mut changes = rtc.sdp_api();
+        changes.add_channel("mobile".to_owned());
+        let (offer, pending) = changes.apply().unwrap();
+        let payload = json!({"type":"offer","sdp":offer.to_sdp_string()}).to_string();
+        let signal = json!({"type":"signal","payload":payload});
+        bounded(browser.send(Message::text(signal.to_string())))
+            .await
+            .unwrap();
+        let reply = next_json(&mut browser).await;
+        let answer: serde_json::Value =
+            serde_json::from_str(reply["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(answer["type"], "answer");
+        rtc.sdp_api()
+            .accept_answer(
+                pending,
+                str0m::change::SdpAnswer::from_sdp_string(answer["sdp"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+        assert!(host.revoke_device(Uuid::new_v4()).is_err());
+        assert!(active.read().unwrap().is_enabled());
+        if break_lock {
+            let lock = directory.join("registry.lock");
+            fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(host.device_summaries().is_err());
+            assert!(matches!(
+                host.revoke_device(device_id),
+                Err(crate::mobile_connection::DeviceUpdateError::Storage(_))
+            ));
+            assert!(!active.read().unwrap().is_enabled());
+            assert!(active.read().unwrap().devices()[0].is_revoked());
+            let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+            assert!(!saved.devices()[0].is_revoked());
+            // PC disable must stop registration without losing the unsaved revocation.
+            host.disable();
+            host.disable();
+            bounded(&mut client).await.unwrap().unwrap();
+            assert!(matches!(
+                host.begin_registration(),
+                Err(RegistrationClientError::Authority(
+                    crate::mobile_connection::AuthorizationError::Disabled
+                ))
+            ));
+            assert!(Arc::ptr_eq(&active, host.authorization()));
+            fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        // A second restore must not replace an unsaved in-memory revocation.
+        assert!(host.restore_disabled(load()).is_err());
+        assert!(Arc::ptr_eq(&active, host.authorization()));
+        // The live authority retains a revocation even if saving it failed.
+        expected[0]["revoked"] = json!(break_lock);
+        assert_eq!(json!(host.device_summaries().unwrap()), expected);
+        host.revoke_device(device_id).unwrap();
+        assert!(active.read().unwrap().devices()[0].is_revoked());
+        expected[0]["revoked"] = json!(true);
+        assert_eq!(json!(host.device_summaries().unwrap()), expected);
+        assert_eq!(active.read().unwrap().is_enabled(), !break_lock);
+        let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+        assert!(saved.devices()[0].is_revoked());
+
+        if !break_lock {
+            stop.send(true).unwrap();
+            bounded(client).await.unwrap().unwrap();
+        }
+        assert!(!host.authorization().read().unwrap().is_enabled());
+        assert!(host.begin_registration().is_ok());
+        assert!(matches!(restore(), Err(StoreError::Busy)));
+        // Once persisted, PC disable releases the store for a fresh restore.
+        host.disable();
+        let mut restored = MobileHost::default();
+        restored.restore_disabled(load()).unwrap();
+        assert!(!restored.authorization().read().unwrap().is_enabled());
+        assert_eq!(json!(restored.device_summaries().unwrap()), expected);
+        assert!(restored.authorization().read().unwrap().devices()[0].is_revoked());
         wait_until_closed(&sessions).await;
         shutdown.send(()).unwrap();
         bounded(task).await.unwrap().unwrap();

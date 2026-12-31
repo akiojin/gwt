@@ -35,7 +35,6 @@ test("works is part of the default selected search scopes", () => {
 
 test("Issue #4174: file results cannot spawn the retired File Tree GUI", () => {
   assert.doesNotMatch(surfaceSource, /focusOrSpawnPreset\("file_tree"\)/);
-  assert.match(surfaceSource, /if \(selected\.target\?\.kind !== "file"\) \{\s*detail\.appendChild\(makeEl\("button"/);
 });
 
 test("Issue #7729 AC-3: the search offers the nine scopes of the health summary, in its order", () => {
@@ -48,13 +47,11 @@ test("Issue #7729 AC-3: the search offers the nine scopes of the health summary,
   assert.deepEqual(ids, INDEX_SCOPE_IDS);
   const defaults = surfaceSource.slice(
     surfaceSource.indexOf("const INDEX_SEARCH_DEFAULT_SCOPES"),
-    surfaceSource.indexOf("function ensureIndexSearchState"),
+    surfaceSource.indexOf("const FILE_SCOPES"),
   );
   assert.deepEqual(
     [...defaults.matchAll(/"([^"]+)"/g)].map(match => match[1]),
     INDEX_SCOPE_IDS.filter(id => !id.startsWith("files")),
     "files and docs stay out of the default selection",
   );
-  assert.match(surfaceSource, /Ready \$\{summary\.scopeReadyCount\}\/\$\{summary\.scopeTotal\}/);
-  assert.doesNotMatch(surfaceSource, /scopes indexed/);
 });

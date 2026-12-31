@@ -620,6 +620,9 @@ pub struct StartupReport {
     /// the longest one. Each is also an `event_loop_stall` row in `phases`.
     pub event_loop_stall_count: usize,
     pub event_loop_stall_max_ms: f64,
+    /// Developer Mode was recording details, so this start is no evidence for
+    /// or against a budget (SPEC developer-mode FR-003).
+    pub developer_mode: bool,
 }
 
 pub fn latest_startup(records: &[PerfLogRecord]) -> Option<StartupReport> {
@@ -718,6 +721,9 @@ pub fn latest_startup(records: &[PerfLogRecord]) -> Option<StartupReport> {
         git_common_dir_ms,
         event_loop_stall_count,
         event_loop_stall_max_ms,
+        developer_mode: samples
+            .iter()
+            .any(|(record, _)| record.developer_mode.is_some()),
     })
 }
 

@@ -33,7 +33,9 @@ use crate::app_runtime::ClientScope;
 #[cfg(test)]
 use crate::DispatchTarget;
 use axum::{
-    extract::{ws::WebSocketUpgrade, DefaultBodyLimit, FromRequest, Query, Request, State},
+    extract::{
+        ws::WebSocketUpgrade, ConnectInfo, DefaultBodyLimit, FromRequest, Query, Request, State,
+    },
     http::{
         header::{AUTHORIZATION, HOST, ORIGIN},
         HeaderMap, StatusCode,
@@ -44,12 +46,19 @@ use axum::{
     Json, Router,
 };
 use futures_util::StreamExt;
+use gwt::mobile_host::registration_client::RegistrationClientError;
+use gwt::mobile_transport::{ConfiguredReconnect, MobileSessionLauncher, RegistrationTask};
 use gwt::FrontendEvent;
 #[cfg(test)]
 use gwt::RuntimeHookEvent;
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
-use tokio::{io::AsyncWriteExt, net::TcpListener, runtime::Runtime, sync::oneshot};
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpListener,
+    runtime::Runtime,
+    sync::{oneshot, watch},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -90,6 +99,12 @@ impl ServerState {
                     .send(UserEvent::BrowserDisconnected { client_id }),
                 TransportEvent::MobileInput(request) => {
                     state.proxy.send(UserEvent::MobileInput(request))
+                }
+                TransportEvent::MobileResync(request) => {
+                    state.proxy.send(UserEvent::MobileResync(request))
+                }
+                TransportEvent::MobileProject(request) => {
+                    state.proxy.send(UserEvent::MobileProject(request))
                 }
                 TransportEvent::FreshExecutionReadyResend {
                     grant,
@@ -147,6 +162,10 @@ pub struct EmbeddedServer {
     agent_capability_issuer: AgentCapabilityIssuer,
     shutdown_tx: Option<oneshot::Sender<()>>,
     agent_shutdown_tx: Option<oneshot::Sender<()>>,
+    /// Issue #6476: authenticated mobile sessions run on this server's runtime
+    /// with its clients and transport, and stop with it.
+    mobile_sessions: MobileSessionLauncher,
+    mobile_stop_tx: watch::Sender<bool>,
     // Same rationale as `ServerState::access_log`: tests read it via the
     // `access_log()` accessor; production code (main bootstrap) does not yet
     // surface the sink to the UI.
@@ -321,15 +340,43 @@ impl EmbeddedServer {
         // This router is deliberately capability-only; future agent routes can
         // be added here and reuse the same authenticated principal boundary.
         let agent_app = agent_router(server_state.transport(), access_log.clone());
+        let (mobile_stop_tx, mobile_stop_rx) = watch::channel(false);
+        let mobile_sessions = MobileSessionLauncher::new(
+            runtime.handle().clone(),
+            server_state.transport(),
+            server_state.clients.clone(),
+            mobile_stop_rx,
+            unix_now_secs,
+        );
 
         // SPEC-3016: every embedded frontend asset route (entrypoints, root
         // JS modules, vendor JS/CSS, stylesheets, fonts) is registered from
         // the embedded_web manifest tables.
+        let pictures = gwt::project_pictures::directory();
         let app = route_root_js_modules(route_static_assets(Router::new()))
             .route("/healthz", get(health_handler))
             // SPEC-2963 Phase 5: OAuth redirect target for remote Board provider
             // sign-in. Completes the flow against the process-global session store.
             .route("/oauth/callback", get(oauth_callback_handler))
+            // github-identity-separation FR-033/FR-035: the setup of
+            // gwt's GitHub App leaves for GitHub here and returns here.
+            .route(gwt::github_apps::web::NEW_PATH, get(github_app_new_handler))
+            .route(
+                gwt::github_apps::web::CREATED_PATH,
+                get(github_app_created_handler),
+            )
+            .route(
+                gwt::github_apps::web::INSTALLED_PATH,
+                get(github_app_installed_handler),
+            )
+            .route(
+                gwt::github_apps::web::KEY_PATH,
+                get(github_app_key_form_handler)
+                    .post(github_app_key_handler)
+                    .layer(axum::extract::DefaultBodyLimit::max(
+                        gwt::github_apps::web::MAX_KEY_FORM_BYTES,
+                    )),
+            )
             .route(
                 "/internal/attachment-upload-token",
                 get(attachment_upload_token_handler),
@@ -338,7 +385,21 @@ impl EmbeddedServer {
                 "/internal/attachments/upload",
                 post(attachment_upload_handler),
             )
+            .route(
+                "/internal/mobile/panel",
+                post(mobile_panel_handler).layer(DefaultBodyLimit::max(1024)),
+            )
+            .route(
+                "/internal/mobile/control",
+                post(mobile_control_handler).layer(DefaultBodyLimit::max(1024)),
+            )
             .route("/ws", get(websocket_handler))
+            // project-per-browser-tab FR-046: the pictures that stand for
+            // projects, from gwt's own folder.
+            .route(
+                gwt::project_pictures::ROUTE,
+                get(move |name| project_picture_handler(pictures, name)),
+            )
             // Issue #4538 AC-1: per-project URLs share the entrypoint.
             .route(
                 "/p/{repo_hash}",
@@ -361,6 +422,12 @@ impl EmbeddedServer {
                 gwt::project_open_control::PANE_LAYOUT_PLACE_CONTROL_PATH,
                 post(pane_layout_place_control_handler).layer(DefaultBodyLimit::max(
                     gwt::project_open_control::PROJECT_OPEN_CONTROL_MAX_BODY_BYTES,
+                )),
+            )
+            .route(
+                gwt::host_operations::HOST_OPERATION_CONTROL_PATH,
+                post(host_operation_control_handler).layer(DefaultBodyLimit::max(
+                    gwt::host_operations::HOST_OPERATION_MAX_BODY_BYTES,
                 )),
             )
             .route(
@@ -445,6 +512,8 @@ impl EmbeddedServer {
             agent_capability_issuer,
             shutdown_tx: Some(shutdown_tx),
             agent_shutdown_tx: Some(agent_shutdown_tx),
+            mobile_sessions,
+            mobile_stop_tx,
             access_log,
         })
     }
@@ -466,12 +535,31 @@ impl EmbeddedServer {
     }
 
     pub(super) fn shutdown(&mut self) {
+        self.mobile_stop_tx.send_replace(true);
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
         if let Some(tx) = self.agent_shutdown_tx.take() {
             let _ = tx.send(());
         }
+    }
+
+    /// Explicit trusted PC control only. Use the application's own authority
+    /// so that final input dispatch checks the same Host as registration.
+    #[allow(dead_code)] // The PC enable action is a separate slice of #6476.
+    pub(crate) fn start_mobile_reconnects(
+        &self,
+        app: &mut crate::app_runtime::AppRuntime,
+        registration: ConfiguredReconnect,
+    ) -> Result<RegistrationTask, RegistrationClientError> {
+        self.mobile_sessions
+            .start_configured_reconnects(&mut app.mobile_host, registration)
+    }
+
+    /// Starts authenticated mobile sessions whose terminal input reaches the
+    /// runtime as `UserEvent::MobileInput`.
+    pub(crate) fn mobile_sessions(&self) -> MobileSessionLauncher {
+        self.mobile_sessions.clone()
     }
 
     pub(crate) fn agent_capability_issuer(&self) -> AgentCapabilityIssuer {
@@ -485,6 +573,14 @@ impl EmbeddedServer {
             .issue(&project_root, "session-1")
             .expect("canonical embedded-server test session")
     }
+}
+
+/// Trusted Unix time for mobile session authorization, as for mobile input.
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 fn route_root_js_modules(mut router: Router<ServerState>) -> Router<ServerState> {
@@ -512,6 +608,30 @@ fn route_static_assets(mut router: Router<ServerState>) -> Router<ServerState> {
         );
     }
     router
+}
+
+/// The name is made from the content, so a page asks for a picture once.
+async fn project_picture_handler(
+    directory: std::path::PathBuf,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    let picture = match gwt::project_pictures::file(&directory, &name) {
+        Some(file) => tokio::fs::read(file).await.ok(),
+        None => None,
+    };
+    match picture {
+        Some(picture) => (
+            [
+                ("content-type", "image/png"),
+                ("cache-control", "private, max-age=31536000, immutable"),
+                ("x-content-type-options", "nosniff"),
+                ("cross-origin-resource-policy", "same-origin"),
+            ],
+            picture,
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, [("cache-control", "no-store")]).into_response(),
+    }
 }
 
 pub async fn health_handler() -> &'static str {
@@ -584,6 +704,131 @@ async fn oauth_callback_handler(
         Ok(Err(reason)) => oauth_result_page("Sign-in failed", &reason),
         Err(_) => oauth_result_page("Sign-in failed", "Internal error completing sign-in."),
     }
+}
+
+#[derive(Deserialize)]
+struct GithubAppQuery {
+    #[serde(default)]
+    ticket: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    app: Option<String>,
+}
+
+fn host_header(headers: &HeaderMap) -> Option<String> {
+    headers.get(HOST)?.to_str().ok().map(str::to_string)
+}
+
+/// The addresses of these pages hold one-time values, so no page they lead to
+/// learns them and no cache keeps them.
+fn github_app_response(reply: gwt::github_apps::web::Reply) -> Response {
+    use gwt::github_apps::web::Reply;
+    let mut response = match reply {
+        Reply::Page {
+            html,
+            content_security_policy,
+        } => (
+            [("content-security-policy", content_security_policy)],
+            Html(html),
+        )
+            .into_response(),
+        Reply::Redirect(url) => axum::response::Redirect::to(&url).into_response(),
+        Reply::Answer { error } => {
+            axum::Json(serde_json::json!({ "error": error })).into_response()
+        }
+    };
+    for (name, value) in [
+        ("referrer-policy", "no-referrer"),
+        ("cache-control", "no-store"),
+    ] {
+        response.headers_mut().insert(
+            axum::http::HeaderName::from_static(name),
+            axum::http::HeaderValue::from_static(value),
+        );
+    }
+    response
+}
+
+async fn github_app_new_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<GithubAppQuery>,
+) -> Response {
+    github_app_response(gwt::github_apps::web::new_app(
+        peer,
+        host_header(&headers).as_deref(),
+        query.ticket.as_deref(),
+    ))
+}
+
+/// Runs a page that asks `gwtd` something off the async worker.
+async fn github_app_blocking(
+    page: impl FnOnce() -> gwt::github_apps::web::Reply + Send + 'static,
+) -> Response {
+    match tokio::task::spawn_blocking(page).await {
+        Ok(reply) => github_app_response(reply),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn github_app_created_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<GithubAppQuery>,
+) -> Response {
+    let host = host_header(&headers);
+    github_app_blocking(move || {
+        gwt::github_apps::web::created(peer, host.as_deref(), query.state, query.code, |request| {
+            gwt::github_apps::worker::call(&request)
+        })
+    })
+    .await
+}
+
+async fn github_app_key_form_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<GithubAppQuery>,
+) -> Response {
+    github_app_response(gwt::github_apps::web::key_form(
+        peer,
+        host_header(&headers).as_deref(),
+        query.ticket.as_deref(),
+    ))
+}
+
+async fn github_app_key_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let host = host_header(&headers);
+    github_app_blocking(move || {
+        let content_type = headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
+        gwt::github_apps::web::key_sent(peer, host.as_deref(), content_type, &body, |request| {
+            gwt::github_apps::worker::call(&request)
+        })
+    })
+    .await
+}
+
+async fn github_app_installed_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<GithubAppQuery>,
+) -> Response {
+    let host = host_header(&headers);
+    github_app_blocking(move || {
+        gwt::github_apps::web::installed(peer, host.as_deref(), query.app, |request| {
+            gwt::github_apps::worker::call(&request)
+        })
+    })
+    .await
 }
 
 #[derive(Debug, Serialize)]
@@ -795,6 +1040,176 @@ async fn project_open_control_handler(
     }
 }
 
+/// The gwt screen on this PC only: a loopback peer whose page this very server
+/// served. A phone or another PC on the network gets no pairing control.
+async fn mobile_panel_handler(
+    State(state): State<ServerState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    let headers = request.headers();
+    if !peer.ip().is_loopback()
+        || !headers.contains_key(ORIGIN)
+        || !websocket_origin_authorized(headers)
+        || !loopback_host(headers)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(Json(action)) = Json::from_request(request, &state).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let (reply, mut result) = tokio::sync::mpsc::channel(1);
+    state.proxy.send(UserEvent::MobilePanel(action, reply));
+    let no_store = [(axum::http::header::CACHE_CONTROL, "no-store")];
+    match tokio::time::timeout(state.project_open_timeout, result.recv()).await {
+        Ok(Some(Ok(view))) => (no_store, Json(view)).into_response(),
+        Ok(Some(Err(error))) => (
+            StatusCode::CONFLICT,
+            no_store,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+        Ok(None) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
+    }
+}
+
+/// The page was opened by a loopback name, so that a public name resolving to
+/// this PC (DNS rebinding) does not count as its own screen.
+fn loopback_host(headers: &HeaderMap) -> bool {
+    headers
+        .get(HOST)
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| reqwest::Url::parse(&format!("http://{host}")).ok())
+        .is_some_and(|url| {
+            url.host_str().is_some_and(|host| {
+                host == "localhost"
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            })
+        })
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum MobileControl {
+    RestoreDisabled {
+        binding: gwt::mobile_connection::HostBinding,
+        project: String,
+    },
+    Status {},
+    ListDevices {},
+    Disable {},
+    Revoke {
+        device_id: Uuid,
+    },
+}
+
+pub(super) enum MobileControlReply {
+    Ack,
+    Status(gwt::mobile_host::MobileStatus),
+    Devices(Vec<gwt::mobile_host::DeviceSummary>),
+}
+
+async fn mobile_control_handler(
+    State(state): State<ServerState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    request: Request,
+) -> Response {
+    let headers = request.headers();
+    if !peer.ip().is_loopback() || headers.contains_key(ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut tokens = headers.get_all(AUTHORIZATION).iter();
+    let token = tokens.next().and_then(|value| value.to_str().ok());
+    if tokens.next().is_some()
+        || gwt::project_open_control::authorize_control_request(
+            token,
+            state.control_token.as_deref(),
+        )
+        .is_err()
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(Json(command)) = Json::from_request(request, &state).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let (reply, mut result) = tokio::sync::mpsc::channel(1);
+    state.proxy.send(UserEvent::MobileControl(command, reply));
+    match tokio::time::timeout(state.project_open_timeout, result.recv()).await {
+        Ok(Some(MobileControlReply::Status(status))) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(status),
+        )
+            .into_response(),
+        Ok(Some(MobileControlReply::Devices(devices))) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(devices),
+        )
+            .into_response(),
+        Ok(Some(MobileControlReply::Ack)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
+    }
+}
+
+impl MobileControl {
+    pub(super) fn apply(
+        self,
+        host: &mut gwt::mobile_host::MobileHost,
+        reply: tokio::sync::mpsc::Sender<MobileControlReply>,
+    ) {
+        match self {
+            Self::RestoreDisabled { binding, project } => {
+                use gwt::mobile_host::{HostConfigError, MobileHostConfig};
+                let (Some(home), Ok(project)) = (
+                    gwt_config::home::user_home(),
+                    gwt_core::repo_hash::ProjectKey::parse(&project),
+                ) else {
+                    return;
+                };
+                let Ok(config) = MobileHostConfig::load(&home, &binding, &project, || {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|time| time.as_secs())
+                        .map_err(|_| HostConfigError::ClockUnavailable)
+                }) else {
+                    return;
+                };
+                if host.restore_disabled(config).is_err() {
+                    return;
+                }
+            }
+            Self::Status {} => {
+                if let Ok(authority) = host.authorization().read() {
+                    let _ = reply.try_send(MobileControlReply::Status(
+                        gwt::mobile_host::MobileStatus {
+                            enabled: authority.is_enabled(),
+                        },
+                    ));
+                }
+                return;
+            }
+            Self::ListDevices {} => {
+                if let Ok(devices) = host.device_summaries() {
+                    let _ = reply.try_send(MobileControlReply::Devices(devices));
+                }
+                return;
+            }
+            Self::Disable {} => host.disable(),
+            Self::Revoke { device_id } => {
+                if host.revoke_device(device_id).is_err() {
+                    // Closing without an ACK reports 503 without exposing storage details.
+                    return;
+                }
+            }
+        }
+        let _ = reply.try_send(MobileControlReply::Ack);
+    }
+}
+
 async fn pane_layout_place_control_handler(
     State(state): State<ServerState>,
     request: Request,
@@ -846,6 +1261,128 @@ async fn pane_layout_place_control_handler(
             "pane placement acknowledgement timed out",
         ),
     }
+}
+
+/// How long one PM operation waits for the answer the screen would get.
+const HOST_OPERATION_REPLY_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Run a screen action for the project's PM (Issue #7518). Authorization, the
+/// user's approval and the audit belong to `gwt::host_operations::run`; this
+/// handler only carries its events to the event loop.
+async fn host_operation_control_handler(
+    State(state): State<ServerState>,
+    request: Request,
+) -> Response {
+    let refuse = |status, message: &str| {
+        (status, Json(serde_json::json!({ "error": message }))).into_response()
+    };
+    if gwt::project_open_control::authorize_control_request(
+        request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        state.control_token.as_deref(),
+    )
+    .is_err()
+    {
+        return refuse(StatusCode::UNAUTHORIZED, "missing or invalid control token");
+    }
+    let body = Json::<gwt::host_operations::HostOperationRequest>::from_request(request, &state);
+    let Json(request) = match tokio::time::timeout(Duration::from_secs(5), body).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(error)) => return refuse(error.status(), "invalid operation request"),
+        Err(_) => return refuse(StatusCode::REQUEST_TIMEOUT, "operation body timed out"),
+    };
+    let runtime = tokio::runtime::Handle::current();
+    // The authorization files are read and locked off the server's workers.
+    let outcome = tokio::task::spawn_blocking(move || {
+        let project = gwt_core::paths::resolve_project_scope(&request.repo_path).hash;
+        gwt::host_operations::run(&request, |event, operation| {
+            let scope = match operation.reach {
+                gwt::host_operations::Reach::Machine => ClientScope::Hub,
+                gwt::host_operations::Reach::Project => ClientScope::Project(project.clone()),
+            };
+            runtime.block_on(send_host_operation_event(
+                &state,
+                scope,
+                event,
+                operation.replies,
+                HOST_OPERATION_REPLY_TIMEOUT,
+            ))
+        })
+    })
+    .await;
+    match outcome {
+        Ok(Ok(response)) => Json(response).into_response(),
+        Ok(Err(message)) => refuse(StatusCode::UNPROCESSABLE_ENTITY, &message),
+        Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "the operation stopped"),
+    }
+}
+
+/// Deliver one event exactly as a browser would, on a connection of its own.
+///
+/// An event the screen gets no answer to is followed by a settings read: its
+/// answer proves the event loop took the event, and an error raised for the
+/// event itself arrives before it.
+async fn send_host_operation_event(
+    state: &ServerState,
+    scope: ClientScope,
+    event: FrontendEvent,
+    replies: &[&str],
+    timeout: Duration,
+) -> Result<gwt::host_operations::HostReply, String> {
+    use gwt::host_operations::HostReply;
+    use gwt::project_transport::DrainStep;
+    const FENCE: &str = "system_settings";
+
+    struct Registration<'a>(&'a ClientHub, String);
+    impl Drop for Registration<'_> {
+        fn drop(&mut self) {
+            self.0.unregister(&self.1);
+        }
+    }
+    let client_id = format!("pm-operation-{}", Uuid::new_v4());
+    let queue = state
+        .clients
+        .register_operation(client_id.clone(), scope.clone());
+    let registration = Registration(&state.clients, client_id);
+    let unavailable = || "gwt is not accepting requests".to_string();
+    let send = |event| {
+        state
+            .proxy
+            .send_event(UserEvent::Frontend {
+                client_id: registration.1.clone(),
+                client_scope: Some(scope.clone()),
+                event,
+                received_at: Instant::now(),
+            })
+            .map_err(|_| unavailable())
+    };
+    send(event)?;
+    if replies.is_empty() {
+        send(FrontendEvent::GetSystemSettings)?;
+    }
+    let answer = async {
+        loop {
+            let DrainStep::Message { payload, kind, .. } = queue.next().await else {
+                return Err(unavailable());
+            };
+            let fenced = replies.is_empty() && kind == FENCE;
+            if fenced {
+                return Ok(HostReply::Accepted);
+            }
+            let failed =
+                replies.is_empty() && matches!(kind, "update_apply_error" | "window_command_error");
+            if failed || replies.contains(&kind) {
+                return serde_json::from_str(&payload)
+                    .map(HostReply::Event)
+                    .map_err(|_| "gwt sent an unreadable answer".to_string());
+            }
+        }
+    };
+    tokio::time::timeout(timeout, answer)
+        .await
+        .unwrap_or(Ok(HostReply::TimedOut))
 }
 
 /// An explicit CLI apply belongs to the resident GUI, which owns the panes,
@@ -1041,12 +1578,26 @@ fn handle_frontend_message(
             });
             return;
         }
+        FrontendEvent::UseTerminalHere { id } => {
+            state.clients.release_phone_grid(client_id, &id);
+            return;
+        }
         FrontendEvent::StartupTerminalReady { id } => {
             // This is a browser paint observation, independent of owner input ACKs.
             gwt::perf::startup::terminal_ready(&id);
             return;
         }
         other => {
+            if let FrontendEvent::UpdateTerminalGrid { id, cols, rows } = &other {
+                let size = ((*cols).max(20), (*rows).max(6));
+                if state
+                    .clients
+                    .record_pane_grid(client_id, id, size.0, size.1)
+                    .is_err()
+                {
+                    return;
+                }
+            }
             state.proxy.send(UserEvent::Frontend {
                 client_id: client_id.to_string(),
                 client_scope: state.clients.scope(client_id),
@@ -1114,6 +1665,7 @@ pub fn broadcast_runtime_hook_event(clients: &ClientHub, event: RuntimeHookEvent
         event: gwt::BackendEvent::RuntimeHookEvent { event },
         knowledge_wire_metadata: None,
         terminal_stream_seq: None,
+        terminal_project: None,
         error_origin: None,
         knowledge_load_timing: None,
     }]);
@@ -1261,6 +1813,7 @@ mod tests {
             gwt_session_id: Some("session-1".to_string()),
             continuation_readiness_nonce: None,
             native_prompt_id: None,
+            turn_failure: None,
             agent_session_id: Some("agent-1".to_string()),
             project_root: Some("E:/gwt/test-repo".to_string()),
             branch: Some("feature/runtime".to_string()),
@@ -1387,6 +1940,24 @@ mod tests {
             committed_cancellation.cancel(),
             "timeout after the commit CAS must be reported as ambiguous"
         );
+    }
+
+    #[test]
+    fn shutdown_stops_the_mobile_session_launcher() {
+        let runtime = Runtime::new().expect("tokio runtime");
+        let (proxy, _events) = AppEventProxy::stub();
+        let mut server = EmbeddedServer::start(
+            &runtime,
+            proxy,
+            ClientHub::default(),
+            AttachmentUploadStore::in_system_temp(),
+        )
+        .expect("embedded server");
+        let launcher = server.mobile_sessions();
+        assert!(!launcher.is_stopped());
+        server.shutdown();
+        assert!(launcher.is_stopped());
+        assert!(server.mobile_sessions().is_stopped());
     }
 
     #[test]
@@ -1744,8 +2315,9 @@ mod tests {
                     client_id,
                     grant,
                     request:
-                        AgentFrontendRequest::IssueMonitorScanNow {
+                        AgentFrontendRequest::SchedulerScanNow {
                             expected_project_scope: routed_scope,
+                            launch_now: None,
                         },
                 }) = dispatched
                 {
@@ -1758,7 +2330,7 @@ mod tests {
 
             clients.dispatch(vec![OutboundEvent::reply(
                 client_id,
-                BackendEvent::IssueMonitorScanRequestResult {
+                BackendEvent::SchedulerScanRequestResult {
                     accepted: true,
                     reason: None,
                 },
@@ -4025,6 +4597,7 @@ mod tests {
             &repo,
             "build-spec",
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(owner.number),
@@ -4344,10 +4917,12 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        assert_eq!(usage.matches(".dispatch(").count(), 1);
-        assert!(usage.contains("OutboundEvent::broadcast("));
+        // The usage itself, and the notice that today's tokens passed the mark.
+        assert_eq!(usage.matches(".dispatch(").count(), 2);
+        assert!(usage.contains("gwt::daily_tokens::due("));
+        // Account rows are global, but past sessions go only to their project.
+        assert!(!usage.contains("OutboundEvent::broadcast("));
         assert!(usage.contains("BackendEvent::ProviderUsage {"));
-        assert!(usage.contains("sessions: snapshot.sessions"));
         let runtime = include_str!("app_runtime/runtime_events.rs");
         assert!(
             runtime.contains("BackendEvent::LogEntryAppended")
@@ -5489,6 +6064,7 @@ mod tests {
         assert_eq!(project_status, HttpStatusCode::OK);
         assert_eq!(project, hub, "Hub and Project share one route bootstrap");
 
+        // home-seam: allow only checks that no response names the real home
         let home = std::env::var("HOME").unwrap_or_default();
         for path in [
             "p/ZZZ",
@@ -5555,6 +6131,549 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(100));
             }
         })
+    }
+
+    #[test]
+    fn phone_controls_answer_only_the_screen_on_this_pc() {
+        let runtime = Runtime::new().unwrap();
+        let (inner, events) = AppEventProxy::stub();
+        let (sent, received) = std::sync::mpsc::channel();
+        let proxy = AppEventProxy::Notifying {
+            inner: Box::new(inner),
+            sent,
+        };
+        let server = EmbeddedServer::start_with_control_token(
+            &runtime,
+            proxy,
+            "pc-token",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let endpoint = format!("{}internal/mobile/panel", server.url());
+        let own = server.url().trim_end_matches('/').to_owned();
+        let status = serde_json::json!({"action":"status"});
+        let request = || client.post(&endpoint).json(&status);
+        for (request, expected) in [
+            // An agent's process on this PC sends no Origin.
+            (request(), StatusCode::FORBIDDEN),
+            (request().bearer_auth("pc-token"), StatusCode::FORBIDDEN),
+            (request().header(ORIGIN, "null"), StatusCode::FORBIDDEN),
+            (
+                request().header(ORIGIN, "https://example.com"),
+                StatusCode::FORBIDDEN,
+            ),
+            // A public name that resolves to this PC.
+            (
+                request()
+                    .header(HOST, "example.com")
+                    .header(ORIGIN, "http://example.com"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                client
+                    .post(&endpoint)
+                    .header(ORIGIN, &own)
+                    .json(&serde_json::json!({"action":"status","extra":true})),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(request.send().unwrap().status(), expected);
+        }
+        assert!(events.lock().unwrap().is_empty());
+
+        let answered = request().header(ORIGIN, &own);
+        let response = std::thread::spawn(move || answered.send().unwrap());
+        // test-hygiene: allow-wall-clock-deadline Hang guard only; the event on the channel decides.
+        received.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Some(UserEvent::MobilePanel(_, reply)) = events.lock().unwrap().pop() else {
+            panic!("expected the phone panel");
+        };
+        reply.try_send(Err("In words.".into())).unwrap();
+        let response = response.join().unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.json::<serde_json::Value>().unwrap(),
+            serde_json::json!({"error":"In words."})
+        );
+    }
+
+    #[test]
+    fn mobile_control_only_accepts_authenticated_pc_commands() {
+        let runtime = Runtime::new().unwrap();
+        let (inner, events) = AppEventProxy::stub();
+        let (sent, received) = std::sync::mpsc::channel();
+        let proxy = AppEventProxy::Notifying {
+            inner: Box::new(inner),
+            sent: sent.clone(),
+        };
+        let mut server = EmbeddedServer::start_with_control_token(
+            &runtime,
+            proxy,
+            "pc-token",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let client = reqwest::blocking::Client::new();
+        let endpoint = format!("{}internal/mobile/control", server.url());
+        let request = || client.post(&endpoint).bearer_auth("pc-token");
+        let disable = serde_json::json!({"operation":"disable"});
+        let device_id = uuid::Uuid::new_v4();
+        let revoke = serde_json::json!({"operation":"revoke","device_id":device_id});
+        let list = serde_json::json!({"operation":"list_devices"});
+        let host_id = uuid::Uuid::new_v4();
+        let restore = serde_json::json!({
+            "operation": "restore_disabled",
+            "binding": {
+                "host_id": host_id,
+                "coordinator_origin": "https://coordinator.example",
+            },
+            "project": "0123456789abcdef",
+        });
+        let status = serde_json::json!({"operation":"status"});
+        let mut unexpected = restore.clone();
+        unexpected["path"] = serde_json::json!("elsewhere");
+        for (request, status) in [
+            (
+                client.post(&endpoint).json(&restore),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&restore),
+                StatusCode::FORBIDDEN,
+            ),
+            (request().json(&unexpected), StatusCode::BAD_REQUEST),
+            (
+                client.post(&endpoint).json(&status),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&status),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"status","extra":true})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (client.post(&endpoint).json(&list), StatusCode::UNAUTHORIZED),
+            (
+                request().header(ORIGIN, "null").json(&list),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"list_devices","path":"other"})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                client.post(&endpoint).json(&revoke),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&revoke),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"revoke","device_id":"bad"})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                request().json(
+                    &serde_json::json!({"operation":"revoke","device_id":device_id,"path":"other"}),
+                ),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                client.post(&endpoint).json(&disable),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request()
+                    .header(AUTHORIZATION, "Bearer other")
+                    .json(&disable),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request().header(ORIGIN, "null").json(&disable),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"enable"})),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                request().json(&serde_json::json!({"operation":"disable","extra":true})),
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(request.send().unwrap().status(), status);
+        }
+        assert!(events.lock().unwrap().is_empty());
+
+        let dispatch = |body: &serde_json::Value| {
+            let valid = request().json(body);
+            let wake = sent.clone();
+            let response = std::thread::spawn(move || {
+                let response = valid.send();
+                // Wake the test even if the server rejects before dispatch.
+                let _ = wake.send(());
+                response.unwrap()
+            });
+            received.recv().unwrap();
+            let Some(UserEvent::MobileControl(command, reply)) = events.lock().unwrap().pop()
+            else {
+                panic!("expected PC control");
+            };
+            (command, reply, response)
+        };
+        let mut host = gwt::mobile_host::MobileHost::default();
+        for enabled in [false, true] {
+            if enabled {
+                host.authorization().write().unwrap().enable();
+            }
+            let (command, reply, response) = dispatch(&status);
+            command.apply(&mut host, reply);
+            let response = response.join().unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(
+                response.json::<serde_json::Value>().unwrap(),
+                serde_json::json!({"enabled":enabled})
+            );
+            received.recv().unwrap();
+            assert_eq!(host.authorization().read().unwrap().is_enabled(), enabled);
+        }
+        host.disable();
+        #[cfg(unix)]
+        {
+            use gwt::{
+                mobile_connection::{HostBinding, MobileAuthorization},
+                mobile_coordinator::storage::CoordinatorStore,
+                mobile_host::credential::import_host_credential,
+            };
+            use std::{fs, os::unix::fs::PermissionsExt};
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let source = tempfile::tempdir().unwrap();
+            fs::set_permissions(source.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let mut store = CoordinatorStore::initialize(source.path(), 100).unwrap();
+            let project = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+            let binding: HostBinding = serde_json::from_value(restore["binding"].clone()).unwrap();
+            let issued = store
+                .issue(
+                    "https://coordinator.example",
+                    host_id,
+                    std::slice::from_ref(&project),
+                    u64::MAX,
+                    100,
+                )
+                .unwrap();
+            for name in [".gwt", ".gwt/mobile", ".gwt/mobile/host"] {
+                let path = home.path().join(name);
+                fs::create_dir(&path).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let dir = home.path().join(".gwt/mobile/host");
+            let imported =
+                import_host_credential(home.path(), &issued.path, &binding, &project, || Ok(100))
+                    .unwrap();
+            let config = dir.join("config.json");
+            fs::write(&config,serde_json::json!({"schema_version":1,"binding":binding,"project":project.as_str(),"identity":imported.identity}).to_string()).unwrap();
+            fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+            let devices = dir.join("devices.json");
+            MobileAuthorization::load_bound(&devices, &binding)
+                .unwrap()
+                .save(&devices)
+                .unwrap();
+            let mut foreign = restore.clone();
+            foreign["project"] = serde_json::json!("aaaaaaaaaaaaaaaa");
+            for (body, status) in [
+                (&foreign, StatusCode::SERVICE_UNAVAILABLE),
+                (&restore, StatusCode::NO_CONTENT),
+                (&restore, StatusCode::SERVICE_UNAVAILABLE),
+            ] {
+                let before = host.authorization().clone();
+                let (command, reply, response) = dispatch(body);
+                command.apply(&mut host, reply);
+                assert_eq!(response.join().unwrap().status(), status);
+                received.recv().unwrap();
+                assert_eq!(
+                    std::sync::Arc::ptr_eq(&before, host.authorization()),
+                    !status.is_success()
+                );
+                assert!(!host.authorization().read().unwrap().is_enabled());
+            }
+            assert!(host.device_summaries().unwrap().is_empty());
+            host.disable();
+
+            let mut approved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+            approved.enable();
+            let key = ring::agreement::EphemeralPrivateKey::generate(
+                &ring::agreement::ECDH_P256,
+                &ring::rand::SystemRandom::new(),
+            )
+            .unwrap()
+            .compute_public_key()
+            .unwrap();
+            let pairing = approved
+                .request_pairing("Phone", key.as_ref(), project, 100)
+                .unwrap();
+            let phone = approved.approve(&pairing.id, 100).unwrap();
+            approved.save(&devices).unwrap();
+            let (command, reply, response) = dispatch(&restore);
+            command.apply(&mut host, reply);
+            assert_eq!(response.join().unwrap().status(), StatusCode::NO_CONTENT);
+            received.recv().unwrap();
+
+            let revoke_phone = serde_json::json!({"operation":"revoke","device_id":phone.id()});
+            let lock = dir.join("registry.lock");
+            // An in-memory revocation alone must never produce a successful HTTP reply.
+            for (mode, expected, persisted) in [
+                (0o644, StatusCode::SERVICE_UNAVAILABLE, false),
+                (0o600, StatusCode::NO_CONTENT, true),
+            ] {
+                fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+                let (command, reply, response) = dispatch(&revoke_phone);
+                command.apply(&mut host, reply);
+                assert_eq!(response.join().unwrap().status(), expected);
+                received.recv().unwrap();
+                let live = host.authorization().read().unwrap();
+                assert!(live.devices()[0].is_revoked());
+                assert!(!live.is_enabled());
+                let saved = MobileAuthorization::load_bound(&devices, &binding).unwrap();
+                assert_eq!(saved.devices()[0].is_revoked(), persisted);
+            }
+            host.disable();
+        }
+        let (command, reply, response) = dispatch(&list);
+        command.apply(&mut host, reply);
+        assert_eq!(
+            response.join().unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        received.recv().unwrap();
+
+        let (command, reply, response) = dispatch(&list);
+        assert!(matches!(command, super::MobileControl::ListDevices {}));
+        reply
+            .try_send(super::MobileControlReply::Devices(vec![
+                gwt::mobile_host::DeviceSummary {
+                    device_id: device_id.to_string(),
+                    name: "Phone".into(),
+                    project: "project".into(),
+                    expires_at: 100,
+                    revoked: true,
+                },
+            ]))
+            .unwrap();
+        let response = response.join().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.json::<serde_json::Value>().unwrap(),
+            serde_json::json!([{
+                "device_id":device_id,"name":"Phone","project":"project","expires_at":100,"revoked":true
+            }])
+        );
+        received.recv().unwrap();
+
+        let (command, reply, response) = dispatch(&revoke);
+        assert!(
+            matches!(command, super::MobileControl::Revoke { device_id: id } if id == device_id)
+        );
+        // No restored store: the runtime must not acknowledge a durable revocation.
+        command.apply(&mut host, reply);
+        assert_eq!(
+            response.join().unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        received.recv().unwrap(); // completion wake
+        let (command, reply, response) = dispatch(&disable);
+        let prior = host.authorization().clone();
+        prior.write().unwrap().enable();
+        assert!(prior.read().unwrap().is_enabled());
+        command.apply(&mut host, reply);
+        assert_eq!(response.join().unwrap().status(), StatusCode::NO_CONTENT);
+        assert!(!prior.read().unwrap().is_enabled());
+        assert!(!host.authorization().read().unwrap().is_enabled());
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn mobile_control_ignores_forwarded_loopback() {
+        let (mut state, events) = sample_server_state();
+        state.control_token = Some("pc-token".into());
+        let request = axum::http::Request::builder()
+            .header(AUTHORIZATION, "Bearer pc-token")
+            .header("x-forwarded-for", "127.0.0.1")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"operation":"disable"}"#))
+            .unwrap();
+        let response = super::mobile_control_handler(
+            axum::extract::State(state),
+            axum::extract::ConnectInfo("192.0.2.1:1234".parse().unwrap()),
+            request,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    /// Issue #7518: a PM operation reaches the event loop on its own project
+    /// connection, hears its answer there, and leaves no connection behind.
+    #[test]
+    fn host_operation_control_carries_the_pm_request_to_the_event_loop() {
+        use gwt::pm_registry::{self, PmPrefs, PmRegistration};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        pm_registry::save_pm_prefs(
+            &pm_registry::pm_prefs_path_for_repo_path(&repo),
+            &PmPrefs {
+                registration: Some(PmRegistration {
+                    session_id: "pm".into(),
+                    agent_id: "codex".into(),
+                    worktree_path: repo.display().to_string(),
+                    created_at: None,
+                    consecutive_crashes: 0,
+                    next_not_before: None,
+                }),
+                ..PmPrefs::default()
+            },
+        )
+        .unwrap();
+        let runtime = fixture_runtime();
+        let (proxy, events) = AppEventProxy::stub();
+        let clients = ClientHub::default();
+        let mut server = EmbeddedServer::start_with_listener(
+            &runtime,
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+            0,
+            proxy,
+            clients.clone(),
+            AttachmentUploadStore::in_system_temp(),
+            Some("operation-secret".into()),
+        )
+        .unwrap();
+        let endpoint = format!("{}internal/operations/run", server.url());
+        let client = reqwest::blocking::Client::new();
+        let body = |operation: &str, session: &str| serde_json::json!({"operation":operation,"params":{},"repo_path":repo,"session_id":session});
+        let refused = client
+            .post(&endpoint)
+            .json(&body("metrics.landed", "pm"))
+            .send()
+            .unwrap();
+        assert_eq!(refused.status(), HttpStatusCode::UNAUTHORIZED);
+        let stranger = client
+            .post(&endpoint)
+            .bearer_auth("operation-secret")
+            .json(&body("metrics.landed", "someone-else"))
+            .send()
+            .unwrap();
+        assert_eq!(stranger.status(), HttpStatusCode::UNPROCESSABLE_ENTITY);
+        assert!(events.lock().unwrap().is_empty(), "nothing reached gwt");
+
+        let project = gwt_core::paths::resolve_project_scope(&repo).hash;
+        for (operation, expected) in [("metrics.landed", "done"), ("usage.refresh", "accepted")] {
+            let request = client
+                .post(&endpoint)
+                .bearer_auth("operation-secret")
+                .json(&body(operation, "pm"));
+            let call = std::thread::spawn(move || {
+                request.send().unwrap().json::<serde_json::Value>().unwrap()
+            });
+            // Answer as the event loop would, on whichever connection asked.
+            // An unanswered call ends by itself: the route reports it.
+            while !call.is_finished() {
+                let taken = std::mem::take(&mut *events.lock().unwrap());
+                for event in taken {
+                    let UserEvent::Frontend {
+                        client_id,
+                        client_scope,
+                        event,
+                        ..
+                    } = event
+                    else {
+                        continue;
+                    };
+                    assert!(!clients.browser_session_state().1, "no page was opened");
+                    let reply = match event {
+                        FrontendEvent::LoadLandedMetric { request_id } => {
+                            assert_eq!(client_scope, Some(ClientScope::Project(project.clone())));
+                            BackendEvent::LandedMetric {
+                                project_key: project.to_string(),
+                                request_id,
+                                count: Some(7),
+                                valid_for_ms: 1,
+                            }
+                        }
+                        FrontendEvent::GetSystemSettings => BackendEvent::SystemSettings {
+                            language: "auto".into(),
+                            auto_apply_updates: false,
+                            codex_trust_managed_hooks: None,
+                            board_provider: None,
+                            agent_resource: None,
+                        },
+                        _ => continue,
+                    };
+                    clients.dispatch(vec![OutboundEvent::reply(client_id, reply)]);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let reply = call.join().unwrap();
+            assert_eq!(reply["status"], expected, "{reply}");
+            if operation == "metrics.landed" {
+                assert_eq!(reply["result"]["count"], 7);
+            }
+        }
+        assert_eq!(clients.health_stats().client_count, 0);
+        server.shutdown();
+    }
+
+    /// gui-gwtd-operation-parity AC-011: an event without an answer of its own
+    /// still reports the refusal the screen gets for it.
+    #[tokio::test]
+    async fn a_refused_window_command_is_the_answer_of_its_operation() {
+        use gwt::host_operations::HostReply;
+        let (state, events) = sample_server_state();
+        let answer = tokio::spawn({
+            let state = state.clone();
+            async move {
+                super::send_host_operation_event(
+                    &state,
+                    ClientScope::Project(project_a()),
+                    FrontendEvent::RestartWindow {
+                        id: "tab-1::agent-1".into(),
+                    },
+                    &[],
+                    Duration::from_secs(5),
+                )
+                .await
+            }
+        });
+        let client_id = loop {
+            let taken = std::mem::take(&mut *events.lock().unwrap());
+            if let Some(UserEvent::Frontend { client_id, .. }) = taken.into_iter().next() {
+                break client_id;
+            }
+            tokio::task::yield_now().await;
+        };
+        state.clients.dispatch(vec![OutboundEvent::reply(
+            client_id,
+            BackendEvent::WindowCommandError {
+                id: "tab-1::agent-1".into(),
+                operation: "restart".into(),
+                message: "The agent worktree no longer exists.".into(),
+            },
+        )]);
+        let Ok(HostReply::Event(reply)) = answer.await.unwrap() else {
+            panic!("the refusal is the answer");
+        };
+        assert_eq!(reply["message"], "The agent worktree no longer exists.");
     }
 
     // Issue #4538 AC-4 / AC-5: the control request is authorized and fully
@@ -5796,6 +6915,96 @@ mod tests {
         );
         assert_eq!(status, HttpStatusCode::UNAUTHORIZED);
         assert!(events.lock().expect("events").is_empty());
+        server.shutdown();
+    }
+
+    /// project-per-browser-tab FR-046: only gwt's own pictures are served.
+    #[test]
+    fn the_picture_of_a_project_is_served_from_gwt_own_folder() {
+        let home = tempfile::tempdir().expect("home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let directory = gwt::project_pictures::directory();
+        let name = format!("{}.png", "0a".repeat(16));
+        std::fs::create_dir_all(&directory).expect("folder");
+        std::fs::write(directory.join(&name), b"a picture").expect("picture");
+        std::fs::write(directory.join("other.png"), b"something else").expect("other file");
+        let runtime = Runtime::new().expect("tokio runtime");
+        let (proxy, _events) = AppEventProxy::stub();
+        let mut server = EmbeddedServer::start(
+            &runtime,
+            proxy,
+            ClientHub::default(),
+            AttachmentUploadStore::in_system_temp(),
+        )
+        .expect("embedded server");
+        let get = |name: &str| {
+            let address = format!(
+                "{}/project-pictures/{name}",
+                server.url().trim_end_matches('/')
+            );
+            runtime.block_on(reqwest::get(address)).expect("answer")
+        };
+        let picture = get(&name);
+        assert_eq!(picture.status(), HttpStatusCode::OK);
+        assert_eq!(picture.headers()["content-type"], "image/png");
+        assert_eq!(picture.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(
+            runtime.block_on(picture.bytes()).expect("body").as_ref(),
+            b"a picture"
+        );
+        for absent in ["other.png", "..%2Fconfig.toml", &"0b".repeat(16)] {
+            assert_eq!(get(absent).status(), HttpStatusCode::NOT_FOUND);
+        }
+        server.shutdown();
+    }
+
+    /// github-identity-separation FR-035: the setup pages are served to the
+    /// browser on this computer, and their one-time addresses are neither
+    /// cached nor passed on.
+    #[test]
+    fn github_app_pages_keep_their_one_time_addresses_to_themselves() {
+        let runtime = Runtime::new().expect("tokio runtime");
+        let (proxy, _events) = AppEventProxy::stub();
+        let mut server = EmbeddedServer::start(
+            &runtime,
+            proxy,
+            ClientHub::default(),
+            AttachmentUploadStore::in_system_temp(),
+        )
+        .expect("embedded server");
+        let form = gwt::github_apps::engine::RegistrationForm {
+            record_id: "record".into(),
+            action: "https://github.com/settings/apps/new".into(),
+            state: "one-time-value".into(),
+            manifest: serde_json::json!({ "name": "gwt-octo" }),
+            repository: None,
+        };
+        let path = gwt::github_apps::web::open(form).expect("open form");
+        let key_path =
+            gwt::github_apps::web::open_key("octo/tool", None, None).expect("open key form");
+        for (path, expected) in [
+            (
+                path.as_str(),
+                "action=\"https://github.com/settings/apps/new",
+            ),
+            ("/github-app/new?ticket=other", "no longer valid"),
+            ("/github-app/created", "returned without the App"),
+            ("/github-app/installed", "asked GitHub"),
+            (key_path.as_str(), "name=\"app_id\""),
+            ("/github-app/key?ticket=other", "no longer valid"),
+        ] {
+            let address = format!("{}{path}", server.url().trim_end_matches('/'));
+            let response = runtime.block_on(reqwest::get(address)).expect("setup page");
+            assert_eq!(response.status(), HttpStatusCode::OK);
+            assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert!(response.headers()["content-security-policy"]
+                .to_str()
+                .expect("policy")
+                .contains("form-action 'self' https://github.com"));
+            let html = runtime.block_on(response.text()).expect("page");
+            assert!(html.contains(expected), "{path}: {html}");
+        }
         server.shutdown();
     }
 }

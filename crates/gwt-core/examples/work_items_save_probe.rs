@@ -5,7 +5,15 @@
 //! ```text
 //! work_items_save_probe generate <dir>/project-state/works.json
 //! work_items_save_probe measure  <dir>/project-state/works.json [rounds]
+//! work_items_save_probe update   <dir>/project-state/works.json [rounds] [overlay]
+//! work_items_save_probe transact <dir>/project-state/works.json [rounds] [overlay]
 //! ```
+//!
+//! `update` (Issue #8121) applies one Update event to a busy Work per round
+//! and also reports the CPU time of each round. `transact` runs the whole
+//! Work state transaction a `workspace.update` runs: preconditions, close
+//! recovery, marker, Works and current projection. With `overlay` the process
+//! appends its updates as a host does.
 
 use std::{
     path::{Path, PathBuf},
@@ -107,10 +115,114 @@ fn measure(path: &Path, rounds: usize) {
     }
 }
 
+/// CPU time this process has used, in milliseconds.
+#[cfg(unix)]
+fn cpu_ms() -> f64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call only writes the timespec it is given.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
+    time.tv_sec as f64 * 1000.0 + time.tv_nsec as f64 / 1_000_000.0
+}
+
+#[cfg(not(unix))]
+fn cpu_ms() -> f64 {
+    0.0
+}
+
+fn report(name: &str, mut values: Vec<f64>) {
+    values.sort_by(f64::total_cmp);
+    let rank = |p: f64| values[((p * values.len() as f64).ceil() as usize).max(1) - 1];
+    println!(
+        "{name}: n={} p50={:.1} p95={:.1} max={:.1} (ms)",
+        values.len(),
+        rank(0.5),
+        rank(0.95),
+        values[values.len() - 1]
+    );
+}
+
+/// One Update event on a Work whose inline history is at its cap, per round.
+fn update(path: &Path, rounds: usize, overlay: bool) {
+    if overlay {
+        gwt_core::workspace_projection::enable_work_items_overlay_writes();
+    }
+    // A host has the projection decoded before an update arrives.
+    load_workspace_work_items_from_path(path)
+        .expect("load")
+        .expect("fixture exists");
+    let (mut wall, mut cpu) = (Vec::new(), Vec::new());
+    for round in 0..rounds {
+        let (started, cpu_started) = (Instant::now(), cpu_ms());
+        let mut items = load_workspace_work_items_from_path(path)
+            .expect("load")
+            .expect("fixture exists");
+        let mut event = WorkEvent::new(
+            WorkEventKind::Update,
+            "work-00000",
+            UtcTimestamp::from_unix_seconds(1_800_000_000 + round as i64).expect("timestamp"),
+        );
+        event.progress_summary = Some(format!("probe round {round}"));
+        items.apply_event(event);
+        save_workspace_work_items_projection_to_path(path, &items).expect("save");
+        wall.push(started.elapsed().as_secs_f64() * 1000.0);
+        cpu.push(cpu_ms() - cpu_started);
+    }
+    report("update wall", wall);
+    report("update cpu", cpu);
+}
+
+/// One Work state transaction per round, as a host runs for each update.
+fn transact(path: &Path, rounds: usize, overlay: bool) {
+    use gwt_core::workspace_projection::{
+        save_workspace_projection_to_path, transact_workspace_state_at, WorkspaceProjection,
+    };
+    if overlay {
+        gwt_core::workspace_projection::enable_work_items_overlay_writes();
+    }
+    let state = path.parent().expect("project-state");
+    let current = state.join("current.json");
+    let events = state.join("probe-events.jsonl");
+    let root = state.join("repo");
+    let projection = WorkspaceProjection::default_for_project(&root);
+    let work_id = projection.id.clone();
+    save_workspace_projection_to_path(&current, &projection).expect("current");
+    let (mut wall, mut cpu) = (Vec::new(), Vec::new());
+    // The first round creates the Work and warms the host's caches.
+    for round in 0..=rounds {
+        let (started, cpu_started) = (Instant::now(), cpu_ms());
+        transact_workspace_state_at(&current, path, &events, &root, |_, _, _| {
+            let kind = if round == 0 {
+                WorkEventKind::Start
+            } else {
+                WorkEventKind::Update
+            };
+            let mut event = WorkEvent::new(
+                kind,
+                work_id.clone(),
+                UtcTimestamp::from_unix_seconds(1_900_000_000 + round as i64).expect("timestamp"),
+            );
+            event.progress_summary = Some(format!("probe round {round}"));
+            Ok(((), vec![event]))
+        })
+        .expect("transaction");
+        if round > 0 {
+            wall.push(started.elapsed().as_secs_f64() * 1000.0);
+            cpu.push(cpu_ms() - cpu_started);
+        }
+    }
+    report("transaction wall", wall);
+    report("transaction cpu", cpu);
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let (Some(mode), Some(path)) = (args.next(), args.next().map(PathBuf::from)) else {
-        eprintln!("usage: work_items_save_probe <generate|measure> <works.json> [rounds]");
+        eprintln!(
+            "usage: work_items_save_probe <generate|measure|update|transact> <works.json> [rounds] [overlay]"
+        );
         std::process::exit(2);
     };
     match mode.as_str() {
@@ -120,6 +232,20 @@ fn main() {
             args.next()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(20),
+        ),
+        "transact" => transact(
+            &path,
+            args.next()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(20),
+            args.next().as_deref() == Some("overlay"),
+        ),
+        "update" => update(
+            &path,
+            args.next()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(20),
+            args.next().as_deref() == Some("overlay"),
         ),
         other => {
             eprintln!("unknown mode: {other}");

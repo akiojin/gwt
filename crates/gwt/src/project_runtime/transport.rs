@@ -2,6 +2,7 @@
 use super::{
     events::{OwnerEvent, OwnerRequest},
     owner::{OwnerHandle, OwnerState},
+    presence::GuiDetach,
 };
 use crate::{
     agent_capability::{constant_time_token_eq, AgentCapabilityIssuer, AgentCapabilityRegistry},
@@ -38,10 +39,49 @@ struct PrivateState {
     project_key: String,
     owner: OwnerHandle,
 }
+/// Agents that outlived the previous owner still call the port they were
+/// started with (Issue #9051).
+fn bind_agent_listener(project_key: &str) -> std::io::Result<TcpListener> {
+    let ip = agent_bridge_bind_ip();
+    let in_use = super::seat_takeover::agent_ports_in_use(project_key);
+    if let Some(port) = in_use.own {
+        match TcpListener::bind(SocketAddr::new(ip, port)) {
+            Ok(listener) => return Ok(listener),
+            Err(error) => {
+                tracing::error!(target: "gwt.owner.recovery", port, %error,
+                "running agents cannot report to this owner: their port is taken")
+            }
+        }
+    }
+    bind_lasting_port(ip, &in_use.other_projects)
+}
+
+/// Ports that no system hands out by itself: Linux begins at 32768, macOS and
+/// Windows at 49152.
+const LASTING_PORTS: std::ops::Range<u16> = 20_000..30_000;
+
+/// A port the next owner can get back. Between two owners nobody holds it, and
+/// one from the system's own range could go to any program in that moment.
+/// The agents that report to it would then be ended.
+fn bind_lasting_port(
+    ip: std::net::IpAddr,
+    taken: &std::collections::HashSet<u16>,
+) -> std::io::Result<TcpListener> {
+    let ports = u32::from(LASTING_PORTS.end - LASTING_PORTS.start);
+    // Every project of a person starts its own owner, so do not all begin at
+    // the same port.
+    let first = uuid::Uuid::new_v4().as_u128() % u128::from(ports);
+    (0..64)
+        .map(|step| LASTING_PORTS.start + ((first as u32 + step) % ports) as u16)
+        .filter(|port| !taken.contains(port))
+        .find_map(|port| TcpListener::bind(SocketAddr::new(ip, port)).ok())
+        // This machine may keep the whole range for something else.
+        .map_or_else(|| TcpListener::bind(SocketAddr::new(ip, 0)), Ok)
+}
 impl BoundProjectTransport {
     pub(crate) fn bind(endpoint: &gwt_core::daemon::DaemonEndpoint) -> std::io::Result<Self> {
         let private_listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
-        let agent_listener = TcpListener::bind(SocketAddr::new(agent_bridge_bind_ip(), 0))?;
+        let agent_listener = bind_agent_listener(&endpoint.scope.repo_hash)?;
         private_listener.set_nonblocking(true)?;
         agent_listener.set_nonblocking(true)?;
         let private_url = format!("http://{}", private_listener.local_addr()?);
@@ -159,11 +199,11 @@ async fn command(
 struct GuiPresenceLease {
     owner: OwnerHandle,
     id: u64,
-    quit: bool,
+    detach: GuiDetach,
 }
 impl Drop for GuiPresenceLease {
     fn drop(&mut self) {
-        self.owner.detach_gui(self.id, self.quit);
+        self.owner.detach_gui(self.id, self.detach);
     }
 }
 
@@ -198,7 +238,7 @@ async fn events(
             Ok(id) => Some(GuiPresenceLease {
                 owner: state.owner.clone(),
                 id,
-                quit: false,
+                detach: Default::default(),
             }),
             Err(error) => {
                 return (
@@ -221,35 +261,44 @@ fn upgrade_event_socket(
     presence: Option<GuiPresenceLease>,
     project_key: String,
 ) -> Response {
-    let compact_output = headers
-        .get(super::output_wire::OUTPUT_WIRE_HEADER)
-        .is_some_and(|value| value == super::output_wire::OUTPUT_WIRE_VERSION);
+    use super::output_wire::{
+        OutputCodec, OUTPUT_WIRE_HEADER, OUTPUT_WIRE_PANES_HEADER, OUTPUT_WIRE_VERSION,
+    };
+    let output = headers
+        .get(OUTPUT_WIRE_HEADER)
+        .filter(|value| *value == OUTPUT_WIRE_VERSION)
+        .map(|_| {
+            let panes = headers
+                .get(OUTPUT_WIRE_PANES_HEADER)
+                .and_then(|panes| panes.to_str().ok()?.parse().ok());
+            OutputCodec::for_panes(panes.unwrap_or(1))
+        });
     websocket
-        .on_upgrade(move |socket| {
-            event_socket(socket, receiver, presence, project_key, compact_output)
+        .on_upgrade(move |socket| async move {
+            let mut presence = presence;
+            let detach = event_socket(socket, receiver, project_key, output).await;
+            if let Some(presence) = presence.as_mut() {
+                presence.detach = detach;
+            }
         })
         .into_response()
 }
+/// Relay the owner's events until the client leaves, and say why it left.
 async fn event_socket(
     socket: WebSocket,
     mut receiver: tokio::sync::broadcast::Receiver<OwnerEvent>,
-    mut presence: Option<GuiPresenceLease>,
     project_key: String,
-    compact_output: bool,
-) {
+    mut output: Option<super::output_wire::OutputCodec>,
+) -> GuiDetach {
     use futures_util::{SinkExt, StreamExt};
     let (mut writer, mut reader) = socket.split();
-    let mut output = super::output_wire::OutputCodec::default();
     loop {
         tokio::select! {
             message = reader.next() => match message {
                 Some(Ok(Message::Close(frame))) => {
-                    if let Some(presence) = presence.as_mut() {
-                        presence.quit = frame.is_some_and(|frame| frame.reason == super::presence::GUI_QUIT_CLOSE_REASON);
-                    }
-                    return;
+                    return GuiDetach::from_close_reason(frame.as_ref().map(|frame| frame.reason.as_str()));
                 },
-                None | Some(Err(_)) => return,
+                None | Some(Err(_)) => return GuiDetach::Lost,
                 _ => {},
             },
             event = receiver.recv() => {
@@ -266,26 +315,29 @@ async fn event_socket(
                         );
                         OwnerEvent::Invalidated
                     },
-                    Err(_) => return,
+                    Err(_) => return GuiDetach::Lost,
                 };
-                let payload = if compact_output && matches!(&event, OwnerEvent::Output { .. }) {
-                    Message::Binary(output.encode(event).expect("owner output event").into())
-                } else {
-                    Message::Text(serde_json::to_string(&event).expect("private event serializes").into())
+                let payload = match &mut output {
+                    Some(output) if matches!(&event, OwnerEvent::Output { .. }) => {
+                        Message::Binary(output.encode(event).expect("owner output event").into())
+                    }
+                    _ => Message::Text(serde_json::to_string(&event).expect("private event serializes").into()),
                 };
                 let send = writer.send(payload);
                 futures_util::pin_mut!(send);
                 loop {
                     tokio::select! {
-                        result = &mut send => { if result.is_err() { return; } break; },
+                        result = &mut send => {
+                            if result.is_err() {
+                                return last_detach(&mut reader).await;
+                            }
+                            break;
+                        },
                         message = reader.next() => match message {
                             Some(Ok(Message::Close(frame))) => {
-                                if let Some(presence) = presence.as_mut() {
-                                    presence.quit = frame.is_some_and(|frame| frame.reason == super::presence::GUI_QUIT_CLOSE_REASON);
-                                }
-                                return;
+                                return GuiDetach::from_close_reason(frame.as_ref().map(|frame| frame.reason.as_str()));
                             },
-                            None | Some(Err(_)) => return,
+                            None | Some(Err(_)) => return GuiDetach::Lost,
                             _ => {},
                         },
                     }
@@ -295,11 +347,70 @@ async fn event_socket(
     }
 }
 
+/// Why a client left that no longer takes what is written to it. It may have
+/// told its reason and ended before this socket was read again.
+async fn last_detach<S, E>(reader: &mut S) -> GuiDetach
+where
+    S: futures_util::Stream<Item = Result<Message, E>> + Unpin,
+{
+    use futures_util::StreamExt;
+    let told = async {
+        while let Some(Ok(message)) = reader.next().await {
+            if let Message::Close(frame) = message {
+                return GuiDetach::from_close_reason(
+                    frame.as_ref().map(|frame| frame.reason.as_str()),
+                );
+            }
+        }
+        GuiDetach::Lost
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(1), told)
+        .await
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use futures_util::{pin_mut, StreamExt};
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as ClientMessage};
+
+    /// seat-host AC-019: agents that go on without an owner keep reporting to
+    /// this port, so the system must not give it to another program meanwhile.
+    #[test]
+    fn the_agent_port_is_not_one_the_system_hands_out() {
+        let ip = agent_bridge_bind_ip();
+        let taken = Default::default();
+        let held: Vec<_> = (0..8)
+            .map(|_| bind_lasting_port(ip, &taken).unwrap())
+            .collect();
+        for listener in held {
+            let port = listener.local_addr().unwrap().port();
+            assert!(LASTING_PORTS.contains(&port), "{port}");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap();
+            let first: u16 = range.split_whitespace().next().unwrap().parse().unwrap();
+            assert!(LASTING_PORTS.end <= first, "the system hands out {range}");
+        }
+    }
+
+    /// seat-host AC-019: an update restarts the owner of every project at about
+    /// the same time, and the agents of one must keep their port from the rest.
+    #[test]
+    fn the_agent_port_is_not_one_another_project_waits_for() {
+        let ip = agent_bridge_bind_ip();
+        let free = LASTING_PORTS.start + 7;
+        let taken = LASTING_PORTS
+            .filter(|port| port % 32 != free % 32)
+            .collect();
+        for _ in 0..8 {
+            let listener = bind_lasting_port(ip, &taken).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            assert!(!taken.contains(&port), "{port}");
+        }
+    }
 
     #[tokio::test]
     async fn private_output_wire_negotiates_only_for_clients_that_request_it() {
@@ -391,5 +502,55 @@ mod tests {
         .await
         .unwrap();
         server.abort();
+    }
+
+    /// seat-host FR-025: GWT says that it quits and ends at once. An owner that
+    /// is busy writing to it learns of that end first, and must still read why.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_client_that_told_why_it_leaves_is_heard_after_it_has_gone() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        for _ in 0..8 {
+            let (sender, _) = tokio::sync::broadcast::channel(64);
+            let relay = sender.clone();
+            let (gone, left) = tokio::sync::watch::channel(false);
+            let (told, mut reason) = tokio::sync::mpsc::unbounded_channel();
+            let router = Router::new().route(
+                "/",
+                get(move |websocket: WebSocketUpgrade| {
+                    let (receiver, mut left, told) =
+                        (relay.subscribe(), left.clone(), told.clone());
+                    async move {
+                        websocket.on_upgrade(move |socket| async move {
+                            left.wait_for(|gone| *gone).await.unwrap();
+                            let detach =
+                                event_socket(socket, receiver, "fixture".into(), None).await;
+                            told.send(detach).unwrap();
+                        })
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}/"))
+                .await
+                .unwrap();
+            client
+                .send(ClientMessage::Close(Some(CloseFrame {
+                    code: CloseCode::Normal,
+                    reason: super::super::presence::GUI_QUIT_CLOSE_REASON.into(),
+                })))
+                .await
+                .unwrap();
+            drop(client);
+            for _ in 0..64 {
+                sender.send(OwnerEvent::Invalidated).unwrap();
+            }
+            gone.send(true).unwrap();
+            assert_eq!(reason.recv().await, Some(GuiDetach::Quit));
+            server.abort();
+        }
     }
 }

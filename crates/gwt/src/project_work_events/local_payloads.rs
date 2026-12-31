@@ -203,7 +203,7 @@ impl FileIdentities {
 }
 
 #[cfg(unix)]
-fn file_identity(metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
+pub(super) fn file_identity(metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
     use std::os::unix::fs::MetadataExt;
     // A zero inode or coarse change timestamp cannot distinguish replacement
     // or a same-length in-place rewrite reliably.
@@ -226,7 +226,7 @@ fn file_identity(metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
 }
 
 #[cfg(not(unix))]
-fn file_identity(_metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
+pub(super) fn file_identity(_metadata: &std::fs::Metadata) -> Option<[u8; 32]> {
     None
 }
 

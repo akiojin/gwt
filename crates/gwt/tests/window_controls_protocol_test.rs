@@ -255,8 +255,8 @@ fn issue_preview_placement_uses_the_issue_preview_wire_kind() {
 // surface titled itself "Workspace" while it lists Works.
 #[test]
 fn knowledge_and_work_presets_carry_distinguishable_window_titles() {
-    assert_eq!(WindowPreset::Issue.title(), "Issues");
-    assert_eq!(WindowPreset::IssueMonitor.title(), "Issues");
+    assert_eq!(WindowPreset::Issue.title(), "Tasks");
+    assert_eq!(WindowPreset::Scheduler.title(), "Tasks");
     assert_eq!(WindowPreset::Spec.title(), "SPEC");
     assert_eq!(WindowPreset::Work.title(), "Work");
 
@@ -267,7 +267,7 @@ fn knowledge_and_work_presets_carry_distinguishable_window_titles() {
     ];
     // The retired monitor preset restores the canonical Issues surface.
     assert_eq!(
-        WindowPreset::IssueMonitor.canonical_surface_preset(),
+        WindowPreset::Scheduler.canonical_surface_preset(),
         WindowPreset::Issue
     );
     let unique = titles.iter().collect::<std::collections::HashSet<_>>();
@@ -279,10 +279,7 @@ fn knowledge_and_work_presets_carry_distinguishable_window_titles() {
 
     // The faces still share their surfaces — only the naming changed.
     assert_eq!(WindowPreset::Issue.surface(), WindowSurface::Knowledge);
-    assert_eq!(
-        WindowPreset::IssueMonitor.surface(),
-        WindowSurface::Knowledge
-    );
+    assert_eq!(WindowPreset::Scheduler.surface(), WindowSurface::Knowledge);
     assert_eq!(WindowPreset::Spec.surface(), WindowSurface::Knowledge);
     assert_eq!(WindowPreset::Work.surface(), WindowSurface::Work);
 

@@ -65,8 +65,8 @@ use crate::board_audience::current_session_board_scope_from_projection;
 // concurrent host load. Keep a 100ms ceiling inside the 200ms prompt budget;
 // limiting decoded rows is what makes the successful read independent of size.
 const USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE: Duration = Duration::from_millis(100);
-const USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET: Duration = Duration::from_millis(100);
 
+pub(super) use format::{with_short_post_rules, without_oldest_posts};
 pub use plan::{plan_reminder, ReminderInputs, ReminderPlan};
 
 use plan::plan_event;
@@ -103,33 +103,50 @@ pub(crate) fn handle_with_input_for_session(
     let Some(plan) = compute_plan(event, session, UtcTimestamp::now())? else {
         return Ok(HookOutput::Silent);
     };
-    if prompt_reminder_write_has_budget(event, gwt_core::operation_deadline::current()) {
-        let written = timed_substage(event, "board-reminder/reminders-write", || {
-            write_reminders_state_for_repo_hash(
-                &session.worktree_path,
-                session.repo_hash.as_deref(),
-                &session.id,
-                &plan.next_reminders,
-            )
-        });
-        // Issue #3777: the sidecar only throttles how often a reminder repeats,
-        // and its atomic replace now gives up at the prompt deadline instead of
-        // sleeping through it. Losing one update may repeat a reminder; failing
-        // the hook over it would cost the agent the whole prompt, so the write
-        // is fatal only outside the deadline-bounded prompt path.
-        match written {
-            Ok(()) => {}
-            Err(error) if event == "UserPromptSubmit" => {
-                tracing::warn!(
-                    ?error,
-                    "reminder sidecar write skipped within prompt budget"
-                );
-            }
-            Err(error) => return Err(error.into()),
+    // The reading position and the throttle marks live in this sidecar, so it is
+    // written however little of the prompt budget is left: a terminal that is
+    // always late would otherwise repeat the same reminder on every prompt.
+    // The write neither flushes nor outlives the deadline (Issue #3777).
+    let written = timed_substage(event, "board-reminder/reminders-write", || {
+        write_reminders_state_for_repo_hash(
+            &session.worktree_path,
+            session.repo_hash.as_deref(),
+            &session.id,
+            &plan.next_reminders,
+        )
+    });
+    match written {
+        Ok(()) => {}
+        // Losing one update may repeat a reminder; failing the hook over it
+        // would cost the agent the whole prompt.
+        Err(error) if event == "UserPromptSubmit" => {
+            tracing::warn!(?error, "reminder sidecar write failed");
         }
+        Err(error) => return Err(error.into()),
     }
     debug_assert_eq!(intent_event, plan_event(&plan.output));
-    Ok(plan.output)
+    Ok(name_the_pm_reminder_it_holds(plan.output, &session.id))
+}
+
+/// The Project Manager keeps its reminder in full once in a conversation.
+fn name_the_pm_reminder_it_holds(output: HookOutput, session: &str) -> HookOutput {
+    use super::pm_told;
+    match output {
+        HookOutput::HookSpecificAdditionalContext { event, text }
+            if text.contains(texts::PM_REMINDER) =>
+        {
+            let session = Some(session);
+            let named = pm_told::holds(session, pm_told::REMINDER, texts::PM_REMINDER);
+            pm_told::gave(session, pm_told::REMINDER, texts::PM_REMINDER, !named);
+            let text = if named {
+                text.replace(texts::PM_REMINDER, texts::PM_REMINDER_NAMED)
+            } else {
+                text
+            };
+            HookOutput::hook_specific_additional_context(event, text)
+        }
+        other => other,
+    }
 }
 
 pub fn is_intent_boundary(event: &str) -> bool {
@@ -145,10 +162,10 @@ fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
     match Session::load(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook board-reminder: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -214,7 +231,7 @@ fn agent_title_summary_missing_in_projection(
     // Work, so `workspace.update` is permanently rejected there — the same
     // unfollowable-instruction case as the detached-HEAD probe below, only
     // known up front from the launch marker instead of from git.
-    if crate::issue_monitor_review::review_dispatch_session_active() {
+    if crate::scheduler_review::review_dispatch_session_active() {
         return Ok(false);
     }
     // Issue #4442: the resident PM window is the other `suppress_execution_control`
@@ -598,14 +615,6 @@ fn timed_substage<T>(event: &str, handler: &'static str, work: impl FnOnce() -> 
     value
 }
 
-fn prompt_reminder_write_has_budget(event: &str, deadline: Option<Instant>) -> bool {
-    event != "UserPromptSubmit"
-        || deadline.is_none_or(|deadline| {
-            deadline.saturating_duration_since(Instant::now())
-                > USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET
-        })
-}
-
 fn load_user_prompt_board_read_with(
     load: impl FnOnce() -> gwt_core::Result<PromptBoardRead> + Send + 'static,
 ) -> PromptBoardReadOutcome {
@@ -657,6 +666,7 @@ fn load_user_prompt_board_read_inline_with(
     load: impl FnOnce() -> gwt_core::Result<PromptBoardRead>,
 ) -> PromptBoardReadOutcome {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        // test-hygiene: allow-wall-clock-deadline Synthetic inherited deadline for the inline forced-provider read; tests that need the read to succeed pin the operation clock, the rest fail open.
         Instant::now() + USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE,
     );
     match load() {
@@ -724,8 +734,8 @@ pub fn compute_plan(
     let load_scope = audience_scope.clone();
     let load_author = session.display_name.clone();
     let load_cursor = reminders.board_log_cursor.clone();
-    let load = move || {
-        load_prompt_reminder_for_repo_hash(
+    let load = move || -> gwt_core::Result<_> {
+        let mut read = load_prompt_reminder_for_repo_hash(
             &load_worktree,
             load_repo_hash.as_deref(),
             PromptBoardReadRequest {
@@ -736,7 +746,11 @@ pub fn compute_plan(
                 status_kind: &BoardEntryKind::Status,
                 status_since: history_since,
             },
-        )
+        )?;
+        let holds = crate::request_task_sharing::questions::holds(&load_worktree);
+        read.recent_entries.retain(|entry| !holds(entry));
+        drop(holds);
+        Ok(read)
     };
     let outcome = if intent_event == IntentBoundaryEvent::UserPromptSubmit {
         let started = Instant::now();
@@ -808,7 +822,10 @@ pub fn compute_plan(
     // so the PM gets its own reminder rather than a settlement notice.
     let is_resident_pm =
         crate::cli::hook::is_resident_pm_session(&session.worktree_path, Some(&session.id));
-    let emit_work_state_reminders = !suppress_work_state_reminders && !is_resident_pm;
+    // launch-wizard FR-198: the Host keeps no record that this one may write.
+    let has_no_record = works_without_a_record(session);
+    let emit_work_state_reminders =
+        !suppress_work_state_reminders && !is_resident_pm && !has_no_record;
 
     let mut plan = plan_reminder(ReminderInputs {
         event: intent_event,
@@ -826,6 +843,8 @@ pub fn compute_plan(
         plan.output = replace_with_terminal_settlement_reminder(plan.output, intent_event);
     } else if is_resident_pm {
         plan.output = replace_with_pm_reminder(plan.output);
+    } else if has_no_record {
+        plan.output = without_work_updates(plan.output, intent_event);
     }
     if intent_event == IntentBoundaryEvent::Stop
         && emit_work_state_reminders
@@ -953,6 +972,43 @@ fn terminal_work_state_reminders_suppressed(resolved_worktree: &Path, session_id
         })
 }
 
+/// Whether a person started this agent without an Issue. Then the Host refuses
+/// `pane.name` and `workspace.update` each time, and gwt has named the work.
+fn works_without_a_record(session: &Session) -> bool {
+    session.linked_issue_number.is_none()
+        && session.execution_binding.is_none()
+        && matches!(
+            crate::daemon_runtime::HookForwardTarget::from_env_strict(),
+            Ok(Some(_))
+        )
+}
+
+/// The base reminder without the lines that ask for a write to Work.
+fn without_work_updates(output: HookOutput, event: IntentBoundaryEvent) -> HookOutput {
+    if event == IntentBoundaryEvent::Stop {
+        return replace_base_reminders(output, texts::NO_RECORD_STOP_REMINDER);
+    }
+    let HookOutput::HookSpecificAdditionalContext { event, text } = output else {
+        return output;
+    };
+    // Only gwt's own words: a post of another agent may speak of them too.
+    let mut text = [
+        texts::USER_PROMPT_REMINDER,
+        texts::USER_PROMPT_REMINDER_SHORT,
+    ]
+    .into_iter()
+    .fold(text, |text, base| {
+        let kept: String = base
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("workspace.update"))
+            .collect();
+        text.replace(base, &kept)
+    });
+    text.push_str("\n\n");
+    text.push_str(texts::NO_RECORD_REMINDER);
+    HookOutput::hook_specific_additional_context(event, text)
+}
+
 /// SPEC-3431 FR-064: swap the implementation-agent reminder for the PM's.
 /// Shares [`replace_with_terminal_settlement_reminder`]'s substitution so both
 /// stay in step when a base reminder variant is added.
@@ -1024,7 +1080,7 @@ mod tests {
     fn register_pm(session: &Session) {
         crate::pm_registry::save_pm_prefs(
             &crate::board_read_receipts::project_store(&session.worktree_path)
-                .join("project-state/pm.json"),
+                .join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: session.id.clone(),
@@ -1580,6 +1636,12 @@ mod tests {
         use gwt_core::coordination::CoordinationEvent;
         use std::{fs::OpenOptions, io::Write};
 
+        // Every read has to succeed: what is asserted is the cursor, not the
+        // host's speed. The deadline tests below cover a read that is late.
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
+        let _provider = crate::board_provider::test_provider_override::force_prompt_provider(
+            std::rc::Rc::new(gwt_core::coordination::LocalProvider),
+        );
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = home.path().join("project");
@@ -1830,6 +1892,7 @@ mod tests {
             let deadline = gwt_core::operation_deadline::current()
                 .expect("UserPromptSubmit Board read must inherit a deadline");
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Upper bound on the inherited deadline; elapsed time only shrinks what is left.
                 deadline.saturating_duration_since(std::time::Instant::now())
                     <= USER_PROMPT_SUBMIT_BOARD_READ_DEADLINE
             );
@@ -1859,29 +1922,25 @@ mod tests {
         release.send(()).expect("decoder must still be waiting");
     }
 
+    /// A terminal that always comes this far after the deadline used to repeat
+    /// the same reminder on every prompt, because its marks were never saved.
     #[test]
-    fn user_prompt_reminder_state_write_requires_settlement_budget() {
-        // Both sides derive from the production minimum. Time passing between
-        // building a deadline and reading it only shrinks what is left, so the
-        // refusal cannot flip, and the accepted case leaves an hour of slack.
-        assert!(!prompt_reminder_write_has_budget(
-            "UserPromptSubmit",
-            // test-hygiene: allow-wall-clock-deadline Synthetic deadline below the minimum; elapsed time only shrinks what is left.
-            Some(Instant::now() + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET / 2),
-        ));
-        assert!(prompt_reminder_write_has_budget(
-            "UserPromptSubmit",
-            Some(
-                // test-hygiene: allow-wall-clock-deadline Synthetic deadline an hour past the minimum.
-                Instant::now()
-                    + USER_PROMPT_SUBMIT_REMINDER_WRITE_MIN_BUDGET
-                    + std::time::Duration::from_secs(3600)
-            ),
-        ));
-        assert!(prompt_reminder_write_has_budget(
-            "SessionStart",
-            Some(Instant::now()),
-        ));
+    fn a_late_prompt_still_saves_what_the_reminder_showed() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        let session = make_session(dir.path(), "feature/me", "Codex");
+        std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
+        std::fs::write(dir.path().join("tasks/memory.md"), "# Memory\n").unwrap();
+        // test-hygiene: allow-wall-clock-deadline Already expired; elapsed time cannot change that.
+        let _late = gwt_core::operation_deadline::ScopedOperationDeadline::enter(Instant::now());
+        let reminded = || {
+            let output = handle_with_input_for_session("UserPromptSubmit", "", &session).unwrap();
+            matches!(output, HookOutput::HookSpecificAdditionalContext { text, .. }
+                if text.contains("# Memory Reminder"))
+        };
+        assert!(reminded());
+        assert!(!reminded(), "the six hour mark must survive a late prompt");
     }
 
     #[test]
@@ -2609,6 +2668,7 @@ mod tests {
                     id: gwt_github::CommentId(1234),
                     body: "Handoff: focused tests passed; finish the PR".into(),
                     updated_at: gwt_github::UpdatedAt(old.to_rfc3339()),
+                    origin: None,
                 }],
             })
             .unwrap();
@@ -2705,6 +2765,74 @@ mod tests {
         assert!(!text.contains("old post before last inject"));
         assert!(text.contains("brand new post"));
         assert_eq!(plan.next_reminders.last_injected_at, Some(now));
+    }
+
+    /// launch-wizard FR-198: the Host refuses these writes without an Issue, so
+    /// nothing asks for them.
+    #[test]
+    fn work_without_an_issue_is_not_asked_for_what_the_host_refuses() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("home");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let env = gwt_core::test_support::ScopedEnvOverride::set;
+        let _url = env(
+            gwt_agent::GWT_HOOK_FORWARD_URL_ENV,
+            "http://127.0.0.1:1/internal/hook-live",
+        );
+        let _token = env(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "token");
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        let one_off = make_session(&repo, "work/one-off", "Codex");
+        let mut of_an_issue = make_session(&repo, "work/issue-42", "Codex");
+        of_an_issue.linked_issue_number = Some(42);
+        let unassigned = |session: &Session| {
+            let state = WorkspaceAgentAffiliationStatus::Unassigned;
+            let agent = workspace_agent(&session.id, None, state);
+            WorkspaceAgentSummary {
+                title_summary: None,
+                ..agent
+            }
+        };
+        save_projection(&repo, vec![unassigned(&one_off), unassigned(&of_an_issue)]);
+
+        for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+            let text = |session| {
+                let plan = compute_plan(event, session, UtcTimestamp::now()).unwrap();
+                match plan.unwrap().output {
+                    HookOutput::HookSpecificAdditionalContext { text, .. } => text,
+                    HookOutput::SystemMessage(text) => text,
+                    other => panic!("{event}: {other:?}"),
+                }
+            };
+            let asks = |text: &str| {
+                let text = text.replace(texts::NO_RECORD_REMINDER, "");
+                ["workspace.update", "workspace.ensure", "pane.name"]
+                    .into_iter()
+                    .find(|operation| text.contains(operation))
+            };
+            let said = text(&one_off);
+            assert_eq!(asks(&said), None, "{event}: {said}");
+            assert!(said.contains("Board"), "{event}: {said}");
+            assert!(asks(&text(&of_an_issue)).is_some(), "{event}");
+        }
+        // What another agent wrote on the Board stays whole.
+        let said = "The Host refused workspace.update after the rename.";
+        let mut post = gwt_core::coordination::BoardEntry::new(
+            gwt_core::coordination::AuthorKind::Agent,
+            "Other",
+            gwt_core::coordination::BoardEntryKind::Status,
+            said,
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        post.origin_session_id = Some("another".into());
+        gwt_core::coordination::post_entry(&repo, post).unwrap();
+        let plan = compute_plan("SessionStart", &one_off, UtcTimestamp::now()).unwrap();
+        assert!(additional_context(&plan.unwrap().output).contains(said));
     }
 
     #[test]

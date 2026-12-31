@@ -24,22 +24,22 @@ impl fmt::Debug for NativeInputPermitRef {
     }
 }
 
-#[cfg(all(unix, target_has_atomic = "32", target_has_atomic = "64"))]
+#[cfg(all(any(unix, windows), target_has_atomic = "32", target_has_atomic = "64"))]
 mod platform {
     use super::*;
+    use region::{monotonic_ns, Region};
     use std::{
-        fs::{File, OpenOptions},
-        io::{Read, Write},
-        os::{
-            fd::AsRawFd,
-            unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-        },
-        path::Path,
-        ptr::NonNull,
         sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         time::{Instant, SystemTime, UNIX_EPOCH},
     };
     use tokio::sync::Notify;
+
+    #[cfg(unix)]
+    #[path = "unix.rs"]
+    mod region;
+    #[cfg(windows)]
+    #[path = "windows.rs"]
+    mod region;
 
     const FILE_SIZE: usize = 4096;
     const HEADER_SIZE: usize = 512;
@@ -61,6 +61,36 @@ mod platform {
         host_birth: u64,
     }
 
+    impl Header {
+        fn encode(&self) -> io::Result<Vec<u8>> {
+            let header = serde_json::to_vec(self).map_err(io::Error::other)?;
+            if header.len() > HEADER_SIZE - 4 {
+                return Err(refused());
+            }
+            let mut bytes = (header.len() as u32).to_le_bytes().to_vec();
+            bytes.extend(header);
+            Ok(bytes)
+        }
+
+        fn decode(bytes: &[u8; HEADER_SIZE]) -> io::Result<Self> {
+            let length = u32::from_le_bytes(bytes[..4].try_into().expect("four-byte header length"))
+                as usize;
+            if length > HEADER_SIZE - 4 {
+                return Err(refused());
+            }
+            serde_json::from_slice(&bytes[4..4 + length]).map_err(|_| refused())
+        }
+    }
+
+    /// Whether the creator still holds the kernel-released lease on a permit.
+    #[derive(PartialEq, Eq)]
+    enum Lease {
+        Held,
+        Released,
+        /// Unknown I/O proves neither a live nor a gone creator.
+        Unknown,
+    }
+
     fn refused() -> io::Error {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -68,140 +98,65 @@ mod platform {
         )
     }
 
-    fn monotonic_ns() -> io::Result<u64> {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `time` is writable for the syscall and CLOCK_MONOTONIC is a
-        // system-wide clock shared by the Host and owner on this machine.
-        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        u64::try_from(time.tv_sec)
-            .ok()
-            .and_then(|seconds| seconds.checked_mul(1_000_000_000))
-            .and_then(|value| value.checked_add(u64::try_from(time.tv_nsec).ok()?))
-            .ok_or_else(refused)
-    }
-
+    /// Fixed-size memory shared by the Host and the physical owner.
     struct Mapping {
-        pointer: NonNull<u8>,
-        _file: File,
+        region: Region,
     }
-    // SAFETY: after publication the fixed-size mapping is accessed only through
-    // aligned lock-free atomic fields. Its owner never truncates the file, and
-    // unmapping happens only after all references to this Mapping are dropped.
-    unsafe impl Send for Mapping {}
-    // SAFETY: the same atomic-only and lifetime guarantees permit shared reads.
-    unsafe impl Sync for Mapping {}
 
     impl Mapping {
-        fn new(file: File) -> io::Result<Self> {
-            // SAFETY: the file was checked/created as a private regular 4KiB
-            // file. Keeping its descriptor and mapping alive prevents unlink
-            // from invalidating memory. No supported operation truncates it.
-            let pointer = unsafe {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    FILE_SIZE,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED,
-                    file.as_raw_fd(),
-                    0,
-                )
-            };
-            if pointer == libc::MAP_FAILED {
-                return Err(io::Error::last_os_error());
-            }
-            let pointer = NonNull::new(pointer.cast()).ok_or_else(refused)?;
-            Ok(Self {
-                pointer,
-                _file: file,
-            })
-        }
-
         fn state(&self) -> &AtomicU32 {
-            // SAFETY: mmap is page-aligned, offset 512 is AtomicU32-aligned,
+            // SAFETY: the region is page-aligned, offset 512 is AtomicU32-aligned,
             // initialized zero bytes form a valid value, and this field is
             // never accessed non-atomically after publication.
-            unsafe { AtomicU32::from_ptr(self.pointer.as_ptr().add(STATE).cast()) }
+            unsafe { AtomicU32::from_ptr(self.region.pointer().as_ptr().add(STATE).cast()) }
         }
 
         fn time(&self, offset: usize) -> &AtomicU64 {
             debug_assert!([ISSUED, EXPIRES, DEADLINE].contains(&offset));
             // SAFETY: all callers use the three fixed 8-byte-aligned offsets
             // inside the mapping; these fields are accessed only atomically.
-            unsafe { AtomicU64::from_ptr(self.pointer.as_ptr().add(offset).cast()) }
-        }
-    }
-
-    impl Drop for Mapping {
-        fn drop(&mut self) {
-            // SAFETY: this is the original mmap address/length, and Rust's
-            // borrowing/Arc lifetime guarantees no atomic reference survives.
-            let _ = unsafe { libc::munmap(self.pointer.as_ptr().cast(), FILE_SIZE) };
+            unsafe { AtomicU64::from_ptr(self.region.pointer().as_ptr().add(offset).cast()) }
         }
     }
 
     pub struct NativeInputPermit {
         mapping: Mapping,
         reference: NativeInputPermitRef,
-        _directory: tempfile::TempDir,
+        /// Dropped after the mapping.
+        _keep: region::Keep,
         arm_started: AtomicBool,
         notify: Notify,
     }
 
     impl NativeInputPermit {
         pub fn new() -> io::Result<Arc<Self>> {
-            let directory = tempfile::Builder::new()
-                .prefix(".gwt-mobile-input-")
-                .permissions(std::fs::Permissions::from_mode(0o700))
-                .tempdir()?;
-            let path = directory.path().join("permit");
-            private_parent(&path)?;
-            let mut file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)?;
-            // This descriptor is held for the creator's lifetime. Kernel
-            // close releases its lease even when a dead Host remains a zombie.
-            // PC revoke itself never acquires or waits for this file lock.
-            fs2::FileExt::lock_exclusive(&file)?;
-            file.set_len(FILE_SIZE as u64)?;
             let host_pid = std::process::id();
             let host_birth =
                 crate::process::host_process_start_time(host_pid).ok_or_else(refused)?;
             let nonce = uuid::Uuid::new_v4().to_string();
-            let header = serde_json::to_vec(&Header {
+            let header = Header {
                 version: 1,
                 nonce: nonce.clone(),
                 host_pid,
                 host_birth,
-            })
-            .map_err(io::Error::other)?;
-            if header.len() > HEADER_SIZE - 4 {
-                return Err(refused());
-            }
-            file.write_all(&(header.len() as u32).to_le_bytes())?;
-            file.write_all(&header)?;
-            let metadata = file.metadata()?;
+            };
+            let created = region::create(&nonce, &header.encode()?)?;
             let reference = NativeInputPermitRef {
-                path,
+                path: created.path,
                 nonce,
-                device: metadata.dev(),
-                inode: metadata.ino(),
+                device: created.device,
+                inode: created.inode,
                 host_pid,
                 host_birth,
             };
-            let mapping = Mapping::new(file)?;
+            let mapping = Mapping {
+                region: created.region,
+            };
             mapping.state().store(UNARMED, Ordering::Release);
             Ok(Arc::new(Self {
                 mapping,
                 reference,
-                _directory: directory,
+                _keep: created.keep,
                 arm_started: AtomicBool::new(false),
                 notify: Notify::new(),
             }))
@@ -213,7 +168,7 @@ mod platform {
 
         #[cfg(test)]
         pub(crate) fn release_creator_lease_for_test(&self) {
-            fs2::FileExt::unlock(&self.mapping._file).unwrap();
+            self.mapping.region.release_lease().unwrap();
         }
 
         pub fn arm(&self, issued_at: u64, expires_at: u64, now: u64) -> io::Result<()> {
@@ -292,6 +247,9 @@ mod platform {
     impl Drop for NativeInputPermit {
         fn drop(&mut self) {
             self.revoke();
+            // Unix releases the lease by closing the creator's descriptor.
+            #[cfg(windows)]
+            let _ = self.mapping.region.release_lease();
         }
     }
 
@@ -300,47 +258,10 @@ mod platform {
         reference: NativeInputPermitRef,
     }
 
-    fn private_parent(path: &Path) -> io::Result<()> {
-        let parent = std::fs::symlink_metadata(path.parent().ok_or_else(refused)?)?;
-        // SAFETY: geteuid has no pointer arguments or additional preconditions.
-        if !parent.is_dir()
-            || parent.mode() & 0o777 != 0o700
-            || parent.uid() != unsafe { libc::geteuid() }
-        {
-            return Err(refused());
-        }
-        Ok(())
-    }
-
     impl NativeInputPermitRef {
         pub fn open(&self) -> io::Result<OwnerInputPermit> {
-            private_parent(&self.path)?;
-            let mut file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(&self.path)?;
-            let metadata = file.metadata()?;
-            // SAFETY: geteuid has no pointer arguments or additional preconditions.
-            if !metadata.is_file()
-                || metadata.len() != FILE_SIZE as u64
-                || metadata.mode() & 0o777 != 0o600
-                || metadata.uid() != unsafe { libc::geteuid() }
-                || metadata.dev() != self.device
-                || metadata.ino() != self.inode
-                || metadata.nlink() != 1
-            {
-                return Err(refused());
-            }
-            let mut bytes = [0; HEADER_SIZE];
-            file.read_exact(&mut bytes)?;
-            let length = u32::from_le_bytes(bytes[..4].try_into().expect("four-byte header length"))
-                as usize;
-            if length > HEADER_SIZE - 4 {
-                return Err(refused());
-            }
-            let header: Header =
-                serde_json::from_slice(&bytes[4..4 + length]).map_err(|_| refused())?;
+            let (region, bytes) = region::open(self)?;
+            let header = Header::decode(&bytes)?;
             if header.version != 1
                 || header.nonce != self.nonce
                 || header.host_pid != self.host_pid
@@ -350,7 +271,7 @@ mod platform {
                 return Err(refused());
             }
             Ok(OwnerInputPermit {
-                mapping: Mapping::new(file)?,
+                mapping: Mapping { region },
                 reference: self.clone(),
             })
         }
@@ -361,13 +282,10 @@ mod platform {
             self.mapping.state().load(Ordering::Acquire) == REVOKED || self.creator_released()
         }
 
-        /// Positive proof that the creator's descriptor lease disappeared.
+        /// Positive proof that the creator's lease disappeared.
         /// Unknown I/O keeps receipts rather than reclaiming an active caller.
         pub(crate) fn creator_released(&self) -> bool {
-            match fs2::FileExt::try_lock_shared(&self.mapping._file) {
-                Ok(()) => fs2::FileExt::unlock(&self.mapping._file).is_ok(),
-                Err(_) => false,
-            }
+            self.mapping.region.lease() == Lease::Released
         }
 
         fn check_time_and_host(
@@ -375,15 +293,9 @@ mod platform {
             clock: &impl Fn() -> io::Result<(u64, u64)>,
         ) -> io::Result<()> {
             // A matching PID/birth may still describe a zombie. Only a live
-            // creator descriptor holds this exclusive lease. The owner's
-            // independent open uses a nonblocking query and holds no lease.
-            match fs2::FileExt::try_lock_shared(&self.mapping._file) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Ok(()) => {
-                    let _ = fs2::FileExt::unlock(&self.mapping._file);
-                    return Err(refused());
-                }
-                Err(_) => return Err(refused()),
+            // creator holds this lease; the owner's query never blocks.
+            if self.mapping.region.lease() != Lease::Held {
+                return Err(refused());
             }
             let (now, monotonic) = clock()?;
             if now < self.mapping.time(ISSUED).load(Ordering::Relaxed)
@@ -474,10 +386,10 @@ mod platform {
     }
 }
 
-#[cfg(all(unix, target_has_atomic = "32", target_has_atomic = "64"))]
+#[cfg(all(any(unix, windows), target_has_atomic = "32", target_has_atomic = "64"))]
 pub use platform::{NativeInputPermit, OwnerInputPermit};
 
-#[cfg(not(all(unix, target_has_atomic = "32", target_has_atomic = "64")))]
+#[cfg(not(all(any(unix, windows), target_has_atomic = "32", target_has_atomic = "64")))]
 mod platform {
     use super::*;
     fn unsupported() -> io::Error {
@@ -534,12 +446,13 @@ mod platform {
         }
     }
 }
-#[cfg(not(all(unix, target_has_atomic = "32", target_has_atomic = "64")))]
+#[cfg(not(all(any(unix, windows), target_has_atomic = "32", target_has_atomic = "64")))]
 pub use platform::{NativeInputPermit, OwnerInputPermit};
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn now() -> u64 {
@@ -553,23 +466,17 @@ mod tests {
     fn private_permit_is_unarmed_one_shot_and_revocable_after_mapping() {
         let permit = NativeInputPermit::new().unwrap();
         let reference = permit.reference();
-        assert_eq!(
-            std::fs::metadata(reference.path.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
-        assert_eq!(
-            std::fs::metadata(&reference.path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-        let owner = permit.reference().open().unwrap();
+        #[cfg(unix)]
+        for (path, mode) in [
+            (reference.path.parent().unwrap(), 0o700),
+            (&reference.path, 0o600),
+        ] {
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+        let owner = reference.open().unwrap();
         assert!(
             owner.accept().is_err(),
             "Prepare must grant no input authority"
@@ -604,10 +511,17 @@ mod tests {
         assert!(foreign.open().is_err());
         let reference = permit.reference();
         assert!(!format!("{reference:?}").contains(&reference.nonce));
-        assert!(!format!("{reference:?}").contains(&reference.path.display().to_string()));
-        std::fs::set_permissions(&reference.path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(reference.open().is_err());
-        std::fs::set_permissions(&reference.path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(unix)]
+        {
+            assert!(!format!("{reference:?}").contains(&reference.path.display().to_string()));
+            let mode = |mode| {
+                std::fs::set_permissions(&reference.path, std::fs::Permissions::from_mode(mode))
+                    .unwrap();
+            };
+            mode(0o644);
+            assert!(reference.open().is_err());
+            mode(0o600);
+        }
         let owner = reference.open().unwrap();
         let time = now();
         assert!(permit.arm(time + 10, time + 20, time).is_err());
@@ -627,7 +541,7 @@ mod tests {
         );
         assert!(
             owner.accept().is_err(),
-            "a matching PID/birth must not replace the creator's live file lease"
+            "a matching PID/birth must not replace the creator's live lease"
         );
     }
 }

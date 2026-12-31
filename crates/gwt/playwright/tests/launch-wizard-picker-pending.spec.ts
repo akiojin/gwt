@@ -20,7 +20,7 @@ test("live wizard state and open errors retain interaction deferral and local re
   await gotoLiveGwt(page, base, { enableTestBridge: true });
   await expect(page.locator("html")).toHaveAttribute("data-theme",
     testInfo.project.name.includes("light") ? "light" : "dark");
-  const trigger = page.locator('.op-rail__item[data-cmd="open-logs"]');
+  const trigger = page.locator('.project-screens [data-surface="issues"]');
   await expect(trigger).toBeEnabled();
   await trigger.focus();
   await expect(trigger).toBeFocused();
@@ -122,7 +122,7 @@ test("live work advisory results preserve the prompt and ignore stale responses"
   await gotoLiveGwt(page, base, { enableTestBridge: true });
   const theme = testInfo.project.name.includes("light") ? "light" : "dark";
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  await expect(page.locator('.op-rail__item[data-cmd="open-logs"]')).toBeEnabled();
+  await expect(page.locator('.project-screens [data-surface="issues"]')).toBeEnabled();
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
     detail: { kind: "launch_wizard_state", wizard: {
       title: "Register work", show_branch_controls: false,
@@ -168,8 +168,9 @@ test("live work advisory results preserve the prompt and ignore stale responses"
   await expect(panel).toContainText("<img src=x onerror=alert(1)>");
   await expect(panel.locator("img")).toHaveCount(0);
   await expect(panel).not.toContainText("Searching related work");
-  await reply(11, [{ scope: "issues", title: "Latest related work" }]);
+  await reply(11, [{ scope: "issues", title: "Latest related work", target: { kind: "issue", number: 4 } }]);
   await expect(panel).toContainText("Latest related work");
+  await expect(panel.getByRole("button", { name: "Open Latest related work" })).toBeVisible();
   // The debounced query has advanced the real request fence beyond request 0.
   await reply(0, [{ title: "Stale response" }]);
   await expect(panel).toContainText("Latest related work");
@@ -207,7 +208,7 @@ test.describe("Launch Wizard states", () => {
     });
 
     await expect
-      .soft(page.locator('.op-rail__item[data-cmd="intake-session"]'))
+      .soft(page.locator('[data-cmd="intake-session"]'))
       .toHaveCount(0);
 
     await page.evaluate(async () => {

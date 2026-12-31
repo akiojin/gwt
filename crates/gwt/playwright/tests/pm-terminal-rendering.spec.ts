@@ -1,10 +1,14 @@
+import { seedFixturePm } from "./_helpers/pm-state.cjs";
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
-import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { gotoLiveGwt, openLiveDedicatedPm, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
+import { chooseInViewsMenu } from "./_helpers/tasks-screen";
+import { chooseInNavigation } from "./_helpers/navigation";
+import { openPmSettings, openPmTerminal } from "./_helpers/pm-settings";
 
 if (process.env.GWT_CI_HEADED_EVIDENCE === "1") {
   test.use({ trace: { mode: "on", screenshots: false, snapshots: false, sources: false } });
@@ -14,10 +18,30 @@ const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase ? new URL(new URL(APP_URL).pathname, liveBase).href : APP_URL;
 const PM = "pm-terminal";
 
-async function openPmTerminal(page: Page): Promise<void> {
-  await page.locator("#op-pm-entry").click();
-  await page.getByRole("button", { name: "Open PM terminal", exact: true }).click();
-}
+test("Issue #8552 Settings shows the PM account wait until input resumes", async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  if (!liveBase) await installEmbeddedRoutes(page);
+  await installPmBackend(page);
+  await page.goto(appUrl);
+  const waiting = (await openPmSettings(page)).locator('[data-role="pm-waiting"]');
+  const reason = "Claude Code requires confirmation to continue a session from another account";
+  await page.evaluate(detail => (window as any).__pmTerminalFixture.emit({
+    kind: "terminal_status", id: "pm-terminal", status: "waiting", detail,
+  }), reason);
+  await expect(waiting).toBeVisible();
+  await expect(waiting).toHaveText(`Waiting for input · ${reason}`);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.screenshot({ path: info.outputPath(`pm-account-wait-${theme}.png`) });
+  await page.evaluate(() => (window as any).__pmTerminalFixture.emit({
+    kind: "terminal_status", id: "pm-terminal", status: "running",
+  }));
+  await expect(waiting).toBeHidden();
+  expect(errors).toEqual([]);
+});
 
 test("Issue #7492 PM execution log starts when its delayed layout becomes available", async ({ page }, info) => {
   const errors: string[] = [];
@@ -54,21 +78,65 @@ test("Issue #7492 PM execution log starts when its delayed layout becomes availa
   await expect(pm.locator(".xterm-rows")).toContainText("PM queued output");
 
   // Preserve the reported recovery route as well as uninterrupted live output.
-  await openWorks(page);
+  await openTasks(page);
   await openPmTerminal(page);
-  await emit(page, "terminal_output", "\r\nPM after Works return");
-  await expect.poll(() => text(page)).toContain("PM after Works return");
-  await expect(pm.locator(".xterm-rows")).toContainText("PM after Works return");
+  await emit(page, "terminal_output", "\r\nPM after another screen");
+  await expect.poll(() => text(page)).toContain("PM after another screen");
+  await expect(pm.locator(".xterm-rows")).toContainText("PM after another screen");
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await info.attach(`delayed-layout-after-${theme}`, { body: await pm.screenshot(), contentType: "image/png" });
+  expect(errors, "console and page errors").toEqual([]);
+});
+
+// mobile-remote-access FR-030, AC-041
+test("a terminal that a phone uses keeps the phone's size here until it is pressed", async ({ page }, info) => {
+  const errors: string[] = [];
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  if (!liveBase) await installEmbeddedRoutes(page);
+  await installPmBackend(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(appUrl);
+  await openPmTerminal(page);
+  await emit(page, "terminal_snapshot", "\x1b[H\x1b[2JPM initial snapshot");
+  const terminal = page.locator(`.workspace-window[data-id="${PM}"] .terminal-root`);
+  await expect(terminal.locator(".xterm-rows")).toContainText("PM initial snapshot");
+  await expectGridConverged(page);
+  const own = await metrics(page);
+  const sent = () => page.evaluate(() => (window as any).__pmTerminalFixture.sent
+    .filter((entry: any) => ["use_terminal_here", "update_terminal_grid"].includes(entry.kind)));
+  const size = async () => { const { cols, rows } = await metrics(page); return [cols, rows]; };
+
+  await page.evaluate(id => (window as any).__pmTerminalFixture.emit({ kind: "terminal_phone_grid", id, grid: [45, 48] }), PM);
+  await expect.poll(size).toEqual([45, 48]);
+  await expect(terminal).toHaveAttribute("data-phone-grid", "");
+  const held = await metrics(page);
+  expect(held.cellHeight * held.rows, "the last line shows as well").toBeLessThanOrEqual(held.hostHeight + 1);
+  // What this page does by itself leaves the size alone.
+  await page.setViewportSize({ width: 1400, height: 760 });
+  await settle(page);
+  expect(await size()).toEqual([45, 48]);
+  expect((await sent()).filter((entry: any) => entry.kind === "use_terminal_here")).toEqual([]);
+  await info.attach(`sized-for-phone-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await terminal.click();
+  await expect.poll(size).toEqual([own.cols, own.rows]);
+  await expect(terminal).not.toHaveAttribute("data-phone-grid", "");
+  await expectGridConverged(page);
+  const kinds = (await sent()).map((entry: any) => entry.kind);
+  expect(kinds.filter((kind: string) => kind === "use_terminal_here")).toHaveLength(1);
+  expect(kinds.at(-1)).toBe("update_terminal_grid");
   expect(errors, "console and page errors").toEqual([]);
 });
 
 // Issue #7650 (SPEC #7007 T-032): the structured Logs window is the only log
 // surface, so the PM view carries no Log tab re-rendering notifications.
 // Returning to the page replaces the transport, which clears agent activity.
-// A PM terminal that Works showed earlier must stay in the PM window.
-test("Issue #7558 PM execution log stays in its window when the transport is replaced after a Works visit", async ({ page }, info) => {
+// The PM terminal must stay in the PM window after another screen was shown.
+test("Issue #7558 PM execution log stays in its window when the transport is replaced after another screen was shown", async ({ page }, info) => {
   const errors: string[] = [];
   const theme = info.project.name.includes("light") ? "light" : "dark";
   page.on("pageerror", error => errors.push(error.message));
@@ -89,8 +157,8 @@ test("Issue #7558 PM execution log stays in its window when the transport is rep
   await emit(page, "terminal_snapshot", "\x1b[H\x1b[2JPM initial snapshot");
   await activity();
   await expect(log).toContainText("PM initial snapshot");
-  await openWorks(page);
-  await expect(page.locator(`.work-row[data-window-id="${PM}"]`)).toBeVisible();
+  await openTasks(page);
+  await expect(pm).toBeHidden();
   await openPmTerminal(page);
   await expect(log).toContainText("PM initial snapshot");
 
@@ -113,7 +181,7 @@ test("Issue #7558 PM execution log stays in its window when the transport is rep
 
 // The reported trigger itself: a real hidden page returning to the foreground
 // replaces the transport through the trusted visibilitychange.
-test("Issue #7558 PM execution log survives a native page hide and return after a Works visit", async ({ page, playwright }, info) => {
+test("Issue #7558 PM execution log survives a native page hide and return after another screen was shown", async ({ page, playwright }, info) => {
   test.skip(info.project.use.headless !== false, "requires native foreground and background windows");
   test.setTimeout(60_000);
   await page.goto("about:blank");
@@ -133,10 +201,11 @@ test("Issue #7558 PM execution log survives a native page hide and return after 
     await nativePage.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
     await installPmBackend(nativePage);
     await nativePage.goto(appUrl);
-    await expect.poll(() => nativePage.evaluate(() => !!(window as any).__pmTerminalFixture && !!document.querySelector("#op-pm-entry"))).toBe(true);
-    await nativePage.evaluate(click, "#op-pm-entry");
+    await expect.poll(() => nativePage.evaluate(() => !!(window as any).__pmTerminalFixture && !!document.querySelector('.project-screens [data-surface="settings"]'))).toBe(true);
+    await nativePage.evaluate(click, '.project-screens [data-surface="settings"]');
     const openTerminal = () => {
-      const button = document.querySelector<HTMLButtonElement>('[data-action="pm-terminal"]');
+      document.querySelector<HTMLButtonElement>('[data-settings-tab="pm"]')?.click();
+      const button = document.querySelector<HTMLButtonElement>('[data-role="pm-terminal"]');
       if (!button || !button.getClientRects().length) return false;
       button.click();
       return true;
@@ -145,9 +214,8 @@ test("Issue #7558 PM execution log survives a native page hide and return after 
     await nativePage.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_snapshot", id: "pm-terminal", data_base64: btoa("\x1b[H\x1b[2JPM initial snapshot") }));
     await nativePage.evaluate(activity);
     await expect.poll(async () => (await nativePage.evaluate(state)).log).toContain("PM initial snapshot");
-    await openWorks(nativePage);
-    await expect.poll(() => nativePage.evaluate(() => !!document.querySelector('.work-row[data-window-id="pm-terminal"]'))).toBe(true);
-    await nativePage.evaluate(click, "#op-pm-entry");
+    await openTasks(nativePage);
+    await nativePage.evaluate(click, '.project-screens [data-surface="settings"]');
     await expect.poll(() => nativePage.evaluate(openTerminal)).toBe(true);
     await expect.poll(async () => (await nativePage.evaluate(state)).log).toContain("PM initial snapshot");
     // Output is still flowing when the page returns.
@@ -358,7 +426,7 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
     await pm.screenshot({ path: after });
     await info.attach(`after redraw ${width}`, { path: after, contentType: "image/png" });
 
-    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     await expect(pm).toBeHidden();
     await settle(page);
     const oldCols = (await metrics(page)).cols;
@@ -385,13 +453,11 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
     grids.push({ phase: `revealed-${width}`, ...await metrics(page) });
   }
 
-  // PM is a single-pane surface. Split a peer surface, then return through the
-  // real rail entry and assert that the same terminal retains its state.
-  await page.getByRole("button", { name: "Board", exact: true }).click();
-  await page.locator("#split-view-button").click();
-  await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "true");
+  // Visit another surface, then return through the real entry and assert that
+  // the same terminal retains its state.
+  await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
+  await expect(pm).toBeHidden();
   await openPmTerminal(page);
-  await expect(page.locator("#split-surfaces")).toHaveAttribute("data-split", "false");
   await expectGridConverged(page);
   await expect.poll(async () => (await text(page)).trim()).toBe("HEADER\nCURRENT");
 
@@ -472,28 +538,42 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await emit(page, "terminal_output", "\r\nLive after catalog recovery");
   await expect.poll(() => text(page)).toContain("Live after catalog recovery");
   expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(catalogConnections + 1);
+  // A terminal nobody looks at gives up its backlog; the connection stays, and
+  // the first look asks the same socket for the current screen.
   const coldConnections = await page.evaluate(() => {
     const fixture = (window as any).__pmTerminalFixture;
-    fixture.addColdWindow(); // The browser has not received this catalog yet.
-    fixture.recoveryTail = "\r\nCOLD RECOVERY";
     const before = fixture.connections();
+    fixture.addColdWindow();
+    fixture.emitWorkspace();
+    fixture.emitColdActivity();
+    fixture.sent.length = 0;
     fixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("X".repeat(512 * 1024 + 1)) });
+    fixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("DISCARDED COLD SUFFIX") });
     return before;
   });
-  await expect.poll(() => page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections + 1);
-  await expect.poll(async () => (await text(page)).trim()).toBe("Reconnected status\nCOLD RECOVERY");
-  await openWorks(page);
-  await page.locator('.work-row[data-window-id="cold-retention"] .work-open').click();
-  await expect(page.locator('.works-surface:not(.works-surface--preview) .works-terminal[data-window-id="cold-retention"]')).toBeVisible();
+  // The page has to work from the activity sent above, not on the one before it.
+  await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("pm-terminal").outputPending)).toBe(false);
+  await openAgent(page, "cold-retention");
+  await expect(agentTerminal(page, "cold-retention")).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
+  // It asks for its own screen, not for the whole project again (Issue #8631).
+  const asked = (kind: string) => page.evaluate(kind => (window as any).__pmTerminalFixture.sent
+    .filter((entry: any) => entry.kind === kind).map((entry: any) => entry.ids), kind);
+  await expect.poll(() => asked("load_terminal_snapshots")).toEqual([["cold-retention"]]);
+  expect(await asked("frontend_ready")).toEqual([]);
+  await page.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_snapshot", id: "cold-retention", data_base64: btoa("Cold snapshot") }));
   await expect.poll(async () => (await text(page, "cold-retention")).trim()).toBe("Cold snapshot");
   await page.evaluate(() => (window as any).__pmTerminalFixture.emit({ kind: "terminal_output", id: "cold-retention", data_base64: btoa("\r\nCOLD LIVE") }));
   await expect.poll(async () => (await text(page, "cold-retention")).trim()).toBe("Cold snapshot\nCOLD LIVE");
+  // The injected faults leave a persistent banner over the PM controls.
+  const warning = page.locator(".render-degradation-banner");
+  await expect(warning).toBeVisible();
+  await warning.getByRole("button", { name: "Dismiss" }).click();
+  await expect(warning).toBeHidden();
   await openPmTerminal(page);
-  await emit(page, "terminal_output", "\r\nLive after cold recovery");
-  await expect.poll(() => text(page)).toContain("Live after cold recovery");
-  expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections + 1);
-  await expect(page.locator(".render-degradation-banner")).toBeVisible();
+  await emit(page, "terminal_output", "\r\nLive after cold output");
+  await expect.poll(() => text(page)).toContain("Live after cold output");
+  expect(await page.evaluate(() => (window as any).__pmTerminalFixture.connections())).toBe(coldConnections);
 
   const input = pm.locator(".xterm-helper-textarea");
   await input.focus();
@@ -516,6 +596,74 @@ test("PM terminal keeps redraw, grid and input consistent across view changes", 
   await info.attach("terminal receive recovery", { path: recovered, contentType: "image/png" });
   await info.attach("PM terminal grid and errors", { body: JSON.stringify({ theme, grids, errors }), contentType: "application/json" });
   expect(errors, "zero console/page errors").toEqual([]);
+});
+
+// Issue #9188 (AC-1): React keeps the element the terminal lives in, so what
+// the person is doing in it survives every update around it.
+test("Issue #9188 the terminal keeps its scroll, selection, focus and half-typed text while the state around it updates", async ({ page }, info) => {
+  const errors: string[] = [];
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+  if (!liveBase) await installEmbeddedRoutes(page);
+  await installPmBackend(page);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto(appUrl);
+  await openPmTerminal(page);
+  const pm = page.locator(`.workspace-window[data-id="${PM}"]`);
+  const screen = pm.locator(".xterm-screen");
+  await emit(page, "terminal_snapshot", "\x1b[H\x1b[2J" + Array.from({ length: 200 }, (_, line) => `kept line ${line}`).join("\r\n"));
+  await expect.poll(() => text(page)).toContain("kept line 199");
+  await expectGridConverged(page);
+
+  await screen.hover();
+  // One notch moves a few lines, however far its delta reaches.
+  for (let notch = 0; notch < 8; notch++) await page.mouse.wheel(0, -600);
+  await expect.poll(async () => { const { baseY, viewportY } = await metrics(page); return baseY - viewportY; }).toBeGreaterThan(5);
+  const box = (await screen.boundingBox())!;
+  await page.mouse.move(box.x + 4, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 120, box.y + box.height / 2 + 40, { steps: 6 });
+  await page.mouse.up();
+  // The drag copies its text in the next frame, and without the clipboard API
+  // that takes the focus away for a moment. A draft begun before it is
+  // committed there, and the committed text clears the selection.
+  await settle(page);
+  await expect(pm.locator(".xterm-selection div").first()).toBeVisible();
+  await expect(pm.locator(".xterm-helper-textarea")).toBeFocused();
+  const cdp = await page.context().newCDPSession(page);
+  for (const draft of ["に", "にほ", "にほん"]) {
+    await cdp.send("Input.imeSetComposition", { text: draft, selectionStart: draft.length, selectionEnd: draft.length });
+  }
+  await expect(pm.locator(".composition-view.active")).toHaveText("にほん");
+  await settle(page);
+
+  const state = () => page.evaluate(id => {
+    const root = document.querySelector(`.workspace-window[data-id="${id}"] .terminal-root`)!;
+    const { cols, rows, baseY, viewportY, bufferLength } = (window as any).__gwtTerminalTestApi.metrics(id);
+    return { cols, rows, baseY, viewportY, bufferLength,
+      kept: (root as any).__kept === true && (root.querySelector(".xterm") as any).__kept === true,
+      selection: [...root.querySelectorAll(".xterm-selection div")].map(node => (node as HTMLElement).style.cssText),
+      composing: root.querySelector(".composition-view.active")?.textContent,
+      focused: document.activeElement === root.querySelector(".xterm-helper-textarea") };
+  }, PM);
+  await pm.locator(".terminal-root").evaluate(root => { (root as any).__kept = true; (root.querySelector(".xterm") as any).__kept = true; });
+  const before = await state();
+  expect(before).toMatchObject({ kept: true, composing: "にほん", focused: true });
+  expect(before.selection.length).toBeGreaterThan(0);
+  for (let round = 0; round < 40; round++) {
+    await page.evaluate(({ id, round }) => {
+      const fixture = (window as any).__pmTerminalFixture;
+      fixture.emitWorkspace();
+      fixture.emit({ kind: "terminal_status", id, status: round % 2 ? "running" : "waiting", detail: `round ${round}` });
+    }, { id: PM, round });
+    if (round % 10 === 9) await settle(page);
+  }
+  await settle(page);
+  expect(await state()).toEqual(before);
+  await page.screenshot({ path: info.outputPath(`terminal-kept-${theme}.png`) });
+  expect(errors, "console and page errors").toEqual([]);
 });
 
 async function metrics(page: Page): Promise<any> {
@@ -554,12 +702,11 @@ async function settle(page: Page): Promise<void> {
 async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void> {
   await page.addInitScript(() => {
     (window as any).__gwtPlaywrightTestBridge = true;
-    sessionStorage.setItem("gwt:ui:briefing", "1");
     let socket: FixtureWebSocket;
     let connections = 0;
     const windows = [
       { id: "pm-terminal", title: "PM", preset: "agent", is_pm: true, session_id: "pm-terminal-session", agent_id: "codex" },
-      { id: "board-window", title: "Board", preset: "board" },
+      { id: "logs-window", title: "Logs", preset: "logs" },
       { id: "settings-window", title: "Settings", preset: "settings" },
     ].map((entry, index) => ({ ...entry, status: "running", geometry: { x: 40, y: 40, width: 1000, height: 720 }, z_index: index + 1, persist: true }));
     const workspace = () => ({ kind: "workspace_state", workspace: { app_version: "fixture", active_tab_id: "tab-1", recent_projects: [], tabs: [{
@@ -572,12 +719,16 @@ async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void
       connections: () => connections,
       emit: (packet: unknown) => socket.emit(packet),
       emitWorkspace: () => socket.emit(workspace()),
-      updateTitle: (id: string, title: string) => {
-        const entry = windows.find(window => window.id === id);
-        if (!entry) throw new Error(`Missing fixture window ${id}`);
-        Object.assign(entry, { dynamic_title: title }); socket.emit(workspace());
-      },
       addColdWindow: () => windows.push({ ...windows[0], id: "cold-retention", title: "Cold agent", preset: "agent", is_pm: false, session_id: "cold-retention-session" }),
+      emitColdActivity: () => socket.emit({ kind: "active_work_projection", projection: {
+        id: "cold-retention-live", active_works: [], local_agent_activity: {
+          project_key: location.pathname.split("/").at(-1), host_id: "pm-fixture", observed_at: new Date().toISOString(),
+          agents: [
+            { window_id: "pm-terminal", session_id: "pm-terminal-session", runtime_incarnation: 1, is_pm: true, issue_number: null },
+            { window_id: "cold-retention", session_id: "cold-retention-session", runtime_incarnation: 1, is_pm: false, issue_number: null },
+          ],
+        },
+      } }),
       reconnect: () => socket.close(),
     };
     class FixtureWebSocket extends EventTarget {
@@ -606,15 +757,7 @@ async function installPmBackend(page: Pick<Page, "addInitScript">): Promise<void
             this.emit({ kind: "terminal_snapshot", id: "pm-terminal", data_base64: btoa("\x1b[H\x1b[2JReconnected status") });
             if (fixture.recoveryTail) this.emit({ kind: "terminal_output", id: "pm-terminal", data_base64: btoa(fixture.recoveryTail) });
             if (windows.some(entry => entry.id === "cold-retention")) this.emit({ kind: "terminal_snapshot", id: "cold-retention", data_base64: btoa("Cold snapshot") });
-            if (windows.some(entry => entry.id === "cold-retention")) this.emit({ kind: "active_work_projection", projection: {
-              id: "cold-retention-live", active_works: [], local_agent_activity: {
-                project_key: location.pathname.split("/").at(-1), host_id: "raw-cap-fixture", observed_at: new Date().toISOString(),
-                agents: [
-                  { window_id: "pm-terminal", session_id: "pm-terminal-session", runtime_incarnation: 1, is_pm: true, issue_number: null },
-                  { window_id: "cold-retention", session_id: "cold-retention-session", runtime_incarnation: 1, is_pm: false, issue_number: null },
-                ],
-              },
-            } });
+            if (windows.some(entry => entry.id === "cold-retention")) fixture.emitColdActivity();
           }
         }, 0);
       }
@@ -711,10 +854,9 @@ test("real PTY receives one input and converges with the visible terminal grid",
       const shell = page.locator(`.workspace-window[data-id="${id}"]`);
       const showShell = async () => {
         if (!await shell.isVisible()) {
-          await page.locator("#split-view-button").click();
-          await expect(shell).toBeVisible();
-          await page.locator(".split-pane").filter({ has: shell }).locator(".split-pane__header").click();
-          await page.locator("#split-view-button").click();
+          // The Tasks menu returns to the shell that is still running.
+          await openTasks(page);
+          await chooseInViewsMenu(page.locator(".tasks-screen"), '[data-action="open-shell"]');
         }
         await expect(shell).toBeVisible();
       };
@@ -744,18 +886,12 @@ test("real PTY receives one input and converges with the visible terminal grid",
       await grid("initial-1920x1080");
       await page.setViewportSize({ width: 960, height: 800 });
       await grid("resized-960x800");
-      await page.locator("#split-view-button").click();
-      await page.locator('.split-pane[data-surface="board"] .split-pane__header').click();
-      await page.locator("#split-view-button").click();
+      await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
       await expect(shell).toBeHidden();
       await page.setViewportSize({ width: 1280, height: 900 });
       await showShell();
       expect(await shell.evaluate((element, original) => element === original, originalShell)).toBe(true);
       await grid("hidden-resize-reveal");
-      await page.locator("#split-view-button").click();
-      await grid("split");
-      await page.locator("#split-view-button").click();
-      await grid("single");
       await shell.locator(".xterm-helper-textarea").focus();
       await page.keyboard.type("/model");
       await sendLiveGwtEvent(page, { kind: "terminal_input", id, data: "\x04" });
@@ -774,8 +910,7 @@ test("real PTY receives one input and converges with the visible terminal grid",
     } finally {
       if (id) {
         await sendLiveGwtEvent(page, { kind: "terminal_input", id, data: "\x03" });
-        await openWorks(page);
-        if (await page.locator("#split-surfaces").getAttribute("data-split") === "true") await page.locator("#split-view-button").click();
+        await openTasks(page);
         await sendLiveGwtEvent(page, { kind: "close_window", id });
       }
     }
@@ -783,7 +918,7 @@ test("real PTY receives one input and converges with the visible terminal grid",
 });
 
 // Actual provider proof is opt-in: discovery never copies credentials or starts a provider.
-test("owned actual Codex PM renderer profile retains genuine history and composer across Works reentry", async ({ page }, info) => {
+test("owned actual Codex PM renderer profile retains genuine history and composer across reentry", async ({ page }, info) => {
   test.skip(process.env.GWT_PLAYWRIGHT_REAL_CODEX_PM !== "1", "requires explicitly enabled isolated actual Codex PM");
   test.setTimeout(300_000);
   const { spawnSync } = await import("node:child_process");
@@ -957,33 +1092,21 @@ exit 67
       },
       async beforeStart(context) {
         preferences = context.preferences;
-        await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false, paused: true, launch_profile: { agent_id: "codex" } } }));
+        seedFixturePm(preferences, { paused: true, launch_profile: { agent_id: "codex" } });
       },
     });
     ownedGuiPid = fixture.ownedPid!;
     expect(ownedGuiPid).toBeGreaterThan(0);
     await page.setViewportSize({ width: 400, height: 1000 });
     await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
-    const surface = page.locator(".agents-surface:not(.agents-surface--preview)");
-    await surface.getByRole("textbox", { name: "Name for new member" }).fill("Owned Codex PM");
-    await surface.locator('.roster-capacity [data-action="add"]').click();
-    const member = surface.locator(".roster-row").filter({ hasText: "Owned Codex PM" });
-    await expect(member).toHaveCount(1);
-    await member.click();
-    const detail = surface.locator(".roster-detail");
-    await expect(detail.locator('[data-action="select-pm"]')).toBeEnabled();
-    await detail.locator('[data-action="select-pm"]').click();
-    await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
-    expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings.launch_profile.agent_id).toBe("codex");
-    const selectedPmSettings = JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings;
-    await surface.locator('[data-tab="past"]').click();
-    await page.locator("#op-pm-settings-button").click();
-    await expect(surface.locator('[data-tab="team"]')).toHaveAttribute("aria-selected", "true");
-    await expect(surface.locator('[data-role="pm-project-operations"]')).toBeVisible();
-    await expect(detail.locator('[data-action="select-pm"]')).toHaveText("Configured Project Manager");
-    await expect(detail).toContainText("Saved Project Manager profile");
-    expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings).toEqual(selectedPmSettings);
+    await openLiveDedicatedPm(page, "Owned Codex PM");
+    const pmSettings = async () => ({
+      ...JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings,
+      paused: JSON.parse(await readFile(join(preferences, "agents.json"), "utf8")).settings.paused,
+    });
+    const selectedPmSettings = await pmSettings();
+    await expect((await openPmSettings(page)).locator('[data-role="pm-running-as"]')).toBeVisible();
+    expect(await pmSettings()).toEqual(selectedPmSettings);
     expect(selectedPmSettings)
       .toMatchObject({ auto_start: false, paused: true, launch_profile: { agent_id: "codex" } });
     gateRequested = true;
@@ -1102,7 +1225,7 @@ exit 67
       }
     })().catch(error => { monitorError = error; });
     await expect.poll(async () => {
-      const prefs = JSON.parse(await readFile(join(preferences, "pm.json"), "utf8"));
+      const prefs = JSON.parse(await readFile(join(preferences, "agents.json"), "utf8"));
       return prefs.registration?.session_id ?? "";
     }, { timeout: 60_000 }).toBe(session);
     await page.waitForFunction(({ sessionId, id }) => {
@@ -1142,18 +1265,18 @@ exit 67
     recordControlledWire = true;
     await page.keyboard.type(prompt);
     // Submit and leave in one browser task: no asynchronous provider response
-    // can reach the visible PM before the Works surface is selected.
+    // can reach the visible PM before the Tasks screen is selected.
     diagnosticPhase = "submit-and-hide";
     await page.evaluate(id => {
       const textarea = document.querySelector(`.workspace-window[data-id="${id}"] .xterm-helper-textarea:focus`) as HTMLTextAreaElement;
       if (!textarea) throw new Error("owned PM composer is not focused");
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      const works = (window as any).__gwtSurfaceTestApi;
-      if (!works) throw new Error("Works entry missing");
-      works.open("works");
+      const surfaces = (window as any).__gwtSurfaceTestApi;
+      if (!surfaces) throw new Error("screen entry missing");
+      surfaces.open("issues");
     }, id);
     diagnosticPhase = "hidden";
-    await expect(page.locator('.works-surface:not(.works-surface--preview)')).toBeVisible();
+    await expect(page.locator(".tasks-screen")).toBeVisible();
     await expect.poll(async () => {
       expect(unexpectedTool, "unexpected native tool call").toBe(false);
       if (monitorError) throw monitorError;
@@ -1290,22 +1413,19 @@ exit 67
       return { history: responseHistory(state), numbers: numberedLines(state.lines) };
     };
     const expectedResponseState = { history: capturedResponseHistory, numbers: expectedNumbers };
-    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
     await openPmTerminal(page);
     const reentryMetrics = await metrics();
     expect({ cols: reentryMetrics.cols, rows: reentryMetrics.rows }).toEqual({ cols: reading.cols, rows: reading.rows });
     expect(reentryMetrics.viewportY).toBe(reading.viewportY);
     expect((await logicalBuffer()).lines.slice(0, history.length)).toEqual(history);
-    await openWorks(page);
-    const row = page.locator('.works-surface:not(.works-surface--preview) .work-row').filter({ hasText: "Owned Codex PM" });
-    await row.getByRole("button", { name: "Open terminal" }).click();
-    await expect(page.locator(".works-full")).toBeVisible();
+    await openTasks(page);
+    const terminal = await openAgent(page, id);
     // A real resize lets the native TUI clear and redraw its width-dependent
     // decorations. Its complete response must remain in scrollback exactly once.
     await expect.poll(responseState).toEqual(expectedResponseState);
-    await page.locator('.op-rail__surface[data-surface="agents"]').click();
-    await openWorks(page);
-    await expect(page.locator(".works-full")).toBeVisible();
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
+    await openAgent(page, id);
     await expect.poll(responseState).toEqual(expectedResponseState);
     const sequence = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);
     await expect.poll(async () => (await metrics()).snapshotPending).toBe(false);
@@ -1318,9 +1438,9 @@ exit 67
       return state.snapshotAccepted > beforeSnapshot.snapshotAccepted
         && state.snapshotApplied === state.snapshotAccepted && !state.snapshotPending;
     }, { timeout: 30_000, message: "the newly accepted snapshot finished writing to the current terminal" }).toBe(true);
-    await expect(page.locator(".works-full")).toBeVisible();
+    await expect(terminal).toBeVisible();
     await expect.poll(responseState).toEqual(expectedResponseState);
-    expect(await page.locator(`.works-terminal[data-window-id="${id}"] .xterm`).evaluate(node => node === (window as any).__ownedPmNative)).toBe(true);
+    expect(await terminal.locator(".xterm").evaluate(node => node === (window as any).__ownedPmNative)).toBe(true);
     await openPmTerminal(page);
     await page.evaluate(id => (window as any).__gwtTerminalTestApi.scrollToBottom(id), id);
     await expect.poll(buffer).toContain("Ask Codex");
@@ -1423,68 +1543,4 @@ exit 67
   }
   if (primaryError || cleanupErrors.length) throw new AggregateError(
     [...(primaryError ? [primaryError] : []), ...cleanupErrors], "Owned PM proof or cleanup failed");
-});
-
-test("ready Works terminal follows model header layout while native hidden", async ({ page, playwright }, info) => {
-  test.skip(info.project.use.headless !== false, "requires native foreground and background windows");
-  test.setTimeout(60_000);
-  await page.goto("about:blank");
-  const theme = info.project.name.includes("light") ? "light" : "dark";
-  const title = "Model task update " + "implement shared rendering and recover terminal state ".repeat(6).trim();
-  const result = await withNativeHiddenPage(playwright.chromium, info, async nativePage => {
-    await nativePage.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
-    await installPmBackend(nativePage);
-    await nativePage.goto(appUrl);
-    await expect.poll(() => nativePage.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
-    await expect.poll(() => nativePage.evaluate(() => !!(window as any).__pmTerminalFixture)).toBe(true);
-    await nativePage.evaluate(() => { const fixture = (window as any).__pmTerminalFixture; fixture.addColdWindow(); fixture.reconnect(); });
-    await openWorks(nativePage);
-    await expect.poll(() => nativePage.evaluate(() => !!document.querySelector('.work-row[data-window-id="cold-retention"] .work-open'))).toBe(true);
-    await nativePage.evaluate(() => (document.querySelector('.work-row[data-window-id="cold-retention"] .work-open') as HTMLElement).click());
-    await expect.poll(() => nativePage.evaluate(() => (window as any).__gwtTerminalTestApi.metrics("cold-retention").isReady)).toBe(true);
-    await nativePage.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  }, async title => {
-    const selector = '.works-surface:not(.works-surface--preview) .works-terminal[data-window-id="cold-retention"]';
-    const host = document.querySelector(selector)!, xterm = host.querySelector(".xterm");
-    const capture = () => ({ ...(window as any).__gwtTerminalTestApi.metrics("cold-retention"),
-      hostHeight: host.getBoundingClientRect().height, screenHeight: host.querySelector(".xterm-screen")!.getBoundingClientRect().height,
-      header: document.querySelector('.works-surface:not(.works-surface--preview) .works-full-meta')!.textContent,
-      sameHost: document.querySelector(selector) === host, sameXterm: host.querySelector(".xterm") === xterm,
-      hidden: document.hidden, focused: document.hasFocus(),
-      published: (window as any).__pmTerminalFixture.sent.filter((event: any) => event.kind === "update_terminal_grid" && event.id === "cold-retention").at(-1) });
-    const before = capture(), started = performance.now();
-    let focusEvents = 0, visibilityEvents = 0;
-    const focus = () => focusEvents++, visibility = () => visibilityEvents++;
-    window.addEventListener("focus", focus); host.addEventListener("focusin", focus); document.addEventListener("visibilitychange", visibility);
-    return new Promise<any>(resolve => {
-      const finish = (timedOut: boolean) => {
-        observer.disconnect(); clearTimeout(timer);
-        window.removeEventListener("focus", focus); host.removeEventListener("focusin", focus); document.removeEventListener("visibilitychange", visibility);
-        resolve({ before, after: capture(), elapsedMs: performance.now() - started, timedOut, focusEvents, visibilityEvents });
-      };
-      const observer = new MutationObserver(() => {
-        const after = capture(), cellHeight = before.screenHeight / before.rows;
-        if (after.header?.includes(title) && after.hostHeight < before.hostHeight && after.rows < before.rows
-          && after.screenHeight <= after.hostHeight && after.hostHeight - after.screenHeight < cellHeight + 1
-          && after.published?.rows === after.rows && after.published?.cols === after.cols) finish(false);
-      });
-      const timer = setTimeout(() => finish(true), 1000);
-      observer.observe(host.closest(".works-full")!, { childList: true, subtree: true, attributes: true, characterData: true });
-      (window as any).__pmTerminalFixture.updateTitle("cold-retention", title);
-    });
-  }, title);
-  await info.attach("native-ready-model-reflow.json", { contentType: "application/json", body: JSON.stringify(result) });
-  expect(result.before.isReady).toBe(true); expect(result.after.isReady).toBe(true);
-  expect(result.before.published).toMatchObject({ rows: result.before.rows, cols: result.before.cols });
-  expect(result.before.screenHeight).toBeLessThanOrEqual(result.before.hostHeight);
-  expect(result.before.hostHeight - result.before.screenHeight).toBeLessThan(result.before.screenHeight / result.before.rows + 1);
-  expect(result.after.sameHost).toBe(true); expect(result.after.sameXterm).toBe(true);
-  expect(result.after.header).toContain(title);
-  expect(result.after.hostHeight).toBeGreaterThan(30); expect(result.after.hostHeight).toBeLessThan(result.before.hostHeight);
-  expect(result.after.rows).toBeLessThan(result.before.rows);
-  expect(result.after.published).toMatchObject({ rows: result.after.rows, cols: result.after.cols });
-  expect(result.timedOut).toBe(false); expect(result.elapsedMs).toBeLessThanOrEqual(1000);
-  expect([result.before.hidden, result.after.hidden]).toEqual([true, true]);
-  expect([result.before.focused, result.after.focused]).toEqual([false, false]);
-  expect(result.focusEvents).toBe(0); expect(result.visibilityEvents).toBe(0);
 });

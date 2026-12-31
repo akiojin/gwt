@@ -54,10 +54,6 @@ impl WindowScopedEntries for std::collections::HashSet<String> {
     }
 }
 
-fn shares_work_surface_singleton(preset: WindowPreset) -> bool {
-    matches!(preset, WindowPreset::Work | WindowPreset::Branches)
-}
-
 /// Result of a close request (Issue #3629 AC-10): `closed` reports whether the
 /// workspace record was actually removed, so callers can answer the requester
 /// instead of treating an empty event list as success.
@@ -90,7 +86,7 @@ macro_rules! window_scoped_state {
         $visit!($runtime, $id, window_lookup);
         $visit!($runtime, $id, profile_selections);
         $visit!($runtime, $id, restore_launch_windows);
-        $visit!($runtime, $id, issue_monitor_review_dispatch_windows);
+        $visit!($runtime, $id, scheduler_review_dispatch_windows);
         // Released only on specific relaunch / exit routes before Issue #4234,
         // so an ordinary close left one entry per window behind for the life of
         // the process.
@@ -106,6 +102,7 @@ macro_rules! window_scoped_state {
         $visit!($runtime, $id, pending_fresh_execution_launches);
         $visit!($runtime, $id, pending_auto_resume_sources);
         $visit!($runtime, $id, terminal_close_candidates);
+        $visit!($runtime, $id, windows_seen_before_a_stop);
         $visit!($runtime, $id, window_pty_statuses);
         $visit!($runtime, $id, window_output_bytes);
         $visit!($runtime, $id, pending_runtime_outputs);
@@ -117,8 +114,9 @@ macro_rules! window_scoped_state {
         $visit!($runtime, $id, provider_quota_candidates);
         $visit!($runtime, $id, released_provider_quota_notices);
         $visit!($runtime, $id, provider_api_error_holds);
+        $visit!($runtime, $id, window_early_stops);
         $visit!($runtime, $id, last_agent_activity);
-        $visit!($runtime, $id, last_issue_monitor_heartbeat);
+        $visit!($runtime, $id, last_scheduler_heartbeat);
     };
 }
 
@@ -139,10 +137,7 @@ impl AppRuntime {
         let canonical_preset = preset.canonical_surface_preset();
         let surface_owner = surface_owner
             .filter(|owner| *owner != WindowSurfaceOwner::Pm || !preset.is_agent_terminal());
-        if shares_work_surface_singleton(preset)
-            || (canonical_preset == WindowPreset::Settings
-                && surface_owner == Some(WindowSurfaceOwner::Pm))
-        {
+        if canonical_preset.is_singleton_surface() {
             let existing_id = {
                 let Some(tab) = self.tab_mut(&tab_id) else {
                     return Vec::new();
@@ -372,7 +367,7 @@ impl AppRuntime {
         if let Err((reason, issue_number)) = updated {
             return vec![OutboundEvent::project(
                 project_key,
-                BackendEvent::IssueMonitorToast {
+                BackendEvent::SchedulerToast {
                     host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
@@ -454,6 +449,7 @@ impl AppRuntime {
         for state in self.project_states.values_mut() {
             state.pending_pm_wakes.remove(id);
             state.pending_pm_launches.remove(id);
+            state.failed_pm_windows.remove(id);
         }
     }
 
@@ -477,6 +473,9 @@ impl AppRuntime {
             }
             if state.pending_pm_launches.contains_key(id) {
                 residue.push("pending_pm_launches");
+            }
+            if state.failed_pm_windows.contains(id) {
+                residue.push("failed_pm_windows");
             }
         }
         residue
@@ -508,7 +507,7 @@ impl AppRuntime {
     /// committed by the daemon or the fail-closed local fallback. Re-entering
     /// the normal window-closed hook here would publish a second control for
     /// the same lifecycle edge and could requeue the just-failed issue.
-    pub(crate) fn close_window_after_issue_monitor_finalize_events(
+    pub(crate) fn close_window_after_scheduler_finalize_events(
         &mut self,
         id: &str,
     ) -> Vec<OutboundEvent> {
@@ -519,7 +518,7 @@ impl AppRuntime {
     fn close_window_outcome_with_monitor_notification(
         &mut self,
         id: &str,
-        notify_issue_monitor: bool,
+        notify_scheduler: bool,
         self_close_ticket: Option<crate::AgentSelfCloseCapabilityTicket>,
         peer_client_id: Option<String>,
     ) -> CloseWindowOutcome {
@@ -548,7 +547,7 @@ impl AppRuntime {
                 events: Vec::new(),
             };
         };
-        let issue_monitor_project_root = self.issue_monitor_project_root_for_window(id);
+        let scheduler_project_root = self.scheduler_project_root_for_window(id);
         let peer_reply = peer_client_id.and_then(|client_id| {
             let session_id = self
                 .active_agent_sessions
@@ -565,6 +564,7 @@ impl AppRuntime {
             (self.runtimes.contains_key(id) || session_id.is_some())
                 .then_some(PeerPaneCloseReply { client_id })
         });
+        let closed = self.closed_window(id);
         if !close_window_from_workspace(
             &mut self.tabs,
             &mut self.window_lookup,
@@ -579,7 +579,7 @@ impl AppRuntime {
         }
         // Issue #4084: the review-dispatch marker dies with its window.
         self.invalidate_workspace_projection_patch(&context.tab_id);
-        self.issue_monitor_review_dispatch_windows.remove(id);
+        self.scheduler_review_dispatch_windows.remove(id);
         // Issue #4143 (AC-3): window ids are reassigned lowest-free, so an
         // in-flight restore marker must not outlive its window.
         self.record_restore_window_outcome(id, Err(super::startup::RestoreRefusal::WindowClosed));
@@ -590,18 +590,25 @@ impl AppRuntime {
         // visible removal and the event loop remain immediate.
         self.queue_accepted_window_close_finalizer(
             id,
-            issue_monitor_project_root,
-            notify_issue_monitor,
+            scheduler_project_root,
+            notify_scheduler,
             self_close_ticket,
             peer_reply,
+            closed,
         );
         // Issue #4234 AC-3: the finalizer above takes the runtime, the session
         // and the capability token because it needs their values. Everything
         // else keyed by this window id is released here, after the finalizer
         // has captured what it owns.
+        let cancelled_pm = self
+            .project_state(&context)
+            .is_some_and(|state| state.pending_pm_launches.get(id) == Some(&context.project_root));
         self.forget_window_scoped_state(id);
         let _ = self.persist();
         let mut events = vec![self.workspace_state_broadcast(&context)];
+        if cancelled_pm {
+            events.extend(self.pm_status_broadcast_events(&context));
+        }
         if let Some(event) = self.cached_active_work_projection_broadcast_for_tab(&context.tab_id) {
             events.push(event);
         }
@@ -612,6 +619,32 @@ impl AppRuntime {
         }
     }
 
+    fn closed_window(&self, id: &str) -> super::ClosedWindow {
+        let window = self
+            .window_lookup
+            .get(id)
+            .and_then(|address| self.addressed_window(address));
+        super::ClosedWindow {
+            title: window
+                .map(|window| {
+                    window
+                        .purpose_title
+                        .clone()
+                        .unwrap_or_else(|| window.title.clone())
+                })
+                .unwrap_or_default(),
+            issue_number: window.and_then(|window| window.linked_issue_number),
+            had_ended: matches!(
+                self.window_status(id),
+                Some(
+                    WindowProcessStatus::Stopped
+                        | WindowProcessStatus::Error
+                        | WindowProcessStatus::Interrupted
+                )
+            ),
+        }
+    }
+
     /// Move an already-accepted window lifecycle into its detached finalizer.
     /// Callers must first remove the window from the visible workspace, but
     /// must leave runtime/session ownership intact for this method to capture.
@@ -619,9 +652,10 @@ impl AppRuntime {
         &mut self,
         id: &str,
         project_root: Option<std::path::PathBuf>,
-        _notify_issue_monitor: bool,
+        _notify_scheduler: bool,
         _self_close_ticket: Option<crate::AgentSelfCloseCapabilityTicket>,
         peer_reply: Option<PeerPaneCloseReply>,
+        closed: super::ClosedWindow,
     ) {
         self.invalidate_launch_delivery_ack(id);
         // SPEC-3431 FR-013: snapshot the closing window's session while the
@@ -665,6 +699,7 @@ impl AppRuntime {
             closing_pm_session,
             closing_window_generation,
             peer_reply,
+            closed,
         );
         self.profile_selections.remove(id);
     }
@@ -678,7 +713,12 @@ impl AppRuntime {
     /// window simply re-broadcasts the authoritative `Stopped` status.
     pub(crate) fn stop_window_events(&mut self, id: &str) -> Vec<OutboundEvent> {
         let Some(runtime) = self.runtimes.get(id) else {
-            return Vec::new();
+            // Nothing runs behind this window. Say what it is instead of
+            // leaving the request unanswered.
+            let Some(status) = self.window_status(id) else {
+                return Vec::new();
+            };
+            return self.status_events(id, status, self.window_details.get(id).cloned());
         };
         if runtime.exit_confirmed && runtime.status == WindowProcessStatus::Stopped {
             return self.apply_owner_status_projection(id, WindowProcessStatus::Stopped, None);
@@ -734,9 +774,13 @@ impl AppRuntime {
             return Vec::new();
         }
         // Idempotency / safety guard: only relaunch a window that is actually
-        // stopped or errored. A running agent must never be double-spawned.
+        // stopped, interrupted or errored. A running agent must never be double-spawned.
         match self.window_status(id) {
-            Some(WindowProcessStatus::Stopped) | Some(WindowProcessStatus::Error) => {}
+            Some(
+                WindowProcessStatus::Stopped
+                | WindowProcessStatus::Error
+                | WindowProcessStatus::Interrupted,
+            ) => {}
             _ => return Vec::new(),
         }
 
@@ -769,8 +813,12 @@ impl AppRuntime {
         all
     }
 
-    pub(crate) fn resume_with_next_account_events(&mut self, id: &str) -> Vec<OutboundEvent> {
-        self.switch_window_account(id, None)
+    pub(crate) fn resume_with_next_account_events(
+        &mut self,
+        id: &str,
+        to_account_id: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        self.switch_window_account(id, None, to_account_id)
     }
 
     pub(super) fn resume_after_account_deletion(&mut self, account_id: &str) -> Vec<OutboundEvent> {
@@ -789,11 +837,16 @@ impl AppRuntime {
             .collect();
         affected
             .into_iter()
-            .flat_map(|id| self.switch_window_account(&id, Some(account_id)))
+            .flat_map(|id| self.switch_window_account(&id, Some(account_id), None))
             .collect()
     }
 
-    fn switch_window_account(&mut self, id: &str, deleted: Option<&str>) -> Vec<OutboundEvent> {
+    fn switch_window_account(
+        &mut self,
+        id: &str,
+        deleted: Option<&str>,
+        to_account_id: Option<String>,
+    ) -> Vec<OutboundEvent> {
         let Some(runtime) = self.runtimes.get(id) else {
             return Vec::new();
         };
@@ -801,6 +854,7 @@ impl AppRuntime {
             id: runtime.owner_pane_id.clone(),
             incarnation: runtime.incarnation,
             deleted_account_id: deleted.map(str::to_owned),
+            to_account_id,
         };
         self.queue_remote_runtime_command(
             id,
@@ -844,11 +898,16 @@ mod singleton_tests {
 
     #[test]
     fn work_surface_singleton_excludes_multi_instance_terminal_presets() {
-        assert!(shares_work_surface_singleton(WindowPreset::Work));
-        assert!(shares_work_surface_singleton(WindowPreset::Branches));
-        assert!(!shares_work_surface_singleton(WindowPreset::Agent));
-        assert!(!shares_work_surface_singleton(WindowPreset::Shell));
-        assert!(!shares_work_surface_singleton(WindowPreset::Claude));
-        assert!(!shares_work_surface_singleton(WindowPreset::Codex));
+        for screen in [
+            WindowPreset::Issue,
+            WindowPreset::Logs,
+            WindowPreset::Settings,
+        ] {
+            assert!(screen.is_singleton_surface());
+        }
+        assert!(!WindowPreset::Agent.is_singleton_surface());
+        assert!(!WindowPreset::Shell.is_singleton_surface());
+        assert!(!WindowPreset::Claude.is_singleton_surface());
+        assert!(!WindowPreset::Codex.is_singleton_surface());
     }
 }

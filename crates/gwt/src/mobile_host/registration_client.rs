@@ -93,6 +93,10 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegistrationClientError {
+    #[error("cannot restore the private mobile device store; check storage and stop any other Host before retrying")]
+    DeviceStore(#[from] crate::mobile_coordinator::storage::StoreError),
+    #[error("the Host already has a registration in progress")]
+    AlreadyRunning,
     #[error(transparent)]
     Authority(#[from] AuthorizationError),
     #[error("the coordinator origin cannot name a TLS server; correct the Host configuration")]
@@ -338,15 +342,22 @@ pub async fn run_registration(
     signals: mpsc::Receiver<OutboundSignal>,
     events: mpsc::Sender<ConnectionEvent>,
 ) -> Result<(), RegistrationClientError> {
-    let result = register_and_renew(
-        &authority, credential, tls, tcp, stop, invites, signals, events,
+    // Cancellation (including a runtime shutdown) can drop this future at
+    // any await point, without reaching a normal return.
+    struct DisableOnDrop(Arc<RwLock<MobileAuthorization>>);
+    impl Drop for DisableOnDrop {
+        fn drop(&mut self) {
+            self.0
+                .write()
+                .unwrap_or_else(|error| error.into_inner())
+                .disable();
+        }
+    }
+    let guard = DisableOnDrop(authority);
+    register_and_renew(
+        &guard.0, credential, tls, tcp, stop, invites, signals, events,
     )
-    .await;
-    authority
-        .write()
-        .unwrap_or_else(|error| error.into_inner())
-        .disable();
-    result
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]

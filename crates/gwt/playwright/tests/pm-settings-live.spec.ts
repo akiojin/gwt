@@ -9,6 +9,7 @@ import {
   openLiveGwtProject,
   withLiveGwtBackendLock,
 } from "./_helpers/live-gwt";
+import { openPmSettings } from "./_helpers/pm-settings";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/";
 
@@ -16,6 +17,57 @@ test.describe("Project Manager Settings", () => {
   test.skip(!process.env.GWT_PLAYWRIGHT_BASE_URL, "no GWT_PLAYWRIGHT_BASE_URL set");
   test.use({ viewport: { width: 1440, height: 900 } });
   test.setTimeout(60_000);
+
+  test("PM registration repair clears stale choices and confirms the current revision", async ({ page }, info) => {
+    await withLiveGwtBackendLock(BASE, info, async () => {
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      const theme = info.project.name.endsWith("light") ? "light" : "dark";
+      await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+      await gotoLiveGwt(page, BASE);
+      // Exercise the embedded controller without altering a real PM registration.
+      await page.evaluate(async () => {
+        const path = "/pm-settings-panel.js";
+        const { createPmSettingsPanel } = await import(path);
+        const host = document.createElement("dialog");
+        document.body.append(host);
+        host.showModal();
+        const sent: unknown[] = [];
+        const panel = createPmSettingsPanel({
+          document, projectKey: "fixture", send: (message: unknown) => sent.push(message),
+        });
+        panel.mount(host);
+        panel.applyStatus({ project_key: "fixture", available: false });
+        const receive = (revision: string) => panel.applyRepair({
+          project_key: "fixture", revision, reason: "Invalid registration",
+          candidates: [{ session_id: "local", agent_id: "codex", created_at: "2026-12-14" }],
+        });
+        Object.assign(window, { repairFixture: { receive, sent } });
+      });
+      const panel = page.locator("dialog[open]").filter({ has: page.locator('[data-role="pm-repair"]') });
+      await panel.locator('[data-role="pm-repair"]').click();
+      const receive = (revision: string) =>
+        page.evaluate(value => (window as any).repairFixture.receive(value), revision);
+      await receive("first");
+      const select = panel.locator('[data-role="pm-repair-session"]');
+      const register = panel.locator('[data-role="pm-repair-register"]');
+      await select.selectOption("local");
+      await expect(register).toBeEnabled();
+      await receive("current");
+      await expect(select).toHaveValue("");
+      await expect(register).toBeDisabled();
+      await select.selectOption("local");
+      await register.click();
+      await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
+      await expect(panel.getByText("Saving registration…")).toBeVisible();
+      expect(await page.evaluate(() => (window as any).repairFixture.sent)).toEqual([
+        { kind: "get_pm_repair", project_key: "fixture" },
+        { kind: "repair_pm_registration", project_key: "fixture", revision: "current", session_id: "local" },
+      ]);
+      expect(errors).toEqual([]);
+    });
+  });
 
   test("rail routing, pause/resume, validation, persistence, and theme remain live", async ({
     page,
@@ -40,12 +92,7 @@ test.describe("Project Manager Settings", () => {
       await openProjectManagerSettings(page);
       const sharedMount = await mountSharedPmSettings(page);
 
-      const settingsWindow = page.locator(
-        '.workspace-window[data-preset="settings"]',
-      );
-      const panel = settingsWindow.locator(
-        '[data-settings-panel="project-manager"]',
-      );
+      const panel = page.locator('[data-settings-panel="pm"]');
       const interval = panel.locator('[data-role="pm-loop-interval"]');
       const intervalError = panel.locator(
         '[data-role="pm-loop-interval-error"]',
@@ -55,27 +102,34 @@ test.describe("Project Manager Settings", () => {
       const sharedStatus = page.locator(
         '#pm-settings-shared-test-mount [data-role="pm-autonomy-status"]',
       );
-      const launcher = page.locator("#op-pm-entry");
+      const footerPm = page.locator("#app-foot-pm");
 
-      await expect(settingsWindow).toBeVisible();
-      await expect(
-        settingsWindow.locator('[data-settings-tab="project-manager"]'),
-      ).toHaveAttribute("aria-selected", "true");
       await expect(panel).toBeVisible();
       await expect(interval).toHaveValue("60");
       await expect(sharedMount).toHaveValue("60");
       const originalInterval = await interval.inputValue();
       await expect(panel.locator('[data-role="pm-pause-toggle"]')).toHaveCount(0);
-      await expect(autonomyStatus).toHaveText("Autonomous loop active");
-      const originalPmState = await launcher.getAttribute("data-pm-state");
+      const originalPmState = await footerPm.getAttribute("data-pm-state");
       const originalPmCount = await page.locator('.workspace-window[data-pm="true"]').count();
       const originalMonitorEnabled = await monitorEnabled(page);
+      const originalPatrol = originalMonitorEnabled ? "Run automatically is on" : "Run automatically is off";
+      async function expectPatrol(expected: string, shared = false) {
+        const statuses = shared ? [autonomyStatus, sharedStatus] : [autonomyStatus];
+        for (const status of statuses) {
+          if (originalPmState === "running") await expect(status).toHaveText(expected);
+          else {
+            await expect(status).toBeHidden();
+            await expect(status).toHaveText("");
+          }
+        }
+      }
+      await expectPatrol(originalPatrol, true);
 
       try {
         await interval.focus();
         const burst = await page.evaluate(async () => {
           const panels = [
-            document.querySelector('.workspace-window[data-preset="settings"] [data-settings-panel="project-manager"]')!,
+            document.querySelector('[data-settings-panel="pm"]')!,
             document.getElementById("pm-settings-shared-test-mount")!,
           ];
           const lines = panels.map(root => root.querySelector('[data-role="pm-running-as"]')!);
@@ -86,12 +140,14 @@ test.describe("Project Manager Settings", () => {
           const renders = [0, 0];
           const observers = lines.map((line, index) => {
             const observer = new MutationObserver(records => { renders[index] += records.length; });
-            observer.observe(line, { childList: true });
+            // React updates the existing text node, while replacing textContent
+            // replaces a child. Count both paths against the same one-write limit.
+            observer.observe(line, { childList: true, characterData: true, subtree: true });
             return observer;
           });
           try {
             // The bridge calls receive synchronously, after transport batching.
-            // This measures the actual app-owned Settings mounts.
+            // Measure the Settings panel and its shared controller mount.
             for (let index = 1; index <= 50; index++) {
               window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
                 detail: { ...status, is_running: true, running_agent_id: "codex",
@@ -122,8 +178,10 @@ test.describe("Project Manager Settings", () => {
         await expect(interval).toBeDisabled();
         await expect(sharedMount).toHaveValue("60");
         await expect(sharedMount).toBeDisabled();
-        await expect(autonomyStatus).toHaveText("Autonomous loop unavailable");
-        await expect(sharedStatus).toHaveText("Autonomous loop unavailable");
+        // Issue #8511: an unavailable PM is not patrolling; the state line says why.
+        await expect(autonomyStatus).toBeHidden();
+        await expect(sharedStatus).toBeHidden();
+        await expect(panel.locator('[data-role="pm-running-as"]')).toHaveText("Project Manager unavailable for this project.");
 
         const refreshCursor = await messageCursor(page);
         // Issue #4538: a Project tab re-hydrates through its own scope
@@ -134,8 +192,7 @@ test.describe("Project Manager Settings", () => {
         await expect(interval).toBeEnabled();
         await expect(sharedMount).toHaveValue(originalInterval);
         await expect(sharedMount).toBeEnabled();
-        await expect(autonomyStatus).toHaveText("Autonomous loop active");
-        await expect(sharedStatus).toHaveText("Autonomous loop active");
+        await expectPatrol(originalPatrol, true);
 
         await interval.fill("9");
         await interval.press("Tab");
@@ -155,10 +212,9 @@ test.describe("Project Manager Settings", () => {
         const pauseCursor = await messageCursor(page);
         await sendLiveGwtEvent(page, { kind: "set_project_autonomy", running: false });
         await waitForPmPaused(page, pauseCursor, true);
-        await expect(autonomyStatus).toHaveText("Autonomous loop stopped with the project");
-        await expect(sharedStatus).toHaveText("Autonomous loop stopped with the project");
-        await expect(launcher).toHaveAttribute("data-pm-paused", "true");
-        await expect(launcher).toHaveAttribute("data-pm-state", originalPmState!);
+        await expectPatrol("Stopped with the project", true);
+        await expect(footerPm).toHaveAttribute("data-pm-paused", "true");
+        await expect(footerPm).toHaveAttribute("data-pm-state", originalPmState!);
         await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(originalPmCount);
         expect(await monitorEnabled(page)).toBe(false);
 
@@ -168,8 +224,8 @@ test.describe("Project Manager Settings", () => {
         await openProjectManagerSettings(page);
         const reloadedInterval = pmInterval(page);
         await expect(reloadedInterval).toHaveValue("10");
-        await expect(autonomyStatus).toHaveText("Autonomous loop stopped with the project");
-        await expect(launcher).toHaveAttribute("data-pm-paused", "true");
+        await expectPatrol("Stopped with the project");
+        await expect(footerPm).toHaveAttribute("data-pm-paused", "true");
 
         const expectedTheme = testInfo.project.name.endsWith("light")
           ? "light"
@@ -180,12 +236,12 @@ test.describe("Project Manager Settings", () => {
         );
 
         await testInfo.attach(`pm-settings-${expectedTheme}`, {
-          body: await settingsWindow.screenshot(),
+          body: await panel.screenshot(),
           contentType: "image/png",
         });
         const screenshotDir = process.env.GWT_PM_SETTINGS_SCREENSHOT_DIR;
         if (screenshotDir) {
-          await settingsWindow.screenshot({
+          await panel.screenshot({
             path: join(screenshotDir, `pm-settings-${expectedTheme}.png`),
           });
         }
@@ -199,20 +255,20 @@ test.describe("Project Manager Settings", () => {
           await sendLiveGwtEvent(page, { kind: "set_pm_paused", paused: false });
           await waitForPmPaused(page, resumeCursor, false);
         }
-        await expect(autonomyStatus).toHaveText("Autonomous loop active");
-        await expect(launcher).toHaveAttribute("data-pm-paused", "false");
-        await expect(launcher).toHaveAttribute("data-pm-state", originalPmState!);
+        await expectPatrol(originalPatrol);
+        await expect(footerPm).toHaveAttribute("data-pm-paused", "false");
+        await expect(footerPm).toHaveAttribute("data-pm-state", originalPmState!);
         await expect(page.locator('.workspace-window[data-pm="true"]')).toHaveCount(originalPmCount);
         expect(await monitorEnabled(page)).toBe(originalMonitorEnabled);
 
         await reloadedInterval.scrollIntoViewIfNeeded();
         await expect(reloadedInterval).toBeVisible();
         await testInfo.attach(`pm-settings-${expectedTheme}-interval`, {
-          body: await settingsWindow.screenshot(),
+          body: await panel.screenshot(),
           contentType: "image/png",
         });
         if (screenshotDir) {
-          await settingsWindow.screenshot({
+          await panel.screenshot({
             path: join(
               screenshotDir,
               `pm-settings-${expectedTheme}-interval.png`,
@@ -281,27 +337,18 @@ async function injectPmStatus(page: any, detail: unknown): Promise<void> {
 }
 
 async function openProjectManagerSettings(page: any): Promise<void> {
-  const launcher = page.locator(".pm-launcher-shell");
-  await expect(launcher).toBeVisible({ timeout: 10_000 });
-  await launcher.hover();
-  await page.locator("#op-pm-settings-button").click();
-  await expect(
-    page.locator('.workspace-window[data-preset="settings"]'),
-  ).toBeVisible({ timeout: 10_000 });
+  await openPmSettings(page);
 }
 
 function pmInterval(page: any): any {
   return page.locator(
-    '.workspace-window[data-preset="settings"] '
-      + '[data-settings-panel="project-manager"] '
-      + '[data-role="pm-loop-interval"]',
+    '[data-settings-panel="pm"] [data-role="pm-loop-interval"]',
   );
 }
 
 async function suppressStartupOverlays(page: any): Promise<void> {
   await page.addStyleTag({
     content: `
-      #op-briefing,
       #project-picker,
       #project-onboarding {
         display: none !important;

@@ -355,6 +355,13 @@ impl UpdateAutoApplyPlanner {
         self.cancelled_version.as_deref() == Some(version)
     }
 
+    /// The update hours ended, which is not the user's cancellation: the
+    /// version may be scheduled again when they begin.
+    pub fn allow_again(&mut self) {
+        self.reset();
+        self.cancelled_version = None;
+    }
+
     /// Whether this version still has an announced apply grace.
     pub fn is_scheduled_for(&self, version: &str) -> bool {
         self.observed_version.as_deref() == Some(version) && self.scheduled_at_secs.is_some()

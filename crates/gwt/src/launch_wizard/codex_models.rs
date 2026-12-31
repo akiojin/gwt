@@ -27,19 +27,29 @@ pub struct CodexModelRow {
     pub default_effort: String,
     /// Supported reasoning efforts in Codex's own order.
     pub efforts: Vec<String>,
+    /// Whether Codex offers Ultrafast for this model on the signed-in
+    /// account; `None` when Codex did not report its speeds.
+    pub ultrafast: Option<bool>,
 }
 
 const FULL_LADDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
-// Bundled fallback: the `visibility: "list"` rows of the 2026-11-09
-// codex-cli 0.167.0 models cache, in priority order.
+// Codex 0.167.0 listed rows plus 6.3 Astra from 0.177.3. Keep Sol first
+// for the offline default. Live caches retain their own priority order.
 // (slug, display_name, description, default effort, highest effort)
-const SNAPSHOT: [(&str, &str, &str, &str, &str); 8] = [
+const SNAPSHOT: [(&str, &str, &str, &str, &str); 9] = [
     (
         "gpt-6.1-sol",
         "GPT-6.1-Sol",
         "Latest workhorse model for coding and everyday work.",
         "low",
+        "ultra",
+    ),
+    (
+        "gpt-6.3-astra",
+        "GPT-6.3-Astra",
+        "Our most capable and intuitive model.",
+        "medium",
         "ultra",
     ),
     (
@@ -108,6 +118,7 @@ pub fn snapshot_rows() -> Vec<CodexModelRow> {
                 description: (*description).to_string(),
                 default_effort: (*default).to_string(),
                 efforts: FULL_LADDER[..end].iter().map(|e| e.to_string()).collect(),
+                ultrafast: None,
             }
         })
         .collect()
@@ -115,6 +126,8 @@ pub fn snapshot_rows() -> Vec<CodexModelRow> {
 
 #[derive(Deserialize)]
 struct CacheFile {
+    #[serde(default)]
+    fetched_at: Option<serde_json::Value>,
     models: Vec<CacheModel>,
 }
 
@@ -132,6 +145,17 @@ struct CacheModel {
     visibility: String,
     #[serde(default)]
     priority: Option<i64>,
+    // Raw, so an unreadable speed never discards the models themselves.
+    #[serde(default)]
+    service_tiers: Option<serde_json::Value>,
+    /// The field Codex wrote before `service_tiers`.
+    #[serde(default)]
+    additional_speed_tiers: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct CacheServiceTier {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +191,15 @@ pub fn parse_models_cache(body: &str) -> Option<Vec<CodexModelRow>> {
                 .filter(|level| efforts.contains(level))
                 .or_else(|| efforts.first().cloned())
                 .unwrap_or_default();
+            let ultrafast = match (model.service_tiers, model.additional_speed_tiers) {
+                (Some(tiers), _) => serde_json::from_value::<Vec<CacheServiceTier>>(tiers)
+                    .ok()
+                    .map(|tiers| tiers.iter().any(|tier| tier.id == "ultrafast")),
+                (None, Some(tiers)) => serde_json::from_value::<Vec<String>>(tiers)
+                    .ok()
+                    .map(|tiers| tiers.iter().any(|tier| tier == "ultrafast")),
+                (None, None) => None,
+            };
             CodexModelRow {
                 display_name: model
                     .display_name
@@ -176,6 +209,7 @@ pub fn parse_models_cache(body: &str) -> Option<Vec<CodexModelRow>> {
                 slug: model.slug,
                 default_effort,
                 efforts,
+                ultrafast,
             }
         })
         .collect();
@@ -195,6 +229,28 @@ pub fn models_cache_path() -> Option<PathBuf> {
 /// Visible rows read from `path`, or `None` when the cache cannot be used.
 pub fn rows_from_cache_file(path: &Path) -> Option<Vec<CodexModelRow>> {
     parse_models_cache(&std::fs::read_to_string(path).ok()?)
+}
+
+/// How long the list of an account still says what it runs.
+const LISTED_MODELS_DAYS: i64 = 7;
+
+/// Every model Codex lists for the account signed in to `home`, hidden ones
+/// included, or `None` before Codex has written the list there and once that
+/// list is more than [`LISTED_MODELS_DAYS`] old.
+pub(crate) fn listed_models(home: Option<&Path>, now: UtcTimestamp) -> Option<Vec<String>> {
+    let path = match home {
+        Some(home) => home.join("models_cache.json"),
+        None => models_cache_path()?,
+    };
+    let cache: CacheFile = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let fetched_at = cache
+        .fetched_at
+        .as_ref()
+        .and_then(|at| UtcTimestamp::parse_rfc3339(at.as_str()?));
+    if fetched_at.is_some_and(|at| now - at > Duration::days(LISTED_MODELS_DAYS)) {
+        return None;
+    }
+    Some(cache.models.into_iter().map(|model| model.slug).collect())
 }
 
 type CacheKey = (PathBuf, SystemTime, u64);
@@ -222,6 +278,24 @@ pub fn cached_rows() -> Option<Arc<Vec<CodexModelRow>>> {
 /// The Codex model rows gwt offers: the cache when usable, else the snapshot.
 pub fn current_rows() -> Arc<Vec<CodexModelRow>> {
     cached_rows().unwrap_or_else(|| Arc::new(snapshot_rows()))
+}
+
+/// Why Ultrafast cannot be offered for `model`, or `None` when Codex reports
+/// it for the signed-in account (Issue #4777 AC-045). An empty `model` is
+/// unknown: Codex itself picks the model of a launch that names none.
+pub fn ultrafast_unavailable_reason(model: &str) -> Option<String> {
+    let rows = current_rows();
+    let row = rows.iter().find(|row| row.slug == model);
+    match row.and_then(|row| row.ultrafast) {
+        Some(true) => None,
+        Some(false) => Some(format!(
+            "Codex does not offer Ultrafast for {model} on this account."
+        )),
+        None => Some(
+            "Ultrafast availability is unknown because Codex has not reported it for this model."
+                .to_string(),
+        ),
+    }
 }
 
 /// Differences between the effective list, the bundled snapshot, and saved
@@ -273,7 +347,7 @@ impl CatalogDiff {
         if !self.missing_saved_models.is_empty() {
             body.push_str(&format!(
                 "- Saved launch profiles use models Codex no longer offers: {}. \
-                 They are not replaced automatically; update them in Agents settings.\n",
+                 They are not replaced automatically; choose another model where each is saved.\n",
                 self.missing_saved_models.join(", ")
             ));
         }
@@ -410,19 +484,18 @@ pub fn run_weekly_check(
     state.last_checked_at = Some(now);
     let encoded = serde_json::to_vec_pretty(&state)
         .map_err(|error| gwt_core::GwtError::Config(error.to_string()))?;
-    crate::issue_monitor::durable_atomic_write(&state_path, &encoded)?;
+    crate::scheduler::durable_atomic_write(&state_path, &encoded)?;
     Ok(outcome)
 }
 
 /// Models of the saved Codex launch profiles in an Issues prefs file.
 pub fn saved_codex_profile_models(prefs_path: &Path) -> Vec<String> {
-    let Ok(prefs) = crate::load_issue_monitor_prefs(prefs_path) else {
+    let Ok(prefs) = crate::load_scheduler_prefs(prefs_path) else {
         return Vec::new();
     };
     prefs
         .launch_profile_pool()
         .into_iter()
-        .chain(prefs.launch_tiers.into_iter().flatten())
         .filter(|profile| {
             gwt_agent::resolve_agent_id(&profile.agent_id) == Some(gwt_agent::AgentId::Codex)
         })
@@ -500,6 +573,35 @@ mod tests {
     }
 
     #[test]
+    fn codex_0177_cache_lists_astra_63_with_its_native_efforts() {
+        let rows = parse_models_cache(
+            r#"{"models":[{
+            "slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra",
+            "visibility":"list","priority":1,"default_reasoning_level":"medium",
+            "supported_reasoning_levels":[
+                {"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},
+                {"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}
+            ]
+        }]}"#,
+        )
+        .unwrap();
+        assert_eq!(slugs(&rows), ["gpt-6.3-astra"]);
+        assert_eq!(rows[0].default_effort, "medium");
+        assert_eq!(
+            rows[0].efforts,
+            [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent"
+            ]
+        );
+    }
+
+    #[test]
     fn unusable_cache_bodies_yield_none() {
         assert!(parse_models_cache("not json").is_none());
         assert!(parse_models_cache(r#"{"models": "nope"}"#).is_none());
@@ -521,6 +623,7 @@ mod tests {
             slugs(&rows),
             [
                 "gpt-6.1-sol",
+                "gpt-6.3-astra",
                 "gpt-6-astra",
                 "gpt-6.1-terra",
                 "gpt-6-sol",
@@ -555,6 +658,7 @@ mod tests {
                 description: String::new(),
                 default_effort: "medium".into(),
                 efforts: vec!["medium".into()],
+                ultrafast: None,
             })
             .collect()
     }
@@ -573,28 +677,6 @@ mod tests {
         assert_eq!(diff.removed, ["c"]);
         assert!(!diff.order_changed);
         assert_eq!(diff.missing_saved_models, ["c"]);
-    }
-
-    #[test]
-    fn saved_models_include_codex_profiles_from_launch_tiers() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("issue-monitor.json");
-        let profile = |agent: &str, model: &str| {
-            serde_json::from_value(serde_json::json!({"agent_id": agent, "model": model})).unwrap()
-        };
-        let prefs = crate::IssueMonitorPrefs {
-            launch_profiles: vec![profile("codex", "pool-model")],
-            launch_tiers: vec![vec![
-                profile("codex", "tier-model"),
-                profile("claude", "opus"),
-            ]],
-            ..Default::default()
-        };
-        std::fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
-        assert_eq!(
-            saved_codex_profile_models(&path),
-            ["pool-model", "tier-model"]
-        );
     }
 
     #[test]

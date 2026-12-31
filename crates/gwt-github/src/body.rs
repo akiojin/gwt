@@ -364,11 +364,18 @@ fn validate_split_chunks(
     Ok(())
 }
 
+static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"<!--\s*gwt-spec\s+id=(?P<id>\S+)\s+version=(?P<version>\d+)\s*-->")
+        .expect("valid header regex")
+});
+/// Identify section-managed Issues independently of repository labels.
+/// A malformed section index still belongs to the existing repair path.
+pub fn is_spec_body(body: &str) -> bool {
+    let body = body.trim_start();
+    legacy_spec_id(body).is_some() || HEADER.find(body).is_some_and(|m| m.start() == 0)
+}
+
 pub(crate) fn parse_header(body: &str) -> Result<SpecMeta, ParseError> {
-    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"<!--\s*gwt-spec\s+id=(?P<id>\S+)\s+version=(?P<version>\d+)\s*-->")
-            .expect("valid header regex")
-    });
     let caps = HEADER.captures(body).ok_or(ParseError::MissingHeader)?;
     let id = caps.name("id").unwrap().as_str().to_string();
     let version: u32 = caps

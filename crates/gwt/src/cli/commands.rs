@@ -1,5 +1,5 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IssueMonitorPriorityPosition {
+pub enum SchedulerPriorityPosition {
     Head,
     Index(usize),
 }
@@ -11,6 +11,63 @@ pub enum IssueLabelAction {
 }
 
 /// SPEC-1942 command model for `issue.*` and `issue.spec.*` JSON operations.
+/// One criterion as `issue.settle` receives it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CriterionJudgment {
+    pub id: String,
+    pub met: bool,
+    pub evidence: String,
+    /// The owner's latest message, word for word, when it approves a criterion
+    /// that only the owner judges.
+    #[serde(default)]
+    pub owner_approval: Option<String>,
+    /// Who measured a criterion that a measurement proves
+    /// (issue-completion-settlement FR-012).
+    #[serde(default)]
+    pub measured_by: Option<String>,
+    /// The implementation or measurement Issue that carries this criterion of
+    /// a specification Issue on.
+    #[serde(default)]
+    pub handed_to: Option<u64>,
+}
+
+/// Issue starts that wait for the user (FR-026 and FR-028 of the first-run
+/// setup specification).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartGateAction {
+    Read,
+    ProposeFirstOrder { order: String },
+    AskAboutOutsideIssue { issue_number: u64, summary: String },
+}
+
+/// What `issue.edit` does to an Issue's body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueBodyEdit {
+    /// The new body, whole.
+    Whole(String),
+    /// Replace one passage and leave the rest as it is on GitHub.
+    Passage { old: String, new: String },
+}
+
+impl IssueBodyEdit {
+    /// The body after the edit, or why `current` cannot take it.
+    pub(super) fn apply(self, current: &str) -> Result<String, &'static str> {
+        match self {
+            Self::Whole(body) => Ok(body),
+            Self::Passage { old, new } => match current.matches(old.as_str()).count() {
+                1 => Ok(current.replacen(old.as_str(), &new, 1)),
+                0 => Err(
+                    "body_replace.old is not in the current body; read it again with issue.view",
+                ),
+                _ => Err(
+                    "body_replace.old is in the current body more than once; pass a longer passage",
+                ),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueCommand {
     SpecReadAll {
@@ -24,29 +81,33 @@ pub enum IssueCommand {
         number: u64,
         section: String,
         file: String,
+        expected_sha256: Option<String>,
     },
     SpecEditSectionBody {
         number: u64,
         section: String,
         body: String,
+        /// The SHA-256 of the section text the edit was made from.
+        expected_sha256: Option<String>,
     },
     SpecEditSectionJson {
         number: u64,
         section: String,
         file: Option<String>,
         replace: bool,
+        expected_sha256: Option<String>,
     },
     SpecEditSectionJsonBody {
         number: u64,
         section: String,
         body: String,
         replace: bool,
+        expected_sha256: Option<String>,
     },
     SpecList {
-        phase: Option<String>,
         state: Option<String>,
     },
-    /// Issue #4146: scan gwt-spec Issues and report the ones whose `tasks`
+    /// Issue #4146: scan SPEC Issues and report the ones whose `tasks`
     /// section carries task rows with no checkbox, the shape that read as
     /// "all complete" before the completion accounting was fixed.
     SpecAudit {
@@ -61,6 +122,7 @@ pub enum IssueCommand {
         title: String,
         body: String,
         labels: Vec<String>,
+        theme_check: Option<crate::themes::IssueThemeCheck>,
     },
     SpecCreateJson {
         title: String,
@@ -71,6 +133,7 @@ pub enum IssueCommand {
         title: String,
         body: String,
         labels: Vec<String>,
+        theme_check: Option<crate::themes::IssueThemeCheck>,
     },
     SpecCreateHelp,
     SpecPull {
@@ -133,23 +196,34 @@ pub enum IssueCommand {
         body: String,
         labels: Vec<String>,
         owner_check: Option<super::hook::pm_spec_survey::IssueOwnerCheck>,
+        theme_check: Option<crate::themes::IssueThemeCheck>,
     },
     /// Issue #3865: update a plain Issue in place. Every field is optional and
     /// only the supplied ones are sent; `body` is a whole-body replacement and
-    /// is refused for `gwt-spec` Issues, whose body is section-managed.
+    /// is refused for SPEC Issues, whose body is section-managed.
     Edit {
         number: u64,
         title: Option<String>,
-        body: Option<String>,
+        body: Option<IssueBodyEdit>,
         labels: Option<Vec<String>>,
+        /// Issue #9151: the `body_version` that the edit was made from. The
+        /// edit is refused when the body has another one by now.
+        expected_body_version: Option<String>,
     },
-    /// SPEC #4249 FR-001: move a plain or `gwt-spec` Issue to closed. `reason`
+    /// SPEC #4249 FR-001: move a plain or SPEC Issue to closed. `reason`
     /// is the GitHub `state_reason`; `comment` is posted before the close so the
     /// rationale is already on the Issue when it drops out of the Monitor inbox.
     Close {
         number: u64,
         reason: Option<gwt_github::client::IssueCloseReason>,
         comment: Option<String>,
+    },
+    /// Issue #8528: the Project Manager's certification of one Issue. It is
+    /// saved, and the Issue's state follows it.
+    Settle {
+        number: u64,
+        criteria: Vec<CriterionJudgment>,
+        confirm_delivered: bool,
     },
     /// SPEC #4249 FR-001: reopen a closed Issue so it returns to readiness
     /// evaluation and can be requeued.
@@ -162,7 +236,6 @@ pub enum IssueCommand {
         action: IssueLabelAction,
         labels: Vec<String>,
         confirm_queue: bool,
-        confirm_design_gate: bool,
         confirm_auto_merge: bool,
     },
     Comment {
@@ -196,7 +269,7 @@ pub enum IssueCommand {
         expected_priority_order: Option<Vec<u64>>,
         reason: Option<String>,
         number: u64,
-        position: IssueMonitorPriorityPosition,
+        position: SchedulerPriorityPosition,
     },
     MonitorPrioritySet {
         project_root: Option<std::path::PathBuf>,
@@ -214,24 +287,41 @@ pub enum IssueCommand {
     },
     MonitorSchedule {
         project_root: Option<std::path::PathBuf>,
-        action: crate::issue_monitor::AgentScheduleAction,
+        action: crate::scheduler::AgentScheduleAction,
+    },
+    /// What waits for the user's own answer before an Issue may start.
+    MonitorStartGate {
+        project_root: Option<std::path::PathBuf>,
+        action: StartGateAction,
+    },
+    /// What is broken for the project's users (pm-agent FR-221).
+    MonitorIncident {
+        project_root: Option<std::path::PathBuf>,
+        action: crate::scheduler::IncidentAction,
+    },
+    /// Issue #8951: areas and shared items of the members in one worktree.
+    MonitorAssignment {
+        project_root: Option<std::path::PathBuf>,
+        action: crate::assignment_scope::AssignmentScopeAction,
     },
     MonitorSwitch {
         project_root: Option<std::path::PathBuf>,
-        action: crate::issue_monitor::AgentSwitchAction,
+        action: crate::scheduler::AgentSwitchAction,
     },
     MonitorSwitchAck {
         operation_id: String,
         head: String,
         work_id: String,
         board_entry_id: String,
-        resume_condition: Option<crate::issue_monitor::AgentSwitchResumeCondition>,
+        resume_condition: Option<crate::scheduler::AgentSwitchResumeCondition>,
     },
     MonitorQueuePush {
         project_root: Option<std::path::PathBuf>,
         issue_numbers: Vec<u64>,
         position: Option<usize>,
         force: bool,
+        agent_member_id: Option<String>,
+        settings: crate::scheduler::IssueWorkSettingsChange,
     },
     MonitorQueueRemove {
         project_root: Option<std::path::PathBuf>,
@@ -245,17 +335,6 @@ pub enum IssueCommand {
         number: u64,
         position: usize,
     },
-    MonitorQueueAutoRefill {
-        project_root: Option<std::path::PathBuf>,
-        expected_config_token: Option<String>,
-        enabled: bool,
-        limit: usize,
-    },
-    MonitorQueueUrgentLimit {
-        project_root: Option<std::path::PathBuf>,
-        expected_config_token: Option<String>,
-        limit: usize,
-    },
     MonitorQueueDemote {
         project_root: Option<std::path::PathBuf>,
         expected_urgent_queue_token: Option<String>,
@@ -264,7 +343,6 @@ pub enum IssueCommand {
     MonitorConfigSet {
         project_root: Option<std::path::PathBuf>,
         expected_config_token: Option<String>,
-        allowed_labels: Option<Vec<String>>,
         enabled: Option<bool>,
         autonomous_mode: Option<bool>,
         max_active: Option<usize>,
@@ -277,10 +355,24 @@ pub enum IssueCommand {
         launch_agent: Option<String>,
         /// Issue #4037 AC-5: raise (`true`, recorded as a manual drain) or
         /// clear (`false`) the non-destructive update drain.
-        update_drain: Option<crate::IssueMonitorUpdateDrainControl>,
+        update_drain: Option<crate::SchedulerUpdateDrainControl>,
     },
     /// SPEC #3914 FR-011: read the launch candidate pool and provider holds.
     MonitorProfiles {
+        project_root: Option<std::path::PathBuf>,
+    },
+    /// SPEC #3200 FR-031: what each merge without a person stood on.
+    MonitorMergeRecords {
+        project_root: Option<std::path::PathBuf>,
+        issue_number: Option<u64>,
+    },
+    /// Issue #9161: how long tasks take, from their recorded times.
+    MonitorTiming {
+        project_root: Option<std::path::PathBuf>,
+    },
+    /// launch-resolver FR-036: how each tool does, and how likely the draw
+    /// takes it now.
+    MonitorTools {
         project_root: Option<std::path::PathBuf>,
     },
     /// SPEC #3914 FR-011: replace the launch candidate pool whole (idempotent).
@@ -289,32 +381,18 @@ pub enum IssueCommand {
         expected_profiles_token: Option<String>,
         /// Issue #4079 AC-3: sparse elements, so an omitted field inherits the
         /// saved candidate's value instead of resetting to `Default`.
-        profiles: Vec<crate::IssueMonitorLaunchProfilePatch>,
+        profiles: Vec<crate::SchedulerLaunchProfilePatch>,
         usage_threshold_percent: Option<u8>,
-    },
-    /// Read automatic launch tiers and observed landing statistics.
-    MonitorTiers {
-        project_root: Option<std::path::PathBuf>,
-    },
-    /// Configure automatic launch selection; omitted tiers restore defaults.
-    MonitorTiersSet {
-        project_root: Option<std::path::PathBuf>,
-        expected_config_token: Option<String>,
-        auto: bool,
-        tiers: Option<Vec<Vec<crate::IssueMonitorLaunchProfile>>>,
-    },
-    /// Persist a non-decreasing tier override for one Issue.
-    MonitorTierSet {
-        project_root: Option<std::path::PathBuf>,
-        expected_config_token: Option<String>,
-        number: u64,
-        tier: u8,
     },
     /// SPEC-3431 FR-006: the PM's launch instruction — move the issue to the
     /// priority head and ask for one immediate scan. Never launches directly.
     MonitorLaunchNow {
         project_root: Option<std::path::PathBuf>,
         number: u64,
+        /// Issue #8950: names one instruction, so its replay never launches again.
+        reservation_id: Option<String>,
+        /// Issue #8950: the only member this instruction may start.
+        agent_member_id: Option<String>,
         expected_priority_order: Option<Vec<u64>>,
         expected_queue_order: Option<Vec<u64>>,
     },
@@ -333,6 +411,13 @@ pub enum IssueCommand {
         claim_id: Option<String>,
         delivery_id: Option<String>,
         window_id: Option<String>,
+    },
+    /// Issue #9165: ask one seat to save its work first. The seat ends once the
+    /// saved work was verified, and stays when it gives no answer.
+    MonitorStopAfterSave {
+        project_root: Option<std::path::PathBuf>,
+        number: u64,
+        reason: String,
     },
     /// SPEC-3431 FR-029〜031: revoke one launch and requeue its issue at the
     /// head so the currently saved launch profile picks it up.

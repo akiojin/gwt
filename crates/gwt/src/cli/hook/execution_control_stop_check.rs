@@ -64,7 +64,7 @@ pub fn handle_with_input(
     if record.status != ExecutionControlStatus::Active {
         return HookOutput::Silent;
     }
-    if active_monitor_wait(&resolved, Some(current), Some(record.owner_number)) {
+    if may_pause(&resolved, Some(current), Some(record.owner_number)) {
         return HookOutput::Silent;
     }
     // SPEC #3248 FR-243: a trusted No Action is a successful non-delivery
@@ -110,6 +110,30 @@ pub fn handle_with_input(
     ))
 }
 
+/// Whether the producing Stop gates let this Session end its turn with its work
+/// open: it declared a wait, the user asked it to pause, it asked something and
+/// waits for the answer, or it was asked to save and end. Answer and request
+/// reach only an agent whose turn has ended.
+pub(super) fn may_pause(
+    worktree: &Path,
+    current_session: Option<&str>,
+    expected_owner: Option<u64>,
+) -> bool {
+    active_monitor_wait(worktree, current_session, expected_owner)
+        || current_session.is_some_and(|session| {
+            let root = gwt_core::paths::resolve_current_worktree_root(worktree);
+            crate::cli::action_obligation::paused_since(&root, session.trim()).is_some()
+        })
+        || current_session.is_some_and(crate::save_request::save_request_waits)
+        || current_session.is_some_and(|session| waits_for_an_answer(worktree, session))
+}
+
+/// An unreadable queue holds nothing open: the Stop gate then says what it said
+/// before.
+fn waits_for_an_answer(worktree: &Path, session: &str) -> bool {
+    gwt_core::decision_queue::session_waits(worktree, session.trim()).unwrap_or(false)
+}
+
 /// Temporarily release producing Stop gates for the owning Session's declared
 /// wait. Only a definitely absent daemon permits the durable prefs fallback;
 /// an unreadable/live projection must never revive a stale declaration.
@@ -134,9 +158,9 @@ pub(super) fn active_monitor_wait(
     }
     let owner = record.owner_number;
     let now = gwt_core::timestamp::UtcTimestamp::now();
-    match crate::daemon_publisher::read_issue_monitor_status(&resolved) {
+    match crate::daemon_publisher::read_scheduler_status(&resolved) {
         Ok(Some(value)) => {
-            let Ok(status) = serde_json::from_value::<crate::IssueMonitorAgentStatus>(value) else {
+            let Ok(status) = serde_json::from_value::<crate::SchedulerAgentStatus>(value) else {
                 return false;
             };
             status.active_launches.contains(&owner)
@@ -159,12 +183,12 @@ pub(super) fn active_monitor_wait(
                 })
         }
         Ok(None) => {
-            let path = crate::issue_monitor_prefs_path_for_repo_path(&resolved);
-            let Ok(prefs) = crate::load_issue_monitor_prefs(&path) else {
+            let path = crate::scheduler_prefs_path_for_repo_path(&resolved);
+            let Ok(prefs) = crate::load_scheduler_prefs(&path) else {
                 return false;
             };
             let monitor =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
             monitor.active_issue_numbers().contains(&owner)
                 && wait_subject_is_current(
                     &resolved,
@@ -175,7 +199,7 @@ pub(super) fn active_monitor_wait(
                         .and_then(|record| record.wait_control.as_ref()),
                 )
                 && monitor.autonomous_wait(owner).is_some_and(|wait| {
-                    crate::issue_monitor::wait_declaration_in_force(wait, &now.to_rfc3339())
+                    crate::scheduler::wait_declaration_in_force(wait, &now.to_rfc3339())
                 })
         }
         Err(_) => false,
@@ -186,7 +210,7 @@ fn wait_subject_is_current(
     project_root: &Path,
     session: &str,
     owner: u64,
-    control: Option<&crate::issue_monitor::IssueMonitorWaitControl>,
+    control: Option<&crate::scheduler::SchedulerWaitControl>,
 ) -> bool {
     let Some(control) = control else {
         return true;
@@ -245,14 +269,14 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = tempfile::tempdir().unwrap();
         let (session, mut monitor, now) =
-            crate::issue_monitor_worker::tests::issue_3809_bound_activity_fixture(repo.path());
+            crate::scheduler_worker::tests::issue_3809_bound_activity_fixture(repo.path());
         let subject = execution_state::capture_current_wait_subject(repo.path(), 3809)
             .unwrap()
             .unwrap();
         assert!(monitor.apply_autonomous_wait_subject(3809, &subject));
         monitor.declare_autonomous_wait(3809, "CI", "checks finish", &now);
-        let path = crate::issue_monitor_prefs_path_for_repo_path(repo.path());
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(repo.path());
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         assert!(active_monitor_wait(
             repo.path(),
             Some(&session.id),
@@ -368,7 +392,7 @@ mod tests {
                             uptime_seconds: 0,
                             broadcast_channels: 0,
                             connections: 1,
-                            issue_monitor: Some(serde_json::to_value(status).unwrap()),
+                            scheduler: Some(serde_json::to_value(status).unwrap()),
                         });
                         let mut response = serde_json::to_vec(&response).unwrap();
                         response.push(b'\n');
@@ -412,6 +436,53 @@ mod tests {
         assert!(reason.contains("build.complete"), "{reason}");
     }
 
+    /// decision-queue AC-023: an agent that asked may end its turn, as its
+    /// guidance says. Before, this gate sent it back to work each time.
+    #[test]
+    fn an_agent_that_asked_may_end_its_turn_until_it_is_answered() {
+        use gwt_core::decision_queue as queue;
+        let (_home_guard, _home, dir) = delivered_worktree();
+        materialize_at_launch(
+            dir.path(),
+            ExecutionOwnerKind::Issue,
+            42,
+            "sess-1",
+            "$gwt-execute",
+            false,
+        )
+        .unwrap();
+        let stop = || handle_with_input(dir.path(), "{}", Some("sess-1"));
+        assert!(matches!(stop(), HookOutput::StopBlock { .. }));
+
+        let ask = |session: &str| {
+            let text = |value: &str| Some(value.to_string());
+            queue::register(
+                dir.path(),
+                &queue::Registration {
+                    issue: Some(42),
+                    kind: text("technical"),
+                    target: text(session),
+                    question: text("Which word?"),
+                    materials: text("The task names none."),
+                    session_id: text(session),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .item
+        };
+        ask("another-session");
+        assert!(matches!(stop(), HookOutput::StopBlock { .. }));
+        let asked = ask("sess-1");
+        assert!(matches!(stop(), HookOutput::Silent));
+
+        queue::answer(dir.path(), &asked.id, "bye", queue::AnsweredBy::Pm).unwrap();
+        for pending in queue::pending_deliveries(dir.path()).unwrap() {
+            queue::mark_delivered(dir.path(), &asked.id, &pending.waiter, pending.news).unwrap();
+        }
+        assert!(matches!(stop(), HookOutput::StopBlock { .. }));
+    }
+
     // SPEC #3590 AC-T2-1/2: waiting suspends every producing Stop path,
     // including PR reminders, without settling any of their state.
     #[test]
@@ -434,6 +505,7 @@ mod tests {
             worktree,
             "build-spec",
             &SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3590),
@@ -491,12 +563,12 @@ mod tests {
             assert_eq!(action_obligation::load(worktree).unwrap(), obligations);
         };
         check(false);
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.complete_active_launch(3590, "tab::sess-1");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(worktree);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(worktree);
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         monitor.declare_autonomous_wait(3590, "CI pending", "CI finishes", &now);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(true);
 
         // Isolate PR so an implementation obligation cannot mask a PR regression.
@@ -512,22 +584,22 @@ mod tests {
         );
         check(true);
         monitor.clear_autonomous_wait(3590, &now);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(false);
 
         // Advance the stored anchor instead of sleeping through the wait cap.
         let expired =
             (gwt_core::timestamp::UtcTimestamp::now() - time::Duration::hours(4)).to_rfc3339();
         monitor.declare_autonomous_wait(3590, "CI pending", "CI finishes", &expired);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(false);
 
         monitor.clear_autonomous_wait(3590, &now);
         monitor.declare_autonomous_wait(3590, "CI pending", "CI finishes", &now);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(true);
         monitor.invalidate_autonomous_wait(3590, "pm", "CI finished", &now);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(false);
     }
 

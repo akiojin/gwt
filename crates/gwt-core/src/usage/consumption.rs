@@ -34,8 +34,8 @@ use super::types::{MinuteTokenBucket, SessionTelemetry};
 pub const RANGE_DAYS: i64 = 8;
 /// Number of days shown in the mini bar chart (including today).
 pub const CHART_DAYS: i64 = 7;
-/// Upper bound on files scanned per provider (cost guard). When hit, the caller
-/// should log that older history was skipped.
+/// Upper bound on files scanned per account home (cost guard). When it is hit,
+/// the answer says that it is not complete.
 pub const MAX_FILES: usize = 400;
 
 /// Token consumption split so cache re-reads don't dominate the real numbers.
@@ -93,9 +93,15 @@ pub struct DayConsumption {
 pub struct ProviderConsumption {
     pub provider: UsageProvider,
     pub today: ConsumptionBreakdown,
+    /// The tokens of today by local hour, midnight first.
+    #[serde(default)]
+    pub today_hours: [u64; 24],
     pub this_week: ConsumptionBreakdown,
     /// Oldest-first series of the last [`CHART_DAYS`] local days (today last).
     pub days: Vec<DayConsumption>,
+    /// Older conversations were left out, so every amount is at least this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 impl ProviderConsumption {
@@ -106,6 +112,27 @@ impl ProviderConsumption {
 
 /// A single timestamped consumption delta.
 pub type ConsumptionEvent = (UtcTimestamp, ConsumptionBreakdown);
+
+/// What a poll asks about all events of one conversation.
+#[derive(Clone, Copy)]
+pub(super) struct EventSpan {
+    first: Option<UtcTimestamp>,
+    last: Option<UtcTimestamp>,
+    /// Every event says how much of it was cached.
+    cache_known: bool,
+}
+
+impl EventSpan {
+    pub(super) fn of(events: &[ConsumptionEvent]) -> Self {
+        Self {
+            first: events.iter().map(|(at, _)| *at).min(),
+            last: events.iter().map(|(at, _)| *at).max(),
+            cache_known: events
+                .iter()
+                .all(|(_, tokens)| tokens.cache_read.is_some() && tokens.cache_creation.is_some()),
+        }
+    }
+}
 
 fn parse_ts(value: Option<&Value>) -> Option<UtcTimestamp> {
     let text = value?.as_str()?;
@@ -169,75 +196,75 @@ pub fn parse_codex_events(jsonl: &str) -> Vec<ConsumptionEvent> {
 
 /// Extract consumption events from a Claude transcript JSONL. Claude's
 /// `input_tokens` is already the uncached input; cache fields are separate.
+///
+/// The lines of one answer share its usage, so they make one event with the
+/// counts of the last line.
 pub fn parse_claude_events(jsonl: &str) -> Vec<ConsumptionEvent> {
-    let mut events = Vec::new();
+    let mut events: Vec<ConsumptionEvent> = Vec::new();
+    let mut answers = claude::RecentAnswers::default();
     for line in jsonl.lines() {
-        let line = line.trim();
-        if line.is_empty() {
+        let Ok(line) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
+        };
+        let Some(event) = claude_event(&line) else {
+            continue;
+        };
+        let answer = claude::answer_key(&line);
+        match answer.and_then(|answer| answers.get(answer).copied()) {
+            Some(index) => events[index] = event,
+            None => {
+                answers.replace(answer, events.len());
+                events.push(event);
+            }
         }
-        let Ok(obj) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if obj.get("type").and_then(Value::as_str) != Some("assistant") {
-            continue;
-        }
-        let Some(ts) = parse_ts(obj.get("timestamp")) else {
-            continue;
-        };
-        let Some(usage) = obj.get("message").and_then(|m| m.get("usage")) else {
-            continue;
-        };
-        let Some(input) = usage.get("input_tokens").and_then(Value::as_u64) else {
-            continue;
-        };
-        let Some(output) = usage.get("output_tokens").and_then(Value::as_u64) else {
-            continue;
-        };
-        let cache_read = usage
-            .get("cache_read_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let cache_create = usage
-            .get("cache_creation_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        events.push((
-            ts,
-            ConsumptionBreakdown {
-                input,
-                output,
-                cached: cache_read + cache_create,
-                cache_read: usage.get("cache_read_input_tokens").and_then(Value::as_u64),
-                cache_creation: usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(Value::as_u64),
-            },
-        ));
     }
     events
 }
 
+/// The usage one transcript line reports, or `None` when it is not a
+/// timestamped answer.
+pub(super) fn claude_event(line: &Value) -> Option<ConsumptionEvent> {
+    if line.get("type").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let at = parse_ts(line.get("timestamp"))?;
+    let usage = line.get("message")?.get("usage")?;
+    let tokens = |field: &str| usage.get(field).and_then(Value::as_u64);
+    let cache_read = tokens("cache_read_input_tokens");
+    let cache_creation = tokens("cache_creation_input_tokens");
+    Some((
+        at,
+        ConsumptionBreakdown {
+            input: tokens("input_tokens")?,
+            output: tokens("output_tokens")?,
+            cached: cache_read.unwrap_or(0) + cache_creation.unwrap_or(0),
+            cache_read,
+            cache_creation,
+        },
+    ))
+}
+
 /// Project one conversation's existing measured events at an injected clock.
 /// An incomplete timestamp history cannot prove either an idle minute or a day total.
-pub fn session_telemetry(
+///
+/// `span` describes these `events`. The minutes are for an `active` session
+/// only: nothing shows them for one that ended.
+pub(super) fn session_telemetry(
     provider: UsageProvider,
     events: &[ConsumptionEvent],
+    span: EventSpan,
     observed_at: Option<UtcTimestamp>,
     incomplete: bool,
+    active: bool,
     now: UtcTimestamp,
 ) -> SessionTelemetry {
-    let first = events.iter().map(|(at, _)| *at).min();
+    let first = span.first;
     let complete = !incomplete
-        && first.is_some()
-        && events.iter().all(|(at, tokens)| {
-            *at <= now
-                && (provider == UsageProvider::Codex
-                    || (tokens.cache_read.is_some() && tokens.cache_creation.is_some()))
-        });
+        && span.last.is_some_and(|last| last <= now)
+        && (provider == UsageProvider::Codex || span.cache_known);
     let minute = UtcTimestamp::from_timestamp(now.timestamp().div_euclid(60) * 60, 0)
         .expect("rounding a valid timestamp to a minute stays in range");
-    let mut minute_buckets = (0..30)
+    let mut minute_buckets = (0..if active { 30 } else { 0 })
         .rev()
         .map(|offset| {
             let started_at = minute - Duration::minutes(offset);
@@ -251,13 +278,18 @@ pub fn session_telemetry(
         .collect::<Vec<_>>();
     let today_date = local_time_at(now.timestamp()).date();
     let mut today = ConsumptionBreakdown::default();
-    if complete {
+    let oldest = minute - Duration::minutes(29);
+    // Most conversations ended on an earlier day. A machine keeps thousands of
+    // them, and every poll comes through here for each (Issue #8121).
+    let recent = span
+        .last
+        .is_some_and(|last| last >= oldest || local_time_at(last.timestamp()).date() >= today_date);
+    if complete && recent {
         for (at, breakdown) in events {
             if local_time_at(at.timestamp()).date() == today_date {
                 today.add(breakdown);
             }
-            let oldest = minute_buckets[0].started_at;
-            if *at >= oldest && *at < minute + Duration::minutes(1) {
+            if active && *at >= oldest && *at < minute + Duration::minutes(1) {
                 let index = at.signed_duration_since(oldest).whole_seconds();
                 if let Some(tokens) = &mut minute_buckets[index as usize / 60].tokens {
                     *tokens += breakdown.total();
@@ -294,13 +326,16 @@ pub fn aggregate(
 ) -> ProviderConsumption {
     let today_date = local_time_at(now.timestamp()).date();
     let mut today = ConsumptionBreakdown::default();
+    let mut today_hours = [0; 24];
     let mut this_week = ConsumptionBreakdown::default();
     let mut by_day: HashMap<Date, ConsumptionBreakdown> = HashMap::new();
 
     for (ts, breakdown) in &events {
-        let local_date = local_time_at(ts.timestamp()).date();
+        let local = local_time_at(ts.timestamp());
+        let local_date = local.date();
         if local_date == today_date {
             today.add(breakdown);
+            today_hours[usize::from(local.hour())] += breakdown.total();
         }
         if *ts >= week_start {
             this_week.add(breakdown);
@@ -320,8 +355,10 @@ pub fn aggregate(
     ProviderConsumption {
         provider,
         today,
+        today_hours,
         this_week,
         days,
+        partial: false,
     }
 }
 
@@ -429,6 +466,32 @@ mod tests {
         // The pre-week event must not be in this_week.
         assert!(pc.this_week.total() < b(99, 9, 900).total() + 1000);
         assert_eq!(pc.this_week.input, 30); // 10 + 20 (both >= week_start)
+    }
+
+    /// project-list-screen FR-010: the hours are those of the local day.
+    #[test]
+    fn todays_tokens_stand_in_the_local_hour_they_were_used() {
+        let now = ts("2026-06-02T12:00:00Z");
+        let used = |input| ConsumptionBreakdown {
+            input,
+            ..ConsumptionBreakdown::default()
+        };
+        let (before, late) = (ts("2026-06-02T11:59:59Z"), ts("2026-06-02T12:00:00Z"));
+        let events = vec![
+            (before, used(10)),
+            (before, used(5)),
+            (late, used(7)),
+            (ts("2026-05-31T12:00:00Z"), used(100)), // not today anywhere
+        ];
+        let pc = aggregate(UsageProvider::Codex, events, now, now);
+        let hour = |at: UtcTimestamp| usize::from(local_time_at(at.timestamp()).hour());
+        assert_eq!(pc.today_hours.len(), 24);
+        assert_eq!(pc.today_hours[hour(late)], 7);
+        // West of UTC-12 or at UTC+12 the hour before is still yesterday.
+        let same_day =
+            local_time_at(before.timestamp()).date() == local_time_at(now.timestamp()).date();
+        assert_eq!(pc.today_hours[hour(before)], if same_day { 15 } else { 0 });
+        assert_eq!(pc.today_hours.iter().sum::<u64>(), pc.today.total());
     }
 
     #[test]

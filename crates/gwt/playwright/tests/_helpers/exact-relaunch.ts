@@ -1,3 +1,4 @@
+import { seedFixturePm } from "./pm-state.cjs";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -7,20 +8,10 @@ import { delimiter, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Page, TestInfo } from "@playwright/test";
 import { watchExactRelaunchProcesses } from "./exact-relaunch-processes.cjs";
-import { inspectLiveFixtureProcess, queryWindowsProcess } from "./process-inspection.mjs";
+import { inspectLiveFixtureProcess, queryWindowsProcess, readLinuxProcessStat } from "./process-inspection.mjs";
 
 export async function readProcessState(pid: number): Promise<{ birth: number; parent: number } | null> {
-  if (process.platform === "linux") {
-    let raw: string;
-    try { raw = await readFile(`/proc/${pid}/stat`, "utf8"); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
-    const end = raw.lastIndexOf(")");
-    if (end < 0) throw new Error(`Cannot parse PID ${pid} stat`);
-    const fields = raw.slice(end + 1).trim().split(/\s+/);
-    const parent = Number(fields[1]), birth = Number(fields[19]);
-    if (!Number.isSafeInteger(parent) || !Number.isSafeInteger(birth) || birth <= 0) throw new Error(`Unknown PID ${pid} identity`);
-    return { parent, birth };
-  }
+  if (process.platform === "linux") return readLinuxProcessStat(pid);
   const result = spawnSync("ps", ["-p", String(pid), "-o", "lstart=", "-o", "ppid="], { encoding: "utf8", timeout: 5_000 });
   if (result.error) throw result.error;
   if (result.status === 1 && !result.stdout.trim() && !result.stderr.trim()) return null;
@@ -419,6 +410,12 @@ const args = process.argv.slice(2);
 if (args.includes('--version') || args.includes('-V')) {
   console.log('codex-cli 0.116.0'); process.exit(0);
 }
+// The sign-in check is not an interactive provider session.
+if (args.length === 2 && args[0] === 'login' && args[1] === 'status') {
+  console.log('Logged in using ChatGPT'); process.exit(0);
+}
+// gwt asks Codex for its limits through its own server; that is no session.
+if (args.includes('app-server')) process.exit(1);
 // Configuration preflight is not an interactive provider session.
 const configOptions = ['--config','-c','--profile','-p','--enable','--disable'];
 let configEnd = 0;
@@ -538,7 +535,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   if (typeof hash !== "string" || !/^[a-zA-Z0-9_-]+$/.test(hash)) throw new Error("Missing canonical project_store.hash");
   const preferences = join(state, "projects", hash, "project-state");
   await mkdir(preferences, { recursive: true });
-  await writeFile(join(preferences, "pm.json"), JSON.stringify({ settings: { auto_start: false } }));
+  seedFixturePm(preferences);
   await writeFile(join(preferences, "issue-monitor.json"), JSON.stringify({ enabled: false, max_active_agents: 1, priority_order: [], ...setup.monitorPreferences }));
   await writeFile(join(state, "session.json"), JSON.stringify({
     tabs: [{ id: "exact-relaunch", title: "exact-relaunch", project_root: project, kind: "git" }],
@@ -674,11 +671,12 @@ readline.createInterface({input:process.stdin}).on('line', line => {
       }
     }
     let pm;
-    const path = join(preferences, "pm.json");
+    const path = join(preferences, "agents.json");
     try {
       const prefs = JSON.parse(await readFile(path, "utf8"));
       const registration = prefs.registration;
-      pm = { path, state: "present", auto_start: prefs.settings?.auto_start,
+      const machine = JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8"));
+      pm = { path, state: "present", auto_start: machine.settings.auto_start,
         registration: registration ? {
           session_id: registration.session_id, agent_id: registration.agent_id,
           worktree_path: registration.worktree_path, consecutive_crashes: registration.consecutive_crashes,
@@ -704,13 +702,24 @@ readline.createInterface({input:process.stdin}).on('line', line => {
       if (error) failures.push(error);
     }
     await attach(`fixture-gui-${incarnation}-log`, join(home, `gwt-${incarnation}.log`), "text/plain");
-    for (const [directory, prefix, pattern, contentType] of [
-      [join(state, "logs"), "owner", /^gwt\.log\./, "application/x-ndjson"],
-      [join(state, "projects", hash, "runtime", "daemon"), "daemon", /\.daemon-stderr\.log$/, "text/plain"],
+    // A fixture may run several projects under this HOME; each keeps its own logs.
+    const projects = join(state, "projects");
+    const keys = await readdir(projects, { withFileTypes: true })
+      .then(entries => entries.filter(entry => entry.isDirectory()).map(entry => entry.name))
+      .catch(error => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(error);
+        return [] as string[];
+      });
+    for (const [directory, prefix, label, pattern, contentType] of [
+      [join(state, "logs"), "owner", "", /^gwt\.log\./, "application/x-ndjson"],
+      ...keys.sort().flatMap(key => [
+        [join(projects, key, "logs"), "project", `${key}-`, /^gwt\.log\./, "application/x-ndjson"],
+        [join(projects, key, "runtime", "daemon"), "daemon", `${key}-`, /\.daemon-stderr\.log$/, "text/plain"],
+      ] as const),
     ] as const) {
       try {
         for (const name of (await readdir(directory)).filter(name => pattern.test(name)).sort()) {
-          await attach(`fixture-${prefix}-${incarnation}-${name}`, join(directory, name), contentType);
+          await attach(`fixture-${prefix}-${incarnation}-${label}${name}`, join(directory, name), contentType);
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(error);
@@ -1019,9 +1028,17 @@ readline.createInterface({input:process.stdin}).on('line', line => {
             }
             await delay(100);
           }
-          if (!owner.natural) throw new Error("Fixture owner natural reap not observed before deadline");
-        } catch {
-          ownerError = new Error("Fixture owner natural reap not observed before deadline");
+          if (!owner.natural) {
+            ownerError = new Error("Fixture owner natural reap not observed before deadline");
+          }
+        } catch (error) {
+          // A probe failure is not a missed deadline. Record only the error
+          // code or class: messages are never serialized into diagnostics.
+          const code = (error as NodeJS.ErrnoException)?.code;
+          const cause = typeof code === "string" ? code : error instanceof Error ? error.name : "unknown";
+          ownerHealthObservations.push({ at: new Date().toISOString(), phase: "waiting_for_owner_exit",
+            elapsed_ms: Math.round(performance.now() - waitStarted), status: "process_probe_failed", cause });
+          ownerError = new Error(`Fixture owner process probe failed (${cause})`);
         } finally {
           healthStopped = true;
           clearInterval(healthTimer);

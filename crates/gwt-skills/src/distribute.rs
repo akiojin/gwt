@@ -15,6 +15,8 @@ const TRACKED_ROOTS: &[&str] = &[
     ".claude/skills",
     ".claude/commands",
     ".codex/skills",
+    ".gwt/opencode/skills",
+    ".gwt/openclaw/skills",
     ".gwt/hermes/skills",
 ];
 
@@ -38,17 +40,42 @@ pub enum ManagedAssetTarget {
     OpenCode,
     OpenClaw,
     Hermes,
+    Antigravity,
 }
 
 impl ManagedAssetTarget {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::OpenCode,
         Self::OpenClaw,
         Self::Hermes,
+        Self::Antigravity,
     ];
+
+    /// Where this tool finds gwt's skills, relative to the worktree. OpenCode
+    /// and Hermes look below the config home that gwt gives them; OpenClaw is
+    /// told the directory in its generated config. Antigravity finds them in
+    /// gwt's plugin.
+    pub const fn skills_root(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => ".claude/skills",
+            Self::Codex => ".codex/skills",
+            Self::OpenCode => ".gwt/opencode/skills",
+            Self::OpenClaw => ".gwt/openclaw/skills",
+            Self::Hermes => ".gwt/hermes/skills",
+            Self::Antigravity => ".agents/plugins/gwt/skills",
+        }
+    }
 }
+
+/// Tools whose skills live in a folder that is all gwt's.
+const PROVIDER_HOME_TARGETS: [ManagedAssetTarget; 4] = [
+    ManagedAssetTarget::OpenCode,
+    ManagedAssetTarget::OpenClaw,
+    ManagedAssetTarget::Hermes,
+    ManagedAssetTarget::Antigravity,
+];
 
 /// Result of a distribution operation.
 #[derive(Debug, Default)]
@@ -73,7 +100,8 @@ enum RootEntryKind {
 /// - `.claude/skills/gwt-*/`
 /// - `.claude/commands/gwt-*.md`
 /// - `.codex/skills/gwt-*/`  (same skill content)
-/// - `.gwt/hermes/skills/gwt-*/`  (gwt skill content only)
+/// - `.gwt/{opencode,openclaw,hermes}/skills/gwt-*/`  (gwt skill content only)
+/// - `.agents/plugins/gwt/skills/gwt-*/`  (gwt skill content only)
 ///
 /// Provider hook execution is driven by generated config owned by the
 /// caller (`.claude/settings.local.json`, `.codex/hooks.json`, and
@@ -165,8 +193,11 @@ impl DistributePlan {
                             report.dirs_created += 1;
                         }
                     }
-                    crate::asset_io::write(path, contents)?;
-                    report.files_written += 1;
+                    // An agent may be reading this very file, so it is replaced
+                    // whole and left alone when it already holds these bytes.
+                    if crate::settings_local::replace_file(&path, &contents)? {
+                        report.files_written += 1;
+                    }
                 }
                 DistributionOperation::Remove(path) => {
                     remove_path(&path)?;
@@ -190,16 +221,25 @@ pub fn plan_distribution_to_worktree_for_targets(
     targets: &[ManagedAssetTarget],
     policy: TrackedAssetWritePolicy,
 ) -> io::Result<DistributePlan> {
-    plan_distribution(worktree, targets, policy, &CLAUDE_SKILLS, &CLAUDE_COMMANDS)
+    plan_distribution(
+        worktree,
+        targets,
+        policy,
+        &CLAUDE_SKILLS,
+        &CLAUDE_COMMANDS,
+        &[crate::coordination_guidance::managed_paths],
+    )
 }
 
 /// Select the PM's bundled skills and their gwt-* command aliases before
 /// planning either writes or stale-asset removal. Preserve non-gwt commands
 /// and the same tracked-file protections as ordinary distribution.
+/// `pm_guidance` names the files of the contract this PM reads.
 pub fn plan_pm_distribution_to_worktree_for_targets(
     worktree: &Path,
     targets: &[ManagedAssetTarget],
     policy: TrackedAssetWritePolicy,
+    pm_guidance: GeneratedSkill,
 ) -> io::Result<DistributePlan> {
     let skills: Vec<_> = CLAUDE_SKILLS
         .entries()
@@ -231,8 +271,12 @@ pub fn plan_pm_distribution_to_worktree_for_targets(
         policy,
         &Dir::new("", &skills),
         &Dir::new("", &commands),
+        &[crate::coordination_guidance::managed_paths, pm_guidance],
     )
 }
+
+/// A skill gwt writes itself after distribution: its files below a skills root.
+pub type GeneratedSkill = fn(&Path) -> Vec<PathBuf>;
 
 fn plan_distribution(
     worktree: &Path,
@@ -240,6 +284,7 @@ fn plan_distribution(
     policy: TrackedAssetWritePolicy,
     skills: &Dir<'_>,
     commands: &Dir<'_>,
+    generated: &[GeneratedSkill],
 ) -> io::Result<DistributePlan> {
     let mut plan = DistributePlan::default();
     let tracked_paths = tracked_gwt_asset_paths(worktree);
@@ -251,6 +296,7 @@ fn plan_distribution(
         &targets,
         skills,
         commands,
+        generated,
         &mut plan,
     )?;
 
@@ -284,15 +330,17 @@ fn plan_distribution(
         )?;
     }
 
-    if targets.contains(&ManagedAssetTarget::Hermes) {
-        write_gwt_skill_dir_assets(
-            skills,
-            worktree,
-            &worktree.join(".gwt/hermes/skills"),
-            &tracked_paths,
-            policy,
-            &mut plan,
-        )?;
+    for target in PROVIDER_HOME_TARGETS {
+        if targets.contains(&target) {
+            write_gwt_skill_dir_assets(
+                skills,
+                worktree,
+                &worktree.join(target.skills_root()),
+                &tracked_paths,
+                policy,
+                &mut plan,
+            )?;
+        }
     }
 
     Ok(plan)
@@ -317,6 +365,7 @@ pub fn prune_stale_gwt_assets_for_targets(
         &targets,
         &CLAUDE_SKILLS,
         &CLAUDE_COMMANDS,
+        &[],
         &mut plan,
     )?;
     Ok(plan.apply()?.paths_removed)
@@ -328,16 +377,23 @@ fn prune_managed_asset_roots_for_targets(
     targets: &[ManagedAssetTarget],
     skills: &Dir<'_>,
     commands: &Dir<'_>,
+    generated: &[GeneratedSkill],
     plan: &mut DistributePlan,
 ) -> io::Result<()> {
+    let generated_below = |skills_root: &Path| -> Vec<PathBuf> {
+        generated
+            .iter()
+            .flat_map(|paths| paths(skills_root))
+            .collect()
+    };
     if targets.contains(&ManagedAssetTarget::ClaudeCode) {
         prune_dir_against_source(
             skills,
             worktree,
             &worktree.join(".claude/skills"),
             Some(RootEntryKind::Directories),
-            true,
             tracked_paths,
+            &generated_below(&worktree.join(".claude/skills")),
             plan,
         )?;
         prune_dir_against_source(
@@ -345,8 +401,8 @@ fn prune_managed_asset_roots_for_targets(
             worktree,
             &worktree.join(".claude/commands"),
             Some(RootEntryKind::Files),
-            false,
             tracked_paths,
+            &[],
             plan,
         )?;
         prune_retired_hook_scripts(&worktree.join(".claude/hooks/scripts"), plan)?;
@@ -358,23 +414,25 @@ fn prune_managed_asset_roots_for_targets(
             worktree,
             &worktree.join(".codex/skills"),
             Some(RootEntryKind::Directories),
-            true,
             tracked_paths,
+            &generated_below(&worktree.join(".codex/skills")),
             plan,
         )?;
         prune_retired_hook_scripts(&worktree.join(".codex/hooks/scripts"), plan)?;
     }
 
-    if targets.contains(&ManagedAssetTarget::Hermes) {
-        prune_dir_against_source(
-            skills,
-            worktree,
-            &worktree.join(".gwt/hermes/skills"),
-            Some(RootEntryKind::Directories),
-            true,
-            tracked_paths,
-            plan,
-        )?;
+    for target in PROVIDER_HOME_TARGETS {
+        if targets.contains(&target) {
+            prune_dir_against_source(
+                skills,
+                worktree,
+                &worktree.join(target.skills_root()),
+                Some(RootEntryKind::Directories),
+                tracked_paths,
+                &generated_below(&worktree.join(target.skills_root())),
+                plan,
+            )?;
+        }
     }
 
     Ok(())
@@ -442,7 +500,9 @@ fn write_dir_assets(
     policy: TrackedAssetWritePolicy,
     plan: &mut DistributePlan,
 ) -> io::Result<()> {
-    write_dir_assets_inner(source, worktree, dest, tracked_paths, policy, false, plan)
+    // `.claude/commands` also holds the commands this repository uses for
+    // itself. Only the `gwt-` ones belong to every project.
+    write_dir_assets_inner(source, worktree, dest, tracked_paths, policy, true, plan)
 }
 
 fn write_gwt_skill_dir_assets(
@@ -466,7 +526,11 @@ fn write_dir_assets_inner(
     plan: &mut DistributePlan,
 ) -> io::Result<()> {
     for file in source.files() {
-        let target = dest.join(file.path().file_name().unwrap_or_default());
+        let file_name = file.path().file_name().unwrap_or_default();
+        if root_gwt_only && !file_name.to_string_lossy().starts_with("gwt-") {
+            continue;
+        }
+        let target = dest.join(file_name);
         // Preserve existing tracked files so we do not overwrite user-checked-in
         // assets with an older bundle snapshot, but still recreate missing
         // tracked files so worktrees can self-heal after an accidental delete.
@@ -494,12 +558,13 @@ fn write_dir_assets_inner(
         if root_gwt_only && !subdir_name.to_string_lossy().starts_with("gwt-") {
             continue;
         }
-        write_dir_assets(
+        write_dir_assets_inner(
             subdir,
             worktree,
             &dest.join(subdir_name),
             tracked_paths,
             policy,
+            false,
             plan,
         )?;
     }
@@ -512,10 +577,11 @@ fn prune_dir_against_source(
     worktree: &Path,
     dest: &Path,
     root_kind: Option<RootEntryKind>,
-    root_gwt_only: bool,
     tracked_paths: &HashSet<PathBuf>,
+    generated: &[PathBuf],
     plan: &mut DistributePlan,
 ) -> io::Result<()> {
+    let root_gwt_only = matches!(root_kind, Some(RootEntryKind::Directories));
     if !dest.exists() {
         return Ok(());
     }
@@ -560,6 +626,15 @@ fn prune_dir_against_source(
         };
 
         if !keep {
+            // gwt rewrites its own skill right after this, one file at a time,
+            // so removing it first would leave a session that reads it then
+            // without it. Only what that skill no longer has goes.
+            if generated.iter().any(|file| file.starts_with(entry.path()))
+                && entry.file_type()?.is_dir()
+            {
+                prune_generated_skill(&entry.path(), generated, worktree, tracked_paths, plan)?;
+                continue;
+            }
             // Protect git-tracked files from being pruned even if
             // they are not in the current binary's bundle. This
             // prevents the race condition where a newly added skill
@@ -587,12 +662,43 @@ fn prune_dir_against_source(
             worktree,
             &dest.join(subdir_name),
             None,
-            false,
             tracked_paths,
+            &[],
             plan,
         )?;
     }
 
+    Ok(())
+}
+
+fn prune_generated_skill(
+    dir: &Path,
+    generated: &[PathBuf],
+    worktree: &Path,
+    tracked_paths: &HashSet<PathBuf>,
+    plan: &mut DistributePlan,
+) -> io::Result<()> {
+    crate::asset_io::ensure_safe_mutation(dir, crate::asset_io::AssetRoute::Delete)?;
+    for entry in crate::asset_io::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            if generated
+                .iter()
+                .any(|file| file.starts_with(&path) && *file != path)
+            {
+                prune_generated_skill(&path, generated, worktree, tracked_paths, plan)?;
+                continue;
+            }
+        } else if generated.contains(&path) {
+            continue;
+        }
+        if should_skip_tracked_path(worktree, &path, tracked_paths) {
+            continue;
+        }
+        crate::asset_io::ensure_safe_mutation(&path, crate::asset_io::AssetRoute::Delete)?;
+        plan.operations.push(DistributionOperation::Remove(path));
+    }
     Ok(())
 }
 
@@ -610,7 +716,7 @@ fn remove_path(path: &Path) -> io::Result<()> {
 /// (#3374). Must stay in lockstep with `is_disposable_worktree_entry` in
 /// gwt-git: refreshing a file OUTSIDE the reaper's disposable set would make a
 /// pristine intake worktree look like user work and leak it past cleanup.
-/// `.gwt/hermes/skills` is deliberately absent for the same reason.
+/// The skills below `.gwt/` are deliberately absent for the same reason.
 const GWT_MANAGED_OVERRIDE_PREFIXES: &[&str] = &[
     ".claude/skills/gwt-",
     ".claude/commands/gwt-",
@@ -748,6 +854,11 @@ mod tests {
         let case_variant = dir.path().join(".claude/skills/gwt-EXECUTE");
         fs::create_dir_all(&case_variant).unwrap();
         fs::write(case_variant.join("old.md"), "old").unwrap();
+        // The project's own command, not checked in. gwt's repository has a
+        // command of the same name for itself.
+        let release = dir.path().join(".claude/commands/release.md");
+        fs::create_dir_all(release.parent().unwrap()).unwrap();
+        fs::write(&release, "project release").unwrap();
 
         let plan = plan_distribution_to_worktree_for_targets(
             dir.path(),
@@ -758,7 +869,7 @@ mod tests {
         let paths: Vec<_> = plan.mutation_paths().collect();
         assert!(paths.contains(&stale.as_path()));
         assert!(paths.contains(&retired.as_path()));
-        let command = dir.path().join(".claude/commands/release.md");
+        let command = dir.path().join(".claude/commands/gwt-execute.md");
         assert!(paths.contains(&command.as_path()));
         assert!(!paths.contains(&scripts.as_path()));
         assert!(!paths.iter().any(|path| path.starts_with(&user)));
@@ -769,6 +880,7 @@ mod tests {
         assert!(!stale.exists());
         assert!(!scripts.exists());
         assert!(command.exists());
+        assert_eq!(fs::read_to_string(&release).unwrap(), "project release");
         assert!(!case_variant.join("old.md").exists());
         assert!(dir
             .path()
@@ -1077,6 +1189,74 @@ mod tests {
             stale_command.display()
         );
         assert!(!stale_hook.exists(), "unexpected {}", stale_hook.display());
+    }
+
+    /// skill-system-and-hooks FR-238: a refresh never takes away a skill gwt
+    /// is about to write again, only the files that skill no longer has.
+    #[test]
+    fn a_refresh_keeps_the_generated_skills_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let skills = dir.path().join(".claude/skills");
+        let coordination = skills.join("gwt-coordination/SKILL.md");
+        let pm = skills.join("gwt-pm/SKILL.md");
+        let reference = skills.join("gwt-pm/references/resident-loop.md");
+        let stale = [
+            skills.join("gwt-pm/references/retired.md"),
+            skills.join("gwt-pm/retired/notes.md"),
+            skills.join("gwt-coordination/retired.md"),
+        ];
+        for path in [&coordination, &pm, &reference].into_iter().chain(&stale) {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "earlier").unwrap();
+        }
+        let apply_pm = |guidance| {
+            plan_pm_distribution_to_worktree_for_targets(
+                dir.path(),
+                &[ManagedAssetTarget::ClaudeCode],
+                TrackedAssetWritePolicy::PreserveTracked,
+                guidance,
+            )
+            .unwrap()
+            .apply()
+            .unwrap()
+        };
+        apply_pm(crate::pm_guidance::managed_paths);
+        for path in [&coordination, &pm, &reference] {
+            assert_eq!(fs::read_to_string(path).unwrap(), "earlier", "{path:?}");
+        }
+        for path in &stale {
+            assert!(!path.exists(), "{path:?}");
+        }
+        assert!(!skills.join("gwt-pm/retired").exists());
+
+        // The overall PM's contract has no references.
+        apply_pm(crate::overall_pm_guidance::managed_paths);
+        assert!(pm.exists());
+        assert!(!reference.exists());
+
+        // A worktree that is not a PM's is not left with the PM's contract.
+        distribute_to_worktree_for_targets(dir.path(), &[ManagedAssetTarget::ClaudeCode]).unwrap();
+        assert!(coordination.exists());
+        assert!(!skills.join("gwt-pm").exists());
+    }
+
+    #[test]
+    fn a_second_refresh_writes_nothing_and_still_refuses_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let refresh =
+            || distribute_to_worktree_for_targets(dir.path(), &[ManagedAssetTarget::Codex]);
+        assert!(refresh().unwrap().files_written > 0);
+        assert_eq!(refresh().unwrap().files_written, 0);
+
+        // A link to a file with the right bytes is somebody else's file.
+        #[cfg(unix)]
+        {
+            let skill = dir.path().join(".codex/skills/gwt-discussion/SKILL.md");
+            let theirs = dir.path().join("theirs.md");
+            fs::rename(&skill, &theirs).unwrap();
+            std::os::unix::fs::symlink(&theirs, &skill).unwrap();
+            assert!(refresh().unwrap_err().to_string().contains("symlink"));
+        }
     }
 
     // SPEC #1942 fix: tracked gwt-managed assets are now preserved by

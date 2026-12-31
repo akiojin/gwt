@@ -74,10 +74,12 @@ fn run_front_door(home: &Path, workspace: &Path, extra_args: &[&str]) -> FrontDo
 }
 
 fn wait_with_deadline(child: &mut Child) -> Option<i32> {
+    // test-hygiene: allow-wall-clock-deadline Hang guard only: the exit of the process decides.
     let deadline = Instant::now() + EXIT_TIMEOUT;
     loop {
         match child.try_wait().expect("inspect front door child") {
             Some(status) => return status.code(),
+            // test-hygiene: allow-wall-clock-deadline Hang guard only, as above.
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();

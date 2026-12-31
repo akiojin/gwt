@@ -1551,6 +1551,41 @@ class Phase71WorktreeViewPublicationTests(unittest.TestCase):
         overflow["checksum"] = self._expected_head_checksum(overflow)
         self.assertFalse(runner._file_index_v2_head_is_valid(overflow))
 
+    def test_verified_view_replaces_a_damaged_head(self):
+        def publish(view_id):
+            with mock.patch.object(runner, "_verify_file_index_v2_view", return_value=True), \
+                    mock.patch.object(runner, "_canonical_git_tree", return_value=None), \
+                    mock.patch.object(runner, "_visible_file_index_v2_snapshot_id", return_value="s"):
+                return runner._publish_file_index_v2_view(
+                    self.repo, self._worktree_root().parents[1], WORKTREE_HASH,
+                    self.base / view_id, view_id, None, "s", {},
+                )
+
+        head_path = self._head_path()
+        self.assertTrue(publish("view-a").get("published"))
+        for damaged in (b"", b"\xff", b'{"schema_version":1', b'{"schema_version":1,"sequence":4}'):
+            with self.subTest(damaged=damaged):
+                head_path.write_bytes(damaged)
+                result = publish("view-a")
+                self.assertTrue(result.get("published"), result)
+                self.assertEqual(self._head()["active_view_id"], "view-a")
+                self.assertIsNone(self._head()["previous_view_id"])
+
+        self.assertTrue(publish("view-b").get("published"))
+        lost_sequence = self._head()["sequence"]
+        head_path.write_bytes(b"")
+        self.assertTrue(publish("view-c").get("published"))
+        self.assertEqual(self._head()["previous_view_id"], "view-a")
+        self.assertEqual(self._head()["sequence"], lost_sequence + 1)
+
+        newer = b'{"schema_version":2,"active_view_id":"view-z"}'
+        head_path.write_bytes(newer)
+        self.assertEqual(publish("view-a").get("error_code"), "PUBLISH_FAILED")
+        self.assertEqual(head_path.read_bytes(), newer)
+        head_path.unlink()
+        head_path.mkdir()
+        self.assertEqual(publish("view-a").get("error_code"), "PUBLISH_FAILED")
+
     @unittest.skipIf(os.name == "nt", "POSIX directory fsync contract")
     def test_head_writer_fsyncs_same_directory_temp_and_parent_around_replace(self):
         writer = getattr(runner, "_write_file_index_v2_head_atomic", None)

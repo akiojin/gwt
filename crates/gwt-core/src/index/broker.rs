@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -313,6 +313,8 @@ pub enum RefreshBrokerError {
     Protocol(String),
     #[error("refresh broker record corrupt at {path}: {detail}")]
     Corrupt { path: PathBuf, detail: String },
+    #[error("refresh broker record at {path} has unsupported schema version {version}")]
+    UnsupportedSchema { path: PathBuf, version: u32 },
 }
 
 type BrokerResult<T> = Result<T, RefreshBrokerError>;
@@ -455,8 +457,20 @@ pub struct RefreshBroker {
     /// Records as last listed, by file stem. A record is only ever published
     /// by renaming a new file over it, so an unchanged stamp means unchanged
     /// bytes and the idle drain does not parse the whole queue every poll.
-    listed: Mutex<HashMap<String, (RecordStamp, TargetRecord)>>,
+    listed: Mutex<ListedRecords>,
 }
+
+#[derive(Default)]
+struct ListedRecords {
+    records: HashMap<String, (RecordStamp, TargetRecord)>,
+    /// The targets directory these are all the records of. Every publish and
+    /// removal renames or unlinks an entry there, which moves its times.
+    directory: Option<RecordStamp>,
+}
+
+/// A directory changed this recently can change again under the same stamp.
+#[cfg(unix)]
+const LISTED_DIRECTORY_SETTLE: Duration = Duration::from_secs(2);
 
 /// Identity of one published record file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -508,7 +522,7 @@ impl RefreshBroker {
             root,
             quiet_period,
             clock,
-            listed: Mutex::new(HashMap::new()),
+            listed: Mutex::new(ListedRecords::default()),
         })
     }
 
@@ -562,9 +576,12 @@ impl RefreshBroker {
         let _state_guard = StateLockGuard::acquire(&self.state_lock_path(&stem))?;
         let record_path = self.record_path(&stem);
         let now = self.now_millis();
-        let record = match self.read_record(&record_path)? {
-            None => self.new_record(&intent, now),
-            Some(existing) => self.coalesce(existing, &intent, now),
+        let record = match self.read_record(&record_path) {
+            Ok(Some(existing)) => self.coalesce(existing, &intent, now),
+            // The record only says what to refresh next, and this intent says
+            // it again, so a damaged one is replaced.
+            Ok(None) | Err(RefreshBrokerError::Corrupt { .. }) => self.new_record(&intent, now),
+            Err(error) => return Err(error),
         };
         write_json_atomic(&record_path, &record)?;
         Ok(RefreshTargetSnapshot { record })
@@ -738,7 +755,7 @@ impl RefreshBroker {
         #[cfg(test)]
         tests::observe_acquired_host_lock(host_lock.file.as_ref().expect("acquired host lock"));
         let now = self.now_millis();
-        let background_not_before = read_background_rest(&self.root)?;
+        let background_not_before = read_background_rest(&self.root, now)?;
         let mut candidates: Vec<(String, TargetRecord)> = self
             .list_records()?
             .into_iter()
@@ -841,16 +858,38 @@ impl RefreshBroker {
                 detail: error.to_string(),
             })?;
         if record.schema_version != REFRESH_BROKER_SCHEMA_VERSION {
-            return Err(RefreshBrokerError::Corrupt {
+            return Err(RefreshBrokerError::UnsupportedSchema {
                 path: path.to_path_buf(),
-                detail: format!("unsupported schema version {}", record.schema_version),
+                version: record.schema_version,
             });
         }
         Ok(Some(record))
     }
 
+    /// Whether a target `eligible` accepts is waiting for its quiet deadline.
+    /// Its sources have to be looked at again before that deadline admits it.
+    pub fn is_settling_where(
+        &self,
+        eligible: impl Fn(&RefreshTarget) -> bool,
+    ) -> BrokerResult<bool> {
+        Ok(self
+            .list_records()?
+            .iter()
+            .any(|(_, record)| record.quiet_deadline_millis.is_some() && eligible(&record.target)))
+    }
+
     fn list_records(&self) -> BrokerResult<Vec<(String, TargetRecord)>> {
         let targets_dir = self.targets_dir();
+        let directory = settled_directory_stamp(&targets_dir);
+        if directory.is_some() {
+            let listed = self
+                .listed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if listed.directory == directory {
+                return Ok(sorted_records(&listed.records));
+            }
+        }
         let entries = match fs::read_dir(&targets_dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -861,7 +900,8 @@ impl RefreshBroker {
                 .listed
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        )
+        .records;
         let mut listed = HashMap::new();
         for entry in entries {
             let entry = entry?;
@@ -884,24 +924,65 @@ impl RefreshBroker {
                 _ => {
                     #[cfg(test)]
                     tests::observe_listed_record_read();
-                    let Some(record) = self.read_record(&entry.path())? else {
-                        continue;
-                    };
-                    record
+                    match self.read_record(&entry.path()) {
+                        Ok(Some(record)) => record,
+                        Ok(None) => continue,
+                        // One record that cannot be read must not stop the
+                        // refresh of every other target on this machine.
+                        Err(
+                            error @ (RefreshBrokerError::Corrupt { .. }
+                            | RefreshBrokerError::UnsupportedSchema { .. }),
+                        ) => {
+                            tracing::debug!(%error, "refresh record skipped");
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
             };
             listed.insert(stem.to_string(), (stamp, record));
         }
-        let mut records: Vec<(String, TargetRecord)> = listed
-            .iter()
-            .map(|(stem, (_, record))| (stem.clone(), record.clone()))
-            .collect();
+        let records = sorted_records(&listed);
         *self
             .listed
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = listed;
-        records.sort_by(|(left, _), (right, _)| left.cmp(right));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ListedRecords {
+            records: listed,
+            directory,
+        };
         Ok(records)
+    }
+}
+
+fn sorted_records(
+    listed: &HashMap<String, (RecordStamp, TargetRecord)>,
+) -> Vec<(String, TargetRecord)> {
+    let mut records: Vec<_> = listed
+        .iter()
+        .map(|(stem, (_, record))| (stem.clone(), record.clone()))
+        .collect();
+    records.sort_by(|(left, _), (right, _)| left.cmp(right));
+    records
+}
+
+/// The stamp under which a listing of `directory` stands until an entry
+/// changes: read before the listing, and only once its time is old enough to
+/// tell a later change apart. Windows may update a directory's time late.
+fn settled_directory_stamp(directory: &Path) -> Option<RecordStamp> {
+    #[cfg(unix)]
+    {
+        let metadata = fs::metadata(directory).ok()?;
+        metadata
+            .modified()
+            .ok()?
+            .elapsed()
+            .is_ok_and(|age| age >= LISTED_DIRECTORY_SETTLE)
+            .then(|| RecordStamp::of(&metadata))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        None
     }
 }
 
@@ -954,16 +1035,23 @@ fn is_claimable(record: &TargetRecord, now: u64) -> bool {
     }
 }
 
-fn read_background_rest(root: &Path) -> BrokerResult<u64> {
-    let path = root.join(BACKGROUND_REST_NAME);
-    let raw = match fs::read(&path) {
+/// When the next background claim may start. A rest is as long as the claim it
+/// follows, so never longer than one claim: a machine that slept or whose clock
+/// moved during a claim must not rest for that time too.
+fn read_background_rest(root: &Path, now: u64) -> BrokerResult<u64> {
+    let raw = match fs::read(root.join(BACKGROUND_REST_NAME)) {
         Ok(raw) => raw,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error.into()),
     };
-    serde_json::from_slice(&raw).map_err(|error| RefreshBrokerError::Corrupt {
-        path,
-        detail: error.to_string(),
+    let longest = DEFAULT_REFRESH_CLAIM_TIMEOUT.as_millis() as u64;
+    // A damaged file costs one rest at most. The next claim writes it again.
+    let not_before: u64 = serde_json::from_slice(&raw).unwrap_or(0);
+    // Farther away than any rest: the clock was set back since.
+    Ok(if not_before > now.saturating_add(longest) {
+        0
+    } else {
+        not_before
     })
 }
 
@@ -1053,7 +1141,9 @@ impl RefreshClaim {
             if self.intent.priority == JobPriority::Background {
                 // The same host lock serializes this durable rest across all
                 // repositories and OS processes. Urgent claims bypass the rest.
-                let elapsed = now.saturating_sub(self.claimed_at_millis);
+                let elapsed = now
+                    .saturating_sub(self.claimed_at_millis)
+                    .min(DEFAULT_REFRESH_CLAIM_TIMEOUT.as_millis() as u64);
                 write_json_atomic(
                     &self.root.join(BACKGROUND_REST_NAME),
                     &now.saturating_add(elapsed),
@@ -1190,7 +1280,11 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     ));
     let payload = serde_json::to_vec(value)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    fs::write(&tmp, payload)?;
+    // Without the sync a power loss can leave the renamed file empty.
+    let mut file = File::create(&tmp)?;
+    file.write_all(&payload)?;
+    file.sync_data()?;
+    drop(file);
     fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -1242,6 +1336,148 @@ mod tests {
             reason: RefreshReason::DirtyEvent,
             resource_class: RefreshResourceClass::Embedding,
         }
+    }
+
+    /// A file left damaged by a power loss concerns one target. The others are
+    /// still served, and the next intent for that target writes it again.
+    #[test]
+    fn a_damaged_file_does_not_stop_the_refresh_of_other_targets() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let broker = RefreshBroker::open_with_clock(
+            tmp.path().join("broker"),
+            Duration::ZERO,
+            clock.clone(),
+        )
+        .expect("open");
+        let damaged = RefreshTarget::base("damaged", [RefreshScope::Files]);
+        let whole = RefreshTarget::base("whole", [RefreshScope::Files]);
+        let newer = RefreshTarget::base("newer", [RefreshScope::Files]);
+        for target in [&damaged, &whole, &newer] {
+            broker
+                .submit(intent(target.clone(), 1, JobPriority::Background))
+                .expect("submit");
+        }
+        fs::write(broker.record_path(&damaged.file_stem()), b"").expect("damage a record");
+        let newer_path = broker.record_path(&newer.file_stem());
+        let unsupported = fs::read_to_string(&newer_path)
+            .expect("record")
+            .replace("\"schema_version\":1", "\"schema_version\":99");
+        fs::write(&newer_path, &unsupported).expect("a later gwt's record");
+        fs::write(broker.root.join(BACKGROUND_REST_NAME), b"{").expect("damage the rest file");
+
+        let claim = broker.claim_next().expect("claim").expect("a target");
+        assert_eq!(claim.target(), &whole);
+        claim.complete().expect("complete");
+
+        let replaced = broker
+            .submit(intent(damaged.clone(), 2, JobPriority::ManualRebuild))
+            .expect("submit again");
+        assert_eq!(replaced.desired_epoch(), 2);
+        let claim = broker.claim_next().expect("claim").expect("a target");
+        assert_eq!(claim.target(), &damaged);
+
+        assert!(broker
+            .submit(intent(newer, 2, JobPriority::ManualRebuild))
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(&newer_path).expect("record"),
+            unsupported
+        );
+    }
+
+    /// The clock runs on while the machine sleeps inside a claim.
+    #[test]
+    fn a_rest_is_never_longer_than_one_claim() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let broker = RefreshBroker::open_with_clock(
+            tmp.path().join("broker"),
+            Duration::ZERO,
+            clock.clone(),
+        )
+        .expect("open");
+        for name in ["first", "second"] {
+            let target = RefreshTarget::base(name, [RefreshScope::Files]);
+            broker
+                .submit(intent(target, 1, JobPriority::Background))
+                .expect("submit");
+        }
+        let claim = broker.claim_next().expect("claim").expect("a target");
+        clock.fetch_add(8 * 60 * 60 * 1000, Ordering::SeqCst);
+        claim.complete().expect("complete");
+        assert!(broker.claim_next().expect("claim").is_none(), "it rests");
+
+        clock.fetch_add(
+            DEFAULT_REFRESH_CLAIM_TIMEOUT.as_millis() as u64,
+            Ordering::SeqCst,
+        );
+        assert!(broker.claim_next().expect("claim").is_some());
+    }
+
+    /// Issue #8121: the idle drain lists every five seconds, and the records
+    /// of every worktree the host ever had stay in the directory.
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_targets_directory_is_not_listed_again() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let broker =
+            RefreshBroker::open_with_clock(tmp.path().join("broker"), Duration::ZERO, clock)
+                .expect("open");
+        let target = RefreshTarget::base("kept", [RefreshScope::Files]);
+        broker
+            .submit(intent(target.clone(), 1, JobPriority::Background))
+            .expect("submit");
+        let directory = broker.targets_dir();
+        let settle = || {
+            File::open(&directory)
+                .and_then(|directory| {
+                    directory.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+                })
+                .expect("age the directory");
+        };
+        settle();
+        let first = broker.list_records().expect("list");
+        assert_eq!(first.len(), 1);
+        let record = directory.join(format!("{}.json", first[0].0));
+        let moved = tmp.path().join("moved.json");
+
+        // Overwriting in place, which the broker never does, leaves the
+        // directory as it was: the listing is not repeated.
+        let bytes = fs::read(&record).expect("record");
+        fs::write(&record, b"{").expect("overwrite");
+        assert_eq!(broker.list_records().expect("list").len(), 1);
+        fs::write(&record, bytes).expect("restore");
+
+        fs::rename(&record, &moved).expect("take the record away");
+        assert!(broker.list_records().expect("list").is_empty());
+        fs::rename(&moved, &record).expect("publish by rename");
+        assert_eq!(broker.list_records().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn a_target_settles_until_its_quiet_deadline_admits_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let broker = RefreshBroker::open_with_clock(
+            tmp.path().join("broker"),
+            Duration::from_secs(30),
+            clock.clone(),
+        )
+        .expect("open");
+        let settling = || broker.is_settling_where(|_| true).expect("list");
+        assert!(!settling());
+        let target = RefreshTarget::base("quiet", [RefreshScope::Files]);
+        broker
+            .submit(intent(target, 1, JobPriority::Background))
+            .expect("submit");
+        assert!(settling());
+        assert!(!broker.is_settling_where(|_| false).expect("list"));
+        clock.store(41_000, Ordering::SeqCst);
+        let claim = broker.claim_next().expect("claim").expect("admitted");
+        assert!(!settling(), "a claimed target no longer waits");
+        drop(claim);
     }
 
     #[test]

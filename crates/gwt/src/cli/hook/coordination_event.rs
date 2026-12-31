@@ -58,10 +58,10 @@ fn current_session_from_env(sessions_dir: &Path) -> Option<Session> {
     match Session::load_and_migrate(&path) {
         Ok(session) => Some(session),
         Err(error) => {
-            eprintln!(
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
                 "gwtd hook coordination-event: failed to load session metadata {}: {error}",
                 path.display()
-            );
+            ));
             None
         }
     }
@@ -134,7 +134,7 @@ fn sync_coordination_for_session_with_paths(
 }
 
 fn suppress_ready_for_saved_switch(session: &Session, entry: &BoardEntry) -> bool {
-    use crate::issue_monitor::AgentSwitchStage;
+    use crate::scheduler::AgentSwitchStage;
     if entry.kind != BoardEntryKind::Status || entry.state.as_deref() != Some("ready") {
         return false;
     }
@@ -145,9 +145,8 @@ fn suppress_ready_for_saved_switch(session: &Session, entry: &BoardEntry) -> boo
         .project_state_root
         .as_deref()
         .unwrap_or(&session.worktree_path);
-    let prefs = match crate::load_issue_monitor_prefs(
-        &crate::issue_monitor_prefs_path_for_repo_path(root),
-    ) {
+    let prefs = match crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+    {
         Ok(prefs) => prefs,
         Err(error) => {
             tracing::warn!(%error, "saved switch observation unavailable; retaining normal Stop notice");
@@ -292,20 +291,14 @@ fn resolve_issue_context_with_paths(
         .or_else(|| linked_issue_number_for_branch(session, linkage_store_path))?;
 
     let cache = Cache::new(cache_root.to_path_buf());
-    let entry = cache.load_entry(IssueNumber(issue_number));
-    let title = entry
+    let summary = cache.load_summary(IssueNumber(issue_number));
+    let title = summary
         .as_ref()
-        .map(|entry| entry.snapshot.title.trim())
-        .filter(|title| !title.is_empty())
-        .map(str::to_string)
+        .map(|summary| summary.title.trim().to_string())
         .unwrap_or_default();
-    let is_spec = entry.as_ref().is_some_and(|entry| {
-        entry
-            .snapshot
-            .labels
-            .iter()
-            .any(|label| label == "gwt-spec")
-    });
+    let is_spec = summary
+        .as_ref()
+        .is_some_and(|summary| gwt_github::body::is_spec_body(&summary.body));
 
     Some(IssueContext {
         number: issue_number,
@@ -425,13 +418,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache_root = dir.path().join("issue-cache");
         let cache = Cache::new(cache_root.clone());
-        cache
-            .write_snapshot(&sample_issue_snapshot(
-                1974,
-                "Coordination Domain — Shared Board",
-                vec!["gwt-spec"],
-            ))
-            .unwrap();
+        let mut entry = sample_issue_snapshot(1974, "Coordination Domain — Shared Board", vec![]);
+        entry.body = "<!-- gwt-spec id=1974 version=1 -->".into();
+        cache.write_snapshot(&entry).unwrap();
 
         let mut session = Session::new(dir.path(), "feature/spec-1974", AgentId::Codex);
         session.linked_issue_number = Some(1974);
@@ -606,7 +595,7 @@ mod tests {
 
     #[test]
     fn saved_switch_stop_preserves_pause_and_foreign_or_cancelled_sessions_still_report() {
-        use crate::issue_monitor::{AgentSwitchDisposition, AgentSwitchStage};
+        use crate::scheduler::{AgentSwitchDisposition, AgentSwitchStage};
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -642,10 +631,10 @@ mod tests {
             "runtime_stop":{"issue_number":43,"window_id":"window","session_id":session.id,"execution_identity":identity,
                 "host_pid":1,"host_started_at":2,"runtime_incarnation":3,"child_pid":4,"child_started_at":5,"requested_at":"2026-10-26T00:00:00Z"}
         })).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(dir.path());
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let path = crate::scheduler_prefs_path_for_repo_path(dir.path());
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs.agent_switch_intents.insert(operation.into(), intent);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
 
         sync_coordination_for_session_with_paths(&session, "Stop", &cache_root, None).unwrap();
         assert!(
@@ -656,7 +645,7 @@ mod tests {
         saved.request.disposition = AgentSwitchDisposition::SaveAndReturn;
         saved.request.target_issue_number = None;
         saved.stage = AgentSwitchStage::Returned;
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         sync_coordination_for_session_with_paths(&session, "Stop", &cache_root, None).unwrap();
         assert!(
             load_snapshot(dir.path()).unwrap().board.entries.is_empty(),
@@ -674,7 +663,7 @@ mod tests {
         sync_coordination_for_session_with_paths(&foreign, "Stop", &cache_root, None).unwrap();
         assert_eq!(load_snapshot(dir.path()).unwrap().board.entries.len(), 2);
         prefs.agent_switch_intents.get_mut(operation).unwrap().stage = AgentSwitchStage::Cancelled;
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         sync_coordination_for_session_with_paths(&session, "Stop", &cache_root, None).unwrap();
         assert_eq!(load_snapshot(dir.path()).unwrap().board.entries.len(), 3);
     }
@@ -692,7 +681,7 @@ mod tests {
             AuthorKind::Agent,
             "Claude Code",
             BoardEntryKind::Blocked,
-            "事象: execution.reopen が immutable\n原因: Completed ECR\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: execution.reopen が immutable\n原因: Completed ECR\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],
@@ -724,7 +713,7 @@ mod tests {
             AuthorKind::Agent,
             "Claude Code",
             BoardEntryKind::Blocked,
-            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],
@@ -767,7 +756,7 @@ mod tests {
             AuthorKind::Agent,
             "Claude Code",
             BoardEntryKind::Blocked,
-            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],
@@ -795,7 +784,7 @@ mod tests {
             AuthorKind::Agent,
             "Codex",
             BoardEntryKind::Blocked,
-            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],

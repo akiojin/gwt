@@ -1,10 +1,4 @@
-// Issue #4777 T-1 — the rail picks one of four surfaces.
-//
-// Issues / Agents / Board / Settings are the only places the user can be.
-// Every known window preset folds into one of them, including restored legacy
-// views, so the rail can report which surface the focused window
-// belongs to without the host keeping a second selection state.
-
+// Window ownership also covers restored windows and application tools.
 const SURFACE_BY_PRESET = Object.freeze({
   issue: "issues",
   issue_monitor: "issues",
@@ -15,12 +9,11 @@ const SURFACE_BY_PRESET = Object.freeze({
   workspace: "issues",
   branches: "issues",
   pr: "issues",
-  agent: "works",
-  claude: "works",
-  codex: "works",
+  agent: "agent",
+  claude: "agent",
+  codex: "agent",
   shell: "settings",
-  board: "board",
-  memo: "board",
+  memo: "settings",
   settings: "settings",
   profile: "settings",
   logs: "settings",
@@ -42,22 +35,8 @@ export function surfaceForWindow(windowData) {
   if (windowData?.is_pm) {
     return "pm";
   }
-  if (["agent", "claude", "codex"].includes(windowData?.preset)) return "works";
+  if (["agent", "claude", "codex"].includes(windowData?.preset)) return "agent";
   if (windowData?.preset === "settings" && windowData.surface_owner === "pm") return "pm";
   if (windowData?.preset === "shell") return "settings";
   return surfaceForPreset(windowData?.preset);
-}
-
-export function applySurfaceSelection(document, surface) {
-  for (const item of document.querySelectorAll(".op-rail [data-surface]")) {
-    item.setAttribute("aria-pressed", item.dataset.surface === surface ? "true" : "false");
-  }
-}
-
-// The PM entry keeps its own launcher wiring (it starts a missing PM), so
-// only the four surfaces are routed through `openSurface`.
-export function installSurfaceRail(document, { openSurface }) {
-  for (const item of document.querySelectorAll(".op-rail__surface[data-surface]")) {
-    item.addEventListener("click", () => openSurface(item.dataset.surface));
-  }
 }

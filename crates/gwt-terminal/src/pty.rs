@@ -20,7 +20,11 @@ use std::path::Path;
 use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, MasterPty, PtySize};
 use tracing::instrument;
 
-use crate::TerminalError;
+use crate::{
+    seat_host::SeatHostLaunch,
+    submit::{LeftBehind, TypedText, A_WAKE_WENT_FIRST, ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT},
+    TerminalError,
+};
 
 #[cfg(target_os = "macos")]
 use std::sync::{atomic::AtomicUsize, TryLockError};
@@ -138,9 +142,10 @@ mod process_group;
 #[cfg(any(windows, test))]
 mod windows_spawn;
 
-use process_group::ProcessGroup;
+pub(crate) use process_group::ProcessGroup;
 
 /// Configuration for spawning a PTY process.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SpawnConfig {
     /// Command to execute.
     pub command: String,
@@ -156,6 +161,22 @@ pub struct SpawnConfig {
     pub remove_env: Vec<String>,
     /// Working directory.
     pub cwd: Option<PathBuf>,
+}
+
+/// A PTY command and, when set, the separate process that should own its PTY.
+#[derive(Clone)]
+pub struct PtySpawn {
+    pub config: SpawnConfig,
+    pub seat_host: Option<SeatHostLaunch>,
+}
+
+impl From<SpawnConfig> for PtySpawn {
+    fn from(config: SpawnConfig) -> Self {
+        Self {
+            config,
+            seat_host: None,
+        }
+    }
 }
 
 /// Scheduling priority of a gated PTY process tree relative to the gwt
@@ -204,6 +225,32 @@ pub struct ProcessPolicy {
 /// [`PtyHandle::release_descriptors`] dropped the master and writer.
 const RELEASED_DESCRIPTORS: &str = "PTY descriptors were released after the child exited";
 
+/// Tell the kernel that a character can take several bytes. Without it, a
+/// Backspace in a program that leaves editing to the terminal (`cat`, `read`)
+/// removes one byte of a Japanese character and leaves the rest.
+#[cfg(unix)]
+fn erase_whole_characters(master: &dyn MasterPty) -> std::io::Result<()> {
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| std::io::Error::other("PTY master has no descriptor"))?;
+    // SAFETY: `fd` belongs to `master`; termios is plain data, filled in by the
+    // first call before the second one reads it.
+    unsafe {
+        let mut settings: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut settings) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        settings.c_iflag |= libc::IUTF8;
+        if libc::tcsetattr(fd, libc::TCSANOW, &settings) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// What a start says of a computer whose terminals are all in use.
+pub const NO_TERMINAL_LEFT: &str = "this computer has no terminal left";
+
 /// Issue #4142 AC-5: descriptor exhaustion is a process-wide budget failure,
 /// not a fault of the pane that happened to ask next. The bare OS message
 /// ("Too many open files") names neither how many descriptors are open nor
@@ -211,6 +258,12 @@ const RELEASED_DESCRIPTORS: &str = "PTY descriptors were released after the chil
 /// leak from a limit that is simply too low. Attach both.
 fn describe_pty_creation_failure(reason: impl Into<String>) -> String {
     let reason = reason.into();
+    if reason_is_pty_exhaustion(&reason) {
+        let open = open_pty_count().map_or(String::new(), |open| format!(" ({open} are open)"));
+        return format!(
+            "{reason} [{NO_TERMINAL_LEFT}{open}: close terminals you do not use, then try again]"
+        );
+    }
     if !reason_is_fd_exhaustion(&reason) {
         return reason;
     }
@@ -223,6 +276,35 @@ fn describe_pty_creation_failure(reason: impl Into<String>) -> String {
 fn reason_is_fd_exhaustion(reason: &str) -> bool {
     let lowered = reason.to_ascii_lowercase();
     lowered.contains("too many open files") || lowered.contains("os error 24")
+}
+
+/// The whole computer has a fixed number of terminals. Once they are used up,
+/// macOS answers that the device is not configured, and Linux that no space is
+/// left.
+fn reason_is_pty_exhaustion(reason: &str) -> bool {
+    let lowered = reason.to_ascii_lowercase();
+    lowered.contains("openpty")
+        && (lowered.contains("device not configured")
+            || lowered.contains("no space left on device"))
+}
+
+/// How many terminals are open on this computer, where the system tells.
+fn open_pty_count() -> Option<usize> {
+    if cfg!(target_os = "linux") {
+        let open = std::fs::read_to_string("/proc/sys/kernel/pty/nr").ok()?;
+        return open.trim().parse().ok();
+    }
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let devices = std::fs::read_dir("/dev").ok()?;
+    let open = devices.flatten().filter(|device| {
+        let name = device.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix("ttys"));
+        // `ttys0` to `ttysf` are names of an older kind that always exist.
+        number.is_some_and(|number| number.len() >= 3 && number.parse::<u32>().is_ok())
+    });
+    Some(open.count())
 }
 
 const START_GATE_ENDPOINT_ENV: &str = "GWT_INTERNAL_PTY_GATE_ENDPOINT";
@@ -382,13 +464,87 @@ struct PtyInputState {
     protected: bool,
     ordinary_input_revision: u64,
     last_human_input_at: Option<Instant>,
+    /// Any key of a person, also one that leaves the prompt as it is.
+    last_human_key_at: Option<Instant>,
     protected_transaction_revision: u64,
     queued: VecDeque<Arc<[u8]>>,
     /// Ordinary (unprotected) keystrokes that have not been submitted or
     /// cleared. Used so PM wake injection can wait instead of splicing a
     /// `[gwt]` prompt into a live TUI composer.
     unsent_user_input: bool,
+    /// How many letters of it are left, while its keys tell.
+    draft: Draft,
+    /// A person pressed a key that can bring earlier words back into the input
+    /// line, and neither sent nor cleared it since.
+    may_have_recalled: Arc<AtomicBool>,
+    /// The last key was a backslash, which makes a new line of the next Enter.
+    after_backslash: bool,
+    /// The screen asked to choose one of its numbered rows at the last key.
+    choice_open: bool,
+    /// The same in any tool, whatever marks its row, as of the last key.
+    menu_open: bool,
+    /// The same for a menu without numbers.
+    points_at_a_choice: bool,
+    /// Whether a text that gwt typed can still stand in the input line.
+    text_of_gwt: bool,
     raw_framing: RawInputFraming,
+    input_line: Arc<InputLine>,
+}
+
+/// What a person typed since the input line was last empty.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Draft {
+    /// Nothing, as far as the keys tell.
+    #[default]
+    None,
+    Letters(usize),
+    /// All of it went away again with Backspace: `exactly` that, or maybe some of
+    /// what stood there before.
+    Deleted {
+        exactly: bool,
+    },
+    /// Ctrl+C or Ctrl+U. A tool at work stops its turn instead and can keep it,
+    /// and Ctrl+U takes one line of several: only the screen tells.
+    Cleared,
+    /// Another key, or a paste, was among it.
+    Unknown,
+}
+
+/// Whether one Backspace takes this and nothing else away. Others can join with
+/// what is before them, as an accent or the parts of an emoji do.
+fn is_one_letter(key: char) -> bool {
+    matches!(key,
+        ' '..='~'
+        | '\u{a1}'..='\u{24f}'
+        | '\u{370}'..='\u{482}'
+        | '\u{48a}'..='\u{52f}'
+        | '\u{3000}'..='\u{3029}'
+        | '\u{3041}'..='\u{3096}'
+        | '\u{309b}'..='\u{30ff}'
+        | '\u{3400}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{ff01}'..='\u{ff9d}')
+}
+
+/// The input line on the screen, read only while a person took away what they
+/// typed there. Whoever reads the screen must never wait for `input_state`.
+#[derive(Debug, Default)]
+struct InputLine {
+    is_watched: AtomicBool,
+    is_empty: AtomicBool,
+    /// Ctrl+C or Ctrl+U took it away, and not one key for each letter.
+    was_cleared: AtomicBool,
+    /// Words of a person can stand there.
+    has_draft: AtomicBool,
+    /// gwt found the line on the screen at least once. Until then no screen can
+    /// tell that it is empty, and the keys are all there is.
+    was_seen: AtomicBool,
+    /// A key was pressed since somebody was told what the screen shows of it.
+    is_untold: AtomicBool,
+    /// What stands there came back, and gwt typed all of it.
+    holds_text_of_gwt: AtomicBool,
+    /// The last output left no words in it.
+    was_shown_empty: AtomicBool,
 }
 
 /// Only bracketed-paste framing is retained; this is not a composer model.
@@ -437,6 +593,10 @@ struct PtyChild {
     state: Mutex<ChildState>,
     finished: Condvar,
     pid: Option<u32>,
+    /// False for a child of a seat host. Only its parent can wait for the
+    /// process, and its PID may be reused as soon as that parent did.
+    #[cfg(unix)]
+    is_own_child: bool,
     #[cfg(not(unix))]
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
 }
@@ -445,10 +605,20 @@ impl PtyChild {
     fn new(child: Box<dyn portable_pty::Child + Send>) -> Self {
         Self {
             pid: child.process_id(),
+            #[cfg(unix)]
+            is_own_child: true,
             #[cfg(not(unix))]
             killer: Mutex::new(child.clone_killer()),
             state: Mutex::new(ChildState::Available(child)),
             finished: Condvar::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn of_seat_host(child: Box<dyn portable_pty::Child + Send>) -> Self {
+        Self {
+            is_own_child: false,
+            ..Self::new(child)
         }
     }
 
@@ -512,7 +682,7 @@ impl PtyChild {
         drop(state);
 
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
+        if let Some(pid) = self.pid.filter(|_| self.is_own_child) {
             // Keep the zombie waitable until the state mutex excludes kill.
             // Reaping outside it would leave Waiting with a recyclable PID.
             // Waiting also prevents another try_wait from reaping before the
@@ -569,8 +739,9 @@ impl PtyChild {
                 .map(|_| true)
                 .map_err(|details| TerminalError::PtyIoError { details });
         }
+        // The captured process group already covers a seat host's child.
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
+        if let Some(pid) = self.pid.filter(|_| self.is_own_child) {
             match nix::sys::signal::kill(
                 nix::unistd::Pid::from_raw(pid as i32),
                 nix::sys::signal::Signal::SIGKILL,
@@ -639,6 +810,9 @@ impl CursorPositionReport {
 pub enum TerminalReply {
     CursorPosition(CursorPositionReport),
     PrimaryDeviceAttributes,
+    SecondaryDeviceAttributes,
+    DeviceStatus,
+    SynchronizedOutputMode,
     ForegroundColor,
     BackgroundColor,
 }
@@ -677,6 +851,23 @@ pub struct PtyHandle {
     /// Issue #5839: published by the parsed active screen. Protected prompt
     /// injection must not feed Codex's Transcript/Find input surface.
     transcript_overlay: AtomicBool,
+    /// Issue #9052: published by the parsed active screen. An automated
+    /// prompt ends with Enter, which would accept the selected choice.
+    usage_credits_choice: AtomicBool,
+    /// The text that gwt typed last, for the Enter after it.
+    typed_text: Mutex<TypedText>,
+    awaits_typed_text: AtomicBool,
+    /// Apart from `input_state`, which a protected write may hold: whoever
+    /// reads the screen must never wait for it.
+    menu_open: AtomicBool,
+    choice_open: AtomicBool,
+    /// Whether the lowest pointer was last seen on something to choose.
+    points_at_a_choice: AtomicBool,
+    /// The one of `input_state`, for whoever reads the screen.
+    may_have_recalled: Arc<AtomicBool>,
+    /// Whether the input line showed words since then.
+    recalled_words: AtomicBool,
+    input_line: Arc<InputLine>,
     /// Positive evidence from the current parsed screen, consulted only for
     /// Grok PM delivery. Unknown and blocking surfaces are never prompt-ready.
     grok_prompt_readiness: AtomicU8,
@@ -685,6 +876,9 @@ pub struct PtyHandle {
     finalizer_stop_requested: AtomicBool,
     /// Set under the process group lock after relinquishing termination authority.
     termination_disarmed: AtomicBool,
+    /// The seat host that owns the PTY, unless this process does.
+    #[cfg(unix)]
+    seat: Option<crate::seat_host::SeatLink>,
     #[cfg(target_os = "macos")]
     reap_requested: AtomicBool,
     #[cfg(target_os = "macos")]
@@ -697,17 +891,173 @@ pub struct PtyHandle {
 
 impl PtyHandle {
     /// Spawn a child process with a PTY.
-    pub fn spawn(config: SpawnConfig) -> Result<Self, TerminalError> {
+    pub fn spawn(config: impl Into<PtySpawn>) -> Result<Self, TerminalError> {
         Self::spawn_with_attempt_observer(config, || {})
     }
 
     /// Observe the exact OS child-spawn boundary, after all PTY preparation.
-    #[instrument(name = "spawn", skip_all, fields(cmd = %config.command))]
     pub fn spawn_with_attempt_observer(
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         on_attempt: impl FnOnce(),
     ) -> Result<Self, TerminalError> {
+        Self::spawn_observed(spawn.into(), on_attempt)
+    }
+
+    #[instrument(name = "spawn", skip_all, fields(cmd = %spawn.config.command))]
+    fn spawn_observed(spawn: PtySpawn, on_attempt: impl FnOnce()) -> Result<Self, TerminalError> {
+        let PtySpawn { config, seat_host } = spawn;
+        match seat_host {
+            Some(launch) => Self::spawn_in_seat_host(config, &launch, on_attempt),
+            None => Self::spawn_inner(config, SpawnTestFailure::None, None, on_attempt),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn spawn_in_seat_host(
+        config: SpawnConfig,
+        _launch: &SeatHostLaunch,
+        on_attempt: impl FnOnce(),
+    ) -> Result<Self, TerminalError> {
+        tracing::warn!(target: "gwt::pty", "seat hosts are not supported on this platform yet");
         Self::spawn_inner(config, SpawnTestFailure::None, None, on_attempt)
+    }
+
+    /// Open the PTY in its own process. A host that cannot start costs the
+    /// seat its protection from daemon restarts, not its launch.
+    #[cfg(unix)]
+    fn spawn_in_seat_host(
+        config: SpawnConfig,
+        launch: &SeatHostLaunch,
+        on_attempt: impl FnOnce(),
+    ) -> Result<Self, TerminalError> {
+        use crate::seat_host::{SeatHostConnection, SeatHostError};
+
+        let mut on_attempt = Some(on_attempt);
+        match SeatHostConnection::launch(launch, config.clone()) {
+            Ok(connection) => {
+                on_attempt.take().expect("one spawn attempt")();
+                Self::over_seat_host(connection)
+            }
+            Err(SeatHostError::Unavailable(reason)) => {
+                tracing::error!(
+                    target: "gwt::pty",
+                    seat_id = %launch.seat_id,
+                    %reason,
+                    "seat host is unavailable; the daemon owns this PTY"
+                );
+                Self::spawn_inner(
+                    config,
+                    SpawnTestFailure::None,
+                    None,
+                    on_attempt.take().expect("one spawn attempt"),
+                )
+            }
+            Err(SeatHostError::Refused { reason, attempted }) => {
+                if attempted {
+                    on_attempt.take().expect("one spawn attempt")();
+                }
+                tracing::error!(
+                    target: "gwt::pty",
+                    seat_id = %launch.seat_id,
+                    %reason,
+                    "seat host could not start the PTY command"
+                );
+                Err(TerminalError::PtyCreationFailed { reason })
+            }
+            Err(SeatHostError::Failed(reason)) => {
+                on_attempt.take().expect("one spawn attempt")();
+                tracing::error!(
+                    target: "gwt::pty",
+                    seat_id = %launch.seat_id,
+                    %reason,
+                    "seat host started but cannot be reached"
+                );
+                Err(TerminalError::PtyCreationFailed { reason })
+            }
+        }
+    }
+
+    /// Drive a PTY owned by a seat host. Dropping the handle ends the seat,
+    /// as for a local PTY, unless [`Self::leave_seat_running`] was called.
+    #[cfg(unix)]
+    pub(crate) fn over_seat_host(
+        connection: crate::seat_host::SeatHostConnection,
+    ) -> Result<Self, TerminalError> {
+        let seat = connection.seat();
+        let (master, child) = connection.into_parts();
+        let failed = |reason: String| TerminalError::PtyCreationFailed { reason };
+        let process_group = child
+            .process_id()
+            .ok_or_else(|| "seat child has no process id".to_string())
+            .and_then(ProcessGroup::attach)
+            .map_err(|reason| failed(format!("process group attach: {reason}")))?;
+        let writer = match master.take_writer() {
+            Ok(writer) => writer,
+            Err(error) => {
+                let mut process_group = process_group;
+                // The seat link, not this local copy, decides its fate.
+                process_group.disarm_termination();
+                return Err(failed(format!("take_writer: {error}")));
+            }
+        };
+        Ok(Self::assemble(
+            master,
+            PtyChild::of_seat_host(child),
+            writer,
+            process_group,
+            Some(seat),
+        ))
+    }
+
+    /// Take over a seat that is already running. A failure leaves it running.
+    #[cfg(unix)]
+    pub(crate) fn adopt_seat(
+        connection: crate::seat_host::SeatHostConnection,
+    ) -> Result<Self, TerminalError> {
+        let seat = connection.seat();
+        seat.set_detached(true);
+        let handle = Self::over_seat_host(connection)?;
+        seat.set_detached(false);
+        Ok(handle)
+    }
+
+    /// Let the seat outlive this handle. Returns false for a PTY that this
+    /// process owns, which cannot outlive it.
+    pub fn leave_seat_running(&self) -> bool {
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            if self.disarm_termination().is_err() {
+                return false;
+            }
+            seat.leave();
+            return true;
+        }
+        false
+    }
+
+    /// Leave the next owner what it needs to take this seat over. Returns
+    /// false for a PTY that this process owns.
+    pub fn note_seat(&self, note: String) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            return seat.note(note).map(|()| true);
+        }
+        let _ = note;
+        Ok(false)
+    }
+
+    /// Whether another process owns this PTY and can outlive this one.
+    pub fn is_hosted(&self) -> bool {
+        #[cfg(unix)]
+        return self.seat.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// The seat host that owns this PTY, if any.
+    #[cfg(unix)]
+    pub fn seat_record(&self) -> Option<&crate::seat_host::SeatRecord> {
+        self.seat.as_ref().map(crate::seat_host::SeatLink::record)
     }
 
     /// Spawn a trusted gate helper in the PTY and wait until it proves that it
@@ -715,7 +1065,7 @@ impl PtyHandle {
     /// environment-carried gate parameters, allowing binaries and test
     /// harnesses to select their hidden helper entrypoint.
     pub fn spawn_pending(
-        config: SpawnConfig,
+        config: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
@@ -732,12 +1082,13 @@ impl PtyHandle {
     /// Observe the gate's OS spawn attempt without treating preparation errors
     /// or unconfirmed cleanup as evidence that a child was never created.
     pub fn spawn_pending_with_attempt_observer(
-        config: SpawnConfig,
+        spawn: impl Into<PtySpawn>,
         gate_program: PathBuf,
         gate_args_prefix: Vec<String>,
         nonce: impl Into<String>,
         on_attempt: impl FnOnce(),
     ) -> Result<PendingPty, TerminalError> {
+        let PtySpawn { config, seat_host } = spawn.into();
         let config =
             normalize_spawn_config(config).map_err(|reason| TerminalError::PtyCreationFailed {
                 reason: reason.to_string(),
@@ -791,7 +1142,13 @@ impl PtyHandle {
             .env
             .insert(START_GATE_TARGET_ENV.to_string(), target);
 
-        let handle = Self::spawn_with_attempt_observer(gate_config, on_attempt)?;
+        let handle = Self::spawn_with_attempt_observer(
+            PtySpawn {
+                config: gate_config,
+                seat_host,
+            },
+            on_attempt,
+        )?;
         // Windows ConPTY parks a freshly attached console client inside its
         // startup handshake until the terminal answers the cursor-position
         // query the pseudoconsole emitted on creation. A gated launch only
@@ -916,6 +1273,10 @@ impl PtyHandle {
                 );
                 TerminalError::PtyCreationFailed { reason }
             })?;
+        #[cfg(unix)]
+        if let Err(error) = erase_whole_characters(&*pair.master) {
+            tracing::warn!(target: "gwt::pty", %error, "PTY line editing stays byte-wise");
+        }
 
         let mut cmd = CommandBuilder::new(&config.command);
         cmd.args(&config.args);
@@ -988,26 +1349,57 @@ impl PtyHandle {
         })?;
         let (child, process_group) = child.into_parts();
 
-        Ok(Self {
-            master: Arc::new(Mutex::new(Some(pair.master))),
-            child: Arc::new(PtyChild::new(child)),
+        Ok(Self::assemble(
+            pair.master,
+            PtyChild::new(child),
+            writer,
+            process_group,
+            #[cfg(unix)]
+            None,
+        ))
+    }
+
+    fn assemble(
+        master: Box<dyn MasterPty + Send>,
+        child: PtyChild,
+        writer: Box<dyn Write + Send>,
+        process_group: ProcessGroup,
+        #[cfg(unix)] seat: Option<crate::seat_host::SeatLink>,
+    ) -> Self {
+        let input_state = PtyInputState::default();
+        let may_have_recalled = Arc::clone(&input_state.may_have_recalled);
+        let input_line = Arc::clone(&input_state.input_line);
+        Self {
+            master: Arc::new(Mutex::new(Some(master))),
+            child: Arc::new(child),
             writer: Arc::new(Mutex::new(Some(writer))),
             ordinary_input_order: Mutex::new(()),
-            input_state: Mutex::new(PtyInputState::default()),
+            input_state: Mutex::new(input_state),
             generation_active: AtomicBool::new(true),
             startup_cursor_report_sent: AtomicBool::new(false),
             bracketed_paste: AtomicBool::new(false),
             transcript_overlay: AtomicBool::new(false),
+            usage_credits_choice: AtomicBool::new(false),
+            typed_text: Mutex::default(),
+            awaits_typed_text: AtomicBool::new(false),
+            menu_open: AtomicBool::new(false),
+            choice_open: AtomicBool::new(false),
+            points_at_a_choice: AtomicBool::new(false),
+            may_have_recalled,
+            recalled_words: AtomicBool::new(false),
+            input_line,
             grok_prompt_readiness: AtomicU8::new(GrokPromptReadiness::Unknown as u8),
             tree_exit_confirmed: AtomicBool::new(false),
             finalizer_stop_requested: AtomicBool::new(false),
             termination_disarmed: AtomicBool::new(false),
+            #[cfg(unix)]
+            seat,
             #[cfg(target_os = "macos")]
             reap_requested: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
             output_readers: Arc::new(AtomicUsize::new(0)),
             process_group: Mutex::new(process_group),
-        })
+        }
     }
 
     /// Issue #4909: whether the child currently has bracketed-paste mode on.
@@ -1023,6 +1415,237 @@ impl PtyHandle {
 
     pub(crate) fn set_transcript_overlay(&self, visible: bool) {
         self.transcript_overlay.store(visible, Ordering::Release);
+    }
+
+    pub(crate) fn set_choice_open(&self, open: bool) {
+        self.choice_open.store(open, Ordering::Release);
+    }
+
+    pub(crate) fn set_usage_credits_choice(&self, visible: bool) {
+        self.usage_credits_choice.store(visible, Ordering::Release);
+    }
+
+    pub(crate) fn awaits_typed_text(&self) -> bool {
+        self.awaits_typed_text.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn look_for_typed_text(&self, screen: &str, cols: u16) {
+        if let Ok(mut typed) = self.typed_text.lock() {
+            typed.look(screen, cols);
+            if typed.is_over() {
+                self.awaits_typed_text.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    pub(crate) fn set_menu_open(&self, open: bool) {
+        self.menu_open.store(open, Ordering::Release);
+    }
+
+    /// A key means what the screen asks for when it is pressed.
+    fn note_open_menus(&self, state: &mut PtyInputState) {
+        state.menu_open = self.menu_open.load(Ordering::Acquire);
+        state.choice_open = self.choice_open.load(Ordering::Acquire);
+        state.points_at_a_choice = self.points_at_a_choice.load(Ordering::Acquire);
+        state.text_of_gwt = self.awaits_typed_text();
+    }
+
+    /// Whether a person took away all that they typed into the input line.
+    pub(crate) fn may_have_deleted(&self) -> bool {
+        self.input_line.is_watched.load(Ordering::Acquire)
+    }
+
+    /// Whether they did it with a key that takes all of it at once.
+    pub(crate) fn may_have_cleared(&self) -> bool {
+        self.input_line.was_cleared.load(Ordering::Acquire)
+    }
+
+    /// Whether what the input line shows can be the words of a person.
+    pub(crate) fn may_hold_a_draft(&self) -> bool {
+        self.input_line.has_draft.load(Ordering::Acquire)
+            && !self.input_line.is_empty.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn note_input_line_seen(&self) {
+        self.input_line.was_seen.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn set_input_line_is_empty(&self, is_empty: bool) {
+        self.input_line.is_empty.store(is_empty, Ordering::Release);
+    }
+
+    /// Whether the screen shows that all of it is gone. No key tells this, so
+    /// whoever keeps a copy of `has_unsent_user_input` has to be told.
+    pub fn shows_deleted(&self) -> bool {
+        self.may_have_deleted() && self.input_line.is_empty.load(Ordering::Acquire)
+    }
+
+    /// Whether that is news, also when the same was told before the last key:
+    /// the answer to that key said again that something can stand there.
+    pub fn shows_deleted_anew(&self) -> bool {
+        self.shows_deleted() && self.input_line.is_untold.swap(false, Ordering::AcqRel)
+    }
+
+    pub(crate) fn set_input_line_shown_empty(&self, is_empty: bool) {
+        self.input_line
+            .was_shown_empty
+            .store(is_empty, Ordering::Release);
+    }
+
+    pub(crate) fn set_holds_text_of_gwt(&self, holds: bool) {
+        self.input_line
+            .holds_text_of_gwt
+            .store(holds, Ordering::Release);
+    }
+
+    /// Whether a tool put back just what gwt typed last. That is no draft.
+    pub(crate) fn typed_all_of(&self, words: &str) -> bool {
+        self.typed_text
+            .lock()
+            .is_ok_and(|typed| typed.is_all_of(words))
+    }
+
+    /// Whether what stands in the input line can have come back with a key.
+    fn may_have_come_back(&self) -> bool {
+        self.may_have_recalled() || self.may_have_cleared()
+    }
+
+    /// Whether a person pressed a key that can bring earlier words back.
+    pub(crate) fn may_have_recalled(&self) -> bool {
+        self.may_have_recalled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_recalled_words(&self, shown: bool) {
+        self.recalled_words.store(shown, Ordering::Release);
+    }
+
+    pub(crate) fn points_at_a_choice(&self) -> bool {
+        self.points_at_a_choice.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_points_at_a_choice(&self, choice: bool) {
+        self.points_at_a_choice.store(choice, Ordering::Release);
+    }
+
+    /// Whether what gwt types next is for the input line and not for a menu.
+    /// A person may choose anything, also what costs money. gwt never does.
+    pub fn ensure_not_for_a_menu(&self, data: &[u8]) -> Result<(), TerminalError> {
+        let refused = |details: &str| TerminalError::PtyIoError {
+            details: details.into(),
+        };
+        if data.is_empty() {
+            return Ok(());
+        }
+        self.ensure_no_usage_credits_choice()?;
+        let choice_is_open = self.menu_open.load(Ordering::Acquire);
+        if !is_submit(data) {
+            return if choice_is_open {
+                Err(refused(A_CHOICE_IS_OPEN))
+            } else {
+                Ok(())
+            };
+        }
+        let typed = self
+            .typed_text
+            .lock()
+            .map_err(|error| refused(&format!("lock poisoned: {error}")))?;
+        let rests = self.grok_prompt_readiness.load(Ordering::Acquire)
+            != GrokPromptReadiness::Unknown as u8;
+        // A tool can put them back after gwt found the input line empty.
+        if self.may_have_come_back() && typed.is_behind_words() {
+            return Err(refused(WORDS_WAIT));
+        }
+        let choice_is_open = choice_is_open || self.points_at_a_choice.load(Ordering::Acquire);
+        if typed.takes_enter(choice_is_open, rests) {
+            Ok(())
+        } else {
+            Err(refused(ENTER_IS_NOT_FOR_THE_TEXT))
+        }
+    }
+
+    /// What stands in the input line would go out with `next`: a text whose Enter
+    /// was refused, or one that a tool put back when a person stopped its turn.
+    /// It goes away first if gwt typed all of it, and `next` waits otherwise.
+    /// Returns whether `next` stands there already.
+    fn make_room_for(&self, next: &[u8]) -> Result<bool, TerminalError> {
+        let left_behind = || {
+            let keys = self.input_state.lock();
+            let wrote = keys.map_or(true, |state| state.has_unsent_input());
+            let recalled = self.may_have_come_back() && self.recalled_words.load(Ordering::Acquire);
+            self.typed_text.lock().map_or(LeftBehind::Nothing, |typed| {
+                typed.left_behind(next, wrote, recalled)
+            })
+        };
+        if next.is_empty() || is_submit(next) {
+            return Ok(false);
+        }
+        self.ensure_not_for_a_menu(next)?;
+        let waits = |details: &str| {
+            Err(TerminalError::PtyIoError {
+                details: details.into(),
+            })
+        };
+        let length = match left_behind() {
+            LeftBehind::Nothing => return Ok(false),
+            LeftBehind::Same => return Ok(true),
+            LeftBehind::Mixed => return waits(WORDS_WAIT),
+            LeftBehind::Wake => {
+                self.ensure_not_for_a_menu(b"\r")?;
+                None
+            }
+            LeftBehind::Other(length) => Some(length),
+        };
+        {
+            let mut writer = self
+                .writer
+                .lock()
+                .map_err(|error| TerminalError::PtyIoError {
+                    details: format!("lock poisoned: {error}"),
+                })?;
+            let Some(writer) = writer.as_mut() else {
+                return Ok(false);
+            };
+            let keys = length.map_or(vec![b'\r'], |length| vec![0x7f; length]);
+            if length.is_none() {
+                self.note_typed(&keys);
+            }
+            PtyHandle::write_with_locked_writer(&mut **writer, &keys, 0)?;
+        }
+        let is_gone = || match length {
+            Some(_) => left_behind() == LeftBehind::Nothing,
+            None => self.typed_text.lock().is_ok_and(|typed| typed.is_over()),
+        };
+        let until = std::time::Instant::now() + LEFT_TEXT_GOES_WITHIN;
+        while std::time::Instant::now() < until {
+            if is_gone() {
+                return if length.is_none() && TypedText::new(next).is_wake() {
+                    waits(A_WAKE_WENT_FIRST)
+                } else {
+                    Ok(false)
+                };
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        waits(WORDS_WAIT)
+    }
+
+    /// Note what gwt is about to type, at the moment it is typed.
+    fn note_typed(&self, data: &[u8]) {
+        let Ok(mut typed) = self.typed_text.lock() else {
+            return;
+        };
+        if is_submit(data) {
+            typed.enter();
+        } else if !data.is_empty() {
+            *typed = TypedText::new(data);
+            // What the line shows from now on is this text, and no draft. The
+            // last answer stands until a person presses a key.
+            if self.shows_deleted() {
+                self.input_line.is_watched.store(false, Ordering::Release);
+            }
+            self.awaits_typed_text
+                .store(!typed.is_empty(), Ordering::Release);
+        }
     }
 
     pub(crate) fn set_grok_prompt_readiness(&self, readiness: GrokPromptReadiness) {
@@ -1061,6 +1684,21 @@ impl PtyHandle {
             return Err(TerminalError::PtyIoError {
                 details: "Codex Transcript overlay is open; close it before sending a prompt"
                     .to_string(),
+            });
+        }
+        self.ensure_no_usage_credits_choice()
+    }
+
+    /// Whether the menu on the screen could spend usage credits.
+    pub fn asks_for_usage_credits(&self) -> bool {
+        self.usage_credits_choice.load(Ordering::Acquire)
+    }
+
+    /// Only a person may agree to spend usage credits (Issue #9052).
+    fn ensure_no_usage_credits_choice(&self) -> Result<(), TerminalError> {
+        if self.asks_for_usage_credits() {
+            return Err(TerminalError::PtyIoError {
+                details: CREDITS_ARE_ASKED_FOR.to_string(),
             });
         }
         Ok(())
@@ -1103,6 +1741,7 @@ impl PtyHandle {
     /// Preserve ordinary input ordering/composer protection without treating
     /// an automated write as human activity.
     pub fn write_machine_input(&self, data: &[u8]) -> Result<(), TerminalError> {
+        self.ensure_no_usage_credits_choice()?;
         self.write_ordinary_input(data, false)
     }
 
@@ -1160,6 +1799,10 @@ impl PtyHandle {
             // Match xterm.js and its fixed XTERM_THEME_DARK palette in app.js
             // (SPEC-2356), which applies in both application themes.
             TerminalReply::PrimaryDeviceAttributes => b"\x1b[?1;2c",
+            TerminalReply::SecondaryDeviceAttributes => b"\x1b[>0;276;0c",
+            TerminalReply::DeviceStatus => b"\x1b[0n",
+            // Known and off: an update is always over by the time it asks.
+            TerminalReply::SynchronizedOutputMode => b"\x1b[?2026;2$y",
             TerminalReply::ForegroundColor => b"\x1b]10;rgb:e8e8/eaea/eded\x1b\\",
             TerminalReply::BackgroundColor => b"\x1b]11;rgb:0a0a/0d0d/1212\x1b\\",
         };
@@ -1236,6 +1879,7 @@ impl PtyHandle {
             false
         } else {
             accepted = true;
+            self.note_open_menus(&mut state);
             state.accept_ordinary(data, human, framing, &pending)
         };
         drop(state);
@@ -1256,6 +1900,7 @@ impl PtyHandle {
                         details: "ordinary input changed before queue acceptance".into(),
                     });
                 }
+                self.note_open_menus(&mut state);
                 protected = state.accept_ordinary(data, human, framing, &pending);
                 accepted = true;
                 Ok(())
@@ -1331,7 +1976,7 @@ impl PtyHandle {
     pub fn has_unsent_user_input(&self) -> bool {
         self.input_state
             .lock()
-            .map(|state| state.unsent_user_input)
+            .map(|state| state.has_unsent_input())
             .unwrap_or(false)
     }
 
@@ -1349,7 +1994,7 @@ impl PtyHandle {
         let state = self.input_state.lock().ok()?;
         Some((
             state.ordinary_input_revision,
-            state.unsent_user_input,
+            state.has_unsent_input(),
             state.last_human_input_at.map(|at| {
                 gwt_core::operation_deadline::now()
                     .checked_duration_since(at)
@@ -1358,10 +2003,17 @@ impl PtyHandle {
         ))
     }
 
+    /// How long ago a person pressed a key here. What the terminal sends by
+    /// itself is no key.
+    pub fn since_human_key(&self) -> Option<Duration> {
+        let at = self.input_state.lock().ok()?.last_human_key_at?;
+        Some(gwt_core::operation_deadline::now().saturating_duration_since(at))
+    }
+
     /// Atomically observe an empty composer after a full human quiet interval.
     pub fn quiet_ordinary_input_revision(&self, quiet_for: Duration) -> Option<u64> {
         let state = self.input_state.lock().ok()?;
-        (!state.unsent_user_input && state.human_input_is_quiet(quiet_for))
+        (!state.has_unsent_input() && state.human_input_is_quiet(quiet_for))
             .then_some(state.ordinary_input_revision)
     }
 
@@ -1384,7 +2036,7 @@ impl PtyHandle {
         }
         if state.protected {
             return Err(TerminalError::PtyIoError {
-                details: "another protected PTY input transaction is active".to_string(),
+                details: INPUT_IS_TAKEN.to_string(),
             });
         }
         let previous_transaction_revision = state.protected_transaction_revision;
@@ -1635,6 +2287,10 @@ impl PtyHandle {
             Err(poisoned) => poisoned.into_inner(),
         };
         self.ensure_termination_armed()?;
+        #[cfg(unix)]
+        if let Some(seat) = &self.seat {
+            seat.announce_end();
+        }
         let group_result = group
             .terminate()
             .map_err(|details| TerminalError::PtyIoError { details });
@@ -1658,6 +2314,28 @@ impl PtyHandle {
             );
         }
         group_result
+    }
+
+    /// Hang up on a shell and give it up to `grace` to save its history and
+    /// end by itself. Whatever is left is for [`Self::kill`]. Waits, so never
+    /// call it on an event loop. Windows has no such signal.
+    pub fn hang_up(&self, grace: Duration) {
+        #[cfg(unix)]
+        {
+            let sent = self.ensure_termination_armed().is_ok()
+                && self
+                    .process_group
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .hang_up()
+                    .is_ok();
+            let started = Instant::now();
+            while sent && started.elapsed() < grace && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(100).min(grace));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = grace;
     }
 
     /// Record a teardown request before signalling the exact captured child.
@@ -2026,8 +2704,11 @@ impl PtyInputState {
         framing: RawInputFraming,
         pending: &Arc<[u8]>,
     ) -> bool {
-        if !data.is_empty() {
+        if !data.is_empty() && !is_terminal_report(data) {
             self.ordinary_input_revision = self.ordinary_input_revision.saturating_add(1);
+            if human {
+                self.last_human_key_at = Some(gwt_core::operation_deadline::now());
+            }
         }
         if human
             && (chunk_has_prompt_content(data)
@@ -2051,8 +2732,206 @@ impl PtyInputState {
         })
     }
 
+    /// Whether the input line can hold words that a person typed and did not send.
+    fn has_unsent_input(&self) -> bool {
+        let is_gone = matches!(
+            self.draft,
+            Draft::Deleted { exactly: false } | Draft::Cleared
+        ) && self.input_line.is_empty.load(Ordering::Acquire);
+        self.unsent_user_input && !is_gone
+    }
+
+    fn set_draft(&mut self, draft: Draft) {
+        let is_deleted =
+            |draft| matches!(draft, Draft::Deleted { exactly: false } | Draft::Cleared);
+        self.input_line
+            .was_cleared
+            .store(draft == Draft::Cleared, Ordering::Release);
+        let is_other = draft != self.draft && (is_deleted(draft) || is_deleted(self.draft));
+        if is_other || draft == Draft::Cleared {
+            // Only a screen that is drawn from now on tells. A tool whose line
+            // gwt never found has none that could.
+            let is_believed =
+                draft == Draft::Cleared && !self.input_line.was_seen.load(Ordering::Acquire);
+            self.input_line
+                .is_empty
+                .store(is_believed, Ordering::Release);
+            self.input_line.is_untold.store(true, Ordering::Release);
+            self.input_line
+                .is_watched
+                .store(is_deleted(draft), Ordering::Release);
+        }
+        self.draft = draft;
+    }
+
+    fn next_draft(&self, keys: &[u8]) -> Draft {
+        if keys.is_empty() || is_terminal_report(keys) {
+            return self.draft;
+        }
+        let was_empty = !self.may_have_recalled.load(Ordering::Acquire);
+        let (mut letters, mut exactly) = match self.draft {
+            Draft::Letters(letters) => (letters, true),
+            Draft::None if was_empty => (0, true),
+            Draft::Deleted { exactly } => (0, exactly || !self.has_unsent_input()),
+            // Only a line that is really empty can be counted from.
+            Draft::Cleared => (
+                0,
+                !self.has_unsent_input()
+                    && !self.input_line.holds_text_of_gwt.load(Ordering::Acquire),
+            ),
+            Draft::None | Draft::Unknown => return Draft::Unknown,
+        };
+        let Ok(keys) = std::str::from_utf8(keys) else {
+            return Draft::Unknown;
+        };
+        for key in keys.chars() {
+            match key {
+                '\x7f' if letters > 0 => letters -= 1,
+                '\x7f' => exactly &= was_empty && !self.text_of_gwt,
+                // What is typed behind the rest of something is no count.
+                key if !is_one_letter(key) || !exactly => return Draft::Unknown,
+                _ => letters += 1,
+            }
+        }
+        if letters > 0 {
+            Draft::Letters(letters)
+        } else {
+            Draft::Deleted { exactly }
+        }
+    }
+
     fn note_user_input(&mut self, data: &[u8]) {
-        self.unsent_user_input = next_unsent_user_input(self.unsent_user_input, data);
+        let only_deletes = data.iter().all(|byte| matches!(byte, 0x08 | 0x7f));
+        let types = chunk_has_prompt_content(data) && !only_deletes;
+        if !is_terminal_report(data) && (types || data.contains(&0x03)) {
+            // The last screen says nothing about what comes there now.
+            self.input_line
+                .was_shown_empty
+                .store(false, Ordering::Release);
+        }
+        self.note_keys(data);
+        self.input_line
+            .has_draft
+            .store(self.unsent_user_input, Ordering::Release);
+    }
+
+    /// After a key that cleared the line, only the screen tells what comes back,
+    /// also once it showed the line empty. A key that types nothing and sends
+    /// nothing does not change that.
+    fn leaves_it_to_the_screen(&self, data: &[u8]) -> bool {
+        let types_nothing =
+            !next_unsent_user_input(false, data) && next_unsent_user_input(true, data);
+        let clears_nothing = data == b"\x15" && !self.has_unsent_input();
+        let mut framing = self.raw_framing;
+        let is_pasted = framing.paste
+            || data.iter().any(|&byte| {
+                framing.observe(&[byte]);
+                framing.paste
+            });
+        self.draft == Draft::Cleared
+            && self.unsent_user_input
+            && self.input_line.is_watched.load(Ordering::Acquire)
+            && (types_nothing || clears_nothing)
+            && !is_pasted
+    }
+
+    fn note_keys(&mut self, data: &[u8]) {
+        if self.leaves_it_to_the_screen(data) {
+            if data == b"\x15" {
+                self.may_have_recalled.store(false, Ordering::Release);
+            }
+            self.note_recalling_key(data);
+            return;
+        }
+        if self.unsent_user_input && !self.has_unsent_input() {
+            self.unsent_user_input = false;
+            // gwt typed into the line since the screen showed that it is gone.
+            if !self.input_line.is_watched.load(Ordering::Acquire) {
+                self.set_draft(Draft::None);
+            }
+        }
+        // The number of a row is the whole answer to a choice. No Enter follows
+        // it, and it leaves nothing in the composer.
+        if self.choice_open && matches!(data, [b'0'..=b'9']) {
+            return;
+        }
+        // Enter makes a new line after a backslash, and so does Ctrl+J.
+        let after_backslash = std::mem::replace(&mut self.after_backslash, data.ends_with(b"\\"));
+        if self.unsent_user_input && (data == b"\n" || after_backslash && data == b"\r") {
+            self.set_draft(Draft::Unknown);
+            return;
+        }
+        let had_words = self.has_unsent_input();
+        // No break inside a paste submits it.
+        let mut framing = self.raw_framing;
+        let mut typed = 0;
+        for at in 0..data.len() {
+            let was_pasted = framing.paste;
+            framing.observe(&data[at..=at]);
+            if was_pasted || framing.paste {
+                self.unsent_user_input =
+                    next_unsent_user_input(self.unsent_user_input, &data[typed..at]);
+                self.unsent_user_input |= was_pasted && framing.prefix == 0 && framing.paste;
+                typed = at + 1;
+            }
+        }
+        let last = &data[typed..];
+        let clears_at = last.iter().rposition(|byte| matches!(byte, 0x03 | 0x15));
+        let cleared = clears_at.is_some_and(|at| {
+            let (before, after) = (&last[..at], &last[at + 1..]);
+            // Ctrl+C can also bring back the words of the turn that it stops.
+            let stops = last[at] == 0x03 && !self.menu_open && !self.text_of_gwt;
+            let had_words = had_words
+                || stops
+                || self.may_have_recalled.load(Ordering::Acquire)
+                || next_unsent_user_input(self.unsent_user_input, before);
+            had_words && next_unsent_user_input(true, after)
+        });
+        let draft = if cleared {
+            Draft::Cleared
+        } else if typed > 0 || framing.paste || (framing.prefix > 0 && self.draft != Draft::Cleared)
+        {
+            Draft::Unknown
+        } else {
+            self.next_draft(last)
+        };
+        self.unsent_user_input = cleared || next_unsent_user_input(self.unsent_user_input, last);
+        self.unsent_user_input &= draft != (Draft::Deleted { exactly: true });
+        let is_over =
+            !self.unsent_user_input && matches!(draft, Draft::Letters(_) | Draft::Unknown);
+        self.set_draft(if is_over { Draft::None } else { draft });
+        // Ctrl+U on an empty line changes nothing, so a tool may draw nothing
+        // that tells. Ctrl+C can still bring words back.
+        if cleared
+            && !last.contains(&0x03)
+            && self.input_line.was_shown_empty.load(Ordering::Acquire)
+        {
+            self.input_line.is_empty.store(true, Ordering::Release);
+        }
+        if last
+            .iter()
+            .any(|byte| matches!(byte, b'\r' | b'\n' | 0x03 | 0x15))
+        {
+            // Enter in a menu can choose an earlier point of the conversation.
+            let chose = self.points_at_a_choice && matches!(last, [b'\r' | b'\n']);
+            self.may_have_recalled.store(chose, Ordering::Release);
+        } else {
+            self.note_recalling_key(last);
+        }
+    }
+
+    fn note_recalling_key(&mut self, key: &[u8]) {
+        // The arrows, and Ctrl+N, Ctrl+P, Ctrl+R and Ctrl+Y. Ctrl+V brings a
+        // picture. Esc stops a turn, and its words can come back.
+        let arrow = matches!(key, [0x1b, b'[' | b'O', .., b'A'..=b'D']);
+        // In a menu they only go through its rows.
+        let recalls = ((arrow || matches!(key, [0x1b] | [0x1b, 0x1b])) && !self.menu_open)
+            || key
+                .iter()
+                .any(|byte| matches!(byte, 0x0e | 0x10 | 0x12 | 0x16 | 0x19));
+        if recalls {
+            self.may_have_recalled.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -2065,13 +2944,49 @@ fn next_unsent_user_input(unsent: bool, data: &[u8]) -> bool {
     if data.iter().any(|&byte| matches!(byte, 0x03 | 0x15)) {
         return false;
     }
-    if let Some(offset) = data
-        .iter()
-        .rposition(|&byte| byte == b'\r' || byte == b'\n')
-    {
+    // Enter makes a new line after a backslash, and together with Alt.
+    let submits = |at: &usize| {
+        matches!(data[*at], b'\r' | b'\n') && (*at == 0 || !matches!(data[*at - 1], b'\\' | 0x1b))
+    };
+    if let Some(offset) = (0..data.len()).rev().find(submits) {
         return chunk_has_prompt_content(&data[offset + 1..]);
     }
     unsent || chunk_has_prompt_content(data)
+}
+
+/// Whether `data` holds nothing but what a terminal sends by itself: focus
+/// changes, the pointer passing over it with no button held, and answers to
+/// queries. The program asked for these, but nobody typed them, so they must
+/// not count as a person's input. Clicks and the wheel do count.
+pub fn is_terminal_report(data: &[u8]) -> bool {
+    /// "No button", with any of Shift (4), Meta (8), Control (16), moving (32).
+    fn passes_over(button: &[u8]) -> bool {
+        std::str::from_utf8(button)
+            .ok()
+            .and_then(|button| button.parse::<u16>().ok())
+            .is_some_and(|button| button & !0b1_1100 == 35)
+    }
+    let mut rest = data;
+    while let Some(body) = rest.strip_prefix(b"\x1b[") {
+        let Some(end) = body.iter().position(|byte| (0x40..=0x7e).contains(byte)) else {
+            return false;
+        };
+        let report = match (&body[..end], body[end]) {
+            ([], b'I' | b'O') => true,
+            ([b'<', at @ ..], b'M' | b'm') => at
+                .split(|byte| *byte == b';')
+                .next()
+                .is_some_and(passes_over),
+            // F3 with a modifier looks like a cursor report, so `R` counts.
+            ([b'?' | b'>', ..], b'c') | (b"0", b'n') | ([b'?', .., b'$'], b'y') => true,
+            _ => false,
+        };
+        if !report {
+            return false;
+        }
+        rest = &body[end + 1..];
+    }
+    !data.is_empty() && rest.is_empty()
 }
 
 fn chunk_has_prompt_content(data: &[u8]) -> bool {
@@ -2117,6 +3032,8 @@ fn skip_escape_sequence(data: &[u8], start: usize) -> usize {
                 index
             }
         }
+        // An arrow or F1 to F4, in the mode some tools ask for.
+        b'O' => (index + 2).min(data.len()),
         _ => index + 1,
     }
 }
@@ -2193,6 +3110,23 @@ fn decode_start_gate_target(encoded: &str) -> Result<(String, Vec<String>), Term
     Ok((command, components.collect()))
 }
 
+/// Why nothing is typed for a person who has to agree to spend usage credits.
+pub const CREDITS_ARE_ASKED_FOR: &str = "the agent is asking whether to use usage credits; answer it in the terminal before sending a prompt";
+
+/// How long a tool may take to draw that a text is gone.
+const LEFT_TEXT_GOES_WITHIN: Duration = Duration::from_secs(1);
+
+/// Why gwt types nothing while the screen takes the keys for a choice.
+pub const A_CHOICE_IS_OPEN: &str =
+    "the agent is asking a question on its screen; answer it in the terminal before sending a prompt";
+
+fn is_submit(data: &[u8]) -> bool {
+    matches!(data, b"\r" | b"\n" | b"\r\n")
+}
+
+/// Why a protected input sequence cannot begin while another one is under way.
+pub const INPUT_IS_TAKEN: &str = "another protected PTY input transaction is active";
+
 /// Owned guard for a protected input sequence that may cross a worker delay.
 pub struct PtyInputReservation {
     handle: Arc<PtyHandle>,
@@ -2256,7 +3190,7 @@ impl PtyInputReservation {
                 details: format!("input state lock poisoned: {error}"),
             })?;
         let current = state.ordinary_input_revision;
-        let unsent = state.unsent_user_input;
+        let unsent = state.has_unsent_input();
         if current != expected
             || unsent
             || (!quiet_for.is_zero() && !state.human_input_is_quiet(quiet_for))
@@ -2279,6 +3213,7 @@ impl PtyInputReservation {
 
     pub fn write_input(&self, data: &[u8]) -> Result<(), TerminalError> {
         self.handle.ensure_prompt_input_ready()?;
+        let is_there = self.handle.make_room_for(data)?;
         if !self.handle.generation_active.load(Ordering::Acquire) {
             return Err(TerminalError::PtyIoError {
                 details: "PTY input generation is no longer active".to_string(),
@@ -2300,6 +3235,11 @@ impl PtyInputReservation {
             details: RELEASED_DESCRIPTORS.to_string(),
         })?;
         self.handle.ensure_prompt_input_ready()?;
+        self.handle.ensure_not_for_a_menu(data)?;
+        if is_there {
+            return Ok(());
+        }
+        self.handle.note_typed(data);
         PtyHandle::write_with_locked_writer(&mut **writer, data, 0)
     }
 
@@ -2313,7 +3253,21 @@ impl PtyInputReservation {
             &mut dyn FnMut(&mut dyn FnMut()) -> Result<(), TerminalError>,
         ) -> Result<(), TerminalError>,
     ) -> Result<(), TerminalError> {
+        self.write_authorized(data, true, authorize_and_commit)
+    }
+
+    /// `by_gwt` tells what gwt types from the keys of a person, which may
+    /// answer any menu.
+    fn write_authorized(
+        &self,
+        data: &[u8],
+        by_gwt: bool,
+        authorize_and_commit: impl FnOnce(
+            &mut dyn FnMut(&mut dyn FnMut()) -> Result<(), TerminalError>,
+        ) -> Result<(), TerminalError>,
+    ) -> Result<(), TerminalError> {
         self.handle.ensure_prompt_input_ready()?;
+        let is_there = by_gwt && self.handle.make_room_for(data)?;
         let mut writer = self
             .handle
             .writer
@@ -2337,6 +3291,14 @@ impl PtyInputReservation {
                 details: RELEASED_DESCRIPTORS.to_string(),
             })?;
             self.handle.ensure_prompt_input_ready()?;
+            if by_gwt {
+                self.handle.ensure_not_for_a_menu(data)?;
+                if is_there {
+                    mark_attempted();
+                    return Ok(());
+                }
+                self.handle.note_typed(data);
+            }
             mark_attempted();
             PtyHandle::write_with_locked_writer(&mut **writer, data, 0)
         };
@@ -2354,7 +3316,7 @@ impl PtyInputReservation {
             &mut dyn FnMut(&mut dyn FnMut()) -> Result<(), TerminalError>,
         ) -> Result<(), TerminalError>,
     ) -> Result<(), TerminalError> {
-        self.write_input_authorized(data, |commit| {
+        self.write_authorized(data, false, |commit| {
             authorize_and_commit(&mut |mark_attempted| {
                 let state =
                     self.handle
@@ -2366,15 +3328,17 @@ impl PtyInputReservation {
                 let mut state = Some(state);
                 commit(&mut || {
                     let mut state = state.take().expect("one physical write attempt");
-                    if !data.is_empty() {
+                    if !data.is_empty() && !is_terminal_report(data) {
                         state.ordinary_input_revision =
                             state.ordinary_input_revision.saturating_add(1);
+                        state.last_human_key_at = Some(gwt_core::operation_deadline::now());
                     }
                     if chunk_has_prompt_content(data)
                         || data.iter().any(|b| matches!(b, b'\r' | b'\n' | 3 | 21))
                     {
                         state.last_human_input_at = Some(gwt_core::operation_deadline::now());
                     }
+                    self.handle.note_open_menus(&mut state);
                     state.note_user_input(data);
                     drop(state);
                     mark_attempted();
@@ -2821,6 +3785,27 @@ mod tests {
         );
     }
 
+    /// Every terminal of the computer is taken. The words of the system say
+    /// neither that nor what to do about it.
+    #[test]
+    fn a_computer_without_free_terminals_says_what_to_close() {
+        for reason in [
+            r#"failed to openpty: Os { code: 6, kind: Uncategorized, message: "Device not configured" }"#,
+            "failed to openpty: No space left on device (os error 28)",
+        ] {
+            let described = describe_pty_creation_failure(reason);
+            assert!(described.starts_with(reason));
+            assert!(
+                described.contains("close terminals you do not use"),
+                "{described}"
+            );
+            #[cfg(target_os = "linux")]
+            assert!(described.contains("are open"), "{described}");
+        }
+        let other = "write session: No space left on device (os error 28)";
+        assert_eq!(describe_pty_creation_failure(other), other);
+    }
+
     #[test]
     fn failures_unrelated_to_descriptors_are_reported_verbatim() {
         let reason = "No such file or directory (os error 2)";
@@ -3232,6 +4217,33 @@ mod tests {
         let output = read_until_contains(reader, "unread teardown output")
             .expect("teardown must leave output to the existing reader");
         assert!(String::from_utf8_lossy(&output).contains("unread teardown output"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backspace_removes_a_whole_japanese_character() {
+        let _pty_guard = lock_pty_test();
+        let handle = PtyHandle::spawn(SpawnConfig {
+            command: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "IFS= read -r line; printf 'read<%s>' \"$line\"; exec /bin/sleep 60".to_string(),
+            ],
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+            remove_env: Vec::new(),
+            cwd: None,
+        })
+        .expect("spawn failed");
+        let reader = handle.reader().expect("reader");
+        handle
+            .write_input("日本\x7f語\r".as_bytes())
+            .expect("type and correct");
+        let output = read_until_contains(reader, ">").expect("the line that was read");
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.contains("read<日語>"), "{output:?}");
+        handle.kill().expect("kill");
     }
 
     /// Issue #3705 AC-2: `portable-pty` waits up to ~200ms after SIGHUP before
@@ -3722,7 +4734,17 @@ mod tests {
         assert!(handle.ordinary_input_revision().unwrap() > before);
         let human_time = handle.input_state.lock().unwrap().last_human_input_at;
         assert!(human_time.is_some());
+        // An arrow types nothing, but the person waits for what it moves.
+        handle.input_state.lock().unwrap().last_human_key_at = None;
+        handle.write_input(b"\x1b[A").unwrap();
+        assert!(handle.since_human_key().is_some());
+        let moved = handle.input_state.lock().unwrap().last_human_key_at;
+        assert_eq!(
+            handle.input_state.lock().unwrap().last_human_input_at,
+            human_time
+        );
         handle.write_machine_input(b"automated prompt\r").unwrap();
+        assert_eq!(handle.input_state.lock().unwrap().last_human_key_at, moved);
         handle.write_input(b"\x1b[1;1R").unwrap();
         let revision = handle.ordinary_input_revision();
         let reservation = Arc::clone(&handle).reserve_input_transaction().unwrap();
@@ -3849,6 +4871,9 @@ mod tests {
         let current = AtomicBool::new(true);
         for reply in [
             TerminalReply::PrimaryDeviceAttributes,
+            TerminalReply::SecondaryDeviceAttributes,
+            TerminalReply::DeviceStatus,
+            TerminalReply::SynchronizedOutputMode,
             TerminalReply::ForegroundColor,
             TerminalReply::BackgroundColor,
         ] {
@@ -3856,7 +4881,7 @@ mod tests {
         }
         assert_eq!(
             std::mem::take(&mut *bytes.lock().unwrap()),
-            b"\x1b[?1;2c\x1b]10;rgb:e8e8/eaea/eded\x1b\\\x1b]11;rgb:0a0a/0d0d/1212\x1b\\"
+            b"\x1b[?1;2c\x1b[>0;276;0c\x1b[0n\x1b[?2026;2$y\x1b]10;rgb:e8e8/eaea/eded\x1b\\\x1b]11;rgb:0a0a/0d0d/1212\x1b\\"
         );
         handle.write_input(b"human").unwrap();
         let reservation = handle.reserve_input_transaction().unwrap();
@@ -4069,6 +5094,192 @@ mod tests {
     }
 
     #[test]
+    fn terminal_reports_are_told_apart_from_input() {
+        for report in [
+            b"\x1b[I".as_slice(),
+            b"\x1b[O",
+            b"\x1b[<35;10;4M",
+            b"\x1b[<51;10;4M\x1b[<35;11;4M",
+            b"\x1b[?1;2c",
+            b"\x1b[>0;276;0c",
+            b"\x1b[0n",
+            b"\x1b[?2026;2$y",
+        ] {
+            assert!(is_terminal_report(report), "{report:?}");
+        }
+        for input in [
+            b"".as_slice(),
+            b"a",
+            b"\r",
+            b"\x1b",
+            b"\x1b[A",
+            b"\x1bOI",
+            b"\x1b[1;2R",
+            b"\x1b[<0;10;4M",
+            b"\x1b[<0;10;4m",
+            b"\x1b[<32;10;4M",
+            b"\x1b[<64;10;4M",
+            b"\x1b[<67;10;4M",
+            b"\x1b[<35;10;4",
+            b"\x1b[<35;10;4Mx",
+            b"\x1b[200~hi\x1b[201~",
+        ] {
+            assert!(!is_terminal_report(input), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_passing_pointer_reaches_the_program_without_counting_as_input() {
+        use std::io::Read as _;
+
+        let _pty_guard = lock_pty_test();
+        let handle = PtyHandle::spawn(sleep_config("60")).expect("spawn sleeper");
+        handle.write_input(b"draft").unwrap();
+        let seen = handle.ordinary_input_revision();
+        let mut reader = handle.reader().expect("reader");
+        handle.write_input(b"\x1b[<35;10;4M\x1b[O").unwrap();
+        assert_eq!(handle.ordinary_input_revision(), seen);
+        assert!(handle.has_unsent_user_input(), "the draft is still there");
+        // A Unix terminal echoes what reached the program; the Windows console
+        // leaves that to the program, which sleeps. `read_until_contains`
+        // leaves control sequences out, and these are nothing else.
+        let mut echoed = Vec::new();
+        while cfg!(unix) && !echoed.ends_with(b"[O") {
+            let mut byte = [0];
+            reader
+                .read_exact(&mut byte)
+                .expect("the report was written");
+            echoed.push(byte[0]);
+        }
+        assert!(cfg!(windows) || String::from_utf8_lossy(&echoed).contains("[<35;10;4M"));
+
+        handle.write_input(b"\x1b[<0;10;4M").unwrap();
+        assert!(handle.ordinary_input_revision() > seen, "a click counts");
+        handle.kill().unwrap();
+    }
+
+    #[test]
+    fn a_paste_is_unsent_whatever_its_breaks() {
+        let unsent = |chunks: &[&[u8]]| {
+            let mut state = PtyInputState::default();
+            for data in chunks {
+                let mut framing = state.raw_framing;
+                framing.observe(data);
+                state.accept_ordinary(data, true, framing, &Arc::from(*data));
+            }
+            // As the screen shows it after a key that clears the line.
+            state.input_line.is_empty.store(true, Ordering::Release);
+            state.has_unsent_input()
+        };
+        for chunks in [
+            &[b"\x1b[200~a\nb\n\x1b[201~".as_slice()][..],
+            &[b"\x1b[200~a\r", b"b\r\x1b[201~"],
+            &[b"\x1b[20", b"0~a\r", b"\x1b[20", b"1~"],
+        ] {
+            assert!(unsent(chunks), "{chunks:?}");
+            assert!(!unsent(&[chunks, &[b"\r"]].concat()), "{chunks:?} sent");
+            assert!(
+                !unsent(&[chunks, &[b"\x15"]].concat()),
+                "{chunks:?} cleared"
+            );
+        }
+        assert!(!unsent(&[b"\x1b[200~a\x1b[201~\r"]));
+        assert!(!unsent(&[b"\x1b[200~\x1b[201~"]));
+        assert!(!unsent(&[b"\x1b[A"]));
+    }
+
+    #[test]
+    fn a_new_line_in_a_draft_sends_nothing() {
+        for keys in [
+            &[b"a".as_slice(), b"\x1b\r"][..],
+            &[b"a\x1b\r"],
+            &[b"a", b"\\", b"\r"],
+            &[b"a\\\r"],
+            &[b"a", b"\n"],
+        ] {
+            let mut state = PtyInputState::default();
+            for data in keys {
+                state.note_user_input(data);
+            }
+            assert!(state.unsent_user_input, "{keys:?}");
+            state.note_user_input(b"\r");
+            assert!(!state.unsent_user_input, "{keys:?} sent");
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-086: Backspace is the usual way to take a draft away.
+    #[test]
+    fn a_draft_is_gone_once_backspace_took_all_of_it() {
+        let unsent = |keys: &[&str], text_of_gwt: bool, shows_nothing: bool| {
+            let mut state = PtyInputState {
+                text_of_gwt,
+                ..Default::default()
+            };
+            for key in keys {
+                let mut framing = state.raw_framing;
+                framing.observe(key.as_bytes());
+                state.accept_ordinary(key.as_bytes(), true, framing, &Arc::from(key.as_bytes()));
+                if state.input_line.is_watched.load(Ordering::Acquire) {
+                    let is_empty = &state.input_line.is_empty;
+                    is_empty.store(shows_nothing, Ordering::Release);
+                }
+            }
+            state.has_unsent_input()
+        };
+        for (keys, gone) in [
+            (&["a", "b", "\x7f", "\x7f"][..], true),
+            (&["ab\x7f\x7f"], true),
+            (&["直して", "\x7f\x7f\x7f"], true),
+            (&["go on\r", "a", "\x7f"], true),
+            (&["a", "\x7f", "b", "\x7f"], true),
+            // Something is left, or nobody can count it.
+            (&["a", "b", "\x7f"], false),
+            (&["a", "\x7f", "b"], false),
+            (&["a", "\x1b[D", "\x7f"], false),
+            (&["a", "\t", "\x7f", "\x7f"], false),
+            (&["a", "\\", "\r", "\x7f", "\x7f"], false),
+            (&["\x1b[200~a\x1b[201~", "\x7f"], false),
+            (&["\x1b[A", "a", "\x7f"], false),
+            (&["か\u{3099}", "\x7f", "\x7f"], false),
+            (&["❤\u{fe0f}", "\x7f", "\x7f"], false),
+        ] {
+            for text_of_gwt in [false, true] {
+                for shows_nothing in [false, true] {
+                    let is_unsent = unsent(keys, text_of_gwt, shows_nothing);
+                    assert_eq!(is_unsent, !gone, "{keys:?}");
+                }
+            }
+        }
+        // A key that takes all of it: a tool at work can keep it (FR-091).
+        for key in ["\x03", "\x15"] {
+            for keys in [
+                &["ab", key][..],
+                &["a\x1b\rb", key],
+                &["\x1b[200~a\x1b[201~", key],
+                &["ab", key, key],
+            ] {
+                assert!(unsent(keys, false, false), "{keys:?} still shows");
+                assert!(!unsent(keys, false, true), "{keys:?} on the screen");
+            }
+            // Nothing was there, or it was sent after all.
+            for keys in [&[key][..], &["go on\r", key], &["ab", &format!("{key}c\r")]] {
+                assert!(!unsent(keys, false, true), "{keys:?}");
+            }
+            // What is typed once it is gone counts anew.
+            assert!(!unsent(&["ab", key, "c", "\x7f"], false, true), "{key:?}");
+            assert!(!unsent(&["ab", key, "\x1b"], false, true), "{key:?}");
+            assert!(unsent(&["ab", key, "c"], false, true), "{key:?}");
+        }
+        // One more than they typed can take the end of what gwt typed there.
+        // The screen tells.
+        for keys in [&["a", "\x7f", "\x7f"][..], &["\x7f"], &["a\x7f\x7f"]] {
+            assert!(!unsent(keys, false, false), "{keys:?} in an empty line");
+            assert!(unsent(keys, true, false), "{keys:?} behind a text of gwt");
+            assert!(!unsent(keys, true, true), "{keys:?} on the screen");
+        }
+    }
+
+    #[test]
     fn next_unsent_user_input_tracks_compose_submit_and_clear() {
         assert!(
             next_unsent_user_input(false, "ちゃんとbunx/npxで実行されてい".as_bytes()),
@@ -4102,6 +5313,42 @@ mod tests {
             !next_unsent_user_input(false, b"\x1b[1;1R"),
             "cursor-position replies are not composer content"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_can_save_its_history_before_it_is_ended() {
+        let _pty_guard = lock_pty_test();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (ready, saved) = (temp.path().join("ready"), temp.path().join("saved"));
+        let handle = PtyHandle::spawn(SpawnConfig {
+            command: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                // A signal between two commands waits for the next one to end.
+                "trap 'printf history > \"$1\"; exit' HUP; printf ready > \"$0\"; while :; do sleep 1; done"
+                    .to_string(),
+                ready.display().to_string(),
+                saved.display().to_string(),
+            ],
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+            remove_env: Vec::new(),
+            cwd: None,
+        })
+        .expect("spawn failed");
+        for _ in 0..100 {
+            if ready.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        handle.hang_up(Duration::from_secs(20));
+        assert_eq!(std::fs::read_to_string(&saved).expect("saved"), "history");
+        assert!(handle
+            .terminate_and_wait_for_tree(Duration::from_secs(20))
+            .expect("nothing is left"));
     }
 
     #[test]

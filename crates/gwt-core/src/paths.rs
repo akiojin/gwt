@@ -78,6 +78,16 @@ pub fn gwt_sessions_dir() -> PathBuf {
     gwt_home().join("sessions")
 }
 
+/// Return the directory of live seat hosts (`~/.gwt/seats/`).
+pub fn gwt_seats_dir() -> PathBuf {
+    gwt_home().join("seats")
+}
+
+/// Return the directory of the commands gwt offers to agents (`~/.gwt/bin/`).
+pub fn gwt_command_dir() -> PathBuf {
+    gwt_home().join("bin")
+}
+
 /// Return the cache directory (`~/.gwt/cache/`).
 pub fn gwt_cache_dir() -> PathBuf {
     gwt_home().join("cache")
@@ -416,6 +426,13 @@ pub fn gwt_workspace_work_events_intake_state_path(repo_hash: &RepoHash) -> Path
     gwt_project_dir(repo_hash).join("project-state/work-events-intake.json")
 }
 
+/// Work events that recovery moved out of a worktree before releasing it.
+pub fn gwt_recovered_work_events_dir_for_repo_path(repo_path: &Path) -> PathBuf {
+    gwt_project_dir_for_repo_path(repo_path)
+        .join("recovered-work-events")
+        .join("events")
+}
+
 /// Return the intake fingerprint cache path for a repository path.
 pub fn gwt_workspace_work_events_intake_state_path_for_repo_path(repo_path: &Path) -> PathBuf {
     let repo_hash = project_scope_hash(repo_path);
@@ -667,7 +684,7 @@ pub fn gwt_repo_local_discussions_path(repo_root: &Path) -> PathBuf {
 /// scratch, stored branch-independently in the home project dir (the same
 /// placement convention as Board / Work state) and shared by every worktree
 /// of the repository. Durable team-shared outcomes belong to GitHub
-/// (Issue / `gwt-spec` Issue), not to these files.
+/// (Issue / SPEC Issue), not to these files.
 pub fn gwt_work_notes_dir(repo_path: &Path) -> PathBuf {
     gwt_project_dir_for_repo_path(repo_path).join("work-notes")
 }
@@ -694,7 +711,7 @@ pub fn gwt_work_notes_discussions_path_for_hash(repo_hash: &RepoHash) -> PathBuf
         .join("discussions.md")
 }
 
-/// Return the machine-local record of the PM's last `gwt-spec` survey
+/// Return the machine-local record of the PM's last SPEC survey
 /// (`~/.gwt/projects/<repo-hash>/pm/spec-survey.json`).
 ///
 /// Issue #4680: the registration gate has to know whether this PM ran
@@ -853,7 +870,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_temporary_home_allows_missing_descendants() {
-        use crate::test_support::ScopedEnvVar;
+        use crate::test_support::ScopedEnvOverride;
 
         let _guard = env_lock()
             .lock()
@@ -862,8 +879,8 @@ mod tests {
         let canonical_temp = temp.path().canonicalize().unwrap();
         for root in [temp.path(), canonical_temp.as_path()] {
             let home = root.join("uncreated-profile");
-            let _home = ScopedEnvVar::set("HOME", &home);
-            let _userprofile = ScopedEnvVar::set("USERPROFILE", &home);
+            let _home = ScopedEnvOverride::set("HOME", &home);
+            let _userprofile = ScopedEnvOverride::set("USERPROFILE", &home);
             assert_eq!(
                 gwt_home(),
                 home.join(".gwt"),

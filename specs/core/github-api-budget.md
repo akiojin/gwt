@@ -2,7 +2,7 @@
 id: github-api-budget
 title: GitHub API 予算の徹底改善 — ポイントコスト会計・hot path の REST 化・差分取得・単一ゲート収束
 area: core
-version: 4
+version: 12
 revision: 1
 status: current
 depends_on: []
@@ -54,16 +54,21 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 
 ## 機能要件
 
-- **FR-001**: ポイントコスト会計: gwt が発行する全 GraphQL クエリに `rateLimit { cost remaining resetAt nodeCount }` を含め、`SpawnRecord` に `cost` を追加して台帳を「呼び出し回数」から「消費ポイント」へ切り替える。`ThrottlePolicy` の burst / reserve をポイント基準で再定義する。`gh` CLI 経由で cost を得られない経路は FR-002 / FR-004 で段階的に置換する。
+- **FR-001**: ポイントコスト会計: gwt が発行する全 GraphQL クエリに `rateLimit { cost remaining resetAt nodeCount }` を含め、`SpawnRecord` に `cost` を追加して台帳を「呼び出し回数」から「消費ポイント」へ切り替える。`ThrottlePolicy` の burst / reserve をポイント基準で再定義する。`gh` CLI 経由で cost を得られない経路は FR-002 / FR-004 で段階的に置換する。（2026-12-25 補足：予算を数える単位は FR-009 による）
 - **FR-002**: hot path の REST 化: `pr list --state merged`（→ `GET /repos/{o}/{r}/pulls?state=closed&per_page=100`）、`issue list --state all`（→ `GET /repos/{o}/{r}/issues?state=all&since=`）、open PR inventory を REST core 予算へ移す。`classify_gh_args` に REST 経路の選択肢を実装し、`pr` / `issue` / `search` / `project` を無条件 GraphQL に倒す分類を解く。
-- **FR-003**: 差分取得と条件付きリクエスト: ETag / `If-None-Match` を `~/.gwt/github-budget/` 隣に永続化し 304 を無課金として扱う。merged PR は最後に見た merge 以降の差分取得（`since` / cursor 前進）に置き換え、`--limit 999` の全件再取得を廃止する（#3821 の恒久解）。
-- **FR-004**: 全経路を単一ゲートへ収束: `gwt-github` の `HttpIssueClient`（`client/http.rs` の reqwest 直叩き）を `github_budget` に接続する（spawn 前 `suppressed_spawn_detail` 相当 / 成功時 `record_spawn` + cost / 失敗時 `record_block`）。agent pane が撃つ `gh` を hook 経由で少なくとも台帳に計上する（抑止は段階導入）。
+- **FR-003**: 差分取得と条件付きリクエスト: ETag / `If-None-Match` を `~/.gwt/github-budget/` 隣に永続化し 304 を無課金として扱う。merged PR は最後に見た merge 以降の差分取得（`since` / cursor 前進）に置き換え、`--limit 999` の全件再取得を廃止する（#3821 の恒久解）。 控えは `~/.gwt/cache/rest-conditional/` に置き、課題の一覧、起動待ちの課題の一覧、閉じた PR の一覧に使う。失敗は控えで隠さない。
+- **FR-004**: 全経路を単一ゲートへ収束: `gwt-github` の `HttpIssueClient`（`client/http.rs` の reqwest 直叩き）を `github_budget` に接続する（spawn 前 `suppressed_spawn_detail` 相当 / 成功時 `record_spawn` + cost / 失敗時 `record_block`）。agent pane が撃つ `gh` を hook 経由で少なくとも台帳に計上する（抑止は段階導入）。（2026-12-25 補足：単一ゲートの台帳は、FR-010 により gwtd が 1 つ持つ）
 - **FR-005**: N+1 の除去: completion probe を Issue ごとの timeline query から 1 回の bulk query（GraphQL alias 束ね、または merged PR 側 `closingIssuesReferences` の再利用）へ置き換え、候補数に対してクエリ数が線形に増えない契約をテストで固定する。
-- **FR-006**: backoff 解除と復帰の保証: `reset_at` 経過後の最初の tick で scan が自動再開する。backoff 中の `launch_now` は黙殺せず「backoff 中・再開予定時刻」を返す。復帰時に `last_error` をクリアする（#3737）。
-- **FR-007**: 予算の可観測性と可変性: cost / 呼び出し回数 / `sources_last_minute` の内訳を `issue.monitor.status` と GUI に出す。`ThrottlePolicy`（reserve_fraction / burst / probe_max_age）を settings で調整可能にする。Issue cache の full refresh 停滞（`last_full_refresh` / `stale_by_secs`）を status に出す（#4087 AC-1 と整合）。
+- **FR-006**: backoff 解除と復帰の保証: `reset_at` 経過後の最初の tick で scan が自動再開する。backoff 中の `launch_now` は黙殺せず「backoff 中・再開予定時刻」を返す。backoff 中は、積まれた課題の始まらない理由（specs/core/scheduler.md FR-072）にも、上限に達したことと再開予定時刻を出す。画面の「今すぐ始める」にも、上限で始まらないことがあると返す。復帰時に `last_error` をクリアする（#3737）。
+- **FR-007**: 予算の可観測性と可変性: 拒否の間は、この端末の全部のページに、上限に達したことと再開予定時刻を 1 度だけ送り、終わったら終わったことを送る（`hub_state` の `github_limit`）。知らせのための定期の問い合わせは足さない。settings の値を読めないときは既定の値で動き、読めなかったことを `github.budget` と記録に出す。cost / 呼び出し回数 / `sources_last_minute` の内訳を `issue.monitor.status` と GUI に出す。GUI では、gwt の設定の「What gwt uses」に、この端末が直近の1時間に使ったポイントを REST と GraphQL に分けて出し、多く使った順に5つの使い道と残りの合計を開いて見られる。待っている間は、いつまで待つかも出す。値を届けるのは開いているプロジェクトなので、Home だけの時は出さない。`ThrottlePolicy`（reserve_fraction / burst / probe_max_age）を settings で調整可能にする。Issue cache の full refresh 停滞（`last_full_refresh` / `stale_by_secs`）を status に出す（#4087 AC-1 と整合）。
 - **FR-008**: 非本質読みの抑止: `pr.list` / `issue.view` の `refresh:true` にも reserve / backoff を効かせる（明示 override は理由付きで 1 段階のみ、open window 中は不可）。変化ゼロの PM 周回は park する（#3879）。`verify.run` が `GWT_ALLOW_REAL_GH` を child test に継承しない（#3850）。
+- **FR-009**: GitHub の予算は、「認証の主体 × API の種類」ごとに数える。認証の主体は、GitHub App の installation と、オーナーの認証とを別に数える。残りの量の正は、GitHub の応答の値とする。gwt の計算と食い違ったら、応答の値に合わせる。（設計者議論の結論の採用、2026-12-13、裁定30）
+- **FR-010**: 予算の台帳は、gwtd が 1 つだけ持つ。画面、担当のセッション、フックは、それぞれの台帳を持たず、gwtd の台帳を読み書きする。（同上）
+- **FR-011**: GitHub Discussions との同期は、1 つの認証の主体に集約する。（同上）
+- **FR-012**: 利用者の GitHub のサインインが切れたこと（GitHub が受け付けない、または無い）と、gwt が要る権限（`repo`、`workflow`）が足りないことを、gwt がどのみち送った呼び出しの応答だけから知り、この端末に 1 つの記録として残す。このための問い合わせや定期の読み取りは足さない。GitHub App のトークンと、環境変数で渡されたトークンでの応答は、利用者のサインインについて何も言わないので数えない。上限に達した拒否も数えない。全部のページに、変わった時に 1 度だけ送る（`hub_state` の `github_sign_in`）。切れた記録は、利用者のサインインでの呼び出しが 1 つ通れば消える。足りない権限の記録は、読む呼び出しが通っても消えず、最初の設定と同じ確かめ（specs/gui/first-run-setup.md FR-015）でそろっていると分かった時に消える。記録に、トークンとアカウントの名前は置かない。
+- **FR-013**（自分で作った PR）: gwt の操作で PR を作ったら、開いている PR の一覧の写しを1つ捨て、次の見回りで読み直す。写しは定期の見回りで最大600秒使われるので、捨てないと、PR を出した後のレビューが最大10分始まらない。増える読み取りは、PR を1つ作るたびに1回だけとする。
 - **FR-4308-1**: （#4308）snapshot TTL 経過後も updatedAt と head SHA が一致する空 rollup を再利用する。変更と未取得の要求フィールドは再 hydration する。
-- **FR-4308-2**: （#4308）実行中 CI のみ checks_refresh_secs（既定600秒）で再取得する。cache_ttl_secs（既定300秒）とは独立して [pr_inventory] settings で調整する。
+- **FR-4308-2**: （#4308）実行中 CI のみ checks_refresh_secs（既定600秒）で再取得する。cache_ttl_secs（既定300秒）とは独立して [pr_inventory] settings で調整する。呼び出し側が明示して取り直す時（`pr.list` の `refresh:true`）だけは、失敗と読んだ CI も取り直す。失敗した検査のやり直しは、updatedAt も head SHA も変えないため（2026-12-25 追加）。
 - **FR-4308-3**: （#4308）hydration は最大30件/読み、同時最大5件とし、hydrated / skipped_unchanged を応答に含める。
 - **FR-5603-1**: （#5603）Resource reserve の判定は reset_at > now を要求する。GraphQL 向けの応答で core の枯渇を延長しない。期限切れの観測は unknown として fresh な無料 probe の対象にする。復旧のために operator cache ファイルを削除しない。
 - **FR-5603-2**: （#5603）候補の読み込みは既存の scan deadline と request/page 上限の範囲内に収める。有効な cache／条件付き REST 読みを再利用して未変更のネットワーク取得の繰り返しを避けつつ、完全性と起動前の live 確認は保持する。
@@ -75,7 +80,7 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **FR-6877-5**: （#6877）A periodic scan awaiting a corrected review head must reuse head.sha from the existing bounded open-pulls REST cache instead of spawning per-PR headRefOid reads. Explicit scans and actual review dispatch keep fresh head evidence; missing or malformed discovery evidence cannot authorize dispatch. Preserve review ladder, slot admission and dispatch authority checks. Acceptance remains owner AC-2; deployed gh and CPU thresholds are separate measured criteria.
 - **FR-6877-6**: （#6877）While Reviewing has no reviewed SHA or no independent review verdict, skip the GitHub branch-protection/CI/head/mergeability gate readback whose inputs cannot yet be assembled. Some(false) is a completed rejecting verdict, not pending. Once both local fields exist, retain the current fresh gate reads, CI hold, acceptance/head comparison, permission checks and prepared effects. This preserves the existing autonomous_gate_inputs readiness contract without a new cache, TTL, deadline or state schema. Acceptance remains owner AC-2; deployed gh and CPU thresholds remain separate measured criteria.
 - **FR-6877-7**: （#6877）再開可能な linked-PR timeline reader は、各ページを alias 上限まで同じ種別の queued Issue で埋め、深い timeline の継続が 1 回の GraphQL 呼び出しを共有する。継続は first page と同じページを共有しない（失敗した深い履歴が first page を飢えさせないという #6954 の規則を保持）。complete-history の公開、cursor 検証、retry 意味論は変更しない。
-- **FR-6877-8**: （#6877、2026-11-13）Restrict optional open-PR association discovery to open Issues that can enter this terminal: stored local queue members, urgent labels or saved present urgent grants, saved merged settlements that may restore retired membership, and all open candidates while terminal auto-refill is enabled. A global gwt-queued label alone grants no local admission and must not trigger timeline/lifecycle reads. Keep a safe superset before urgent/refill reconciliation; retain existing complete-history publication, unknown/prior hold preservation, periodic freshness, explicit scans, live prelaunch confirmation and all authority checks. This addresses owner AC-2 without changing its measured thresholds. AC-4/5 still require matching six-agent and five-minute/sixty-minute runtime evidence.
+- **FR-6877-8**: （#6877、2026-11-13）Restrict optional open-PR association discovery to open Issues that can enter this terminal: stored local queue members, urgent labels or saved present urgent grants, saved merged settlements that may restore retired membership, and all open candidates while terminal auto-refill is enabled. A global gwt-queued label alone grants no local admission and must not trigger timeline/lifecycle reads. Keep a safe superset before urgent/refill reconciliation; retain existing complete-history publication, unknown/prior hold preservation, periodic freshness, explicit scans, live prelaunch confirmation and all authority checks. This addresses owner AC-2 without changing its measured thresholds. AC-4/5 still require matching six-agent and five-minute/sixty-minute runtime evidence.（v7 で一部を置き換え、2026-12-25：読む対象は、この端末の投入待ちの課題と、所属を戻し得る精算の記録がある課題だけとする。urgent の印と自動補充は投入待ちに課題を入れなくなったので、対象から外れた。後継は specs/gui/issue-kanban-queue-surface.md FR-018 と specs/monitor/urgent-self-improvement-fast-lane.md FR-009）
 
 ## 受け入れ基準
 
@@ -106,6 +111,13 @@ Issue #3891 / #3928 / #3933 / #3963 で「観測と抑制の骨格」は着地�
 - **AC-017**: Issue #5738 AC-1..3. Deterministic expired cursor fixtures must be removed while valid TTL pages, unknown formats, unrelated files and nested directories remain. Existing expired-refresh failure and queue tracking regressions stay green.（補完 2026-12-10：原典 spec コメント 6206262278 164 行、「Issue #5738: Expired REST page cache reclamation」の「Acceptance:」段落。元は ID なし、補完時に付番）
 - **AC-018**: Issue #6746 AC-1 through AC-3. A 201-candidate regression must retain the confirmed queue head through a later timeout and reach AcquireClaim without increasing any deadline. Unconfirmed candidates remain queued.（補完 2026-12-10：原典 spec コメント 6206262278 172 行、「Issue #6746: Bounded completion probes preserve launch progress」の「Acceptance:」段落。元は ID なし、補完時に付番）
 - **AC-019**: Issue #6954 AC-1..AC-4 remain authoritative. Native deterministic regressions cover bounded pages, pagination/retry progress, preserved holds/launch continuation, and ledger distinction. The one-hour machine measurements must be reported with the running binary and observation window; unmeasured or old-binary results do not satisfy AC-1/AC-2.（補完 2026-12-10：原典 spec コメント 6206262278 192 行、「Issue #6954 — Incremental open-PR readback」の「Acceptance:」段落。元は ID なし、補完時に付番）
+- **AC-020**: GitHub App とオーナーの認証の両方で GitHub を呼ぶと、台帳に 2 つの主体の残りが別に出て、片方を使い切っても、もう片方の残りは減らない（検証方法：自動テスト。FR-009）。
+- **AC-021**: 画面とエージェントのフックから同時に GitHub を呼んでも、台帳は 1 つで、両方の消費が載る。残りの量は、最後の GitHub の応答の値と一致する（検証方法：自動テスト。FR-009・FR-010）。
+- **AC-022**: 上限に達している間は、積まれた課題の始まらない理由に上限と再開予定時刻が出て、時刻を過ぎると消える（検証方法：自動テスト。FR-006）。
+- **AC-023**: 上限に達すると、全部のページに知らせと再開予定時刻が 1 度だけ届き、終わると 1 度だけ消える知らせが届く。上限の間の「今すぐ始める」には、始まらないことがあると返る（検証方法：自動テスト。FR-006・FR-007）。
+- **AC-024**: 利用者のサインインでの呼び出しが拒まれると、全部のページに 1 度だけ届き、呼び出しが 1 つ通ると、終わったことが 1 度だけ届く。App のトークンでの拒否と、404、つながらない、上限、足りない権限の名前が gwt の要るものでない拒否では、何も届かない。足りない権限は、確かめでそろうまで残る（検証方法：自動テスト。FR-012）。
+- **AC-026**: 設定の「What gwt uses」に、直近の1時間のポイントが API ごとに出て、使い道は多い順に5つと残りの合計になる。gwt がまだ何も知らせていない時は、行が無い（検証方法：自動テスト。FR-007）。
+- **AC-025**: 一覧の写しが新しくても、gwt の操作で PR を作った後の最初の見回りは GitHub に聞き直し、その PR を見つける。（検証方法：自動テスト、本物の gwt を通す試験 `crates/gwt/tests/rehearsal`。FR-013）
 
 ## 非機能要件
 
@@ -135,3 +147,12 @@ Issue #6877 の契約（原典「Issue #6877: automatic scan retries retain boun
 - v2 r1（2026-12-08、#8149）：機能要件 6 行・受け入れ基準 1 行（計 7 行）の文面を、原典（Issue #4093 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行（AC-001〜AC-012）を原典（Issue #4093 の spec コメント 6206262278、2026-11-13 更新）と照合し、いずれも原典と同文であることを確かめた（差し替えなし）。原典にあって本ファイルに無かった ID なしの箇条 3 件を原文のまま追加した（「振る舞い」へ Issue #4308 節のユーザーストーリー US-4308 と Given／When／Then のシナリオ、「設計」へ Issue #6877 節の冒頭にある ID なしの要件）。子 Issue の節の「Acceptance:」「Non-goals:」の段落は、受け入れ基準の節の方針（各 owner Issue が保持する）に従い収録していない。既存の行は変更なし。
 - v4 r1（2026-12-10、#8149）：段落単位の欠け 11 件を原典（Issue の spec コメント）から補った（オーナー裁定 2026-12-10「原典から補って着地させる。補った箇所が分かる形で」）。対象外に 4 行（「Out of scope:」「Non-goals:」の段落）、受け入れ基準に AC-013〜AC-019 の 7 行（「Acceptance:」の段落。元は ID なし、補完時に付番）。文面は原典のまま、補った行は行末に「補完 2026-12-10」と出所を付けた。既存の行は変更なし。
+- v5 r1（2026-12-25、#8149）：意味変更。裁定30（2026-12-13、設計者議論の結論の採用）の、予算の単位、台帳の置き場、Discussions の同期の主体を FR-009〜FR-011・AC-020・AC-021 として足した。
+- v5 r2（2026-12-25）：FR-003 の条件付きリクエストの控えの置き場と、使う一覧を書いた。
+- v6 r1（2026-12-25、#4308）：意味変更。FR-4308-2 に、明示した取り直しでは失敗と読んだ CI も読み直すことを足した。
+- v7 r1（2026-12-25、#8526）：意味変更。FR-6877-8 の読む対象から、urgent の印と自動補充を外した。
+- v8 r1（2026-12-25）：意味変更。始まらない理由に上限を出すこと（FR-006・AC-022）と、読めない設定の扱い（FR-007）を足した。
+- v9 r1（2026-12-25）：意味変更。上限の知らせを画面へ送る形（FR-006・FR-007・AC-023）を足した。
+- v10 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。利用者のサインインが切れたことを、送った呼び出しの応答から知って画面へ送る形（FR-012・AC-024）を足した。
+- v11 r1（2026-12-26、#7007）：意味変更。gwt が PR を作った時に、開いている PR の一覧の写しを捨てること（FR-013、AC-025）を足した。レビューが始まるまで最大10分待っていたため。
+- v12 r1（2026-12-27、#8149）：意味変更。使ったポイントと使い道を出す画面の場所と形（FR-007、AC-026）を足した。

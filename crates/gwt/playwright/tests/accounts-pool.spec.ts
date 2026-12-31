@@ -47,10 +47,13 @@ if (!home || home === path.join(process.env.HOME, ".codex")) process.exit(2);
 console.log("GWT_FIXTURE_LOGIN_READY");
 readline.createInterface({input: process.stdin}).once("line", line => {
   if (line === "fixture-confirm") fs.writeFileSync(path.join(home, "auth.json"), ${JSON.stringify(authFixture("added"))});
+  if (line === "fixture-same") fs.writeFileSync(path.join(home, "auth.json"), ${JSON.stringify(authFixture("default"))});
   process.exit(0);
 });
 `);
       await writeFixtureNodeCommand(bin, "codex", `#!/bin/sh
+# Deleting an account signs it out: that is no session of the provider.
+if [ "$1" = logout ]; then exit 0; fi
 if [ "$1" = login ]; then
   if [ "$2" = status ]; then exit 1; fi
   exec "$(dirname "$0")/codex-fixture-login"
@@ -94,63 +97,75 @@ exit 1
     }, { timeout: 45_000 }).toHaveLength(1);
     const running = (await fixture.launches())[0];
 
-    await page.locator(".project-bar").getByRole("button", { name: "Environments" }).click();
+    await page.locator('[data-destination="environments"]').click();
     const surface = page.locator(".exec-env");
-    await surface.getByRole("button", { name: "Accounts", exact: true }).click();
-    const defaultAccount = surface.locator('[data-account="codex"]');
-    const addedAccount = surface.locator('[data-account="codex-2"]');
-    const accountOrder = () => surface.locator('[data-account^="codex"]').evaluateAll(rows => rows.map(row => row.getAttribute("data-account")));
-    await expect(defaultAccount).toContainText("First choice");
+    const rows = surface.locator('[data-account^="codex"]');
+    const defaultRow = surface.locator('[data-account="codex"]');
+    const addedRow = surface.locator('[data-account="codex-2"]');
+    const order = () => rows.evaluateAll(items => items.map(item => item.getAttribute("data-account")));
+    await expect(defaultRow).toContainText(/OpenAI ChatGPT.*Codex/);
 
-    await surface.getByRole("button", { name: "Add an account" }).click();
-    const add = page.getByRole("dialog", { name: "Add an account" });
-    const provider = add.getByRole("combobox", { name: "Provider" });
-    await expect(provider.locator('option[value="agy"]')).toBeDisabled();
-    await expect(add.getByRole("list", { name: "Providers that cannot be added" })).toContainText("Antigravity");
+    await surface.getByRole("button", { name: "Add account" }).click();
+    const maker = (tool: string) => surface.locator(`[data-maker="${tool}"]`);
+    await expect(maker("agy")).toBeDisabled();
     if (process.platform === "darwin") {
-      await expect(provider.locator('option[value="gh"]')).toBeEnabled();
-      await provider.selectOption("gh");
-      await expect(add.getByLabel("GitHub login")).toBeVisible();
-      await expect(add.getByLabel("Fine-grained personal access token")).toHaveAttribute("type", "password");
-      await expect(add.getByRole("button", { name: "Save Copilot account" })).toBeVisible();
+      await maker("gh").click();
+      await expect(surface.getByLabel("GitHub login")).toBeVisible();
+      await expect(surface.getByLabel("Fine-grained personal access token")).toHaveAttribute("type", "password");
+      await expect(surface.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+      await surface.getByRole("button", { name: "← Choose another" }).click();
     }
-    await provider.selectOption("codex");
-    await expect(add.getByLabel("Fine-grained personal access token")).toHaveCount(0);
-    await add.getByRole("button", { name: "Open login terminal" }).click();
-    const terminal = page.getByRole("dialog", { name: /^Login terminal/ });
+    await maker("codex").click();
+    await expect(surface.getByLabel("Fine-grained personal access token")).toHaveCount(0);
+    await surface.getByRole("button", { name: "Start sign-in" }).click();
+    const terminal = page.getByRole("dialog", { name: /^Sign in to / });
     const input = terminal.locator(".xterm-helper-textarea");
     await expect(input).toBeFocused();
     await expect.poll(() => loginOutput(page)).toContain("GWT_FIXTURE_LOGIN_READY");
-    await expect(addedAccount).toContainText("Waiting for sign-in");
+    await expect(addedRow).toContainText("Sign-in needed");
     await info.attach("sign-in terminal", { body: await terminal.screenshot(), contentType: "image/png" });
     await input.press("Enter");
     await terminal.getByRole("button", { name: "Done" }).click();
-    await expect(addedAccount).toContainText("Waiting for sign-in");
-    await expect(addedAccount.getByRole("button", { name: "Use Codex 2" })).toBeDisabled();
+    await expect(addedRow).toContainText("Sign-in needed");
 
-    await addedAccount.getByRole("button", { name: "Sign in to Codex 2" }).click();
+    await addedRow.getByRole("button", { name: "Sign in to Codex 2" }).click();
     await expect(input).toBeFocused();
     await expect.poll(() => loginOutput(page)).toContain("GWT_FIXTURE_LOGIN_READY");
     await page.keyboard.type("fixture-confirm");
     await input.press("Enter");
     await expect(terminal.getByRole("status")).toHaveText("Signed in");
     await terminal.getByRole("button", { name: "Done" }).click();
-    await expect(addedAccount).toContainText("Signed in");
+    await expect(addedRow).not.toContainText("Sign-in needed");
 
-    await addedAccount.getByRole("button", { name: "Move Codex 2 up" }).click();
-    await expect.poll(accountOrder).toEqual(["codex-2", "codex"]);
-    await addedAccount.getByRole("button", { name: "Move Codex 2 down" }).click();
-    await expect.poll(accountOrder).toEqual(["codex", "codex-2"]);
-    await addedAccount.getByRole("button", { name: "Use Codex 2" }).click();
-    await expect(addedAccount).toContainText("First choice");
+    // The same account once more shares the limits of the one that is there.
+    await surface.getByRole("button", { name: "Add account" }).click();
+    await maker("codex").click();
+    await surface.getByRole("button", { name: "Start sign-in" }).click();
+    await expect(input).toBeFocused();
+    await expect.poll(() => loginOutput(page)).toContain("GWT_FIXTURE_LOGIN_READY");
+    await page.keyboard.type("fixture-same");
+    await input.press("Enter");
+    const signIn = page.getByRole("dialog", { name: /^Sign in/ });
+    await expect(signIn.getByRole("status")).toHaveText(/^You already have this account: .*Codex.*\. Nothing was added\.$/);
+    await info.attach("the same account again", { body: await signIn.screenshot(), contentType: "image/png" });
+    await signIn.getByRole("button", { name: "Done" }).click();
+    await expect.poll(order).toEqual(["codex", "codex-2"]);
+
+    await addedRow.getByRole("button", { name: "Use Codex 2 earlier" }).click();
+    await expect.poll(order).toEqual(["codex-2", "codex"]);
+    await addedRow.getByRole("button", { name: "Use Codex 2 later" }).click();
+    await expect.poll(order).toEqual(["codex", "codex-2"]);
+    const details = surface.getByRole("button", { name: "Details for Codex 2" });
+    await addedRow.getByRole("button", { name: "Use Codex 2 earlier" }).click();
+    await expect.poll(order).toEqual(["codex-2", "codex"]);
     const active = surface.locator("[data-account-session]").filter({ hasText: "Using Codex 1" });
     await expect(active).toHaveCount(1);
-    await expect(active.getByRole("button", { name: "Resume with the next account" })).toBeEnabled();
+    await expect(active.getByRole("button", { name: "Go on with Codex 2" })).toBeEnabled();
     expect(await fixture.launches()).toEqual([running]);
     expect(() => process.kill(running.pid, 0), "the original native provider remains alive").not.toThrow();
     await info.attach("account priorities", { body: await surface.screenshot(), contentType: "image/png" });
 
-    await active.getByRole("button", { name: "Resume with the next account" }).click();
+    await active.getByRole("button", { name: "Go on with Codex 2" }).click();
     await expect.poll(fixture.launches, { timeout: 45_000 }).toHaveLength(2);
     const [, affected] = await fixture.launches();
     expect(affected.resume_session_id).toBe(running.provider_session_id);
@@ -158,12 +173,12 @@ exit 1
     await expect(addedSession).toHaveCount(1);
     const sessionTitle = await addedSession.getByRole("heading").innerText();
     const windowId = await addedSession.getAttribute("data-account-session");
-    await addedAccount.getByRole("button", { name: "Delete Codex 2" }).click();
+    await details.click();
+    await surface.getByRole("button", { name: "Delete", exact: true }).click();
     const deletion = page.getByRole("dialog", { name: "Delete Codex 2?" });
     await expect(deletion.getByText(sessionTitle, { exact: true })).toBeVisible();
-    await deletion.getByRole("button", { name: "Delete account" }).click();
-    await expect(addedAccount).toHaveCount(0);
-    await expect(defaultAccount).toContainText("First choice");
+    await deletion.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(addedRow).toHaveCount(0);
     await expect.poll(fixture.launches, { timeout: 45_000 }).toHaveLength(3);
     const [unchanged, , resumed] = await fixture.launches();
     expect(unchanged).toEqual(running);

@@ -6,6 +6,7 @@ use std::{
 use crate::launch_runtime::{
     ensure_docker_launch_runtime_ready_for_runtime, install_launch_gwt_bin_env, same_worktree_path,
 };
+use crate::launch_stage::LaunchStage;
 use crate::DockerWizardContext;
 
 pub(crate) const DOCKER_GWTD_BIN_PATH: &str = "/usr/local/bin/gwtd";
@@ -62,7 +63,63 @@ pub struct DockerLaunchPlan {
     pub(crate) user_override_file: PathBuf,
     pub(crate) managed_override_file: PathBuf,
     pub service: String,
+    pub(crate) service_platform: Option<String>,
     pub container_cwd: String,
+}
+
+/// One Compose service of a working folder, for a change that starts no agent.
+pub(crate) struct ComposeTarget {
+    compose_files: Vec<PathBuf>,
+    service: String,
+}
+
+impl ComposeTarget {
+    /// Refuses a service that the folder's Compose files do not name.
+    pub(crate) fn resolve(worktree: &Path, service: &str) -> Result<Self, String> {
+        let files = gwt_docker::detect_docker_files(worktree);
+        let mut compose_files = docker_compose_files_for_launch(worktree, &files)?;
+        if !load_compose_services(&compose_files)?
+            .iter()
+            .any(|known| known.name == service)
+        {
+            return Err("This folder's Compose file has no such service.".to_string());
+        }
+        add_override_files(&mut compose_files, &override_files(worktree));
+        Ok(Self {
+            compose_files,
+            service: service.to_string(),
+        })
+    }
+
+    pub(crate) fn run(&self, action: crate::containers::ContainerAction) -> Result<(), String> {
+        use crate::containers::ContainerAction;
+        let (files, service) = (&self.compose_files, self.service.as_str());
+        match action {
+            ContainerAction::Start => gwt_docker::compose_up_with_files(files, service),
+            ContainerAction::Stop => gwt_docker::compose_stop_with_files(files, service),
+            ContainerAction::Restart => gwt_docker::compose_restart_with_files(files, service),
+            ContainerAction::Recreate => {
+                gwt_docker::compose_up_force_recreate_with_files(files, service)
+            }
+        }
+        .map_err(|error| error.to_string())
+    }
+}
+
+/// The person's own override file and the one gwt writes, in that order.
+fn override_files(worktree: &Path) -> [PathBuf; 2] {
+    [
+        worktree.join("docker-compose.override.yml"),
+        worktree.join(DOCKER_GWT_OVERRIDE_FILE_NAME),
+    ]
+}
+
+fn add_override_files(compose_files: &mut Vec<PathBuf>, overrides: &[PathBuf; 2]) {
+    for file in overrides {
+        if file.exists() && !compose_files.contains(file) {
+            compose_files.push(file.clone());
+        }
+    }
 }
 
 /// Immutable Docker identity resolved for one launch. Every operation that
@@ -135,13 +192,15 @@ pub struct DevContainerLaunchDefaults {
 }
 
 impl DockerLaunchPlan {
-    fn compose_files_for_runtime(&self) -> Vec<PathBuf> {
+    pub(crate) fn compose_files_for_runtime(&self) -> Vec<PathBuf> {
         let mut compose_files = self.compose_files.clone();
-        for override_file in [&self.user_override_file, &self.managed_override_file] {
-            if override_file.exists() && !compose_files.iter().any(|file| file == override_file) {
-                compose_files.push(override_file.clone());
-            }
-        }
+        add_override_files(
+            &mut compose_files,
+            &[
+                self.user_override_file.clone(),
+                self.managed_override_file.clone(),
+            ],
+        );
         compose_files
     }
 }
@@ -149,10 +208,12 @@ impl DockerLaunchPlan {
 pub fn prepare_docker_runtime_for_launch(
     repo_path: &Path,
     config: &mut gwt_agent::LaunchConfig,
+    on_stage: &mut dyn FnMut(LaunchStage),
 ) -> Result<Option<DockerLaunchBinding>, String> {
     if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Docker {
         return Ok(None);
     }
+    on_stage(LaunchStage::DockerCheck);
 
     let worktree = gwt_core::paths::normalize_windows_child_process_path(
         &config
@@ -171,7 +232,7 @@ pub fn prepare_docker_runtime_for_launch(
     } else {
         config.docker_lifecycle_intent
     };
-    ensure_docker_launch_service_ready(&launch, lifecycle_intent)?;
+    ensure_docker_launch_service_ready(&launch, lifecycle_intent, on_stage)?;
     maybe_inject_docker_sandbox_env(&launch, config)?;
     install_launch_gwt_bin_env(&mut config.env_vars, gwt_agent::LaunchRuntimeTarget::Docker)?;
     config
@@ -401,7 +462,7 @@ pub fn register_codex_managed_hook_trust_in_docker(
     execute_docker_trust_registration(binding, &args)
 }
 
-fn resolve_user_home_dir() -> Result<PathBuf, String> {
+pub(crate) fn resolve_user_home_dir() -> Result<PathBuf, String> {
     let home = if cfg!(windows) {
         gwt_core::env::var("USERPROFILE")
     } else {
@@ -518,21 +579,66 @@ pub fn ensure_docker_gwt_binary_setup_for_runtime(
 ) -> Result<bool, String> {
     let home = resolve_user_home_dir()?;
     let bundle = docker_bundle_mounts_for_home(&home);
-    let override_path = &launch.managed_override_file;
+    ensure_docker_linux_bundle(&bundle, |bundle| {
+        let target_arch = gwt_agent::docker_bundle_target_arch(
+            &launch.service,
+            launch.service_platform.as_deref(),
+        )?;
+        let installed = gwt_core::update::UpdateManager::new().install_latest_docker_linux_bundle(
+            &target_arch,
+            &bundle.host_gwt,
+            &bundle.host_gwtd,
+        )?;
+        tracing::info!(version = %installed.version, %target_arch, "installed the Linux gwt bundle for Docker");
+        Ok(())
+    })?;
+    ensure_docker_bundle_override_file_for_runtime(
+        &launch.managed_override_file,
+        &launch.service,
+        &bundle,
+        runtime,
+    )
+}
 
-    if (!bundle.host_gwt.exists() || !bundle.host_gwtd.exists()) && !override_path.exists() {
-        eprintln!(
-            "Note: Linux gwt bundle not found at {} and {}\n\
-             This is required for Docker agent support.\n\
-             You can either:\n\
-             1. Download the Linux release bundle and place the extracted binaries at these paths\n\
-             2. Run 'gwt setup docker' to set up Docker integration automatically",
-            bundle.host_gwt.display(),
-            bundle.host_gwtd.display()
-        );
+/// Make sure the binaries that the container mounts exist. Without them the
+/// agent would start in a container where no hook and no gwtd command works.
+fn ensure_docker_linux_bundle(
+    bundle: &DockerBundleMounts,
+    install: impl FnOnce(&DockerBundleMounts) -> Result<(), String>,
+) -> Result<(), String> {
+    let binaries = [&bundle.host_gwt, &bundle.host_gwtd];
+    let ready = || {
+        binaries.iter().all(|path| {
+            path.metadata()
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+        })
+    };
+    if ready() {
+        return Ok(());
     }
-
-    ensure_docker_bundle_override_file_for_runtime(override_path, &launch.service, &bundle, runtime)
+    for path in binaries {
+        // Docker creates an empty directory for a mount whose source is
+        // missing. It would stand in the way of the binary. A directory with
+        // content is not removed.
+        if path.is_dir() {
+            let _ = std::fs::remove_dir(path);
+        }
+    }
+    let manual = format!(
+        "Download the Linux release bundle and place its binaries at {} and {}",
+        bundle.host_gwt.display(),
+        bundle.host_gwtd.display()
+    );
+    install(bundle).map_err(|error| {
+        format!("Failed to install the Linux gwt bundle for Docker: {error}\n{manual}")
+    })?;
+    if ready() {
+        Ok(())
+    } else {
+        Err(format!(
+            "The Linux gwt bundle for Docker is still missing after its installation\n{manual}"
+        ))
+    }
 }
 
 fn maybe_inject_docker_sandbox_env(
@@ -695,27 +801,64 @@ fn ensure_docker_launch_command_ready(
     }
 }
 
+/// Make the service ready for a shell window.
+///
+/// A new gwt override reaches a running container only by recreating it, and
+/// opening a shell must not stop the work inside. The override is then left
+/// unwritten: its absence is what makes the next agent launch recreate the
+/// container.
+pub(crate) fn ensure_docker_shell_service_ready(
+    launch: &DockerLaunchPlan,
+    runtime: gwt_docker::ContainerRuntimeKind,
+    intent: gwt_agent::DockerLifecycleIntent,
+    on_stage: &mut dyn FnMut(LaunchStage),
+) -> Result<(), String> {
+    let status = gwt_docker::compose_service_status_with_files(
+        &launch.compose_files_for_runtime(),
+        &launch.service,
+    )
+    .map_err(|err| err.to_string())?;
+    if matches!(
+        normalize_docker_launch_action(intent, status),
+        DockerLaunchServiceAction::Start | DockerLaunchServiceAction::Recreate
+    ) {
+        ensure_docker_gwt_binary_setup_for_runtime(launch, runtime)?;
+    }
+    ensure_docker_launch_service_ready(launch, intent, on_stage)
+}
+
 pub fn ensure_docker_launch_service_ready(
     launch: &DockerLaunchPlan,
     intent: gwt_agent::DockerLifecycleIntent,
+    on_stage: &mut dyn FnMut(LaunchStage),
 ) -> Result<(), String> {
     let compose_files = launch.compose_files_for_runtime();
     let status = gwt_docker::compose_service_status_with_files(&compose_files, &launch.service)
         .map_err(|err| err.to_string())?;
+    // An image may take minutes and says nothing about the service yet.
+    let on_line = |_: gwt_docker::CommandOutputStream, line: &str| {
+        if let Some(stage) = LaunchStage::from_compose_line(line) {
+            on_stage(stage);
+        }
+    };
     match normalize_docker_launch_action(intent, status) {
         DockerLaunchServiceAction::Connect => Ok(()),
         DockerLaunchServiceAction::Start => {
-            gwt_docker::compose_up_with_files(&compose_files, &launch.service)
-                .map_err(|err| err.to_string())?;
-            Ok(())
+            gwt_docker::compose_up_with_files_output(&compose_files, &launch.service, on_line)
+                .map_err(|err| err.to_string())
         }
         DockerLaunchServiceAction::Restart => {
+            on_stage(LaunchStage::DockerService);
             gwt_docker::compose_restart_with_files(&compose_files, &launch.service)
                 .map_err(|err| err.to_string())
         }
         DockerLaunchServiceAction::Recreate => {
-            gwt_docker::compose_up_force_recreate_with_files(&compose_files, &launch.service)
-                .map_err(|err| err.to_string())
+            gwt_docker::compose_up_force_recreate_with_files_output(
+                &compose_files,
+                &launch.service,
+                on_line,
+            )
+            .map_err(|err| err.to_string())
         }
     }
 }
@@ -888,12 +1031,14 @@ pub fn resolve_docker_launch_plan(
         })?;
     gwt_agent::validate_docker_runtime_worktree_path(Path::new(&container_cwd))?;
 
+    let [user_override_file, managed_override_file] = override_files(worktree);
     Ok(DockerLaunchPlan {
         compose_files,
         compose_file,
-        user_override_file: worktree.join("docker-compose.override.yml"),
-        managed_override_file: worktree.join(DOCKER_GWT_OVERRIDE_FILE_NAME),
+        user_override_file,
+        managed_override_file,
         service: service.name.clone(),
+        service_platform: service.platform.clone(),
         container_cwd,
     })
 }
@@ -934,7 +1079,11 @@ pub fn docker_devcontainer_defaults(
         return None;
     }
 
-    let config = gwt_docker::DevContainerConfig::load(&path).ok()?;
+    let config = gwt_docker::DevContainerConfig::load(&path)
+        .inspect_err(|error| {
+            tracing::warn!(path = %path.display(), %error, "devcontainer.json is ignored");
+        })
+        .ok()?;
     let mut compose_files = config
         .docker_compose_file
         .as_ref()
@@ -996,6 +1145,44 @@ pub fn mount_source_matches_project_root(source: &str, project_root: &Path) -> b
 #[cfg(test)]
 mod docker_exec_env_tests {
     use super::*;
+
+    /// Without the Linux binaries no hook and no gwtd command works in the
+    /// container, so a launch fetches them instead of only printing a note.
+    #[test]
+    fn a_missing_linux_bundle_is_installed_before_the_launch() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let bundle = super::docker_bundle_mounts_for_home(temp.path());
+        // What Docker leaves behind for a mount whose source is missing.
+        std::fs::create_dir_all(&bundle.host_gwtd).unwrap();
+        let installs = std::cell::Cell::new(0);
+        let install = |content: &'static str| {
+            let installs = &installs;
+            move |bundle: &super::DockerBundleMounts| {
+                installs.set(installs.get() + 1);
+                for path in [&bundle.host_gwt, &bundle.host_gwtd] {
+                    std::fs::write(path, content).map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            }
+        };
+
+        assert!(
+            super::ensure_docker_linux_bundle(&bundle, |_| Err("offline".into()))
+                .unwrap_err()
+                .contains("offline")
+        );
+        assert!(
+            super::ensure_docker_linux_bundle(&bundle, install("")).is_err(),
+            "an empty file is not a binary"
+        );
+        super::ensure_docker_linux_bundle(&bundle, install("elf")).unwrap();
+        super::ensure_docker_linux_bundle(&bundle, install("elf")).unwrap();
+        assert_eq!(
+            installs.get(),
+            2,
+            "an installed bundle is not fetched again"
+        );
+    }
 
     #[test]
     fn managed_override_uses_runtime_specific_host_bridge_contract() {
@@ -1148,6 +1335,7 @@ fi
                 user_override_file: compose_files[2].clone(),
                 managed_override_file: compose_files[3].clone(),
                 service: "agent-service".to_string(),
+                service_platform: None,
                 container_cwd: container_cwd.to_string(),
             },
             compose_files,
@@ -1180,6 +1368,74 @@ fi
             .permissions();
         permissions.set_mode(0o755);
         std::fs::set_permissions(path, permissions).expect("chmod runtime wrapper");
+    }
+
+    /// docker-devcontainer-ui AC-006: a stopped service is started first, and
+    /// nothing runs in it before it runs. A start that fails leaves it at that.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_service_is_started_before_anything_runs_in_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let docker = temp.path().join("docker");
+        std::fs::write(
+            &docker,
+            format!(
+                "#!/bin/sh\n\
+                 cd '{}'\n\
+                 for word; do case \"$word\" in ps|up|exec) break;; esac; done\n\
+                 echo \"$word\" >> calls\n\
+                 case \"$word\" in\n\
+                 ps) state=exited; [ -e running ] && state=running\n\
+                 printf 'agent-service\\t%s\\n' \"$state\";;\n\
+                 up) [ -e broken ] && {{ echo 'pull access denied' >&2; exit 1; }}; : > running;;\n\
+                 exec) [ -e running ];;\n\
+                 esac\n",
+                temp.path().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _docker = gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &docker);
+        let runtime = gwt_docker::detect::ResolvedContainerRuntime::from_probe_output_for_tests(
+            docker.to_str().unwrap(),
+            gwt_core::process_console::SpawnOutput {
+                exit_code: Some(0),
+                stdout: "Docker version 28.3.0, build test\n".into(),
+                stderr: String::new(),
+                stdout_lines: 1,
+                stderr_lines: 0,
+            },
+        )
+        .unwrap();
+        let (plan, _) = phase85_launch_plan(temp.path(), "/workspace");
+        let start = |plan: &DockerLaunchPlan| {
+            ensure_docker_launch_service_ready(
+                plan,
+                gwt_agent::DockerLifecycleIntent::Connect,
+                &mut |_| {},
+            )
+        };
+        let calls = || {
+            let calls = std::fs::read_to_string(temp.path().join("calls")).unwrap();
+            std::fs::remove_file(temp.path().join("calls")).unwrap();
+            calls.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+
+        std::fs::write(temp.path().join("broken"), "").unwrap();
+        let refused = start(&plan).unwrap_err();
+        assert!(refused.contains("pull access denied"), "{refused}");
+        assert_eq!(calls(), ["ps", "up"]);
+
+        std::fs::remove_file(temp.path().join("broken")).unwrap();
+        start(&plan).unwrap();
+        let binding = DockerLaunchBinding::capture(runtime, plan.clone());
+        ensure_docker_launch_command_ready(&binding, "claude").unwrap();
+        assert_eq!(calls(), ["ps", "up", "exec"]);
+
+        // It runs now, so the next launch only connects.
+        start(&plan).unwrap();
+        assert_eq!(calls(), ["ps"]);
     }
 
     #[cfg(unix)]
@@ -1280,6 +1536,54 @@ fi
         assert!(
             !ambient_marker.exists(),
             "agent program probe must not re-resolve ambient GWT_DOCKER_BIN"
+        );
+    }
+
+    /// docker-devcontainer-ui AC-018.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_root_container_gets_the_sandbox_mark_of_claude_code() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let docker = temp.path().join("docker");
+        let uid = temp.path().join("uid");
+        std::fs::write(
+            &docker,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *' exec -T agent-service sh -lc id -u') cat '{}';; *) exit 1;; esac\n",
+                uid.display()
+            ),
+        )
+        .expect("write fake docker");
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake docker");
+        let _docker = gwt_core::test_support::ScopedEnvOverride::set("GWT_DOCKER_BIN", &docker);
+        let (plan, _compose_files) = phase85_launch_plan(temp.path(), "/workspace/sandbox");
+        let marked = |user: &str, skip_permissions: bool| {
+            std::fs::write(&uid, user).expect("write container user");
+            let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+                .working_dir(temp.path().join("project"))
+                .build();
+            config.skip_permissions = skip_permissions;
+            maybe_inject_docker_sandbox_env(&plan, &mut config)?;
+            Ok::<_, String>(
+                docker_compose_exec_env_args(&config.env_vars)
+                    .windows(2)
+                    .any(|pair| pair == ["-e", "IS_SANDBOX=1"]),
+            )
+        };
+
+        assert_eq!(marked("0\n", true), Ok(true), "a root container");
+        assert_eq!(marked("1000\n", true), Ok(false), "a non-root container");
+        assert_eq!(marked("0\n", false), Ok(false), "permissions are asked for");
+        std::fs::remove_file(&docker).expect("remove fake docker");
+        assert!(
+            marked("0\n", true).is_err(),
+            "an unknown user stops the launch"
         );
     }
 

@@ -24,7 +24,8 @@ fn init_writes_tracing_events_as_jsonl_to_gwt_log() {
         retention_days: 0, // disable housekeeping — test has a clean dir
     };
 
-    let handles = init(config).expect("init should succeed");
+    let mut handles = init(config).expect("init should succeed");
+    let mut live = handles.take_ui_rx().expect("live log receiver");
 
     tracing::info!(
         target: "gwt_core::logging::test",
@@ -32,6 +33,7 @@ fn init_writes_tracing_events_as_jsonl_to_gwt_log() {
         "hello from test"
     );
     tracing::warn!(target: "gwt_core::logging::test", "warning sample");
+    tracing::info!(target: "gwt.process.line", "live only");
 
     // SPEC-2809 revised — the Console window only shows actual
     // subprocess stdout/stderr (terminal-like view); gwt-domain
@@ -121,4 +123,26 @@ fn init_writes_tracing_events_as_jsonl_to_gwt_log() {
                 && e.severity == gwt_core::logging::LogLevel::Warn),
         "expected warn event to round-trip via read_log_file with Warn severity"
     );
+
+    // Issue #5016 T-LGRD: the live copy and the file copy of one event carry
+    // the same timestamp, so the Logs window can tell they are one alert.
+    let live: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+    for message in ["hello from test", "warning sample"] {
+        let stamp = |events: &[gwt_core::logging::LogEvent]| {
+            events
+                .iter()
+                .find(|event| event.message == message)
+                .map(|event| event.timestamp)
+        };
+        assert!(stamp(&live).is_some(), "expected a live copy of {message}");
+        assert_eq!(stamp(&live), stamp(&outcome.entries), "{message}");
+    }
+    // An event the file skips never inherits the previous event's time.
+    let unsaved = live
+        .iter()
+        .find(|event| event.message == "live only")
+        .expect("live-only event");
+    assert!(live
+        .iter()
+        .all(|event| event.id == unsaved.id || event.timestamp != unsaved.timestamp));
 }

@@ -33,7 +33,7 @@ async function windows(page: Page): Promise<any[]> {
   after, { timeout: 30_000 }).then(handle => handle.jsonValue());
 }
 
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 test.skip(process.env.GWT_PLAYWRIGHT_UPDATE_DRAIN_GHOST !== "1",
   "requires freshly built checkout gwt and gwtd binaries");
 

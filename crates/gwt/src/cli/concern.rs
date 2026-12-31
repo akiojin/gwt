@@ -3,7 +3,7 @@
 use gwt_core::concern::{
     ConcernFilter, ConcernPatch, ConcernResolution, ConcernStore, MeasurementUpdate, NewConcern,
 };
-use gwt_github::{ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -139,6 +139,6 @@ pub(super) fn run<E: CliEnv>(
 }
 
 fn encode<T: Serialize>(result: gwt_core::Result<T>) -> Result<String, SpecOpsError> {
-    let value = result.map_err(|error| ApiError::Network(error.to_string()))?;
-    serde_json::to_string(&value).map_err(|error| ApiError::Network(error.to_string()).into())
+    let value = result.map_err(|error| SpecOpsError::Operation(error.to_string()))?;
+    serde_json::to_string(&value).map_err(|error| SpecOpsError::Operation(error.to_string()))
 }

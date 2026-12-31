@@ -5,6 +5,7 @@ import json
 import sys
 import unittest
 import subprocess
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
@@ -137,8 +138,34 @@ class ReleaseIssueRefsTests(unittest.TestCase):
         )
         self.assertEqual(["pr", "issue"], [ref.kind for ref in result.refs])
 
+    def test_migrated_sources_are_reference_only_in_the_owning_repository(self):
+        for repo in ("akiojin/gwt", "another/repo"):
+            with self.subTest(repo=repo):
+                runner = FakeRunner({
+                    ("git", "log", "--pretty=%s", "--no-merges", "v1..HEAD"):
+                        "fix: migrated (#4810)\nfix: migrated (#7522)\nfix: migrated (#7524)\nfix: migrated (#7020)\n",
+                    ("git", "log", "--merges", "--pretty=%s", "v1..HEAD"): "",
+                    **{("gh", "api", f"repos/{repo}/issues/{n}"): '{"body":"## Background"}'
+                       for n in (4810, 7522, 7524, 7020)},
+                })
+                result = release_issue_refs.collect_release_issue_refs("v1..HEAD", repo, runner)
+                expected = [4810, 7020, 7522, 7524]
+                self.assertEqual(expected if repo == "akiojin/gwt" else [], result.reference_only_issues)
+                self.assertEqual([] if repo == "akiojin/gwt" else expected, result.delivered_issues)
+
+    def test_migration_reads_only_supersedes_in_front_matter(self):
+        with TemporaryDirectory() as root:
+            area = Path(root) / "core"
+            area.mkdir()
+            (area / "one.md").write_text(
+                "---\nissues: [11]\nsupersedes_issues:\n  - 12\n  - 13\n---\nsupersedes_issues: [14]\n",
+                encoding="utf-8",
+            )
+            (area / "two.md").write_text("---\nsupersedes_issues: [15, 16]\n---\n", encoding="utf-8")
+            self.assertEqual({12, 13, 15, 16}, release_issue_refs.migrated_spec_issues(Path(root)))
+
     def test_gwt_spec_direct_issue_moved_to_reference_only(self) -> None:
-        """Direct issue ref with gwt-spec label moves to reference_only."""
+        """Direct issue ref with a SPEC header moves to reference_only."""
         runner = FakeRunner(
             {
                 (
@@ -150,7 +177,7 @@ class ReleaseIssueRefsTests(unittest.TestCase):
                 ): "feat(spec): adopt artifact-first issue workflow (#1700)\n",
                 ("git", "log", "--merges", "--pretty=%s", "v8.14.0..HEAD"): "",
                 ("gh", "api", "repos/akiojin/gwt/issues/1700"): json.dumps(
-                    {"labels": [{"name": "gwt-spec"}, {"name": "enhancement"}]}
+                    {"body": "<!-- gwt-spec id=1700 version=1 -->","labels": [{"name": "enhancement"}]}
                 ),
             }
         )
@@ -164,13 +191,13 @@ class ReleaseIssueRefsTests(unittest.TestCase):
         self.assertEqual([], result.delivered_issues)
         self.assertEqual([1700], result.reference_only_issues)
         self.assertIn(
-            "gwt-spec issues moved to reference-only: #1700. "
-            "gwt-spec issues are settled per phase, never by a release.",
+            "SPEC issues moved to reference-only: #1700. "
+            "SPEC issues are settled per phase, never by a release.",
             result.warnings,
         )
 
     def test_gwt_spec_issue_via_pr_closing_moved_to_reference_only(self) -> None:
-        """PR body `Closes #N` where N has gwt-spec label moves N to reference_only."""
+        """PR body `Closes #N` where N has a SPEC header moves N to reference_only."""
         pr_body = dedent(
             """\
             ## Closing Issues
@@ -205,7 +232,7 @@ class ReleaseIssueRefsTests(unittest.TestCase):
                     "body",
                 ): json.dumps({"body": pr_body}),
                 ("gh", "api", "repos/akiojin/gwt/issues/1700"): json.dumps(
-                    {"labels": [{"name": "gwt-spec"}]}
+                    {"body":"<!-- GWT_SPEC_ID:#1700 -->"}
                 ),
             }
         )
@@ -219,13 +246,13 @@ class ReleaseIssueRefsTests(unittest.TestCase):
         self.assertEqual([], result.delivered_issues)
         self.assertEqual([1700], result.reference_only_issues)
         self.assertIn(
-            "gwt-spec issues moved to reference-only: #1700. "
-            "gwt-spec issues are settled per phase, never by a release.",
+            "SPEC issues moved to reference-only: #1700. "
+            "SPEC issues are settled per phase, never by a release.",
             result.warnings,
         )
 
     def test_non_gwt_spec_issue_stays_delivered(self) -> None:
-        """Non-gwt-spec issue stays in delivered."""
+        """Plain issue stays in delivered."""
         runner = FakeRunner(
             {
                 (
@@ -251,12 +278,100 @@ class ReleaseIssueRefsTests(unittest.TestCase):
         self.assertEqual([1589], result.delivered_issues)
         self.assertEqual([], result.reference_only_issues)
         gwt_spec_warnings = [
-            w for w in result.warnings if "gwt-spec" in w
+            w for w in result.warnings if "SPEC issues" in w
         ]
         self.assertEqual([], gwt_spec_warnings)
 
 
 GITHUB_CLOSING_RE = release_issue_refs.CLOSING_REFERENCE_RE
+
+
+class ReleaseReadsTests(unittest.TestCase):
+    """A release range is far longer than what may be asked one by one."""
+
+    REPO = "example/repo"
+
+    class GitHub:
+        def __init__(self, pulls, issues=()):
+            self.pulls = pulls
+            self.issues = set(issues)
+            self.fail = {}
+            self.asked = []
+
+        def __call__(self, args):
+            args = list(args)
+            if args[0] == "git":
+                return "" if "--no-merges" in args else "".join(
+                    f"Merge pull request #{number} from x\n" for number in self.pulls)
+            self.asked.append(args)
+            target = args[2] if args[1] == "api" else args[3]
+            times = self.fail.get(target, 0)
+            if times:
+                self.fail[target] = times - 1
+                raise subprocess.CalledProcessError(1, args, stderr="HTTP 502")
+            if args[1] == "pr":
+                return json.dumps({"body": self.pulls[int(target)]})
+            url = urlsplit(target)
+            path = url.path.removeprefix("repos/example/repo/")
+            if path == "pulls":
+                return self.page(url, [{"number": n, "body": b, "merged_at": "t"} for n, b in self.pulls.items()])
+            if path == "issues":
+                return self.page(url, [self.item(n) for n in {*self.pulls, *self.issues}])
+            return json.dumps(self.item(int(path.removeprefix("issues/"))))
+
+        def item(self, number):
+            return {"number": number, "body": "", **({"pull_request": {"url": "x"}} if number in self.pulls else {})}
+
+        @staticmethod
+        def page(url, items):
+            items.sort(key=lambda item: -item["number"])
+            page = int(parse_qs(url.query)["page"][0])
+            return json.dumps(items[(page - 1) * 100:page * 100])
+
+    def setUp(self):
+        waits = patch.object(release_issue_refs.time, "sleep")
+        self.sleep = waits.start()
+        self.addCleanup(waits.stop)
+
+    def collect(self, github, **options):
+        return release_issue_refs.collect_release_issue_refs("v1..HEAD", self.REPO, github, **options)
+
+    def test_a_long_range_is_read_from_the_lists(self):
+        # 950 pull requests, each for its own Issue, and one very old Issue.
+        pulls = {number: f"Fixes #{number + 1000}" for number in range(1001, 1951)}
+        pulls[1001] = "Fixes #7"
+        github = self.GitHub(pulls, [*(number + 1000 for number in pulls), 7])
+        report = self.collect(github)
+        self.assertEqual(sorted([7, *range(2002, 2951)]), report.delivered_issues)
+        self.assertLess(len(github.asked), 40)
+
+    def test_one_failure_is_tried_again_and_a_lasting_one_is_named(self):
+        pulls = {number: f"Fixes #{number + 100}" for number in (11, 12, 13)}
+        github = self.GitHub(pulls, [111, 112, 113])
+        github.fail = {"repos/example/repo/issues/11": 1, "repos/example/repo/issues/12": 9,
+                       "repos/example/repo/issues/113": 9}
+        report = self.collect(github, skip_unread=True)
+        self.assertEqual(([111], [12, 113]), (report.delivered_issues, report.unread))
+        body = release_issue_refs.render_release_pr_body(report, "v2", "minor")
+        self.assertIn("## Not read", body)
+        self.assertIn("- #12\n- #113\n", body)
+
+    def test_nothing_is_announced_on_half_the_facts(self):
+        github = self.GitHub({11: "Fixes #111"}, [111])
+        github.fail = {"repos/example/repo/issues/11": 9}
+        with self.assertRaisesRegex(RuntimeError, "#11"):
+            self.collect(github)
+
+    def test_asking_ends_when_github_is_away(self):
+        github = self.GitHub({number: "" for number in range(1, 16)})
+        github.fail = {f"repos/example/repo/issues/{number}": 9 for number in range(1, 16)}
+        report = self.collect(github, skip_unread=True)
+        self.assertEqual(list(range(1, 16)), report.unread)
+        self.assertEqual(9, len(github.asked))
+
+    def test_the_text_is_ready_before_anything_is_pushed(self):
+        workflow = MODULE_PATH.parents[1].joinpath(".github/workflows/prepare-release.yml").read_text()
+        self.assertLess(workflow.index("--format pr-body"), workflow.index("git push"))
 
 
 class ClosingKeywordNeutralizationTests(unittest.TestCase):
@@ -519,7 +634,7 @@ class FeedbackReleaseNotificationTests(unittest.TestCase):
     def test_external_pr_requires_trusted_exact_leading_owner_settlement(self):
         api = FeedbackApiRunner()
         api.pr_author = "external-contributor"
-        api.issues[20]["labels"] = [{"name": "gwt-spec"}]
+        api.issues[20]["body"] = "<!-- gwt-spec id=20 version=1 -->\n" + api.issues[20]["body"]
         marker = f"<!-- gwt-merged-issue-settlement v1 pr=100 sha={api.merge_sha} -->"
         api.comments[20] = [api.comment(1, "external-contributor", marker)]
         self.notify(api)
@@ -599,7 +714,7 @@ None
                        parsed.delivered_issues, parsed.reference_only_issues)]
         report.delivered_issues = []
         report.reference_only_issues = parsed.reference_only_issues
-        api.issues[4810] = api.issue(4810, "akiojin", "<!-- gwt-feedback-source:10 -->", ["gwt-spec"])
+        api.issues[4810] = api.issue(4810, "akiojin", "<!-- gwt-spec id=4810 version=1 -->\n<!-- gwt-feedback-source:10 -->", [])
         api.comments[4810] = []
         for number in (5883, 5900):
             api.issues[number] = {"number": number, "pull_request": {"url": f"https://api.github.com/repos/akiojin/gwt/pulls/{number}"}}

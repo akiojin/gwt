@@ -5,10 +5,12 @@
 
 pub mod backup;
 pub mod executor;
+pub mod journal;
 pub mod rollback;
 pub mod types;
 pub mod validator;
 
+pub use journal::Leftover;
 pub use types::{
     MigrationError, MigrationOptions, MigrationOutcome, MigrationPhase, MigrationPlan,
     RecoveryState, WorktreeMigration,

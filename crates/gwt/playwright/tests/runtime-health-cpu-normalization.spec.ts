@@ -85,7 +85,7 @@ test.describe("Runtime health CPU normalization", () => {
   }) => {
     const cell = page.locator("#op-strip-runtime-health");
     await expect(page.locator("#op-strip-runtime-health-value")).toHaveText(
-      "High 100% 5.0G",
+      "High · CPU 100% · Memory 5.0 GiB",
     );
     // The raw total must not survive anywhere in the compact cell.
     await expect(cell).not.toContainText("501");

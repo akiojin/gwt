@@ -6,7 +6,7 @@
 
 use std::{path::Path, sync::Mutex};
 
-use notify::{Event, EventHandler, EventKind, RecursiveMode, Watcher, WatcherKind};
+use notify::{event::Flag, Event, EventHandler, EventKind, RecursiveMode, Watcher, WatcherKind};
 
 use super::{start_watcher_with, WatcherConfig, WatcherGuard, WatcherHandle};
 
@@ -16,7 +16,17 @@ pub fn start_fixture_watcher(
     cfg: WatcherConfig,
 ) -> crate::error::Result<WatcherHandle> {
     start_watcher_with::<FixtureWatcher>(root, cfg, |debouncer| WatcherGuard::Fixture {
-        _debouncer: debouncer,
+        _debouncer: Box::new(debouncer),
+    })
+}
+
+/// Like [`start_fixture_watcher`], but the OS then reports dropped events.
+pub fn start_rescan_fixture_watcher(
+    root: &Path,
+    cfg: WatcherConfig,
+) -> crate::error::Result<WatcherHandle> {
+    start_watcher_with::<RescanFixtureWatcher>(root, cfg, |debouncer| WatcherGuard::Fixture {
+        _debouncer: Box::new(debouncer),
     })
 }
 
@@ -51,6 +61,29 @@ impl Watcher for FixtureWatcher {
 
     fn unwatch(&mut self, _path: &Path) -> notify::Result<()> {
         Ok(())
+    }
+
+    fn kind() -> WatcherKind {
+        WatcherKind::NullWatcher
+    }
+}
+
+struct RescanFixtureWatcher(FixtureWatcher);
+
+impl Watcher for RescanFixtureWatcher {
+    fn new<F: EventHandler>(handler: F, config: notify::Config) -> notify::Result<Self> {
+        FixtureWatcher::new(handler, config).map(Self)
+    }
+
+    fn watch(&mut self, root: &Path, mode: RecursiveMode) -> notify::Result<()> {
+        self.0.watch(root, mode)?;
+        let rescan = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        self.0.handler.get_mut().unwrap().handle_event(Ok(rescan));
+        Ok(())
+    }
+
+    fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+        self.0.unwatch(path)
     }
 
     fn kind() -> WatcherKind {

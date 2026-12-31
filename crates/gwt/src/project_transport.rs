@@ -7,10 +7,11 @@ use crate::agent_capability::{
     AgentSessionPrincipal, AGENT_PM_SEND_ACCEPTANCE_DEADLINE,
 };
 use crate::{
-    AgentBuildAbortTerminalizationRequest, AgentWorkMaterializationProbeRequest,
-    AgentWorkTerminalizationRequest, AgentWorkspaceCloseProofRepairRequest,
-    AgentWorkspaceReopenRequest, AgentWorkspaceUpdateError, AgentWorkspaceUpdateErrorCode,
-    AgentWorkspaceUpdateRequest, BackendEvent, FrontendEvent, RuntimeHookEvent,
+    mobile_screen::ForPhone, AgentBuildAbortTerminalizationRequest,
+    AgentWorkMaterializationProbeRequest, AgentWorkTerminalizationRequest,
+    AgentWorkspaceCloseProofRepairRequest, AgentWorkspaceReopenRequest, AgentWorkspaceUpdateError,
+    AgentWorkspaceUpdateErrorCode, AgentWorkspaceUpdateRequest, BackendEvent, FrontendEvent,
+    RuntimeHookEvent,
 };
 use axum::{
     extract::{
@@ -30,7 +31,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -63,6 +64,8 @@ pub enum DispatchTarget {
 #[derive(Debug, Clone)]
 pub enum KnowledgeWireMetadata {
     SemanticRetry(crate::KnowledgeSemanticRetry),
+    /// The search completed without its semantic rows and no retry helps.
+    SemanticUnavailable,
     NonSemanticError,
 }
 
@@ -86,6 +89,10 @@ pub struct OutboundEvent {
     /// serialized at). Never serialized; the client queue uses it to skip
     /// streamed chunks that a queued snapshot already contains.
     pub terminal_stream_seq: Option<u64>,
+    /// The Project whose pane a terminal event sent to one client shows. Set
+    /// by the runtime that owns the pane; never serialized or inferred from
+    /// the client. A mobile client accepts no terminal event without it.
+    pub terminal_project: Option<gwt_core::repo_hash::ProjectKey>,
     /// Error provenance only; never serialized or inferred from dispatch targets.
     pub error_origin: Option<crate::error_report::ErrorOrigin>,
     /// First cache response timing across the GUI dispatch queue; never serialized.
@@ -99,6 +106,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -127,9 +135,15 @@ impl OutboundEvent {
                     | BackendEvent::SystemSettings { .. }
                     | BackendEvent::SystemSettingsUpdated { .. }
                     | BackendEvent::SystemSettingsError { .. }
+                    | BackendEvent::MachineSettings { .. }
+                    | BackendEvent::ProjectsFolderLook { .. }
+                    | BackendEvent::BypassNotice { .. }
+                    | BackendEvent::SetupChecks { .. }
+                    | BackendEvent::FirstRunSetupError { .. }
                     | BackendEvent::AutostartStatus { .. }
                     | BackendEvent::AutostartError { .. }
                     | BackendEvent::SupportedAgentList { .. }
+                    | BackendEvent::AgentVersions { .. }
                     | BackendEvent::SupportedAgentMaintenance { .. }
                     | BackendEvent::UpdateState(_)
                     | BackendEvent::UpdateCheckResult { .. }
@@ -147,6 +161,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -154,12 +169,12 @@ impl OutboundEvent {
 
     /// Host update notifications share the toast wire shape, but never carry
     /// an Issue owner. Keep this exception separate from project broadcasts:
-    /// allowing IssueMonitorToast in broadcast would also admit project toasts.
+    /// allowing SchedulerToast in broadcast would also admit project toasts.
     /// Callers supply only host update text; the constructor fixes the owner to None.
     pub fn global_update_notice(level: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             target: DispatchTarget::All,
-            event: BackendEvent::IssueMonitorToast {
+            event: BackendEvent::SchedulerToast {
                 host_notice: true,
                 notification_transition: None,
                 notification_transition_id: None,
@@ -169,6 +184,7 @@ impl OutboundEvent {
             },
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: Some(crate::error_report::ErrorOrigin::Host),
             knowledge_load_timing: None,
         }
@@ -187,6 +203,7 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -197,6 +214,30 @@ impl OutboundEvent {
         event: BackendEvent,
         semantic_retry: Option<crate::KnowledgeSemanticRetry>,
     ) -> Self {
+        Self::reply_with_knowledge_search(
+            client_id,
+            event,
+            semantic_retry.map(KnowledgeWireMetadata::SemanticRetry),
+        )
+    }
+
+    /// A search completion that says its semantic rows are missing for good.
+    pub fn reply_with_knowledge_semantic_unavailable(
+        client_id: impl Into<String>,
+        event: BackendEvent,
+    ) -> Self {
+        Self::reply_with_knowledge_search(
+            client_id,
+            event,
+            Some(KnowledgeWireMetadata::SemanticUnavailable),
+        )
+    }
+
+    fn reply_with_knowledge_search(
+        client_id: impl Into<String>,
+        event: BackendEvent,
+        knowledge_wire_metadata: Option<KnowledgeWireMetadata>,
+    ) -> Self {
         assert!(
             matches!(event, BackendEvent::KnowledgeSearchResults { .. }),
             "knowledge semantic retry metadata requires KnowledgeSearchResults"
@@ -204,8 +245,9 @@ impl OutboundEvent {
         Self {
             target: DispatchTarget::Client(client_id.into()),
             event,
-            knowledge_wire_metadata: semantic_retry.map(KnowledgeWireMetadata::SemanticRetry),
+            knowledge_wire_metadata,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -231,9 +273,16 @@ impl OutboundEvent {
             event,
             knowledge_wire_metadata: Some(KnowledgeWireMetadata::NonSemanticError),
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
+    }
+
+    /// Name the Project that owns the pane of a terminal event.
+    pub fn with_terminal_project(mut self, project: gwt_core::repo_hash::ProjectKey) -> Self {
+        self.terminal_project = Some(project);
+        self
     }
 
     /// Attach the pane stream position of a `terminal_output` /
@@ -276,12 +325,24 @@ impl TransportState {
     pub fn send_mobile_input(&self, request: Arc<crate::mobile_connection::MobileInputRequest>) {
         self.send(TransportEvent::MobileInput(request));
     }
+
+    /// Host-only: ask the runtime to project one mobile client's Project.
+    pub fn send_mobile_resync(&self, request: crate::mobile_transport::MobileResync) {
+        self.send(TransportEvent::MobileResync(request));
+    }
+
+    /// Host-only: a mobile session reads or asks something of its Project.
+    pub fn send_mobile_project(&self, request: crate::mobile_project::MobileProjectRequest) {
+        self.send(TransportEvent::MobileProject(request));
+    }
 }
 pub enum TransportEvent {
     BrowserDisconnected {
         client_id: String,
     },
     MobileInput(Arc<crate::mobile_connection::MobileInputRequest>),
+    MobileResync(crate::mobile_transport::MobileResync),
+    MobileProject(crate::mobile_project::MobileProjectRequest),
     FreshExecutionReadyResend {
         grant: AgentCapabilityGrant,
         request: crate::AgentExecutionContinuationRequest,
@@ -328,6 +389,9 @@ pub enum TransportEvent {
 const LOSSY_HIGH_WATER: usize = 256;
 const DRAIN_LOW_WATER: usize = 32;
 const LOSSLESS_HARD_CAP: usize = 8192;
+/// What a waiting `pane.name` hears when the capability of its call is not, or
+/// not yet, the current one.
+pub const AGENT_CAPABILITY_REFUSAL: &str = "Agent capability is missing, stale, or unavailable";
 pub const AGENT_STALE_BINDING_CLOSE: ClientCloseFrame = ClientCloseFrame {
     code: 1008,
     reason: "execution binding is no longer current",
@@ -536,8 +600,8 @@ fn defers_serialization(event: &BackendEvent) -> bool {
         BackendEvent::ActiveWorkProjectionPatch { .. }
             | BackendEvent::BoardEntries { .. }
             | BackendEvent::TerminalSnapshot { .. }
-            | BackendEvent::IssueMonitorInbox { .. }
-            | BackendEvent::IssueMonitorStatus { .. }
+            | BackendEvent::SchedulerInbox { .. }
+            | BackendEvent::SchedulerStatus { .. }
     )
 }
 
@@ -578,12 +642,21 @@ fn prepare_outbound_with_payload(
         crate::BackendEvent::TerminalSnapshot { id, .. } => {
             (Some(id.clone()), None, Some(id.clone()))
         }
+        // SPEC #5016 AC-14: a window's process status is state. Each window
+        // keeps only its latest status, which a flood can no longer drop.
+        crate::BackendEvent::TerminalStatus { id, .. }
+        | crate::BackendEvent::WindowState { window_id: id, .. } => (Some(id.clone()), None, None),
+        // SPEC #5016 AC-14: a maintenance result ends the request; each agent
+        // keeps only its latest progress or result.
+        crate::BackendEvent::SupportedAgentMaintenance { agent_id, .. } => {
+            (Some(agent_id.clone()), None, None)
+        }
         crate::BackendEvent::AttachmentProgress { operation_id, .. } => {
             (Some(operation_id.clone()), None, None)
         }
         // Issue #5561: an inbox replaces the previous one and carries every
         // Issue body, so a client that is not draining keeps only the newest.
-        crate::BackendEvent::IssueMonitorInbox { .. } => {
+        crate::BackendEvent::SchedulerInbox { .. } => {
             (Some("issue_monitor_inbox".to_string()), None, None)
         }
         _ => (None, None, None),
@@ -603,13 +676,15 @@ fn prepare_outbound_with_payload(
 fn terminal_source_project(
     outbound: &OutboundEvent,
 ) -> Option<Arc<gwt_core::repo_hash::ProjectKey>> {
-    match (&outbound.target, &outbound.event) {
-        (
-            DispatchTarget::Project(project),
-            BackendEvent::TerminalOutput { .. }
-            | BackendEvent::TerminalSnapshot { .. }
-            | BackendEvent::TerminalPreview { .. },
-        ) => Some(Arc::new(project.clone())),
+    let project = match &outbound.target {
+        DispatchTarget::Project(project) => Some(project),
+        DispatchTarget::Client(_) => outbound.terminal_project.as_ref(),
+        _ => None,
+    };
+    match &outbound.event {
+        BackendEvent::TerminalOutput { .. }
+        | BackendEvent::TerminalSnapshot { .. }
+        | BackendEvent::TerminalPreview { .. } => project.cloned().map(Arc::new),
         _ => None,
     }
 }
@@ -644,6 +719,18 @@ pub fn prepare_outbound_event(outbound: &OutboundEvent) -> PreparedOutbound {
             object.insert(
                 "semantic_retry".to_string(),
                 serde_json::to_value(semantic_retry).expect("knowledge semantic retry value"),
+            );
+        }
+        KnowledgeWireMetadata::SemanticUnavailable => {
+            if !matches!(
+                outbound.event,
+                crate::BackendEvent::KnowledgeSearchResults { .. }
+            ) {
+                return prepared;
+            }
+            object.insert(
+                "semantic_unavailable".to_string(),
+                serde_json::Value::Bool(true),
             );
         }
         KnowledgeWireMetadata::NonSemanticError => {
@@ -729,6 +816,8 @@ pub enum DrainStep<Payload = String> {
     Message {
         payload: Payload,
         kind: &'static str,
+        /// What the message replaces an older one of, when it replaces any.
+        target: Option<String>,
         /// Host-supplied Project of a Project-targeted terminal event. Consumers
         /// still check the payload and current client authorization.
         source_project: Option<Arc<gwt_core::repo_hash::ProjectKey>>,
@@ -746,11 +835,13 @@ impl DrainStep<Arc<str>> {
             Self::Message {
                 payload,
                 kind,
+                target,
                 source_project,
                 repair_panes,
             } => DrainStep::Message {
                 payload: payload.to_string(),
                 kind,
+                target,
                 source_project,
                 repair_panes,
             },
@@ -771,6 +862,7 @@ pub struct ClientQueue {
     input_close_requested: std::sync::atomic::AtomicBool,
     native_input_permits:
         Mutex<Vec<std::sync::Weak<crate::mobile_input_permit::NativeInputPermit>>>,
+    sent: crate::perf::developer::SentLedger,
 }
 
 impl Default for ClientQueue {
@@ -781,6 +873,7 @@ impl Default for ClientQueue {
             input_liveness: std::sync::RwLock::new(true),
             input_close_requested: std::sync::atomic::AtomicBool::new(false),
             native_input_permits: Mutex::default(),
+            sent: Default::default(),
         }
     }
 }
@@ -815,6 +908,7 @@ impl ClientQueue {
         };
         match effective_class {
             QueueClass::IdempotentLatest => {
+                Self::order_projection_family(&mut state, message.kind);
                 if let Some(entry) = state
                     .entries
                     .iter_mut()
@@ -829,6 +923,7 @@ impl ClientQueue {
             QueueClass::SnapshotLatest => {
                 Self::heal_torn_pane(&mut state, message);
                 Self::record_snapshot_position(&mut state, message);
+                Self::requeue_latest_state(&mut state, message);
                 if let Some(entry) = state.entries.iter_mut().find(|entry| {
                     entry.kind == message.kind && entry.coalesce_key == message.coalesce_key
                 }) {
@@ -854,6 +949,9 @@ impl ClientQueue {
                         // screen the client will never have.
                         state.torn_panes.insert(pane.clone());
                     }
+                    if message.kind == "log_entry_appended" {
+                        Self::queue_log_stream_gap(&mut state);
+                    }
                     return false;
                 }
                 state.entries.push_back(Self::queued(message));
@@ -872,6 +970,22 @@ impl ClientQueue {
         false
     }
 
+    /// Issue #5016 AC-14: the dropped append leaves a hole in the live Logs
+    /// slice that the receiver cannot see. Queue one gap notice behind the
+    /// appends that survived so the client re-reads that slice; a notice that
+    /// is still pending already covers every later drop.
+    fn queue_log_stream_gap(state: &mut ClientQueueState) {
+        if state
+            .entries
+            .iter()
+            .any(|entry| entry.kind == "log_stream_gap")
+        {
+            return;
+        }
+        let gap = prepare_outbound(&crate::BackendEvent::LogStreamGap {});
+        state.entries.push_back(Self::queued(&gap));
+    }
+
     fn queued(message: &PreparedOutbound) -> QueuedOutbound {
         QueuedOutbound {
             payload: message.payload.clone(),
@@ -886,6 +1000,39 @@ impl ClientQueue {
     /// Issue #4095: a streamed chunk whose pane stream position is at or
     /// below a snapshot this queue already holds is reproduced by that
     /// snapshot; delivering it afterwards would re-apply its cursor moves.
+    /// SPEC #5016 AC-14: the full Active Work projection and its patch carry
+    /// one slice, so in-place coalescing by kind alone could deliver an older
+    /// one after a newer one. A full projection supersedes every queued
+    /// patch. A patch never stays ahead of a queued full projection: it
+    /// leaves its old position and re-enters behind it.
+    fn order_projection_family(state: &mut ClientQueueState, kind: &str) {
+        const FULL: &str = "active_work_projection";
+        const PATCH: &str = "active_work_projection_patch";
+        match kind {
+            FULL => state.entries.retain(|entry| entry.kind != PATCH),
+            PATCH if state.entries.iter().any(|entry| entry.kind == FULL) => {
+                state.entries.retain(|entry| entry.kind != PATCH);
+            }
+            _ => {}
+        }
+    }
+
+    /// SPEC #5016 AC-14: workspace snapshots also carry runtime status, and
+    /// the frontend applies statuses and snapshots in arrival order. A newer
+    /// window status therefore re-enters behind everything queued before it
+    /// instead of jumping ahead into its predecessor's position. A maintenance
+    /// update likewise stays behind a catalog that would clear it as pending.
+    fn requeue_latest_state(state: &mut ClientQueueState, message: &PreparedOutbound) {
+        if matches!(
+            message.kind,
+            "terminal_status" | "window_state" | "supported_agent_maintenance"
+        ) {
+            state.entries.retain(|entry| {
+                entry.kind != message.kind || entry.coalesce_key != message.coalesce_key
+            });
+        }
+    }
+
     fn superseded_by_snapshot(state: &ClientQueueState, message: &PreparedOutbound) -> bool {
         if message.kind != "terminal_output" {
             return false;
@@ -960,6 +1107,17 @@ impl ClientQueue {
         self.try_next_shared().map(DrainStep::into_owned)
     }
 
+    /// For Developer Mode, just before a taken message goes to the socket.
+    fn record_sent(
+        &self,
+        kind: &'static str,
+        target: Option<&str>,
+        content: &str,
+        wire_bytes: usize,
+    ) {
+        crate::perf::developer::record_sent(&self.sent, kind, target, content, wire_bytes);
+    }
+
     fn try_next_shared(&self) -> Option<DrainStep<Arc<str>>> {
         let mut state = self
             .state
@@ -978,12 +1136,21 @@ impl ClientQueue {
         // Materialization can encode a large patch or wait for another
         // client's shared encoding. Never hold the producer's queue mutex.
         drop(state);
+        let payload = Arc::clone(entry.payload.serialized());
         Some(DrainStep::Message {
-            payload: Arc::clone(entry.payload.serialized()),
+            payload,
             source_project: entry.source_project,
             kind: entry.kind,
+            target: entry.coalesce_key,
             repair_panes,
         })
+    }
+
+    /// Wait until a message or the close may be ready, without taking it, for
+    /// a single consumer that drains with `try_next`. It may wake spuriously.
+    /// Cancel-safe: an enqueue that races the wait keeps its wakeup.
+    pub async fn wait_ready(&self) {
+        self.notify.notified().await;
     }
 
     /// Await the next drain step. Cancel-safe: a popped message is returned
@@ -1110,10 +1277,38 @@ pub struct ClientHubHealthStats {
 #[cfg(test)]
 type ClientHubDispatchHook = Arc<dyn Fn() + Send + Sync>;
 
+/// The size each pane has: from the screen that used it last, a browser of the
+/// Project or a phone (mobile-remote-access FR-030).
+type PaneGrids = HashMap<(gwt_core::repo_hash::ProjectKey, String), PaneGrid>;
+
+#[derive(Clone, Copy)]
+struct PaneGrid {
+    size: (u16, u16),
+    /// A phone used the pane last. A browser that only shows it does not
+    /// size it then.
+    by_phone: bool,
+    at: Instant,
+}
+
+/// A pane's screen read before its new size arrived still has the old one.
+const FRESH_PANE_GRID: Duration = Duration::from_secs(5);
+/// The sizes a terminal may get from outside this computer.
+const PANE_COLS: std::ops::RangeInclusive<u16> = 20..=500;
+const PANE_ROWS: std::ops::RangeInclusive<u16> = 6..=200;
+const MAX_PANE_GRIDS: usize = 1024;
+const MAX_LATE_PAGES: usize = 256;
+
 #[derive(Clone, Default)]
 pub struct ClientHub {
     clients: Arc<Mutex<HashMap<String, ClientRegistration>>>,
     browser_generation: Arc<AtomicU64>,
+    pane_grids: Arc<Mutex<PaneGrids>>,
+    /// What the pages heard that a notice may come of. Only the gwt
+    /// application collects it.
+    notice_signals: Option<Arc<Mutex<crate::notices::NoticeSignals>>>,
+    /// The project pages of late, newest last. How something ended still
+    /// belongs to the project when the page that asked for it is gone.
+    late_pages: Arc<Mutex<VecDeque<(String, gwt_core::repo_hash::ProjectKey)>>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1122,7 +1317,50 @@ pub struct ClientHub {
 struct ClientRegistration {
     queue: Arc<ClientQueue>,
     receives_broadcasts: bool,
+    /// A page a person can look at. A PM operation hears the same broadcasts
+    /// but never counts as someone being there.
+    browser: bool,
+    /// The computer's screens on a phone. It hears its own project alone, and
+    /// of that only what [`crate::mobile_screen::for_phone`] lets pass.
+    phone_screen: bool,
     scope: ClientScope,
+}
+
+impl ClientRegistration {
+    fn is_selected(&self, client_id: &str, target: &DispatchTarget) -> bool {
+        !self.phone_screen
+            && target_selects(target, client_id, self.receives_broadcasts, &self.scope)
+    }
+
+    /// Whether an event is meant for this phone's screen: its own project's or
+    /// a reply to it. What goes to every page is about the whole computer.
+    fn shows_on_phone(&self, client_id: &str, target: &DispatchTarget) -> bool {
+        self.phone_screen
+            && matches!(
+                target,
+                DispatchTarget::Project(_) | DispatchTarget::Client(_)
+            )
+            && target_selects(target, client_id, true, &self.scope)
+    }
+
+    fn for_phone(
+        &self,
+        client_id: &str,
+        target: &DispatchTarget,
+        event: &BackendEvent,
+    ) -> Option<BackendEvent> {
+        let ClientScope::Project(project) = &self.scope else {
+            return None;
+        };
+        if !self.shows_on_phone(client_id, target) {
+            return None;
+        }
+        match crate::mobile_screen::for_phone(event, project) {
+            ForPhone::AsIs => Some(event.clone()),
+            ForPhone::Own(own) => Some(*own),
+            ForPhone::Held => None,
+        }
+    }
 }
 
 /// An immutable registration snapshot, sharing the existing queue lifetime.
@@ -1231,7 +1469,193 @@ impl ClientHub {
     }
 
     pub fn register_scoped(&self, client_id: String, scope: ClientScope) -> Arc<ClientQueue> {
-        self.register_with_broadcasts(client_id, true, scope)
+        self.register_with_broadcasts(client_id, true, true, scope)
+    }
+
+    /// A connection for one PM operation (Issue #7518): it is answered like a
+    /// browser of that scope without being one.
+    pub fn register_operation(&self, client_id: String, scope: ClientScope) -> Arc<ClientQueue> {
+        self.register_with_broadcasts(client_id, true, false, scope)
+    }
+
+    /// The screens of one project on a paired phone. Like the phone itself it
+    /// never counts as an open page.
+    pub fn register_phone_screen(
+        &self,
+        client_id: String,
+        project: gwt_core::repo_hash::ProjectKey,
+    ) -> Arc<ClientQueue> {
+        // In one step: an event between two would pass as a page's own.
+        self.register_client(client_id, true, false, true, ClientScope::Project(project))
+    }
+
+    /// Remember the size a Project browser sent for one of its panes. While a
+    /// phone used the pane last, the browser gets the phone's size instead.
+    pub fn record_pane_grid(
+        &self,
+        client_id: &str,
+        pane: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), (u16, u16)> {
+        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
+            return Ok(());
+        };
+        let before = self.change_pane_grid(&project, pane, |known| {
+            (!known.is_some_and(|grid| grid.by_phone)).then_some(((cols, rows), false))
+        });
+        if let Some(phone) = before.filter(|grid| grid.by_phone).map(|grid| grid.size) {
+            self.dispatch(vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::TerminalPhoneGrid {
+                    id: pane.to_owned(),
+                    grid: Some(phone),
+                },
+            )]);
+            return Err(phone);
+        }
+        Ok(())
+    }
+
+    /// A person uses this pane in a browser again. False when no phone had it.
+    pub fn release_phone_grid(&self, client_id: &str, pane: &str) -> bool {
+        let Some(ClientScope::Project(project)) = self.scope(client_id) else {
+            return false;
+        };
+        let before = self.change_pane_grid(&project, pane, |known| {
+            known
+                .filter(|grid| grid.by_phone)
+                .map(|grid| (grid.size, false))
+        });
+        let released = before.is_some_and(|grid| grid.by_phone);
+        if released {
+            self.tell_phone_grid(&project, pane, None);
+        }
+        released
+    }
+
+    fn tell_phone_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        grid: Option<(u16, u16)>,
+    ) {
+        self.dispatch(vec![OutboundEvent::project(
+            project.clone(),
+            BackendEvent::TerminalPhoneGrid {
+                id: pane.to_owned(),
+                grid,
+            },
+        )]);
+    }
+
+    /// A closed pane's id is given to a later one, which starts afresh.
+    fn forget_closed_panes(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        workspace: &crate::AppStateView,
+    ) {
+        self.pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(owner, pane), _| {
+                owner != project
+                    || workspace
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.workspace.windows.iter().any(|open| open.id == *pane))
+            });
+    }
+
+    /// A phone uses this pane now: it gets the phone's size, and the browsers
+    /// that show it follow. `None` when the phone has it at that size already.
+    pub fn take_pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Option<(u16, u16)> {
+        let size = (
+            cols.clamp(*PANE_COLS.start(), *PANE_COLS.end()),
+            rows.clamp(*PANE_ROWS.start(), *PANE_ROWS.end()),
+        );
+        let same = |grid: PaneGrid| grid.by_phone && grid.size == size;
+        let before = self.change_pane_grid(project, pane, |known| {
+            (!known.is_some_and(same)).then_some((size, true))
+        });
+        if before.is_some_and(same) {
+            return None;
+        }
+        self.tell_phone_grid(project, pane, Some(size));
+        Some(size)
+    }
+
+    /// Remember the size a pane has. Its owner tells it with each screen, so
+    /// that a pane no browser has shown yet has one too.
+    pub fn learn_pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        cols: u16,
+        rows: u16,
+    ) {
+        let stands =
+            |grid: PaneGrid| grid.size == (cols, rows) || grid.at.elapsed() < FRESH_PANE_GRID;
+        let mut ended = false;
+        self.change_pane_grid(project, pane, |known| {
+            if known.is_some_and(stands) {
+                return None;
+            }
+            ended = known.is_some_and(|grid| grid.by_phone);
+            Some(((cols, rows), false))
+        });
+        if ended {
+            self.tell_phone_grid(project, pane, None);
+        }
+    }
+
+    /// Give a pane the size and the user that `change` says, if any, and tell
+    /// what it had. Both in one go: a phone and a browser may ask at once.
+    fn change_pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+        change: impl FnOnce(Option<PaneGrid>) -> Option<((u16, u16), bool)>,
+    ) -> Option<PaneGrid> {
+        let mut grids = self
+            .pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let known = grids.get(&(project.clone(), pane.to_owned())).copied();
+        let Some((size, by_phone)) = change(known) else {
+            return known;
+        };
+        // Closed panes leave entries behind; a lost one only means the default.
+        if grids.len() >= MAX_PANE_GRIDS {
+            grids.retain(|_, grid| grid.by_phone);
+        }
+        grids.insert(
+            (project.clone(), pane.to_owned()),
+            PaneGrid {
+                size,
+                by_phone,
+                at: Instant::now(),
+            },
+        );
+        known
+    }
+
+    pub fn pane_grid(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        pane: &str,
+    ) -> Option<(u16, u16)> {
+        self.pane_grids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(project.clone(), pane.to_owned()))
+            .map(|grid| grid.size)
     }
 
     pub fn scope(&self, client_id: &str) -> Option<ClientScope> {
@@ -1249,11 +1673,20 @@ impl ClientHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, client)| {
-                client.receives_broadcasts
+                client.browser
                     && matches!(&client.scope, ClientScope::Project(project) if project == key)
             })
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    /// Whether any page of gwt is open. Each page also connects without a project.
+    pub fn has_browser_clients(&self) -> bool {
+        self.clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .any(|client| client.browser)
     }
 
     pub fn has_project_browser_clients(&self, key: &gwt_core::repo_hash::ProjectKey) -> bool {
@@ -1262,23 +1695,73 @@ impl ClientHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .any(|client| {
-                client.receives_broadcasts
+                client.browser
                     && matches!(&client.scope, ClientScope::Project(project) if project == key)
             })
     }
 
     fn register_pane(&self, client_id: String) -> Arc<ClientQueue> {
-        self.register_with_broadcasts(client_id, false, ClientScope::Hub)
+        self.register_with_broadcasts(client_id, false, false, ClientScope::Hub)
+    }
+
+    /// The project a page shows. Home and a PM operation show none.
+    fn project_of_page(&self, client_id: &str) -> Option<gwt_core::repo_hash::ProjectKey> {
+        let clients = self
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(page) = clients.get(client_id) {
+            return match &page.scope {
+                ClientScope::Project(key) if page.browser => Some(key.clone()),
+                _ => None,
+            };
+        }
+        drop(clients);
+        self.late_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .rev()
+            .find(|(id, _)| id == client_id)
+            .map(|(_, key)| key.clone())
+    }
+
+    fn remember_page(&self, client_id: &str, key: &gwt_core::repo_hash::ProjectKey) {
+        let mut pages = self
+            .late_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pages.len() >= MAX_LATE_PAGES {
+            pages.pop_front();
+        }
+        pages.push_back((client_id.to_owned(), key.clone()));
     }
 
     fn register_with_broadcasts(
         &self,
         client_id: String,
         receives_broadcasts: bool,
+        browser: bool,
+        scope: ClientScope,
+    ) -> Arc<ClientQueue> {
+        self.register_client(client_id, receives_broadcasts, browser, false, scope)
+    }
+
+    fn register_client(
+        &self,
+        client_id: String,
+        receives_broadcasts: bool,
+        browser: bool,
+        phone_screen: bool,
         scope: ClientScope,
     ) -> Arc<ClientQueue> {
         let queue = Arc::new(ClientQueue::default());
-        if receives_broadcasts {
+        if let (true, true, ClientScope::Project(key)) =
+            (browser, self.notice_signals.is_some(), &scope)
+        {
+            self.remember_page(&client_id, key);
+        }
+        if browser {
             self.browser_generation.fetch_add(1, Ordering::Relaxed);
         }
         let previous = self
@@ -1290,6 +1773,8 @@ impl ClientHub {
                 ClientRegistration {
                     queue: queue.clone(),
                     receives_broadcasts,
+                    browser,
+                    phone_screen,
                     scope,
                 },
             );
@@ -1336,8 +1821,24 @@ impl ClientHub {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
-            .any(|client| client.receives_broadcasts);
+            .any(|client| client.browser);
         (self.browser_generation.load(Ordering::Relaxed), connected)
+    }
+
+    /// The Hub and each project that a browser window shows now, once each.
+    pub fn browser_scopes(&self) -> Vec<ClientScope> {
+        let mut scopes = Vec::new();
+        for client in self
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+        {
+            if client.receives_broadcasts && !scopes.contains(&client.scope) {
+                scopes.push(client.scope.clone());
+            }
+        }
+        scopes
     }
 
     /// SPEC-3107: lightweight queue pressure snapshot for runtime health.
@@ -1369,26 +1870,36 @@ impl ClientHub {
         stats
     }
 
+    /// Starts keeping what [`Self::take_notice_signals`] hands over.
+    pub fn collecting_notice_signals(mut self) -> Self {
+        self.notice_signals.get_or_insert_default();
+        self
+    }
+
+    pub fn take_notice_signals(&self) -> Vec<crate::notices::NoticeSignal> {
+        self.notice_signals
+            .as_ref()
+            .map_or_else(Vec::new, |signals| {
+                signals
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+            })
+    }
+
     pub fn dispatch(&self, events: Vec<OutboundEvent>) {
         // Snapshot queue handles under a short-lived lock so serialization
         // and per-client enqueue work happen outside the registry mutex. This
         // keeps register/unregister responsive even when the broadcast batch
         // is large or one client is slow to drain its queue.
-        let snapshot: Vec<(String, Arc<ClientQueue>, bool, ClientScope)> = {
+        let snapshot: Vec<(String, ClientRegistration)> = {
             let clients = self
                 .clients
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             clients
                 .iter()
-                .map(|(id, registration)| {
-                    (
-                        id.clone(),
-                        registration.queue.clone(),
-                        registration.receives_broadcasts,
-                        registration.scope.clone(),
-                    )
-                })
+                .map(|(id, registration)| (id.clone(), registration.clone()))
                 .collect()
         };
 
@@ -1409,6 +1920,11 @@ impl ClientHub {
         let mut dead_clients: Vec<String> = Vec::new();
         for outbound in events {
             let target = outbound.target.clone();
+            if let (DispatchTarget::Project(project), BackendEvent::WorkspaceState { workspace }) =
+                (&target, &outbound.event)
+            {
+                self.forget_closed_panes(project, workspace);
+            }
             let client_id = match &target {
                 DispatchTarget::Client(id) => Some(id.as_str()),
                 _ => None,
@@ -1430,15 +1946,42 @@ impl ClientHub {
                     deadline_exceeded_stage = (elapsed_ms >= 60_000.0).then_some("dispatch_wait"),
                     "Issue cache response dispatch queue wait");
             }
+            if let Some(signals) = &self.notice_signals {
+                if let Some(signal) =
+                    crate::notices::NoticeSignal::of(&target, &outbound.event, |id| {
+                        self.project_of_page(id)
+                    })
+                {
+                    signals
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(signal);
+                }
+            }
             crate::error_report::queue_backend_event_with_origin(
                 &outbound.event,
                 outbound.error_origin.as_ref(),
             );
+            for (client_id, phone) in &snapshot {
+                let Some(shown) = phone.for_phone(client_id, &target, &outbound.event) else {
+                    continue;
+                };
+                let shown = prepare_owned_outbound(OutboundEvent {
+                    target: target.clone(),
+                    event: shown,
+                    knowledge_wire_metadata: outbound.knowledge_wire_metadata.clone(),
+                    terminal_stream_seq: None,
+                    terminal_project: None,
+                    error_origin: None,
+                    knowledge_load_timing: None,
+                });
+                if phone.queue.enqueue(&shown) {
+                    dead_clients.push(client_id.clone());
+                }
+            }
             let prepared = prepare_owned_outbound(outbound);
-            for (client_id, queue, receives_broadcasts, scope) in &snapshot {
-                if target_selects(&target, client_id, *receives_broadcasts, scope)
-                    && queue.enqueue(&prepared)
-                {
+            for (client_id, client) in &snapshot {
+                if client.is_selected(client_id, &target) && client.queue.enqueue(&prepared) {
                     dead_clients.push(client_id.clone());
                 }
             }
@@ -1490,21 +2033,14 @@ impl ClientHub {
         payload: Arc<str>,
         target: DispatchTarget,
     ) {
-        let snapshot: Vec<(String, Arc<ClientQueue>, bool, ClientScope)> = {
+        let snapshot: Vec<(String, ClientRegistration)> = {
             let clients = self
                 .clients
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             clients
                 .iter()
-                .map(|(id, registration)| {
-                    (
-                        id.clone(),
-                        registration.queue.clone(),
-                        registration.receives_broadcasts,
-                        registration.scope.clone(),
-                    )
-                })
+                .map(|(id, registration)| (id.clone(), registration.clone()))
                 .collect()
         };
         let kind = kind.event_kind();
@@ -1521,9 +2057,11 @@ impl ClientHub {
             stream_seq: None,
         };
         let mut dead_clients = Vec::new();
-        for (client_id, queue, receives_broadcasts, scope) in snapshot {
-            let selected = target_selects(&target, &client_id, receives_broadcasts, &scope);
-            if selected && queue.enqueue(&prepared) {
+        for (client_id, client) in snapshot {
+            // A phone's screen gets this project's list of work as a page does.
+            let selected = client.is_selected(&client_id, &target)
+                || client.shows_on_phone(&client_id, &target);
+            if selected && client.queue.enqueue(&prepared) {
                 dead_clients.push(client_id);
             }
         }
@@ -1721,11 +2259,32 @@ async fn hook_live_handler(
     State(state): State<TransportState>,
     Json(mut event): Json<RuntimeHookEvent>,
 ) -> StatusCode {
+    let received_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis();
+    let source_event = match event.source_event.as_deref() {
+        Some(
+            source @ ("SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop"
+            | "SubagentStart" | "SubagentStop" | "Notification" | "PermissionRequest"),
+        ) => source,
+        None => "none",
+        _ => "other",
+    };
     let Some(grant) = agent_capability_grant(&headers, &state) else {
+        crate::launch_trace::hook(
+            event.gwt_session_id.as_deref(),
+            source_event,
+            "invalid_grant",
+            &received_at,
+        );
         return StatusCode::UNAUTHORIZED;
     };
     let principal = grant.principal();
     if event.gwt_session_id.as_deref() != Some(principal.session_id()) {
+        crate::launch_trace::hook(
+            Some(principal.session_id()),
+            source_event,
+            "session_mismatch",
+            &received_at,
+        );
         tracing::warn!(
             target: "gwt_security",
             "hook-live session claim did not match the authenticated agent capability"
@@ -1742,14 +2301,12 @@ async fn hook_live_handler(
             .to_string_lossy()
             .into_owned(),
     );
-    let source_event = match event.source_event.as_deref() {
-        Some(
-            source @ ("SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop"
-            | "SubagentStart" | "SubagentStop" | "Notification" | "PermissionRequest"),
-        ) => source,
-        None => "none",
-        _ => "other",
-    };
+    crate::launch_trace::hook(
+        Some(principal.session_id()),
+        source_event,
+        "authenticated",
+        &received_at,
+    );
     let occurred_at =
         if gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&event.occurred_at).is_ok() {
             event.occurred_at.as_str()
@@ -2578,10 +3135,12 @@ impl AgentPaneSessionScope {
                     responder: None,
                 })
             }
-            FrontendEvent::AgentIssueMonitorScanNow {
+            FrontendEvent::AgentSchedulerScanNow {
                 expected_project_scope,
-            } => Some(AgentFrontendRequest::IssueMonitorScanNow {
+                launch_now,
+            } => Some(AgentFrontendRequest::SchedulerScanNow {
                 expected_project_scope,
+                launch_now,
             }),
             _ => None,
         }
@@ -3009,12 +3568,7 @@ async fn send_agent_fence_close<S>(
 ) where
     S: futures_util::Sink<Message> + Unpin,
 {
-    refuse_pending_agent_names(
-        sender,
-        pending_names,
-        "Agent capability is missing, stale, or unavailable",
-    )
-    .await;
+    refuse_pending_agent_names(sender, pending_names, AGENT_CAPABILITY_REFUSAL).await;
     send_agent_close_frame(sender, close_frame).await;
 }
 
@@ -3077,7 +3631,7 @@ async fn client_session_with_scope(
             }
             step = outbound.next_shared() => {
                 match step {
-                    DrainStep::Message { payload, kind, repair_panes, .. } => {
+                    DrainStep::Message { payload, kind, target, repair_panes, .. } => {
                         if !scope.refresh_agent_grant(&state.agent_capabilities) {
                             send_agent_fence_close(
                                 &mut sender,
@@ -3095,6 +3649,8 @@ async fn client_session_with_scope(
                             let Some((seq, delta)) = splices.prepare(channel, &payload) else {
                                 break;
                             };
+                            let wire_bytes = delta.as_ref().map_or(payload.len(), |delta| delta.len());
+                            outbound.record_sent(kind, target.as_deref(), &payload, wire_bytes);
                             let message = match delta {
                                 Some(delta) => Message::Binary(delta.into()),
                                 None => Message::Text(payload.to_string().into()),
@@ -3104,6 +3660,7 @@ async fn client_session_with_scope(
                             let Some(payload) = scope.filter_outbound(payload.to_string()) else {
                                 continue;
                             };
+                            outbound.record_sent(kind, target.as_deref(), &payload, payload.len());
                             let name_result = if pending_names.is_empty() { None } else {
                                 pane_name_correlation(&payload, "pane_name_result")
                             };
@@ -3587,7 +4144,7 @@ pub async fn send_agent_self_close_acceptance_for_test<S>(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn closing_a_client_revokes_its_native_input_permit_without_a_writer_wait() {
         use super::{ClientHub, ClientScope};
@@ -3611,6 +4168,54 @@ mod tests {
             Some(3)
         );
         assert!(!fresh.is_revoked());
+    }
+
+    // mobile-remote-access FR-030
+    #[test]
+    fn a_pane_that_takes_a_closed_ones_id_does_not_get_its_phones_size() {
+        use super::{BackendEvent, ClientHub, ClientScope, OutboundEvent};
+        let project = gwt_core::paths::project_scope_hash(std::path::Path::new("/mobile-fixture"));
+        let clients = ClientHub::default();
+        clients.register_scoped("browser".into(), ClientScope::Project(project.clone()));
+        let open = crate::persistence::default_workspace_state().windows[..1].to_vec();
+        let kept = open[0].id.clone();
+        for pane in [kept.as_str(), "closed"] {
+            assert_eq!(
+                clients.take_pane_grid(&project, pane, 45, 30),
+                Some((45, 30))
+            );
+        }
+        clients.dispatch(vec![OutboundEvent::project(
+            project.clone(),
+            BackendEvent::WorkspaceState {
+                workspace: crate::AppStateView {
+                    app_version: "test".into(),
+                    tabs: vec![crate::ProjectTabView {
+                        id: "tab-1".into(),
+                        project_key: project.to_string(),
+                        title: "Project".into(),
+                        project_root: "/project".into(),
+                        place_names: Vec::new(),
+                        project_scope: project.to_string(),
+                        kind: crate::ProjectKind::Git,
+                        workspace: crate::WorkspaceView {
+                            windows: open,
+                            work_items: Vec::new(),
+                            launches: Vec::new(),
+                            not_resumed: Vec::new(),
+                        },
+                        running_agent_count: 0,
+                        running_agents: Vec::new(),
+                        execution: None,
+                    }],
+                    active_tab_id: None,
+                    recent_projects: Vec::new(),
+                },
+            },
+        )]);
+        let sized = |pane: &str| clients.record_pane_grid("browser", pane, 120, 32);
+        assert_eq!(sized("closed"), Ok(()));
+        assert_eq!(sized(&kept), Err((45, 30)));
     }
 
     #[test]
@@ -3721,9 +4326,8 @@ mod tests {
             ClientScope::Project(ProjectKey::parse("fedcba9876543210").unwrap()),
         );
         assert_eq!(clients.project_browser_client_ids(&key), ["a"]);
-        assert!(clients.has_project_browser_clients(&key));
         clients.unregister("a");
-        assert!(!clients.has_project_browser_clients(&key));
+        assert!(clients.project_browser_client_ids(&key).is_empty());
     }
     #[tokio::test]
     async fn project_projection_splices_are_opt_in_with_independent_text_bases() {
@@ -3769,6 +4373,11 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
+        // SPEC developer-mode AC-002: recording changes nothing in what arrives,
+        // and every record has the size that went over the wire.
+        crate::perf::developer::start_capture(crate::perf::developer::CaptureScope::Sent, 60)
+            .unwrap();
+        let mut arrived = Vec::new();
         for mode in ["text", "1", "2", "2"] {
             let (mut socket, _) =
                 tokio_tungstenite::connect_async(format!("ws://{address}/{mode}"))
@@ -3812,6 +4421,7 @@ mod tests {
                         .unwrap()
                         .unwrap()
                         .unwrap();
+                    arrived.push(received.len() as u64);
                     if mode != "text" && seq == 2 {
                         let WireMessage::Binary(bytes) = received else {
                             panic!("expected splice frame");
@@ -3833,6 +4443,8 @@ mod tests {
                     roster: crate::AgentRosterView {
                         tuning_choices: None,
                         project_key: project_a().to_string(),
+                        project_name: "project".into(),
+                        repository: None,
                         revision,
                         revision_decimal: revision.to_string(),
                         members: Vec::new(),
@@ -3844,6 +4456,7 @@ mod tests {
                             name: "日本語🫧".repeat(64),
                             kind: "implementation".into(),
                             issue_numbers: vec![42],
+                            other_repository_issue_numbers: Vec::new(),
                             first_posted_at: None,
                             last_posted_at: None,
                             post_count: Some(0),
@@ -3862,6 +4475,7 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .unwrap();
+                arrived.push(received.len() as u64);
                 if mode == "2" && seq == 2 {
                     let WireMessage::Binary(bytes) = received else {
                         panic!("expected a v2 roster splice");
@@ -3892,11 +4506,17 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .unwrap();
+                arrived.push(received.len() as u64);
                 assert!(matches!(received, WireMessage::Text(text) if text.as_str() == raw_usage));
             }
             socket.close(None).await.unwrap();
         }
         server.abort();
+        let recorded: Vec<_> = crate::perf::developer::stop_and_list()
+            .into_iter()
+            .filter_map(|(_, bytes)| bytes)
+            .collect();
+        assert_eq!(recorded, arrived);
     }
 
     fn project_a() -> ProjectKey {
@@ -3908,6 +4528,7 @@ mod tests {
             event,
             knowledge_wire_metadata: None,
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         }
@@ -4010,6 +4631,18 @@ mod tests {
             .await
             .unwrap();
         });
+        crate::launch_trace::send("launch:test-8812", "transport-session");
+        let rejected = reqwest::Client::new()
+            .post(format!("http://{addr}/internal/hook-live"))
+            .bearer_auth(&grant.token)
+            .json(&serde_json::json!({
+                "kind": "runtime_state", "gwt_session_id": "private-forged-session",
+                "source_event": "private-hook-content", "occurred_at": "2026-09-28T00:00:00Z"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
         let response = reqwest::Client::new()
             .post(format!("http://{addr}/internal/hook-live"))
             .bearer_auth(&grant.token)
@@ -4043,6 +4676,30 @@ mod tests {
         assert_eq!(receipt["fields"]["gwt_session_id"], "transport-session");
         assert_eq!(receipt["fields"]["source_event"], "PostToolUse");
         assert_eq!(receipt["fields"]["occurred_at"], "2026-09-28T00:00:00Z");
+        assert!(
+            records.iter().any(|record| {
+                record["fields"]["stage"] == "hook_auth"
+                    && record["fields"]["outcome"] == "session_mismatch"
+            }),
+            "a received but rejected hook must be distinguishable from no receipt"
+        );
+        let steps: Vec<_> = records
+            .iter()
+            .map(|r| &r["fields"])
+            .filter(|f| f["delivery_id"] == "launch:test-8812")
+            .map(|f| (f["stage"].as_str().unwrap(), f["outcome"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("initial_send", "spawn_requested"),
+                ("hook_receipt", "received"),
+                ("hook_auth", "session_mismatch"),
+                ("hook_receipt", "received"),
+                ("hook_auth", "authenticated")
+            ]
+        );
+        assert!(!text.contains("private-forged-session"));
         for private in [
             grant.token.as_str(),
             "private-provider-id",
@@ -4723,11 +5380,13 @@ mod tests {
             "canonical PM replays must reach the runtime's durable project gate even when the target is absent from the current projection"
         );
         assert!(matches!(
-            scope.filter_inbound(FrontendEvent::AgentIssueMonitorScanNow {
+            scope.filter_inbound(FrontendEvent::AgentSchedulerScanNow {
                 expected_project_scope: "scope-123".to_string(),
+                launch_now: Some(42),
             }),
-            Some(AgentFrontendRequest::IssueMonitorScanNow {
+            Some(AgentFrontendRequest::SchedulerScanNow {
                 expected_project_scope,
+                launch_now: Some(42),
             }) if expected_project_scope == "scope-123"
         ));
         assert!(scope
@@ -4982,6 +5641,7 @@ mod tests {
                 crate::ProjectIndexStatusState::Skipped,
                 message,
             )),
+            missing_tools: None,
         }
     }
 
@@ -5002,6 +5662,280 @@ mod tests {
             bytes_total: Some(16),
             message: None,
         }
+    }
+
+    fn log_appended(message: &str) -> BackendEvent {
+        BackendEvent::LogEntryAppended {
+            entry: gwt_core::logging::LogEvent::new(
+                gwt_core::logging::LogLevel::Info,
+                "test",
+                message,
+            ),
+        }
+    }
+
+    // Issue #5016 AC-14: a live Logs append dropped under queue pressure is a
+    // hole the receiver cannot see. The queue must hand the client exactly one
+    // gap notice, after every append that survived, so it re-reads the slice.
+    #[test]
+    fn client_queue_reports_one_log_stream_gap_after_dropped_appends() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&log_appended(&format!("entry-{index}"))));
+        }
+
+        let (payloads, _) = drain_all(&queue);
+        let gaps: Vec<usize> = payloads
+            .iter()
+            .enumerate()
+            .filter(|(_, payload)| payload.contains("\"kind\":\"log_stream_gap\""))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(gaps.len(), 1, "one gap notice per saturated burst");
+        assert_eq!(
+            gaps[0],
+            payloads.len() - 1,
+            "gap follows the surviving appends"
+        );
+        assert_eq!(payloads.len(), LOSSY_HIGH_WATER + 1);
+
+        // A later burst that drops again reports again.
+        for index in 0..(LOSSY_HIGH_WATER + 1) {
+            queue.enqueue(&prepare_outbound(&log_appended(&format!("again-{index}"))));
+        }
+        let (payloads, _) = drain_all(&queue);
+        assert_eq!(
+            payloads
+                .iter()
+                .filter(|payload| payload.contains("\"kind\":\"log_stream_gap\""))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn client_queue_sends_no_log_stream_gap_without_a_dropped_append() {
+        let queue = ClientQueue::default();
+        for index in 0..LOSSY_HIGH_WATER {
+            queue.enqueue(&prepare_outbound(&log_appended(&format!("entry-{index}"))));
+        }
+        let (payloads, _) = drain_all(&queue);
+        assert!(payloads
+            .iter()
+            .all(|payload| !payload.contains("log_stream_gap")));
+
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        let (payloads, _) = drain_all(&queue);
+        assert!(
+            payloads
+                .iter()
+                .all(|payload| !payload.contains("log_stream_gap")),
+            "terminal drops self-repair by snapshot, not by a Logs gap"
+        );
+    }
+
+    // Issue #5016 AC-14 (T-TRES): a reply that ends a pending UI state or
+    // mutates a model the UI never re-reads must survive a lossy flood.
+    // Dropping one left the surface waiting until the next reconnect.
+    const REQUEST_TERMINAL_RESPONSES: [&str; 19] = [
+        "branch_cleanup_result",
+        "clone_project_done",
+        "clone_project_parent_selected",
+        "github_repository_search_results",
+        "migration_done",
+        "custom_agent_saved",
+        "custom_agent_deleted",
+        "agent_backend_saved",
+        "agent_backend_deleted",
+        "system_settings_updated",
+        "ui_trace_saved",
+        "hook_doctor",
+        "bug_report",
+        "developer_mode",
+        "team",
+        "own_machines",
+        "orphan_daemon_result",
+        "project_start_refused",
+        "project_closed",
+    ];
+
+    #[test]
+    fn request_terminal_responses_are_never_lossy() {
+        for kind in REQUEST_TERMINAL_RESPONSES {
+            assert_eq!(
+                queue_class_for_kind(kind),
+                QueueClass::Lossless,
+                "{kind} ends a pending request and must not be droppable"
+            );
+        }
+        // Pure progress stays droppable: the next one replaces it.
+        assert_eq!(
+            queue_class_for_kind("branch_cleanup_progress"),
+            QueueClass::Lossy
+        );
+    }
+
+    // SPEC #5016 AC-14: a maintenance result ends the operator's request and
+    // the following catalog clears pending entries, so a dropped result would
+    // leave the agent with no outcome at all. Each agent keeps its latest.
+    #[test]
+    fn client_queue_keeps_each_agents_latest_maintenance_result_through_a_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        for (agent, pending) in [("codex", true), ("claude", true), ("codex", false)] {
+            queue.enqueue(&prepare_outbound(
+                &BackendEvent::SupportedAgentMaintenance {
+                    agent_id: agent.into(),
+                    pending,
+                    success: (!pending).then_some(true),
+                    message: format!("{agent}-{pending}"),
+                    before_version: None,
+                    after_version: None,
+                },
+            ));
+        }
+        let (payloads, _) = drain_all(&queue);
+        let mut delivered: Vec<String> = payloads
+            .iter()
+            .filter_map(|payload| {
+                let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+                (value.get("kind")?.as_str()? == "supported_agent_maintenance").then_some(())?;
+                value.get("message")?.as_str().map(str::to_owned)
+            })
+            .collect();
+        delivered.sort();
+        assert_eq!(delivered, ["claude-true", "codex-false"]);
+    }
+
+    // SPEC #5016 AC-14: a newer status must not jump ahead of a workspace
+    // snapshot (which also carries runtime status) queued before it.
+    fn payloads_after_status_follow_snapshot() -> bool {
+        let queue = ClientQueue::default();
+        let status = |state| BackendEvent::WindowState {
+            window_id: "pane-a".into(),
+            state,
+        };
+        queue.enqueue(&prepare_outbound(&status(
+            crate::WindowProcessStatus::Starting,
+        )));
+        queue.enqueue_workspace_for_test(Arc::from(r#"{"kind":"workspace_state"}"#));
+        queue.enqueue(&prepare_outbound(&status(
+            crate::WindowProcessStatus::Running,
+        )));
+        let (payloads, _) = drain_all(&queue);
+        let kinds: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                let value: serde_json::Value = serde_json::from_str(payload).expect("json");
+                format!(
+                    "{}:{}",
+                    value["kind"].as_str().unwrap_or(""),
+                    value["state"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        kinds == ["workspace_state:", "window_state:running"]
+    }
+
+    // SPEC #5016 AC-14: a window's process status is state, not progress. A
+    // terminal flood must not leave a stale status badge until the next
+    // reconnect; each window keeps only its latest status.
+    #[test]
+    fn client_queue_keeps_the_latest_window_status_through_a_lossy_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        for (pane, state) in [
+            ("pane-a", crate::WindowProcessStatus::Running),
+            ("pane-b", crate::WindowProcessStatus::Running),
+            ("pane-a", crate::WindowProcessStatus::Stopped),
+        ] {
+            queue.enqueue(&prepare_outbound(&BackendEvent::TerminalStatus {
+                id: pane.into(),
+                status: state,
+                detail: None,
+                error_code: None,
+                retryable: None,
+            }));
+            queue.enqueue(&prepare_outbound(&BackendEvent::WindowState {
+                window_id: pane.into(),
+                state,
+            }));
+        }
+
+        assert!(!queue.is_dead(), "statuses must not disconnect the client");
+        assert!(
+            payloads_after_status_follow_snapshot(),
+            "a newer status is delivered after a workspace snapshot queued before it"
+        );
+        let (payloads, _) = drain_all(&queue);
+        let statuses = |kind: &str| -> Vec<(String, String)> {
+            payloads
+                .iter()
+                .filter_map(|payload| {
+                    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+                    (value.get("kind")?.as_str()? == kind).then_some(())?;
+                    let id = value.get("id").or_else(|| value.get("window_id"))?;
+                    let state = value.get("status").or_else(|| value.get("state"))?;
+                    Some((id.as_str()?.to_owned(), state.as_str()?.to_owned()))
+                })
+                .collect()
+        };
+        for kind in ["terminal_status", "window_state"] {
+            let mut delivered = statuses(kind);
+            delivered.sort();
+            assert_eq!(
+                delivered,
+                vec![
+                    ("pane-a".to_owned(), "stopped".to_owned()),
+                    ("pane-b".to_owned(), "running".to_owned()),
+                ],
+                "{kind}: every window's latest status survives, once"
+            );
+        }
+    }
+
+    #[test]
+    fn client_queue_delivers_branch_cleanup_result_after_a_lossy_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 5) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        queue.enqueue(&prepare_outbound(
+            &crate::BackendEvent::BranchCleanupResult {
+                id: "branches-1".into(),
+                operation_id: "op-1".into(),
+                results: Vec::new(),
+            },
+        ));
+
+        assert!(!queue.is_dead(), "one reply must not disconnect the client");
+        let (payloads, _) = drain_all(&queue);
+        assert_eq!(
+            payloads
+                .iter()
+                .filter(|payload| payload.contains("\"kind\":\"branch_cleanup_result\""))
+                .count(),
+            1,
+            "the cleanup modal must leave its running stage"
+        );
     }
 
     fn drain_all(queue: &ClientQueue) -> (Vec<String>, Vec<String>) {
@@ -5064,16 +5998,15 @@ mod tests {
                 window_id: "pane".into(),
                 state: crate::WindowProcessStatus::Stopped,
             },
-            BackendEvent::IssueMonitorInbox { items: Vec::new() },
+            BackendEvent::SchedulerInbox { items: Vec::new() },
             BackendEvent::BoardEntries {
                 id: "board".into(),
                 entries: Vec::new(),
                 has_more_before: false,
             },
-            BackendEvent::IssueMonitorStatus {
+            BackendEvent::SchedulerStatus {
                 status: Box::new(
-                    crate::IssueMonitorState::new(crate::IssueMonitorConfig::default())
-                        .status_view(),
+                    crate::SchedulerState::new(crate::SchedulerConfig::default()).status_view(),
                 ),
             },
             BackendEvent::TerminalStatus {
@@ -5315,6 +6248,37 @@ mod tests {
     }
 
     #[test]
+    fn a_search_without_its_semantic_rows_says_so_on_the_wire() {
+        let hub = ClientHub::default();
+        let queue = hub.register("knowledge-client".to_string());
+        hub.dispatch(vec![
+            OutboundEvent::reply_with_knowledge_semantic_unavailable(
+                "knowledge-client",
+                knowledge_search_results(),
+            ),
+            OutboundEvent::reply_with_knowledge_semantic_retry(
+                "knowledge-client",
+                knowledge_search_results(),
+                None,
+            ),
+        ]);
+
+        let (payloads, _) = drain_all(&queue);
+        let values: Vec<serde_json::Value> = payloads
+            .iter()
+            .map(|payload| serde_json::from_str(payload).expect("knowledge search wire payload"))
+            .collect();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0]["semantic_unavailable"], true);
+        assert!(values[0].get("semantic_retry").is_none(), "{}", values[0]);
+        assert!(
+            values[1].get("semantic_unavailable").is_none(),
+            "a complete search says nothing: {}",
+            values[1]
+        );
+    }
+
+    #[test]
     fn outbound_marks_correlated_nonsemantic_knowledge_errors_on_the_private_wire() {
         let outbound = OutboundEvent::reply_with_nonsemantic_knowledge_error(
             "knowledge-client",
@@ -5442,7 +6406,7 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let outbound = OutboundEvent::reply(
             "client",
-            BackendEvent::IssueMonitorLaunchFailed {
+            BackendEvent::SchedulerLaunchFailed {
                 issue_number: 5187,
                 message: "launch failed while the error ledger is unavailable".into(),
             },
@@ -5463,7 +6427,7 @@ mod tests {
         };
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let event = BackendEvent::IssueMonitorToast {
+        let event = BackendEvent::SchedulerToast {
             host_notice: false,
             notification_transition: None,
             notification_transition_id: None,
@@ -5485,7 +6449,7 @@ mod tests {
             OutboundEvent::global_update_notice("error", "host update error"),
             OutboundEvent::reply(
                 "client",
-                BackendEvent::IssueMonitorLaunchFailed {
+                BackendEvent::SchedulerLaunchFailed {
                     issue_number: 4735,
                     message: "unknown launch error".into(),
                 },
@@ -5531,6 +6495,7 @@ mod tests {
                 semantic_retry_directive(),
             )),
             terminal_stream_seq: None,
+            terminal_project: None,
             error_origin: None,
             knowledge_load_timing: None,
         };
@@ -5663,16 +6628,78 @@ mod tests {
         );
     }
 
+    fn projection_event(full: bool, title: &str) -> BackendEvent {
+        let projection = serde_json::from_value(serde_json::json!({
+            "id": "projection", "title": title,
+            "status_category": "idle", "status_text": "Paused",
+            "active_agents": 0, "blocked_agents": 0,
+            "board_refs": [], "journal_entries": [], "works": [], "agents": []
+        }))
+        .expect("projection fixture");
+        if full {
+            BackendEvent::ActiveWorkProjection {
+                projection: Box::new(projection),
+            }
+        } else {
+            BackendEvent::ActiveWorkProjectionPatch {
+                projection: Box::new(projection),
+            }
+        }
+    }
+
+    fn drained_projection_titles(queue: &ClientQueue) -> Vec<String> {
+        drain_all(queue)
+            .0
+            .iter()
+            .filter_map(|payload| {
+                let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+                let kind = value.get("kind")?.as_str()?;
+                kind.starts_with("active_work_projection").then(|| {
+                    value
+                        .pointer("/projection/title")?
+                        .as_str()
+                        .map(str::to_owned)
+                })?
+            })
+            .collect()
+    }
+
+    // SPEC #5016 AC-14: the full projection and its patch carry the same
+    // slice. Coalescing either kind in place must never let an older one be
+    // delivered after a newer one.
+    #[test]
+    fn client_queue_never_delivers_an_older_projection_after_a_newer_one() {
+        let queue = ClientQueue::default();
+        queue.enqueue(&prepare_outbound(&projection_event(true, "A")));
+        queue.enqueue(&prepare_outbound(&projection_event(false, "B")));
+        queue.enqueue(&prepare_outbound(&projection_event(true, "C")));
+        assert_eq!(
+            drained_projection_titles(&queue).last().map(String::as_str),
+            Some("C"),
+            "a full projection supersedes every patch queued before it"
+        );
+
+        let queue = ClientQueue::default();
+        queue.enqueue(&prepare_outbound(&projection_event(false, "P1")));
+        queue.enqueue(&prepare_outbound(&projection_event(true, "F")));
+        queue.enqueue(&prepare_outbound(&projection_event(false, "P2")));
+        assert_eq!(
+            drained_projection_titles(&queue),
+            vec!["F".to_owned(), "P2".to_owned()],
+            "a patch is delivered after the full projection it follows"
+        );
+    }
+
     // Issue #5561: every inbox broadcast carries every Issue body. A client
     // that stops draining must hold only the newest inbox, not one per scan.
     #[test]
-    fn client_queue_keeps_only_the_latest_issue_monitor_inbox() {
+    fn client_queue_keeps_only_the_latest_scheduler_inbox() {
         let queue = ClientQueue::default();
         let mut latest = None;
         for _ in 0..3 {
             let prepared = prepare_owned_outbound(OutboundEvent::project(
                 project_a(),
-                BackendEvent::IssueMonitorInbox { items: Vec::new() },
+                BackendEvent::SchedulerInbox { items: Vec::new() },
             ));
             latest = Some(prepared.payload.clone());
             queue.enqueue(&prepared);
@@ -6172,6 +7199,46 @@ mod tests {
         );
     }
 
+    /// What is said only once arrives, in its order, while an agent writes a
+    /// lot to its terminal.
+    #[test]
+    fn one_time_notices_survive_a_terminal_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 20) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        let kinds = [
+            "issue_monitor_toast",
+            "update_ready",
+            "update_auto_apply",
+            "update_apply_pending_persisted",
+            "migration_detected",
+        ];
+        for kind in kinds.iter().chain(&kinds[..1]) {
+            queue.enqueue(&PreparedOutbound {
+                payload: SharedOutboundPayload::Serialized(Arc::from(format!(
+                    r#"{{"kind":"{kind}"}}"#
+                ))),
+                source_project: None,
+                kind,
+                coalesce_key: None,
+                repair_pane_id: None,
+                class: queue_class_for_kind(kind),
+                terminal_pane: None,
+                stream_seq: None,
+            });
+        }
+        let (payloads, _) = drain_all(&queue);
+        let arrived: Vec<_> = payloads
+            .iter()
+            .filter(|payload| !payload.contains("terminal_output"))
+            .collect();
+        assert_eq!(arrived.len(), kinds.len() + 1, "{arrived:?}");
+    }
+
     // Issue #3315: under a terminal-output flood that saturates the lossy
     // queue, a full attachment operation must still coalesce to a single
     // latest-state entry and preserve the terminal `Attached` phase. The old
@@ -6521,6 +7588,7 @@ mod tests {
                     event: lossless_error("scope"),
                     knowledge_wire_metadata: None,
                     terminal_stream_seq: None,
+                    terminal_project: None,
                     error_origin: None,
                     knowledge_load_timing: None,
                 },

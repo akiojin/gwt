@@ -2,8 +2,8 @@
 id: test-hygiene-gates
 title: テスト衛生ゲート — flake の 3 機序に「書いた時点で落ちる」機械的ゲートを置く
 area: core
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -61,7 +61,7 @@ supersedes_issues:
 - **AC-003**: (B) のゲート。テスト内の `std::env::set_var` / `remove_var` / `set_current_dir` を、共有ロックを保持せずに呼ぶ箇所で CI が落ちる（検証方法：原典 AC-3）。
 - **AC-004**: (B) の deadlock 解消。`env_test_lock` が #4014 のように自己デッドロックしない形（再入可能性か、保持範囲の縮小）に是正する（検証方法：原典 AC-4）。
 - **AC-005**: (C) のゲート。テストが生成した子プロセスの未回収を検出する。suite 終了時に残存する子プロセスがあれば落ちる（検証方法：原典 AC-5）。
-- **AC-006**: flake 検出ジョブ。既定並列度で対象 suite を N 回連続実行し、1 回でも結果が揺れたら落ちる CI ジョブを追加する。N と対象範囲、実行頻度（毎 PR か nightly か）を決めて文書化する（検証方法：原典 AC-6）。
+- **AC-006**: flake 検出ジョブ。既定並列度で対象 suite を N 回連続実行し、1 回でも結果が揺れたら落ちる CI ジョブを追加する。N と対象範囲、実行頻度（毎 PR か nightly か）を決めて文書化する（検証方法：原典 AC-6）。（2026-12-30 改訂：この CI ジョブは終わりとする。止める力を持たないまま毎晩失敗し、直されなかったためである。`specs/ci/pr-ci-throughput.md` FR-030）
 - **AC-007**: 既存 16 件の棚卸し。各 Issue が (A)(B)(C) のどれに属するかを本仕様にぶら下げ、ゲートで検出できるものは個別 Issue を close してゲート側の課題に統合する。統合できないものは理由を明記して残す（検証方法：原典 AC-7）。
 - **AC-008**: `cargo test -p gwt-core -p gwt --all-features` と `cargo clippy --workspace --all-targets --all-features -- -D warnings` が PASS する（検証方法：原典 AC-8）。
 
@@ -95,7 +95,7 @@ supersedes_issues:
 
 ## 設計
 
-充足の根拠（原典の最終評価、2026-09-22）: AC-001 は `test_hygiene_test.rs::no_new_short_wall_clock_durations_in_test_code`（閾値 100ms、例外宣言 `// test-hygiene: allow-short-duration <理由>`、理由が空なら落ちる）。AC-002 は transport 側で deadline 経過を観測してから応答する形で #4550 の 2 テストを書き換え。AC-003 は `no_new_unlocked_process_env_mutations_in_test_code`（ただし検出は関数スコープの直接呼び出しに限られる既知の限界がある）。AC-004 は #4580 / PR #4585 で着地（`env_lock() -> &'static EnvLock` が深さカウンタで再入可能になり、1,468 箇所の呼び出しは 1 箇所も書き換えていない）。AC-005 は `scripts/ci-check-orphan-processes.sh` を `Test (Rust)` に配線。AC-006 は `scripts/ci-flake-detect.sh` + `flake-detection` ジョブ（N=20 上限／対象は変更された cargo test target／毎 PR）。AC-007 の棚卸し結果は 16 件を実測分類し 6 件 close、9 件を理由つきで open 維持（#4014 は実施前から CLOSED）。
+充足の根拠（原典の最終評価、2026-09-22）: AC-001 は `test_hygiene_test.rs::workspace_sources_pass_every_hygiene_gate`（`short-wall-clock`、閾値 100ms、例外宣言 `// test-hygiene: allow-short-duration <理由>`、理由が空なら落ちる）。AC-002 は transport 側で deadline 経過を観測してから応答する形で #4550 の 2 テストを書き換え。AC-003 は同じテストの `unlocked-process-env`（ただし検出は関数スコープの直接呼び出しに限られる既知の限界がある）。AC-004 は #4580 / PR #4585 で着地（`env_lock() -> &'static EnvLock` が深さカウンタで再入可能になり、1,468 箇所の呼び出しは 1 箇所も書き換えていない）。AC-005 は `scripts/ci-check-orphan-processes.sh` を `Test (Rust)` に配線。AC-006 は `scripts/ci-flake-detect.sh` + `flake-detection` ジョブ（N=20 上限／対象は変更された cargo test target／毎 PR）。AC-007 の棚卸し結果は 16 件を実測分類し 6 件 close、9 件を理由つきで open 維持（#4014 は実施前から CLOSED）。
 
 AC-7 の棚卸しで判明した限界（原典の記録）: (B) ゲートの検出は同一関数内の直接呼び出しに限られ、helper 経由の間接的な process env 依存（#3855 / #3983）は静的走査では原理的に見えない。逆に #3040 のように台帳の行が報告された欠陥とは別事象のこともある。ゲートの反応・無反応はどちらも単独では close の根拠にならない。第 4 の機序の候補は #4367 と `crates/gwt/src/cli/verification_record.rs` で、別 owner が要る残件として PM へ報告済み。
 
@@ -105,3 +105,4 @@ AC-7 の棚卸しで判明した限界（原典の記録）: (B) ゲートの検
 
 - v1 r1（2026-12-04）：初版。Issue #4551 から転記（#8148 第12弾）。
 - v1 r2（2026-12-08、#8149）：原典（Issue #4551 の spec コメント 5768524072）の現行版に ID つきの定義行があり本ファイルに定義行が無かった受け入れ基準 9 件（AC-4708-1〜4、AC-5218-1〜3、AC-5721-1〜2）を、原典の ID と文面のまま追加した。既存の行は変更なし。
+- v2 r1（2026-12-30、#5170）：意味変更。AC-006 の flake 検出ジョブを終わりとした。失敗しても何も止めない検査を流さない定め（`specs/ci/pr-ci-throughput.md` FR-030）に合わせた。書いた時点で落とす機械的なゲート（AC-001〜AC-005）は変えていない。

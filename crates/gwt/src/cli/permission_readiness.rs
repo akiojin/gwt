@@ -261,7 +261,7 @@ pub fn pre_launch_block(
     }
     let observed = match decision.outcome {
         gwt_agent::PermissionModeOutcome::UnsupportedProvider => {
-            "unsupported (the provider has no skip-permissions mapping)".to_string()
+            "unsupported (gwt has no skip-permissions mapping for the provider)".to_string()
         }
         gwt_agent::PermissionModeOutcome::MissingCustomSkipMapping => {
             "unsupported (this custom agent declares no skip_permissions_args)".to_string()

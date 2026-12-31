@@ -66,7 +66,7 @@ fn a_committed_quota_hold_carries_the_screen_text_and_poller_reading_as_evidence
         instant("2026-09-02T09:00:00Z"),
     );
 
-    let Some(gwt::IssueMonitorFailure::ProviderUsageLimit {
+    let Some(gwt::SchedulerFailure::ProviderUsageLimit {
         provider,
         evidence: Some(evidence),
         ..
@@ -96,7 +96,7 @@ fn a_committed_quota_hold_carries_the_screen_text_and_poller_reading_as_evidence
     assert_eq!(evidence.poller_limit_reached, Some(true));
     assert_eq!(
         evidence.poller_windows,
-        vec![gwt::IssueMonitorProviderQuotaPollerWindow {
+        vec![gwt::SchedulerProviderQuotaPollerWindow {
             kind: "weekly".to_string(),
             used_percent: 100,
         }]
@@ -197,6 +197,8 @@ fn terminal_convergence_grace_candidate_resets_and_closes_the_exact_window() {
             session_id: "session-1".to_string(),
             lifecycle_generation: Some(generation),
             eligibility,
+            without_work: false,
+            issue_stopped: None,
         }]
     };
     let eligible = TerminalCloseEligibility::Eligible(TerminalCloseReason::SettledExecution);
@@ -298,6 +300,137 @@ fn terminal_convergence_grace_candidate_resets_and_closes_the_exact_window() {
         1,
         "the terminal close queues exactly one detached finalizer"
     );
+}
+
+/// agent-seat-and-conversation FR-038 and FR-039: a released seat is looked at
+/// with the idle ones, and its window goes once its Issue has ended.
+#[test]
+fn a_released_seat_closes_when_its_issue_ends() {
+    use crate::app_runtime::terminal_convergence::{
+        TerminalCloseEligibility, TerminalCloseReason, TerminalWindowObservation,
+    };
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut tab = sample_project_tab_with_window(
+        "tab-1",
+        "agent-1",
+        WindowPreset::Agent,
+        WindowProcessStatus::Idle,
+    );
+    tab.workspace
+        .set_session_id("agent-1", Some("session-1".into()));
+    tab.workspace.set_released("agent-1");
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let window_id = combined_window_id("tab-1", "agent-1");
+    let (spawner, scans) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let scans = || std::mem::take(&mut *scans.lock().unwrap()).len();
+    let start = Instant::now();
+
+    runtime.terminal_convergence_tick_events_at(start);
+    assert_eq!(scans(), 1);
+    runtime.terminal_convergence_scan_in_flight = false;
+    runtime.terminal_convergence_tick_events_at(start + Duration::from_secs(15));
+    assert_eq!(scans(), 0, "seats at rest are not read on every tick");
+    runtime.terminal_convergence_tick_events_at(start + gwt::idle_seats::CHECK_EVERY);
+    assert_eq!(scans(), 1);
+
+    let mut observe = |session_id: &str, eligibility| {
+        runtime.terminal_convergence_observed_events_at(
+            Duration::from_secs(60),
+            vec![TerminalWindowObservation {
+                window_id: window_id.clone(),
+                session_id: session_id.into(),
+                lifecycle_generation: None,
+                eligibility,
+                without_work: false,
+                issue_stopped: None,
+            }],
+            start,
+        );
+        runtime.window_lookup.contains_key(&window_id)
+    };
+    let ended = TerminalCloseEligibility::Eligible(TerminalCloseReason::ClosedIssue);
+    assert!(observe(
+        "session-1",
+        TerminalCloseEligibility::Ineligible("not_terminal")
+    ));
+    assert!(observe("another-session", ended));
+    assert!(!observe("session-1", ended));
+}
+
+/// agent-interruption-lifecycle FR-044: a stop closes the seats that were open
+/// when it was made. One that a person opens on the stopped Issue stays, however
+/// long they take to write.
+#[test]
+fn a_seat_opened_on_a_stopped_issue_stays_open() {
+    use crate::app_runtime::terminal_convergence::{
+        TerminalCloseEligibility, TerminalCloseReason, TerminalWindowObservation,
+    };
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stopped = TerminalCloseEligibility::Eligible(TerminalCloseReason::MonitorStopped);
+    let running = TerminalCloseEligibility::Ineligible("not_terminal");
+    // What the scans saw before the Issue was stopped, and whether the seat
+    // is still there two minutes after.
+    for (before, stays) in [
+        (None, true),
+        (Some(("session-1", 7)), false),
+        // The same window, before a person restarted it.
+        (Some(("session-1", 6)), true),
+        (Some(("session-0", 7)), true),
+    ] {
+        let temp = tempdir().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let tab = sample_project_tab_with_window(
+            "tab-1",
+            "agent-1",
+            WindowPreset::Agent,
+            WindowProcessStatus::Idle,
+        );
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        let window_id = combined_window_id("tab-1", "agent-1");
+        runtime.active_agent_sessions.insert(
+            window_id.clone(),
+            sample_active_agent_session("tab-1", &window_id),
+        );
+        runtime
+            .window_lifecycle_generations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(window_id.clone(), 7);
+        let (spawner, _finalizers) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        let start = Instant::now();
+        let mut observe = |session_id: &str, generation, eligibility, issue_stopped, seconds| {
+            runtime.terminal_convergence_observed_events_at(
+                Duration::from_secs(60),
+                vec![TerminalWindowObservation {
+                    window_id: window_id.clone(),
+                    session_id: session_id.into(),
+                    lifecycle_generation: Some(generation),
+                    eligibility,
+                    without_work: false,
+                    issue_stopped: Some(issue_stopped),
+                }],
+                start + Duration::from_secs(seconds),
+            );
+            runtime.window_lookup.contains_key(&window_id)
+        };
+        if let Some((session_id, generation)) = before {
+            observe(session_id, generation, running, false, 0);
+        }
+        observe("session-1", 7, stopped, true, 15);
+        assert_eq!(
+            observe("session-1", 7, stopped, true, 135),
+            stays,
+            "{before:?}"
+        );
+    }
 }
 
 /// Issue #5078 AC-4: a restored Completed holder with no Workspace identity
@@ -528,38 +661,39 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
         HookOutput::Silent
     );
 
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let mut prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     prefs.enabled = true;
     prefs.launched_issues = if bookkeeping_warning {
         vec![]
     } else {
-        vec![gwt::IssueMonitorLaunchedIssue {
+        vec![gwt::SchedulerLaunchedIssue {
             issue_number: 42,
             window_id: owner_id.clone(),
         }]
     };
     prefs.closure_records = if bookkeeping_warning {
-        vec![gwt::issue_monitor::IssueClosureRecord {
+        vec![gwt::scheduler::IssueClosureRecord {
             issue_number: 42,
             generation: 1,
-            state: gwt::issue_monitor::IssueClosureState::Closed,
-            evidence: gwt::issue_monitor::IssueClosureEvidence::DirectRelease,
+            state: gwt::scheduler::IssueClosureState::Closed,
+            evidence: gwt::scheduler::IssueClosureEvidence::DirectRelease,
             issue_updated_at: None,
             reopened_after_close: false,
         }]
+        .into()
     } else {
-        vec![]
+        vec![].into()
     };
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed exact Monitor delivery");
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("seed exact Monitor delivery");
     // The real owner publishes its first census on the five-second cadence.
     // Observe that input before asserting the original exact occupied count.
     // test-hygiene: allow-wall-clock-deadline Bounds the real owner's OS-process census observation; its worker retains the production five-second cadence.
     let census_deadline = Instant::now() + Duration::from_secs(10);
     let accounting = loop {
-        let accounting = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::load_issue_monitor_prefs(&prefs_path).unwrap(),
+        let accounting = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&prefs_path).unwrap(),
         );
         if !bookkeeping_warning
             || accounting
@@ -578,7 +712,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
     };
     if bookkeeping_warning {
         let snapshot = runtime
-            .issue_monitor_window_snapshot_for_tab_cached(
+            .scheduler_window_snapshot_for_tab_cached(
                 "tab-1",
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             )
@@ -628,6 +762,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
             &runtime.sessions_dir,
             snapshots,
             Duration::from_secs(5),
+            None,
         );
     });
     assert_eq!(
@@ -639,7 +774,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
         runtime.restore_work_terminality(&session, &repo, Some(&owner_id)),
         RestoreAdmission::RefuseTerminal(reason)
     );
-    assert!(gwt::load_issue_monitor_prefs(&prefs_path)
+    assert!(gwt::load_scheduler_prefs(&prefs_path)
         .expect("read settlement")
         .launched_issues
         .is_empty());
@@ -695,6 +830,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
             &runtime.sessions_dir,
             runtime.terminal_window_snapshots(),
             Duration::from_secs(5),
+            None,
         );
         assert_eq!(
             latest[0].eligibility,
@@ -732,11 +868,11 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
                 .expect("fixture's sole owner")
                 .shutdown(),
         );
-        let closed_prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let closed_prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
         let accounting =
-            gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), closed_prefs);
+            gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), closed_prefs);
         let snapshot = runtime
-            .issue_monitor_window_snapshot_for_tab_cached(
+            .scheduler_window_snapshot_for_tab_cached(
                 "tab-1",
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             )
@@ -765,9 +901,8 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
 #[test]
 fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibility() {
     use crate::app_runtime::terminal_convergence::{
-        observe_terminal_windows_in_background,
-        settle_issue_monitor_terminal_delivery_in_background, TerminalCloseEligibility,
-        TerminalCloseReason, TerminalWindowSnapshot,
+        observe_terminal_windows_in_background, settle_scheduler_terminal_delivery_in_background,
+        TerminalCloseEligibility, TerminalCloseReason, TerminalWindowSnapshot,
     };
     let _env_lock = env_test_lock()
         .lock()
@@ -781,25 +916,25 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
     std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
     let window_id = "tab-1::agent-42".to_string();
 
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut seeded = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::IssueMonitorPrefs {
+        gwt::SchedulerConfig::default(),
+        gwt::SchedulerPrefs {
             enabled: true,
-            launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
                 issue_number: 42,
                 window_id: window_id.clone(),
             }],
             launched_claims: std::collections::BTreeMap::from([(42, "claim-live".to_string())]),
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     );
     assert_eq!(seeded.record_attempt(42), 1, "one attempt already spent");
-    gwt::save_issue_monitor_prefs(&prefs_path, &seeded.prefs()).expect("seed prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &seeded.prefs()).expect("seed prefs");
 
     // Settlement bridge: exact identity commits, stale identity is refused.
     assert!(
-        settle_issue_monitor_terminal_delivery_in_background(
+        settle_scheduler_terminal_delivery_in_background(
             &repo,
             "tab-1::agent-99",
             42,
@@ -808,20 +943,15 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
         .is_err(),
         "a window the Monitor does not bind cannot settle the launch"
     );
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).expect("reload prefs");
     assert_eq!(
         persisted.launched_issues.len(),
         1,
         "a refused settlement mutates nothing"
     );
-    settle_issue_monitor_terminal_delivery_in_background(
-        &repo,
-        &window_id,
-        42,
-        Duration::from_secs(5),
-    )
-    .expect("exact settlement commits through the local fallback");
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+    settle_scheduler_terminal_delivery_in_background(&repo, &window_id, 42, Duration::from_secs(5))
+        .expect("exact settlement commits through the local fallback");
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).expect("reload prefs");
     assert!(
         persisted.launched_issues.is_empty(),
         "the settlement released the Monitor slot"
@@ -838,19 +968,20 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
 
     // Observer classification: a durable closed-Issue record is eligible; a
     // Session without an Issue link is not.
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: true,
-            closure_records: vec![gwt::issue_monitor::IssueClosureRecord {
+            closure_records: vec![gwt::scheduler::IssueClosureRecord {
                 issue_number: 42,
                 generation: 1,
-                state: gwt::issue_monitor::IssueClosureState::Closed,
-                evidence: gwt::issue_monitor::IssueClosureEvidence::DirectRelease,
+                state: gwt::scheduler::IssueClosureState::Closed,
+                evidence: gwt::scheduler::IssueClosureEvidence::DirectRelease,
                 issue_updated_at: None,
                 reopened_after_close: false,
-            }],
-            ..gwt::IssueMonitorPrefs::default()
+            }]
+            .into(),
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed closed prefs");
@@ -880,6 +1011,7 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
             snapshot("tab-1::agent-7", "session-manual"),
         ],
         Duration::from_secs(5),
+        None,
     );
     assert_eq!(
         observations[0].eligibility,
@@ -923,12 +1055,12 @@ fn app_runtime_startup_auto_resume_refuses_closed_issue_window_and_disables_rest
             worktree.to_str().expect("worktree path"),
         ],
     );
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&worktree),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&worktree),
+        &gwt::SchedulerPrefs {
             enabled: true,
-            merged_issues: vec![42],
-            ..gwt::IssueMonitorPrefs::default()
+            merged_issues: vec![42].into(),
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed prefs");
@@ -1137,7 +1269,7 @@ fn monitor_owned_pre_pty_launch_failure_is_committed_then_closed_while_manual_is
         source.linked_issue_number = issue;
         source.agent_name = Some(name.into());
         source.agent_member_id =
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo))
                 .unwrap()
                 .agent_roster
                 .unwrap()
@@ -1166,14 +1298,14 @@ fn monitor_owned_pre_pty_launch_failure_is_committed_then_closed_while_manual_is
     let project_key = gwt_core::paths::project_scope_hash(&repo);
     let owned_id = format!("{project_key}::agent-42");
     let manual_id = format!("{project_key}::agent-7");
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let mut prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     prefs.enabled = true;
-    prefs.launched_issues = vec![gwt::IssueMonitorLaunchedIssue {
+    prefs.launched_issues = vec![gwt::SchedulerLaunchedIssue {
         issue_number: 42,
         window_id: owned_id.clone(),
     }];
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
     Cache::new(issue_cache_root(&repo))
         .write_snapshot(&sample_issue_snapshot(
             42,
@@ -1221,7 +1353,7 @@ fn monitor_owned_pre_pty_launch_failure_is_committed_then_closed_while_manual_is
         })
         .expect("actual exact Monitor window cleanup receipt");
     assert!(events.iter().any(|event| matches!(event, OwnerEvent::LaunchFailed { id, incarnation: generation, detail } if id == &owned_id && *generation == incarnation && detail.contains(failure))));
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     assert!(
         persisted
             .failed_issues
@@ -1274,7 +1406,7 @@ fn monitor_owned_pre_pty_launch_failure_is_committed_then_closed_while_manual_is
         receipt.get("launch_failure").is_some(),
         "an actual unowned failed restore retains its diagnostic Session: {receipt}"
     );
-    let after_manual = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let after_manual = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     assert_eq!(
         after_manual.failed_issues, persisted.failed_issues,
         "a manual failure cannot report a Monitor failure"
@@ -1515,9 +1647,8 @@ fn bootstrap_settles_update_resume_marker_and_bypasses_auto_resume_freshness() {
         !update_drain_is_raised(&worktree),
         "the settling bootstrap releases the update_drain hold on disk"
     );
-    let restored =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&worktree))
-            .expect("prefs after the settling bootstrap");
+    let restored = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&worktree))
+        .expect("prefs after the settling bootstrap");
     assert!(
         restored.enabled,
         "the monitor stays enabled across the apply"
@@ -1653,6 +1784,89 @@ fn bootstrap_records_failed_update_resume_when_version_mismatches() {
     );
 }
 
+// Issue #8211: another gwt install shares `~/.gwt`. Its update is not this
+// launch's to settle, and one it abandoned must not keep the project held.
+#[test]
+fn bootstrap_leaves_the_update_of_another_install_until_it_is_abandoned() {
+    let home = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(home.path().join("gwt-home"));
+    let (worktree, mut runtime) = update_resume_fixture(home.path(), "work/update-other-install");
+    let mut marker = gwt_core::update::UpdateResumeMarker {
+        started_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        target_exe: Some(home.path().join("other/gwt")),
+        ..update_resume_marker_for(&worktree, env!("CARGO_PKG_VERSION"))
+    };
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+
+    runtime.bootstrap();
+    assert!(update_drain_is_raised(&worktree));
+    assert_eq!(
+        gwt_core::update::load_update_resume_marker(),
+        Some(marker.clone())
+    );
+
+    marker.started_at = "2026-09-07T00:00:00Z".into();
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+    runtime.bootstrap();
+    assert!(!update_drain_is_raised(&worktree));
+    assert!(gwt_core::update::load_update_resume_marker().is_none());
+    assert!(gwt_core::update::load_update_apply_result().is_none());
+    let events = handle_startup_auto_resume_ready(&mut runtime, "client-1");
+    let toasts = update_resume_toasts(&events);
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].0, "info", "not a failure of this install");
+}
+
+/// installer-and-update FR-108: the installer finished and Windows still has
+/// to restart. gwt says so on every start, offers no other update, and lets
+/// the projects it held go on.
+#[test]
+fn bootstrap_asks_for_a_windows_restart_instead_of_reporting_a_failure() {
+    let home = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(home.path().join("gwt-home"));
+    let (worktree, mut runtime) = update_resume_fixture(home.path(), "work/update-os-restart");
+    let marker = gwt_core::update::UpdateResumeMarker {
+        started_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        os_restart_required: true,
+        ..update_resume_marker_for(&worktree, "9.999.0")
+    };
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+
+    runtime.bootstrap();
+    assert!(!update_drain_is_raised(&worktree));
+    assert_eq!(gwt_core::update::load_update_resume_marker(), Some(marker));
+    assert!(gwt_core::update::load_update_apply_result().is_none());
+    let events = handle_startup_auto_resume_ready(&mut runtime, "client-1");
+    let toasts = update_resume_toasts(&events);
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(
+        (toasts[0].0.as_str(), toasts[0].1.as_str()),
+        (
+            "warn",
+            "gwt v9.999.0 is installed. Restart Windows to start using it."
+        )
+    );
+    let status = gwt::update_settings::status(&worktree).unwrap();
+    assert_eq!(status.awaiting_os_restart.as_deref(), Some("9.999.0"));
+
+    let available = gwt_core::update::UpdateState::Available {
+        current: env!("CARGO_PKG_VERSION").into(),
+        latest: "9.999.0".into(),
+        release_url: String::new(),
+        asset_url: Some("https://example.invalid/gwt.msi".into()),
+        checked_at: gwt_core::timestamp::UtcTimestamp::now(),
+    };
+    assert!(crate::record_update_available(&mut runtime, available.clone()).is_empty());
+    assert_eq!(runtime.pending_update, None);
+    let (admitted, refused) = crate::admit_update_download(&mut runtime, &available, "client-1");
+    assert!(!admitted);
+    assert!(matches!(
+        &refused[0].event,
+        BackendEvent::UpdateApplyError { message: Some(message), .. }
+            if message.contains("Restart Windows")
+    ));
+}
+
 #[test]
 fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
     let home = tempdir().unwrap();
@@ -1666,6 +1880,8 @@ fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
         projects: Vec::new(),
         attempt: 1,
         helper_pid: None,
+        target_exe: None,
+        os_restart_required: false,
     };
     gwt_core::update::persist_update_resume_marker(&marker).unwrap();
     let cli_result = gwt_core::update::settle_cli_update_resume_marker(
@@ -1964,6 +2180,96 @@ fn startup_restore_refuses_landed_worktree_before_launch() {
     owner_fixture_block_on(owner.shutdown());
 }
 
+// agent-interruption-lifecycle AC-049: HEAD on the base says nothing about
+// work that was never committed.
+#[test]
+fn landed_restore_refusal_spares_a_worktree_with_uncommitted_work() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let session = gwt_agent::Session::new(&repo, "work/landed", gwt_agent::AgentId::Codex);
+    let refusal =
+        || gwt::project_runtime::installation::landed_restore_refusal(&session, &repo, false);
+    assert_eq!(refusal(), Some("landed_worktree"));
+
+    fs::create_dir_all(repo.join(".gwt/work/events")).unwrap();
+    fs::write(repo.join(".gwt/work/events/record.jsonl"), "{}\n").unwrap();
+    assert_eq!(
+        refusal(),
+        Some("landed_worktree"),
+        "gwt's own records are not uncommitted work"
+    );
+
+    fs::write(repo.join("draft.md"), "draft\n").unwrap();
+    assert_eq!(refusal(), None, "an untracked file is uncommitted work");
+    fs::remove_file(repo.join("draft.md")).unwrap();
+    fs::write(repo.join("README.md"), "edited\n").unwrap();
+    assert_eq!(refusal(), None, "an edited file is uncommitted work");
+}
+
+// agent-interruption-lifecycle AC-070: an agent that has not changed anything
+// yet stands on the base too.
+#[test]
+fn landed_restore_refusal_spares_a_task_without_a_commit_yet() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let git = |args: &[&str]| run_git(&repo, args);
+    git(&["config", "user.name", "Codex"]);
+    git(&["config", "user.email", "codex@example.com"]);
+    git(&["checkout", "-q", "-b", "work/issue-7"]);
+    let owner = gwt::cli::execution_state::ExecutionOwnerKey {
+        kind: gwt::cli::execution_state::ExecutionOwnerKind::Issue,
+        number: 7,
+    };
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    seed_defunct_active_owner(
+        &sessions,
+        &repo,
+        &repo,
+        "work/issue-7",
+        owner,
+        "asks-first",
+        gwt_agent::AgentStatus::Stopped,
+    );
+    let session = gwt_agent::Session::load(&sessions.join("asks-first.toml")).unwrap();
+    let refusal = |session: &gwt_agent::Session| {
+        gwt::project_runtime::installation::landed_restore_refusal(session, &repo, false)
+    };
+    assert_eq!(refusal(&session), None, "nothing of it has landed");
+
+    // The base goes on while the agent waits.
+    let merge_into_base = |branch: &str| {
+        git(&["checkout", "-q", "-B", "base", "origin/develop"]);
+        git(&["merge", "-q", "--no-ff", "-m", "merge", branch]);
+        git(&["update-ref", "refs/remotes/origin/develop", "base"]);
+        git(&["checkout", "-q", "work/issue-7"]);
+    };
+    let commit = |file: &str| {
+        fs::write(repo.join(file), "new\n").unwrap();
+        git(&["add", file]);
+        git(&["commit", "-qm", file]);
+    };
+    git(&["checkout", "-q", "-b", "other"]);
+    commit("other.md");
+    merge_into_base("other");
+    assert_eq!(refusal(&session), None, "the work of others is not its own");
+
+    let mut another = session.clone();
+    another.execution_binding = None;
+    assert_eq!(
+        refusal(&another),
+        Some("landed_worktree"),
+        "without the open work of a task, the old rule holds"
+    );
+
+    commit("own.md");
+    merge_into_base("work/issue-7");
+    assert_eq!(refusal(&session), Some("landed_worktree"), "it has landed");
+}
+
 #[test]
 fn startup_restore_removes_empty_unlinked_landed_windows_but_keeps_diagnostics() {
     let temp = tempdir().expect("tempdir");
@@ -2162,8 +2468,10 @@ fn open_project_empty_landed_cleanup_preserves_same_session_diagnostic_window() 
     owner_fixture_block_on(owner.shutdown());
 }
 
+/// execution-gate-removal FR-006: two agents a person started in one worktree
+/// both come back, each conversation once.
 #[test]
-fn startup_restore_queues_only_one_session_per_worktree() {
+fn startup_restore_brings_back_both_agents_a_person_started_in_one_worktree() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -2200,55 +2508,51 @@ fn startup_restore_queues_only_one_session_per_worktree() {
     assert_eq!(
         runtime.pending_startup_auto_resume_sessions.len(),
         2,
-        "source routing drafts do not grant a second physical owner"
+        "each saved conversation waits for its own restore"
     );
     // Opening the same project while startup restore is queued must not
-    // start a second process for that worktree.
+    // restore either conversation a second time.
     runtime.restore_open_project_windows("tab-duplicate");
     assert!(runtime.pending_auto_resume_sources.is_empty());
     drain_startup_auto_resume(&mut runtime);
     drain_queued_blocking_tasks(&tasks);
-    let mut installed = 0;
-    let mut refused = 0;
     for _ in 0..2 {
         let completion = take_remote_owner_launch_completion(&recorded);
-        match &completion.result {
-            Ok(super::super::RemoteOwnerLaunchOutcome::Runtime(..)) => installed += 1,
-            Err(_)
-                if completion
-                    .restore_refusal
-                    .as_ref()
-                    .is_some_and(|refusal| refusal.code == "worktree_already_restoring") =>
-            {
-                refused += 1
-            }
-            _ => panic!(
-                "actual same-worktree restore outcome: error={:?}; refusal={:?}",
-                completion.result.as_ref().err(),
-                completion.restore_refusal
+        assert!(
+            matches!(
+                completion.result,
+                Ok(super::super::RemoteOwnerLaunchOutcome::Runtime(..))
             ),
-        }
+            "error={:?}; refusal={:?}",
+            completion.result.as_ref().err(),
+            completion.restore_refusal
+        );
         runtime.handle_remote_owner_launch_complete(completion);
     }
-    assert_eq!((installed, refused), (1, 1));
     let actual = owner_fixture_block_on(
         owner.command(gwt::project_runtime::events::OwnerCommand::ListPanes),
     )
     .unwrap();
-    assert_eq!(
-        actual["panes"].as_array().unwrap().len(),
-        1,
-        "the physical owner admits exactly one saved conversation: {actual}"
-    );
+    assert_eq!(actual["panes"].as_array().unwrap().len(), 2, "{actual}");
     assert!(actual["pending"].as_array().unwrap().is_empty());
-    assert_eq!(runtime.runtimes.len(), 1);
-    let id = runtime.runtimes.keys().next().unwrap().clone();
-    let projection = &runtime.runtimes[&id];
-    let pane =
-        owner_fixture_block_on(owner.probe(&projection.owner_pane_id, projection.incarnation))
-            .unwrap();
-    assert!(pane.pty.try_wait().unwrap().is_none());
-    close_test_owner_runtime(&mut runtime, &id);
-    assert!(pane.pty.tree_exit_confirmed());
+    let ids = runtime.runtimes.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2);
+    let mut conversations = std::collections::BTreeSet::new();
+    for id in ids {
+        let projection = &runtime.runtimes[&id];
+        let pane =
+            owner_fixture_block_on(owner.probe(&projection.owner_pane_id, projection.incarnation))
+                .unwrap();
+        assert!(pane.pty.try_wait().unwrap().is_none());
+        conversations.insert(
+            pane.session
+                .as_ref()
+                .and_then(|session| session.exact_resume_session_id())
+                .map(str::to_string),
+        );
+        close_test_owner_runtime(&mut runtime, &id);
+        assert!(pane.pty.tree_exit_confirmed());
+    }
+    assert_eq!(conversations.len(), 2, "{conversations:?}");
     owner_fixture_block_on(owner.shutdown());
 }

@@ -210,7 +210,7 @@ defaultArgs = ["$producerToml", "$_"]
         $savedRunner[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $runner[$key])
     }
-    & $node $cli test --config scripts/diagnostics/issue-6934-owner-recovery.config.ts --workers=1 --retries=0 --headed --output "$checkHome/playwright" @PlaywrightArguments
+    & $node $cli test --config scripts/diagnostics/issue-6934-owner-recovery.config.ts --workers=1 --retries=0 --output "$checkHome/playwright" @PlaywrightArguments
     $exitCode = $LASTEXITCODE
 } finally {
     foreach ($key in $savedRunner.Keys) { [Environment]::SetEnvironmentVariable($key, $savedRunner[$key]) }

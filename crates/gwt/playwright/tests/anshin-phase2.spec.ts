@@ -32,7 +32,6 @@ test.describe("Status Strip runtime telemetry", () => {
 
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-mission, .op-status-strip__cell--mission")).toHaveCount(0);
-    await expect(page.locator("#op-briefing")).toHaveCount(1);
     await page.evaluate(() => {
       for (const id of ["agent-1", "agent-2", "agent-3"]) {
         window.__emit({ kind: "window_state", window_id: id, state: "stopped" });
@@ -49,7 +48,7 @@ test.describe("Status Strip runtime telemetry", () => {
     // SPEC #5016 AC-HS1: stopped agents need the operator, so BLOCK counts them.
     await expect(page.locator("#op-strip-waiting")).toHaveText("3");
     await expect(page.locator("#op-strip-mission, .op-status-strip__cell--complete")).toHaveCount(0);
-    await expect(page.locator("#op-strip-branches")).toBeVisible();
+    await expect(page.locator("#op-strip-tasks")).toHaveAttribute("title", /3 need you/);
     await info.attach("stopped-status-strip", {
       body: await page.screenshot({ path: info.outputPath("stopped-status-strip.png") }), contentType: "image/png",
     });

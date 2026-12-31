@@ -7,7 +7,7 @@ import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 
 test.skip(process.env.GWT_PLAYWRIGHT_ISSUE_6842 !== "1",
   "requires checkout binaries and the isolated Issues/provider fixture");
-test.use({ headless: false, viewport: { width: 1600, height: 1100 } });
+test.use({ viewport: { width: 1600, height: 1100 } });
 
 for (const issueNumber of [5390, 3340]) {
 test(`Issue #6861/#6842: saved runtime-less pane permits Issue #${issueNumber} launch`, async ({ page }, info) => {

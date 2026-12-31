@@ -11,30 +11,47 @@
 //! Individual hook handlers (runtime-state, block-*, forward) will live in
 //! sibling files and consume these types.
 
+// Issue #8141: `print!`-family macros panic when the agent window has already
+// closed the stream. Use `diagnostics::stderr_line` for diagnostics.
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub mod action_obligation_stop_check;
+pub mod antigravity_event;
 pub mod autonomous_question_guard;
 pub mod block_bash_policy;
 pub mod block_cd_command;
 pub mod block_file_ops;
 pub mod block_git_branch_ops;
 pub mod block_git_dir_override;
+mod block_git_push;
 pub mod board_reminder;
 pub(crate) mod branch_freshness;
+mod commit_area_guard;
 mod context;
 pub mod coordination_event;
+mod design_source_guard;
 pub mod diagnostics;
+mod direct_bans;
 pub mod effect_classifier;
 pub mod envelope;
 pub mod event_dispatcher;
+mod executed_commands;
 pub mod execution_control_stop_check;
 pub mod external_skill_conflicts;
 pub mod forward;
 pub mod health;
+mod hook_origin;
 mod identity;
 pub mod known_workarounds;
+mod overall_pm;
 pub mod pm_loop_stop_check;
+pub mod pm_question_guard;
 pub(crate) mod pm_reporting;
+mod pm_request_intake;
+pub mod pm_source_guard;
 pub mod pm_spec_survey;
+mod pm_told;
+mod powershell_envelope;
 pub mod provider_event;
 pub mod runtime_state;
 pub mod segments;
@@ -42,7 +59,9 @@ pub mod skill_build_spec_stop_check;
 pub mod skill_discussion_stop_check;
 pub mod skill_plan_spec_stop_check;
 pub mod skill_register_spec_stop_check;
+pub(crate) mod spec_decision_guard;
 pub mod state_file_stop_check;
+mod user_rules;
 pub mod work_event_settlement_stop_check;
 pub mod workflow_policy;
 mod workspace_identity;
@@ -90,23 +109,21 @@ pub(crate) fn is_resident_pm_worktree(worktree: &std::path::Path) -> bool {
     })
 }
 
+fn resident_pm_prefs(worktree: &std::path::Path) -> Option<std::path::PathBuf> {
+    worktree.ancestors().find_map(|root| {
+        if !crate::pm_registry::is_canonical_pm_worktree(root) {
+            return None;
+        }
+        Some(root.parent()?.parent()?.join("project-state/agents.json"))
+    })
+}
+
 /// PM prompt context belongs to the registered Session, even when another
 /// Session invokes a hook from the canonical PM worktree.
 pub(crate) fn is_resident_pm_session(worktree: &std::path::Path, session_id: Option<&str>) -> bool {
-    let Some(session_id) = session_id else {
-        return false;
-    };
-    worktree.ancestors().any(|root| {
-        crate::pm_registry::is_canonical_pm_worktree(root)
-            && root
-                .parent()
-                .and_then(std::path::Path::parent)
-                .is_some_and(|project| {
-                    crate::pm_registry::session_is_registered_pm(
-                        &project.join("project-state/pm.json"),
-                        session_id,
-                    )
-                })
+    session_id.is_some_and(|id| {
+        resident_pm_prefs(worktree)
+            .is_some_and(|path| crate::pm_registry::session_is_registered_pm(&path, id))
     })
 }
 
@@ -203,27 +220,32 @@ impl HookEvent {
             .or_else(|| input.get("cmd").and_then(serde_json::Value::as_str))
     }
 
-    /// Codex can select a command directory independently of the hook cwd.
+    /// A shell tool can select a command directory independently of the hook
+    /// cwd (`workdir` in Codex, Hermes Agent, OpenCode and OpenClaw).
+    pub(super) fn command_workdir(&self) -> Option<std::path::PathBuf> {
+        let workdir = self
+            .tool_input
+            .as_ref()
+            .and_then(|input| input.get("workdir"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|workdir| !workdir.is_empty())?;
+        Some(match self.cwd.as_deref() {
+            Some(cwd) => std::path::Path::new(cwd).join(workdir),
+            None => std::path::PathBuf::from(workdir),
+        })
+    }
+
     pub(super) fn command_cwd(&self, fallback: &std::path::Path) -> std::path::PathBuf {
         let cwd = self
             .cwd
             .as_deref()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| fallback.to_path_buf());
-        if matches!(
-            self.tool_name.as_deref(),
-            Some("exec_command" | "functions.exec_command")
-        ) {
-            if let Some(workdir) = self
-                .tool_input
-                .as_ref()
-                .and_then(|input| input.get("workdir"))
-                .and_then(serde_json::Value::as_str)
-            {
-                return cwd.join(workdir);
-            }
+        match self.command_workdir() {
+            Some(workdir) => cwd.join(workdir),
+            None => cwd,
         }
-        cwd
     }
 }
 
@@ -253,6 +275,18 @@ pub enum HookError {
 }
 
 impl HookError {
+    /// Whether the step gave up waiting for a lock that something else holds.
+    pub(crate) fn is_lock_wait_expired(&self) -> bool {
+        match self {
+            Self::Io(error) => {
+                error.kind() == std::io::ErrorKind::TimedOut
+                    || gwt_core::operation_deadline::is_lock_contended(error)
+            }
+            Self::HandlerFailure { source, .. } => source.is_lock_wait_expired(),
+            _ => false,
+        }
+    }
+
     pub fn handler_failure(self, event: &str, handler: &str) -> Self {
         match self {
             already @ Self::HandlerFailure { .. } => already,
@@ -271,12 +305,12 @@ impl HookError {
 // points stay reachable via super::hook::* from cli.rs and env.rs.
 // ---------------------------------------------------------------------------
 
-use gwt_github::{client::ApiError, SpecOpsError};
+use gwt_github::SpecOpsError;
 
 use crate::cli::CliEnv;
 
 fn io_as_api_error(err: io::Error) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Network(err.to_string()))
+    SpecOpsError::LocalIo(err)
 }
 
 pub fn run_hook<E: CliEnv>(env: &mut E, name: &str, rest: &[String]) -> Result<i32, SpecOpsError> {
@@ -351,8 +385,8 @@ fn parked_owner_issue() -> Option<u64> {
     )
     .ok()?;
     let issue = session.linked_issue_number?;
-    let prefs = crate::issue_monitor::load_issue_monitor_prefs(
-        &crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&session.worktree_path),
+    let prefs = crate::scheduler::load_scheduler_prefs(
+        &crate::scheduler::scheduler_prefs_path_for_repo_path(&session.worktree_path),
     )
     .ok()?;
     prefs
@@ -360,7 +394,7 @@ fn parked_owner_issue() -> Option<u64> {
         .iter()
         .any(|record| {
             record.issue_number == issue
-                && record.phase == crate::issue_monitor::AutonomousPhase::NeedsHuman
+                && record.phase == crate::scheduler::AutonomousPhase::NeedsHuman
         })
         .then_some(issue)
 }
@@ -402,15 +436,25 @@ fn run_daemon_hook_inner<E: CliEnv>(
     publish_completion: bool,
 ) -> Result<i32, SpecOpsError> {
     use crate::cli::hook::{
-        block_bash_policy, event_dispatcher, known_workarounds, provider_event, runtime_state,
-        skill_build_spec_stop_check, skill_discussion_stop_check, skill_plan_spec_stop_check,
-        skill_register_spec_stop_check, workflow_policy, HookKind, HookOutput,
+        antigravity_event, block_bash_policy, event_dispatcher, known_workarounds, provider_event,
+        runtime_state, skill_build_spec_stop_check, skill_discussion_stop_check,
+        skill_plan_spec_stop_check, skill_register_spec_stop_check, workflow_policy, HookKind,
+        HookOutput,
     };
 
     let Some(kind) = HookKind::from_name(name) else {
         let _ = writeln!(env.stderr(), "gwtd hook: unknown hook '{name}'");
         return Ok(2);
     };
+    if matches!(
+        kind,
+        HookKind::Event | HookKind::ProviderEvent | HookKind::BoardReminder
+    ) {
+        if let Some(path) = resident_pm_prefs(env.repo_path()) {
+            // An unconverted registration cannot be treated as an ordinary Session.
+            crate::agent_registry::require_pm_storage_ready(&path).map_err(io_as_api_error)?;
+        }
+    }
     let stdin = env.read_stdin().map_err(io_as_api_error)?;
 
     fn emit_hook_output<E: CliEnv>(env: &mut E, output: &HookOutput) -> i32 {
@@ -565,7 +609,16 @@ fn run_daemon_hook_inner<E: CliEnv>(
                     &output,
                     if publish_completion { completion } else { None },
                 )),
-                Err(err) => Ok(emit_event_error(env, name, event, &err)),
+                Err(err) => {
+                    let code = emit_event_error(env, name, event, &err);
+                    match (event == "PreToolUse")
+                        .then(|| block_bash_policy::refusal_after_a_failed_check(&stdin))
+                        .flatten()
+                    {
+                        Some(refusal) => Ok(emit_hook_output(env, &refusal)),
+                        None => Ok(code),
+                    }
+                }
             }
         }
         HookKind::ProviderEvent => {
@@ -585,6 +638,44 @@ fn run_daemon_hook_inner<E: CliEnv>(
             };
             let cwd = env.repo_path().to_path_buf();
             let current_session = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok();
+            if provider == antigravity_event::PROVIDER {
+                let (result, completion) = antigravity_event::dispatch_observed(
+                    native_event,
+                    &stdin,
+                    &cwd,
+                    current_session.as_deref(),
+                );
+                let output = match result {
+                    Ok(output) => output,
+                    Err(err) => {
+                        let event = format!("{provider}:{native_event}");
+                        let code = emit_event_error(env, name, &event, &err);
+                        match antigravity_event::refusal_after_a_failed_check(native_event, &stdin)
+                        {
+                            Some(refusal) => refusal,
+                            None => return Ok(code),
+                        }
+                    }
+                };
+                let output = known_workarounds::augment_denial(&cwd, output);
+                return Ok(
+                    match antigravity_event::write_answer(&output, env.stdout()) {
+                        Ok(outcome) => {
+                            if let Some(completion) = completion.filter(|_| publish_completion) {
+                                completion.record(outcome);
+                            }
+                            0
+                        }
+                        Err(err) => {
+                            let _ = writeln!(
+                                env.stderr(),
+                                "gwtd hook: failed to serialize output: {err}"
+                            );
+                            1
+                        }
+                    },
+                );
+            }
             let (dispatch_result, completion) = provider_event::dispatch_observed(
                 provider,
                 native_event,
@@ -598,12 +689,18 @@ fn run_daemon_hook_inner<E: CliEnv>(
                     &output,
                     if publish_completion { completion } else { None },
                 )),
-                Err(err) => Ok(emit_event_error(
-                    env,
-                    name,
-                    &format!("{provider}:{native_event}"),
-                    &err,
-                )),
+                Err(err) => {
+                    let code =
+                        emit_event_error(env, name, &format!("{provider}:{native_event}"), &err);
+                    match provider_event::refusal_after_a_failed_check(
+                        provider,
+                        native_event,
+                        &stdin,
+                    ) {
+                        Some(refusal) => Ok(emit_hook_output(env, &refusal)),
+                        None => Ok(code),
+                    }
+                }
             }
         }
         HookKind::RuntimeState => {
@@ -1220,6 +1317,29 @@ mod tests {
     }
 
     #[test]
+    fn pm_hook_refuses_unmigrated_registration_before_dispatch() {
+        let temp = tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let store = gwt_core::paths::gwt_projects_dir().join("123456789abcdef0");
+        let nested = store.join("pm/worktree/nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(store.join("project-state")).unwrap();
+        fs::write(store.join("project-state/pm.json"), "{}").unwrap();
+        let mut env = TestEnv::new(nested);
+        for (kind, event) in [
+            ("event", "SessionStart"),
+            ("board-reminder", "SessionStart"),
+            ("board-reminder", "UserPromptSubmit"),
+        ] {
+            let err = run_daemon_hook(&mut env, kind, &[event.to_string()]).unwrap_err();
+            assert!(
+                err.to_string().contains("migration"),
+                "{kind} {event}: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn resident_pm_policy_recognizes_nested_cwd_only_under_canonical_pm_worktree() {
         let temp = tempdir().expect("tempdir");
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
@@ -1556,7 +1676,8 @@ mod tests {
         .expect("normalize hermes pre_tool_call");
 
         assert_eq!(normalized.event, "PreToolUse");
-        assert_eq!(normalized.payload["tool_name"], "terminal");
+        assert_eq!(normalized.payload["tool_name"], "Bash");
+        assert_eq!(normalized.payload["native_tool_name"], "terminal");
         assert_eq!(normalized.payload["tool_input"]["command"], "git status");
         assert_eq!(normalized.payload["session_id"], "h-1");
         assert_eq!(normalized.payload["cwd"], "/repo");
@@ -1565,11 +1686,15 @@ mod tests {
     #[test]
     fn provider_event_maps_prompt_and_stop_boundaries() {
         let cases = [
-            ("opencode", "message.updated", "UserPromptSubmit"),
+            ("opencode", "chat.message", "UserPromptSubmit"),
+            ("opencode", "session.compacted", "SessionStart"),
             ("opencode", "session.idle", "Stop"),
             ("openclaw", "before_prompt_build", "UserPromptSubmit"),
+            ("openclaw", "before_agent_finalize", "Stop"),
+            ("openclaw", "agent_end", "Stop"),
             ("openclaw", "session_end", "Stop"),
             ("hermes", "pre_llm_call", "UserPromptSubmit"),
+            ("hermes", "post_llm_call", "Stop"),
             ("hermes", "on_session_end", "Stop"),
         ];
 

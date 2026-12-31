@@ -80,6 +80,55 @@ fn merge_replaces_canonical_sections_and_preserves_unknown_sections() {
 }
 
 #[test]
+fn merge_keeps_every_text_the_patch_does_not_name() {
+    let existing = concat!(
+        "# Title\n\nIntroduction before the first heading.\n\n",
+        "## Notes\n\nfirst\n\n",
+        "## Background\n\nold background\n\n",
+        "## Edge Cases\n\n- one\n\n",
+        "## Edge Cases\n\n- two\n\n",
+        "## Plan\n\n```text\n## Background\nsample\n```\n",
+    );
+    let patch = StructuredSpecInput {
+        background: Some(TextBlock::Text("new background".to_string())),
+        success_criteria: Some(vec!["it works".to_string()]),
+        ..StructuredSpecInput::default()
+    };
+
+    let merged = merge_structured_spec(existing, &patch);
+
+    assert_eq!(
+        merged,
+        concat!(
+            "# Title\n\nIntroduction before the first heading.\n\n",
+            "## Notes\n\nfirst\n\n",
+            "## Background\n\nnew background\n\n",
+            "## Edge Cases\n\n- one\n\n",
+            "## Edge Cases\n\n- two\n\n",
+            "## Success Criteria\n\n- **SC-001**: it works\n\n",
+            "## Plan\n\n```text\n## Background\nsample\n```\n",
+        )
+    );
+}
+
+/// Three backticks around a word are code inside the text and open no block,
+/// so the headings after it are still headings.
+#[test]
+fn code_inside_a_line_does_not_hide_the_headings_after_it() {
+    let existing =
+        "# T\n\n## Notes\n\n```gwt``` is the command.\n\n## Background\n\nold\n\n## Tail\n\nkept\n";
+    let patch = parse_structured_spec_json(r#"{"background":"new"}"#).unwrap();
+    let merged = merge_structured_spec(existing, &patch);
+    assert!(merged.contains("```gwt``` is the command."), "{merged}");
+    assert_eq!(merged.matches("## Background").count(), 1, "{merged}");
+    assert!(
+        merged.contains("new") && !merged.contains("old"),
+        "{merged}"
+    );
+    assert!(merged.contains("## Tail\n\nkept"), "{merged}");
+}
+
+#[test]
 fn merge_removes_canonical_section_when_patch_renders_empty() {
     let existing = "# Title\n\n## Edge Cases\n\n- old edge\n";
     let patch = StructuredSpecInput {
@@ -113,4 +162,35 @@ fn parse_rejects_invalid_json_with_spec_ops_error() {
         error.to_string().contains("invalid spec json"),
         "unexpected error: {error}"
     );
+}
+
+/// `spec_validate` asks for Japanese headings, so an edit must find them.
+#[test]
+fn a_japanese_specification_keeps_its_headings() {
+    let existing = "# 例\n\n## 背景 (経緯)\n\n前。\n\n## ユビキタス言語\n\n語。\n\n## 機能要件\n\n- **FR-001**: 前。\n\n## 受け入れ基準\n\n- [ ] AC-1: 見る。\n";
+    let patch = parse_structured_spec_json(
+        r#"{"background":"後。","functional_requirements":["新。"],"edge_cases":["端。"]}"#,
+    )
+    .unwrap();
+    let merged = merge_structured_spec(existing, &patch);
+    let headings: Vec<&str> = merged
+        .lines()
+        .filter(|line| line.starts_with("## "))
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "## 背景 (経緯)",
+            "## エッジケース",
+            "## ユビキタス言語",
+            "## 機能要件",
+            "## 受け入れ基準",
+        ]
+    );
+    assert!(
+        merged.contains("後。") && merged.contains("新。"),
+        "{merged}"
+    );
+    assert!(!merged.contains("前。"), "{merged}");
+    assert_eq!(merge_structured_spec(&merged, &patch), merged);
 }

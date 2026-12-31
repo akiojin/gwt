@@ -1,29 +1,60 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
-import { createProjectAutonomyControl } from "./project-autonomy.js";
+import { createChatNotices, noticeMark } from "./chat-notices.js";
+import { NOT_SENT, whileDisconnected } from "./connection-overlay.js";
+import { projectAutonomyOperation } from "./project-autonomy.js";
+import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhenShown, keepKeyboardOnScreen, markPageView, mountIsland, placeIslandContainer, projectAutonomyState, replacePage, writeTerminal } from "./react/islands.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
 // - Home: the conversation with the Project Manager. It shows no project
 //   contents (design items 5 and 46).
 // - Projects: the list of Projects — each one a name that opens it in its own
-//   browser tab — with adding a Project (Open Folder, Clone) as one group
-//   below it (Issue #8079). Every Project entry is a real, path-free link.
+//   browser tab — with the way to add one below it
+//   (Issue #8079). Every Project entry is a real, path-free link.
 // - Setup: the first-run setup (Issue #7731). It opens by itself while this
 //   machine still needs it, and from Settings at any time.
+// - Open: choosing a project and what gwt found in it, before it starts.
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
-import { renderProjectCloneModal, createFolderPickerController, createOpenProjectPathForm } from "./project-clone-modal.js";
-import { HUB_URL_PATH, projectUrlPath, routeWebSocketUrl } from "./frontend-route.js";
+import { createFolderPickerController } from "./folder-picker.js";
+import { createScreenHistory } from "./screen-history.js";
+import { HUB_DECISIONS_URL_PATH, HUB_LAST_VIEW, HUB_TALK_URL_PATH, HUB_URL_PATH, projectSessionUrlPath, projectUrlPath, readLastPlace, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
+import { formatClockTime } from "./time-format.js";
+import { createAllNotices } from "./all-notices.js";
+import { projectDisplayName } from "./project-page-metadata.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createAppChrome } from "./app-chrome.js";
+import { createBrowserEnv, createThemeManager } from "./theme-manager.js";
+import { createThemeToggleModel } from "./theme-toggle.js";
+import { installShortcuts } from "./shortcuts.js";
 import { createHomeConversation } from "./home-conversation.js";
+import { createHubMachineScreens } from "./hub-machine-screens.js";
+import { createNoticeCards } from "./notice-list.js";
+import { createNoticeStack } from "./toast-host.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
+import { createInitialSetup } from "./initial-setup.js";
+import { createGithubApps } from "./github-apps.js";
+import { createGithubSignIn } from "./github-sign-in.js";
+import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, agentVersionsListed, supportedAgentsListed } from "./supported-agents.js";
+import { createRegistrationNotice } from "./registration-notice.js";
+import { createProjectsFolder } from "./projects-folder.js";
+import { createOpenProject, isOpenProjectRequest } from "./open-project.js";
+import { createProjectListNow } from "./project-list-now.js";
+import { createAgentTools } from "./agent-tools.js";
+import { createConfirmSheet } from "./confirm-sheet.js";
 import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments"]);
+const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments", "open", "notifications", "settings", "updates", "logs"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
+// What was asked for with no project open: a project's page shows it.
+const NEEDS_PROJECT = "Open a project first. This screen belongs to a project.";
+
+const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
+// A project as the page names it. Its path never goes there.
+const entry = project => ({ key: project.project_key || null, name: projectDisplayName(project),
+  href: project.project_key ? projectUrlPath(project.project_key) : null });
 
 // The account sign-in terminal. xterm loads on first use: the Hub does not
 // draw terminals otherwise.
@@ -41,12 +72,12 @@ function openLoginTerminal(doc, element, onData) {
     const fontFamily = doc.defaultView.getComputedStyle(doc.documentElement).getPropertyValue("--font-mono").trim();
     terminal = new Terminal({ cols: 80, rows: 24, fontSize: 13, scrollback: 0, ...(fontFamily ? { fontFamily } : {}) });
     terminal.open(element);
-    terminal.focus();
+    focusTerminal(terminal);
     input = terminal.onData(onData);
-    for (const data of pending.splice(0)) terminal.write(decodeBase64(data));
+    for (const data of pending.splice(0)) writeTerminal(terminal, decodeBase64(data));
   }).catch(error => doc.defaultView.console?.warn?.("[gwt hub] login terminal failed to load", error));
   return {
-    appendOutput: data => (terminal ? terminal.write(decodeBase64(data)) : pending.push(data)),
+    appendOutput: data => (terminal ? writeTerminal(terminal, decodeBase64(data)) : pending.push(data)),
     dispose: () => {
       disposed = true;
       input?.dispose();
@@ -55,196 +86,226 @@ function openLoginTerminal(doc, element, onData) {
   };
 }
 
-const HUB_RESULT_KINDS = new Set([
-  "hub_state",
-  "orphan_daemon_result",
-  "project_open_error",
-  "project_opened",
-  "clone_project_parent_selected",
+// What an open sign-in to GitHub looks at first.
+const GITHUB_SIGN_IN_EVENT_KINDS = new Set([
+  "pool_account_login_started",
+  "pool_account_login_output",
+  "pool_account_login_finished",
+  "setup_checks",
+  "first_run_setup_error",
+]);
+
+// What the setup in two steps waits for.
+const SETUP_EVENT_KINDS = new Set([
+  "setup_checks",
+  "first_run_setup_error",
+  "supported_agent_maintenance",
+  "execution_environments",
+  "execution_environment_error",
+  "pool_account_login_started",
+  "pool_account_login_output",
+  "pool_account_login_finished",
+]);
+
+// What opening a project waits for.
+const OPEN_EVENT_KINDS = new Set([
+  "project_inspected",
+  "project_inspection_step",
+  "project_folders",
   "github_repository_search_results",
   "github_repository_search_error",
   "clone_project_progress",
   "clone_project_done",
   "clone_project_error",
+  "project_opened",
+  "project_open_error",
 ]);
 
-function initialCloneState() {
-  return {
-    open: false,
-    mode: "url",
-    url: "",
-    parentPath: "",
-    query: "",
-    repositories: [],
-    selectedRepositoryUrl: "",
-    searching: false,
-    cloning: false,
-    progress: "",
-    error: "",
-    existingProjectUrl: "",
-  };
-}
+// What the list of projects says about all of them.
+const NOW_EVENT_KINDS = new Set(["today", "side_list", "provider_usage", "machine_settings"]);
 
-function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}, setActiveSurface = () => {} }) {
-  const node = (tag, className, text) => {
-    const element = doc.createElement(tag);
-    if (className) element.className = className;
-    if (text !== undefined) element.textContent = text;
-    return element;
-  };
+const HUB_RESULT_KINDS = new Set([
+  "hub_state",
+  "orphan_daemon_result",
+  "project_start_refused",
+  "issue_monitor_toast",
+  "project_open_error",
+  "project_opened",
+]);
 
-  let releaseRowControls = [];
+function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = () => {}, touched, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, receiveSideList = () => {}, side, setUpdate = () => {}, themeManager = null }) {
+  let projectNotes = new Map();
+  // The closed project a person took off the list last.
+  let takenOff = null;
   let catalog = { app_version: "", projects: [], recent_projects: [] };
-  let cloneState = initialCloneState();
   let socket = null;
   let reconnectTimer = null;
   let queued = [];
-  let cloneTab = null;
-  const cloneResults = createUiStateStore(null);
+  // The navigation takes each change whole; its own store draws the rows.
+  const sideListEvents = createUiStateStore(null);
+  sideListEvents.subscribe(event => event, event => { if (event) receiveSideList(event); });
+  const now = createProjectListNow({ send });
+  const nowEvents = createUiStateStore(null), updates = createUiStateStore(null);
+  nowEvents.subscribe(event => event, event => { if (event) now.receive(event); });
+  // Another gwt is out, or this one is the newest. A failed check says neither.
+  updates.subscribe(event => event, event => { if (event) setUpdate(event.state === "available" ? event.latest : null); });
+  side.subscribe(state => state.projects, () => now.setProjects(side.read()));
   const catalogResults = createUiStateStore(null);
   const openResults = createUiStateStore(null);
+  const machineResults = createUiStateStore(null);
+  const bypassQuestions = createUiStateStore(null);
 
   // `data-hub` marks the page; the picker is the Projects view inside it.
-  const root = node("main", "gwt-hub-page");
-  root.dataset.hub = "";
-  const projectsView = node("section", "gwt-hub");
-  projectsView.dataset.hubProjects = "";
-  projectsView.setAttribute("aria-labelledby", "gwt-hub-title");
-  const header = node("header", "gwt-hub__header");
-  const title = node("h1", "gwt-hub__title", "Projects");
-  title.id = "gwt-hub-title";
-  header.append(title, node("p", "gwt-hub__lead", "Projects open in a new browser tab."));
-  // Projects are found by name; a path never reaches this page's markup.
-  const search = node("input", "gwt-hub__search");
-  search.hidden = true;
-  search.type = "search";
-  search.placeholder = "Search projects…";
-  search.setAttribute("aria-label", "Search projects");
-  search.dataset.hubSearch = "";
-  search.addEventListener("input", () => render());
-
-  // Issue #8079 AC-1: adding a Project is one group, below the lists.
-  const addSection = node("section", "gwt-hub__section gwt-hub__add");
-  addSection.dataset.hubAdd = "";
-  addSection.setAttribute("aria-labelledby", "gwt-hub-add-title");
-  const addTitle = node("h2", "gwt-hub__section-title", "Add a project");
-  addTitle.id = "gwt-hub-add-title";
-  const actions = node("div", "gwt-hub__actions");
-  const openFolder = node("button", "wizard-button primary", "Open Folder…");
-  openFolder.type = "button";
-  openFolder.dataset.hubAction = "open-folder";
-  const cloneButton = node("button", "wizard-button", "Clone from GitHub…");
-  cloneButton.type = "button";
-  cloneButton.dataset.hubAction = "clone";
-  actions.append(openFolder, cloneButton);
-  addSection.append(addTitle, actions, createOpenProjectPathForm(doc, (path) => {
-    beginOpenRequest();
-    send({ kind: "reopen_recent_project", path });
-  }));
-
-  const notice = node("p", "gwt-hub__notice");
-  notice.setAttribute("role", "status");
-  notice.hidden = true;
-  const error = node("p", "gwt-hub__error");
-  error.setAttribute("role", "alert");
-  error.hidden = true;
-
-  const section = (id, label) => {
-    const element = node("section", "gwt-hub__section");
-    element.setAttribute("aria-labelledby", id);
-    const heading = node("h2", "gwt-hub__section-title", label);
-    heading.id = id;
-    const list = node("ul", "gwt-hub__list");
-    element.append(heading, list);
-    return { element, list };
+  const root = createPageMain(doc, "gwt-hub-page");
+  // While the connection is down this page can still be read. The chat says so
+  // and the navigation marks it; the first setup has neither, so it says it itself.
+  const said = createUiStateStore({ offline: "", opened: null, error: "", needs: "" });
+  const page = createUiStateStore({ shown: false, search: null,
+    open: { rows: [], total: 0 }, closed: { rows: [], total: 0 }, orphans: [] });
+  const notices = createChatNotices({ setTimeoutFn: (run, delay) => win.setTimeout(run, delay), clearTimeoutFn: timer => win.clearTimeout(timer) });
+  const drawOffline = () => {
+    const lost = notices.store.read().live.find(({ id }) => id === "connection");
+    said.update(state => ({ ...state, offline: lost && view === "setup" ? `${lost.title}. ${lost.text}` : "" }));
   };
-  const openSection = section("gwt-hub-open-title", "Open");
-  openSection.list.dataset.hubList = "open";
-  // Issue #8079 AC-2: a closed Project whose shutdown did not finish. The
-  // section exists only while there is one; the page checks again on load.
-  const orphanSection = section("gwt-hub-orphans-title", "Still shutting down");
-  orphanSection.list.dataset.hubList = "orphans";
-  orphanSection.element.hidden = true;
-  orphanSection.list.before(node("p", "gwt-hub__section-copy", "These projects were closed but did not finish shutting down. Retry to finish it."));
-  const refreshOrphans = node("button", "text-button", "Check again");
-  refreshOrphans.type = "button";
-  refreshOrphans.dataset.hubAction = "refresh-orphans";
-  refreshOrphans.addEventListener("click", () => send({ kind: "refresh_orphan_daemons" }));
-  orphanSection.element.append(refreshOrphans);
-  // Projects known to this machine that are not open now.
-  const recentSection = section("gwt-hub-recent-title", "Closed projects");
-  recentSection.list.dataset.hubList = "recent";
+  notices.store.subscribe(state => state.live, live => { drawOffline(); setNotice(noticeMark(live)); });
 
-  const cloneModal = node("div", "modal-backdrop");
-  cloneModal.id = "clone-project-modal";
-  cloneModal.setAttribute("aria-hidden", "true");
-  const cloneDialog = node("div", "modal-shell");
-  cloneDialog.setAttribute("role", "dialog");
-  cloneDialog.setAttribute("aria-modal", "true");
-  cloneDialog.setAttribute("aria-labelledby", "clone-project-modal-title");
-  cloneDialog.tabIndex = -1;
-  cloneModal.append(cloneDialog);
-
+  // Which screen the folder being chosen is for.
+  let folderFor = null;
+  const beginFolder = asker => {
+    const begun = picker.begin("clone_parent");
+    if (begun) folderFor = asker;
+    return begun;
+  };
   const picker = createFolderPickerController({
     send,
     onChange: (pending, message) => {
-      openFolder.textContent = pending ? "Choosing folder…" : "Open Folder…";
-      openFolder.setAttribute("aria-busy", String(Boolean(pending)));
-      cloneState = { ...cloneState, pickerPending: Boolean(pending), pickerMessage: message };
-      showError(message);
-      renderClone();
-    },
-    onSelected: (event) => {
-      if (event.purpose === "clone_parent") {
-        cloneState = { ...cloneState, parentPath: event.path, error: "" };
-        renderClone();
+      if (!pending) {
+        openProject.folderChosen(null);
+        projectsFolder.folderChosen(null, message);
       }
+      showError(message);
     },
+    onSelected: event => (folderFor === "setup" ? projectsFolder : openProject).folderChosen(event.path),
   });
 
   const home = createHomeConversation({
-    document: doc, window: win, send,
+    document: doc, window: win, send, notices,
     onPmChange: setPm,
-    onOpenFolder: () => openFolderDialog(),
-    onClone: mode => openCloneDialog(mode),
+    onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); render(); setWaiting(Object.fromEntries(notes.map(note => [note.key, note.waiting]))); },
+    onAddProject: openFrom,
     onOpenProjects: () => showView("projects"),
+    onNoticeAction: id => {
+      if (id === "pm-accounts") showView("environments");
+      else if (id === "open-projects") showView("projects");
+      else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
+    },
+  });
+  const githubSignIn = createGithubSignIn({
+    document: doc, send, onProblem: problem => notices.setGithubSignIn(problem),
+    openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
+  });
+  // What belongs to this sign-in alone stops here; the rest goes on to the
+  // setup and the accounts.
+  const githubSignInEvents = createUiStateStore(null);
+  githubSignInEvents.subscribe(event => event, event => {
+    if (!event || githubSignIn.receive(event) || setup.receive(event)) return;
+    receiveEnvironments(event);
   });
   const homeView = home.element;
+  let view = "home", placed = null;
+  // `/?view=decisions` is Home narrowed to what waits for the user.
+  const decisionsRoute = new URL(win.location.href).searchParams.get("view") === "decisions";
+  // Read before this page counts as the last place itself.
+  let lastPlace = new URL(win.location.href).searchParams.get("view") === HUB_LAST_VIEW ? readLastPlace(win) : null;
   const setup = createFirstRunSetup({
     document: doc, send,
-    onOpenFolder: () => openFolderDialog(),
-    onClone: () => openCloneDialog(),
+    onAddProject: openFrom,
     onHome: () => showView("home"),
     // A machine that cannot start work yet lands on its setup.
     onRequired: needed => { if (needed) showView("setup"); },
   });
-  const setupView = setup.element;
+  // The same setup in two steps, for a machine that uses the overall Project
+  // Manager. Which one shows follows the machine, never a choice on the page.
+  const setupEvents = createUiStateStore(null);
+  const changeNotice = createDetachedIslandContainer(doc);
+  const registrationNotice = createRegistrationNotice({ container: changeNotice, send });
+  machineResults.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
+  bypassQuestions.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
+  // It came while this page is open: gwt may have something to say about it.
+  const overallPm = createUiStateStore(null);
+  let overallPmWas = null;
+  overallPm.subscribe(on => on, on => {
+    if (on && overallPmWas !== true) send({ kind: "get_machine_settings" });
+    overallPmWas = on;
+  });
+  const projectsFolder = createProjectsFolder({ send, chooseFolder: () => beginFolder("setup") });
+  const githubApps = createGithubApps({ document: doc, window: win, send, signal });
+  const githubAppsReplies = createUiStateStore(null);
+  githubAppsReplies.subscribe(reply => reply, reply => { if (reply) githubApps.received(reply); });
+  const initialSetup = createInitialSetup({
+    document: doc, send, events: setupEvents,
+    onHome: () => showView("home"),
+    openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
+    projectsFolder, githubApps,
+  });
+  const { element: earlierSetupView } = setup;
+  const { element: initialSetupView } = initialSetup;
+  const setupView = createDetachedIslandContainer(doc);
+  const drawSetup = twoSteps => {
+    placeIslandContainer(earlierSetupView, twoSteps ? null : setupView, setupView);
+    placeIslandContainer(initialSetupView, twoSteps ? setupView : null, setupView);
+  };
+  drawSetup(false);
+  // A new machine sees nothing but its setup.
+  let setupOnly = false;
+  const setupSnapshots = createUiStateStore(null);
+  setupSnapshots.subscribe(snapshot => snapshot, snapshot => {
+    if (!snapshot) return;
+    const twoSteps = initialSetup.applyView(snapshot);
+    drawSetup(twoSteps);
+    setupOnly = twoSteps && Boolean(snapshot.needs_setup);
+    markView();
+  });
   // Issue #7648 AC-7: the execution environments screen. Its definitions,
   // the usage snapshot and the tool catalog reach this page as they reach a
   // project page; nothing here is project-scoped, so it has no priority list.
-  const { applyProviderUsageUi, renderAccountUsage, usageModel } = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
-  const supportedAgentsModel = createUiStateStore({ agents: null });
-  const environmentDefinitions = createUiStateStore({ view: null, refusal: null });
+  const { applyProviderUsageUi, getAccountUsage, usageModel } = createProviderUsageSurface({ renderWorkspaceWindows: () => {} });
+  const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS);
+  const supportedAgents = createSupportedAgents({ send, model: supportedAgentsModel });
+  const environmentDefinitions = createUiStateStore({ view: null, refusal: null, look: null });
   const poolLoginEvents = createUiStateStore(null);
+  const { applyAgentBackendsReceiveEvent, applyCustomAgentsReceiveEvent, ...agentTools } = createAgentTools({ send, confirm: createConfirmSheet({ document: doc }).ask });
   const environments = createExecutionEnvironments({
-    document: doc, usageModel, supportedAgentsModel, renderAccountUsage, send,
+    agentTools,
+    document: doc, projectUrl: projectUrlPath, taskUrl: (key, issue) => projectSessionUrlPath(key, { issue }), usageModel, supportedAgents, getAccountUsage, send,
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
-    // Tool management lives in a project's Settings; here the setup's Tools step registers them.
-    onOpenToolManagement: () => win.location.assign(firstRunSetupUrlPath("tools")),
     onSetUsageCollection: (provider, enabled) => {
       if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
     },
   });
   const environmentsView = environments.element;
-  environmentsView.classList.add("gwt-hub__environments");
-  environmentsView.hidden = true;
+  // gwt's settings, its updates and a report about it need no project.
+  const machineEvents = createUiStateStore(null);
+  const machine = createHubMachineScreens({
+    document: doc, window: win, signal, send, events: machineEvents, side, themeManager, projectsFolder, githubApps,
+    openEnvironments: part => { showView("environments"); environments.open(part); },
+    openHome: () => openHome(),
+    showSettings: () => showView("settings"),
+    showUpdates: () => showView("updates"),
+    showLogs: () => showView("logs"),
+    onVersion: latest => setUpdate(latest),
+    sideChanges: listener => sideListEvents.subscribe(event => event, listener),
+  });
   // Answers to the screen's requests and the broadcasts it is drawn from.
   function receiveEnvironments(event) {
     switch (event?.kind) {
       case "execution_environments":
         environmentDefinitions.update(state => ({ ...state, view: event.view }));
+        return true;
+      case "model_server_look":
+        environmentDefinitions.update(state => ({ ...state, look: event }));
         return true;
       case "execution_environment_error":
         environmentDefinitions.update(state => ({ ...state, refusal: { message: event.message } }));
@@ -252,7 +313,8 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
       case "pool_account_login_started":
       case "pool_account_login_output":
       case "pool_account_login_finished":
-        poolLoginEvents.update(() => event);
+        // A sign-in opened by the setup is not the environments screen's.
+        if (view !== "setup") poolLoginEvents.update(() => event);
         return true;
       case "provider_usage":
         applyProviderUsageUi({
@@ -263,160 +325,229 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
         });
         return true;
       case "supported_agent_list":
-        supportedAgentsModel.update(state => ({ ...state, agents: event.agents || [] }));
+        supportedAgentsModel.update(state => supportedAgentsListed(state, event));
+        return true;
+      case "supported_agent_maintenance":
+        supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
+        return true;
+      case "agent_versions":
+        supportedAgentsModel.update(state => agentVersionsListed(state, event));
+        return true;
+      case "custom_agent_list":
+      case "custom_agent_saved":
+      case "custom_agent_deleted":
+      case "custom_agent_error":
+      case "backend_connection_result":
+        applyCustomAgentsReceiveEvent(event);
+        return true;
+      case "agent_backend_list":
+      case "agent_backend_saved":
+      case "agent_backend_deleted":
+      case "agent_backend_error":
+        applyAgentBackendsReceiveEvent(event);
         return true;
       default:
         return false;
     }
   }
-  projectsView.append(header, search, openSection.element, recentSection.element, orphanSection.element, addSection);
-  root.append(notice, error, homeView, projectsView, setupView, environmentsView);
+  const openEvents = createUiStateStore(null);
+  const openProject = createOpenProject({
+    document: doc, send, events: openEvents, definitions: environmentDefinitions,
+    chooseFolder: () => beginFolder("open"),
+    projectUrl: projectUrlPath,
+    onKnown: key => open(`${projectUrlPath(key)}?view=chat`),
+    // On to the project's own page and the chat with its PM, or a notice for
+    // someone who is on another screen by now. Before its folder changes, that
+    // page asks first.
+    onOpened(project, { changesLayout }) {
+      if (view === "open") open(`${projectUrlPath(project.project_key)}${changesLayout ? "" : "?view=chat"}`);
+      else showNotice(project);
+    },
+  });
+  const { element: openView } = openProject;
+  // The bell and the notices of every project.
+  let bell = { count: 0, decisions: 0, hasError: false }, beforeNotices = "home";
+  const showBell = () => setNotifications({ ...bell, open: view === "notifications" });
+  const allNotices = createAllNotices({
+    document: doc, send,
+    projectName: key => projectDisplayName(catalog.projects.find(project => project.project_key === key) ?? {}, ""),
+    open: notice => {
+      if (!notice.project_key) { openInProject("updates"); return; }
+      const target = { issue: notice.issue_number, window: notice.window_id };
+      open(target.issue || target.window ? projectSessionUrlPath(notice.project_key, target)
+        : `${projectUrlPath(notice.project_key)}?view=issues`);
+    },
+    openSettings: () => openSettings(),
+    onCount: next => { bell = next; showBell(); },
+  });
+  // A question, finished work and a failed agent show in the corner here too
+  // (notification-toast-center FR-040). None covers the list that has them.
+  const cards = createNoticeStack(doc, doc.getElementById("operator-notice-stack") || doc.body);
+  createNoticeCards({
+    list: allNotices.list, includes: () => true, dismiss: cards.dismiss,
+    show: (card, [notice, ...more]) => {
+      if ([notice, ...more].some(({ category }) => category === "decision")) machine.decisionArrived();
+      if (view === "notifications" || setupOnly) return;
+      if (more.length) { cards.push({ ...card, source: "", onActivate: () => { if (view !== "notifications") toggleNotices(); } }); return; }
+      const project = notice.project_key && catalog.projects.find(entry => entry.project_key === notice.project_key);
+      cards.push({ ...card, source: [project && projectDisplayName(project), notice.issue_number && `#${notice.issue_number}`].filter(Boolean).join(" "),
+        onActivate: () => allNotices.activate(notice.id) });
+    },
+  });
+  const noticeChanges = createUiStateStore(null);
+  noticeChanges.subscribe(event => event, event => { if (event) allNotices.receive(event); });
+  doc.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.defaultPrevented && view === "notifications") toggleNotices();
+  }, { signal });
+  // Beside the conversation a file goes nowhere; the browser would leave gwt to open it.
+  for (const kind of ["dragover", "drop"]) {
+    doc.addEventListener(kind, event => {
+      if (event.defaultPrevented || !Array.from(event.dataTransfer?.types ?? []).includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    }, { signal });
+  }
+  const projectsView = createDetachedIslandContainer(doc), noticesView = createDetachedIslandContainer(doc);
+  placeIslandContainer(noticesView, root);
+  placeIslandContainer(changeNotice, root);
+  machine.mountNotificationOffer(doc.getElementById("operator-notice-stack") || doc.body);
+  const VIEWS = Object.entries({ home: homeView, projects: projectsView, setup: setupView,
+    environments: environmentsView, open: openView, notifications: allNotices.element,
+    settings: machine.settings, updates: machine.updates, logs: machine.logs });
 
-  let view = "home";
+  function showTools() {
+    showView("environments");
+    environments.open("tools");
+  }
+
+  // Home fills the screen and scrolls its own timeline.
+  function markView() { markPageView(root, view, { chat: view === "home", setup: setupOnly }); }
+
+  const places = createScreenHistory({ window: win, ...(touched && { touched }), show: place => showView(place.screen) });
+
   function showView(next) {
-    view = HUB_VIEWS.includes(next) ? next : "home";
-    root.dataset.hubView = view;
-    homeView.hidden = view !== "home";
-    projectsView.hidden = view !== "projects";
-    setupView.hidden = view !== "setup";
-    const showEnvironments = view === "environments";
-    if (environmentsView.hidden === showEnvironments) {
-      environmentsView.hidden = !showEnvironments;
-      if (showEnvironments) {
-        environments.open("environments");
-        send({ kind: "list_supported_agents" });
-        environments.reload();
-      } else {
-        environments.closeLogin(false);
-      }
+    const before = placed, keepKeyboard = keepKeyboardOnScreen(doc);
+    // "Opened …" was read once another screen is chosen.
+    said.update(state => state.needs || state.opened && next !== view ? { ...state, needs: "", opened: null } : state);
+    if (next !== view) takenOff = null;
+    placed = view = HUB_VIEWS.includes(next) ? next : "home";
+    markView();
+    drawOffline();
+    for (const [name, element] of VIEWS) placeIslandContainer(element, name === view ? root : null, root);
+    page.update(state => ({ ...state, shown: view === "projects" }));
+    now.show(view === "projects");
+    allNotices.setShown(view === "notifications");
+    machine.setShown(view);
+    openProject.setShown(view === "open");
+    if (view === "notifications" && before !== view) beforeNotices = before ?? "home";
+    showBell();
+    if (view === "open" && before !== view) send({ kind: "get_execution_environments" });
+    if (before && before !== view) keepKeyboard();
+    if (view !== "setup") initialSetup.leave();
+    // An account can have a question by now, most of all one that was just
+    // signed in.
+    if (before && before !== view && (view === "home" || ["setup", "environments"].includes(before))) send({ kind: "get_machine_settings" });
+    if (view === "environments" && before !== view) {
+      environments.open("environments");
+      send({ kind: "list_supported_agents" });
+      environments.reload();
+    } else if (before === "environments" && before !== view) {
+      environments.closeLogin(false);
     }
-    // Home fills the screen and scrolls its own timeline.
-    doc.body.classList.toggle("route-body--chat", view === "home");
-    setActiveSurface(view);
-  }
-
-  function projectLink(project, className = "gwt-hub__project") {
-    const link = node("a", className, project.title || project.project_key);
-    link.href = projectUrlPath(project.project_key);
-    link.target = "_blank";
-    link.rel = "noopener";
-    link.dataset.projectKey = project.project_key;
-    return link;
-  }
-
-  function renderList(list, all, emptyText, renderEntry) {
-    list.replaceChildren();
-    const needle = search.hidden ? "" : search.value.trim().toLowerCase();
-    const entries = needle
-      ? all.filter(entry => String(entry.title || entry.project_key || "").toLowerCase().includes(needle))
-      : all;
-    if (entries.length === 0) {
-      list.append(node("li", "gwt-hub__empty", all.length ? "No project matches." : emptyText));
-      return;
-    }
-    for (const entry of entries) {
-      const item = node("li", "gwt-hub__item");
-      item.append(renderEntry(entry));
-      list.append(item);
-    }
+    // "Needs you" on an address of its own names itself.
+    setActiveSurface(view === "open" ? "projects" : view, decisionsRoute && view === "home" ? null : view);
+    // The first setup is left by finishing it.
+    if (view !== "setup") places.seen({ screen: view });
   }
 
   const closeController = createCloseProjectController({
-    document: doc, send, onError: showError,
+    document: doc, send, signal, onError: showError,
     onClosed: (projectKey) => {
       send({ kind: "frontend_ready" });
     },
   });
 
-  // Issue #7728: the Hub list and Settings mount the same stop/start surface.
-  function autonomyControl(project) {
-    const control = createProjectAutonomyControl({
-      document: doc, projectTitle: project.title || project.project_key,
-      send: running => send({ kind: "set_project_autonomy", project_key: project.project_key, running }),
-    });
-    control.element.dataset.projectAutonomy = project.project_key;
-    control.update(project.autonomy);
-    releaseRowControls.push(() => control.unmount());
-    return control.element;
+  // What a row says under the name: the last thing said with its PM, who waits
+  // and how much runs. Home's own read brings it, so the list asks for nothing.
+  function factsOf(project) {
+    const note = projectNotes.get(project.project_key), working = project.autonomy?.active_agents, queued = project.autonomy?.queued_tasks;
+    return [
+      note?.said ? ["said", note.said] : null,
+      note?.said && Number.isFinite(Date.parse(note.at)) ? ["at", `Last message ${formatClockTime(note.at).text}`] : null,
+      note ? note.waiting === null ? ["unknown", "Decisions unavailable"]
+        : note.waiting > 0 ? ["waiting", `${note.waiting} ${note.waiting === 1 ? "needs" : "need"} you`] : null : null,
+      Number.isSafeInteger(working) ? ["working", `${working} working`] : null,
+      queued > 0 ? ["queued", `${queued} queued`] : null,
+    ].filter(Boolean);
   }
 
-  const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
-  // One Project row: its name opens it; its states sit apart from the name
-  // and from each other (Issue #8079 AC-3).
-  function projectRow(project, ...trailing) {
-    const row = node("div", "gwt-hub__row");
-    row.dataset.projectRow = project.project_key;
-    row.append(projectLink(project), ...trailing);
-    return row;
+  // Issue #8079 AC-2: an open Project is listed once, under Open.
+  function closedProjects() {
+    const openKeys = new Set(catalog.projects.map(project => project.project_key));
+    return catalog.recent_projects.filter(project => !project.project_key || !openKeys.has(project.project_key));
   }
 
   function render() {
-    for (const release of releaseRowControls) release();
-    releaseRowControls = [];
-    setVersion(catalog.app_version ? `v${catalog.app_version}` : "");
-    // Issue #8079 AC-2: an open Project is listed once, under Open.
-    const openKeys = new Set(catalog.projects.map(project => project.project_key));
-    const closed = catalog.recent_projects.filter(project => !project.project_key || !openKeys.has(project.project_key));
+    const closed = closedProjects(), lines = [...closed];
+    // Its line stands where it was once it is gone from the list.
+    if (takenOff && ![...catalog.projects, ...closed].some(project => project.project_key === takenOff.project_key)) lines.splice(takenOff.place, 0, takenOff);
     const searchable = catalog.projects.length + closed.length >= SEARCH_MIN_PROJECTS;
-    search.hidden = !searchable;
-    if (!searchable) search.value = "";
-    renderList(openSection.list, catalog.projects, "No open projects", (project) => {
-      const status = node("span", "gwt-hub__project-status");
-      status.dataset.projectStatus = "";
-      if (project.owner_health) {
-        const health = project.owner_health;
-        const badge = node("span", "project-owner-health", HEALTH_LABELS[health.state] || "Connecting");
-        badge.dataset.projectHealth = project.project_key;
-        badge.dataset.state = health.state;
-        badge.title = health.detail || "";
-        badge.setAttribute("role", "status");
-        status.append(badge);
-      }
-      status.append(autonomyControl(project));
-      const close = node("button", "text-button", "Close Project");
-      close.type = "button";
-      close.dataset.closeProject = project.project_key;
-      close.addEventListener("click", () => closeController.request(project.project_key, { projectWide: true }));
-      return projectRow(project, status, close);
-    });
-    const orphans = catalog.orphan_daemons || [];
-    orphanSection.element.hidden = orphans.length === 0;
-    renderList(orphanSection.list, orphans, "", (project) => {
-      const row = node("div", "gwt-hub__orphan");
-      row.append(node("span", "gwt-hub__project", project.title || project.project_key));
-      row.append(node("span", "gwt-hub__orphan-detail", project.detail));
-      const retry = node("button", "text-button", "Retry shutdown");
-      retry.type = "button";
-      retry.dataset.orphanRetry = "";
-      retry.disabled = !project.observation_token;
-      retry.addEventListener("click", () => {
-        if (retry.disabled) return;
-        retry.disabled = true;
-        send({ kind: "reap_orphan_daemon", observation_token: project.observation_token });
-      });
-      row.append(retry);
-      return row;
-    });
-    renderList(recentSection.list, closed, "No closed projects", (project) => {
-      if (project.project_key) return projectRow(project);
-      // The runtime resolves the key off-thread; until then the entry is
-      // shown but not linkable (a link must never carry a path).
-      const pending = node("span", "gwt-hub__project is-pending", project.title);
-      pending.setAttribute("aria-disabled", "true");
-      return pending;
+    page.update(state => {
+      const search = searchable ? state.search ?? "" : null, needle = (search ?? "").trim().toLowerCase();
+      // A closed project is found by its path too, which the page never shows.
+      const found = all => needle
+        ? all.filter(item => [projectDisplayName(item), item.path || ""].some(text => text.toLowerCase().includes(needle))) : all;
+      return { ...state, search,
+        open: { total: catalog.projects.length, rows: found(catalog.projects).map(project => ({ ...entry(project), facts: factsOf(project), autonomy: project.autonomy ?? null,
+          health: project.owner_health ? { state: project.owner_health.state, label: project.owner_health.record_repair ? "Needs you" : HEALTH_LABELS[project.owner_health.state] || "Connecting",
+            detail: project.owner_health.detail || "" } : null })) },
+        closed: { total: lines.length, rows: found(lines).map(project => ({ ...entry(project), off: Boolean(project.off), gone: Boolean(project.folder_gone),
+          opened: Number.isFinite(Date.parse(project.opened_at)) ? `Last opened ${formatClockTime(project.opened_at).text}` : "" })) },
+        // One the search leaves out keeps its place here: it was tried or not.
+        orphans: (catalog.orphan_daemons || []).map((project, _, all) => ({ ...entry(project), shown: found(all).includes(project), detail: project.detail, token: project.observation_token || null,
+          retried: state.orphans.some(before => before.retried && before.token === project.observation_token) })) };
     });
   }
 
+  // project-list-screen FR-018: the list alone changes, so the line of the
+  // project says so in its place and offers to undo it.
+  function setListed(key, listed) {
+    const closed = closedProjects(), place = closed.findIndex(project => project.project_key === key);
+    if (send({ kind: "set_closed_project_listed", project_key: key, listed }) !== "sent") return;
+    // What was pressed goes away; its answer to the press takes the keyboard.
+    focusWhenShown(doc, listed ? `[data-project-row="${key}"] a` : `[data-off-list="${key}"] button`);
+    takenOff = listed ? null : { ...closed[place], place, off: true };
+    render();
+  }
+
+  // Issue #7728: the Hub list and Settings show the same stop/start surface.
+  const setRunning = (key, ...how) => projectAutonomyOperation({ onForceStopResult: showError,
+    send: (running, force_stop, automatic, now) => send({ kind: "set_project_autonomy", project_key: key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
+  })(...how);
+  mountIsland("hub-notices", noticesView, { store: said, onDismissError: () => showError(""), onOpen: () => said.update(state => ({ ...state, opened: null })) });
+  mountIsland("hub-projects", projectsView, { store: page, side, now: now.store, actions: {
+    setRunning,
+    // How many tasks run at once is one of gwt's settings.
+    changeAtOnce: () => openInProject("task-settings"),
+    search(text) { page.update(state => ({ ...state, search: text })); render(); },
+    openFolder: () => openFrom("folder"),
+    close: key => closeController.request(key, { projectWide: true }),
+    setListed,
+    // One try for each look at a project that did not finish.
+    retry(token) {
+      page.update(state => ({ ...state, orphans: state.orphans.map(project => project.token === token ? { ...project, retried: true } : project) }));
+      send({ kind: "reap_orphan_daemon", observation_token: token });
+    },
+    checkOrphans: () => send({ kind: "refresh_orphan_daemons" }),
+    openProject: () => openFrom(),
+  } });
+
   function showNotice(project) {
-    const link = projectLink(project, "gwt-hub__notice-link");
-    link.textContent = "Open in a new tab";
-    notice.replaceChildren(node("span", "", `Opened ${project.title || project.project_key}. `), link);
-    notice.hidden = false;
+    said.update(state => ({ ...state, opened: entry(project) }));
   }
 
   function showError(message) {
-    error.textContent = message || "";
-    error.hidden = !message;
+    said.update(state => ({ ...state, error: message || "" }));
   }
 
   function receiveCatalog(hub) {
@@ -426,158 +557,77 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
       recent_projects: Array.isArray(hub?.recent_projects) ? hub.recent_projects : [],
       orphan_daemons: Array.isArray(hub?.orphan_daemons) ? hub.orphan_daemons : [],
     };
+    setVersion(catalog.app_version ? `v${catalog.app_version}` : "");
+    machine.setCurrentVersion(catalog.app_version);
+    gwtAnswered(catalog.app_version);
+    if (catalog.projects.some(project => project?.project_key)) said.update(state => state.needs ? { ...state, needs: "" } : state);
     render();
+    allNotices.refresh();
+    notices.setAutomaticOff(catalog.projects.filter(project => !["running", "unknown"].includes(projectAutonomyState(project.autonomy).state)).map(project => projectDisplayName(project)), catalog.projects.length);
     home.receiveCatalog({ open: catalog.projects.length, recent: catalog.recent_projects.length });
   }
 
   catalogResults.subscribe(state => state, hub => {
-    if (hub) receiveCatalog(hub);
+    if (!hub) return;
+    setDevice(hub.device_name);
+    initialSetup.setComputer(hub.device_name);
+    notices.setGithubLimit(hub.github_limit);
+    notices.setGithubSignIn(hub.github_sign_in);
+    receiveCatalog(hub);
+    returnToLastPlace(hub.projects);
   });
 
-  function beginOpenRequest() {
-    notice.hidden = true;
-    showError("");
+  // A project that was closed since then is not opened again: Home stays.
+  function returnToLastPlace(projects) {
+    const place = lastPlace;
+    lastPlace = null;
+    if (place?.url && !setupOnly && projects?.some(project => project.project_key === place.projectKey)) open(place.url, { replace: true });
   }
-
-  function closeCloneTab() {
-    if (cloneTab && !cloneTab.closed) cloneTab.close();
-    cloneTab = null;
-  }
-
-  function renderClone() {
-    renderProjectCloneModal({
-      modalEl: cloneModal,
-      dialogEl: cloneDialog,
-      state: cloneState,
-      createNode: node,
-      onClose: () => {
-        if (cloneState.cloning) return;
-        cloneState = { ...cloneState, open: false, searching: false, error: "", progress: "", existingProjectUrl: "" };
-        renderClone();
-      },
-      onModeChange: (mode) => {
-        cloneState = { ...cloneState, mode, error: "", progress: "", existingProjectUrl: "" };
-        renderClone();
-      },
-      onUrlChange: (url) => {
-        cloneState = { ...cloneState, url };
-      },
-      onParentSelect: () => picker.begin("clone_parent"),
-      onParentChange: (parentPath) => { cloneState = { ...cloneState, parentPath }; },
-      onSearchQueryChange: (query) => {
-        cloneState = { ...cloneState, query };
-      },
-      onSearch: () => {
-        const query = cloneState.query.trim();
-        if (!query) return;
-        cloneState = { ...cloneState, searching: true, error: "" };
-        renderClone();
-        send({ kind: "github_repository_search", query });
-      },
-      onRepositorySelect: (url) => {
-        cloneState = { ...cloneState, selectedRepositoryUrl: url, url, error: "", existingProjectUrl: "" };
-        renderClone();
-      },
-      onClone: () => {
-        if (cloneState.cloning) return;
-        const url = (cloneState.mode === "search" ? cloneState.selectedRepositoryUrl : cloneState.url).trim();
-        const parentPath = cloneState.parentPath.trim();
-        if (!url || !parentPath) {
-          cloneState = {
-            ...cloneState,
-            error: !url ? "Select or enter a repository URL." : "Choose a destination parent folder.",
-          };
-          renderClone();
-          return;
-        }
-        beginOpenRequest();
-        // Reserve during the click's user activation; asynchronous completion
-        // can then navigate this tab without a second popup permission.
-        try {
-          cloneTab = win.open("about:blank", "_blank");
-          if (cloneTab) cloneTab.opener = null;
-        } catch {
-          closeCloneTab();
-        }
-        cloneState = { ...cloneState, cloning: true, progress: "Cloning repository...", error: "", existingProjectUrl: "" };
-        renderClone();
-        send({ kind: "clone_project_start", url, parent_path: parentPath });
-      },
-    });
-  }
-
-  function receiveClone(event) {
-    cloneResults.update(() => event);
-  }
-
-  function renderCloneResult(event) {
-    switch (event.kind) {
-      case "clone_project_parent_selected":
-        cloneState = { ...cloneState, parentPath: event.path || "", error: "" };
-        break;
-      case "github_repository_search_results":
-        if (event.query !== cloneState.query.trim()) return;
-        cloneState = {
-          ...cloneState,
-          repositories: event.repositories || [],
-          selectedRepositoryUrl: "",
-          searching: false,
-          error: "",
-        };
-        break;
-      case "github_repository_search_error":
-        if (event.query !== cloneState.query.trim()) return;
-        cloneState = { ...cloneState, searching: false, error: event.message || "Repository search failed." };
-        break;
-      case "clone_project_progress":
-        if (!cloneState.cloning) return;
-        cloneState = { ...cloneState, cloning: true, progress: event.message || "Cloning repository...", error: "" };
-        break;
-      case "clone_project_done":
-        if (!cloneState.cloning) return;
-        if (event.project_key) {
-          const url = projectUrlPath(event.project_key);
-          if (cloneTab && !cloneTab.closed) cloneTab.location.href = new URL(url, win.location.href).href;
-          cloneTab = null;
-          showNotice(event);
-        } else {
-          closeCloneTab();
-        }
-        cloneState = { ...cloneState, open: false, cloning: false, searching: false, progress: "", error: "" };
-        break;
-      case "clone_project_error":
-        if (!cloneState.cloning) return;
-        closeCloneTab();
-        cloneState = {
-          ...cloneState, cloning: false, progress: "", error: event.message || "Clone failed.",
-          existingProjectUrl: event.existing_project_key ? projectUrlPath(event.existing_project_key) : "",
-        };
-        break;
-      default:
-        return;
-    }
-    renderClone();
-  }
-
-  cloneResults.subscribe((state) => state, (event) => {
-    if (event) renderCloneResult(event);
-  });
 
   openResults.subscribe(state => state, result => {
     if (!result) return;
+    // An error of the open screen is said there.
+    if (result.kind === "project_open_error" && isOpenProjectRequest(result.request_id)) return;
     if (result.kind === "project_opened") showNotice(result);
-    else if (result.kind === "orphan_daemon_result") showError(result.message);
-    else showError(result.message || "Could not open the project.");
+    else if (result.kind === "orphan_daemon_result" || result.kind === "project_start_refused") showError(result.message);
+    else if (result.kind === "issue_monitor_toast") {
+      showError("Something gwt did for the tasks failed. Open the project to see its tasks.");
+    } else if (/not a git repository/i.test(result.message)) {
+      showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
+    } else {
+      showError("Home could not open the project. Its folder is not available here. Check the folder and your access, then try again.");
+    }
   });
 
   function receive(event) {
+    // Other parts of this page read some of the same answers.
+    machineEvents.update(() => ({ ...event }));
+    if (NOW_EVENT_KINDS.has(event?.kind)) nowEvents.update(() => ({ ...event }));
+    if (event?.kind === "update_state" && event.state !== "failed") updates.update(() => ({ ...event }));
+    if (event?.kind === "side_list") { sideListEvents.update(() => ({ ...event })); return; }
+    if (event?.kind === "notice_list") { noticeChanges.update(() => ({ ...event })); return; }
+    // A refused answer says nothing of the overall Project Manager.
+    if (event?.kind === "home_conversation" && event.pm !== undefined) overallPm.update(() => Boolean(event.all));
     if (event && picker.receive(event)) return;
     if (event && home.receive(event)) return;
+    if (event?.kind === "github_apps") { githubAppsReplies.update(() => ({ ...event })); return; }
+    if (event?.kind === "first_run_setup") setupSnapshots.update(() => ({ ...event.view }));
+    if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
+    if (event?.kind === "projects_folder_look") { projectsFolder.looked(event); return true; }
+    if (event?.kind === "bypass_notice") { bypassQuestions.update(() => event); return; }
+    if (event?.kind === "machine_settings") {
+      projectsFolder.receive(event);
+      machineResults.update(() => event);
+    }
+    if (SETUP_EVENT_KINDS.has(event?.kind)) setupEvents.update(() => ({ ...event }));
+    if (GITHUB_SIGN_IN_EVENT_KINDS.has(event?.kind)) { githubSignInEvents.update(() => ({ ...event })); return; }
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;
     if (receiveEnvironments(event)) return;
     if (!event || !HUB_RESULT_KINDS.has(event.kind)) return;
-    if (event.kind === "orphan_daemon_result") {
+    if (event.kind === "issue_monitor_toast" && event.level === "error") {
+      openResults.update(() => ({ ...event }));
+    } else if (event.kind === "orphan_daemon_result" || event.kind === "project_start_refused") {
       openResults.update(() => ({ ...event }));
     } else if (event.kind === "hub_state") {
       catalogResults.update(() => ({ ...event.hub }));
@@ -585,18 +635,28 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
       openResults.update(() => ({ ...event }));
     } else if (event.kind === "project_open_error") {
       openResults.update(() => ({ ...event }));
-    } else {
-      receiveClone(event);
     }
   }
 
   function send(message) {
+    if (signal.aborted) return "unavailable";
+    const offline = whileDisconnected(message);
+    if (offline !== "wait") {
+      if (socket?.readyState === win.WebSocket.OPEN) {
+        try { socket.send(JSON.stringify(message)); return "sent"; } catch { /* the connection just closed */ }
+      }
+      if (offline === "refuse-aloud") showError(NOT_SENT);
+      return "unavailable";
+    }
     if (socket && socket.readyState === win.WebSocket.OPEN) {
       socket.send(JSON.stringify(message));
       return "sent";
     }
-    if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision",
-      "get_first_run_setup", "save_first_run_setup"].includes(message.kind)) return "unavailable";
+    if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision",
+      "load_today", "home_message_move", "home_message_cancel", "start_overall_pm",
+      // What a person pressed is not repeated later without them.
+      "bug_report", "load_pm_overview", "pm_review", "standing_instructions", "update_notification_settings", "developer_mode",
+      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "start_github_sign_in", "github_apps"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
   }
@@ -604,28 +664,26 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
   function connect() {
     if (reconnectTimer) win.clearTimeout(reconnectTimer);
     reconnectTimer = null;
+    setConnection("connecting");
     const connection = new win.WebSocket(routeWebSocketUrl(win.location.href, null));
     socket = connection;
     connection.addEventListener("open", () => {
       if (socket !== connection) return;
+      setConnection("connected");
+      notices.setConnected(true);
       connection.send(JSON.stringify({ kind: "frontend_ready" }));
       closeController.reconnect();
       home.connected();
       setup.connected();
-      const replayedCloneSearchQueries = [];
-      for (const message of queued.splice(0)) {
-        connection.send(JSON.stringify(message));
-        if (message.kind === "github_repository_search") replayedCloneSearchQueries.push(message.query);
-      }
-      const query = cloneState.query.trim();
-      if (cloneState.open && cloneState.searching && !cloneState.cloning) {
-        if (!query) {
-          cloneState = { ...cloneState, searching: false };
-          renderClone();
-        } else if (!replayedCloneSearchQueries.includes(query)) {
-          send({ kind: "github_repository_search", query });
-        }
-      }
+      initialSetup.connected();
+      githubApps.reconnected();
+      projectsFolder.connected();
+      connection.send(JSON.stringify({ kind: "get_machine_settings" }));
+      openProject.connected();
+      now.connected();
+      machine.connected();
+      environments.reconnected();
+      for (const message of queued.splice(0)) connection.send(JSON.stringify(message));
     });
     connection.addEventListener("message", (message) => {
       if (socket !== connection) return;
@@ -637,31 +695,33 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     });
     connection.addEventListener("close", () => {
       if (socket !== connection) return;
+      setConnection("disconnected");
+      notices.setConnected(false);
       closeController.connectionLost();
       home.connectionLost();
       setup.connectionLost();
+      initialSetup.connectionLost();
+      githubApps.connectionLost();
+      githubSignIn.connectionLost();
+      projectsFolder.connectionLost();
+      openProject.connectionLost();
+      now.connectionLost();
+      machine.connectionLost();
       environments.connectionLost();
-      closeCloneTab();
-      if (cloneState.cloning) {
-        cloneState = { ...cloneState, cloning: false, progress: "", error: "Connection lost while cloning. Check the project list before retrying." };
-      }
       picker.connectionLost();
       queued = queued.filter(({ kind }) =>
-        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision"].includes(kind));
+        !["select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision", "load_today", "home_message_move", "home_message_cancel", "start_overall_pm"].includes(kind));
       reconnectTimer = win.setTimeout(connect, 1000);
     });
   }
 
-  function openFolderDialog() {
-    beginOpenRequest();
-    picker.begin("open");
+  // Every way to add a project leads to the one screen that looks inside first.
+  // `source` is where to choose from; without one it stays as it was left.
+  function openFrom(source) {
+    said.update(state => ({ ...state, opened: null, error: "", needs: "" }));
+    showView("open");
+    if (source) openProject.show(source);
   }
-  function openCloneDialog(mode = cloneState.mode) {
-    cloneState = { ...cloneState, open: true, mode, error: "", progress: "", existingProjectUrl: "" };
-    renderClone();
-  }
-  openFolder.addEventListener("click", () => openFolderDialog());
-  cloneButton.addEventListener("click", () => openCloneDialog());
 
   function installTestBridge() {
     if (win.__gwtPlaywrightTestBridge !== true || win.__gwtPlaywrightTestBridgeInstalled === true) {
@@ -670,53 +730,136 @@ function createHubApp({ document: doc, window: win, setVersion, setPm = () => {}
     win.__gwtPlaywrightTestBridgeInstalled = true;
     win.addEventListener("__gwt_test_send", (event) => {
       if (typeof event?.detail?.kind === "string") send(event.detail);
-    });
+    }, { signal });
+    signal.addEventListener("abort", () => { win.__gwtPlaywrightTestBridgeInstalled = false; });
   }
 
   function openInitialAction() {
     const params = new URL(win.location.href).searchParams;
     const action = params.get("action");
-    // An action link opens the picker's own flow, so it lands on Projects.
-    showView(action === "open-folder" || action === "clone" ? "projects" : params.get("view"));
+    if (lastPlace) {
+      win.history?.replaceState?.(win.history.state, "", HUB_URL_PATH);
+      if (!lastPlace.projectKey) showView(lastPlace.screen);
+      return;
+    }
+    showView(params.get("view"));
+    if (params.get("focus") === "message") {
+      win.history?.replaceState?.(win.history.state, "", HUB_URL_PATH);
+      focusMessage();
+    }
+    if (params.get("from")) openProject.show(params.get("from"));
     // A Settings link opens the setup on the step it names.
-    if (params.get("step")) setup.showStep(params.get("step"));
-    if (action === "open-folder") openFolderDialog();
-    else if (action === "clone") openCloneDialog();
+    if (params.get("step")) {
+      setup.showStep(params.get("step"));
+    }
+    // The menu bar's two entries.
+    if (action === "open-folder") { openFrom("folder"); openProject.chooseFolder(); }
+    else if (action === "clone") openFrom("github");
   }
 
   render();
   showView("home");
-  // Issue #7646 AC-7: the agent ledger is served by a project page, so the
-  // header's Agents opens it on the first open project. With none open, the
+  // Some screens are served by a project page. With none open, the
   // Projects view is where one is opened; nothing is opened on the user's behalf.
-  function openLedger() {
-    const project = catalog.projects.find(entry => entry?.project_key);
-    if (!project) { showView("projects"); return; }
-    win.location.assign(`${projectUrlPath(project.project_key)}?view=agents`);
+  // With several open, a project's screen opens on the one last looked at.
+  function openInProject(target) {
+    const listed = catalog.projects.filter(entry => entry?.project_key);
+    const last = readLastProject(win);
+    const project = listed.find(entry => entry.project_key === last) || listed[0];
+    if (!project && target === "bug") { machine.openBugReport(); return; }
+    if (!project && ["settings", "updates"].includes(target)) { showView(target); return; }
+    if (!project) {
+      showView("projects");
+      if (catalogResults.read()) said.update(state => ({ ...state, needs: NEEDS_PROJECT }));
+      return;
+    }
+    open(`${projectUrlPath(project.project_key)}?view=${target}`);
   }
-  return { root, cloneModal, openLedger, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  // The bell brings the notices up, and a second press goes back.
+  function toggleNotices() { showView(view === "notifications" ? beforeNotices : "notifications"); }
+  // Settings open on the project looked at last, and here with none open.
+  function openSettings() { openInProject("settings"); }
+  // Home and the decisions list are one screen on two addresses.
+  function openHome() {
+    if (decisionsRoute) open(HUB_URL_PATH);
+    else showView("home");
+  }
+  function focusMessage() { focusWhenShown(doc, ".gwt-home__draft"); }
+  // The shared shortcuts (shortcuts.js). A project's screens open on its page.
+  function runCommand(command) {
+    if (setupOnly) return;
+    const screen = { "open-tasks": "issues", "open-terminals": "terminals", "open-search": "index", "open-logs": "logs" }[command];
+    if (screen) openInProject(screen);
+    else if (command === "open-home") openHome();
+    else if (command === "open-needs" && !decisionsRoute) open(HUB_DECISIONS_URL_PATH);
+    else if (command === "open-settings") openSettings();
+    else if (command === "open-project") openFrom();
+    else if (command === "talk-to-pm") {
+      if (decisionsRoute) open(HUB_TALK_URL_PATH);
+      else { openHome(); focusMessage(); }
+    }
+  }
+  // A project takes over the page. `signal` has ended by now: nothing is sent.
+  function leave() {
+    places.dispose();
+    if (reconnectTimer) win.clearTimeout(reconnectTimer);
+    const connection = socket;
+    socket = null;
+    queued = [];
+    connection?.close();
+    initialSetup.leave();
+    githubSignIn.connectionLost();
+    machine.setShown("home");
+    environments.dispose();
+    home.dispose();
+    cards.dispose?.();
+  }
+  return { root, runCommand, leave, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, dialogs: [githubApps.element, githubSignIn.element], connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
-export function mountHubApp({ window: win, document: doc }) {
+// Given a `chrome`, the page lends its frame and may take it back (`signal`).
+export function mountHubApp({ window: win, document: doc, chrome: frame = createAppChrome({ document: doc }),
+  signal = new AbortController().signal, open = (url, { replace = false } = {}) => (replace ? win.location.replace(url) : win.location.assign(url)), gwtAnswered, place = null, touched }) {
   doc.title = "gwt — Home";
   // Issue #7740: this page shares the header and footer; the version lives in
   // the footer. Issue #7639: the header's PM entry is Home and its Projects
-  // entry is the picker. Issue #7646: its Agents entry is the agent ledger.
+  // entry is the picker.
   let app = null;
-  const chrome = createAppChrome({ document: doc, handlers: {
-    pm: () => app?.showView("home"),
+  const chrome = frame.show({ signal, currentKey: null, handlers: {
+    pm: () => app?.openHome(),
     projects: () => app?.showView("projects"),
-    agents: () => app?.openLedger(),
+    open: () => app?.showView("open"),
     environments: () => app?.showView("environments"),
+    settings: () => app?.openSettings(),
+    notifications: () => app?.toggleNotices(),
+    // The numbers in the bar at the foot.
+    tasksAtWork: () => {
+      const { counts } = chrome.side.read();
+      if (counts?.url) open(counts.url);
+      else app?.openInProject("issues");
+    },
+    // These are served by a project's page.
+    ...Object.fromEntries(["updates", "bug"].map(screen => [screen, () => app?.openInProject(screen)])),
   } });
-  const page = chrome.mountPage();
-  app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion,
-    setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface });
-  doc.body.className = "route-body";
-  doc.body.replaceChildren(page.header, app.root, app.cloneModal, app.closeModal, page.footer);
+  // Mock v4: the theme is chosen from the header on every page.
+  const themeManager = createThemeManager(createBrowserEnv(doc, win), { signal });
+  const page = chrome.mountPage({ theme: createThemeToggleModel(themeManager) });
+  // The dialogs of this page put themselves into the emptied body, and stay
+  // there beside the corner the cards show in.
+  replacePage(doc, "route-body", [doc.getElementById("operator-notice-stack")].filter(Boolean));
+  app = createHubApp({ window: win, document: doc, signal, open, gwtAnswered, touched, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
+    setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
+    setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate, themeManager });
+  const shortcuts = createDetachedIslandContainer(doc);
+  const dialogs = [...new Set([...app.dialogs, ...doc.body.children])];
+  replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, page.footer, page.tabs, shortcuts, ...dialogs]);
+  installShortcuts({ document: doc, signal, container: shortcuts, hub: true,
+    run: command => (command === "toggle-navigation" ? chrome.toggleNavigation() : app.runCommand(command)) });
   // Run once after mounting, before connecting: picker requests queue behind
   // frontend_ready, while reconnect only re-establishes the Hub connection.
-  app.openInitialAction();
+  // Back or Forward came to one of its screens (gui-full-refresh FR-010).
+  if (place?.screen) app.showView(place.screen);
+  else app.openInitialAction();
   app.installTestBridge();
   app.connect();
   return app;

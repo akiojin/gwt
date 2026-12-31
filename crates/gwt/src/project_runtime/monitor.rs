@@ -1,9 +1,7 @@
 //! Monitor commits made by the fixed project's physical owner.
 use super::launch_payload::LaunchFeedbackContext;
 use crate::monitor_duplicate_runtime::HeldMonitorPromptSession;
-use crate::runtime_daemon_events::{
-    IssueMonitorAgentFailureSource, IssueMonitorControlPublishError,
-};
+use crate::runtime_daemon_events::{SchedulerAgentFailureSource, SchedulerControlPublishError};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -23,16 +21,16 @@ pub(crate) struct MonitorLaunch {
     pub materializer_id: String,
     pub feedback: LaunchFeedbackContext,
     pub current: Arc<AtomicBool>,
-    pub source: Option<IssueMonitorAgentFailureSource>,
+    pub source: Option<SchedulerAgentFailureSource>,
 }
 
 pub(crate) fn publish(
     root: &std::path::Path,
     payload: Value,
-) -> Result<(), IssueMonitorControlPublishError> {
-    crate::daemon_publisher::publish_durable_issue_monitor_control(
+) -> Result<(), SchedulerControlPublishError> {
+    crate::daemon_publisher::publish_durable_scheduler_control(
         root,
-        crate::runtime_daemon_events::issue_monitor_payload("control", payload, std::process::id()),
+        crate::runtime_daemon_events::scheduler_payload("control", payload, std::process::id()),
     )
 }
 
@@ -48,14 +46,13 @@ pub(crate) fn capture_restored_launch(
     let Some(row) = row.filter(|row| row.session_id.as_deref() == Some(source.id.as_str())) else {
         return Ok(None);
     };
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
-            .map_err(|error| error.to_string())?;
-    let monitor = crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+        .map_err(|error| error.to_string())?;
+    let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
     let Some(issue) = restored_issue_number(&monitor, source, id, row) else {
         return Ok(None);
     };
-    let captured = IssueMonitorAgentFailureSource::Bound {
+    let captured = SchedulerAgentFailureSource::Bound {
         issue_number: issue,
         identity: monitor.launch_identity(issue),
     };
@@ -72,14 +69,14 @@ pub(crate) fn capture_restored_launch(
         current,
         feedback: LaunchFeedbackContext {
             client_id: "__issue_monitor__".into(),
-            title: "Issues".into(),
-            issue_monitor_issue_number: Some(issue),
-            issue_monitor_delivery_id: None,
-            issue_monitor_project_root: Some(root.into()),
-            issue_monitor_session_mode: Some(source.session_mode),
-            issue_monitor_autonomous_handoff: None,
-            issue_monitor_autonomous_submit_started: false,
-            issue_monitor_review_dispatch: false,
+            title: "Scheduler".into(),
+            scheduler_issue_number: Some(issue),
+            scheduler_delivery_id: None,
+            scheduler_project_root: Some(root.into()),
+            scheduler_session_mode: Some(source.session_mode),
+            scheduler_autonomous_handoff: None,
+            scheduler_autonomous_submit_started: false,
+            scheduler_review_dispatch: false,
             pending_review_dispatch: None,
         },
         source: Some(captured),
@@ -89,7 +86,7 @@ pub(crate) fn capture_restored_launch(
 /// Only a current launch for this exact saved Session can own its restore.
 /// Historical Session/branch links and the retained launch ledger are not live launches.
 pub(super) fn restored_issue_number(
-    monitor: &crate::IssueMonitorState,
+    monitor: &crate::SchedulerState,
     source: &gwt_agent::Session,
     window_id: &str,
     row: &crate::PersistedWindowState,
@@ -99,13 +96,18 @@ pub(super) fn restored_issue_number(
     {
         return None;
     }
-    monitor.launched_window_issue(window_id)
+    monitor.launched_window_issue(window_id).or_else(|| {
+        // gwt ended again before the launch named the restored window.
+        monitor
+            .issue_of_restored_session(&source.id)
+            .filter(|issue| row.linked_issue_number == Some(*issue))
+    })
 }
 
 pub(crate) fn launch_failure_message(detail: &str) -> String {
     let detail = super::launch::sanitize_launch_log_error(detail);
-    if crate::issue_monitor::is_git_https_auth_error(&detail) {
-        crate::issue_monitor::git_https_auth_setup_message(&detail)
+    if crate::scheduler::is_git_https_auth_error(&detail) {
+        crate::scheduler::git_https_auth_setup_message(&detail)
     } else {
         detail
     }
@@ -119,7 +121,7 @@ pub(crate) fn reject_preflight_launch(
     materializer_id: &str,
     current: Arc<AtomicBool>,
     request: &super::events::OwnerMonitorLaunchRejection,
-    snapshot: crate::IssueMonitorWindowSnapshot,
+    snapshot: crate::SchedulerWindowSnapshot,
     #[cfg(any(test, feature = "test-gh-guard"))] checkpoint: Option<(
         Arc<super::test_support::OwnerLaunchCheckpoint>,
         crate::agent_capability::AgentCapabilityIssuer,
@@ -137,11 +139,9 @@ pub(crate) fn reject_preflight_launch(
         .filter(|issue| *issue != 0)
         .ok_or("Monitor preflight rejection has no Issue")?;
     let sessions = gwt_core::paths::gwt_sessions_dir();
-    let unbound = |prefs: &crate::IssueMonitorPrefs| {
-        let monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+    let unbound = |prefs: &crate::SchedulerPrefs| {
+        let monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         let identity = monitor.launch_identity(issue);
         !identity.active
             && identity.claim_id.is_none()
@@ -157,9 +157,8 @@ pub(crate) fn reject_preflight_launch(
         if !current.load(Ordering::Acquire) {
             return Err("Monitor preflight rejection is no longer current".into());
         }
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(root);
-        let prefs =
-            crate::load_issue_monitor_prefs(&prefs_path).map_err(|error| error.to_string())?;
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(root);
+        let prefs = crate::load_scheduler_prefs(&prefs_path).map_err(|error| error.to_string())?;
         if let Some(expected) = expected {
             if prefs
                 .pending_launch_deliveries
@@ -172,11 +171,7 @@ pub(crate) fn reject_preflight_launch(
                 || expected.materialized_window_id.is_some()
                 || expected.workspace_durable_window_id.is_some()
                 || request.expected_profile_readset.is_some()
-                || prefs
-                    .effective_launch_tiers()
-                    .first()
-                    .and_then(|tier| tier.first())
-                    != request.expected_profile.as_ref()
+                || prefs.effective_launch_profiles().first() != request.expected_profile.as_ref()
             {
                 return Err("Monitor preflight delivery, claim or profile changed".into());
             }
@@ -271,49 +266,44 @@ pub(crate) fn reject_preflight_launch(
             {
                 return Err("provider rejection credential home is unresolved".into());
             }
-            let auth = crate::issue_monitor::provider_auth_state(
+            let auth = crate::scheduler::provider_auth_state_now(
                 &profile.agent_id,
-                &crate::issue_monitor::ProviderAuthProbe {
+                &crate::scheduler::ProviderAuthProbe {
                     codex_home: codex_home.as_deref(),
                     claude_home: claude_home.as_deref(),
                     openai_api_key: environment.get("OPENAI_API_KEY").map(String::as_str),
                     anthropic_api_key: environment.get("ANTHROPIC_API_KEY").map(String::as_str),
                 },
             );
-            if auth != crate::issue_monitor::ProviderAuthState::Unauthenticated {
+            if auth != crate::scheduler::ProviderAuthState::Unauthenticated {
                 return Err("provider rejection authentication failure is not confirmed".into());
             }
-            crate::issue_monitor::provider_unauthenticated_message(&profile.agent_id)
+            crate::scheduler::provider_unauthenticated_message(&profile.agent_id)
         };
         let claimed = if let Some(expected) = expected {
-            let claim = super::installation::IssueMonitorLaunchClaimInput {
+            let claim = super::installation::SchedulerLaunchClaimInput {
                 project_root: root.into(),
                 issue_number: issue,
                 delivery_id: expected.delivery_id.clone(),
                 materializer_window_id: id.into(),
                 materializer_id: materializer_id.into(),
                 materializer_pid: std::process::id(),
-                fallback_timeout:
-                    super::installation::local_issue_monitor_fallback_projection_timeout(),
+                fallback_timeout: super::installation::local_scheduler_fallback_projection_timeout(
+                ),
                 snapshot: Some(snapshot.clone()),
                 snapshot_tabs: std::collections::BTreeSet::from([snapshot.project_tab_id.clone()]),
             };
             if !claim.claim_or_reuse().map_err(|error| error.to_string())? {
                 #[cfg(any(test, feature = "test-gh-guard"))]
                 {
-                    let mut observed = crate::IssueMonitorState::with_prefs(
-                        crate::IssueMonitorConfig::default(),
+                    let mut observed = crate::SchedulerState::with_prefs(
+                        crate::SchedulerConfig::default(),
                         prefs.clone(),
                     );
-                    crate::issue_monitor_worker::bind_issue_monitor_source_repository(
-                        &mut observed,
-                        root,
-                    );
+                    crate::scheduler_worker::bind_scheduler_source_repository(&mut observed, root);
                     let candidate = crate::issue_cache::issue_cache_root_for_repo_path(root)
                         .and_then(|cache| {
-                            crate::issue_monitor_worker::load_cached_issue_monitor_candidate(
-                                &cache, issue,
-                            )
+                            crate::scheduler_worker::load_cached_scheduler_candidate(&cache, issue)
                         });
                     let readiness = candidate.as_ref().map(|candidate| candidate.readiness);
                     if let Some(candidate) = candidate {
@@ -361,7 +351,7 @@ pub(crate) fn reject_preflight_launch(
                     "Monitor preflight rejection could not claim its exact delivery".into(),
                 );
             }
-            let claimed = crate::load_issue_monitor_prefs(&prefs_path)
+            let claimed = crate::load_scheduler_prefs(&prefs_path)
                 .map_err(|error| error.to_string())?
                 .pending_launch_deliveries
                 .into_iter()
@@ -397,18 +387,18 @@ pub(crate) fn reject_preflight_launch(
             source: None,
             feedback: LaunchFeedbackContext {
                 client_id: "__issue_monitor__".into(),
-                title: "Issues".into(),
-                issue_monitor_issue_number: Some(issue),
-                issue_monitor_delivery_id: expected.map(|expected| expected.delivery_id.clone()),
-                issue_monitor_project_root: Some(root.into()),
-                issue_monitor_session_mode: Some(if source.is_some() {
+                title: "Scheduler".into(),
+                scheduler_issue_number: Some(issue),
+                scheduler_delivery_id: expected.map(|expected| expected.delivery_id.clone()),
+                scheduler_project_root: Some(root.into()),
+                scheduler_session_mode: Some(if source.is_some() {
                     gwt_agent::SessionMode::Resume
                 } else {
                     gwt_agent::SessionMode::Normal
                 }),
-                issue_monitor_autonomous_handoff: None,
-                issue_monitor_autonomous_submit_started: false,
-                issue_monitor_review_dispatch: false,
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: false,
+                scheduler_review_dispatch: false,
                 pending_review_dispatch: None,
             },
         };
@@ -416,7 +406,7 @@ pub(crate) fn reject_preflight_launch(
         let mut answer_target = None;
         if let Some(source) = source {
             let prepared = if let Some(expected) = expected {
-                prepare_issue_monitor_handoff_delivery(
+                prepare_scheduler_handoff_delivery(
                     &prefs_path,
                     issue,
                     source,
@@ -433,7 +423,7 @@ pub(crate) fn reject_preflight_launch(
                     None,
                     materializer_id,
                 )?;
-                let (_, prepared) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+                let (_, prepared) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
                     let (head, pool) =
                         request.expected_profile_readset.as_ref().ok_or_else(|| {
                             std::io::Error::other(
@@ -454,8 +444,8 @@ pub(crate) fn reject_preflight_launch(
                             "answer rejection source or admission changed before write-ahead",
                         ));
                     }
-                    let mut monitor = crate::IssueMonitorState::with_prefs(
-                        crate::IssueMonitorConfig::default(),
+                    let mut monitor = crate::SchedulerState::with_prefs(
+                        crate::SchedulerConfig::default(),
                         prefs.clone(),
                     );
                     let prepared = monitor.prepare_autonomous_handoff_delivery(
@@ -485,7 +475,7 @@ pub(crate) fn reject_preflight_launch(
                     return Err("answered rejection exact target bind remains unconfirmed".into());
                 }
             }
-            launch.feedback.issue_monitor_autonomous_handoff = Some(attempt);
+            launch.feedback.scheduler_autonomous_handoff = Some(attempt);
         }
         launch.check_current()?;
         #[cfg(any(test, feature = "test-gh-guard"))]
@@ -511,17 +501,22 @@ pub(crate) fn reject_preflight_launch(
         if !launch.commit_unspawned_failure(&detail, true, answer_target.as_ref())? {
             return Err("Monitor preflight failure settlement remains unconfirmed".into());
         }
-        let after =
-            crate::load_issue_monitor_prefs(&prefs_path).map_err(|error| error.to_string())?;
+        let after = crate::load_scheduler_prefs(&prefs_path).map_err(|error| error.to_string())?;
         if after
             .pending_launch_deliveries
             .iter()
             .any(|delivery| delivery.issue_number == issue)
+            // A refusal that only makes the Issue wait leaves a retry instead.
             || (source.is_none()
                 && !after
                     .failed_issues
                     .iter()
-                    .any(|failed| failed.issue_number == issue && failed.message == detail))
+                    .any(|failed| failed.issue_number == issue && failed.message == detail)
+                && !after.autonomous_records.iter().any(|record| {
+                    record.issue_number == issue
+                        && record.retry_not_before.is_some()
+                        && record.last_failure_message.as_deref() == Some(detail.as_str())
+                }))
         {
             return Err("Monitor preflight failure readback changed".into());
         }
@@ -549,7 +544,7 @@ pub(crate) fn reject_preflight_launch(
 impl MonitorLaunch {
     fn issue(&self) -> Result<u64, String> {
         self.feedback
-            .issue_monitor_launch_binding_issue_number()
+            .scheduler_launch_binding_issue_number()
             .ok_or_else(|| "owner launch has no Monitor Issue".into())
     }
 
@@ -566,11 +561,11 @@ impl MonitorLaunch {
     pub fn commit_launch(
         &self,
         ready: bool,
-    ) -> Result<Option<IssueMonitorAgentFailureSource>, String> {
+    ) -> Result<Option<SchedulerAgentFailureSource>, String> {
         self.check_current()?;
         let issue = self.issue()?;
         let launch_span = tracing::info_span!(target: "gwt.launch.timing", "issue_monitor_publication",
-            issue_number = issue, delivery_id = self.feedback.issue_monitor_delivery_id.as_deref().unwrap_or("none"),
+            issue_number = issue, delivery_id = self.feedback.scheduler_delivery_id.as_deref().unwrap_or("none"),
             window_id = %self.id);
         let _launch_span = launch_span.enter();
         let phase = super::launch::LaunchPhaseTimer::start(if ready {
@@ -592,12 +587,12 @@ impl MonitorLaunch {
                 return Ok(Some(source));
             }
         }
-        if self.feedback.issue_monitor_autonomous_submit_started
+        if self.feedback.scheduler_autonomous_submit_started
             && before.live_claim_id(issue).is_none()
             && before.pending_launch_delivery_id(issue).is_none()
             && before.launched_window_id(issue).is_none()
             && before.conflicting_launch_window_owner(issue, &self.id).is_none()
-            && self.feedback.issue_monitor_autonomous_handoff.as_ref().is_some_and(|attempt| {
+            && self.feedback.scheduler_autonomous_handoff.as_ref().is_some_and(|attempt| {
                 attempt.issue_number == issue
                     && before.prefs().autonomous_handoffs.iter().any(|handoff| {
                         handoff.handoff_id == attempt.handoff_id
@@ -618,7 +613,7 @@ impl MonitorLaunch {
             return Ok(None);
         }
         let expected_claim = before.live_claim_id(issue);
-        if let Some(delivery) = self.feedback.issue_monitor_delivery_id.as_deref() {
+        if let Some(delivery) = self.feedback.scheduler_delivery_id.as_deref() {
             let committed = self.launch_markers_still_committed(&before_prefs, issue, delivery)?;
             let stages: &[bool] = if committed { &[] } else { &[false, true] };
             for &durable in stages {
@@ -640,9 +635,9 @@ impl MonitorLaunch {
                 );
                 let publication = match publication {
                     Err(error) if error.allows_local_fallback() => {
-                        super::installation::try_commit_local_issue_monitor_control_with_timeout(
+                        super::installation::try_commit_local_scheduler_control_with_timeout(
                             &self.root,
-                            super::installation::local_issue_monitor_fallback_projection_timeout(),
+                            super::installation::local_scheduler_fallback_projection_timeout(),
                             |monitor| {
                                 if !self.current.load(Ordering::Acquire)
                                     || !self.owns_pending_delivery(monitor)
@@ -675,7 +670,7 @@ impl MonitorLaunch {
                     }
                     result => result,
                 };
-                if !super::installation::issue_monitor_delivery_marker_result(
+                if !super::installation::scheduler_delivery_marker_result(
                     &self.root,
                     issue,
                     delivery,
@@ -696,19 +691,16 @@ impl MonitorLaunch {
         }
         self.check_current()?;
         let mut launched = json!({"issue_number":issue,"window_id":self.id});
-        if let Some(delivery) = &self.feedback.issue_monitor_delivery_id {
+        if let Some(delivery) = &self.feedback.scheduler_delivery_id {
             launched["delivery_id"] = json!(delivery);
         }
         let publication = publish(&self.root, json!({"launched":launched}));
         let publication =
-            match (
-                self.feedback.issue_monitor_delivery_id.as_deref(),
-                publication,
-            ) {
+            match (self.feedback.scheduler_delivery_id.as_deref(), publication) {
                 (Some(delivery), Err(error)) if error.allows_local_fallback() => {
-                    super::installation::try_commit_local_issue_monitor_control_with_timeout(
+                    super::installation::try_commit_local_scheduler_control_with_timeout(
                         &self.root,
-                        super::installation::local_issue_monitor_fallback_projection_timeout(),
+                        super::installation::local_scheduler_fallback_projection_timeout(),
                         |monitor| {
                             if !self.current.load(Ordering::Acquire)
                                 || !self.owns_pending_delivery(monitor)
@@ -740,7 +732,7 @@ impl MonitorLaunch {
                 }
                 (_, result) => result,
             };
-        if let Some(delivery) = self.feedback.issue_monitor_delivery_id.as_deref() {
+        if let Some(delivery) = self.feedback.scheduler_delivery_id.as_deref() {
             super::installation::reconcile_delivery_ack_result(
                 &self.root,
                 issue,
@@ -760,13 +752,11 @@ impl MonitorLaunch {
                 return Err(error.to_string());
             }
         }
-        let prefs = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&self.root),
-        )
-        .map_err(|error| error.to_string())?;
-        let monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
-        let source = IssueMonitorAgentFailureSource::Bound {
+        let prefs =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&self.root))
+                .map_err(|error| error.to_string())?;
+        let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
+        let source = SchedulerAgentFailureSource::Bound {
             issue_number: issue,
             identity: monitor.launch_identity(issue),
         };
@@ -788,24 +778,24 @@ impl MonitorLaunch {
     pub fn failure(
         &self,
         detail: &str,
-        failure: Option<&crate::IssueMonitorFailure>,
+        failure: Option<&crate::SchedulerFailure>,
         terminal: bool,
     ) -> Result<(), String> {
         if !terminal {
             self.check_current()?;
         }
         let payload = if let Some(source) = &self.source {
-            super::runtime_events::issue_monitor_agent_failed_from_launch_payload(
+            super::runtime_events::scheduler_agent_failed_from_launch_payload(
                 &self.id, detail, source, failure,
             )
         } else {
-            let mut payload = super::runtime_events::issue_monitor_launch_failed_payload(
+            let mut payload = super::runtime_events::scheduler_launch_failed_payload(
                 self.issue()?,
                 detail,
-                self.feedback.issue_monitor_delivery_id.as_deref(),
+                self.feedback.scheduler_delivery_id.as_deref(),
                 Some(&self.materializer_id),
                 self.feedback
-                    .issue_monitor_session_mode
+                    .scheduler_session_mode
                     .unwrap_or(gwt_agent::SessionMode::Normal),
             );
             if let Some(failure) = failure {
@@ -821,7 +811,7 @@ impl MonitorLaunch {
     pub(crate) fn terminal_failure_retry(
         &self,
         detail: &str,
-        failure: Option<&crate::IssueMonitorFailure>,
+        failure: Option<&crate::SchedulerFailure>,
     ) -> Result<Option<u64>, String> {
         let before = self.read_monitor();
         let publication = self.failure(detail, failure, true);
@@ -863,29 +853,28 @@ impl MonitorLaunch {
                     .err()
                     .unwrap_or_else(|| "restored Monitor failure is unconfirmed".into()));
             }
-            self.closed(None)?;
+            self.closed(None, false)?;
             return Ok(after
                 .conflicting_launch_window_owner(self.issue()?, &self.id)
                 .is_none());
         }
-        if self.feedback.issue_monitor_delivery_id.is_some() && !self.owns_pending_delivery(&before)
-        {
+        if self.feedback.scheduler_delivery_id.is_some() && !self.owns_pending_delivery(&before) {
             return Ok(false);
         }
-        if let Some(attempt) = self.feedback.issue_monitor_autonomous_handoff.as_ref() {
+        if let Some(attempt) = self.feedback.scheduler_autonomous_handoff.as_ref() {
             let issue = self.issue()?;
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&self.root);
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(&self.root);
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-            let (_, committed) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+            let (_, committed) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
                 // Zero identifies the no-pane preflight rejection. Captured
                 // failed runtimes may compensate after their writer is revoked.
                 if self.incarnation == 0 {
                     self.check_current().map_err(std::io::Error::other)?;
                 }
-                let mut monitor = crate::IssueMonitorState::with_prefs(
-                    crate::IssueMonitorConfig::default(), prefs.clone(),
+                let mut monitor = crate::SchedulerState::with_prefs(
+                    crate::SchedulerConfig::default(), prefs.clone(),
                 );
-                let owns_admission = if self.feedback.issue_monitor_delivery_id.is_some() {
+                let owns_admission = if self.feedback.scheduler_delivery_id.is_some() {
                     self.owns_pending_delivery(&monitor)
                 } else {
                     let identity = monitor.launch_identity(issue);
@@ -920,12 +909,12 @@ impl MonitorLaunch {
                             } if *number == attempt.attempt && prompt_sha256 == &attempt.prompt_sha256
                                 && *materializer_pid == std::process::id()
                                 && crate::process::host_process_start_time(*materializer_pid) == Some(*materializer_started_at)
-                                && if self.feedback.issue_monitor_delivery_id.is_some() {
+                                && if self.feedback.scheduler_delivery_id.is_some() {
                                     target.as_ref().is_none_or(|target| {
                                         target.gwt_session_id == self.session_id
                                             && target.window_id == self.id
                                             && target.materializer_id == self.materializer_id
-                                            && target.delivery_id == self.feedback.issue_monitor_delivery_id
+                                            && target.delivery_id == self.feedback.scheduler_delivery_id
                                     })
                                 } else {
                                     handoff.state == crate::autonomous_handoff::AutonomousHandoffState::Resumed
@@ -939,7 +928,7 @@ impl MonitorLaunch {
                 if !owns_admission || !exact_attempt {
                     return Ok(false);
                 }
-                let committed = if self.feedback.issue_monitor_autonomous_submit_started {
+                let committed = if self.feedback.scheduler_autonomous_submit_started {
                     monitor.mark_autonomous_handoff_delivery_ambiguous(
                         &attempt.handoff_id, &attempt.session_id, attempt.attempt, detail, &now,
                     );
@@ -958,7 +947,7 @@ impl MonitorLaunch {
                 && after.prefs().autonomous_handoffs.iter().any(|handoff| {
                     handoff.handoff_id == attempt.handoff_id
                         && handoff.session_id == attempt.session_id
-                        && (self.feedback.issue_monitor_delivery_id.is_some()
+                        && (self.feedback.scheduler_delivery_id.is_some()
                             || handoff.issue_number == issue && handoff.delivered_at.is_none())
                         && matches!(handoff.delivery,
                             crate::autonomous_handoff::AutonomousHandoffDeliveryState::RetryBackoff { attempt: number, .. }
@@ -969,13 +958,13 @@ impl MonitorLaunch {
         if !self.owns_pending_delivery(&before) {
             return Ok(false);
         }
-        let payload = super::runtime_events::issue_monitor_launch_failed_payload_with_retryability(
+        let payload = super::runtime_events::scheduler_launch_failed_payload_with_retryability(
             self.issue()?,
             detail,
-            self.feedback.issue_monitor_delivery_id.as_deref(),
+            self.feedback.scheduler_delivery_id.as_deref(),
             Some(&self.materializer_id),
             self.feedback
-                .issue_monitor_session_mode
+                .scheduler_session_mode
                 .unwrap_or(gwt_agent::SessionMode::Normal),
             retryable,
         );
@@ -993,7 +982,7 @@ impl MonitorLaunch {
     }
 
     pub(crate) fn expired_delivery(&self) -> Result<bool, String> {
-        let Some(delivery) = self.feedback.issue_monitor_delivery_id.as_deref() else {
+        let Some(delivery) = self.feedback.scheduler_delivery_id.as_deref() else {
             return Ok(false);
         };
         let monitor = self.read_monitor()?;
@@ -1038,12 +1027,12 @@ impl MonitorLaunch {
 
     fn launch_markers_still_committed(
         &self,
-        before: &crate::IssueMonitorPrefs,
+        before: &crate::SchedulerPrefs,
         issue: u64,
         delivery: &str,
     ) -> Result<bool, String> {
-        let matches = |prefs: &crate::IssueMonitorPrefs| {
-            super::installation::issue_monitor_delivery_marker_matches(
+        let matches = |prefs: &crate::SchedulerPrefs| {
+            super::installation::scheduler_delivery_marker_matches(
                 prefs,
                 issue,
                 delivery,
@@ -1059,9 +1048,8 @@ impl MonitorLaunch {
         // exact Session barrier and current ownership before reusing it.
         self.verify_launch_registry()?;
         self.check_current()?;
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&self.root);
-        let committed =
-            crate::load_issue_monitor_prefs(&prefs_path).is_ok_and(|prefs| matches(&prefs));
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&self.root);
+        let committed = crate::load_scheduler_prefs(&prefs_path).is_ok_and(|prefs| matches(&prefs));
         self.check_current()?;
         Ok(committed)
     }
@@ -1086,27 +1074,32 @@ impl MonitorLaunch {
         Ok(())
     }
 
-    fn read_monitor(&self) -> Result<crate::IssueMonitorState, String> {
-        let prefs = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&self.root),
-        )
-        .map_err(|error| format!("Monitor owner readback failed: {error}"))?;
-        Ok(crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
+    fn read_monitor(&self) -> Result<crate::SchedulerState, String> {
+        let prefs =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&self.root))
+                .map_err(|error| format!("Monitor owner readback failed: {error}"))?;
+        Ok(crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
             prefs,
         ))
     }
 
-    fn owns_pending_delivery(&self, monitor: &crate::IssueMonitorState) -> bool {
+    /// Whether the queue still waits for this launch. An unreadable queue
+    /// counts as waiting, because the next read may answer.
+    pub(crate) fn still_owns_delivery(&self) -> bool {
+        self.read_monitor()
+            .map_or(true, |monitor| self.owns_pending_delivery(&monitor))
+    }
+
+    fn owns_pending_delivery(&self, monitor: &crate::SchedulerState) -> bool {
         monitor
             .prefs()
             .pending_launch_deliveries
             .iter()
             .any(|pending| {
-                Some(pending.issue_number)
-                    == self.feedback.issue_monitor_launch_binding_issue_number()
+                Some(pending.issue_number) == self.feedback.scheduler_launch_binding_issue_number()
                     && Some(pending.delivery_id.as_str())
-                        == self.feedback.issue_monitor_delivery_id.as_deref()
+                        == self.feedback.scheduler_delivery_id.as_deref()
                     && pending.materializer_id.as_deref() == Some(self.materializer_id.as_str())
                     && pending.materializer_pid == Some(std::process::id())
                     && pending.materializer_window_id.as_deref() == Some(self.id.as_str())
@@ -1115,10 +1108,10 @@ impl MonitorLaunch {
 
     fn confirmed_source(
         &self,
-        monitor: &crate::IssueMonitorState,
-    ) -> Option<IssueMonitorAgentFailureSource> {
-        let issue = self.feedback.issue_monitor_launch_binding_issue_number()?;
-        let delivery = self.feedback.issue_monitor_delivery_id.as_deref()?;
+        monitor: &crate::SchedulerState,
+    ) -> Option<SchedulerAgentFailureSource> {
+        let issue = self.feedback.scheduler_launch_binding_issue_number()?;
+        let delivery = self.feedback.scheduler_delivery_id.as_deref()?;
         let prefs = monitor.prefs();
         let confirmation = prefs.launch_confirmations.get(&issue)?;
         let identity = monitor.launch_identity(issue);
@@ -1128,17 +1121,32 @@ impl MonitorLaunch {
             && identity.delivery_id.as_deref() == Some(delivery)
             && identity.window_id.as_deref() == Some(self.id.as_str())
             && identity.active)
-            .then_some(IssueMonitorAgentFailureSource::Bound {
+            .then_some(SchedulerAgentFailureSource::Bound {
                 issue_number: issue,
                 identity,
             })
+    }
+
+    /// The scheduler gave the task of this window up: a person or the PM
+    /// stopped it, or it goes on in another window. Turning the project off
+    /// alone leaves its windows at work, and keeps what binds them.
+    pub fn is_over(&self) -> Result<bool, String> {
+        let Some(SchedulerAgentFailureSource::Bound { issue_number, .. }) = self.source else {
+            return Ok(false);
+        };
+        let monitor = self.read_monitor()?;
+        if monitor.launch_identity(issue_number).active {
+            return Ok(monitor.launched_window_issue(&self.id) != Some(issue_number));
+        }
+        Ok(monitor.prefs().launch_bindings.get(&self.id) != Some(&issue_number))
     }
 
     /// Session/tree cleanup has already committed. Settle only this owner's
     /// captured source; a lost reply is resolved by a fresh exact readback.
     pub fn closed(
         &self,
-        terminal_failure: Option<&(String, Option<crate::IssueMonitorFailure>)>,
+        terminal_failure: Option<&(String, Option<crate::SchedulerFailure>)>,
+        restart_account_dialog: bool,
     ) -> Result<(), String> {
         let mut monitor = self.read_monitor()?;
         let mut source = self
@@ -1153,7 +1161,7 @@ impl MonitorLaunch {
                 .unwrap_or("Agent window closed before Monitor launch acknowledgement");
             let payload = json!({"launch_failed": {
                 "issue_number": self.issue()?, "message": detail,
-                "delivery_id": self.feedback.issue_monitor_delivery_id,
+                "delivery_id": self.feedback.scheduler_delivery_id,
                 "materializer_id": self.materializer_id,
             }});
             let publication = publish(&self.root, payload);
@@ -1167,14 +1175,23 @@ impl MonitorLaunch {
             // An ACK already admitted before the close may have won the race.
             source = self.confirmed_source(&monitor);
         }
-        let Some(source @ IssueMonitorAgentFailureSource::Bound { .. }) = source else {
+        let Some(source @ SchedulerAgentFailureSource::Bound { .. }) = source else {
             return Ok(());
         };
+        if restart_account_dialog && monitor.prefs().enabled {
+            if requeue_account_dialog(&self.root, &self.id, &source)? {
+                // The queue is durable. A missed wake can wait for the regular scan.
+                if let Err(error) = publish(&self.root, json!({"scan_now": {}})) {
+                    tracing::warn!(%error, "Claude recovery queued, Monitor wake failed");
+                }
+            }
+            return Ok(());
+        }
         if let Some((detail, failure)) = terminal_failure {
             if source.matches(&monitor, &self.id) {
                 let publication = publish(
                     &self.root,
-                    super::runtime_events::issue_monitor_agent_failed_from_launch_payload(
+                    super::runtime_events::scheduler_agent_failed_from_launch_payload(
                         &self.id,
                         detail,
                         &source,
@@ -1191,12 +1208,12 @@ impl MonitorLaunch {
         }
         let classification = terminal_failure
             .and_then(|(_, failure)| match failure {
-                Some(crate::IssueMonitorFailure::Termination { classification }) => {
+                Some(crate::SchedulerFailure::Termination { classification }) => {
                     Some(*classification)
                 }
                 _ => None,
             })
-            .unwrap_or(crate::IssueMonitorFailureClass::Agent);
+            .unwrap_or(crate::SchedulerFailureClass::Unknown);
         let publication = publish(
             &self.root,
             json!({"window_closed_from_launch":{
@@ -1205,9 +1222,9 @@ impl MonitorLaunch {
         );
         let publication = match publication {
             Err(error) if error.allows_local_fallback() => {
-                super::installation::try_commit_local_issue_monitor_control_with_timeout(
+                super::installation::try_commit_local_scheduler_control_with_timeout(
                     &self.root,
-                    super::installation::local_issue_monitor_fallback_projection_timeout(),
+                    super::installation::local_scheduler_fallback_projection_timeout(),
                     |monitor| {
                         // The caller already reaped and finalized this exact runtime.
                         // A newer same-id launch must remain an inert CAS miss.
@@ -1217,7 +1234,7 @@ impl MonitorLaunch {
                             ));
                         }
                         let issue = self.issue().map_err(std::io::Error::other)?;
-                        let target = crate::IssueMonitorStopTarget {
+                        let target = crate::SchedulerStopTarget {
                             issue_number: issue,
                             claim_id: monitor.live_claim_id(issue),
                             delivery_id: monitor.pending_launch_delivery_id(issue),
@@ -1249,7 +1266,7 @@ impl MonitorLaunch {
 }
 
 fn automatic_retry_committed(
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     issue: u64,
     previous_version: u64,
     detail: &str,
@@ -1287,19 +1304,19 @@ mod retry_tests {
             feedback: LaunchFeedbackContext {
                 client_id: "__issue_monitor__".into(),
                 title: "Issue 42".into(),
-                issue_monitor_issue_number: Some(42),
-                issue_monitor_delivery_id: Some("delivery".into()),
-                issue_monitor_project_root: None,
-                issue_monitor_session_mode: None,
-                issue_monitor_autonomous_handoff: None,
-                issue_monitor_autonomous_submit_started: false,
-                issue_monitor_review_dispatch: false,
+                scheduler_issue_number: Some(42),
+                scheduler_delivery_id: Some("delivery".into()),
+                scheduler_project_root: None,
+                scheduler_session_mode: None,
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: false,
+                scheduler_review_dispatch: false,
                 pending_review_dispatch: None,
             },
             current: Arc::new(AtomicBool::new(true)),
             source: None,
         };
-        let mut prefs = crate::IssueMonitorPrefs {
+        let mut prefs = crate::SchedulerPrefs {
             enabled: true,
             ..Default::default()
         };
@@ -1327,8 +1344,8 @@ mod retry_tests {
             }]}))
             .unwrap();
         crate::persistence::save_workspace_state(&workspace_path, &workspace).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&launch.root);
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&launch.root);
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         let before = prefs.clone();
 
         assert!(launch
@@ -1341,7 +1358,7 @@ mod retry_tests {
 
         // No fresh marker under this owner: the normal two-stage path must run.
         prefs.pending_launch_deliveries[0].workspace_durable_window_id = None;
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(!launch
             .launch_markers_still_committed(&before, 42, "delivery")
             .unwrap());
@@ -1349,7 +1366,7 @@ mod retry_tests {
             .launch_markers_still_committed(&before, 42, "replacement")
             .unwrap());
 
-        crate::save_issue_monitor_prefs(&prefs_path, &before).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &before).unwrap();
         workspace.windows[0].session_id = Some("different-session".into());
         crate::persistence::save_workspace_state(&workspace_path, &workspace).unwrap();
         assert!(launch
@@ -1359,9 +1376,9 @@ mod retry_tests {
 
     #[test]
     fn terminal_retry_close_requires_a_new_matching_automatic_audit() {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -1571,7 +1588,7 @@ pub fn monitor_startup_failure_detail(issue: u64, screen: Option<&str>) -> Strin
 }
 
 #[doc(hidden)]
-pub fn prepare_issue_monitor_handoff_delivery(
+pub fn prepare_scheduler_handoff_delivery(
     prefs_path: &Path,
     issue_number: u64,
     session: &gwt_agent::Session,
@@ -1626,7 +1643,7 @@ pub fn prepare_issue_monitor_handoff_delivery(
 
 pub(crate) struct OwnerAnswerDelivery {
     pub feedback: LaunchFeedbackContext,
-    pub source: Option<IssueMonitorAgentFailureSource>,
+    pub source: Option<SchedulerAgentFailureSource>,
     pub submitted: bool,
     pub result: super::events::OwnerReply,
 }
@@ -1641,14 +1658,14 @@ pub(crate) fn deliver_existing_answer(
     token: Option<String>,
     writers: super::agent_dispatch::PtyWriterRegistry,
     writer: Arc<super::agent_dispatch::PtyWriterEntry>,
-    snapshot: crate::IssueMonitorWindowSnapshot,
+    snapshot: crate::SchedulerWindowSnapshot,
 ) -> Result<OwnerAnswerDelivery, String> {
     launch.check_current()?;
     let issue = launch.issue()?;
     if session.linked_issue_number != Some(issue) {
         return Err("autonomous answer target Session is not linked to this Issue".into());
     }
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&launch.root);
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&launch.root);
     let pending = crate::pending_autonomous_handoff_resumption_from_prefs(&prefs_path, issue)
         .map_err(|error| error.to_string())?
         .ok_or("autonomous answer is no longer pending")?;
@@ -1661,17 +1678,16 @@ pub(crate) fn deliver_existing_answer(
     {
         return Err("autonomous answer native conversation changed before owner delivery".into());
     }
-    if let Some(delivery_id) = &launch.feedback.issue_monitor_delivery_id {
+    if let Some(delivery_id) = &launch.feedback.scheduler_delivery_id {
         let snapshot_tabs = std::collections::BTreeSet::from([snapshot.project_tab_id.clone()]);
-        let claim = super::installation::IssueMonitorLaunchClaimInput {
+        let claim = super::installation::SchedulerLaunchClaimInput {
             project_root: launch.root.clone(),
             issue_number: issue,
             delivery_id: delivery_id.clone(),
             materializer_window_id: launch.id.clone(),
             materializer_id: launch.materializer_id.clone(),
             materializer_pid: std::process::id(),
-            fallback_timeout: super::installation::local_issue_monitor_fallback_projection_timeout(
-            ),
+            fallback_timeout: super::installation::local_scheduler_fallback_projection_timeout(),
             snapshot: Some(snapshot),
             snapshot_tabs,
         };
@@ -1679,12 +1695,12 @@ pub(crate) fn deliver_existing_answer(
             return Err("autonomous answer delivery belongs to another materializer".into());
         }
     }
-    let preparation = prepare_issue_monitor_handoff_delivery(
+    let preparation = prepare_scheduler_handoff_delivery(
         &prefs_path,
         issue,
         &session,
         &launch.id,
-        launch.feedback.issue_monitor_delivery_id.as_deref(),
+        launch.feedback.scheduler_delivery_id.as_deref(),
         &launch.materializer_id,
         true,
     )?;
@@ -1711,8 +1727,8 @@ pub(crate) fn deliver_existing_answer(
             })
         }
     };
-    launch.feedback.issue_monitor_autonomous_handoff = Some(attempt.clone());
-    launch.feedback.issue_monitor_autonomous_submit_started = true;
+    launch.feedback.scheduler_autonomous_handoff = Some(attempt.clone());
+    launch.feedback.scheduler_autonomous_submit_started = true;
     let prompt = format!("{}\r", attempt.prompt);
     let write = || -> Result<(), String> {
         launch.check_current()?;
@@ -1812,9 +1828,92 @@ pub(crate) fn deliver_existing_answer(
     })
 }
 
+fn requeue_account_dialog(
+    root: &Path,
+    id: &str,
+    source: &SchedulerAgentFailureSource,
+) -> Result<bool, String> {
+    let SchedulerAgentFailureSource::Bound {
+        issue_number,
+        identity,
+    } = source
+    else {
+        return Ok(false);
+    };
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
+    let (_, released) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+        if !source.matches(&monitor, id) || !prefs.enabled {
+            return Ok(false);
+        }
+        let target = crate::SchedulerStopTarget {
+            issue_number: *issue_number,
+            claim_id: identity.claim_id.clone(),
+            delivery_id: identity.delivery_id.clone(),
+            window_id: identity.window_id.clone(),
+        };
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+        if !matches!(
+            monitor.failover_restart(
+                &target,
+                "Claude account confirmation required. Starting a fresh conversation.",
+                &now
+            ),
+            crate::SchedulerFailoverOutcome::Restarting { .. }
+        ) {
+            return Err(std::io::Error::other(
+                "Unable to release the blocked Claude launch",
+            ));
+        }
+        *prefs = monitor.prefs();
+        Ok(true)
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(released)
+}
+
 #[cfg(test)]
 mod restore_tests {
     use super::*;
+
+    #[test]
+    fn account_dialog_requeues_only_the_observed_launch_as_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
+        let root = dir.path().join("repo");
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let id = "project::agent";
+        let mut prefs = crate::SchedulerPrefs {
+            enabled: true,
+            ..Default::default()
+        };
+        prefs.launched_issues.push(crate::SchedulerLaunchedIssue {
+            issue_number: 42,
+            window_id: id.into(),
+        });
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        let monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+        let source = SchedulerAgentFailureSource::Bound {
+            issue_number: 42,
+            identity: monitor.launch_identity(42),
+        };
+        requeue_account_dialog(&root, id, &source).unwrap();
+        let saved = crate::load_scheduler_prefs(&path).unwrap();
+        assert!(saved.launched_issues.is_empty());
+        assert_eq!(
+            saved.queued_launch_session_strategies.get(&42),
+            Some(&crate::SchedulerLaunchSessionStrategy::FreshRequired)
+        );
+        prefs.launched_issues[0].window_id = "project::replacement".into();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        requeue_account_dialog(&root, id, &source).unwrap();
+        assert_eq!(
+            crate::load_scheduler_prefs(&path).unwrap().launched_issues[0].window_id,
+            "project::replacement"
+        );
+    }
 
     #[test]
     fn restored_launch_resolves_current_window_owner_instead_of_saved_issue() {
@@ -1830,8 +1929,8 @@ mod restore_tests {
         .unwrap();
         row.session_id = Some(source.id.clone());
         let id = format!("{}::agent", gwt_core::paths::project_scope_hash(&root));
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let mut prefs = crate::SchedulerPrefs::default();
         let capture = |row: &crate::PersistedWindowState| {
             capture_restored_launch(
                 &root,
@@ -1843,23 +1942,20 @@ mod restore_tests {
                 Some(row),
             )
             .unwrap()
-            .and_then(|launch| launch.feedback.issue_monitor_issue_number)
+            .and_then(|launch| launch.feedback.scheduler_issue_number)
         };
         // A historical binding without a current launch cannot claim a restore.
         prefs.launch_bindings.insert(id.clone(), 5286);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert_eq!(capture(&row), None);
-        prefs
-            .launched_issues
-            .push(crate::IssueMonitorLaunchedIssue {
-                issue_number: 42,
-                window_id: id.clone(),
-            });
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        prefs.launched_issues.push(crate::SchedulerLaunchedIssue {
+            issue_number: 42,
+            window_id: id.clone(),
+        });
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert_eq!(capture(&row), Some(42));
         prefs.launched_issues[0].window_id = "another-project::agent".into();
-        let foreign =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        let foreign = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         assert_eq!(restored_issue_number(&foreign, &source, &id, &row), None);
         row.session_id = Some("another-session".into());
         assert_eq!(capture(&row), None);

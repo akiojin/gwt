@@ -215,7 +215,7 @@ try {
   $artifacts = Join-Path $repoRoot ('crates/gwt/playwright/test-results/issue-5351-' + [guid]::NewGuid())
   Push-Location $repoRoot
   try {
-    & $node $cli test --config crates/gwt/playwright/playwright.config.ts --workers=1 --headed --reporter=list,json --output $artifacts crates/gwt/playwright/tests/update-drain-live.spec.ts @PlaywrightArguments
+    & $node $cli test --config crates/gwt/playwright/playwright.config.ts --workers=1 --reporter=list,json --output $artifacts crates/gwt/playwright/tests/update-drain-live.spec.ts @PlaywrightArguments
     $exitCode = $LASTEXITCODE
   } finally { Pop-Location }
 } finally {

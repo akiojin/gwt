@@ -107,6 +107,89 @@ test.describe("Launch Wizard — retired model fallback notice", () => {
 
   }
 
+  test("tools-and-accounts FR-035: an account that gwt never picks is chosen here", async ({ page }, testInfo) => {
+    const browserErrors = collectBrowserErrors(page);
+    await installEmbeddedRoutes(page);
+    await installWorkspaceFixture(page);
+    await page.goto(APP_URL);
+    await keepLaunchWizardModalVisible(page);
+    await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
+    const modal = page.locator("#wizard-modal");
+    const wizard = { ...CODEX_WIZARD, model_fallback_notice: null, model_is_chosen: true, selected_reasoning: "medium",
+      account_options: [{ value: "", label: "gwt picks the account" }, { value: "model-server-1", label: "Z.ai …9c1d" }] };
+    await injectWizard(page, wizard);
+    const account = modal.getByRole("combobox", { name: "Account", exact: true });
+    await expect(account).toHaveValue("");
+    await expect(modal.getByText("gwt picks the model and reasoning for new work.")).toBeVisible();
+    await account.selectOption("model-server-1");
+    await expect.poll(() => page.evaluate(() => sentWizardActions())).toContainEqual({ kind: "set_account", account_id: "model-server-1" });
+    await injectWizard(page, { ...wizard, selected_account: "model-server-1", account_model: "glm-5.4" });
+    await expect(account).toHaveValue("model-server-1");
+    await expect(modal.getByText("The model you chose for this account.")).toBeVisible();
+    await account.scrollIntoViewIfNeeded();
+    await testInfo.attach(`account-choice-${testInfo.project.name}`, { body: await modal.screenshot(), contentType: "image/png" });
+    expect(browserErrors).toEqual([]);
+  });
+
+  test("Issue #4777 offers Ultrafast only when Codex reports it for the model", async ({ page }, testInfo) => {
+    const browserErrors = collectBrowserErrors(page);
+    await installEmbeddedRoutes(page);
+    await installWorkspaceFixture(page);
+    await page.goto(APP_URL);
+    await keepLaunchWizardModalVisible(page);
+    await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
+    const modal = page.locator("#wizard-modal");
+    const speed = modal.getByRole("radiogroup", { name: "Speed", exact: true });
+    const reason = "Codex does not offer Ultrafast for gpt-6.1-sol on this account.";
+    const wizard = { ...CODEX_WIZARD, model_fallback_notice: null, show_codex_speed: true, codex_speed: "off" };
+
+    await injectWizard(page, { ...wizard, codex_ultrafast_unavailable_reason: reason });
+    await expect(speed.getByRole("radio")).toHaveText(["Off", "Fast"]);
+    await expect(modal.getByText(reason)).toBeVisible();
+    await modal.getByText(reason).scrollIntoViewIfNeeded();
+    await testInfo.attach(`ultrafast-unavailable-${testInfo.project.name}`, {
+      body: await modal.screenshot(), contentType: "image/png",
+    });
+
+    await injectWizard(page, { ...wizard, codex_speed: "ultrafast", codex_ultrafast_unavailable_reason: reason });
+    await expect(speed.getByRole("radio")).toHaveText(["Off", "Fast", "Ultrafast"]);
+    await expect(speed.locator('[data-value="ultrafast"]')).toHaveAttribute("aria-checked", "true");
+    await expect(speed.locator('[data-value="ultrafast"]')).toHaveAttribute("aria-disabled", "true");
+    await speed.locator('[data-value="ultrafast"]').click({ force: true });
+    expect(await page.evaluate(() => sentWizardActions())).toEqual([]);
+    // A focused control holds back re-rendering.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+
+    await injectWizard(page, { ...wizard, codex_ultrafast_unavailable_reason: null });
+    await expect(modal.getByText(reason)).toHaveCount(0);
+    await speed.locator('[data-value="ultrafast"]').click();
+    await expect.poll(() => page.evaluate(() => sentWizardActions()))
+      .toContainEqual({ kind: "set_codex_speed", speed: "ultrafast" });
+    expect(browserErrors).toEqual([]);
+  });
+
+  test("names a saved model that is no longer offered instead of showing the first one", async ({ page }, testInfo) => {
+    const browserErrors = collectBrowserErrors(page);
+    await installEmbeddedRoutes(page);
+    await installWorkspaceFixture(page);
+    await page.goto(APP_URL);
+    await keepLaunchWizardModalVisible(page);
+    await expect(page.locator("#close-project-button")).toBeVisible({ timeout: 10_000 });
+
+    await injectWizard(page, { ...CODEX_WIZARD, model_fallback_notice: null, selected_model: "gpt-5.4-mini" });
+    const modal = page.locator("#wizard-modal");
+    const model = modal.getByRole("combobox", { name: "Model", exact: true });
+    await expect(model).toHaveValue("gpt-5.4-mini");
+    await expect(model.locator("option:checked")).toHaveText("gpt-5.4-mini · unavailable");
+    await testInfo.attach(`model-not-available-${testInfo.project.name}`, {
+      body: await modal.screenshot(), contentType: "image/png",
+    });
+    await model.selectOption("gpt-6-sol");
+    await expect.poll(() => page.evaluate(() => sentWizardActions()))
+      .toContainEqual({ kind: "set_model", model: "gpt-6-sol" });
+    expect(browserErrors).toEqual([]);
+  });
+
   test("renders nothing extra when no model was dropped", async ({ page }) => {
     const browserErrors = collectBrowserErrors(page);
     await installEmbeddedRoutes(page);
@@ -172,12 +255,6 @@ async function installWorkspaceFixture(page: any): Promise<void> {
       (window as any).__sent
         .filter((message: any) => message && message.kind === "launch_wizard_action")
         .map((message: any) => message.action);
-    try {
-      window.sessionStorage.setItem("gwt:ui:briefing", "1");
-    } catch {
-      /* no-op */
-    }
-
     const workspaceState = {
       kind: "workspace_state",
       workspace: {

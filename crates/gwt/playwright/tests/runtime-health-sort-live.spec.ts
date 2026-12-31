@@ -1,5 +1,6 @@
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { gotoLiveGwt, openLiveGwtProject } from "./_helpers/live-gwt";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/";
 const CPU_UNITS =
@@ -85,7 +86,7 @@ test.describe("Runtime health sort controls", () => {
     const perfValue = page.locator("#op-strip-runtime-health-value");
     const detail = page.locator("#op-runtime-health-detail");
 
-    await expect(perfValue).toHaveText("High 100% 5.0G");
+    await expect(perfValue).toHaveText("High · CPU 100% · Memory 5.0 GiB");
     await expect(perfCell).toHaveAttribute("title", CPU_UNITS);
     await expect(perfCell).toHaveAttribute("aria-label", CPU_UNITS);
 
@@ -101,11 +102,11 @@ test.describe("Runtime health sort controls", () => {
     await expect(detail).toBeVisible();
 
     const theme = info.project.name.endsWith("light") ? "light" : "dark";
-    await page.locator(`#op-theme-toggle [data-theme-value="${theme}"]`).click();
+    await chooseInNavigation(page, `#op-theme-toggle [data-theme-value="${theme}"]`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await perfCell.focus();
     await expect(detail).toBeVisible();
-    await expect(perfValue).toHaveText("High 100% 5.0G");
+    await expect(perfValue).toHaveText("High · CPU 100% · Memory 5.0 GiB");
 
     await detail.getByRole("button", { name: "CPU" }).click();
     await page.waitForTimeout(200);
@@ -126,7 +127,7 @@ test.describe("Runtime health sort controls", () => {
       state: "ok", cpu_percent: 5, memory_bytes: 1024 ** 3, process_count: 1, runner_count: 0,
       processes: [{ pid: 704, role: "gwt", name: "latest-snapshot", cpu_percent: 5, memory_bytes: 1024 ** 3 }],
     } }));
-    await expect(perfValue).toHaveText("OK 5% 1.0G");
+    await expect(perfValue).toHaveText("Normal · CPU 5% · Memory 1.0 GiB");
     await expect(detail).toContainText("latest-snapshot");
     await expect(detail).not.toContainText("memory-hog");
     await expect(detail.locator(".op-runtime-health-detail__process-more")).toContainText("sorted by Mem");
@@ -137,7 +138,7 @@ test.describe("Runtime health sort controls", () => {
       const before = value.textContent;
       let renders = 0;
       const observer = new MutationObserver(records => { renders += records.length; });
-      observer.observe(value, { childList: true });
+      observer.observe(value, { childList: true, characterData: true, subtree: true });
       try {
         // Exercise synchronous post-dispatch model updates from the served
         // checkout so transport coalescing cannot hide repeated rendering.
@@ -152,7 +153,7 @@ test.describe("Runtime health sort controls", () => {
         return { before, immediate, renders, latest: value.textContent };
       } finally { observer.disconnect(); }
     });
-    expect(burst).toEqual({ before: "OK 5% 1.0G", immediate: "OK 5% 1.0G", renders: 1, latest: "High 50% 1.0G" });
+    expect(burst).toEqual({ before: "Normal · CPU 5% · Memory 1.0 GiB", immediate: "Normal · CPU 5% · Memory 1.0 GiB", renders: 1, latest: "High · CPU 50% · Memory 1.0 GiB" });
     await expect(detail).toContainText("burst-50");
     await expect(detail).not.toContainText("latest-snapshot");
     await expect(detail.locator(".op-runtime-health-detail__process-more")).toContainText("sorted by Mem");

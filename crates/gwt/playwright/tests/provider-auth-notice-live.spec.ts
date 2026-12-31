@@ -17,7 +17,7 @@ test("Issue #4224 reauthentication needs human attention while quota remains que
     expect(await realpath(checkHome)).not.toBe(await realpath(homedir()));
     expect(new URL(base).origin).toBe(new URL(marker.url).origin);
     const preferences = join(checkHome, ".gwt/projects", marker.repo_hash, "project-state");
-    expect(JSON.parse(await readFile(join(preferences, "pm.json"), "utf8")).settings.auto_start).toBe(false);
+    expect(JSON.parse(await readFile(join(checkHome, ".gwt/machine-state/pm-settings.json"), "utf8")).settings.auto_start).toBe(false);
     expect(JSON.parse(await readFile(join(preferences, "issue-monitor.json"), "utf8")).enabled).toBe(false);
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -67,13 +67,13 @@ test("Issue #4224 reauthentication needs human attention while quota remains que
         max_active_agents: 1, terminal_queue: [{ number: 422402, queued_by: "operator" }], queue_len: 1 } });
       inject({ kind: "issue_monitor_inbox", items });
     }, items);
-    const auth = surface.locator('[data-queue-column="backlog"] .knowledge-row[data-issue-number="422401"]');
+    const auth = surface.locator('.knowledge-row[data-group="stopped"][data-issue-number="422401"]');
     await expect(auth).toBeVisible();
-    await expect(auth.locator(".knowledge-row-badge")).toHaveText("Needs human");
+    await expect(auth.locator(".task-row__state")).toHaveText("Stuck");
     await expect(auth.locator('[data-key="reason"]')).toHaveText(authReason);
-    const quota = surface.locator('[data-queue-column="queued"] .knowledge-row[data-issue-number="422402"]');
+    const quota = surface.locator('.knowledge-row[data-group="queued"][data-issue-number="422402"]');
     await expect(quota).toBeVisible();
-    await expect(quota.locator(".knowledge-row-badge")).toHaveText("Queued");
+    await expect(quota.locator(".task-row__state")).toHaveText("Queued · 1");
     await expect(quota).not.toContainText("re-authenticate");
     await info.attach(`provider-auth-notice-${theme}`, { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
     await info.attach("provider-auth-inbox-projections", { body: JSON.stringify({ theme, items,

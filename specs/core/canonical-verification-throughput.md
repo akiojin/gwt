@@ -2,7 +2,7 @@
 id: canonical-verification-throughput
 title: canonical 検証のスループット（verification lease family の owner）
 area: core
-version: 3
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -43,7 +43,7 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 ## 振る舞い
 
 - canonical 検証はホスト資源に応じて N 並列（このホストでは N=4）で admission される。互いに干渉しない run（別 worktree・別 `CARGO_TARGET_DIR`）は同時に走る。
-- pre-PR のローカルゲートは速い部分集合（fmt、変更クレートの clippy、当該 Issue の AC を固定するテスト、CI に無い検証）だけになり、重量級は PR の CI が担う。
+- pre-PR のローカルゲートは速い部分集合（変更クレートの clippy、当該 Issue の AC を固定するテスト、CI に無い検証）だけになり、重量級は PR の CI が担う。
 - `verify.lease.status` は並列スロットごとの holder・待ち行列・推定残り時間を返し、PM と agent が 1 回の read で順位を判断できる。
 - 待ち行列は FIFO を保ち、順位保存・取消・GC の契約は並列化でも壊れない。
 
@@ -55,7 +55,7 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 - **FR-004**: 性能比較は同じ実canonical run 4本の直列baselineとN=4同時実行を比較し、総所要時間と各runのPASS/FAIL一致を記録する。12 claimant admission合成ベンチは補助とする。1/3以下の目標未達なら実測値をそのまま報告し、達成を偽らない。（原典 FR-4）。
 - **FR-005**: slot allocator → 干渉防止 → status 拡張の順で最小 slice を作る。status の見た目改善は後続に回せる。証跡 integrity・Ready Gate・Heavy／Light 分類・reclaim 条件を維持する（原典 FR-5）。
 - **FR-006**: **coverage を PR ブランチで測れるようにする。** `coverage.yml` の `ref: develop` 固定と schedule 限定を解き、PR 上で（または test.yml の job として）PR head を測る。閾値判定（90% / 80%）は CI 側で行い、失敗は PR の赤として出す。（原典 FR-6、CI-first スライス）。
-- **FR-007**: pre-PR のローカルゲートを「速い部分集合」に縮める。残すのは (a) `cargo fmt` (b) 変更クレートの clippy (c) 当該 Issue の AC を固定する RED→GREEN テスト (d) CI に存在しない検証のみ。CI が PR で実行する項目をローカル必須から外す（原典 FR-7）。
+- **FR-007**: pre-PR のローカルゲートを「速い部分集合」に縮める。残すのは (a) 変更クレートの clippy (b) 当該 Issue の AC を固定する RED→GREEN テスト (c) CI に存在しない検証のみ。整形は検査しない（pr-ci-throughput FR-027）。CI が PR で実行する項目をローカル必須から外す（原典 FR-7）。
 - **FR-008**: ローカル必須から外してよいのは、**`required_status_checks.contexts` に含まれる job が覆っている項目だけ**とする。required でない job は赤でも auto-merge が先行するため、外すと検証の穴になる。対応表は「ローカル必須から外した項目 → それを覆う required context 名」の写像とし、required に存在しない context を指していたら落ちるテストまたは lint を置く。required の context 名と job 名の一致が前提なので、job 名を変更してはならない（原典 FR-8、2026-10-06 10:33Z の厳格化で確定した文面）。
 - **FR-009**: Ready／auto-merge の既存ゲート（CI 緑・マージ可能・未解決レビュー 0・Agent Visual Check）は一切緩めない。変えるのは「PR 作成前にローカルで何を要求するか」だけ（原典 FR-9）。
 - **FR-010**: 有効なpool容量を持つverification laneでは、非resident予約が最終refreshから3分（既存retry cadence）戻らない場合、FIFO順位/TTLを保存したまま後続の入場を許す。shared slotとunknown exclusive双方を対象とし、生存holderは停止しない。resident復帰は元順位を回復する。短い再提出間隔とmodel/legacy laneの排他は保持する。（原典 FR-10、先頭予約停滞の自動復旧）。
@@ -93,6 +93,7 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 - **FR-6744**: For every required nominated Windows PID whose registered Job caps are empty, perform a query-only native any-Job membership check on that PID itself. Unknown native Jobs and unreadable membership are ENVIRONMENT_INCOMPATIBLE before command dispatch, never evidence of an uncapped measurement. Preserve current runner native CPU readback, registered cap relief, descendant context sampling, and ancestry/PID-reuse checks. Recover by using a runtime with verifiable registered uncapped Jobs, or an actually Job-free nominated process; never invent registry evidence or waive a rejection.（原典 FR-6744、#6744。受け入れは AC-6744）。
 - **FR-7348**: verify.run の待機を Board と Work で確認できるようにする。共有通知には固定の待機理由、経過時間、待機上限、再開案内を含める。PID・パス・ホスト上の対象やキューの識別子を含む詳細診断はローカルのツール出力で扱う（原典 FR-7348、#7348。受け入れは AC-7348）。
 - **FR-7355**: `verify.status` は admission 待機中の実コマンドと、そのコマンドの待機開始からの経過秒数を公開する。待機情報のない既存レコードも読み取れること（原典 FR-7355、#7355。受け入れは AC-7355）。
+- **FR-033**: 画面へ渡す担当の活動に、その担当の最新の `verify.run` の様子を含める。渡すのは、状態（待機、実行中、上限で中断、取り消し、合格、不合格、実行中にコードが変わって無効）とその時刻、待機の理由（固定の4つ：同じ worktree の別の検証、共用の build directory、ホストの検証枠、ディスクの空き容量）、待機の開始時刻、待機の上限だけとする。コマンド、PID、パス、枠の持ち主は渡さない（FR-7348）。ディスクの空きが、検証の見込みと下限の合計に足りない間は、枠の空きに関わらずディスクを理由にする。理由は待機が確認の1回分（5秒）を超えてから付け、画面への知らせは理由が変わった時と待機が終わった時だけ送る。経過時間は画面が開始時刻から数え、待機中に定期的な送信や読み取りを足さない。上限で中断した後も、理由と待機の開始時刻を残す。実行プロセスが無くなった記録を待機中とは示さない。結果を残していない旧い記録は「無い」として渡す。同じ理由と上限を `verify.status` にも出す。
 - **FR-CPU-DIAG**: The existing Windows child-progress fixture must preserve the first and second sampled child row and independently query the retained owned Child handle for creation FILETIME and kernel/user CPU ticks, preserving the native Result/error and Child::try_wait Result. Label the native query as an adjacent independent observation, not the hidden sysinfo call's result. Missing table/row, zero CPU and query errors must remain distinguishable. Capture diagnostics before assertions or missing-row expectations can discard them.（原典 FR-CPU-DIAG、Windows CPU fixture 診断 slice。受け入れは AC-024／AC-025）。
 
 ## 受け入れ基準
@@ -141,6 +142,7 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 - **AC-6744**: Issue #6744 の回帰と正当な登録済み target のテストが通り、その supported headed positive evidence が記録され、有限 source が origin/develop へ配送されている。親 throughput 基準を完了にしない（検証方法：原典 AC-6744）。
 - **AC-7348**: 待機通知から Work イベントを生成する回帰テストが Issue #6501 の漏えいを再現し、修正後に PASS する。origin/develop に修正が反映されたことを確認する。受け入れ判定の正本は Issue #7348（検証方法：原典 AC-7348）。
 - **AC-7355**: 予約待機中の CLI 統合テストを RED → GREEN で確認し、develop への反映を Issue #7355 に記録する（検証方法：原典 AC-7355）。
+- **AC-037**: 待機、理由の変化、上限での中断、合格、不合格、無効、実行プロセスの消失、旧い記録の読み取りで、画面へ渡す値が FR-033 のとおりになる。待機が続く間に変わるのは理由だけで、値にコマンドが含まれない（検証方法：`cancellation.rs` と `admission.rs` の単体試験、`verification_admission_cli_test`）。
 
 ## 非機能要件
 
@@ -168,3 +170,6 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 - v1 r1（2026-12-04）：初版。Issue #5082 から転記（#8148 第13弾）。基底 FR／AC の連番を FR-001〜FR-027／AC-001〜AC-026 へそろえ、AC-22 の番号衝突を出典併記で解消した。子 Issue 由来の FR／AC は原典 ID のまま保持。
 - v2 r1（2026-12-08、#8149）：機能要件 19 行・受け入れ基準 7 行（計 26 行）の文面を、原典（Issue #5082 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典（Issue #5082 の spec コメント 7137693117＋7137693821）と照合し、切り詰めだった機能要件 2 行（FR-004／FR-022）を原典の全文へ差し替え、原典の ID なしの規範箇条 15 件を追加した（機能要件 5 行 FR-028〜FR-032、受け入れ基準 10 行 AC-027〜AC-036）。あわせて転記注記の plan／tasks コメント件数、対象外の欠落 1 項目（PM 専用 cancel 権限）、設計節の CI-first 変更境界の欠落項目を原典に合わせた。既存の ID は変更なし。
+- v4 r1（2026-12-24、#5170）：整形の検査をやめる決定（pr-ci-throughput FR-027）に合わせ、FR-007 と振る舞いのローカルゲートから `cargo fmt` を外した。
+- v5 r1（2026-12-26）：待っている検証の理由、開始時刻、上限と、最後の検証の結果を、画面へ渡す担当の活動に足した（FR-033、AC-037）。画面での見せ方は別に決める。
+- v6 r1（2026-12-26、#7007）：待機の理由に、ディスクの空き容量を足した（FR-033）。空きが足りずに待つ検証が、画面では「実行中」とだけ見えていたため。

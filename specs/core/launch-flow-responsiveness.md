@@ -2,8 +2,8 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 7
-revision: 1
+version: 11
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -111,7 +111,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - FR-039: initiating clientへinteraction_id、revision、scope、outcome、canonical deltaを持つnavigation_resultをtargeted・PreserveOrder・non-coalescedで返す。workspace_stateのLatestWins coalescingへack責務を持たせない。
 - FR-040: frontendはauthoritative baseとordered pending reducersを分離し、stale revisionを無視する。accept/reject/target missing/disconnect/reconnectでpending lifecycleを決定論的に解消する。
 - FR-041: project tabとgrouped Agent/window tabのrender/input activationはlocal-firstとし、backend persistence、projection、full workspace broadcastを可視切替の前提にしない。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- FR-042: canvas focus/cameraはper-viewer localを維持する。共有navigation deltaはcanonical target/z-orderだけを扱い、remote result/full stateはcameraを移動しない。switching経路の固定180ms tweenを除く。
+- FR-042: canvas focus/cameraはper-viewer localを維持する。共有navigation deltaはcanonical target/z-orderだけを扱い、remote result/full stateはcameraを移動しない。switching経路の固定180ms tweenを除く。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。canvas focus、camera、z-order は当てはまらない。切り替えに固定 180ms の動きを付けないこと、ほかの閲覧者の操作で自分の見ている場所を動かさないことは有効。削除せず明記して残す）
 - FR-043: navigation backendはin-memory authoritative mutationとnavigation_resultを先行し、disk persistence、Active Work projection、improvement refresh、full workspace stateをqueued/background follow-upへ分離する。
 - FR-044: RepoActivitySnapshot refreshはsingle-flight、同一worktree当たりrefreshごとに最大1 status、root/common-dir/worktree-list/bulk refsの集約、concurrency 2以下、10秒cacheを基本契約とし、projection hot pathをprocess-freeにする。
 - FR-045: FrontendReadyはlightweight client bootstrapを先に返し、terminal snapshot/projection/improvement/migration補完をclient generation付きbackground follow-upにする。古いgeneration/instance/tab completionはdropする。
@@ -171,7 +171,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - FR-097: A canonical non-blocking search on missing/corrupt index state must queue coordinated repair before returning typed `INDEX_NOT_READY`. Spawn failure, deadline expiry, unavailable transport, or unstructured runner termination must map to typed retryable `SEARCH_UNAVAILABLE`; a healthy-store query failure remains typed non-retryable `SEARCH_FAILED`.
 - FR-098: Every correlated Knowledge Bridge search completion must return cache-backed/local exact results and may include optional retry metadata containing only error code, retryable flag, and retry delay. Raw semantic diagnostics must never cross the Knowledge Bridge UI protocol. Older frontends must continue to accept a success event without the optional metadata.
 - FR-099: The frontend must keep at most one semantic attempt in flight per retry window and one latest queued intent. Its fixed delay sequence is 5, 10, 20, 30, then 30 seconds indefinitely. Success, query/kind/window generation change, clear, destroy, and disconnect must cancel stale work as defined by AS-17.2.
-- FR-100: All semantic degradation is silent in Knowledge Bridge. Only typed transient outcomes trigger the indefinite retry policy; untyped legacy semantic errors are hidden without indefinite retry. Non-semantic failures continue to use the visible error channel.
+- FR-100: All semantic degradation is silent in Knowledge Bridge. Only typed transient outcomes trigger the indefinite retry policy; untyped legacy semantic errors are hidden without indefinite retry. Non-semantic failures continue to use the visible error channel.（2026-12-25 補足：黙って劣化させる範囲を FR-110 で改めた）
 - FR-101: Row selection must create an independent monotonically increasing selection generation, synchronously materialize the local selection preview, and fence load, search, refresh, detail, and legacy request-ID-less responses from changing the latest explicit selection.
 - FR-102: `SelectKnowledgeBridgeEntry` must use a background cache-backed detail-only path. It must not start remote refresh, rebuild the full list, or synchronously rescan related work; it should reuse the latest related-work snapshot when available.
 - FR-103: The interactive semantic subprocess must use the shared process lifecycle boundary with a 30-second deadline, no terminal forwarding, and full tree termination/reaping. On non-zero exit, structured stdout diagnostics are parsed before stderr progress; diagnostics remain backend-only.
@@ -184,6 +184,14 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 
 - FR-105:（原典 2026-10-02 節の段落、元は ID なし・転記時に付番。Execution owner #4846）Reuse the shared request/response, request ID, pending and native-worker liveness contract from #4816 on every OS. On macOS the tray-only process has no parent NSWindow; native selection must use parentless NSOpenPanel completion, never a blocking runModal or an AsyncFileDialog fallback requiring a window. Keep folder selection/cancel UX, stale-result rejection and timeout/duplicate behavior. Linux keeps its dedicated portal worker. Native AppKit activation policy must remain valid while concurrent clients have panels open and restore after the last panel closes. PM ruling Board 625f5481-274f-4df8-9ec2-ef16ac24808e permits OS-specific code only in the native adapter. Mac-host native execution remains a PM/Mac-side verification follow-up; PR must disclose lack of native Mac confirmation and report actual macOS CI results.
 
+### 2026-12-25 追加: 始めてから動き出すまでの段階
+
+- FR-106: 起動は、受け付けてから担当が動き出すまでの段階を、順に 1 つずつ知らせる。段階は、受け付け（queued）、作業の場所の用意（worktree）、Docker の確認（docker_check）、イメージの取り込みと組み立て（docker_image）、サービスの起動（docker_service）、設定（configuration）、担当の開始（agent_start）である。Docker の 3 つは、Docker で動かす時だけ出る。段階は前へだけ進む。
+- FR-107: イメージとサービスの段階は、`docker compose up` の出力の行から見分ける。見分けられない行は、段階を変えない。
+- FR-108: 段階は、いまの `launch_progress` に項目を足して知らせる。後から開いた画面にも同じことが分かるように、まだ担当が動いていない窓の一覧（段階、始めた時刻、いまの段階に入った時刻）を、プロジェクトの画面の状態にも入れる。担当が動き出したら、一覧から外す。
+- FR-109: 始められなかった窓は、止まった段階と理由を付けて一覧に残す。もう一度始めるか、窓を閉じるまで残る。課題につながらない単発の作業も同じである。
+- FR-110: 意味の検索が、待っても戻らない失敗（再試行できない失敗）で終わったときは、検索の答えに `semantic_unavailable: true` を付ける。付けるのは印だけで、失敗の中身、場所、内部の文は渡さない（FR-098）。待てば戻る失敗には、これまでどおり `semantic_retry` だけを付ける。画面は、言葉の一致だけの結果を、全部を探した結果と同じに見せない（出し方は specs/gui/issue-window-sole-work-surface.md FR-056）。印を知らない画面は、これまでどおり動く。
+
 ## 受け入れ基準
 
 - AC-001:（原典 AS-1）Given 大容量リポジトリを開いた状態、When ユーザーが Launch Agent / Start Work ウィザードを開く、Then メインイベントループのブロックが体感的に無く（subprocess 同期 spawn を排除）ウィザードが即座に表示される。
@@ -195,7 +203,9 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
   - AS-6.1a（US-6）: Given close confirmation modal が開いている、When ユーザーが Close Window を確定する、Then 対象 id は全 tab を含む frontend app state、canvas、window list、telemetry から次の browser paint までに消え、backend cleanup の完了を待たない。
   - AS-6.1b（US-6）: Given optimistic close 後に同じ connection generation の古い `workspace_state` が queue 済み、When authoritative `window_closed` が到着する、Then socket dispatcher は barrier 前の coalesced state を先に適用してから target-instance delta を適用し、対象 `(id, instance_token)` は再表示されない。barrier 後の新しい state は通常どおり適用され、同じ id で別 token の将来の再openを隠さない。
   - AS-6.1c（US-6）: Given pending close 中に WebSocket が切断する、When 新しい connection が open する、Then frontend は先に `frontend_ready` を送り、最初の authoritative `workspace_state.window_instances` で同じ `(id, instance_token)` が存在する tombstone だけを同じ `request_id` でgenerationごとに最大1回直接再送し、その後 generic pending messagesをflushする。対象が不在または別tokenならtombstoneを解決して再送しない。`close_window` は generic `pendingMessages` に入らない。
+    - 変更注記（2026-12-27、#8153）: 切れている間に押した閉じる操作は、残して再送せず、送らなかったことをその場で知らせて断る（issue-monitor-autonomous-mode FR-065）。上の tombstone と再送は作らない。`close_window` を generic `pendingMessages` に入れない点は同じ。
   - AS-6.1d（US-6）: Given backend が close を受理した、When PTY/process/session cleanup が遅延または失敗する、Then backend は in-memory authoritative state mutation と `window_closed` broadcast を先に返し、windowを復元せず、kill/join/session/projection/Issue Monitor workをevent loop外で実行する。processが残存し得る失敗はexactly oneのsticky alertとstructured logになる。
+    - 変更注記（2026-12-27、#8153）: 知らせは gwt の知らせの一覧に 1 件だけ出し、閉じた窓の名前、理由、プログラムが残っているかもしれないかを書き、タスクの番号を付ける。窓の番号と段階（`cancel_launch`、`owner_close`、`after_close`）は記録に残す。閉じる前にプログラムが終わっていた窓は、残る物が無いので知らせない。
   - AS-6.1e（US-6）: Given 10以上のwindowとinjected slow cleanup/projection/Issue Monitor、When `CloseWindow` をdispatchする、Then first outbound eventは`window_closed`であり、full `app_state_view`、pane lock/kill、thread join、session/disk/git I/O、projection/Issue Monitor scanはreturn前に呼ばれず、controlled real-machine timingで30ms slow-warning threshold未満になる。
   - AS-6.1f（US-6）: Given 同じbackendへ2 clientが接続しactive tabが異なる、When 一方がwindowを閉じる、Then broadcast `window_closed` により両clientが全tabから同じidを除去する。eventを失ったclientは次の`frontend_ready` full stateで自己修復する。
   - AS-6.1g（US-6）: Given 同一projectで2windowを連続closeしworker completion順が逆転する、When completionをapplyする、Then operation idは高々1回だけ完了し、projection/Issue Monitor resultは最新project epochだけが適用され、active tab切替・tab close・同じidの再openを上書きしない。
@@ -211,12 +221,12 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-014:（原典 AS-9.1／US-9）Given 8 windowが継続backlogを持ち9th active windowへechoが到着する、When browser flushを進める、Then active echoは最大2 frame以内かつcontrolled run p95 50ms未満でxtermへwriteされる。
 - AC-015:（原典 AS-9.2／US-9）Given N pending windows、When 各windowが継続出力する、Then 各windowはceil(N / maxWindowsPerFlush) frame以内に少なくとも1回処理され、window内byte orderとaggregate frame budgetを維持する。
 - AC-016:（原典 AS-9.3／US-9）Given input latency traceを有効にする、When 通常input/echoを行う、Then WebSocket receive、PTY fast-path write、output queue、xterm write completion、next paintをcontent-free markerで分類でき、typed text/base64/output bytesをlogへ保存しない。
-- AC-017:（原典 AS-10.1／US-10）Given 複数project tabs、When click/switcher/keyboardで切り替える、Then active marker、workspace visibility、入力routingを次のpaintまでに変更し、30 sampleのp95を50ms未満にする。
+- AC-017:（原典 AS-10.1／US-10）Given 複数project tabs、When click/switcher/keyboardで切り替える、Then active marker、workspace visibility、入力routingを次のpaintまでに変更し、30 sampleのp95を50ms未満にする。（廃止、2026-12-27 に明記：アプリの中のプロジェクトのタブと、その切り替えは無い。1 つのページは、URL の示す 1 つのプロジェクトだけを出す。本仕様 FR-037・FR-041、specs/core/project-per-browser-tab.md FR-005・FR-016）
 - AC-018:（原典 AS-10.2／US-10）Given grouped Agent windows、When Agent/window tabを選ぶ、Then stable xterm DOMを維持したままactive/aria-current/visibility/input targetを次のpaintまでに変更し、hidden output revealとPTY fit契約を維持する。
-- AC-019:（原典 AS-10.3／US-10）Given canvas click/cycle/Windows list/minimap、When windowを選ぶ、Then local focus、z-order、入力routing、必要なcamera repositionを次のpaintまでに確定し、switchingに180ms固定animationを使わない。remote stateは別viewerのcameraを動かさない。
+- AC-019:（原典 AS-10.3／US-10）Given canvas click/cycle/Windows list/minimap、When windowを選ぶ、Then local focus、z-order、入力routing、必要なcamera repositionを次のpaintまでに確定し、switchingに180ms固定animationを使わない。remote stateは別viewerのcameraを動かさない。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。canvas click、Windows list、minimap、z-order、camera は当てはまらない。選んだものへの focus と入力の届け先を次の paint までに確定すること、固定 180ms の動きを使わないことは有効。削除せず明記して残す）
 - AC-020:（原典 AS-10.4／US-10）Given 別clientのworkspace update、cross-project Windows selection、hidden grouped member、When stateをapply/selectする、Then viewer-local focus/inputを奪わず、targetを可視化してlocal-first activateし、fixed 180ms tweenと全window max-z scanを使わない。
 - AC-021:（原典 AS-11.1／US-11）Given A→B→Aのrapid switchと遅延result/full state、When 順序が入れ替わって到着する、Then stale revisionはauthoritative baseを巻き戻さず、pending reducersをinteraction順に再適用して最新local intentを保つ。
-- AC-022:（原典 AS-11.2／US-11）Given 複数client、target removal/reject、disconnect/reconnect、When navigation resultsが到着する、Then 各clientはcamera localityを保ち、accepted canonical deltaへ収束し、reject/target missingでは該当pendingだけを解消し、reconnectではpendingを破棄してfresh FrontendReadyを正本化する。
+- AC-022:（原典 AS-11.2／US-11）Given 複数client、target removal/reject、disconnect/reconnect、When navigation resultsが到着する、Then 各clientはcamera localityを保ち、accepted canonical deltaへ収束し、reject/target missingでは該当pendingだけを解消し、reconnectではpendingを破棄してfresh FrontendReadyを正本化する。（一部置き換え、2026-12-27 に明記：画面は決まった配置なので、camera は当てはまらない。ほかの閲覧者の操作で、自分の見ている場所を動かさないことは有効。本仕様 FR-042、設計正本 #7007（docs/design/issue-7007/spec-coverage.md 第4部））
 - AC-023:（原典 AS-11.3／US-11）Given backend restart/reconnect、legacy unversioned state、newer authoritative target removal、duplicate/late result、When pending navigationをreconcileする、Then connection epochでrevision/pendingをresetし、offline intentを再送せず、matching pendingのないresultをapplyしない。
 - AC-024:（原典 AS-12.1／US-12）Given 10+ windowsと複数worktrees、When FrontendReadyまたはnavigation handlerを実行する、Then 同期区間でrepo subprocess、全process scan、unbounded pane snapshotを実行せず、対象backend handlerはcontrolled runで30ms未満かつslow warning 0件となる。
 - AC-025:（原典 AS-12.2／US-12）Given background hydration/projectionが進行中、When 同じclientの新generation、tab switch、window close/reopenが起きる、Then 古いcompletionをdropし、新しいinstance/tabへ適用しない。
@@ -239,7 +249,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-042:（原典 AS-14.1／US-14）Given real E5 NumPy query vectorとhealthy 2-scope index、When `search-multi`を実行する、Then native floatへ正規化して1 query encodeで結果を返し、`corrupt`/repair waitへ入らない。
 - AC-043:（原典 AS-14.2／US-14）Given search AをholdしてqueryをA→B→Cへ変更する、When Aが完了する、Then backend sendはA/Cだけで同時in-flightは1、late A/BはCのresult/lifecycleを変更しない。
 - AC-044:（原典 AS-14.3／US-14）Given healthy store上のquery/runtime failure、When 検索する、Then bounded typed errorを即時返し、実healthがmissing/corruptの場合だけ既存repair contractへ入る。
-- AC-045:（原典 AS-15.1／US-15）Given 4MB以上のlocal Board active segmentとmigration済みproject、When UserPromptSubmitを30回実行する、Then handler p95 100ms未満、CLI wall p95 150ms未満で、provider/history readはturnごとに最大1、legacy Git discoveryは0になる。
+- AC-045:（原典 AS-15.1／US-15）Given 4MB以上のlocal Board active segmentとmigration済みproject、When UserPromptSubmitを30回実行する、Then handler p95 100ms未満、CLI wall p95 150ms未満で、provider/history readはturnごとに最大1、legacy Git discoveryは0になる。（一部置き換え、2026-12-27 に明記：4 MB の控えがある時のフックの処理の上限は、p95 で 250 ミリ秒とする。履歴の読み取りを 1 回の指示に 1 回までにすることは有効。specs/skills/managed-hooks-v2.md FR-270（#3745））
 - AC-046:（原典 AS-15.2／US-15）Given SessionStartまたは初回policy導入後にBoard差分が無い、When 100回promptを送る、Then Board policy additional contextは0 bytesで、title/progress/pending goalなど状態上必要なnudgeだけが残る。
 - AC-047:（原典 AS-15.3／US-15）Given remote Boardまたはhook-liveが停止している、When promptを送る、Then 全体max 250ms以内でfail-openし、remote history最大1、Forward live event 0、RuntimeState live event最大1となる。
 - AC-048:（原典 AS-15.4／US-15）Given UserPromptSubmitを実行する、When process/call traceを監査する、Then semantic search、Chroma/Python、GitHub API、index repair、repository-wide scanを開始しない。
@@ -269,17 +279,17 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-072:（原典 2026-07-19 Addendum 成功基準追加）10+window controlled smokeのCloseWindow dispatchが30ms未満でslow warningを出さない。
 - AC-073:（原典 2026-07-19 Addendum 成功基準追加）disconnected close、send throw、同一generation重複beginでtoken一致close requestがgenerationごとに最大1件になる。ACK消失→same-id reopen→古いrequest再送で新instanceが残る。
 - AC-074:（原典 2026-07-19 Addendum 成功基準追加）stale state barrier、multi-client、inactive tab、reverse completion、tab switch/tab close、token-mismatched late terminal/launch/daemon eventの回帰testがPASSする。
-- AC-075:（原典 2026-07-19 Addendum 成功基準追加）cleanup failureはwindowを復元せずexactly one sticky alertを出し、id / stage / `process_may_remain`を確認できる。
+- AC-075:（原典 2026-07-19 Addendum 成功基準追加）cleanup failureはwindowを復元せずexactly one sticky alertを出し、id / stage / `process_may_remain`を確認できる（id と stage は記録、`process_may_remain` は知らせの文。知らせは通知の一覧に窓の名前を付けて残り、原因はその詳細に出る。検証方法：`an_unconfirmed_close_is_told_once_and_a_finished_window_closes_quietly`、`a_window_that_left_something_behind_is_named`）。
 - AC-076:（原典 2026-07-19 Addendum 成功基準追加）focused frontend/Rust、full relevant Rust/frontend suite、Playwright、fresh GUI User Verification ResultがPASSする。
 - AC-077:（原典 2026-07-22 Addendum 成功基準）Terminal active inputからvisible echoまで30 sample p95 50ms未満、max 100ms未満。WebSocket receiveからPTY fast-path writeまでp95 30ms未満、通常path fallback率0。
-- AC-078:（原典 2026-07-22 Addendum 成功基準）Project tab、grouped Agent/window tab、canvas switchingの最初の可視反応は次のpaint、30 sample p95 50ms未満。
+- AC-078:（原典 2026-07-22 Addendum 成功基準）Project tab、grouped Agent/window tab、canvas switchingの最初の可視反応は次のpaint、30 sample p95 50ms未満。（読み替え、2026-12-25：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。「window tab」と「canvas switching」は、画面とセッションの切り替えと読む。時間の上限は変わらない）
 - AC-079:（原典 2026-07-22 Addendum 成功基準）FrontendReady、SelectProjectTab、ActivateWindowTab、FocusWindowのcontrolled backend dispatchは各30ms未満で、gwt.frontend.timing slow warning 0件。
 - AC-080:（原典 2026-07-22 Addendum 成功基準）50ms超browser long task 0件、100ms超requestAnimationFrame gap 0件。
 - AC-081:（原典 2026-07-22 Addendum 成功基準）8 busy + active 9th、10+ windows、rapid switch、multi-client、reconnect、combined FrontendReady/projection loadを含むfocused/full/browser-check verificationとUser Verification Resultを各段階PRで確定する。
 - AC-082:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）held initial detail後のIssue click、A→B→A、late error、search/refresh、legacy responseのfocused testがPASS。
 - AC-083:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）real E5 2-scope batchが成功しfalse-corrupt/不要repair 0、healthy query failureはtyped immediate error。
 - AC-084:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）held search A中のA→B→CでsendはA/Cだけ、同時in-flight 1、visible result Cのみ。
-- AC-085:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）navigation reconnect/legacy/target removal/duplicate result/revision order/multi-client focus/cross-project targetを deterministic unitとsingle-worker Playwrightで検証する。
+- AC-085:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）navigation reconnect/legacy/target removal/duplicate result/revision order/multi-client focus/cross-project targetを deterministic unitとsingle-worker Playwrightで検証する。（一部置き換え、2026-12-27 に明記：アプリの中のタブを切り替えて別のプロジェクトの窓を選ぶ形は無い。1 つのページは、URL の示す 1 つのプロジェクトだけを出す。つなぎ直しと、複数の画面を確かめることは有効。本仕様 FR-037、specs/core/project-per-browser-tab.md FR-005・FR-016）
 - AC-086:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）terminal echo、project/grouped/canvas、Issue selection、semantic search combined loadでlong task 0、100ms超rAF gap 0、user-facing selection/switch p95 50ms未満を記録する。
 - AC-087:（原典 2026-07-24 Correction Stable Issue selection の Additional Success Criteria）fresh isolated GUIでユーザーがterminal input、tab switch、Issue list selection、semantic searchを確認し、`User Verification Result: confirmed`になるまでT-706/T-826/final gateを完了扱いにしない。
 - AC-088:（原典 2026-07-24 Correction UserPromptSubmit の Additional Success Criteria）SPEC #3248 SC-206〜SC-210のdeterministic/profile evidenceが本branchの同一HEADでPASSする。
@@ -304,7 +314,11 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
 - AC-107:（原典 2026-08-03 Correction の Additional success criteria）Deterministic race tests cover B immediate preview, A→B and A→B→A reverse completion order, load/search/refresh interference, and guarded legacy request-ID-less detail.
 - AC-108:（原典 2026-08-03 Correction の Additional success criteria）Rust contract tests cover canonical target mapping, local exact fallback on every semantic outcome, repair queuing with non-blocking search, typed retry metadata, structured-diagnostic precedence, 30-second deadline, and process-tree cleanup.
 - AC-109:（原典 2026-08-03 Correction の Additional success criteria）Browser verification measures click-to-selection-preview p95 below 50 ms for both Issue and SPEC while detail delivery is deliberately delayed; no frame may show row B paired with detail identity/body A.
-- AC-110:（原典 2026-08-03 Correction の Additional success criteria）Existing PR Knowledge Bridge behavior is unchanged and is out of scope for this correction.
+- AC-110:（原典 2026-08-03 Correction の Additional success criteria）Existing PR Knowledge Bridge behavior is unchanged and is out of scope for this correction.（廃止、2026-12-27 に明記：gwt の画面で PR の一覧と詳細を見る機能は無い。PR は、Issue と仕様に付いた GitHub へのリンクから見る。specs/gui/file-tree-console-surface-removal.md FR-009（#4174））
+- AC-111:（2026-12-25）始めた直後に画面を開き直しても、その窓の段階と始めた時刻が分かり、担当が動き出すと一覧から消える。
+- AC-112:（2026-12-25）始められなかった単発の作業は、止まった段階と理由が一覧に出る。
+- AC-113:（2026-12-25）Docker を使わない起動には、Docker の段階が出ない。
+- AC-114: 再試行できない失敗の後の検索の答えには `semantic_unavailable` だけが、待てば戻る失敗の後の答えには `semantic_retry` だけが付き、うまくいった検索にはどちらも付かない。失敗の中身は答えに出ない（検証方法：Rust unit）（FR-110）
 
 ## 非機能要件
 
@@ -358,3 +372,8 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 - v5 r1（2026-12-08、#8149）：原典（Issue #3170 のコメント 5946767761＋5946767980）にあって本ファイルに無かった ID なしの規範箇条を、原典の文面のまま足した。受け入れ基準 AC-063〜AC-110 の 48 件（2026-07-15 更新の「受け入れシナリオ 9」1 件、Addendum／Correction 15 節の成功基準 47 件）、機能要件 FR-104・FR-105 の 2 件（2026-10-01 の Issue #4816 節、2026-10-02 の Issue #4846 節）。設計節に 2026-07-19 Addendum の追加 Edge Cases 11 件、2026-07-26 Correction の Additional edge cases 4 件、本文 Edge Cases の Browser debug verification の 1 文を足した。既存の ID の行は変えていない。（追加 50 件、差し替え 0 件）
 - v6 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-037。文面は変えていない。
 - v7 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 1 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-041。文面は変えていない。
+- v8 r1（2026-12-25、#3170）：始めてから動き出すまでの段階の知らせ方（FR-106〜FR-109、AC-111〜AC-113）を足した。FR-006〜FR-008、AC-068、`docker-devcontainer-ui` の FR-001・FR-014、`launch-wizard` の FR-091〜FR-093 を、いまの作り（窓の一覧と `launch_progress`）で満たすための具体化である。任された範囲での決定であり、後から変えられる。
+- v9 r1（2026-12-25、#7007）：意味変更。キャンバスの視点と窓の切り替えを定めた FR-042・AC-019・AC-078 に、廃止された部分を明記した。元の文面は変えていない。
+- v10 r1（2026-12-25、#7007）：意味変更。待っても戻らない失敗を画面へ伝える FR-110 と AC-114 を足し、FR-100 に補足を付けた。意味の検索が壊れていても「0 件」と同じに見えていたため。
+- v11 r1（2026-12-27、#8153）：意味変更。AS-6.1c の、切れている間に閉じる操作の再送をやめ、その場で断って知らせることにした。AS-6.1d、AC-075 に、閉じた後の後片付けの失敗を知らせる文と、知らせない時を書いた。
+- v11 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 5 件に、廃止または一部置き換えの印を付けた（AC-017、AC-022、AC-045、AC-085、AC-110）。文面は変えていない。

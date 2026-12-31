@@ -58,6 +58,7 @@ pub struct BoardPostRequest {
     pub(crate) target_workspace: Option<String>,
     /// SPEC-2959: post to the General lane (broadcast, empty audience).
     pub(crate) broadcast: bool,
+    pub(crate) discussion: Option<coordination::BoardDiscussionAct>,
 }
 
 impl AppRuntime {
@@ -78,6 +79,7 @@ impl AppRuntime {
             mentions,
             target_workspace,
             broadcast,
+            discussion,
         } = request;
 
         let Some(address) = self.window_lookup.get(&id) else {
@@ -156,6 +158,16 @@ impl AppRuntime {
         if let Some(audience) = audience {
             draft.audience = audience;
         }
+        if let Some(act) = discussion {
+            if let Err(message) =
+                gwt::board_discussion_view::attach(&tab.project_root, &mut draft, act)
+            {
+                return vec![OutboundEvent::reply(
+                    client_id,
+                    BackendEvent::BoardError { id, message },
+                )];
+            }
+        }
         let entry = match draft.finalize() {
             Ok(entry) => entry,
             Err(error) => {
@@ -198,13 +210,11 @@ impl AppRuntime {
         match gwt::board_provider::post_entry(&tab.project_root, entry) {
             Ok(snapshot) => {
                 publish_board_change(&tab.project_root, snapshot.board.entries.len());
-                // Capture the milestone entry before attaching the serialize-only
-                // `body_html`, so workspace milestone persistence stays clean.
                 let latest_entry = snapshot.board.entries.last().cloned();
                 // A future-dated or concurrent post may be last in the snapshot.
                 // Remote providers may replace the draft ID: retain their prior
                 // snapshot acknowledgement when no exact identity is available.
-                let mut entries = match snapshot
+                let entries = match snapshot
                     .board
                     .entries
                     .iter()
@@ -213,7 +223,6 @@ impl AppRuntime {
                     Some(entry) => vec![entry.clone()],
                     None => snapshot.board.entries,
                 };
-                attach_board_body_html(&mut entries);
                 let mut events = vec![OutboundEvent::reply(
                     client_id,
                     BackendEvent::BoardEntries {
@@ -341,6 +350,7 @@ impl AppRuntime {
         }
 
         let mut config = builder.build();
+        config.place_once = session.place_once;
         if !session.display_name.trim().is_empty() {
             config.display_name = session.display_name;
         }
@@ -427,7 +437,7 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 /// deterministic push (instead of relying on each instance's file
 /// watcher debounce). Any error is logged at debug level and ignored.
 #[cfg(unix)]
-fn publish_board_change(project_root: &std::path::Path, entries_count: usize) {
+pub(super) fn publish_board_change(project_root: &std::path::Path, entries_count: usize) {
     // Fire-and-forget: spawn a detached thread so the GUI handler's
     // `Vec<OutboundEvent>` return is never delayed by the daemon
     // round-trip. The publish itself is bounded by the
@@ -455,56 +465,19 @@ fn publish_board_change(project_root: &std::path::Path, entries_count: usize) {
 }
 
 #[cfg(not(unix))]
-fn publish_board_change(_project_root: &std::path::Path, _entries_count: usize) {
+pub(super) fn publish_board_change(_project_root: &std::path::Path, _entries_count: usize) {
     // Daemon publishing is gated on Unix; the local file watcher
     // continues to drive single-instance updates on other platforms.
 }
 
-/// Populate the serialize-only `body_html` display field on each entry from its
-/// Markdown `body` (SPEC-2963). Called at every `BoardEntries` emit boundary so
-/// the web UI renders server-sanitized HTML, while the JSONL event log (which
-/// `skip_serializing`s a `None` `body_html`) never stores it.
-pub(crate) fn attach_board_body_html(entries: &mut [coordination::BoardEntry]) {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<BoardBodyHtmlCache>> =
-        std::sync::OnceLock::new();
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for entry in entries.iter_mut() {
-        entry.body_html =
-            Some(cache.html_for(entry, gwt::board_remote::markdown::markdown_to_html));
-    }
-}
+/// The newest messages one read sends to the Logs screen.
+const LOG_MESSAGES: usize = 200;
 
-/// Bound the display-only memo independently of the persisted Board history.
-/// Keep the source too: remote providers can reuse IDs in different channels.
-#[derive(Default)]
-struct BoardBodyHtmlCache {
-    entries: HashMap<String, (UtcTimestamp, String, String)>,
-}
-
-impl BoardBodyHtmlCache {
-    fn html_for(
-        &mut self,
-        entry: &coordination::BoardEntry,
-        render: impl FnOnce(&str) -> String,
-    ) -> String {
-        if let Some((updated_at, body, html)) = self.entries.get(&entry.id) {
-            if *updated_at == entry.updated_at && *body == entry.body {
-                return html.clone();
-            }
-        }
-        let html = render(&entry.body);
-        if self.entries.len() >= coordination::HOT_PROJECTION_ENTRY_LIMIT * 4 {
-            self.entries.clear();
-        }
-        self.entries.insert(
-            entry.id.clone(),
-            (entry.updated_at, entry.body.clone(), html.clone()),
-        );
-        html
-    }
+pub(super) fn log_messages(entries: &[coordination::BoardEntry]) -> Vec<gwt::LogMessageView> {
+    entries[entries.len().saturating_sub(LOG_MESSAGES)..]
+        .iter()
+        .map(gwt::LogMessageView::from)
+        .collect()
 }
 
 fn board_snapshot_events(
@@ -526,16 +499,27 @@ fn board_snapshot_events(
     };
     match snapshot_result {
         Ok(snapshot) => {
-            let mut entries = snapshot.board.entries;
-            attach_board_body_html(&mut entries);
-            vec![OutboundEvent::reply(
+            let entries = snapshot.board.entries;
+            let mut events = vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::BoardEntries {
                     id: id.to_string(),
                     entries,
                     has_more_before: snapshot.board.has_more_before,
                 },
-            )]
+            )];
+            events.extend(
+                gwt::board_discussion_view::load_for_screen(project_root).map(|state| {
+                    OutboundEvent::reply(
+                        client_id,
+                        BackendEvent::BoardDiscussionState {
+                            id: id.to_string(),
+                            state,
+                        },
+                    )
+                }),
+            );
+            events
         }
         Err(error) => vec![board_read_error(client_id, id, error.to_string())],
     }
@@ -565,8 +549,7 @@ fn board_history_events(
     };
     match page_result {
         Ok(page) => {
-            let mut entries = page.entries;
-            attach_board_body_html(&mut entries);
+            let entries = page.entries;
             vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::BoardHistoryPage {
@@ -760,12 +743,14 @@ impl AppRuntime {
                 continue;
             }
             for window in &tab.workspace.persisted().windows {
-                if window.preset != WindowPreset::Board {
+                let logs = window.preset == WindowPreset::Logs;
+                if window.preset != WindowPreset::Board && !logs {
                     continue;
                 }
                 let window_id = combined_window_id(&tab.id, &window.id);
                 windows.push(BoardRefreshWindow {
-                    all_view: self.board_all_view_windows.contains(&window_id),
+                    logs,
+                    all_view: logs || self.board_all_view_windows.contains(&window_id),
                     window_id,
                     tab_project_root: tab.project_root.clone(),
                 });
@@ -809,9 +794,10 @@ impl AppRuntime {
         let context = context.as_ref().expect("current Board project context");
         self.queue_board_decision_notifications(context, decision_notifications);
         events.retain(|event| match &event.event {
-            BackendEvent::BoardEntries { id, .. } => {
+            BackendEvent::BoardEntries { id, .. } | BackendEvent::LogMessages { id, .. } => {
                 self.project_key_for_window(id) == Some(&context.project_key)
             }
+            BackendEvent::TaskNotesChanged {} => true,
             _ => false,
         });
         if let Some((project_root, projection)) = milestone {
@@ -843,7 +829,7 @@ impl AppRuntime {
         project_root: &Path,
     ) -> Vec<OutboundEvent> {
         let job = self.board_projection_refresh_job(project_root);
-        let (refreshed, _) = run_board_projection_refresh(job, BoardScopedViews::new());
+        let (refreshed, _) = run_board_projection_refresh(job, BoardScopedViews::default());
         self.apply_board_projection_refresh(refreshed)
     }
 }
@@ -905,6 +891,8 @@ struct BoardRefreshWindow {
     window_id: String,
     tab_project_root: PathBuf,
     all_view: bool,
+    /// The Logs screen: it lists the messages and draws no Board.
+    logs: bool,
 }
 
 /// The outcome of [`run_board_projection_refresh`], applied on the GUI event
@@ -926,9 +914,16 @@ pub(crate) struct BoardDecisionNotification {
     pub(super) session_id: String,
 }
 
-/// Scoped Board views of one project, by Board window, kept between refreshes
-/// so a post is applied incrementally instead of rescanning the history.
-pub(crate) type BoardScopedViews = HashMap<String, coordination::ScopedBoardView>;
+/// What one project's refreshes hand to the next.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BoardScopedViews {
+    /// By Board window, so a post is applied incrementally instead of
+    /// rescanning the history.
+    pub(crate) windows: HashMap<String, coordination::ScopedBoardView>,
+    /// How many posts there were and when the last one changed: the same twice
+    /// is a repeated notice.
+    pub(crate) latest: Option<(usize, Option<UtcTimestamp>)>,
+}
 
 /// Issue #4406: refresh every Board window of a project. Runs off the GUI
 /// event loop; the views of windows that no longer exist are dropped.
@@ -940,7 +935,7 @@ pub(crate) fn run_board_projection_refresh(
         context: job.context.clone(),
         ..Default::default()
     };
-    let mut retained = BoardScopedViews::new();
+    let mut retained = BoardScopedViews::default();
     let Some(context) = job.context.as_ref() else {
         return (refreshed, retained);
     };
@@ -951,7 +946,7 @@ pub(crate) fn run_board_projection_refresh(
         .board
         .entries
         .iter()
-        .filter(|entry| entry.kind == BoardEntryKind::Decision)
+        .filter(|entry| gwt::board_provider::wakes_mentioned_sessions(entry))
         .flat_map(|entry| {
             entry
                 .mentions
@@ -965,19 +960,37 @@ pub(crate) fn run_board_projection_refresh(
                 })
         })
         .collect();
+    let discussion = job
+        .windows
+        .iter()
+        .any(|window| !window.logs)
+        .then(|| gwt::board_discussion_view::load_for_screen(&job.project_root))
+        .flatten();
     for window in job.windows {
+        // Sent with every refresh, even when no post is new: a post that just
+        // reached GitHub changes only this.
+        if let Some(state) = discussion.as_ref().filter(|_| !window.logs) {
+            refreshed.events.push(OutboundEvent::project(
+                context.project_key.clone(),
+                BackendEvent::BoardDiscussionState {
+                    id: window.window_id.clone(),
+                    state: state.clone(),
+                },
+            ));
+        }
         let scope = if window.all_view {
             coordination::BoardAudienceScope::All
         } else {
             let Ok(scope) = gui_default_board_scope_for_project(&window.tab_project_root) else {
-                if let Some(previous) = views.remove(&window.window_id) {
-                    retained.insert(window.window_id, previous);
+                if let Some(previous) = views.windows.remove(&window.window_id) {
+                    retained.windows.insert(window.window_id, previous);
                 }
                 continue;
             };
             scope
         };
         let previous = views
+            .windows
             .remove(&window.window_id)
             .filter(|view| view.scope == scope);
         let known = previous.as_ref().map(|view| {
@@ -1004,7 +1017,7 @@ pub(crate) fn run_board_projection_refresh(
             previous.clone(),
         ) else {
             if let Some(previous) = previous {
-                retained.insert(window.window_id, previous);
+                retained.windows.insert(window.window_id, previous);
             }
             continue;
         };
@@ -1049,7 +1062,7 @@ pub(crate) fn run_board_projection_refresh(
                     Err(error) => {
                         tracing::warn!(%error, "failed to load Board catch-up entries");
                         if let Some(previous) = previous {
-                            retained.insert(window.window_id, previous);
+                            retained.windows.insert(window.window_id, previous);
                         }
                         continue;
                     }
@@ -1057,18 +1070,41 @@ pub(crate) fn run_board_projection_refresh(
             }
         }
         let has_more_before = view.board.has_more_before;
-        retained.insert(window.window_id.clone(), view);
+        retained.windows.insert(window.window_id.clone(), view);
         if entries.is_empty() {
             continue;
         }
-        attach_board_body_html(&mut entries);
         refreshed.events.push(OutboundEvent::project(
             context.project_key.clone(),
-            BackendEvent::BoardEntries {
-                id: window.window_id,
-                entries,
-                has_more_before,
+            if window.logs {
+                BackendEvent::LogMessages {
+                    id: window.window_id,
+                    project_key: None,
+                    messages: log_messages(&entries),
+                    error: None,
+                }
+            } else {
+                BackendEvent::BoardEntries {
+                    id: window.window_id,
+                    entries,
+                    has_more_before,
+                }
             },
+        ));
+    }
+    retained.latest = Some((
+        snapshot.board.total_entries,
+        snapshot
+            .board
+            .entries
+            .iter()
+            .map(|entry| entry.updated_at)
+            .max(),
+    ));
+    if retained.latest != views.latest {
+        refreshed.events.push(OutboundEvent::project(
+            context.project_key.clone(),
+            BackendEvent::TaskNotesChanged {},
         ));
     }
     if let (Some(root), Some(entry)) = (
@@ -1101,7 +1137,9 @@ fn persist_workspace_board_milestone(
     from_refresh: bool,
 ) -> gwt_core::Result<(workspace_projection::WorkspaceProjection, bool)> {
     let projection = workspace_projection::load_or_default_workspace_projection(project_root)?;
-    let work_items = workspace_projection::load_or_synthesize_workspace_work_items(project_root)?;
+    // Read-only: share the Works this process holds instead of copying them.
+    let work_items =
+        workspace_projection::load_or_synthesize_shared_workspace_work_items(project_root)?;
     let event = workspace_projection::resolve_workspace_work_event_from_board_entry(
         &projection,
         &work_items,
@@ -1180,32 +1218,5 @@ mod tests {
         let (_, changed) = persist_workspace_board_milestone(&project, &entry, true).unwrap();
         assert!(!changed);
         assert!(persist_workspace_board_milestone(&project, &entry, false).is_err());
-    }
-
-    #[test]
-    fn board_body_html_memo_reuses_versions_and_invalidates_changed_bodies() {
-        let mut cache = BoardBodyHtmlCache::default();
-        let mut entry = coordination::BoardEntry::new(
-            coordination::AuthorKind::Agent,
-            "test",
-            BoardEntryKind::Status,
-            "**old**",
-            None,
-            None,
-            vec![],
-            vec![],
-        );
-        let first = cache.html_for(&entry, gwt::board_remote::markdown::markdown_to_html);
-        assert_eq!(
-            cache.html_for(&entry, |_| panic!("unchanged body rendered again")),
-            first
-        );
-        entry.updated_at += time::Duration::seconds(1);
-        entry.body = "**new**".into();
-        let next = cache.html_for(&entry, gwt::board_remote::markdown::markdown_to_html);
-        assert!(next.contains("<strong>new</strong>"));
-        // The display cache is shared across providers: guard reused channel IDs.
-        entry.body = "other channel".into();
-        assert_eq!(cache.html_for(&entry, str::to_string), "other channel");
     }
 }

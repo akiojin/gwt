@@ -23,13 +23,13 @@ test("project attention summarizes current Workspaces once and retires stale rea
   ]) });
   const previous = model.read().projection.attentionSummary;
   assert.deepEqual(previous, { count: 1, items: [{ id: "w", label: "Ship change", reason: "Await token" }],
-    summary: "Workspaces needing attention 1\nShip change: Await token" });
+    summary: "Work needing attention 1\nShip change: Await token" });
   assert.equal(Object.isFrozen(previous.items[0]), true);
   receive({ kind: "active_work_projection_patch", projection: snapshot([{ ...work, next_action: "Await review" }]) });
   assert.match(model.read().projection.attentionSummary.summary, /Ship change: Await review/);
   assert.equal(previous.items[0].reason, "Await token", "prior summaries remain immutable");
   receive({ kind: "active_work_projection_patch", projection: snapshot([]) });
-  assert.deepEqual(model.read().projection.attentionSummary, { count: 0, items: [], summary: "Workspaces needing attention 0" },
+  assert.deepEqual(model.read().projection.attentionSummary, { count: 0, items: [], summary: "Work needing attention 0" },
     "an empty current membership never resurrects retained history");
   receive({ kind: "active_work_projection_patch", projection: { id: "project" } });
   assert.deepEqual(model.read().projection.attentionSummary, { count: null, items: [], summary: "" },
@@ -204,6 +204,22 @@ test("Other renders the existing workspace list and detail without independent f
   );
 });
 
+test("work in the folders gwt makes for itself is not listed, and an empty list says so", () => {
+  const work = (id, worktree_path) => ({ id, title: id, worktree_path, linked_issue_numbers: [], lifecycle_state: "active", status_category: "active", agents: [] });
+  const own = [work("work-session-1", "/home/me/.gwt/projects/0a1b/pm/worktree"), work("work-session-2", "/repo/.intake"), work("work-session-3", "C:\\repo\\.intake-2")];
+  const listed = (projection, fixture = createFixture()) => {
+    createSurface(fixture, projection, { projectRoot: () => "/repo/develop/" }).renderInto(fixture.body, fixture.windowData.id);
+    return [Array.from(fixture.body.querySelectorAll(".workspace-overview-row[data-workspace-id]"), row => row.dataset.workspaceId),
+      /Nothing is worked on without a task/.test(fixture.body.querySelector(".workspace-overview-detail-pane").textContent)];
+  };
+  assert.deepEqual(listed({ active_works: [...own, work("mine", "/repo/work/mine")] }), [["mine"], false]);
+  assert.deepEqual(listed({ active_works: own }), [[], true]);
+  // The project's own folder, unless an agent works in it.
+  const main = work("main", "/repo/develop");
+  assert.deepEqual(listed({ active_works: [main] }), [[], true]);
+  assert.deepEqual(listed({ active_works: [{ ...main, agents: [{ session_id: "s-1" }] }] }), [["main"], false]);
+});
+
 test("Workspace list filters explicit attention separately from PR metadata", () => {
   const fixture = createFixture();
   const surface = createSurface(fixture, {
@@ -330,7 +346,7 @@ test("Workspace list does not expose Kanban D&D lifecycle affordances", () => {
   assert.deepEqual(rowIdsInList(fixture), ["work-running", "work-paused"]);
 });
 
-test("Workspace list row Launch Agent opens the launch wizard without changing selection", () => {
+test("Workspace list row Launch Agent opens Start by hand without changing selection", () => {
   const fixture = createFixture();
   const sent = [];
   const surface = createSurface(
@@ -353,7 +369,7 @@ test("Workspace list row Launch Agent opens the launch wizard without changing s
       ],
       unassigned_agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -364,13 +380,7 @@ test("Workspace list row Launch Agent opens the launch wizard without changing s
   assert.ok(rowLaunch, "row must expose a compact Launch Agent action");
   rowLaunch.click();
 
-  assert.deepEqual(sent, [
-    {
-      kind: "open_launch_wizard",
-      id: fixture.windowData.id,
-      branch_name: "work/launchable",
-    },
-  ]);
+  assert.deepEqual(sent, [{ branch: "work/launchable" }]);
   assert.equal(
     fixture.body
       .querySelector('.workspace-overview-row[data-workspace-id="work-launch"]')
@@ -435,8 +445,8 @@ test("Workspace Overview keeps unassigned agents in an explicit queue outside Wo
 
   const queue = fixture.body.querySelector(".workspace-agent-queue");
   assert.ok(queue, "unassigned agents should have a dedicated queue");
-  assert.match(queue.textContent, /Unassigned Agents/);
-  assert.match(queue.textContent, /No Workspace selected/);
+  assert.match(queue.textContent, /Agents without a task or branch/);
+  assert.doesNotMatch(queue.textContent, /Workspace/);
   assert.match(queue.textContent, /Codex/);
   assert.equal(
     queue.querySelectorAll(".workspace-overview-agent-row").length,
@@ -444,15 +454,15 @@ test("Workspace Overview keeps unassigned agents in an explicit queue outside Wo
   );
 });
 
-test("Active Work agents show assigned names with provider as secondary context", () => {
+test("Active Work agents are named by their task, with the tool beside it", () => {
   const fixture = createFixture();
   const projection = sampleProjection();
-  projection.unassigned_agents[0].agent_name = "Lumen";
+  Object.assign(projection.unassigned_agents[0], { agent_name: "Lumen", title_summary: "Fix cache" });
   const surface = createSurface(fixture, projection);
   surface.renderInto(fixture.body, fixture.windowData.id);
-  assert.equal(fixture.body.querySelector(".workspace-overview-agent-name").textContent, "Lumen");
+  assert.equal(fixture.body.querySelector(".workspace-overview-agent-name").textContent, "Fix cache");
   assert.match(fixture.body.querySelector(".workspace-overview-agent-meta").textContent, /Codex/);
-  projection.unassigned_agents[0].agent_name = null;
+  projection.unassigned_agents[0].title_summary = null;
   surface.renderInto(fixture.body, fixture.windowData.id);
   assert.equal(fixture.body.querySelector(".workspace-overview-agent-name").textContent, "work/20260511-0100");
 });
@@ -507,11 +517,11 @@ test("Workspace Overview renders Active Works from active_works and keeps Unassi
 
   surface.renderInto(fixture.body, fixture.windowData.id);
 
-  assert.match(fixture.body.textContent, /Other/);
-  assert.match(fixture.body.textContent, /Unassigned Agents/);
+  assert.match(fixture.body.textContent, /Work without a task/);
+  assert.match(fixture.body.textContent, /Agents without a task or branch/);
   assert.match(
     fixture.body.querySelector(".issue-other-summary").textContent,
-    /Other \(2\)/,
+    /Work without a task \(2\)/,
   );
   const rows = Array.from(
     fixture.body.querySelectorAll(".workspace-overview-row[data-workspace-id]"),
@@ -525,7 +535,7 @@ test("Workspace Overview renders Active Works from active_works and keeps Unassi
   const queue = fixture.body.querySelector(".workspace-agent-queue");
   assert.ok(queue);
   assert.equal(queue.querySelectorAll(".workspace-overview-agent-row").length, 1);
-  assert.match(queue.textContent, /No Workspace selected/);
+  assert.doesNotMatch(queue.textContent, /Workspace/);
 });
 
 test("Workspace Overview does not leak projection progress summary into other Active Works", () => {
@@ -567,7 +577,7 @@ test("Workspace Overview does not leak projection progress summary into other Ac
     .click();
 
   detailText = detail.textContent.replace(/\s+/g, " ");
-  assert.match(detailText, /No progress summary yet/);
+  assert.match(detailText, /Nothing is told about it yet/);
   assert.doesNotMatch(detailText, /Projection-only progress/);
   assert.doesNotMatch(detailText, /Parser-specific progress summary/);
 });
@@ -587,18 +597,15 @@ test("Workspace detail renders structured body sections without preformatted dum
     (node) => node.textContent,
   );
   // SPEC-3075: the Work purpose is the detail heading (not a body section), so
-  // the body leads with the accumulated progress summary, then separates the
-  // current state, related sessions, linked work, lifecycle, and execution
-  // context instead of one conflated "Summary".
+  // the body leads with what can be done with the work: go on, finish, discard.
+  // What it says of itself follows, and gwt's own records stand folded last.
   assert.deepEqual(sectionTitles, [
-    "Progress Summary",
-    "Current State",
+    "Work",
+    "Where it stands",
     "Branch",
-    "Worktree",
-    "Agents & Sessions",
-    "Linked Work",
-    "Lifecycle",
-    "Context",
+    "Folder",
+    "Linked to",
+    "History",
   ]);
 
   // The heading carries the Work purpose ("what work was running"), not the
@@ -620,6 +627,38 @@ test("Workspace detail renders structured body sections without preformatted dum
 // Issue #3697 AC-7: the Work event producer now carries pr_number / pr_url /
 // pr_state, but Linked Work printed the number as plain text and dropped the
 // URL, so the PR the Work is linked to was not reachable from the detail pane.
+test("gwt's own records stand folded below, and say when something needs a look", () => {
+  const detailOf = change => {
+    const fixture = createFixture(), projection = sampleProjection();
+    change?.(projection);
+    createSurface(fixture, projection).renderInto(fixture.body, fixture.windowData.id);
+    return fixture.body.querySelector(".workspace-overview-detail-pane");
+  };
+  const quiet = detailOf().querySelector('details[data-section="records"]');
+  assert.equal(quiet.hasAttribute("open"), false);
+  assert.equal(quiet.querySelector("summary").textContent, "gwt's records of this work");
+  const degraded = detailOf(projection => {
+    const health = { status: "degraded", slow_handlers: [{ handler: "forward", event: "PreToolUse", duration_ms: 900 }] };
+    projection.managed_hook_health = health;
+    projection.works[0].managed_hook_health = health;
+  });
+  const records = degraded.querySelector('details[data-section="records"]');
+  assert.match(records.querySelector("summary").textContent, /something needs a look/);
+  assert.ok(records.querySelector('[data-section="managed-hooks"]'));
+  // What can be done stands above everything gwt keeps for itself.
+  const go = degraded.querySelector(".workspace-detail-work-list");
+  assert.ok(go && !records.contains(go));
+  const order = [...degraded.querySelectorAll(".workspace-detail-work-list, details")];
+  assert.ok(order.indexOf(go) < order.indexOf(records), "the actions come first");
+});
+
+test("no text of the list says Workspace", () => {
+  const fixture = createFixture();
+  createSurface(fixture, sampleProjection()).renderInto(fixture.body, fixture.windowData.id);
+  const own = [...fixture.body.querySelectorAll("button, h3, summary, dt, .workspace-overview-empty, .workspace-overview-section-label")];
+  for (const node of own) assert.doesNotMatch(`${node.textContent} ${node.title} ${node.getAttribute("aria-label") ?? ""}`, /Workspace|Launch Agent|Clean Up/);
+});
+
 test("Linked Work links the PR through the shared PR renderer", () => {
   const fixture = createFixture();
   const surface = createSurface(fixture, sampleProjection());
@@ -633,7 +672,7 @@ test("Linked Work links the PR through the shared PR renderer", () => {
   ).find(
     (section) =>
       section.querySelector(".workspace-detail-section-title")?.textContent ===
-      "Linked Work",
+      "Linked to",
   );
   assert.ok(linkedWork, "expected a Linked Work section");
 
@@ -665,7 +704,7 @@ test("Linked Work falls back to plain PR text when the projection has no PR url"
   ).find(
     (section) =>
       section.querySelector(".workspace-detail-section-title")?.textContent ===
-      "Linked Work",
+      "Linked to",
   );
   assert.ok(linkedWork);
   assert.equal(linkedWork.querySelector("a.workspace-pr-link"), null);
@@ -757,7 +796,7 @@ test("Workspace detail renders backend execution diagnosis without replacing the
   assert.match(text, /Docs only/);
   assert.match(text, /Capability generation\s*4/);
   assert.match(text, /Successor created/);
-  assert.match(text, /Workspace update\s*Not applicable/);
+  assert.match(text, /Work update\s*Not applicable/);
   assert.match(text, /Workspace update authority mismatch/);
   assert.match(text, /Persist failed/);
   assert.match(text, /Binding repair outcome\s*Failed/);
@@ -817,11 +856,11 @@ test("Workspace detail surfaces an active bound execution as clear without recov
   assert.equal(diagnosis.querySelector(".workspace-execution-recovery-list"), null);
 });
 
-test("Workspace detail Board refs can focus the matching Board entry", () => {
+test("a Work's messages open in the Logs", () => {
   const fixture = createFixture();
   const focused = [];
   const surface = createSurface(fixture, sampleProjection(), {
-    focusBoardEntry: (entryId) => focused.push(entryId),
+    focusLogMessage: (entryId) => focused.push(entryId),
   });
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -838,7 +877,7 @@ test("Workspace detail Board refs can focus the matching Board entry", () => {
     fixture.body.querySelectorAll(".workspace-detail-section"),
   ).find(
     (section) => section.querySelector(".workspace-detail-section-title")?.textContent
-      === "Lifecycle",
+      === "History",
   );
   assert.ok(lifecycle, "lifecycle section must remain available");
   assert.doesNotMatch(
@@ -1119,7 +1158,7 @@ test("Work without Session history keeps one Continue work action and renders on
   assert.equal(group.querySelectorAll(".workspace-detail-session-guidance").length, 1);
   assert.equal(
     group.querySelector(".workspace-detail-session-guidance").textContent,
-    "No previous session to open. Continue work can start a new one.",
+    "No previous session to open. \"Continue work\" starts a new one.",
   );
 });
 
@@ -1553,7 +1592,7 @@ test("Merged Workspace without a cleanup candidate does not claim it is safe to 
   );
   const bulk = fixture.body.querySelector("[data-action='cleanup-merged-workspaces']");
   assert.ok(bulk, "header cleanup control remains visible");
-  assert.match(bulk.textContent, /Clean Up Ready \(0\)/);
+  assert.match(bulk.textContent, /Clean up what is finished \(0\)/);
   assert.equal(bulk.disabled, true);
 });
 
@@ -1637,8 +1676,31 @@ test("Paused child Work Done sends close_work for the child identity", () => {
   ]);
 });
 
-test("Paused child Work Discard sends close_work for the child identity", () => {
+test("Done waits for gwt's answer and can be pressed again after a refusal", () => {
+  const fixture = createFixture(), sent = [];
+  const launchPending = createLaunchPendingController({ setTimeoutFn: () => 1, clearTimeoutFn() {},
+    onChange: () => surface.renderInto(fixture.body, fixture.windowData.id) });
+  const surface = createSurface(fixture, {
+    id: "p", title: "P", status_category: "active", active_work_count: 1,
+    active_works: [{ id: "shared", title: "Shared", status_category: "idle", lifecycle_state: "paused", agents: [],
+      works: [{ id: "work-paused", title: "Paused Work", status_category: "idle", lifecycle_state: "paused", manual_close_allowed: true, agents: [] }] }],
+  }, { send: message => sent.push(message), launchPending });
+  surface.renderInto(fixture.body, fixture.windowData.id);
+  const done = () => fixture.body.querySelector("[data-action='close-work-done']");
+  done().click();
+  assert.equal(done().getAttribute("aria-busy"), "true");
+  done().click();
+  assert.equal(sent.length, 1);
+  launchPending.settle("close:work-paused");
+  assert.equal(done().getAttribute("aria-busy"), null);
+  done().click();
+  assert.equal(sent.length, 2);
+});
+
+test("Paused child Work Discard sends close_work for the child identity", async () => {
   const fixture = createFixture();
+  const asked = [];
+  let answer = false;
   const sent = [];
   const surface = createSurface(fixture, {
     id: "lifecycle-projection",
@@ -1663,13 +1725,19 @@ test("Paused child Work Discard sends close_work for the child identity", () => 
         }],
       },
     ],
-  }, { send: (message) => sent.push(message) });
+  }, { send: (message) => sent.push(message), confirm: async message => { asked.push(message); return answer; } });
 
   surface.renderInto(fixture.body, fixture.windowData.id);
 
   const discardButton = fixture.body.querySelector("[data-action='close-work-discard']");
   assert.ok(discardButton, "expected a Discard action on the selected Work detail");
   discardButton.click();
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, [], "a stray press decides nothing");
+  assert.match(asked[0], /cannot be continued/);
+  answer = true;
+  discardButton.click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent, [
     { kind: "close_work", work_id: "work-paused", close_kind: "discarded" },
   ]);
@@ -1923,38 +1991,10 @@ function createSurface(fixture, projection, overrides = {}) {
   const surface = createIssueOtherSurface({
     activeWorkspace: () => workspace,
     agentStatusLabel: (status) => String(status || "unknown"),
-    appendMeta(container, value) {
-      if (!value) return;
-      container.appendChild(createNode(fixture.document, "span", "", value));
-    },
-    // Mirrors app.js `createWorkspacePrMeta`: the PR number is an anchor to
-    // `pr_url` when one exists, with the PR state appended as meta text.
-    createWorkspacePrMeta: (entry) => {
-      if (!entry?.pr_number) return null;
-      const node = createNode(fixture.document, "span", "workspace-pr-meta");
-      const label = `PR #${entry.pr_number}`;
-      if (entry.pr_url) {
-        const link = createNode(fixture.document, "a", "workspace-pr-link", label);
-        link.href = entry.pr_url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        node.appendChild(link);
-      } else {
-        node.appendChild(createNode(fixture.document, "span", "", label));
-      }
-      if (entry.pr_state) {
-        node.appendChild(createNode(fixture.document, "span", "", entry.pr_state));
-      }
-      return node;
-    },
-    createNode: (tag, className, text) =>
-      createNode(fixture.document, tag, className, text),
     getActiveWorkProjection: () => withAuthority(projection),
     openWorkspaceCleanup() {},
     send() {},
     windowMap: fixture.windowMap,
-    workspaceWindowById: (windowId) =>
-      workspace.windows.find((window) => window.id === windowId) || null,
     onChanged: (windowId) => surface.renderInto(fixture.body, windowId),
     ...overrides,
   });
@@ -1980,7 +2020,7 @@ function rowIdsInList(fixture) {
 // actionable — the detail offers a Launch control that opens the launch
 // wizard prefilled with the Workspace's branch (a new Work joining this
 // Workspace), instead of a dead "No Work yet" placeholder.
-test("sessionless Workspace offers a Launch control that opens the launch wizard for its branch", () => {
+test("sessionless Workspace offers a Launch control that opens Start by hand for its branch", () => {
   const fixture = createFixture();
   const sent = [];
   const surface = createSurface(
@@ -2004,7 +2044,7 @@ test("sessionless Workspace offers a Launch control that opens the launch wizard
       ],
       agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -2012,10 +2052,7 @@ test("sessionless Workspace offers a Launch control that opens the launch wizard
   const launch = fixture.body.querySelector('[data-action="launch-workspace"]');
   assert.ok(launch, "sessionless Workspace detail must offer a Launch control");
   launch.click();
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].kind, "open_launch_wizard");
-  assert.equal(sent[0].id, fixture.windowData.id);
-  assert.equal(sent[0].branch_name, "work/foo");
+  assert.deepEqual(sent, [{ branch: "work/foo" }]);
 });
 
 // W-21: Launch is a branch operation. A backfilled row whose title IS the
@@ -2447,7 +2484,7 @@ test("Workspace with existing Works still offers a Launch control", () => {
       ],
       agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -2455,8 +2492,7 @@ test("Workspace with existing Works still offers a Launch control", () => {
   const launch = fixture.body.querySelector('[data-action="launch-workspace"]');
   assert.ok(launch, "Launch control must exist even when Works are present");
   launch.click();
-  assert.equal(sent.at(-1)?.kind, "open_launch_wizard");
-  assert.equal(sent.at(-1)?.branch_name, "develop");
+  assert.deepEqual(sent.at(-1), { branch: "develop" });
 
   const actions = fixture.body.querySelector('[data-section="branch-context"]');
   assert.ok(actions, "branch context must exist");
@@ -2568,7 +2604,7 @@ test("merged Workspace without cleanup candidate does not offer Clean Up", () =>
   surface.renderInto(fixture.body, fixture.windowData.id);
 
   const cleanup = [...fixture.body.querySelectorAll(".workspace-detail-actions button")]
-    .find((button) => button.textContent.trim() === "Clean Up");
+    .find((button) => button.textContent.trim() === "Clean up");
   assert.equal(cleanup, undefined);
   assert.equal(cleanupCalls.length, 0);
 });
@@ -2754,7 +2790,7 @@ test("list header offers bulk Clean Up Ready for enabled cleanup Workspaces", ()
 
   const bulk = fixture.body.querySelector('[data-action="cleanup-merged-workspaces"]');
   assert.ok(bulk, "bulk Clean Up Ready control must exist");
-  assert.match(bulk.textContent, /Clean Up Ready \(2\)/);
+  assert.match(bulk.textContent, /Clean up what is finished \(2\)/);
   bulk.click();
   assert.equal(cleanupCalls.length, 1);
   const branches = cleanupCalls[0].map((candidate) => candidate.branch).sort();
@@ -2811,11 +2847,11 @@ test("list header keeps bulk Clean Up Ready visible but disabled without cleanup
 
   const bulk = fixture.body.querySelector('[data-action="cleanup-merged-workspaces"]');
   assert.ok(bulk, "bulk Clean Up Ready control must stay visible even at 0");
-  assert.match(bulk.textContent, /Clean Up Ready \(0\)/);
+  assert.match(bulk.textContent, /Clean up what is finished \(0\)/);
   assert.equal(bulk.disabled, true, "bulk cleanup is disabled when there are no targets");
   assert.equal(
     bulk.title,
-    "No cleanup-ready Workspaces",
+    "Nothing here can be cleaned up now",
     "disabled cleanup explains that no targets are available",
   );
   bulk.click();
@@ -2862,7 +2898,7 @@ test("done-equivalent Workspace presents as derived Done, not Paused", () => {
 });
 
 // SPEC-2359 W16-3 (FR-390): a fetched-remote-only Workspace shows a Remote
-// badge; the Launch Agent header action still opens the launch wizard with
+// badge; the Launch Agent header action still opens "Start by hand" with
 // the branch prefilled (worktree materializes on demand) and rendering the
 // badge sends nothing.
 test("remote-only Workspace shows the Remote badge and keeps the prefilled Launch", () => {
@@ -2890,7 +2926,7 @@ test("remote-only Workspace shows the Remote badge and keeps the prefilled Launc
       ],
       agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -2912,15 +2948,14 @@ test("remote-only Workspace shows the Remote badge and keeps the prefilled Launc
   const launch = fixture.body.querySelector('[data-action="launch-workspace"]');
   assert.ok(launch, "Launch Agent stays available for remote-only rows");
   launch.click();
-  assert.equal(sent.at(-1)?.kind, "open_launch_wizard");
-  assert.equal(sent.at(-1)?.branch_name, "work/fetched");
+  assert.deepEqual(sent.at(-1), { branch: "work/fetched" });
 });
 
 // SPEC-2359 US-83 (UX revision 2026-06-24): eligible existing remote branches
 // the user can start work on are NOT a separate "Start work on a branch"
 // section — they fold into the same Workspace list as ordinary rows carrying
 // the shared "Remote" tag. A branch already represented by a real Workspace is
-// de-duped away; the row's ▶ continues on the branch via open_launch_wizard.
+// de-duped away; the row's ▶ opens the sheet "Start by hand" on the branch.
 test("eligible remote branches render as unified Workspace rows tagged Remote", () => {
   const fixture = createFixture();
   const sent = [];
@@ -2945,7 +2980,7 @@ test("eligible remote branches render as unified Workspace rows tagged Remote", 
       ],
       agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -2979,7 +3014,7 @@ test("eligible remote branches render as unified Workspace rows tagged Remote", 
   // are a separate count, so "N Workspaces" never conflates the two.
   assert.equal(
     fixture.body.querySelector(".issue-other-summary").textContent,
-    "Other (3)",
+    "Work without a task (3)",
   );
 
   const remoteRow = fixture.body.querySelector(
@@ -3006,12 +3041,10 @@ test("eligible remote branches render as unified Workspace rows tagged Remote", 
     "startable remote rows do not show a (misleading) Paused lifecycle badge",
   );
 
-  // ▶ continues on the branch via open_launch_wizard; the backend normalizes
-  // the (already stripped) name to continue-on-branch.
+  // ▶ opens the sheet "Start by hand" on the branch.
   sent.length = 0;
   remoteRow.querySelector('[data-action="launch-workspace-row"]').click();
-  assert.equal(sent.at(-1)?.kind, "open_launch_wizard");
-  assert.equal(sent.at(-1)?.branch_name, "feature-foo");
+  assert.deepEqual(sent.at(-1), { branch: "feature-foo" });
 });
 
 // SPEC-2359 US-83: a startable remote branch has no Work yet, so its detail
@@ -3183,6 +3216,7 @@ test("work groups carry the agent identity color keyword", () => {
             {
               session_id: "sess-claude",
               agent_id: "claude",
+              agent_color: "yellow",
               display_name: "Claude Code",
               affiliation_status: "assigned",
               status_category: "idle",
@@ -3192,7 +3226,8 @@ test("work groups carry the agent identity color keyword", () => {
             {
               session_id: "sess-codex",
               agent_id: "codex",
-              display_name: "Codex",
+              agent_color: "cyan",
+              display_name: "My claude helper",
               affiliation_status: "assigned",
               status_category: "idle",
               updated_at: "2026-06-10T11:00:00Z",
@@ -3211,7 +3246,7 @@ test("work groups carry the agent identity color keyword", () => {
   const groups = [...fixture.body.querySelectorAll(".workspace-detail-work-group")];
   assert.equal(groups.length, 2);
   assert.equal(groups[0].dataset.agentColor, "yellow", "Claude maps to the claude color");
-  assert.equal(groups[1].dataset.agentColor, "cyan", "Codex maps to the codex color");
+  assert.equal(groups[1].dataset.agentColor, "cyan", "the tool's color, whatever its name says");
 });
 
 // User request (2026-06-11): ArrowUp / ArrowDown switches the Workspace list
@@ -3388,44 +3423,52 @@ test("Continue work click marks the Work pending and a re-click does not re-send
   assert.equal(sent.length, 1, "re-click while pending must not re-send");
 });
 
-test("Continue work keeps keyboard focus on the pending replacement action", () => {
-  const projection = continuationProjection();
+test("Continue work keeps its button, and with it the keyboard focus, while it starts", () => {
   const fixture = createFixture();
-  let activeElement = null;
-  Object.defineProperty(fixture.document, "activeElement", {
-    configurable: true,
-    get: () => activeElement,
-  });
-  const launchPending = createLaunchPendingController({
-    setTimeoutFn: () => 1,
-    clearTimeoutFn: () => {},
-  });
-  const dispatcher = createContinueWorkDispatcher({
-    launchPending,
-    send() {},
-    createOperationId: () => "continue-operation-focus",
-  });
-  const surface = createSurface(fixture, projection, {
-    continueWork: dispatcher.dispatch,
-    launchPending,
-    createNode: (tag, className, text) => {
-      const node = createNode(fixture.document, tag, className, text);
-      node.focus = () => {
-        activeElement = node;
-      };
-      return node;
-    },
-  });
+  const launchPending = createLaunchPendingController({ setTimeoutFn: () => 1, clearTimeoutFn: () => {} });
+  const dispatcher = createContinueWorkDispatcher({ launchPending, send() {}, createOperationId: () => "continue-operation-focus" });
+  const surface = createSurface(fixture, continuationProjection(), { continueWork: dispatcher.dispatch, launchPending });
 
   surface.renderInto(fixture.body, fixture.windowData.id);
   const button = fixture.body.querySelector("[data-action='continue-work']");
-  button.focus();
   button.click();
 
-  assert.equal(activeElement?.dataset?.action, "continue-work");
-  assert.equal(activeElement?.dataset?.workId, "work-opaque-1");
-  assert.equal(activeElement?.disabled, false);
-  assert.equal(activeElement?.getAttribute("aria-disabled"), "true");
+  assert.ok(fixture.body.querySelector("[data-action='continue-work']") === button);
+  assert.equal(button.dataset.workId, "work-opaque-1");
+  assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute("aria-disabled"), "true");
+});
+
+test("an update keeps the rows, the selection and what was opened in the detail", async () => {
+  const fixture = createFixture();
+  let projection = { ...sampleProjection(), active_works: ["a", "b"].map((id, index) => ({ id, title: id, status_category: "idle", lifecycle_state: "paused",
+    agents: [], board_refs: ["entry-1"], updated_at: `2026-12-25T0${index}:00:00Z`, events: Array.from({ length: 7 }, (_, at) => ({ title: `Event ${at}` })) })) };
+  const surface = createSurface(fixture, null, { getActiveWorkProjection: () => ({ ...projection,
+    active_works: projection.active_works.map(work => ({ ...work, linked_issue_numbers: [] })) }) });
+  const draw = () => surface.renderInto(fixture.body, fixture.windowData.id);
+  const find = selector => fixture.body.querySelector(selector);
+  draw();
+  assert.deepEqual(rowIdsInList(fixture), ["b", "a"]);
+  const selected = () => find('[aria-selected="true"]').dataset.workspaceId;
+  assert.equal(selected(), "b", "the newest is selected at first");
+
+  const kept = [".issue-other-group", '[data-workspace-id="b"]', "[data-section=board-diagnostics]"].map(find);
+  kept[2].setAttribute("open", "");
+  find(".workspace-detail-more").click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fixture.body.querySelectorAll(".workspace-detail-event").length, 7);
+  projection = { ...projection, active_works: projection.active_works.map(work => ({ ...work, updated_at: work.id === "a" ? "2026-12-25T09:00:00Z" : work.updated_at })) };
+  draw();
+  assert.deepEqual(rowIdsInList(fixture), ["a", "b"]);
+  assert.equal(selected(), "b", "the selection does not follow the order");
+  assert.ok([".issue-other-group", '[data-workspace-id="b"]', "[data-section=board-diagnostics]"].every((selector, index) => find(selector) === kept[index]));
+  assert.equal(kept[2].hasAttribute("open"), true);
+  assert.equal(fixture.body.querySelectorAll(".workspace-detail-event").length, 7);
+
+  find('[data-workspace-id="a"]').click();
+  assert.equal(fixture.body.querySelectorAll(".workspace-detail-event").length, 5, "another work starts folded");
+  surface.deleteState(fixture.windowData.id);
+  assert.equal(fixture.body.childElementCount, 0);
 });
 
 test("a pending Work renders focusable disabled semantics with progress label", () => {
@@ -3621,7 +3664,7 @@ test("Other is collapsed and admits only authoritative non-Issue rows", () => {
   const group = fixture.body.querySelector("details.issue-other-group");
   assert.ok(group);
   assert.equal(group.hasAttribute("open"), false);
-  assert.match(group.querySelector("summary").textContent, /Other/);
+  assert.match(group.querySelector("summary").textContent, /Work without a task/);
   assert.deepEqual(rowIdsInList(fixture), ["other"]);
   assert.equal(group.querySelector("[data-workspace-filter]"), null);
   group.setAttribute("open", "");
@@ -3645,7 +3688,7 @@ test("Other remote rows deduplicate Issue-linked branches and use the Issue lane
   assert.deepEqual(rowIdsInList(fixture), ["remote-start:feature/remote", "local"]);
   surface.renderInto(fixture.body, fixture.windowData.id, { laneFilter: "remote" });
   assert.deepEqual(rowIdsInList(fixture), ["remote-start:feature/remote"]);
-  assert.equal(fixture.body.querySelector(".issue-other-summary").textContent, "Other (1)");
+  assert.equal(fixture.body.querySelector(".issue-other-summary").textContent, "Work without a task (1)");
 });
 
 
@@ -3675,4 +3718,23 @@ test("Work detail retains separate sessions and Resume actions with the same ass
   const resumes = Array.from(fixture.body.querySelectorAll("[data-action='resume-session']"));
   assert.equal(fixture.body.querySelectorAll(".workspace-detail-session").length, 2);
   assert.deepEqual(resumes.map(button => button.dataset.sessionId), ["first", "second"]);
+});
+
+test("unassigned agent rows omit internal agent IDs and missing status", () => {
+  const fixture = createFixture();
+  const projection = sampleProjection();
+  projection.unassigned_agents = [{ agent_id: "agent_key_123", status_category: null, sessions: [] }];
+  createSurface(fixture, projection).renderInto(fixture.body, fixture.windowData.id);
+  const row = fixture.body.querySelector(".workspace-overview-agent-row");
+  assert.match(row.textContent, /Agent/);
+  assert.doesNotMatch(row.textContent, /agent_key_123|unknown/i);
+});
+
+test("the words of a work's title never make it need attention", () => {
+  for (const text of ["Fix login error", "Handle failed requests", "Answer the question form"]) {
+    assert.equal(attentionForWorkspace({ id: "w", status_text: text, summary: text, status_category: "idle",
+      lifecycle_state: "paused" }).lane, "paused", text);
+  }
+  assert.deepEqual(attentionForWorkspace({ id: "w", status_text: "Fix login error", status_category: "blocked" }),
+    { lane: "needs_attention", label: "Needs Attention", reason: "Fix login error" });
 });

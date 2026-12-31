@@ -209,9 +209,6 @@ fn observation_entries(
 }
 
 fn local_history_is_current(repo: &Path, expected_total: Option<usize>) -> io::Result<()> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return Ok(());
-    }
     #[derive(Deserialize)]
     struct Manifest {
         segments: Vec<Segment>,
@@ -260,10 +257,12 @@ fn unread_entries(
     let receipt = load_receipt(repo, session)?;
     let entries = observation_entries(repo, &receipt, since)?;
     let mut unread = Vec::new();
+    let holds = crate::request_task_sharing::questions::holds(repo);
     for entry in entries {
         gwt_core::operation_deadline::ensure_remaining("Board unread observation")?;
         if gwt_core::coordination::board_entry_visible_for_scope(&entry, scope)
             && entry.origin_session_id.as_deref() != Some(session)
+            && !holds(&entry)
         {
             let already_read = match receipt.entries.get(&entry.id) {
                 Some(fingerprint) => fingerprint == &entry_fingerprint(&entry)?,
@@ -279,7 +278,7 @@ fn unread_entries(
 
 pub(crate) fn registered_pm(repo: &Path, session: &str) -> bool {
     crate::pm_registry::session_is_registered_pm(
-        &project_store(repo).join("project-state/pm.json"),
+        &project_store(repo).join("project-state/agents.json"),
         session,
     )
 }
@@ -307,9 +306,6 @@ fn unread_cursor_path(repo: &Path, session: &str) -> PathBuf {
 /// Capture a position represented by the manifest before starting a complete
 /// read. Uncommitted or later appends remain after this position.
 pub fn complete_read_cursor(repo: &Path) -> Option<PromptBoardCursor> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return None;
-    }
     #[derive(Deserialize)]
     struct Manifest {
         active_segment: String,
@@ -370,11 +366,6 @@ fn read_cursor(path: &Path) -> io::Result<PromptBoardCursor> {
 }
 
 pub fn render_unread_page(repo: &Path, session: &str, limit: usize) -> io::Result<String> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return Err(io::Error::other(
-            "Cursor-based Board reads require the local provider",
-        ));
-    }
     let path = unread_cursor_path(repo, session);
     let _lock = lock_cursor(&path)?;
     let cursor = read_cursor(&path)?;
@@ -383,8 +374,10 @@ pub fn render_unread_page(repo: &Path, session: &str, limit: usize) -> io::Resul
             .map_err(io::Error::other)?;
     // The explicit read returns all entries in this page, as with board.show
     // all:true. This makes its cursor independent of workspace scope changes.
+    let mut shown = page.entries.clone();
+    crate::request_task_sharing::questions::hide_held(repo, &mut shown);
     let rendered = serde_json::to_string(&serde_json::json!({
-        "entries": page.entries,
+        "entries": shown,
         "has_more": page.has_more,
     }))
     .map_err(io::Error::other)?;
@@ -402,20 +395,17 @@ pub fn render_unread_page(repo: &Path, session: &str, limit: usize) -> io::Resul
 }
 
 fn bounded_pm_unread(repo: &Path, session: &str) -> io::Result<(Vec<BoardEntry>, bool)> {
-    if crate::board_provider::routing_for(repo).provider != "local" {
-        return Err(io::Error::other(
-            "Cursor-based Board reads require the local provider",
-        ));
-    }
     let scope = crate::board_audience::current_session_board_scope(repo, Some(session))
         .map_err(io::Error::other)?;
     let cursor = read_cursor(&unread_cursor_path(repo, session))?;
     let page =
         gwt_core::coordination::load_board_read_page(repo, cursor, 20).map_err(io::Error::other)?;
     let mut entries = latest_entries(page.entries);
+    let holds = crate::request_task_sharing::questions::holds(repo);
     entries.retain(|entry| {
         gwt_core::coordination::board_entry_visible_for_scope(entry, &scope)
             && entry.origin_session_id.as_deref() != Some(session)
+            && !holds(entry)
     });
     Ok((entries, page.has_more))
 }
@@ -610,7 +600,7 @@ mod tests {
 
     fn register_pm(repo: &Path, session: &str) {
         crate::pm_registry::save_pm_prefs(
-            &project_store(repo).join("project-state/pm.json"),
+            &project_store(repo).join("project-state/agents.json"),
             &crate::pm_registry::PmPrefs {
                 registration: Some(crate::pm_registry::PmRegistration {
                     session_id: session.into(),

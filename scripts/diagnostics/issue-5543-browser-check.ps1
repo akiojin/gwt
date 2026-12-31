@@ -20,6 +20,7 @@ foreach ($binary in @($gwtBinary, $gwtdBinary)) {
 $realProfile = $env:USERPROFILE
 $runId = [guid]::NewGuid().ToString('N')
 $checkHome = Join-Path $checkout "target/issue-5543-home-$runId"
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $artifacts = Join-Path $checkout "crates/gwt/playwright/test-results/issue-5543-$Label-$runId"
 if (-not $SeedHome) { $SeedHome = Join-Path $checkout "target/issue-5543-seed-$runId" }
 $SeedHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SeedHome)
@@ -34,11 +35,6 @@ foreach ($directory in @('.gwt', '.codex', 'tmp')) {
 }
 [void](New-Item -ItemType Directory -Path $artifacts -Force)
 [IO.File]::WriteAllText((Join-Path $checkHome '.codex/config.toml'), '')
-# Runtime code is the only shared directory. All measured application state is copied.
-$runtime = Join-Path $realProfile '.gwt/runtime'
-if (Test-Path -LiteralPath $runtime -PathType Container) {
-    [void](New-Item -ItemType Junction -Path (Join-Path $checkHome '.gwt/runtime') -Target $runtime)
-}
 $childEnvironment = @{}
 foreach ($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
     if ($entry.Key -notmatch '^(GWT_|CODEX_|CLAUDE_|GH_TOKEN$|GITHUB_TOKEN$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$)') {
@@ -172,6 +168,11 @@ $keeper = $null
 $savedEnvironment = @{}
 $exitCode = 1
 try {
+    # Runtime code is the only shared directory. All measured application state is copied.
+    $runtime = Join-Path $realProfile '.gwt/runtime'
+    if (Test-Path -LiteralPath $runtime -PathType Container) {
+        [void](New-Item -ItemType Junction -Path "$checkHome/.gwt/runtime" -Target $runtime)
+    }
     $urlFile = Join-Path $checkHome 'url.txt'
     $startInfo = New-CheckoutStartInfo $gwtBinary
     $startInfo.ArgumentList.Add('--no-tray')
@@ -235,19 +236,23 @@ Module._resolveFilename = function(request, parent, ...rest) {
     }
     Push-Location $checkout
     try {
-        & node $cli test --config crates/gwt/playwright/playwright.config.ts --output $artifacts --workers=1 --headed knowledge-load-live.spec.ts @PlaywrightArguments
+        & node $cli test --config crates/gwt/playwright/playwright.config.ts --output $artifacts --workers=1 knowledge-load-live.spec.ts @PlaywrightArguments
         $exitCode = $LASTEXITCODE
     } finally { Pop-Location }
 } finally {
-    foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
-    if ($keeper) { $keeper.Abort(); $keeper.Dispose() }
-    if ($ownedGui) {
-        if (-not $ownedGui.HasExited) { $ownedGui.Kill($true) }
-        if (-not $ownedGui.WaitForExit(10000)) { throw "Owned GUI PID $ownedPid remained after cleanup." }
-        [IO.File]::WriteAllText((Join-Path $checkHome 'stdout.log'), $stdoutTask.GetAwaiter().GetResult())
-        [IO.File]::WriteAllText((Join-Path $checkHome 'stderr.log'), $stderrTask.GetAwaiter().GetResult())
-        $ownedGui.Dispose()
+    try {
+        foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
+        if ($keeper) { $keeper.Abort(); $keeper.Dispose() }
+        if ($ownedGui) {
+            if (-not $ownedGui.HasExited) { $ownedGui.Kill($true) }
+            if (-not $ownedGui.WaitForExit(10000)) { throw "Owned GUI PID $ownedPid remained after cleanup." }
+            [IO.File]::WriteAllText((Join-Path $checkHome 'stdout.log'), $stdoutTask.GetAwaiter().GetResult())
+            [IO.File]::WriteAllText((Join-Path $checkHome 'stderr.log'), $stderrTask.GetAwaiter().GetResult())
+            $ownedGui.Dispose()
+        }
+        Write-Output "Evidence: $artifacts; isolated HOME: $checkHome; reusable seed: $SeedHome; owned process cleanup finished."
+    } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
     }
-    Write-Output "Evidence: $artifacts; isolated HOME: $checkHome; reusable seed: $SeedHome; owned process cleanup finished."
 }
 if ($exitCode -ne 0) { throw "Issue #5543 headed verification failed ($exitCode)." }

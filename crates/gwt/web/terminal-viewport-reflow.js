@@ -5,6 +5,7 @@
 // source-string contracts).
 
 import { scheduleTerminalTask } from "./terminal-output-buffer.js";
+import { focusTerminal, setPaneHidden, writeTerminal } from "./react/islands.js";
 
 const DEFAULT_MAX_TERMINAL_FITS_PER_FRAME = 4;
 const DEFAULT_MAX_TERMINAL_REFRESHES_PER_FRAME = 4;
@@ -147,7 +148,7 @@ export function createTerminalSnapshotWriteCoordinator({
       return;
     }
     try {
-      terminal.write(snapshotText, () => {
+      writeTerminal(terminal, snapshotText, () => {
         if (!isRuntimeCurrent()) {
           return;
         }
@@ -186,7 +187,7 @@ export function createTerminalSnapshotWriteCoordinator({
     }
     writeInFlight = true;
     try {
-      terminal.write("", () => {
+      writeTerminal(terminal, "", () => {
         if (!isRuntimeCurrent()) {
           return;
         }
@@ -515,7 +516,7 @@ export function applyVisibilityTransition({
 }) {
   if (!element) return false;
   const wasHidden = element.hidden === true;
-  element.hidden = !!shouldHide;
+  setPaneHidden(element, !!shouldHide);
   const becameVisible = wasHidden && !shouldHide;
   if (becameVisible && hasTerminal && typeof onReveal === "function") {
     onReveal();
@@ -966,8 +967,8 @@ export function runTerminalActivationSequence({
       hasPendingRefresh,
     });
     if (fastPath.eligible) {
-      if (shouldFocus && typeof terminal.focus === "function") {
-        terminal.focus();
+      if (shouldFocus) {
+        focusTerminal(terminal);
       }
       return activationResult({
         ran: true,
@@ -1018,8 +1019,8 @@ export function runTerminalActivationSequence({
     sendGeometry(windowId, fittedGrid.cols, fittedGrid.rows);
     geometrySent = true;
   }
-  if (shouldFocus && typeof terminal.focus === "function") {
-    terminal.focus();
+  if (shouldFocus) {
+    focusTerminal(terminal);
   }
   const snapshot = terminalActivationLayoutSnapshot(runtime);
   if (snapshot) {
@@ -1045,12 +1046,16 @@ export function runTerminalActivationSequence({
  * symptom is Claude-Code-only, deterministic, single-byte, and a real
  * stdin byte (Backspace removes it, Enter sends it). Mirror the
  * `deferredWrites` readiness contract: while `runtime.isReady === false`,
- * drop the input rather than forwarding it to PTY. Pre-ready bytes are
- * never produced by a real user keystroke (the terminal grid is not even
- * fitted yet) so dropping is safer than deferring (which would still
- * deliver the contaminant once the handshake completed).
+ * drop the input rather than forwarding it to PTY: deferring would still
+ * deliver the contaminant once the handshake completed.
+ *
+ * What a person types is no contaminant. On a page that was busy while it
+ * opened, a key can come before the first fit; it is `typed`, and held on the
+ * runtime itself (holdTypedEarly) until takeTypedEarly, so it ends with a
+ * terminal that never becomes ready and reaches no other.
  *
  * Returns `{ forward: true }` when the byte stream should be sent to PTY,
+ * `{ forward: false, hold: true, reason: <slug> }` when it is to be held, and
  * `{ forward: false, reason: <slug> }` when it should be dropped. The
  * reason is included so callers can emit a structured trace entry that
  * survives `gwt_input_trace` log filtering.
@@ -1059,10 +1064,113 @@ export function runTerminalActivationSequence({
  * runtime predates SPEC-2008 Phase 26.A (no `isReady` field), so non-PTY
  * terminal surfaces and legacy callers keep working unchanged.
  */
-export function gateTerminalInputForReadiness({ runtime, data: _data }) {
+export function gateTerminalInputForReadiness({ runtime, data: _data, typed = false }) {
   if (!runtime) return { forward: true };
   if (runtime.isReady === false) {
+    if (typed) return { forward: false, hold: true, reason: "typed-before-ready" };
     return { forward: false, reason: "runtime-not-ready" };
   }
   return { forward: true };
+}
+
+// A terminal has its size a few frames after it opens. When that took longer,
+// its program may ask something else by now, and what was typed is no answer.
+const TYPED_EARLY_MS = 2_000;
+
+/** Holds what a person typed into `runtime` before it was ready. */
+export function holdTypedEarly(runtime, data, now = performance.now()) {
+  runtime.typedEarly ??= { since: now, data: [] };
+  runtime.typedEarly.data.push(data);
+}
+
+/** The contaminant of #2924. Whatever else is dropped before the first fit is of a person. */
+// eslint-disable-next-line no-control-regex
+export const isOneAsciiByte = data => /^[\x00-\x7f]$/.test(data);
+
+/** A paste before the first fit is not held, so what is typed around it is only a part. */
+export function dropTypedEarly(runtime) {
+  runtime.typedEarly = { since: -Infinity, data: [] };
+}
+
+/**
+ * What was typed into `runtime` before it was ready, key by key and whole. It
+ * is nothing when it is old, and when it holds no text: Enter and the arrows
+ * alone would choose in a question that nobody has seen yet.
+ */
+export function takeTypedEarly(runtime, now = performance.now()) {
+  const typed = runtime.typedEarly;
+  runtime.typedEarly = null;
+  if (!typed || now - typed.since > TYPED_EARLY_MS) return [];
+  // eslint-disable-next-line no-control-regex
+  return typed.data.some(data => /^[^\x00-\x1f\x7f]/.test(data)) ? typed.data : [];
+}
+
+const SMALLEST_LETTERS = 5;
+
+/**
+ * mobile-remote-access FR-030: a terminal has the size of the screen that used
+ * it last. While that is a phone, this page draws it at the phone's columns
+ * and rows, so that every fit of the page ends there, until a person uses the
+ * terminal here. `refit(id, here)` says whether this page then sizes the
+ * terminal; of several pages only the one a person uses does.
+ */
+export function createPhoneGrids({ refit, release, changed }) {
+  const grids = new Map();
+  const drop = (windowId, here) => {
+    if (!grids.delete(windowId)) return false;
+    changed(windowId);
+    refit(windowId, here);
+    return true;
+  };
+  return {
+    has: (windowId) => grids.has(windowId),
+    fitAddon(windowId, terminal, own) {
+      const { fontSize } = terminal.options;
+      const letters = (size) => {
+        if (terminal.options.fontSize !== size) terminal.options.fontSize = size;
+      };
+      return {
+        proposeDimensions: () => grids.get(windowId) ?? own.proposeDimensions(),
+        fit() {
+          const grid = grids.get(windowId);
+          letters(fontSize);
+          if (!grid) return own.fit();
+          // A tall phone has more lines than a low window here: smaller letters
+          // keep the last ones in view.
+          for (let size = fontSize; size >= SMALLEST_LETTERS; size -= 1) {
+            letters(size);
+            const room = own.proposeDimensions();
+            if (!room || (room.cols >= grid.cols && room.rows >= grid.rows)) break;
+          }
+          if (terminal.cols !== grid.cols || terminal.rows !== grid.rows) {
+            terminal.resize(grid.cols, grid.rows);
+          }
+        },
+      };
+    },
+    receive({ id, grid }) {
+      if (!grid) return drop(id, false);
+      const [cols, rows] = grid;
+      const held = grids.get(id);
+      if (held?.cols === cols && held.rows === rows) return false;
+      grids.set(id, { cols, rows });
+      changed(id);
+      refit(id, false);
+      return true;
+    },
+    use(windowId) {
+      if (!grids.has(windowId)) return false;
+      release(windowId);
+      return drop(windowId, true);
+    },
+    /** A restarted gwt does not know the phone's sizes. It names the ones that
+     *  still hold when this page sends its own. */
+    reconnect() {
+      for (const windowId of [...grids.keys()]) drop(windowId, true);
+    },
+    /** A later terminal can get the id of one that was closed. */
+    forget(windowId) {
+      grids.delete(windowId);
+    },
+  };
 }

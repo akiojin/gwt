@@ -26,7 +26,8 @@ pub enum WindowPreset {
     Issue,
     /// Legacy-only value accepted so persisted Issues windows restore
     /// into Issues. It is not exposed in [`Self::ALL`].
-    IssueMonitor,
+    #[serde(rename = "issue_monitor")]
+    Scheduler,
     /// Legacy Issue-family alias restored into Issues.
     Spec,
     /// Legacy Issue-family alias, including the old `workspace` spelling.
@@ -78,7 +79,7 @@ impl WindowSurface {
 }
 
 impl WindowPreset {
-    pub const ALL: [WindowPreset; 10] = [
+    pub const ALL: [WindowPreset; 9] = [
         WindowPreset::Shell,
         WindowPreset::Claude,
         WindowPreset::Codex,
@@ -88,7 +89,6 @@ impl WindowPreset {
         WindowPreset::Profile,
         WindowPreset::Logs,
         WindowPreset::Index,
-        WindowPreset::Board,
     ];
 
     pub fn title(self) -> &'static str {
@@ -106,12 +106,12 @@ impl WindowPreset {
             Self::Logs => "Logs",
             // SPEC-3671 FR-014: the three Knowledge-surface faces must be
             // tellable apart from an open window's title.
-            Self::Issue => "Issues",
-            Self::IssueMonitor => "Issues",
+            Self::Issue => "Tasks",
+            Self::Scheduler => "Tasks",
             Self::Spec => "SPEC",
             // SPEC-3671 FR-015: the surface lists Works (launches).
             Self::Work => "Work",
-            Self::Index => "Index",
+            Self::Index => "Search",
             Self::Board => "Board",
             Self::Pr => "PR",
             Self::Console => "Console",
@@ -132,7 +132,7 @@ impl WindowPreset {
             Self::Profile => "Manage device environment variable sets",
             Self::Logs => "Placeholder logs surface",
             Self::Issue => "Browse cached issues and launch agents",
-            Self::IssueMonitor => "Browse cached issues and manage agent execution",
+            Self::Scheduler => "Browse cached issues and manage agent execution",
             Self::Spec => "Browse cached issues and launch agents",
             Self::Work => "Work overview",
             Self::Index => "Search indexed project knowledge",
@@ -157,7 +157,7 @@ impl WindowPreset {
             Self::Profile => "profile",
             Self::Logs => "logs",
             Self::Issue => "issue",
-            Self::IssueMonitor => "issue-monitor",
+            Self::Scheduler => "issue-monitor",
             Self::Spec => "spec",
             Self::Work => "work",
             Self::Index => "index",
@@ -176,7 +176,7 @@ impl WindowPreset {
             Self::Profile => WindowSurface::Profile,
             Self::Logs => WindowSurface::Logs,
             Self::Board => WindowSurface::Board,
-            Self::Issue | Self::IssueMonitor | Self::Spec => WindowSurface::Knowledge,
+            Self::Issue | Self::Scheduler | Self::Spec => WindowSurface::Knowledge,
             Self::Work => WindowSurface::Work,
             Self::Index => WindowSurface::Index,
             Self::Settings => WindowSurface::Mock,
@@ -190,9 +190,7 @@ impl WindowPreset {
     /// Retired Issue-family entrypoints share the independent Issues surface.
     pub fn canonical_surface_preset(self) -> Self {
         match self {
-            Self::Issue | Self::IssueMonitor | Self::Spec | Self::Work | Self::Branches => {
-                Self::Issue
-            }
+            Self::Issue | Self::Scheduler | Self::Spec | Self::Work | Self::Branches => Self::Issue,
             preset => preset,
         }
     }
@@ -200,7 +198,13 @@ impl WindowPreset {
     /// Issues mirrors auto-launched agents in its preview pane.
     /// Legacy Issues hosts remain readable until workspace load migrates them.
     pub fn hosts_issue_preview(self) -> bool {
-        matches!(self, Self::Issue | Self::IssueMonitor)
+        matches!(self, Self::Issue | Self::Scheduler)
+    }
+
+    /// One project shows one of these at a time: asking for it again opens the
+    /// one that is there. Every session has a window of its own.
+    pub fn is_singleton_surface(self) -> bool {
+        !self.is_agent_terminal() && self != Self::Shell
     }
 
     pub fn is_agent_terminal(self) -> bool {
@@ -221,7 +225,7 @@ impl WindowPreset {
             | Self::Profile
             | Self::Logs
             | Self::Issue
-            | Self::IssueMonitor
+            | Self::Scheduler
             | Self::Spec
             | Self::Work
             | Self::Index
@@ -232,7 +236,10 @@ impl WindowPreset {
     }
 
     pub fn is_removed_legacy(self) -> bool {
-        matches!(self, Self::Memo | Self::FileTree | Self::Console | Self::Pr)
+        matches!(
+            self,
+            Self::Memo | Self::FileTree | Self::Console | Self::Pr | Self::Board
+        )
     }
 }
 
@@ -259,7 +266,15 @@ pub enum PresetResolveError {
     NotLaunchable { preset: String },
 }
 
+/// The shell for a terminal the person opens: the one saved in Settings, or
+/// the login shell and then what this computer has.
 pub fn detect_shell_program() -> Result<ShellProgram, PresetResolveError> {
+    if let Some(shell) = crate::machine_settings::preferred_shell() {
+        return Ok(ShellProgram {
+            args: login_shell_args(&shell),
+            command: shell,
+        });
+    }
     detect_shell_program_with(
         std::env::var("SHELL").ok().as_deref(),
         cfg!(windows),
@@ -369,7 +384,7 @@ where
         | WindowPreset::Profile
         | WindowPreset::Logs
         | WindowPreset::Issue
-        | WindowPreset::IssueMonitor
+        | WindowPreset::Scheduler
         | WindowPreset::Spec
         | WindowPreset::Work
         | WindowPreset::Index
@@ -487,17 +502,18 @@ mod tests {
 
     #[test]
     fn preset_metadata_exposes_titles_prefixes_and_defaults() {
-        assert_eq!(WindowPreset::ALL.len(), 10);
+        assert_eq!(WindowPreset::ALL.len(), 9);
         assert!(!WindowPreset::ALL.contains(&WindowPreset::Spec));
+        assert!(!WindowPreset::ALL.contains(&WindowPreset::Board));
         assert!(!WindowPreset::ALL.contains(&WindowPreset::Work));
         assert!(!WindowPreset::ALL.contains(&WindowPreset::Branches));
         assert!(WindowPreset::ALL.contains(&WindowPreset::Issue));
-        assert!(!WindowPreset::ALL.contains(&WindowPreset::IssueMonitor));
+        assert!(!WindowPreset::ALL.contains(&WindowPreset::Scheduler));
         // SPEC-3671 FR-014 / FR-015: each face is identifiable from its title.
-        assert_eq!(WindowPreset::Issue.title(), "Issues");
+        assert_eq!(WindowPreset::Issue.title(), "Tasks");
         for preset in [
             WindowPreset::Issue,
-            WindowPreset::IssueMonitor,
+            WindowPreset::Scheduler,
             WindowPreset::Spec,
             WindowPreset::Work,
             WindowPreset::Branches,
@@ -508,17 +524,17 @@ mod tests {
             WindowPreset::Settings.canonical_surface_preset(),
             WindowPreset::Settings
         );
-        assert_eq!(WindowPreset::IssueMonitor.title(), "Issues");
+        assert_eq!(WindowPreset::Scheduler.title(), "Tasks");
         assert_eq!(WindowPreset::Spec.title(), "SPEC");
         assert_eq!(WindowPreset::AgentKanban.title(), "Agent Kanban");
         assert_eq!(WindowPreset::Work.title(), "Work");
-        assert_eq!(WindowPreset::Index.title(), "Index");
+        assert_eq!(WindowPreset::Index.title(), "Search");
         assert_eq!(WindowPreset::Pr.title(), "PR");
         assert_eq!(WindowPreset::AgentKanban.id_prefix(), "agent-kanban");
         assert_eq!(WindowPreset::Board.id_prefix(), "board");
         assert_eq!(WindowPreset::Work.id_prefix(), "work");
         assert_eq!(WindowPreset::Index.id_prefix(), "index");
-        assert_eq!(WindowPreset::IssueMonitor.id_prefix(), "issue-monitor");
+        assert_eq!(WindowPreset::Scheduler.id_prefix(), "issue-monitor");
         assert_eq!(WindowPreset::Agent.id_prefix(), "agent");
         assert_eq!(
             WindowPreset::AgentKanban.surface(),
@@ -528,10 +544,7 @@ mod tests {
         assert_eq!(WindowPreset::Board.surface(), WindowSurface::Board);
         assert_eq!(WindowPreset::Logs.surface(), WindowSurface::Logs);
         assert_eq!(WindowPreset::Issue.surface(), WindowSurface::Knowledge);
-        assert_eq!(
-            WindowPreset::IssueMonitor.surface(),
-            WindowSurface::Knowledge
-        );
+        assert_eq!(WindowPreset::Scheduler.surface(), WindowSurface::Knowledge);
         assert_eq!(WindowPreset::Spec.surface(), WindowSurface::Knowledge);
         assert_eq!(WindowPreset::Work.surface(), WindowSurface::Work);
         assert_eq!(WindowPreset::Index.surface(), WindowSurface::Index);
@@ -571,7 +584,7 @@ mod tests {
         assert_eq!(
             error,
             PresetResolveError::NotLaunchable {
-                preset: "Issues".to_string()
+                preset: "Tasks".to_string()
             }
         );
 
@@ -638,12 +651,7 @@ mod tests {
                     assert!(!preset.requires_process());
                     assert_eq!(preset.command_name(), None);
                 }
-                WindowPreset::Board => {
-                    assert_eq!(preset.surface(), WindowSurface::Board);
-                    assert!(!preset.requires_process());
-                    assert_eq!(preset.command_name(), None);
-                }
-                WindowPreset::Issue | WindowPreset::IssueMonitor | WindowPreset::Spec => {
+                WindowPreset::Issue | WindowPreset::Scheduler | WindowPreset::Spec => {
                     assert_eq!(preset.surface(), WindowSurface::Knowledge);
                     assert!(!preset.requires_process());
                     assert_eq!(preset.command_name(), None);

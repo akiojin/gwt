@@ -980,12 +980,12 @@ fn app_runtime_startup_recovery_classifies_preferences_and_caches_failed_candida
 }
 
 /// Issue #4377 (AC-1 / AC-3): startup reads only the Sessions it may restore.
-/// A stale Session file is neither locked nor parsed on the startup path; the
-/// blocking worker applies the same Interrupted judgement afterwards. A
+/// A stale Session file is neither locked nor parsed by the host; the owner of
+/// its project applies the same Interrupted judgement. A
 /// placeholder-referenced Session, or any Session of an update-resumed
 /// project, is still read regardless of age.
 #[test]
-fn app_runtime_startup_recovery_reads_only_restore_candidates_and_defers_the_rest() {
+fn app_runtime_startup_recovery_reads_only_restore_candidates_and_leaves_the_rest_to_the_owner() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let worktree = temp.path().join("worktree");
@@ -1053,18 +1053,12 @@ fn app_runtime_startup_recovery_reads_only_restore_candidates_and_defers_the_res
         gwt_agent::Session::load(&stale_path).expect("stale").status,
         gwt_agent::AgentStatus::Running
     );
-    let queued = std::mem::take(
-        &mut *tasks
+    assert!(
+        tasks
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
-    for task in queued {
-        task();
-    }
-    assert_eq!(
-        gwt_agent::Session::load(&stale_path).expect("stale").status,
-        gwt_agent::AgentStatus::Running,
-        "deferred GUI reads cannot write Session lifecycle",
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "nobody uses what a later read of the others says (Issue #8631)",
     );
     gwt::project_runtime::startup::reconcile_durable_launches(&worktree, &runtime.sessions_dir);
     for session_id in ["session-fresh", "session-placeholder"] {
@@ -1123,10 +1117,9 @@ fn startup_restore_defers_1500_old_sessions_without_git_spawns() {
     runtime.queue_startup_auto_resume_sessions(&HashSet::new());
     assert_eq!(gwt_core::process::thread_git_spawn_count() - git_spawns, 0);
     assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
-    assert_eq!(
-        tasks.lock().unwrap().len(),
-        1,
-        "one deferred recovery sweep"
+    assert!(
+        tasks.lock().unwrap().is_empty(),
+        "historical Sessions are the owner's to judge"
     );
     assert!(
         fs::read_dir(&runtime.sessions_dir).unwrap().all(|entry| {
@@ -1136,7 +1129,7 @@ fn startup_restore_defers_1500_old_sessions_without_git_spawns() {
                 .extension()
                 .is_some_and(|ext| ext == "toml")
         }),
-        "historical Sessions must not be locked and parsed before the deferred sweep"
+        "historical Sessions must not be locked and parsed by the host"
     );
 }
 
@@ -1625,6 +1618,84 @@ fn app_runtime_bootstrap_auto_resume_dedupes_and_skips_stale_without_count_cap()
         resumed_sources.contains("session-fresh-4"),
         "startup auto-resume must not drop fresh unique sessions due to an arbitrary count cap"
     );
+}
+
+/// Issue #8938 (AC-4): a seat the startup sweep refuses never comes back, so
+/// its restore wait ends instead of holding the seat until the deadline.
+#[test]
+fn issue_8938_a_seat_refused_by_the_startup_sweep_ends_its_restore_wait() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let mut persisted = empty_workspace_state();
+    for (window, session) in [("agent-stale", "stale"), ("agent-fresh", "fresh")] {
+        let mut row = sample_window(window, WindowPreset::Agent, WindowProcessStatus::Stopped);
+        row.session_id = Some(session.to_string());
+        persisted.windows.push(row);
+    }
+    persisted.next_z_index = 3;
+    let mut tab = sample_project_tab("tab-repo", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-repo"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let mut prefs = gwt::load_scheduler_prefs(&prefs_path).expect("prefs");
+    for (session_id, issue, age_hours) in [("stale", 42_u64, 48), ("fresh", 43, 0)] {
+        let mut session = gwt_agent::Session::new(&repo, "work/seat", gwt_agent::AgentId::Codex);
+        session.id = session_id.to_string();
+        session.agent_session_id = Some(format!("native-{session_id}"));
+        session.linked_issue_number = Some(issue);
+        session.launch_route = gwt_agent::LaunchRoute::Autonomous;
+        session.restore_window_on_startup = true;
+        session.last_activity_at = now - time::Duration::hours(age_hours);
+        session.save(&runtime.sessions_dir).expect("save session");
+        prefs.restore_waits.insert(
+            issue,
+            gwt::SchedulerRestoreWait {
+                candidate: gwt::SchedulerRestoreCandidate {
+                    window_id: format!("project::agent-{session_id}"),
+                    claim_id: format!("claim-{issue}"),
+                    confirmed_at: (now - time::Duration::hours(49)).to_rfc3339(),
+                    session_id: session_id.to_string(),
+                    generation_id: "generation".to_string(),
+                    worktree: repo.clone(),
+                    agent_member_id: format!("member-{issue}"),
+                },
+                expires_at: (now + time::Duration::seconds(300)).to_rfc3339(),
+                released: None,
+                restored_at: None,
+                admitted_at: None,
+                admitted_by: None,
+            },
+        );
+    }
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("save prefs");
+
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    let queued = std::mem::take(
+        &mut *tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for task in queued {
+        task();
+    }
+
+    let waits = gwt::load_scheduler_prefs(&prefs_path)
+        .expect("prefs")
+        .restore_waits;
+    assert_eq!(
+        waits[&42].released.as_deref(),
+        Some("restore refused: stale")
+    );
+    assert_eq!(waits[&43].released, None, "the fresh seat is coming back");
 }
 
 #[test]
@@ -2651,6 +2722,192 @@ fn workspace_cleanup_failure_does_not_emit_done_work_item() {
             .iter()
             .any(|event| event.kind == gwt_core::workspace_projection::WorkEventKind::Done),
         "failed cleanup must not mark the Workspace work item done"
+    );
+}
+
+/// "Clean Up" on an Issue row comes from the Issues window. It was refused as
+/// "not a Work surface" since the Work window became part of Issues.
+#[test]
+fn issues_window_cleans_up_a_merged_worktree_and_refreshes_the_rows() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join("codex"));
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let worktree = temp.path().join("work-issue-1");
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "work/issue-1",
+            worktree.to_str().expect("utf8"),
+        ],
+    );
+    let tab = sample_project_tab(
+        "tab-1",
+        "Repo",
+        repo.clone(),
+        ProjectKind::Git,
+        &[WindowPreset::Issue],
+    );
+    let window_id = combined_window_id("tab-1", &tab.workspace.persisted().windows[0].id);
+    let (runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+
+    let immediate_events = runtime.run_branch_cleanup_events(
+        "client-1",
+        &window_id,
+        &["work/issue-1".to_string()],
+        false,
+        false,
+        "cleanup-op-1",
+    );
+
+    assert!(immediate_events.is_empty(), "{immediate_events:?}");
+    wait_for_recorded_event("rows refreshed after the cleanup", &events, |events| {
+        events.iter().any(|event| {
+            matches!(
+                recorded_project_payload(event),
+                UserEvent::WorkEventsIngested { changed: true, local_branches: Some(branches), .. }
+                    if !branches.contains("work/issue-1")
+            )
+        })
+    });
+    let recorded = events.lock().expect("events");
+    let results = recorded
+        .iter()
+        .find_map(|event| match recorded_project_payload(event) {
+            UserEvent::ProjectDispatch { events, .. } => {
+                events.iter().find_map(|outbound| match &outbound.event {
+                    BackendEvent::BranchCleanupResult { id, results, .. } => {
+                        assert_eq!(id, &window_id);
+                        Some(results.clone())
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .expect("a cleanup result");
+    assert_eq!(
+        results[0].status,
+        gwt::BranchCleanupResultStatus::Success,
+        "{results:?}"
+    );
+    assert!(!worktree.exists());
+}
+
+/// SPEC repository-browser-window FR-084 to FR-086: the Branches screen
+/// is not a window, and what it asks to delete is judged like every other
+/// cleanup: work nobody committed stays, whatever the page sent.
+#[test]
+fn branches_screen_lists_the_repository_and_a_cleanup_keeps_uncommitted_work() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join("codex"));
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let place = |name: &str| temp.path().join(name);
+    for (name, branch) in [("merged", "work/issue-1"), ("dirty", "work/issue-2")] {
+        let path = place(name);
+        let path = path.to_str().expect("utf8");
+        run_git(&repo, &["worktree", "add", "-q", "-b", branch, path]);
+    }
+    fs::write(place("dirty").join("draft.txt"), "not committed").expect("draft");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let answered = |wanted: fn(&BackendEvent) -> bool| {
+        wait_for_recorded_event("an answer to the Branches screen", &events, |events| {
+            events.iter().any(|event| {
+                matches!(
+                    recorded_project_payload(event),
+                    UserEvent::Dispatch(events) | UserEvent::ProjectDispatch { events, .. }
+                        if events.iter().any(|outbound| wanted(&outbound.event))
+                )
+            })
+        });
+        let recorded = events.lock().expect("events");
+        recorded
+            .iter()
+            .find_map(|event| match recorded_project_payload(event) {
+                UserEvent::Dispatch(events) | UserEvent::ProjectDispatch { events, .. } => events
+                    .iter()
+                    .find(|outbound| wanted(&outbound.event))
+                    .map(|outbound| outbound.event.clone()),
+                _ => None,
+            })
+            .expect("the answer")
+    };
+
+    let immediate = runtime.handle_frontend_event_for_project(
+        &context,
+        "client-1".into(),
+        serde_json::from_value(serde_json::json!({
+            "kind": "repository", "request_id": 7, "action": "load",
+        }))
+        .expect("load request"),
+    );
+    assert!(immediate.is_empty(), "{immediate:?}");
+    let view = serde_json::to_value(answered(|event| {
+        matches!(event, BackendEvent::Repository { .. })
+    }))
+    .expect("view");
+    assert_eq!(
+        (&view["request_id"], &view["reply"]),
+        (&7.into(), &"view".into())
+    );
+    let branches: Vec<_> = view["view"]["branches"]
+        .as_array()
+        .expect("branches")
+        .iter()
+        .filter_map(|branch| branch["name"].as_str())
+        .collect();
+    assert!(branches.contains(&"work/issue-1"), "{branches:?}");
+
+    let immediate = runtime.handle_frontend_event_for_project(
+        &context,
+        "client-1".into(),
+        serde_json::from_value(serde_json::json!({
+            "kind": "run_branch_cleanup", "id": "repository-screen", "operation_id": "op-1",
+            "branches": ["work/issue-1", "work/issue-2"],
+            "delete_remote": false, "force_filesystem_delete": true,
+        }))
+        .expect("cleanup request"),
+    );
+    assert!(immediate.is_empty(), "{immediate:?}");
+    let BackendEvent::BranchCleanupResult { id, results, .. } =
+        answered(|event| matches!(event, BackendEvent::BranchCleanupResult { .. }))
+    else {
+        panic!("a cleanup result");
+    };
+    assert_eq!(id, "repository-screen");
+    let status = |branch: &str| {
+        results
+            .iter()
+            .find(|result| result.branch == branch)
+            .map(|result| result.status)
+    };
+    assert_eq!(
+        status("work/issue-1"),
+        Some(gwt::BranchCleanupResultStatus::Success)
+    );
+    assert_eq!(
+        status("work/issue-2"),
+        Some(gwt::BranchCleanupResultStatus::Failed)
+    );
+    assert!(!place("merged").exists());
+    assert_eq!(
+        fs::read_to_string(place("dirty").join("draft.txt")).expect("the draft stays"),
+        "not committed"
     );
 }
 

@@ -31,7 +31,7 @@ Reads the last N lines (default 50) of the specified pane's scrollback.
 - `board.post` with `params.kind:"handoff"` and `params.mentions:["agent:<id>"]`:
   hand off context or next ownership.
 - `board.post` with `params.kind:"blocked"`: expose a blocker and ask for
-  unblock help.
+  unblock help. Its body names what it waits for (`待ちの種類:`).
 
 ### Lifecycle
 

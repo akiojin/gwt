@@ -1,7 +1,5 @@
 //! Explicit CLI updates hand their staged version to the owning GUI.
 
-use std::{net::IpAddr, time::Duration};
-
 use serde::{Deserialize, Serialize};
 
 use crate::cli::tray::lock::TrayLockFile;
@@ -16,52 +14,19 @@ pub struct UpdateApplyControlRequest {
 
 /// A successful response acknowledges dispatch, not completion of the update.
 pub fn request_apply(owner: &TrayLockFile, version: &str) -> Result<(), String> {
-    let token = owner
-        .control_token
-        .as_deref()
-        .filter(|token| !token.is_empty())
-        .ok_or_else(|| {
-            "the running GUI has no update control token; restart it first".to_string()
-        })?;
-    let base = reqwest::Url::parse(&owner.url)
-        .map_err(|_| "the running GUI has not published a usable control URL".to_string())?;
-    let loopback = base
-        .host_str()
-        .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-        .is_some_and(|address| address.is_loopback());
-    if base.scheme() != "http"
-        || !loopback
-        || !base.username().is_empty()
-        || base.password().is_some()
-        || base.query().is_some()
-        || base.fragment().is_some()
-    {
-        return Err("the running GUI control URL must use a loopback HTTP address".to_string());
-    }
-    let endpoint = base
-        .join(UPDATE_APPLY_CONTROL_PATH)
-        .map_err(|_| "the running GUI control URL is invalid".to_string())?;
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|_| "could not prepare the local update request".to_string())?;
-    let response = client
-        .post(endpoint)
-        .bearer_auth(token)
-        .json(&UpdateApplyControlRequest {
+    let status = crate::local_control::post(
+        owner,
+        UPDATE_APPLY_CONTROL_PATH,
+        &UpdateApplyControlRequest {
             version: version.to_string(),
-        })
-        .send()
-        .map_err(|_| "the running GUI did not accept the local update request".to_string())?;
-    if response.status() != reqwest::StatusCode::ACCEPTED {
+        },
+    )?;
+    if status != reqwest::StatusCode::ACCEPTED {
         // A remote body or request error can reflect credentials. Report only
         // the status and let the CLI name the existing recovery actions.
         return Err(format!(
             "the running GUI refused the update request (HTTP {})",
-            response.status().as_u16()
+            status.as_u16()
         ));
     }
     Ok(())
@@ -73,6 +38,7 @@ mod tests {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
+        time::Duration,
     };
 
     #[test]

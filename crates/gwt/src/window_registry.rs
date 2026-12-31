@@ -11,6 +11,17 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct WindowRegistry {
     persisted: PersistedWindowRegistry,
+    /// Sessions that worked when gwt ended, until their conversation is opened
+    /// again. The rows themselves say `Stopped` from the start on.
+    worked_at_end: std::collections::HashMap<String, WorkedAtEnd>,
+}
+
+/// How the end of gwt met an agent that had work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkedAtEnd {
+    InATurn,
+    /// Its turn had ended at a usage limit, and gwt was to go on with it.
+    AtALimit,
 }
 
 impl WindowRegistry {
@@ -70,7 +81,26 @@ impl WindowRegistry {
     }
 
     pub fn from_persisted(persisted: PersistedWindowRegistry) -> Self {
-        Self { persisted }
+        Self {
+            persisted,
+            worked_at_end: Default::default(),
+        }
+    }
+
+    pub(crate) fn replace_rows(&mut self, persisted: PersistedWindowRegistry) {
+        self.persisted = persisted;
+    }
+
+    pub(crate) fn set_worked_at_end(
+        &mut self,
+        sessions: std::collections::HashMap<String, WorkedAtEnd>,
+    ) {
+        self.worked_at_end = sessions;
+    }
+
+    /// Once for each Session that worked when gwt ended.
+    pub(crate) fn take_worked_at_end(&mut self, session_id: &str) -> Option<WorkedAtEnd> {
+        self.worked_at_end.remove(session_id)
     }
 
     pub fn persisted(&self) -> &PersistedWindowRegistry {
@@ -124,7 +154,25 @@ impl WindowRegistry {
             return false;
         };
         window.status = status;
+        window.released &= status == WindowProcessStatus::Stopped;
+        window.at_limit = false;
         true
+    }
+
+    /// The status that was just set is one of an agent at its usage limit.
+    pub(crate) fn set_at_limit(&mut self, id: &str) {
+        if let Some(index) = self.window_index(id) {
+            self.persisted.windows[index].at_limit = true;
+        }
+    }
+
+    /// The window's agent gave back its process for want of work.
+    pub fn set_released(&mut self, id: &str) -> bool {
+        let released = self.set_status(id, WindowProcessStatus::Stopped);
+        if let Some(index) = self.window_index(id) {
+            self.persisted.windows[index].released = true;
+        }
+        released
     }
 
     /// Record the AgentId command name on the given window so later snapshots
@@ -177,7 +225,9 @@ impl WindowRegistry {
         else {
             return false;
         };
-        window.purpose_title = title.and_then(normalize_title);
+        window.purpose_title = title
+            .and_then(normalize_title)
+            .filter(|title| !names_no_work(title));
         true
     }
 
@@ -295,6 +345,8 @@ impl WindowRegistry {
             session_id: None,
             linked_issue_number: None,
             runtime_started_at_ms: None,
+            released: false,
+            at_limit: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -621,6 +673,18 @@ impl WindowRegistry {
     }
 }
 
+/// Whether this says nothing about what the work is for: the id of a work
+/// record, or one of the lines gwt posts when an agent starts or ends a turn
+/// (`cli::hook::coordination_event`) or while it runs (`workspace_projection`).
+/// All of them end up as the title of a record.
+pub(crate) fn names_no_work(title: &str) -> bool {
+    title.starts_with("work-session-")
+        || title.ends_with(" is running")
+        || title.contains(" is ready for the next instruction on ")
+        || title.contains(" started work on Issue #")
+        || title.contains(" started review on Issue #")
+}
+
 fn normalize_title(title: String) -> Option<String> {
     let trimmed = title.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -630,6 +694,28 @@ fn normalize_title(title: String) -> Option<String> {
 mod tests {
     use super::*;
     use crate::persistence::{default_workspace_state, empty_workspace_state};
+
+    #[test]
+    fn a_line_about_the_last_turn_is_no_purpose_of_a_window() {
+        let mut workspace = WindowRegistry::from_persisted(empty_workspace_state());
+        let id = workspace
+            .add_window_with_title(crate::WindowPreset::Agent, "Claude Code", true)
+            .id;
+        for line in [
+            "Claude Code is ready for the next instruction on Issue #3 Filter the list (work/issue-3)",
+            "Claude Code started work on Issue #3 Filter the list (work/issue-3)",
+            "Claude Code is running",
+            "work-session-6d22dd3d-cdc6-4c2e-a1b4-72b73e1d90f1",
+        ] {
+            assert!(workspace.set_purpose_title(&id, Some(line.into())));
+            assert_eq!(workspace.persisted().windows[0].purpose_title, None, "{line}");
+        }
+        assert!(workspace.set_purpose_title(&id, Some("Filter the list".into())));
+        assert_eq!(
+            workspace.persisted().windows[0].purpose_title.as_deref(),
+            Some("Filter the list")
+        );
+    }
 
     #[test]
     fn persist_mutation_retains_window_and_excludes_only_it_from_snapshot() {
@@ -1042,6 +1128,8 @@ mod tests {
                 session_id: None,
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
+                at_limit: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,

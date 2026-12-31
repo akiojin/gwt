@@ -18,6 +18,28 @@ pub(super) fn validate_identity(value: &Value, id: &str, cwd: &Path) -> Result<b
     Ok(true)
 }
 
+/// How the blocks begin and end in which Codex tells the model about the place
+/// and its instructions. It sends them in a person's name.
+const CONTEXT: [(&str, &str); 7] = [
+    ("<environment_context>", "</environment_context>"),
+    ("<user_instructions>", "</user_instructions>"),
+    ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
+    ("<permissions instructions>", "</permissions instructions>"),
+    ("<skill>", "</skill>"),
+    ("<turn_aborted>", "</turn_aborted>"),
+    // What a hook tells the model to go on with after its turn.
+    ("<hook_prompt ", "</hook_prompt>"),
+];
+
+/// Whether a block is one that Codex wrote. A person's own words that only
+/// name such a block stay theirs.
+pub(super) fn is_context(text: &str) -> bool {
+    let text = text.trim();
+    CONTEXT
+        .iter()
+        .any(|(start, end)| text.starts_with(start) && text.ends_with(end))
+}
+
 pub(super) fn message(value: &Value) -> Result<Option<PmConversationMessage>, &'static str> {
     let payload = &value["payload"];
     if value["type"] != "response_item" || payload["type"] != "message" {
@@ -53,6 +75,7 @@ pub(super) fn message(value: &Value) -> Result<Option<PmConversationMessage>, &'
         .iter()
         .filter(|block| block["type"] == block_type)
         .filter_map(|block| block["text"].as_str())
+        .filter(|text| role != PmConversationRole::User || !is_context(text))
         .collect::<Vec<_>>()
         .join("\n");
     if text.trim().is_empty()
@@ -70,5 +93,6 @@ pub(super) fn message(value: &Value) -> Result<Option<PmConversationMessage>, &'
         text,
         timestamp: value["timestamp"].as_str().map(str::to_owned),
         source_key: None,
+        author: None,
     }))
 }

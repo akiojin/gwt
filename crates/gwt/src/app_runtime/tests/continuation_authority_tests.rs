@@ -130,10 +130,11 @@ fn continue_work_provider_preflight_distinguishes_present_missing_and_foreign_co
     let temp = tempdir().expect("tempdir");
     let worktree = temp.path().join("worktree");
     fs::create_dir_all(&worktree).expect("create worktree");
-    let claude_home = temp.path().join("claude-home");
+    let _home = ScopedGwtHome::set(temp.path());
+    let claude_home = temp.path().join(".claude");
     let project_store = claude_home.join("projects").join("encoded-project");
     fs::create_dir_all(&project_store).expect("create Claude project store");
-    let _claude_home = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude_home);
+    let _ambient = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", temp.path().join("other-account"));
 
     let mut session =
         gwt_agent::Session::new(&worktree, "work/issue-2359", gwt_agent::AgentId::ClaudeCode);
@@ -146,6 +147,26 @@ fn continue_work_provider_preflight_distinguishes_present_missing_and_foreign_co
         ),
     )
     .expect("write present transcript");
+    let mut unknown = super::super::launch_config_from_persisted_session(&session);
+    assert_eq!(
+        super::super::continuation::configure_provider_continuation(&mut unknown, &session),
+        gwt::ContinueWorkOutcomeKind::StartedWithHandoff
+    );
+    assert!(!unknown
+        .args
+        .iter()
+        .any(|arg| arg == "--resume" || arg == "conversation-present"));
+    fs::write(
+        temp.path().join(".claude.json"),
+        r#"{"oauthAccount":{"accountUuid":"fixture-account"}}"#,
+    )
+    .expect("write Claude profile");
+    session.execution_account = Some(gwt_agent::ExecutionAccount {
+        account_id: "claude".into(),
+        env_key: "CLAUDE_CONFIG_DIR".into(),
+        credential_home: None,
+        owner_identity: gwt_core::usage::claude::read_profile_account_identity(&claude_home),
+    });
     assert_eq!(
         super::super::continuation::provider_conversation_availability(&session),
         super::super::continuation::ProviderConversationAvailability::Present
@@ -1991,6 +2012,22 @@ fn continue_work_nonlocal_liveness_distinguishes_live_dead_and_stopped_owners() 
         ActiveOwnerLiveness::Unknown,
         "a live foreign/current Host PID must never be taken over automatically"
     );
+    // The recorded Host is gone when its PID now belongs to a process that
+    // started at another time.
+    let started = gwt::process::host_process_start_time(std::process::id()).unwrap();
+    for (recorded, reused) in [(started, false), (started - 1, true)] {
+        let mut runtime_state =
+            gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running);
+        runtime_state.host_started_at = Some(recorded);
+        runtime_state
+            .save(&live_sidecar)
+            .expect("save runtime with its Host's start");
+        assert_eq!(
+            runtime.classify_nonlocal_active_owner_liveness(session_id)
+                == ActiveOwnerLiveness::Stale("all owning Host runtimes are dead"),
+            reused
+        );
+    }
     gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Stopped)
         .save(&live_sidecar)
         .expect("mark live-Host runtime stopped");

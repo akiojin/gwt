@@ -9,7 +9,6 @@ cd "$ROOT"
 test -f target/e2e-deps/node_modules/@playwright/test/cli.js || { echo "Install pinned Playwright in target/e2e-deps first" >&2; exit 1; }
 CHECK_HOME="$(mktemp -d "$ROOT/target/gwt-fresh-home.XXXXXX")"
 mkdir -p "$CHECK_HOME/.gwt/projects/99a8660247f5bc49/project-state"
-if [ -d "$HOME/.gwt/runtime" ]; then ln -s "$HOME/.gwt/runtime" "$CHECK_HOME/.gwt/runtime"; fi
 for input in .config .codex .claude .docker .ssh .gitconfig .git-credentials; do
   if [ -e "$HOME/$input" ]; then ln -s "$HOME/$input" "$CHECK_HOME/$input"; fi
 done
@@ -61,11 +60,15 @@ cleanup() {
     kill -KILL "$CHECK_PID" 2>/dev/null || true
     wait "$CHECK_PID" 2>/dev/null || true
   fi
+  # CHECK_HOME stays under target/; drop only its shared-runtime link (#8687).
+  if [ -L "$CHECK_HOME/.gwt/runtime" ]; then rm "$CHECK_HOME/.gwt/runtime"; fi
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Link only once the trap above can remove it.
+if [ -d "$HOME/.gwt/runtime" ]; then ln -s "$HOME/.gwt/runtime" "$CHECK_HOME/.gwt/runtime"; fi
 UNSET_GWT=()
 while IFS='=' read -r name value; do
   if [[ "$name" == GWT_* ]]; then UNSET_GWT+=(-u "$name"); fi

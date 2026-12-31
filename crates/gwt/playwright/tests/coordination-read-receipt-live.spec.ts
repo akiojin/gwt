@@ -13,7 +13,7 @@ import { gotoLiveGwt, sendLiveGwtEvent } from "./_helpers/live-gwt";
 type AgentWindow = { id: string; session_id: string; status: string };
 type Envelope = { ok: boolean; output?: string; error?: unknown };
 
-test.use({ headless: false, viewport: { width: 1440, height: 1000 } });
+test.use({ viewport: { width: 1440, height: 1000 } });
 
 async function cursor(page: Page): Promise<number> {
   return page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence || 0);

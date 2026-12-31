@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 
 pub(super) const OUTPUT_WIRE_HEADER: &str = "x-gwt-owner-output";
 pub(super) const OUTPUT_WIRE_VERSION: &str = "screen-delta-v1";
+/// How many panes the receiver keeps a viewport of. A receiver that does not
+/// say so keeps one.
+pub(super) const OUTPUT_WIRE_PANES_HEADER: &str = "x-gwt-owner-output-panes";
+pub(super) const OUTPUT_WIRE_PANES: usize = 16;
 
 /// A binary frame contains one JSON header line, then the raw terminal output
 /// bytes followed by the changed ranges of the plain and ANSI viewports.
@@ -27,17 +31,39 @@ struct Edit {
 
 impl Edit {
     fn between(previous: &[u8], next: &[u8]) -> Self {
-        let prefix = previous
-            .iter()
-            .zip(next)
-            .take_while(|(a, b)| a == b)
-            .count();
-        let suffix = previous[prefix..]
-            .iter()
-            .rev()
-            .zip(next[prefix..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
+        // Nearly everything is the same: whole blocks first.
+        const BLOCK: usize = 64;
+        let same = BLOCK
+            * previous
+                .as_chunks::<BLOCK>()
+                .0
+                .iter()
+                .zip(next.as_chunks::<BLOCK>().0)
+                .take_while(|(a, b)| a == b)
+                .count();
+        let prefix = same
+            + previous[same..]
+                .iter()
+                .zip(&next[same..])
+                .take_while(|(a, b)| a == b)
+                .count();
+        let (previous, rest) = (&previous[prefix..], &next[prefix..]);
+        let same = BLOCK
+            * previous
+                .as_rchunks::<BLOCK>()
+                .1
+                .iter()
+                .rev()
+                .zip(rest.as_rchunks::<BLOCK>().1.iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+        let suffix = same
+            + previous[..previous.len() - same]
+                .iter()
+                .rev()
+                .zip(rest[..rest.len() - same].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
         Self {
             prefix,
             suffix,
@@ -75,18 +101,44 @@ struct Screen {
     ansi: Vec<u8>,
 }
 
-/// The sender and receiver each retain one viewport per connection. Any
-/// different pane or missing predecessor gets a full viewport.
-#[derive(Default)]
+/// The sender and receiver of a connection each keep the last viewport of the
+/// same panes, the ones that spoke last. Agents work side by side, so with one
+/// viewport nearly every frame carried the whole screen again. Any other pane
+/// or a missing predecessor gets a full viewport.
 pub(super) struct OutputCodec {
-    previous: Option<Screen>,
+    /// Oldest first.
+    previous: std::collections::VecDeque<Screen>,
+    panes: usize,
+}
+
+impl Default for OutputCodec {
+    fn default() -> Self {
+        Self::for_panes(OUTPUT_WIRE_PANES)
+    }
 }
 
 impl OutputCodec {
+    /// Keep a viewport of `panes` panes, as the other side does. A receiver may
+    /// keep more than its sender, which then names fewer of them.
+    pub(super) fn for_panes(panes: usize) -> Self {
+        Self {
+            previous: Default::default(),
+            panes: panes.clamp(1, OUTPUT_WIRE_PANES),
+        }
+    }
+
+    fn keep(&mut self, screen: Screen) {
+        self.previous.retain(|prior| prior.id != screen.id);
+        if self.previous.len() == self.panes {
+            self.previous.pop_front();
+        }
+        self.previous.push_back(screen);
+    }
+
     fn base(&self, id: &str, incarnation: u64, previous_seq: Option<u64>) -> (&[u8], &[u8]) {
         self.previous
-            .as_ref()
-            .filter(|prior| {
+            .iter()
+            .find(|prior| {
                 id == prior.id
                     && incarnation == prior.incarnation
                     && previous_seq == Some(prior.seq)
@@ -130,7 +182,7 @@ impl OutputCodec {
         wire.extend_from_slice(
             &screen_ansi[header.screen_ansi.prefix..screen_ansi.len() - header.screen_ansi.suffix],
         );
-        self.previous = Some(Screen {
+        self.keep(Screen {
             id: header.id,
             incarnation,
             seq,
@@ -157,7 +209,7 @@ impl OutputCodec {
         if !bytes.is_empty() {
             return Err("unexpected bytes after owner output".into());
         }
-        self.previous = Some(Screen {
+        self.keep(Screen {
             id: header.id.clone(),
             incarnation: header.incarnation,
             seq: header.seq,
@@ -226,6 +278,64 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// Agents side by side: each pane is sent as its own changes, and a peer
+    /// that keeps one viewport still gets whole ones.
+    #[test]
+    fn private_output_wire_sends_changes_of_panes_that_take_turns() {
+        let screen = |pane: usize, turn: u64| {
+            format!(
+                "{}\n{pane} works {turn}s\n{}",
+                "上".repeat(900),
+                "b".repeat(900)
+            )
+        };
+        let mut wires = [Vec::new(), Vec::new()];
+        for (wires, panes) in wires.iter_mut().zip([OUTPUT_WIRE_PANES, 1]) {
+            let mut send = OutputCodec::for_panes(panes);
+            let mut receive = OutputCodec::default();
+            let mut seq = 0;
+            // One more pane than either side keeps, at the end.
+            for turn in 0..4 {
+                for pane in 0..OUTPUT_WIRE_PANES + usize::from(turn == 3) {
+                    let id = format!("pane-{pane}");
+                    let before = (turn > 0 && pane < OUTPUT_WIRE_PANES)
+                        .then(|| seq - OUTPUT_WIRE_PANES as u64 + 1);
+                    seq += 1;
+                    let event = output(&id, 1, seq, before, &screen(pane, turn));
+                    let expected = serde_json::to_value(&event).unwrap();
+                    let wire = send.encode(event).unwrap();
+                    assert_eq!(
+                        serde_json::to_value(receive.decode(&wire).unwrap()).unwrap(),
+                        expected
+                    );
+                    wires.push(wire.len());
+                }
+            }
+            assert_eq!(send.previous.len(), panes);
+            assert_eq!(receive.previous.len(), OUTPUT_WIRE_PANES);
+        }
+        let [changes, whole] = wires.map(|wires| wires[OUTPUT_WIRE_PANES..].to_vec());
+        assert!(changes[..changes.len() - 1].iter().all(|len| *len < 1_000));
+        assert!(whole.iter().all(|len| *len > 5_000));
+    }
+
+    #[test]
+    fn an_edit_is_the_shortest_wherever_the_change_is() {
+        let before: Vec<u8> = (0..500u32).map(|n| (n % 251) as u8).collect();
+        for at in [0, 1, 63, 64, 65, 250, 435, 436, 437, 499] {
+            for (cut, put) in [(1, vec![255]), (0, vec![255; 70]), (1, vec![])] {
+                let mut after = before.clone();
+                after.splice(at..at + cut, put.iter().copied());
+                let edit = Edit::between(&before, &after);
+                assert_eq!((edit.prefix, edit.inserted_len), (at, put.len()));
+                let mut bytes = &after[at..at + put.len()];
+                assert_eq!(edit.restore(&before, &mut bytes).unwrap(), after);
+            }
+        }
+        let same = Edit::between(&before, &before);
+        assert_eq!((same.prefix, same.inserted_len, same.suffix), (500, 0, 0));
     }
 
     #[test]

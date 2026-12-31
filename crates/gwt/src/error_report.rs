@@ -118,13 +118,13 @@ pub fn record_backend_event_with_origin(event: &BackendEvent, origin: Option<&Er
 
 fn backend_event_record(event: &BackendEvent, origin: Option<&ErrorOrigin>) -> Option<ErrorRecord> {
     let (message, issue) = match event {
-        BackendEvent::IssueMonitorToast {
+        BackendEvent::SchedulerToast {
             level,
             message,
             issue_number,
             ..
         } if level.eq_ignore_ascii_case("error") => (message, *issue_number),
-        BackendEvent::IssueMonitorLaunchFailed {
+        BackendEvent::SchedulerLaunchFailed {
             issue_number,
             message,
         } => (message, Some(*issue_number)),
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn error_toast_backend_event_is_written_to_the_ledger() {
         let (_dir, _home) = isolated_home();
-        record_backend_event(&BackendEvent::IssueMonitorToast {
+        record_backend_event(&BackendEvent::SchedulerToast {
             host_notice: false,
             notification_transition: None,
             notification_transition_id: None,
@@ -359,7 +359,7 @@ mod tests {
     #[test]
     fn info_toasts_are_not_recorded() {
         let (_dir, _home) = isolated_home();
-        record_backend_event(&BackendEvent::IssueMonitorToast {
+        record_backend_event(&BackendEvent::SchedulerToast {
             host_notice: false,
             notification_transition: None,
             notification_transition_id: None,
@@ -385,7 +385,7 @@ mod tests {
     #[test]
     fn duplicate_error_toasts_within_five_seconds_are_not_repeated() {
         let (_dir, _home) = isolated_home();
-        let event = BackendEvent::IssueMonitorToast {
+        let event = BackendEvent::SchedulerToast {
             host_notice: false,
             notification_transition: None,
             notification_transition_id: None,
@@ -419,12 +419,12 @@ mod tests {
         );
         first.recorded_at = UtcTimestamp::now() - Duration::minutes(10);
         append_record(first, false).unwrap();
-        let launch_failed = BackendEvent::IssueMonitorLaunchFailed {
+        let launch_failed = BackendEvent::SchedulerLaunchFailed {
             issue_number: 6996,
             message: message.into(),
         };
         append_record(backend_event_record(&launch_failed, None).unwrap(), false);
-        let toast = BackendEvent::IssueMonitorToast {
+        let toast = BackendEvent::SchedulerToast {
             host_notice: false,
             notification_transition: None,
             notification_transition_id: None,

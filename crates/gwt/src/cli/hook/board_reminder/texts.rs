@@ -88,7 +88,7 @@ Examples:\n\
   {\"schema_version\":1,\"operation\":\"board.post\",\"params\":{\"kind\":\"status\",\"body\":\"Current state: focused tests are RED.\\n\\nReason: CLI and hook output still collapse multiline Board bodies.\\n\\nNext: implement block rendering.\"}}\n\
   JSON\n\
   gwtd <<'JSON'\n\
-  {\"schema_version\":1,\"operation\":\"board.post\",\"params\":{\"kind\":\"question\",\"mentions\":[\"user:akiojin\"],\"body\":\"Current state: two UX options remain.\\n\\nQuestion: should replies notify only the mentioned user or all viewers?\"}}\n\
+  {\"schema_version\":1,\"operation\":\"board.post\",\"params\":{\"kind\":\"question\",\"mentions\":[\"user:<id>\"],\"body\":\"Current state: two UX options remain.\\n\\nQuestion: should replies notify only the mentioned user or all viewers?\"}}\n\
   JSON\n\
   gwtd <<'JSON'\n\
   {\"schema_version\":1,\"operation\":\"board.post\",\"params\":{\"kind\":\"claim\",\"mentions\":[\"branch:feature/foo\"],\"body\":\"Current state: I am taking the migration slice.\\n\\nBoundary: other agents should avoid files under crates/gwt-core/src/migration.rs.\"}}\n\
@@ -129,6 +129,15 @@ pub(super) const STOP_REMINDER_SHORT: &str = "Board Post Reminder (Stop): the ag
 Board recently; no additional completed-status post is required before stopping. If Work \
 current state changed, update it with a `workspace.update` JSON envelope and `params.purpose` for Agent/window title bars.";
 
+/// Work that a person started without an Issue (launch-wizard FR-198).
+pub(super) const NO_RECORD_REMINDER: &str = "This work has no Issue. gwt names it itself and \
+keeps no Work record for it, so `pane.name`, `workspace.ensure` and `workspace.update` are always \
+refused here. Do not run them, and do not report that as a problem.";
+
+pub(super) const NO_RECORD_STOP_REMINDER: &str = "Board Post Reminder (Stop): the agent is \
+stopping. If other agents need its result, prompt it to post what it completed to the shared \
+Board with a `board.post` JSON envelope.";
+
 pub(super) const AUTONOMOUS_STOP_REMINDER: &str = "Board Post Reminder (Stop, autonomous): \
 Do not stop to wait for a PM reply on a reversible, in-scope decision. Record \
 `PM default ruling (override available): <choice and rationale>` on the Board and continue. \
@@ -161,6 +170,12 @@ Send routine milestones through Reports as a digest. Use conversation for human 
 Every cycle, reconcile a fresh `issue.monitor.status` and check the agents that are running. Steer them before you judge the cycle unchanged: a launch that is stalled, drifting out of scope, or waiting for its next action gets a directive through `board.post` with a mention or `pm.message.send`; never inject launch instructions past Issues.\n\
 \n\
 Every cycle, also read `unlanded_branches` from `pr.list` and take stock: each row is work that is committed but has no PR carrying it. Relaunch the owner Issue or rule the branch archived — a row that survives a cycle unaddressed is an escalation, not a no-change cycle.";
+
+/// [`PM_REMINDER`] for a conversation that holds it (common-pm-per-terminal
+/// FR-036).
+pub(super) const PM_REMINDER_NAMED: &str = "# Project Manager\n\
+\n\
+You are this project's resident PM. The `# Project Manager` rules given earlier in this conversation still hold, and so does the `gwt-pm` skill, your operating contract. If you no longer see those rules, read the skill again before you act.";
 
 pub(super) const MEMORY_UPDATE_REMINDER: &str = "# Memory Reminder\n\
 \n\

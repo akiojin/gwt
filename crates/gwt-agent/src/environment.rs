@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    model_connection::MODEL_KEY_ENV,
     session::{
         GWT_BIN_PATH_ENV, GWT_CONTINUE_WORK_READY_NONCE_ENV, GWT_HOOK_FORWARD_TOKEN_ENV,
         GWT_HOOK_FORWARD_URL_ENV, GWT_PANE_WS_URL_ENV, GWT_SESSION_ID_ENV,
@@ -19,12 +20,13 @@ const GWT_REPO_HASH_ENV: &str = "GWT_REPO_HASH";
 const GWT_WORKTREE_HASH_ENV: &str = "GWT_WORKTREE_HASH";
 const CODEX_THREAD_ID_ENV: &str = "CODEX_THREAD_ID";
 const INHERITED_TERMINAL_COLOR_SUPPRESSOR_ENV_KEYS: &[&str] = &["NO_COLOR"];
+const CLAUDE_CODE_SESSION_ID_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 const INHERITED_LAUNCH_ENV_KEYS: &[&str] = &[
     // Independent agents must not inherit Claude's parent-session identity or
     // child marker, which can disable their own transcript persistence.
     "CLAUDECODE",
     "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_SESSION_ID",
+    CLAUDE_CODE_SESSION_ID_ENV,
     "CLAUDE_CODE_SESSION_ATTENDED",
     CODEX_THREAD_ID_ENV,
     "GWT_AGENT_MEMBER_ID",
@@ -40,7 +42,33 @@ const INHERITED_LAUNCH_ENV_KEYS: &[&str] = &[
     GWT_SESSION_ID_ENV,
     GWT_SESSION_RUNTIME_PATH_ENV,
     GWT_WORKTREE_HASH_ENV,
+    // The key of the parent's account.
+    MODEL_KEY_ENV,
 ];
+/// What gwt may have set for the parent agent's account. The person can set
+/// the same names, so they only go when gwt was started inside an agent.
+const PARENT_ACCOUNT_ENV_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "COPILOT_GITHUB_TOKEN",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+];
+
+/// The ID an agent CLI gives its own conversation, as the commands it runs see
+/// it. Its hooks carry the same ID, so what a command recorded can be told
+/// apart by conversation without a gwt session or a process proof.
+///
+/// A CLI started inside another one sees both; the ID of Codex is the inner
+/// one then, because Claude Code sets its own for every command it runs.
+#[must_use]
+pub fn ambient_conversation_id() -> Option<String> {
+    [CODEX_THREAD_ID_ENV, CLAUDE_CODE_SESSION_ID_ENV]
+        .into_iter()
+        .filter_map(|name| gwt_core::env::var(name).ok())
+        .map(|id| id.trim().to_owned())
+        .find(|id| !id.is_empty())
+}
 
 /// Return the current host process environment with GUI-launch PATH gaps filled.
 pub fn host_process_env() -> HashMap<String, String> {
@@ -71,8 +99,9 @@ where
 /// Compute the hydrated `PATH` for the given base environment.
 ///
 /// On non-Windows the result includes macOS `/usr/libexec/path_helper` output
-/// and `~/.bun/bin`, `~/.local/bin`, `~/.cargo/bin` if they exist. On Windows
-/// the result echoes the input PATH (if any) without modification. Returns
+/// and `~/.bun/bin`, `~/.local/bin`, `~/.cargo/bin`, `~/.grok/bin` if they exist.
+/// On Windows it includes those too, and what the person's own `Path` setting
+/// holds by now: an installer adds its folder there after gwt has started. Returns
 /// `None` only when no PATH entries can be derived (input had no PATH and
 /// hydration found no fallbacks).
 pub fn compute_hydrated_path<I>(base_env: I) -> Option<String>
@@ -95,16 +124,13 @@ where
 /// that live in those directories.
 ///
 /// Idempotent: re-running on an already-hydrated PATH yields the same value
-/// because `push_unique_path` deduplicates entries. No-op on Windows.
+/// because `push_unique_path` deduplicates entries.
 ///
 /// Reads the current process env via `vars_os` (not `vars`) and lossily
 /// decodes non-Unicode entries so a single value does not panic startup. Skips
 /// writing to `std::env` if the computed PATH is empty so we never blank a
 /// usable PATH.
 pub fn apply_host_path_hydration_to_std_env() {
-    if cfg!(windows) {
-        return;
-    }
     apply_host_path_hydration(process_env_lossy(), |hydrated| {
         std::env::set_var("PATH", hydrated);
     });
@@ -115,9 +141,6 @@ where
     I: IntoIterator<Item = (String, String)>,
     F: FnMut(&str),
 {
-    if cfg!(windows) {
-        return;
-    }
     let base_env = base_env.into_iter().collect::<Vec<_>>();
     let before = base_env
         .iter()
@@ -346,9 +369,7 @@ impl LaunchEnvironment {
         runtime_target: LaunchRuntimeTarget,
     ) -> Result<Self, String> {
         match runtime_target {
-            LaunchRuntimeTarget::Host => {
-                Self::from_active_profile_with_base(config_path, host_process_env())
-            }
+            LaunchRuntimeTarget::Host => Self::on_host(config_path, None, host_process_env()),
             LaunchRuntimeTarget::Docker => Self::from_active_profile_with_base(
                 config_path,
                 std::iter::empty::<(String, String)>(),
@@ -370,11 +391,40 @@ impl LaunchEnvironment {
         runtime_target: LaunchRuntimeTarget,
     ) -> Result<Self, String> {
         let key = gwt_core::paths::project_scope_hash(project_root).to_string();
-        let base_env = match runtime_target {
-            LaunchRuntimeTarget::Host => host_process_env(),
-            LaunchRuntimeTarget::Docker => HashMap::new(),
-        };
-        Self::from_environment_profile_with_base(config_path, Some(&key), base_env)
+        match runtime_target {
+            LaunchRuntimeTarget::Host => Self::on_host(config_path, Some(&key), host_process_env()),
+            LaunchRuntimeTarget::Docker => {
+                Self::from_environment_profile_with_base(config_path, Some(&key), HashMap::new())
+            }
+        }
+    }
+
+    /// The environment of what gwt starts on this computer: the versions it
+    /// keeps of the tools come before the installed ones (tools-and-accounts
+    /// FR-040). A container has tools of its own.
+    fn on_host<I>(config_path: &Path, project: Option<&str>, base_env: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
+        let mut environment =
+            Self::from_environment_profile_with_base(config_path, project, base_env)?;
+        if config_path.exists() {
+            let kept = gwt_config::Settings::load_from_path(config_path)
+                .map_err(|error| error.to_string())?
+                .agent
+                .kept_versions;
+            normalize_windows_path_key(&mut environment.profile_env);
+            // A profile's own PATH replaces the one of the computer.
+            let env = if environment.profile_env.contains_key("PATH") {
+                &mut environment.profile_env
+            } else {
+                &mut environment.base_env
+            };
+            for (tool, version) in &kept {
+                crate::kept_version::use_kept_version(env, tool, version);
+            }
+        }
+        Ok(environment)
     }
 
     fn from_environment_profile_with_base<I>(
@@ -567,15 +617,29 @@ fn inherited_terminal_color_suppressor_remove_env() -> Vec<String> {
 fn inherited_launch_scope_remove_env() -> Vec<String> {
     merged_remove_env(
         &inherited_terminal_color_suppressor_remove_env(),
-        &INHERITED_LAUNCH_ENV_KEYS
-            .iter()
-            .map(|key| (*key).to_string())
+        &inherited_launch_env_keys()
+            .map(str::to_string)
             .collect::<Vec<_>>(),
     )
 }
 
+/// The names an agent must not get from the environment gwt itself runs in.
+fn inherited_launch_env_keys() -> impl Iterator<Item = &'static str> {
+    let inside_agent =
+        gwt_core::env::var_os(GWT_SESSION_ID_ENV).is_some_and(|session| !session.is_empty());
+    let parent_account = if inside_agent {
+        PARENT_ACCOUNT_ENV_KEYS
+    } else {
+        &[]
+    };
+    INHERITED_LAUNCH_ENV_KEYS
+        .iter()
+        .chain(parent_account)
+        .copied()
+}
+
 fn remove_inherited_launch_env(env: &mut HashMap<String, String>) {
-    for key in INHERITED_LAUNCH_ENV_KEYS {
+    for key in inherited_launch_env_keys() {
         remove_env_key(env, key);
     }
 }
@@ -609,7 +673,42 @@ fn normalize_windows_path_key(env: &mut HashMap<String, String>) {
 fn normalize_windows_path_key(_env: &mut HashMap<String, String>) {}
 
 #[cfg(windows)]
-fn hydrate_host_path(_env: &mut HashMap<String, String>) {}
+fn hydrate_host_path(env: &mut HashMap<String, String>) {
+    let Some(home) = env
+        .iter()
+        .find(|(key, value)| key.eq_ignore_ascii_case("USERPROFILE") && !value.trim().is_empty())
+        .map(|(_, value)| PathBuf::from(value))
+    else {
+        return;
+    };
+    let before = env.get("PATH").cloned().unwrap_or_default();
+    let mut entries: Vec<_> = std::env::split_paths(&before).collect();
+    let mut push = |path: PathBuf| {
+        let known = |entry: &PathBuf| entry.as_os_str().eq_ignore_ascii_case(path.as_os_str());
+        if !path.as_os_str().is_empty() && !entries.iter().any(known) && path.is_dir() {
+            entries.push(path);
+        }
+    };
+    for relative in [r".bun\bin", r".local\bin", r".cargo\bin", r".grok\bin"] {
+        push(home.join(relative));
+    }
+    // The setting is of the person gwt runs as, not of another home.
+    if dirs_match(&home, gwt_core::env::var_os("USERPROFILE")) {
+        if let Some(path) = gwt_core::process::windows_user_path() {
+            std::env::split_paths(&path).for_each(push);
+        }
+    }
+    if let Ok(path) = std::env::join_paths(&entries) {
+        if !path.is_empty() {
+            env.insert("PATH".to_string(), path.to_string_lossy().into_owned());
+        }
+    }
+}
+
+#[cfg(windows)]
+fn dirs_match(home: &Path, own: Option<std::ffi::OsString>) -> bool {
+    own.is_some_and(|own| home.as_os_str().eq_ignore_ascii_case(own))
+}
 
 #[cfg(not(windows))]
 fn hydrate_host_path(env: &mut HashMap<String, String>) {
@@ -625,7 +724,7 @@ fn hydrate_host_path(env: &mut HashMap<String, String>) {
 
     if let Some(home) = env.get("HOME").filter(|home| !home.trim().is_empty()) {
         let home = PathBuf::from(home);
-        for relative in [".bun/bin", ".local/bin", ".cargo/bin"] {
+        for relative in [".bun/bin", ".local/bin", ".cargo/bin", ".grok/bin"] {
             let candidate = home.join(relative);
             if candidate.is_dir() {
                 push_unique_path(&mut entries, candidate);
@@ -708,6 +807,96 @@ mod tests {
     use gwt_config::{Profile, Settings};
 
     use super::*;
+
+    /// tools-and-accounts AC-044: the version belongs to the tool, so moving to
+    /// another account, or going on in a conversation, keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn every_account_of_a_tool_starts_its_kept_version() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let config_path = home.path().join("config.toml");
+        let prefix = crate::kept_directory("claude", "2.1.300").unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        let mut settings = Settings::default();
+        settings
+            .agent
+            .kept_versions
+            .insert("claude".into(), "2.1.300".into());
+        settings.save(&config_path).unwrap();
+        for (account, mode) in [
+            ("first", crate::SessionMode::Normal),
+            ("second", crate::SessionMode::Continue),
+        ] {
+            let mut config = crate::AgentLaunchBuilder::new(crate::AgentId::ClaudeCode)
+                .session_mode(mode)
+                .build();
+            let account = home.path().join(account).to_string_lossy().into_owned();
+            config
+                .env_vars
+                .insert("CLAUDE_CONFIG_DIR".into(), account.clone());
+            LaunchEnvironment::on_host(
+                &config_path,
+                Some("project"),
+                [("PATH".to_string(), "/usr/bin".to_string())],
+            )
+            .unwrap()
+            .apply_to_config(&mut config);
+            assert_eq!(config.env_vars["CLAUDE_CONFIG_DIR"], account);
+            assert!(config.env_vars["PATH"].starts_with(&*prefix.to_string_lossy()));
+            assert_eq!(config.env_vars["DISABLE_AUTOUPDATER"], "1");
+        }
+    }
+
+    /// tools-and-accounts AC-044: what gwt starts finds the kept version first,
+    /// also where the profile has a PATH of its own; letting it go restores all.
+    #[test]
+    fn a_kept_version_comes_first_on_this_computer_only() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let config = home.path().join("config.toml");
+        let prefix = crate::kept_directory("codex", "0.160.0").unwrap();
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        let base = || HashMap::from([("PATH".to_string(), "/usr/bin".to_string())]);
+        for profile_path in [None, Some("/profile/bin")] {
+            let mut settings = Settings::default();
+            if let Some(path) = profile_path {
+                settings.profiles.profiles[0]
+                    .env_vars
+                    .insert("PATH".into(), path.into());
+            }
+            settings.save(&config).unwrap();
+            let without = LaunchEnvironment::on_host(&config, None, base()).unwrap();
+            settings
+                .agent
+                .kept_versions
+                .insert("codex".into(), "0.160.0".into());
+            settings.save(&config).unwrap();
+            let (env, _) = LaunchEnvironment::on_host(&config, None, base())
+                .unwrap()
+                .into_parts();
+            let own = profile_path.unwrap_or("/usr/bin");
+            assert!(env["PATH"].starts_with(&*prefix.to_string_lossy()));
+            assert!(env["PATH"].ends_with(own), "{}", env["PATH"]);
+
+            settings.agent.kept_versions.clear();
+            settings.save(&config).unwrap();
+            assert_eq!(
+                LaunchEnvironment::on_host(&config, None, base()).unwrap(),
+                without
+            );
+            settings
+                .agent
+                .kept_versions
+                .insert("codex".into(), "0.160.0".into());
+            settings.save(&config).unwrap();
+            let (docker, _) =
+                LaunchEnvironment::from_active_profile(&config, LaunchRuntimeTarget::Docker)
+                    .unwrap()
+                    .into_parts();
+            assert_eq!(docker.get("PATH").map(String::as_str), profile_path);
+        }
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1242,6 +1431,26 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_folders_installers_use_are_added_on_windows() {
+        let home = tempfile::tempdir().expect("home");
+        let bin = home.path().join(r".local\bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let path_in = |entries: &str| {
+            let env = [
+                ("Path", entries),
+                ("USERPROFILE", home.path().to_str().unwrap()),
+            ];
+            let env = env.map(|(key, value)| (key.to_string(), value.to_string()));
+            compute_hydrated_path(env).expect("PATH")
+        };
+        let once = path_in(r"C:\Windows\System32");
+        let entries: Vec<_> = std::env::split_paths(&once).collect();
+        assert_eq!(entries, [PathBuf::from(r"C:\Windows\System32"), bin]);
+        assert_eq!(path_in(&once), once, "nothing is added twice");
+    }
+
     #[test]
     fn from_base_env_replaces_dumb_terminal_type_and_suppresses_inherited_no_color() {
         let base_env = vec![
@@ -1295,7 +1504,7 @@ mod tests {
     #[test]
     fn host_runtime_expands_minimal_gui_path_with_existing_user_bins() {
         let home = tempfile::tempdir().unwrap();
-        for relative in [".bun/bin", ".local/bin", ".cargo/bin"] {
+        for relative in [".bun/bin", ".local/bin", ".cargo/bin", ".grok/bin"] {
             std::fs::create_dir_all(home.path().join(relative)).unwrap();
         }
         let (_dir, config_path) = write_profile_config(Profile::new("default"));
@@ -1481,6 +1690,47 @@ mod tests {
         assert!(child.envs(env).status().unwrap().success());
     }
 
+    /// gwt can be started in an agent's terminal, and starts agents of its own.
+    #[test]
+    fn an_agent_does_not_get_the_account_of_the_agent_gwt_was_started_in() {
+        use gwt_core::test_support::ScopedEnvOverride;
+        let account = [MODEL_KEY_ENV]
+            .iter()
+            .chain(PARENT_ACCOUNT_ENV_KEYS)
+            .map(|key| (key.to_string(), "of-the-parent".to_string()));
+        let left = |base: HashMap<String, String>| {
+            let (env, removed) = LaunchEnvironment::from_base_env(base).into_parts();
+            let mut left: Vec<_> = env
+                .into_iter()
+                .filter(|(key, value)| {
+                    let removed = removed.contains(key);
+                    assert!(!removed, "{key} is set and removed");
+                    value == "of-the-parent"
+                })
+                .map(|(key, _)| key)
+                .collect();
+            left.sort();
+            left
+        };
+
+        let inside = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "parent");
+        assert!(left(hydrate_host_base_env(account.clone())).is_empty());
+        assert!(left(account.clone().collect()).is_empty());
+        // What this launch sets itself still arrives.
+        let (mut env, mut removed) = (HashMap::new(), Vec::new());
+        env.insert("ANTHROPIC_BASE_URL".to_string(), "http://mine".to_string());
+        LaunchEnvironment::from_base_env(account.clone()).apply_to_parts(&mut env, &mut removed);
+        assert_eq!(env["ANTHROPIC_BASE_URL"], "http://mine");
+        drop(inside);
+
+        // Outside an agent these are the person's own settings.
+        let _outside = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
+        assert_eq!(
+            left(hydrate_host_base_env(account)),
+            PARENT_ACCOUNT_ENV_KEYS
+        );
+    }
+
     #[test]
     fn launch_environment_removes_parent_launch_scope_from_the_spawn_contract() {
         let identity_keys = [
@@ -1562,7 +1812,7 @@ mod tests {
     #[test]
     fn compute_hydrated_path_adds_user_bins_when_present() {
         let home = tempfile::tempdir().unwrap();
-        for relative in [".bun/bin", ".local/bin", ".cargo/bin"] {
+        for relative in [".bun/bin", ".local/bin", ".cargo/bin", ".grok/bin"] {
             std::fs::create_dir_all(home.path().join(relative)).unwrap();
         }
         let base_env = vec![

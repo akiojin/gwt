@@ -103,7 +103,7 @@ try {
   throw error;
 }
 
-const browser = await chromium.launch({ headless: false,
+const browser = await chromium.launch({ headless: true,
   ...(process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL ? { channel: process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL } : {}) });
 const page = await browser.newPage({ colorScheme: values.theme, viewport: { width: 1440, height: 1000 } });
 await page.addInitScript((theme) => localStorage.setItem("gwt:ui:theme", theme), values.theme);
@@ -154,6 +154,7 @@ try {
   if (!hasShell || !hasDrain || (needsTerminal && !hasTerminal)) errors.push("Startup readiness deadline expired: required milestones missing");
   if (!countMatches) errors.push(`Restored count mismatch: expected ${expectedCount}, observed ${startup?.restored_window_count}`);
   if (startup?.first_frame_within_budget === false) errors.push("First frame exceeded startup budget");
+  if (startup?.developer_mode) errors.push("Developer Mode was recording: turn it off, then measure again");
   assertHookHealth(operation("hook.health", hookParams, auditEnv, root));
   const passed = startup?.first_frame_within_budget === true && hasShell && hasDrain
     && (!needsTerminal || hasTerminal) && countMatches && errors.length === 0;

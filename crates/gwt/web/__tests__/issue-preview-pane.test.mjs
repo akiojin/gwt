@@ -16,21 +16,7 @@ import { createAgentActivityModel } from "../agent-activity-model.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
-async function importSurfaceModule() {
-  const source = readFileSync(
-    resolve(here, "../knowledge-kanban-surface.js"),
-    "utf8",
-  ).replace(
-    'from "/focus-trap.js"',
-    'from "data:text/javascript,export function createFocusTrap(){return()=>{}}"',
-  ).replace(
-    'from "./launch-pending-controller.js"',
-    'from "data:text/javascript,export function createLaunchOperationId(){return%20%22preview-test%22}"',
-  );
-  return import(
-    `data:text/javascript;base64,${Buffer.from(source.replace('from "./agent-completion-notifications.js"', `from "${new URL("../agent-completion-notifications.js", import.meta.url).href}"`).replace('from "./agent-kanban-surface.js"', `from "${new URL("../agent-kanban-surface.js", import.meta.url).href}"`).replace('from "./control-explanations.js"', `from "${new URL("../control-explanations.js", import.meta.url).href}"`).replace('from "./ui-state-store.js"', `from "${new URL("../ui-state-store.js", import.meta.url).href}"`).replace('from "./ui-content.js"', `from "${new URL("../ui-content.js", import.meta.url).href}"`)).toString("base64")}`
-  );
-}
+const importSurfaceModule = () => import("../knowledge-kanban-surface.js");
 
 function knowledgeEntry(number) {
   return {
@@ -50,13 +36,6 @@ function knowledgeEntry(number) {
     queue_position: null,
     exclusion_reason: null,
   };
-}
-
-function createNode(document, tagName, className, text) {
-  const node = document.createElement(tagName);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
 }
 
 function previewWindow(id, issueNumber, overrides = {}) {
@@ -88,6 +67,7 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
   const issueWindow = { id: "win-1", preset: "issue" };
   const sent = [];
   const terminalMounts = [];
+  const screens = new Map();
   const windowized = [];
   const stateSince = new Map();
   let windows = [issueWindow, ...workspaceWindows];
@@ -103,8 +83,6 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
       sent.push(message);
       return true;
     },
-    createNode: (...args) => createNode(document, ...args),
-    createKnowledgeMarkdownBody: () => document.createElement("div"),
     windowMap: new Map([[issueWindow.id, body]]),
     workspaceWindowById: (id) => windows.find((entry) => entry.id === id) || null,
     getWorkspaceWindows: () => windows,
@@ -113,10 +91,12 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
     focusWindowLocally() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {},
+    startByHand() {},
     launchPending: {},
     createTerminalRuntime: (id, root, options) => {
       terminalMounts.push({ id, root, options });
+      if (!screens.has(id)) screens.set(id, document.createElement("div"));
+      root.appendChild(screens.get(id));
       return { id };
     },
     windowDisplayTitle: (windowData) => windowData?.title || windowData?.id,
@@ -214,12 +194,13 @@ test("AC34 census filtering preserves an existing preview host before adopting i
   const fixture = await makeFixture({ workspaceWindows: [{ id: "win-2", preset: "issue" }, agent] });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)], 3671);
-  fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-  assert.ok(!fixture.body.querySelector(".issue-preview"),
+  const openWindow = () => fixture.body.querySelector('.knowledge-detail-pane [data-action="open-window"]');
+  assert.ok(!openWindow(),
     "a proven agent still belongs to its existing Issue host");
   fixture.setWindows([agent]);
   fixture.surface.renderKnowledgeBridge("win-1");
-  assert.equal(fixture.body.querySelector(".issue-preview")?.dataset.windowId, agent.id,
+  openWindow().click();
+  assert.deepEqual(fixture.windowized, [agent.id],
     "removing its host lets this Issue window adopt the same proven agent");
 });
 
@@ -231,17 +212,11 @@ test("Issue #5321: selection opens preview, close restores full width and select
   assert.equal(root.dataset.previewHidden, "true");
   fixture.body.querySelector('[data-issue-number="3671"] .knowledge-row-select').click();
   assert.equal(root.dataset.previewHidden, "false");
-  assert.ok(!fixture.body.querySelector(".issue-preview"));
-  fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-  assert.equal(fixture.body.querySelectorAll(".issue-preview").length, 1);
-  fixture.body.querySelector('[data-action="toggle-issue-preview"]').click();
-  assert.ok(!fixture.body.querySelector(".issue-preview"));
+  fixture.body.querySelector('[data-action="close-issue-preview"]').click();
   fixture.surface.renderKnowledgeBridge("win-1");
   assert.equal(fixture.body.querySelector(".issue-bridge-root").dataset.previewHidden, "true");
   fixture.body.querySelector('[data-issue-number="3671"] .knowledge-row-select').click();
-  assert.equal(fixture.body.querySelectorAll(".issue-preview").length, 1);
-  fixture.body.querySelector('[data-issue-detail-view="issue"]').click();
-  assert.ok(!fixture.body.querySelector(".issue-preview"));
+  assert.equal(root.dataset.previewHidden, "false");
 });
 
 test("Issue #5396: list reloads and identical details retain the preview DOM", async (t) => {
@@ -283,7 +258,8 @@ test("Issue #5396: list reloads and identical details retain the preview DOM", a
   fixture.surface.applyKnowledgeReceiveEvent({ ...completion,
     detail: { ...completion.detail, sections: [{ title: "Description", body: "Changed body" }] },
   });
-  assert.ok(pane.querySelector(".knowledge-section") !== section, "changed content still renders");
+  assert.match(pane.querySelector(".knowledge-section-body").textContent, /Changed body/, "changed content still renders");
+  assert.equal(section.open, false, "and it stays folded, as the person left it");
   const error = { kind: "knowledge_error", id: request.id, knowledge_kind: "issue",
     request_id: request.request_id, message: "Detail unavailable" };
   fixture.surface.applyKnowledgeReceiveEvent(error);
@@ -294,88 +270,32 @@ test("Issue #5396: list reloads and identical details retain the preview DOM", a
     "retained panes must not append duplicate detail error notices");
 });
 
-// FR-007 / FR-008.
-test("selecting an Issue mirrors its agent read-only in the right pane", async (t) => {
+// issue-window-sole-work-surface FR-068: the terminal has one place.
+test("the page of an Issue holds no terminal of its own", async (t) => {
   const fixture = await makeFixture({ workspaceWindows: [previewWindow("agent-1", 3671)] });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)], 3671);
-
-  fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-  const preview = fixture.body.querySelector(".issue-preview");
-  assert.ok(preview, "the selected Issue's agent is mirrored in the detail pane");
-  assert.equal(preview.dataset.windowId, "agent-1");
-  assert.equal(preview.querySelector(".issue-preview-title").textContent, "Agent agent-1");
-  assert.equal(preview.querySelector(".issue-preview-meta").textContent, "codex");
-
-  assert.equal(fixture.terminalMounts.length, 1);
-  assert.equal(fixture.terminalMounts[0].id, "agent-1");
-  assert.deepEqual(
-    fixture.terminalMounts[0].options,
-    { readOnly: true },
-    "FR-008: the mirror mounts read-only so no input path is attached",
-  );
-  assert.equal(
-    fixture.terminalMounts[0].root,
-    preview.querySelector(".issue-preview-terminal .terminal-root"),
-  );
-});
-
-// FR-009.
-test("only one agent terminal is mirrored at a time", async (t) => {
-  const fixture = await makeFixture({
-    workspaceWindows: [
-      previewWindow("agent-1", 3671),
-      previewWindow("agent-2", 3672),
-      previewWindow("agent-3", 3673),
-    ],
-  });
-  t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  applyEntries(
-    fixture.surface,
-    fixture.load,
-    [knowledgeEntry(3671), knowledgeEntry(3672), knowledgeEntry(3673)],
-    3671,
-  );
-
-  fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-  assert.equal(fixture.body.querySelectorAll(".issue-preview").length, 1);
-  assert.equal(fixture.body.querySelector(".issue-preview").dataset.windowId, "agent-1");
-
-  fixture.body.querySelector('[data-issue-number="3672"]').click();
-
-  assert.equal(
-    fixture.body.querySelectorAll(".issue-preview").length,
-    1,
-    "switching selection replaces the mirror instead of stacking terminals",
-  );
-  assert.equal(fixture.body.querySelector(".issue-preview").dataset.windowId, "agent-2");
-  assert.deepEqual(
-    fixture.terminalMounts.map((mount) => mount.id),
-    ["agent-1", "agent-2"],
-  );
+  const detail = fixture.body.querySelector(".knowledge-detail-pane");
+  assert.equal(detail.querySelectorAll(".terminal-root").length, 0);
+  assert.equal(fixture.terminalMounts.length, 0);
+  assert.doesNotMatch(detail.querySelector(".issue-detail-tabs").textContent, /Output/);
 });
 
 // FR-010.
-test("Windowize hands the mirrored agent back to the canvas", async (t) => {
+test("Open window hands the agent over, and then shows where it is", async (t) => {
   const fixture = await makeFixture({ workspaceWindows: [previewWindow("agent-1", 3671)] });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)], 3671);
-
-  fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-  const windowize = fixture.body.querySelector('.issue-preview [data-action="windowize-issue-preview"]');
-  assert.ok(windowize, "the mirror offers a Windowize control");
-  windowize.click();
-
+  const openWindow = () => fixture.body.querySelector('.knowledge-detail-pane [data-action="open-window"]');
+  openWindow().click();
   assert.deepEqual(fixture.windowized, ["agent-1"]);
   // The Canvas response can arrive before Work projection reports its agent.
   fixture.setWindows([previewWindow("agent-1", 3671, {
     placement: { kind: "canvas" }, linked_issue_number: 3671,
   })]);
   fixture.surface.renderKnowledgeBridge("win-1");
-  const detail = fixture.body.querySelector(".knowledge-detail-pane");
-  assert.match(detail.querySelector(".issue-preview-empty")?.textContent || "", /Shown in Works/);
-  assert.ok(detail.querySelector('[data-action="focus-surface-window"]'));
-  assert.equal(detail.querySelectorAll(".terminal-root").length, 0);
+  openWindow().click();
+  assert.deepEqual(fixture.windowized, ["agent-1"], "it is shown where it is, not opened again");
 });
 
 // FR-011.
@@ -390,11 +310,9 @@ test("an errored or waiting agent is badged, never auto-opened on the canvas", a
     t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
     applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)], 3671);
 
-    fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-    const badge = fixture.body.querySelector(".issue-preview .knowledge-monitor-chip");
+    const badge = fixture.body.querySelector(".knowledge-detail-pane .issue-detail-status .knowledge-row-badge");
     assert.equal(badge.textContent, label);
     assert.equal(badge.dataset.tone, tone);
-    assert.equal(badge.dataset.status, status);
     assert.deepEqual(
       fixture.windowized,
       [],
@@ -407,23 +325,18 @@ test("an errored or waiting agent is badged, never auto-opened on the canvas", a
   }
 });
 
-test("no preview pane is rendered when the Issue has no auto-launched agent", async (t) => {
-  const fixture = await makeFixture();
-  t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)], 3671);
-
-  assert.ok(!fixture.body.querySelector(".issue-preview"));
-  assert.equal(fixture.terminalMounts.length, 0);
-});
-
 // FR-008 wiring contract: the shared terminal runtime must honour readOnly on every
 // input path, and app.js must pass it through from the Issue surface.
 test("app.js wires the read-only mirror and the Windowize handoff", () => {
   assert.match(
     appSource,
-    /createTerminalRuntime:\s*\(id,\s*terminalRoot,\s*options\)\s*=>\s*\n?\s*createTerminalRuntime\(id,\s*terminalRoot,\s*\{ \.\.\.options, readOnly: Boolean\(worksHost\) \|\| options\?\.readOnly \}\)/,
+    /createTerminalRuntime:\s*hostTerminal,/,
     "the Issue surface receives the shared terminal runtime factory",
   );
+  const host = extractFunctionBody(appSource, "hostTerminal");
+  assert.match(host, /terminalHosts\.set\(id, \{ root, options \}\)[\s\S]*: createTerminalRuntime\(id, root, options\)/,
+    "the preview passes readOnly on, and keeps its place while the agent's own screen shows the terminal");
+  assert.match(extractFunctionBody(appSource, "returnTerminal"), /hosted \? host\.options : \{\}/, "a returned terminal is read-only in the preview again");
   assert.match(
     appSource,
     /windowizeIssuePreviewWindow:\s*\(id\)\s*=>\s*\{[\s\S]*undockAgentWindowMessage\(/,
@@ -488,102 +401,6 @@ function extractFunctionBody(source, name) {
   assert.fail(`expected function ${name} body`);
 }
 
-// Issue #3884 AC-6 (PM ruling 2026-09-02): every launched Issue row carries a
-// read-only status row — agent name, state, last activity line, elapsed time —
-// whether or not the row is selected. It mounts no terminal; the interactive
-// terminal is SPEC #3885's concern.
-test("Issue #3884: every launched Issue row shows a read-only agent status row without selection", async (t) => {
-  const fixture = await makeFixture({
-    workspaceWindows: [
-      previewWindow("agent-1", 3671, { dynamic_title_detail: "Running cargo test" }),
-      previewWindow("agent-2", 3672, { status: "waiting" }),
-    ],
-  });
-  t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  fixture.stateSince.set("agent-1", Date.now() - 7 * 60 * 1000);
-  applyEntries(
-    fixture.surface,
-    fixture.load,
-    [knowledgeEntry(3671), knowledgeEntry(3672), knowledgeEntry(3673)],
-    null,
-  );
-
-  const rows = [...fixture.body.querySelectorAll(".issue-agent-status")];
-  assert.deepEqual(
-    rows.map((row) => row.dataset.windowId),
-    ["agent-1", "agent-2"],
-    "one status row per running agent, none for the Issue without an agent",
-  );
-  for (const row of rows) {
-    const issueRow = row.closest(".knowledge-row");
-    assert.ok(issueRow, "the status row lives inside its Issue row");
-    assert.equal(issueRow.dataset.issueNumber, row.dataset.agentIssue);
-    assert.equal(row.dataset.issueNumber, undefined, "the status row never aliases the row's id");
-    assert.equal(row.closest(".knowledge-row-select"), null, "outside the select button");
-    assert.equal(row.querySelector(".terminal-root"), null, "a status row mounts no terminal");
-  }
-  assert.equal(fixture.terminalMounts.length, 0, "no terminal is mounted while nothing is selected");
-
-  const first = rows[0];
-  assert.equal(first.querySelector(".issue-agent-status-title").textContent, "Agent agent-1");
-  assert.equal(first.querySelector(".issue-agent-status-meta").textContent, "Read-only · codex");
-  // SPEC #3885 AC-5: the agent state is the Issue row's single primary badge;
-  // the status row itself carries no second badge.
-  assert.equal(first.querySelector(".knowledge-monitor-chip"), null);
-  const badge = first.closest(".knowledge-row").querySelector(".knowledge-row-badge");
-  assert.equal(badge.textContent, "Running");
-  assert.equal(badge.dataset.tone, "active");
-  assert.equal(first.querySelector(".issue-card-output-text").textContent, "Waiting for output");
-  assert.equal(first.querySelector(".issue-agent-status-elapsed").textContent, "7m");
-
-  const second = rows[1];
-  assert.equal(
-    second.closest(".knowledge-row").querySelector(".knowledge-row-badge").textContent,
-    "Needs input",
-  );
-  assert.equal(
-    second.querySelector(".issue-card-output-text").textContent,
-    "Waiting for output",
-    "no output is invented when the backend has none",
-  );
-  assert.equal(
-    second.querySelector(".issue-agent-status-elapsed").textContent,
-    "",
-    "elapsed is blank until a state change has been observed",
-  );
-  assert.doesNotMatch(first.textContent, /preview/i, "UI copy never says preview");
-
-  const windowize = first.querySelector('[data-action="windowize-issue-preview"]');
-  assert.ok(windowize, "the status row offers Windowize as its hand-off");
-  windowize.click();
-  assert.deepEqual(fixture.windowized, ["agent-1"]);
-});
-
-test("Issue #3884: clicking the status row is not a selection gesture, selecting keeps it", async (t) => {
-  const fixture = await makeFixture({ workspaceWindows: [previewWindow("agent-1", 3671)] });
-  t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)], null);
-
-  fixture.body
-    .querySelector(".issue-card-output-text")
-    .dispatchEvent(new fixture.window.Event("click", { bubbles: true }));
-  assert.equal(
-    fixture.sent.some((message) => message.kind === "select_knowledge_bridge_entry"),
-    false,
-  );
-
-  fixture.body.querySelector('[data-issue-number="3671"] .knowledge-row-select').click();
-  assert.equal(
-    fixture.sent.filter((message) => message.kind === "select_knowledge_bridge_entry").length,
-    1,
-  );
-  assert.equal(fixture.body.querySelectorAll(".issue-agent-status").length, 1);
-  fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-  // FR-007 still holds: the selected Issue's agent is mirrored read-only.
-  assert.equal(fixture.body.querySelectorAll(".issue-preview").length, 1);
-  assert.deepEqual(fixture.terminalMounts[0].options, { readOnly: true });
-});
-
 test("Issue #3884: formatAgentElapsed renders compact durations", async () => {
   const { formatAgentElapsed } = await importSurfaceModule();
   assert.equal(formatAgentElapsed(null), "");
@@ -594,24 +411,17 @@ test("Issue #3884: formatAgentElapsed renders compact durations", async () => {
   assert.equal(formatAgentElapsed(26 * 60 * 60 * 1000), "1d 2h");
 });
 
-test("queue output explains queued and completed issues without agents", async (t) => {
-  const fixture = await makeFixture();
-  t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  const state = fixture.surface.ensureKnowledgeBridgeState("win-1", "issue");
-  for (const [extra, reason] of [
-    [{ queue_position: 1, monitor_state: null }, "Waiting in queue. No agent has started."],
-    [{ state: "closed", monitor_state: "released" }, "This issue is completed. No agent is running."],
-  ]) {
-    state.entries = [{ ...knowledgeEntry(3671), ...extra }];
-    state.selectedNumber = 3671;
-    state.issueDetailView = "output";
-    fixture.surface.requestKnowledgeDetail("win-1", "issue", 3671);
-    assert.equal(fixture.body.querySelector(".issue-preview-empty")?.textContent, reason);
-  }
+test("the Issue of a task takes the place of the list, and stands beside the terminals side by side while it is open", () => {
+  const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
+  assert.match(css, /\.issue-bridge-root\[data-preview-hidden="true"\] \.knowledge-detail-pane\s*\{\s*display: none/);
+  assert.match(css, /\[data-preview-hidden="false"\]\[data-view-mode="list"\] \.knowledge-list-pane\s*\{\s*visibility: hidden/, "the list keeps its scroll");
+  assert.match(css, /\[data-view-mode="split"\]\[data-preview-hidden="false"\] \.issue-list-shell\s*\{\s*grid-template-columns: minmax\(0, 1fr\) minmax\(320px, 34%\)/);
 });
 
-test("queue columns keep 262px minimum and hidden preview gives board full width", () => {
-  const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
-  assert.match(css, /\.issue-queue-board\s*\{[^}]*minmax\(262px,/);
-  assert.match(css, /\[data-preview-hidden="true"\] \.issue-list-shell\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
+test("a first load that takes long says so in the list", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { body, surface } = await makeFixture();
+  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
+  t.mock.timers.tick(5_000);
+  assert.match(body.querySelector('.tasks-screen > .task-note[role="status"]').textContent, /taking longer than usual/);
 });

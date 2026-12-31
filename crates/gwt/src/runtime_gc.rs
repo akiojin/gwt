@@ -14,29 +14,30 @@ pub struct RuntimeNamespaceGcTask {
 
 impl RuntimeNamespaceGcTask {
     pub fn start(sessions_dir: PathBuf) -> io::Result<Self> {
-        Self::start_with(
-            gwt_agent::runtime_gc::RUNTIME_NAMESPACE_GC_INTERVAL,
-            move || {
-                match gwt_agent::runtime_gc::collect_stale_runtime_namespaces(
-                    &sessions_dir,
-                    SystemTime::now(),
-                    gwt_agent::runtime_gc::RUNTIME_NAMESPACE_MIN_AGE,
-                    crate::process::host_process_liveness,
-                ) {
-                    Ok(report) => tracing::info!(target: "gwt::runtime_gc",
+        use gwt_agent::runtime_gc::RUNTIME_NAMESPACE_GC_INTERVAL as INTERVAL;
+        Self::start_with(INTERVAL, move || {
+            match gwt_agent::runtime_gc::collect_stale_runtime_namespaces_in_turn(
+                &sessions_dir,
+                SystemTime::now(),
+                gwt_agent::runtime_gc::RUNTIME_NAMESPACE_MIN_AGE,
+                // Below the interval, so that the next one to wake up looks.
+                INTERVAL - INTERVAL / 6,
+                crate::process::host_process_liveness,
+            ) {
+                Ok(None) => {}
+                Ok(Some(report)) => tracing::info!(target: "gwt::runtime_gc",
                         reclaimed = report.reclaimed, retained = report.retained,
                         reasons = ?report.reasons, "runtime namespace GC"),
-                    Err(error) => {
-                        // A sibling GUI/daemon may already be collecting this root.
-                        if gc_lock_is_contended(&error) {
-                            tracing::debug!("runtime namespace GC already running");
-                        } else {
-                            tracing::warn!(%error, "runtime namespace GC retained uninspectable state");
-                        }
+                Err(error) => {
+                    // A sibling GUI/daemon may already be collecting this root.
+                    if gc_lock_is_contended(&error) {
+                        tracing::debug!("runtime namespace GC already running");
+                    } else {
+                        tracing::warn!(%error, "runtime namespace GC retained uninspectable state");
                     }
                 }
-            },
-        )
+            }
+        })
     }
 
     fn start_with(

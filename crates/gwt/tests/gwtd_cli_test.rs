@@ -146,9 +146,9 @@ fn auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks() {
     let repo = tempfile::tempdir().unwrap();
     let _home = ScopedGwtHome::set(home.path());
     init_gwt_origin_repo(repo.path());
-    gwt::issue_monitor::save_issue_monitor_prefs(
-        &gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(repo.path()),
-        &gwt::issue_monitor::IssueMonitorPrefs {
+    gwt::scheduler::save_scheduler_prefs(
+        &gwt::scheduler::scheduler_prefs_path_for_repo_path(repo.path()),
+        &gwt::scheduler::SchedulerPrefs {
             autonomous_mode: true,
             ..Default::default()
         },
@@ -320,9 +320,9 @@ fn auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks() {
     }
     // The actual worker is alive while intake has returned. Revoke policy
     // before releasing admission: no HTTP request or consent fallback follows.
-    gwt::issue_monitor::save_issue_monitor_prefs(
-        &gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(repo.path()),
-        &gwt::issue_monitor::IssueMonitorPrefs::default(),
+    gwt::scheduler::save_scheduler_prefs(
+        &gwt::scheduler::scheduler_prefs_path_for_repo_path(repo.path()),
+        &gwt::scheduler::SchedulerPrefs::default(),
     )
     .unwrap();
     drop(upstream_lock);
@@ -345,9 +345,9 @@ fn auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
-    gwt::issue_monitor::save_issue_monitor_prefs(
-        &gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(repo.path()),
-        &gwt::issue_monitor::IssueMonitorPrefs {
+    gwt::scheduler::save_scheduler_prefs(
+        &gwt::scheduler::scheduler_prefs_path_for_repo_path(repo.path()),
+        &gwt::scheduler::SchedulerPrefs {
             autonomous_mode: true,
             ..Default::default()
         },
@@ -547,7 +547,7 @@ fn auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks() {
     assert!(fresh);
     assert!(known_auto.owned.is_none());
     fs::write(
-        gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(repo.path()),
+        gwt::scheduler::scheduler_prefs_path_for_repo_path(repo.path()),
         "{unreadable native prefs",
     )
     .unwrap();
@@ -1559,6 +1559,21 @@ fn gwtd_internal_docker_marker_refuses_an_explicit_codex_config() {
     );
 }
 
+/// gwt-cli AC-052.
+#[test]
+fn gwtd_hook_without_a_name_lists_the_names() {
+    let output = isolated_gwtd_command()
+        .arg("hook")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run gwtd hook");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for name in ["event <Event>", "provider-event <provider> <Event>"] {
+        assert!(stderr.contains(name), "missing {name}: {stderr}");
+    }
+}
+
 #[test]
 fn gwtd_managed_hook_event_remains_argv_transport_exception() {
     let (home, worktree, session_id) = prepared_hook_session();
@@ -1585,38 +1600,99 @@ fn gwtd_managed_hook_event_remains_argv_transport_exception() {
     );
 }
 
+/// Issue #8141: the agent window can exit before its hook does, which closes
+/// the read end of the hook's stderr. The fail-open live-event diagnostic must
+/// then be dropped instead of panicking the hook.
+#[test]
+fn gwtd_hook_fail_open_diagnostic_survives_a_closed_stderr() {
+    let (home, worktree, session_id) = prepared_hook_session();
+    let run = |close_stderr: bool| {
+        let mut child = isolated_gwtd_command()
+            .current_dir(worktree.path())
+            .args(["hook", "event", "PostToolUse"])
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("GWT_SESSION_ID", &session_id)
+            .env("GWT_HOOK_FORWARD_URL", "unsupported://local")
+            .env("GWT_HOOK_FORWARD_TOKEN", "test-token")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run gwtd hook event");
+        // The hook reads stdin to EOF before it emits anything, so closing the
+        // reader first makes every later stderr write fail deterministically.
+        if close_stderr {
+            drop(child.stderr.take().expect("stderr"));
+        }
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(br#"{"session_id":"provider-session","tool_name":"Bash"}"#)
+            .expect("write hook payload");
+        child.wait_with_output().expect("wait gwtd hook event")
+    };
+
+    let open = run(false);
+    let diagnostic = String::from_utf8_lossy(&open.stderr);
+    assert!(
+        diagnostic.contains("forward/live-forward failed (fail-open)"),
+        "the payload must reach the fail-open diagnostic, got: {diagnostic}"
+    );
+    assert_eq!(open.status.code(), Some(0));
+
+    let closed = run(true);
+    assert_eq!(
+        closed.status.code(),
+        Some(0),
+        "a closed stderr must not fail the hook: {:?}",
+        closed.status
+    );
+}
+
 #[test]
 fn gwtd_provider_hook_event_remains_argv_transport_exception() {
     let (home, worktree, session_id) = prepared_hook_session();
-    let mut child = isolated_gwtd_command()
-        .current_dir(worktree.path())
-        .args(["hook", "provider-event", "opencode", "session.created"])
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
-        .env("GWT_SESSION_ID", &session_id)
-        .env_remove("GWT_SESSION_RUNTIME_PATH")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("run gwtd provider hook event");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(br#"{"sessionId":"provider-session"}"#)
-        .expect("write provider event payload");
-    let output = child.wait_with_output().expect("wait provider hook event");
+    let hook = |event: &str, payload: &[u8]| {
+        let mut child = isolated_gwtd_command()
+            .current_dir(worktree.path())
+            .args(["hook", "provider-event", "opencode", event])
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("GWT_SESSION_ID", &session_id)
+            .env_remove("GWT_SESSION_RUNTIME_PATH")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run gwtd provider hook event");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload)
+            .expect("write provider event payload");
+        let output = child.wait_with_output().expect("wait provider hook event");
+        assert!(
+            output.status.success(),
+            "provider hook transport should exit 0, stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
 
-    assert!(
-        output.status.success(),
-        "provider hook transport should exit 0, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    // OpenCode takes no context when a session starts, so it comes with the
+    // first prompt.
+    let started = hook("session.created", br#"{"sessionId":"provider-session"}"#);
+    assert_eq!(started, "");
+    let prompted = hook(
+        "chat.message",
+        br#"{"sessionId":"provider-session","prompt":"Hello"}"#,
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("hookSpecificOutput"),
-        "provider SessionStart should keep the hook stdout contract, got: {}",
-        String::from_utf8_lossy(&output.stdout)
+        prompted.contains("hookSpecificOutput"),
+        "the first prompt should keep the hook stdout contract, got: {prompted}"
     );
 }
 
@@ -1980,7 +2056,7 @@ fn run_store_landing_envelope(
 }
 
 #[test]
-fn issue_monitor_status_names_the_project_store_it_resolved() {
+fn scheduler_status_names_the_project_store_it_resolved() {
     let fixture = store_landing_fixture();
     let expected = compute_repo_hash(STORE_LANDING_ORIGIN);
 
@@ -2019,7 +2095,7 @@ fn issue_monitor_status_names_the_project_store_it_resolved() {
 }
 
 #[test]
-fn issue_monitor_status_reports_the_same_store_from_a_linked_worktree() {
+fn scheduler_status_reports_the_same_store_from_a_linked_worktree() {
     let fixture = store_landing_fixture();
     let expected = compute_repo_hash(STORE_LANDING_ORIGIN);
 
@@ -2050,7 +2126,7 @@ fn issue_monitor_status_reports_the_same_store_from_a_linked_worktree() {
 }
 
 #[test]
-fn issue_monitor_write_reports_an_isolated_path_fallback_landing() {
+fn scheduler_write_reports_an_isolated_path_fallback_landing() {
     let home = tempfile::tempdir().expect("home tempdir");
     let unresolvable = tempfile::tempdir().expect("project tempdir");
     let expected = compute_path_hash(unresolvable.path());
@@ -2063,7 +2139,7 @@ fn issue_monitor_write_reports_an_isolated_path_fallback_landing() {
             "operation": "issue.monitor.config.set",
             "params": {
                 "project_root": unresolvable.path().to_str().expect("project path utf8"),
-                "max_active": 7,
+                "auto_close_merged_issues": true,
             },
         }),
     );
@@ -2090,7 +2166,7 @@ fn issue_monitor_write_reports_an_isolated_path_fallback_landing() {
 }
 
 #[test]
-fn issue_monitor_status_lists_the_candidates_of_an_ambiguous_layout_root() {
+fn scheduler_status_lists_the_candidates_of_an_ambiguous_layout_root() {
     let fixture = store_landing_fixture();
     let second = fixture.layout_root.join("aa-other.git");
     store_landing_git(
@@ -2143,4 +2219,84 @@ fn issue_monitor_status_lists_the_candidates_of_an_ambiguous_layout_root() {
         "an ambiguous layout root must say which origins it refused to choose between; \
          response: {response}"
     );
+}
+
+/// Each tool call of each agent starts a gwtd. With GTK linked, about seventy
+/// libraries were loaded first, which was most of the time it took.
+#[cfg(target_os = "linux")]
+#[test]
+fn gwtd_starts_without_the_desktop_libraries() {
+    // glibc's loader prints what it would load, and does not run the program.
+    let output = hidden_command(env!("CARGO_BIN_EXE_gwtd"))
+        .env("LD_TRACE_LOADED_OBJECTS", "1")
+        .output()
+        .expect("list the libraries of gwtd");
+    let loaded = String::from_utf8_lossy(&output.stdout);
+
+    assert!(loaded.contains("libc.so"), "{loaded}");
+    for desktop in ["libgtk", "libgdk", "libgio", "libgobject", "libglib"] {
+        assert!(!loaded.contains(desktop), "{desktop} is loaded:\n{loaded}");
+    }
+}
+
+/// The checks before a tool call need the worktree root. At the root itself
+/// Git can only repeat the directory, and it was started for each command of
+/// each agent (Issue #8631).
+#[cfg(unix)]
+#[test]
+fn tool_call_checks_ask_git_for_the_root_only_below_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = tempfile::tempdir().expect("fixture");
+    let bin = fixture.path().join("bin");
+    let worktree = fixture.path().join("worktree");
+    let below = worktree.join("src");
+    let calls = fixture.path().join("calls");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&below).unwrap();
+    fs::write(worktree.join(".git"), "gitdir: /elsewhere\n").unwrap();
+    let git = bin.join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\necho '{}'\n",
+            calls.display(),
+            worktree.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    // What the hook answers, and whether it started Git to get there.
+    let check = |cwd: &Path, tool_command: &str| {
+        let _ = fs::remove_file(&calls);
+        let mut child = isolated_gwtd_command()
+            .args(["hook", "event", "PreToolUse"])
+            .current_dir(cwd)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the hook");
+        let input = serde_json::json!({
+            "session_id": "x",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": tool_command },
+        });
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().expect("hook result");
+        let refused = String::from_utf8_lossy(&output.stdout).contains("deny");
+        (refused, calls.exists())
+    };
+
+    assert_eq!(check(&worktree, "ls src"), (false, false));
+    // `cd ..` leaves the worktree from its root, and stays inside from below.
+    assert!(check(&worktree, "cd .. && ls").0);
+    assert_eq!(check(&below, "cd .. && ls"), (false, true));
 }

@@ -88,17 +88,13 @@ fn app_runtime_surface_owner_start_work_shell_is_agents_and_temporary() {
     runtime
         .spawn_wizard_shell_window("tab-1", config)
         .expect("Shell window");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // The fixture Shell preparation must finish.
     while !recorded_events.lock().expect("events").iter().any(|event| {
         matches!(
             recorded_project_payload(event),
             UserEvent::RemoteOwnerLaunchComplete(_)
         )
     }) {
-        assert!(
-            Instant::now() < deadline,
-            "fixture Shell preparation must finish"
-        );
         thread::sleep(Duration::from_millis(100));
     }
     let tab = runtime.tab("tab-1").expect("tab");
@@ -615,6 +611,124 @@ fn browser_terminal_input_ignores_unrelated_acks_and_discards_a_failed_tail() {
     );
 }
 
+/// A text that gwt sent met a question on the screen. The person's key that
+/// waited behind it answers that question, and is written.
+#[test]
+fn a_text_refused_at_a_question_leaves_the_keys_of_the_person() {
+    for (reason, kept) in [
+        (gwt::project_runtime::events::QUESTION_ON_SCREEN, true),
+        ("uncertain input", false),
+    ] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+        runtime.pane_send_input_to_window_events("first".into(), &id, "from Home", None);
+        runtime.terminal_input_events(&id, "\r");
+        runtime.pane_send_input_to_window_events("second".into(), &id, "from Home too", None);
+        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+            panic!("queued fixture")
+        };
+        // The question stands on the screen before the owner takes the text.
+        tasks.lock().unwrap().clear();
+        let before = probe.pty.ordinary_input_revision().unwrap();
+        let (connection_id, token) = runtime.runtimes[&id].input_in_flight.unwrap();
+        let events =
+            runtime.handle_remote_runtime_command_complete(RemoteRuntimeCommandCompletion {
+                context: runtime.test_context(),
+                connection_id,
+                identity: runtime.runtimes[&id].owner_identity.clone(),
+                id: id.clone(),
+                incarnation: runtime.runtimes[&id].incarnation,
+                kind: RemoteRuntimeCommandKind::Input {
+                    reply_client: Some("first".into()),
+                    request_id: None,
+                },
+                approval_resolution_started: false,
+                input_command_id: Some(token),
+                attachment_outcome: None,
+                result: Err(reason.into()),
+            });
+        let refused = |events: &[OutboundEvent]| {
+            events
+                .iter()
+                .filter(|event| {
+                    matches!(&event.event, BackendEvent::PaneSendResult { ok: false, .. })
+                })
+                .count()
+        };
+        assert_eq!(refused(&events), 2, "{reason}: both texts are told");
+        let lost = events
+            .iter()
+            .any(|event| matches!(&event.event, BackendEvent::WindowCommandError { .. }));
+        assert_eq!(lost, !kept, "{reason}");
+        drain_browser_owner_input(&mut runtime);
+        assert_eq!(
+            probe.pty.ordinary_input_revision(),
+            Some(before + u64::from(kept)),
+            "{reason}"
+        );
+        assert!(runtime.runtimes[&id].input_in_flight.is_none());
+        assert!(runtime.runtimes[&id].pending_input_commands.is_empty());
+    }
+}
+
+/// gwt types a notice for the PM, and holds the pane for about a second. What
+/// the person sends then comes right after it.
+#[test]
+fn words_sent_while_gwt_types_wait_for_it() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let notice = probe.pty.reserve_input_transaction().unwrap();
+    let typing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        drop(notice);
+    });
+    runtime.pane_send_input_to_window_events("home".into(), &id, "How is it going?\r", None);
+    let events = drain_browser_owner_input(&mut runtime);
+    typing.join().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(&event.event, BackendEvent::PaneSendResult { ok: true, .. })),
+        "{events:?}"
+    );
+}
+
+/// Words that wait do not go into a question that opens meanwhile, and neither
+/// does a key that was pressed before anyone saw it.
+#[test]
+fn words_that_wait_do_not_answer_a_question() {
+    const QUESTION: &str = "\x1b[2J\x1b[HDo you want to proceed?\r\n\u{276f} 1. Yes\r\n  2. Yes, and don't ask again\r\n  3. No\r\n\r\nEnter to confirm \u{b7} Esc to cancel";
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let notice = probe.pty.reserve_input_transaction().unwrap();
+    let pane = probe.pane.clone();
+    let typing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        pane.lock().unwrap().process_bytes(QUESTION.as_bytes());
+        std::thread::sleep(Duration::from_millis(200));
+        drop(notice);
+    });
+    let before = probe.pty.ordinary_input_revision();
+    runtime.pane_send_input_to_window_events("home".into(), &id, "How is it going?\r", None);
+    runtime.terminal_input_events(&id, "\r");
+    let events = drain_browser_owner_input(&mut runtime);
+    typing.join().unwrap();
+    assert!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::PaneSendResult { ok: false, error: Some(error), .. }
+                if error.contains("began to ask a question"))),
+        "{events:?}"
+    );
+    assert_eq!(
+        probe.pty.ordinary_input_revision(),
+        before,
+        "nothing written"
+    );
+}
+
 #[test]
 fn browser_terminal_input_discards_the_tail_when_next_worker_cannot_start() {
     let temp = tempdir().unwrap();
@@ -691,6 +805,7 @@ fn browser_terminal_input_discards_unwritten_tail_on_owner_connection_loss() {
         2,
         None,
         gwt::protocol::ProjectOwnerHealthView {
+            record_repair: None,
             recovery_id: None,
             project_key: context.project_key.to_string(),
             state: gwt::protocol::ProjectOwnerHealthState::Degraded,
@@ -763,7 +878,7 @@ fn browser_pane_close_reports_pending_send_outcomes_once() {
     for client in ["first", "second"] {
         runtime.pane_send_input_to_window_events(client.into(), &id, client, None);
     }
-    runtime.queue_window_close_finalizer(&id, None, None, false, None, None);
+    runtime.queue_window_close_finalizer(&id, None, None, false, None, None, Default::default());
     let AppEventProxy::Stub(events) = &runtime.proxy else {
         panic!("event sink");
     };
@@ -830,6 +945,112 @@ fn browser_pane_send_correlates_success_refusal_and_uncertain_input() {
         serde_json::to_value(&discarded[1].event).unwrap()["request_id"],
         20
     );
+}
+
+/// Its terminal stays open at "Please run /login", so putting the task back
+/// starts no new one: without a word nothing went on after the sign-in.
+#[test]
+fn a_task_put_back_after_a_sign_in_tells_its_open_agent_to_go_on() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    assert!(runtime.tabs[0]
+        .workspace
+        .set_linked_issue_number("agent", Some(42)));
+    // The fixture's agent is the Project Manager; here it works on a task.
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.pm_sessions.clear();
+    state.saved_pm_session = None;
+    let told = |runtime: &mut AppRuntime, issues: [u64; 2]| {
+        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+            panic!("queued fixture workers");
+        };
+        let tasks = Arc::clone(tasks);
+        let before = tasks.lock().unwrap().len();
+        assert!(runtime
+            .go_on_after_sign_in_events(&context, &issues.into())
+            .is_empty());
+        let after = tasks.lock().unwrap().len();
+        after - before
+    };
+    runtime.window_details.insert(
+        id.clone(),
+        "claude usage limit reached — reset time unknown".into(),
+    );
+    assert_eq!(told(&mut runtime, [42, 43]), 0, "a limit ends by itself");
+    runtime.window_details.insert(
+        id,
+        gwt::scheduler::provider_reauthentication_required_message("claude"),
+    );
+    assert_eq!(told(&mut runtime, [7, 8]), 0, "other tasks");
+    assert_eq!(told(&mut runtime, [42, 43]), 1);
+    let failures = drain_browser_owner_input(&mut runtime);
+    assert!(failures.is_empty(), "the agent took it: {failures:?}");
+    // The Project Manager was signed out as well, and no round reaches it.
+    let session = probe.session.as_ref().unwrap().id.clone();
+    let root = context.project_root.clone();
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.pm_sessions.insert(root, session);
+    assert_eq!(told(&mut runtime, [7, 8]), 1, "once for all of them");
+}
+
+/// FR-180: whoever ends the wait, the open agent hears it once.
+#[test]
+fn an_open_agent_goes_on_once_its_task_no_longer_waits_for_the_sign_in() {
+    use gwt::MonitorInboxState::{Launched, NeedsHuman, Queued};
+    let reason = gwt::scheduler::provider_reauthentication_required_message("claude");
+    let parked = || (NeedsHuman, reason.clone());
+    let free = |state| (state, String::new());
+    // What each list says of the task, and how often its agent is told.
+    let lists = [
+        vec![
+            (free(Launched), 0),
+            (parked(), 0),
+            (parked(), 0),
+            (free(Queued), 1),
+            (free(Launched), 0),
+        ],
+        // Put back before a restarted gwt saw it wait.
+        vec![(free(Queued), 1), (free(Launched), 0)],
+        // A person stopped it meanwhile, and put it back later.
+        vec![
+            (free(Launched), 0),
+            (parked(), 0),
+            ((NeedsHuman, "stopped".into()), 0),
+            (free(Queued), 0),
+        ],
+    ];
+    for (case, list) in lists.into_iter().enumerate() {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+        let context = runtime.test_context();
+        assert!(runtime.tabs[0]
+            .workspace
+            .set_linked_issue_number("agent", Some(42)));
+        let state = runtime.project_state_mut(&context).unwrap();
+        state.pm_sessions.clear();
+        state.saved_pm_session = None;
+        if case == 1 {
+            runtime.window_details.insert(id.clone(), reason.clone());
+        }
+        for (step, ((state, message), times)) in list.into_iter().enumerate() {
+            let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+                panic!("queued fixture workers");
+            };
+            let tasks = Arc::clone(tasks);
+            let before = tasks.lock().unwrap().len();
+            let mut item = super::pm_wake_inbox_item(42, state);
+            if !message.is_empty() {
+                runtime.window_details.insert(id.clone(), message.clone());
+                item.error_message = Some(message);
+            }
+            runtime.sign_in_waits_over_events(&context.project_root, &[item]);
+            let told = tasks.lock().unwrap().len() - before;
+            assert_eq!(told, times, "case {case}, step {step}");
+        }
+    }
 }
 
 #[test]
@@ -1006,15 +1227,27 @@ fn deregistering_pty_writer_can_finish_while_a_reserved_submit_is_settling() {
 
 #[test]
 fn terminal_agent_error_invalidates_input_even_when_pane_is_kept_for_diagnostics() {
-    retained_diagnostic_contract(false);
+    retained_diagnostic_contract(None);
 }
 
 #[test]
 fn explicit_restart_drains_retained_diagnostic_before_exact_restore() {
-    retained_diagnostic_contract(true);
+    retained_diagnostic_contract(Some(RetainedRestart::Button));
 }
 
-fn retained_diagnostic_contract(restart: bool) {
+/// SPEC #3340 AC-007: the same window and conversation come back, and the
+/// written words are the first thing the agent reads.
+#[test]
+fn words_written_to_a_stopped_agent_reach_its_resumed_conversation() {
+    retained_diagnostic_contract(Some(RetainedRestart::Words("Continue from here.")));
+}
+
+enum RetainedRestart {
+    Button,
+    Words(&'static str),
+}
+
+fn retained_diagnostic_contract(restart: Option<RetainedRestart>) {
     use gwt::project_runtime::{
         events::{OwnerCommand, OwnerEvent},
         test_support::ProjectOwnerHarness,
@@ -1042,7 +1275,7 @@ fn retained_diagnostic_contract(restart: bool) {
     );
     seed_owner_fixture_roster(&repo, 1);
     configure_owner_fixture_tools(&repo, &["pane-contract-fixture"]);
-    if restart {
+    if restart.is_some() {
         gwt_agent::save_stored_custom_agents_to_path(
             &gwt_core::paths::gwt_config_path(),
             &[gwt_agent::StoredCustomAgent::new(
@@ -1143,7 +1376,7 @@ fn retained_diagnostic_contract(restart: bool) {
     );
     let prompt_path = &prompt_paths[0];
     let session = probe.session.as_ref().unwrap();
-    if restart {
+    if restart.is_some() {
         let hook = serde_json::json!({
             "hook_event_name": "SessionStart",
             "session_id": "retained-diagnostic-native",
@@ -1257,7 +1490,7 @@ fn retained_diagnostic_contract(restart: bool) {
     assert!(generation
         .write_input(b"late input after confirmed exit")
         .is_err());
-    if restart {
+    if let Some(restart) = restart {
         gui.sessions_dir = gwt_core::paths::gwt_sessions_dir();
         let (spawner, tasks) = BlockingTaskSpawner::queued();
         gui.blocking_tasks = spawner;
@@ -1268,7 +1501,30 @@ fn retained_diagnostic_contract(restart: bool) {
             source.exact_resume_session_id(),
             Some("retained-diagnostic-native")
         );
-        gui.restart_window_events("client-1", &gui_id);
+        match restart {
+            RetainedRestart::Button => {
+                gui.restart_window_events("client-1", &gui_id);
+            }
+            RetainedRestart::Words(text) => {
+                let events = gui.handle_frontend_event(
+                    "client-1".into(),
+                    FrontendEvent::ContinueSession {
+                        operation_id: "words".into(),
+                        session_id: session.id.clone(),
+                        text: text.into(),
+                    },
+                );
+                assert!(
+                    events.iter().any(|event| matches!(&event.event,
+                        BackendEvent::SessionContinueResult {
+                            outcome: gwt::session_history::SessionContinueOutcome::Started,
+                            window_id: Some(window),
+                            ..
+                        } if window == &gui_id)),
+                    "{events:?}"
+                );
+            }
+        }
         assert!(
             gui.active_agent_sessions.contains_key(&gui_id),
             "routing must keep the old source reserved until the exact Closed ACK"
@@ -1303,6 +1559,18 @@ fn retained_diagnostic_contract(restart: bool) {
             successor.session.as_ref().unwrap().agent_member_id,
             source.agent_member_id
         );
+        if let RetainedRestart::Words(text) = restart {
+            assert_eq!(
+                successor
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .launch_args
+                    .last()
+                    .map(String::as_str),
+                Some(text)
+            );
+        }
         assert!(probe.pty.tree_exit_confirmed());
         assert!(owner_fixture_block_on(owner.probe(&probe.id, probe.incarnation)).is_err());
         assert!(generation.write_input(b"late input after restart").is_err());
@@ -1358,9 +1626,7 @@ fn blocking_task_spawner_propagates_scoped_gwt_home() {
     });
 
     assert_eq!(
-        observed_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("worker reports gwt home"),
+        observed_rx.recv().expect("worker reports gwt home"),
         expected
     );
 }
@@ -1384,11 +1650,10 @@ fn blocking_task_spawner_returns_before_a_stalled_task_finishes() {
         spawn_returned_tx.send(()).expect("signal spawn returned");
     });
 
-    started_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("stalled task starts");
+    started_rx.recv().expect("stalled task starts");
     let returned_before_release = spawn_returned_rx
-        .recv_timeout(Duration::from_secs(2))
+        // test-hygiene: allow-wall-clock-deadline Hang guard only: it ends a spawn that waits for the stalled task.
+        .recv_timeout(gwt_core::deadline_budget::HANG_GUARD)
         .is_ok();
     let finished_before_release = finished_rx.try_recv();
     release_tx.send(()).expect("release stalled task");
@@ -1403,7 +1668,7 @@ fn blocking_task_spawner_returns_before_a_stalled_task_finishes() {
         Err(mpsc::TryRecvError::Empty)
     ));
     finished_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv()
         .expect("stalled task eventually completes");
 }
 
@@ -1430,7 +1695,7 @@ fn app_runtime_rejects_removed_legacy_memo_window_creation() {
 }
 
 #[test]
-fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
+fn app_runtime_legacy_issue_create_routes_to_issues_and_opens_a_screen_once() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -1439,7 +1704,7 @@ fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     for preset in [
         WindowPreset::Issue,
-        WindowPreset::IssueMonitor,
+        WindowPreset::Scheduler,
         WindowPreset::Spec,
         WindowPreset::Work,
         WindowPreset::Branches,
@@ -1454,7 +1719,7 @@ fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
             .windows
         {
             assert_eq!(window.preset, WindowPreset::Issue);
-            assert_eq!(window.title, "Issues");
+            assert_eq!(window.title, "Tasks");
         }
     }
     let before = runtime
@@ -1475,8 +1740,8 @@ fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
             .persisted()
             .windows
             .len(),
-        before + 2,
-        "split views may create distinct Settings windows"
+        before + 1,
+        "a screen that is open is shown again, not opened twice"
     );
 }
 
@@ -1554,7 +1819,7 @@ fn app_runtime_work_singleton_reuses_create_before_hydration() {
 
 /// Run the queued decision-queue workers and feed their completions through
 /// the production handlers, the way the event loop does.
-fn drain_decision_queue(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
+pub(super) fn drain_decision_queue(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
     let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
         panic!("queued decision fixture workers");
     };
@@ -1578,6 +1843,10 @@ fn drain_decision_queue(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
                     project_root,
                     deliveries,
                 }) => events.extend(runtime.deliver_decision_answers(&project_root, deliveries)),
+                Some(UserEvent::FirstOrderAgreed {
+                    project_root,
+                    not_started,
+                }) => events.extend(runtime.start_with_the_first_order(&project_root, not_started)),
                 Some(UserEvent::Dispatch(dispatched)) => events.extend(dispatched),
                 Some(UserEvent::RemoteRuntimeCommandComplete(completion)) => {
                     events.extend(runtime.handle_remote_runtime_command_complete(*completion))
@@ -1600,10 +1869,401 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         question: Some("Which storage should the queue use?".into()),
         materials: Some("Both options pass the existing tests.".into()),
         options: vec!["Keep JSON".into(), "Move to SQLite".into()],
+        option_effects: Vec::new(),
         recommendation: Some("Keep JSON".into()),
+        against: Some("None found".into()),
+        unknowns: Some("None".into()),
         reason: None,
         session_id: Some(session_id.into()),
+        from_pm: false,
+        ask_for_the_whole: false,
     }
+}
+
+/// first-run-setup FR-051, AC-039: the yes to the first order starts the
+/// project, and nothing else does.
+#[test]
+fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let open = || {
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+        runtime
+    };
+    let mut runtime = open();
+    let project = runtime.test_context().project_key.as_str().to_string();
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::mutate_scheduler_prefs(&path, |prefs| {
+        prefs.set_launch_profile_pool(vec![claude_scheduler_launch_profile()]);
+    })
+    .unwrap();
+    gwt::hold_until_first_order(&repo, false).unwrap();
+    let codex = gwt_config::home::user_home().unwrap().join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+    std::fs::write(codex.join("auth.json"), plan).unwrap();
+    gwt::execution_environments::mutate(|store| {
+        store.register_account("codex");
+        Ok(())
+    })
+    .unwrap();
+    let enabled = || gwt::load_scheduler_prefs(&path).unwrap().enabled;
+    let mut answer = |option: usize, before: &dyn Fn()| {
+        let card = gwt::scheduler::propose_first_order(&repo, "#41, then #42").unwrap();
+        before();
+        runtime.handle_frontend_event(
+            "origin".into(),
+            FrontendEvent::AnswerDecision {
+                id: project.clone(),
+                request_id: 5,
+                decision_id: card.id,
+                answer: card.options[option].clone(),
+            },
+        );
+        let told = drain_decision_queue(&mut runtime);
+        let told: Vec<String> = told
+            .iter()
+            .filter_map(|event| match (&event.target, &event.event) {
+                (DispatchTarget::Hub, BackendEvent::ProjectStartRefused { message, .. }) => {
+                    Some(format!("home: {message}"))
+                }
+                (DispatchTarget::Project(_), BackendEvent::ProjectStartRefused { message, .. }) => {
+                    Some(format!("project: {message}"))
+                }
+                _ => None,
+            })
+            .collect();
+        (card.question, told.join("\n"))
+    };
+    let (said, _) = answer(1, &|| {});
+    assert!(
+        said.contains("As soon as you agree") && said.contains("your plan"),
+        "{said}"
+    );
+    assert!(!enabled(), "another answer is no yes");
+
+    // Stop, pressed while the question waited, wins over the answer.
+    let again = || {
+        gwt::mutate_scheduler_prefs(&path, |prefs| {
+            prefs.start_gate = Default::default();
+            prefs.person_stops = Default::default();
+            prefs.enabled = false;
+        })
+        .unwrap();
+        std::fs::remove_file(gwt_core::decision_queue::queue_path(&repo)).unwrap();
+        gwt::hold_until_first_order(&repo, false).unwrap();
+    };
+    let (_, told) = answer(0, &|| {
+        gwt::scheduler::stop_project_for_person(&repo).unwrap()
+    });
+    assert!(!enabled());
+    assert!(
+        told.contains("home: Repo: You agreed") && told.contains("project: You agreed"),
+        "{told}"
+    );
+
+    again();
+    let (_, told) = answer(0, &|| {});
+    assert!(enabled(), "no press of Start is needed: {told}");
+    assert_eq!(told, "");
+
+    // gwt closed between the yes and the start: it starts when gwt is back,
+    // also where only the answer itself was saved.
+    let agree = || {
+        let card = gwt::scheduler::propose_first_order(&repo, "#41, then #42").unwrap();
+        let yes = card.options[0].as_str();
+        let user = gwt_core::decision_queue::AnsweredBy::User;
+        gwt_core::decision_queue::answer(&repo, &card.id, yes, user).unwrap();
+    };
+    for taken in [true, false] {
+        again();
+        agree();
+        if taken {
+            gwt::take_start_answers(&repo).unwrap();
+        }
+        assert!(!enabled());
+        let mut runtime = open();
+        runtime.scan_decision_answers();
+        drain_decision_queue(&mut runtime);
+        assert!(enabled(), "answer taken over before: {taken}");
+    }
+
+    // Nobody pressed Start then, so the project hears why it did not start.
+    again();
+    agree();
+    gwt::mutate_scheduler_prefs(&path, |prefs| prefs.set_launch_profile_pool(vec![])).unwrap();
+    let mut tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    tab.migration_pending = true;
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    runtime.scan_decision_answers();
+    let told = drain_decision_queue(&mut runtime);
+    assert!(!enabled());
+    let hears = |target: &DispatchTarget| {
+        told.iter().any(|event| {
+            event.target == *target
+                && matches!(&event.event, BackendEvent::ProjectStartRefused { message, .. }
+                    if message.contains("Change the layout"))
+        })
+    };
+    let key = runtime.test_context().project_key;
+    assert!(hears(&DispatchTarget::Hub) && hears(&DispatchTarget::Project(key)));
+}
+
+/// first-run-setup FR-051: a Stop pressed while the agents' settings are being
+/// saved wins over the yes from before it, and without one the start follows.
+#[test]
+fn a_stop_during_a_save_of_the_agents_wins_over_the_yes_to_the_first_order() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let codex = gwt_config::home::user_home().unwrap().join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+    std::fs::write(codex.join("auth.json"), plan).unwrap();
+    gwt::execution_environments::mutate(|store| {
+        store.register_account("codex");
+        Ok(())
+    })
+    .unwrap();
+    for stopped in [true, false] {
+        let _ = std::fs::remove_file(gwt_core::decision_queue::queue_path(&repo));
+        let mut prefs = gwt::SchedulerPrefs::default();
+        prefs.set_launch_profile_pool(vec![claude_scheduler_launch_profile()]);
+        gwt::save_scheduler_prefs(&path, &prefs).unwrap();
+        gwt::hold_until_first_order(&repo, false).unwrap();
+        let card = gwt::scheduler::propose_first_order(&repo, "#41").unwrap();
+        let user = gwt_core::decision_queue::AnsweredBy::User;
+        gwt_core::decision_queue::answer(&repo, &card.id, &card.options[0], user).unwrap();
+        gwt::take_start_answers(&repo).unwrap();
+        assert!(gwt::agreed_first_order_waits_for_the_start(&repo));
+
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        let queued = super::scheduler_handoff_tests::queue_scheduler_profile_worker(&mut runtime);
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
+        runtime.handle_frontend_event(
+            "client-1".into(),
+            super::scheduler_handoff_tests::scheduler_profile_reasoning_edit(1, "high"),
+        );
+        assert_eq!(queued.lock().unwrap().len(), 1, "the save runs");
+        runtime.start_with_the_first_order(&repo, None);
+        if stopped {
+            runtime.handle_frontend_event(
+                "client-1".into(),
+                FrontendEvent::SetSchedulerEnabled { enabled: false },
+            );
+        }
+        super::scheduler_handoff_tests::finish_queued_scheduler_profile_save(&mut runtime);
+        let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+            panic!("a stub proxy");
+        };
+        let waiting: Vec<_> = std::mem::take(&mut *recorded.lock().unwrap());
+        assert!(
+            !waiting
+                .iter()
+                .any(|event| matches!(recorded_project_payload(event), UserEvent::Frontend { .. })),
+            "no press of Start waits for the save"
+        );
+        runtime.scan_decision_answers();
+        drain_decision_queue(&mut runtime);
+        let enabled = gwt::load_scheduler_prefs(&path).unwrap().enabled;
+        assert_eq!(enabled, !stopped);
+    }
+}
+
+/// first-run-setup FR-051: turning the work off after the yes wins over it,
+/// also when gwt could not save the switch in time and said so.
+#[test]
+fn a_switch_off_that_was_not_saved_wins_over_the_yes_to_the_first_order() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_repo(&repo);
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let codex = gwt_config::home::user_home().unwrap().join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let plan = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+    std::fs::write(codex.join("auth.json"), plan).unwrap();
+    gwt::execution_environments::mutate(|store| {
+        store.register_account("codex");
+        Ok(())
+    })
+    .unwrap();
+    let enabled = || gwt::load_scheduler_prefs(&path).unwrap().enabled;
+    let open = || {
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+        runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+        runtime
+    };
+    let scan = |runtime: &mut AppRuntime| {
+        runtime.scan_decision_answers();
+        drain_decision_queue(runtime);
+    };
+    let ask = || {
+        let _ = std::fs::remove_file(gwt_core::decision_queue::queue_path(&repo));
+        let mut prefs = gwt::SchedulerPrefs::default();
+        prefs.set_launch_profile_pool(vec![claude_scheduler_launch_profile()]);
+        gwt::save_scheduler_prefs(&path, &prefs).unwrap();
+        gwt::hold_until_first_order(&repo, false).unwrap();
+        gwt::scheduler::propose_first_order(&repo, "#41").unwrap()
+    };
+    let agree = |card: &gwt_core::decision_queue::DecisionItem| {
+        let user = gwt_core::decision_queue::AnsweredBy::User;
+        gwt_core::decision_queue::answer(&repo, &card.id, &card.options[0], user).unwrap();
+        gwt::take_start_answers(&repo).unwrap();
+    };
+    // The switch gets no time to be saved, as when gwtd does not answer.
+    let press_in_vain = |runtime: &mut AppRuntime, press: FrontendEvent| {
+        let time = std::mem::take(&mut runtime.scheduler_fallback_commit_timeout);
+        let events = runtime.handle_frontend_event("client-1".into(), press);
+        runtime.scheduler_fallback_commit_timeout = time;
+        assert!(
+            events.iter().any(|event| matches!(&event.event,
+                BackendEvent::SchedulerToast { level, .. } if level == "error")),
+            "the person hears that it failed: {events:?}"
+        );
+        let saved = gwt::load_scheduler_prefs(&path).unwrap();
+        assert!(saved.autonomous_mode && saved.person_stops.is_empty());
+    };
+    for press in [
+        FrontendEvent::SetSchedulerAutonomousMode { enabled: false },
+        FrontendEvent::SetSchedulerEnabled { enabled: false },
+        FrontendEvent::SetProjectAutonomy {
+            project_key: None,
+            running: false,
+            automatic: false,
+            force_stop: None,
+            now: false,
+        },
+    ] {
+        agree(&ask());
+        assert!(gwt::agreed_first_order_waits_for_the_start(&repo));
+        let mut runtime = open();
+        press_in_vain(&mut runtime, press);
+        // The start was already on its way.
+        runtime.start_with_the_first_order(&repo, None);
+        assert!(!enabled());
+        // Stop on Home pauses the PM first. The PM working again is no Start.
+        let pm = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+        let mut pm_prefs = gwt::pm_registry::load_pm_prefs(&pm).unwrap();
+        pm_prefs.settings.paused = false;
+        gwt::pm_registry::save_pm_prefs(&pm, &pm_prefs).unwrap();
+        scan(&mut runtime);
+        assert!(!enabled());
+        // Also after gwt was opened again. Only Start starts it then.
+        let mut runtime = open();
+        scan(&mut runtime);
+        assert!(!enabled());
+        runtime.handle_frontend_event(
+            "client-1".into(),
+            FrontendEvent::SetSchedulerEnabled { enabled: true },
+        );
+        assert!(enabled());
+    }
+
+    // A yes from after the switch is newer than it.
+    let card = ask();
+    let mut runtime = open();
+    press_in_vain(
+        &mut runtime,
+        FrontendEvent::SetSchedulerAutonomousMode { enabled: false },
+    );
+    agree(&card);
+    scan(&mut runtime);
+    assert!(enabled());
+}
+
+/// The session that waits was restarted since: its conversation runs in another
+/// session, and the answer goes there.
+#[test]
+fn a_decision_answer_follows_the_conversation_that_waits() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    runtime.runtimes.get_mut(&window_id).unwrap().status = WindowProcessStatus::Running;
+    let repo = temp.path().join("browser-input-project");
+    let mut session = probe.session.as_ref().unwrap().clone();
+    let item = queue::register(&repo, &decision_registration("session-before", "storage"))
+        .unwrap()
+        .item;
+    queue::answer(&repo, &item.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+
+    session.restore_source_session_id = Some("session-before".into());
+    session.save(&runtime.sessions_dir).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+
+    // Another tool took the work over at the limit of the one that asked.
+    session.restore_source_session_id = None;
+    session.took_over_from = Some("session-of-another-tool".into());
+    session.save(&runtime.sessions_dir).unwrap();
+    let asked = decision_registration("session-of-another-tool", "format");
+    let item = queue::register(&repo, &asked).unwrap().item;
+    queue::answer(&repo, &item.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+}
+
+/// decision-queue FR-026: an agent that is still starting loses what is typed
+/// into it, so its answer waits until it has started, or for two minutes.
+#[test]
+fn a_decision_answer_waits_until_its_agent_has_started() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    let repo = temp.path().join("browser-input-project");
+    let session_id = probe.session.as_ref().unwrap().id.clone();
+    let is = |runtime: &mut AppRuntime, status| {
+        runtime.runtimes.get_mut(&window_id).unwrap().status = status;
+    };
+    let answered = |target: &str| {
+        let item = queue::register(&repo, &decision_registration(&session_id, target))
+            .unwrap()
+            .item;
+        queue::answer(&repo, &item.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    };
+    let waiting = |runtime: &mut AppRuntime| {
+        runtime.scan_decision_answers();
+        drain_decision_queue(runtime);
+        queue::pending_deliveries(&repo).unwrap().len()
+    };
+
+    is(&mut runtime, WindowProcessStatus::Starting);
+    answered("storage");
+    assert_eq!(waiting(&mut runtime), 1);
+    is(&mut runtime, WindowProcessStatus::Running);
+    assert_eq!(waiting(&mut runtime), 0);
+
+    // A tool that never says that it has started.
+    is(&mut runtime, WindowProcessStatus::Starting);
+    answered("format");
+    assert_eq!(waiting(&mut runtime), 1);
+    for (_, since) in runtime.decision_answers_held.values_mut() {
+        *since -= std::time::Duration::from_secs(120);
+    }
+    assert_eq!(waiting(&mut runtime), 0);
+    assert!(runtime.decision_answers_held.is_empty());
 }
 
 /// Issue #7742 AC-2: the answer goes from gwtd straight into the pane of the
@@ -1614,6 +2274,7 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, probe, window_id) = owner_browser_input_fixture(temp.path());
+    runtime.runtimes.get_mut(&window_id).unwrap().status = WindowProcessStatus::Running;
     let repo = temp.path().join("browser-input-project");
     let session_id = probe.session.as_ref().unwrap().id.clone();
     // The PM is gone: neither the registry nor this runtime knows one.
@@ -1690,6 +2351,61 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
     runtime.scan_decision_answers();
     assert!(drain_decision_queue(&mut runtime).is_empty());
 
+    // The user takes the answer back: the same session is told to wait, and
+    // the next answer reaches it although one already did.
+    let again = |runtime: &mut AppRuntime, event: serde_json::Value| {
+        runtime.handle_frontend_event("origin".into(), serde_json::from_value(event).unwrap());
+        drain_decision_queue(runtime)
+    };
+    let events = again(
+        &mut runtime,
+        serde_json::json!({"kind": "reopen_decision", "id": window_id, "request_id": 7, "decision_id": item.id}),
+    );
+    let waiting = events
+        .iter()
+        .find_map(|event| match &event.event {
+            BackendEvent::DecisionResult {
+                ok: true,
+                action,
+                decisions,
+                ..
+            } if action == "reopen" => decisions.clone(),
+            _ => None,
+        })
+        .expect("the question is put back");
+    assert_eq!(waiting.items[0].id, item.id);
+    assert_eq!(waiting.items[0].earlier.len(), 1);
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+    again(
+        &mut runtime,
+        serde_json::json!({"kind": "answer_decision", "id": window_id, "request_id": 8,
+            "decision_id": item.id, "answer": "2. Move to SQLite"}),
+    );
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+    assert_eq!(runtime.decision_answers_sent.len(), 3);
+
+    // A finished task has nobody left who would act on a new answer.
+    let cache =
+        gwt_github::Cache::new(gwt::issue_cache::issue_cache_root_for_repo_path(&repo).unwrap());
+    cache
+        .write_snapshot(&gwt_github::IssueSnapshot {
+            number: gwt_github::IssueNumber(7742),
+            author_login: None,
+            title: "Storage".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Closed,
+            updated_at: gwt_github::UpdatedAt::new("t"),
+            comments: Vec::new(),
+        })
+        .unwrap();
+    let events = again(
+        &mut runtime,
+        serde_json::json!({"kind": "reopen_decision", "id": window_id, "request_id": 9, "decision_id": item.id}),
+    );
+    assert!(events.iter().any(|event| matches!(&event.event,
+        BackendEvent::DecisionResult { ok: false, error: Some(error), .. } if error.contains("#7742 is finished"))));
+
     // An answer recorded by another process (the PM closing a decision through
     // gwtd) is picked up by the scan and delivered the same way.
     let second = queue::register(&repo, &decision_registration(&session_id, "ordering"))
@@ -1697,6 +2413,25 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
         .item;
     queue::answer(&repo, &second.id, "Newest first", queue::AnsweredBy::Pm).unwrap();
     assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    // Not while the agent asks something else, or while a person is typing.
+    let screen = std::mem::replace(
+        &mut runtime.runtimes.get_mut(&window_id).unwrap().screen,
+        "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel".into(),
+    );
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    runtime.runtimes.get_mut(&window_id).unwrap().screen = screen;
+    let typing = |runtime: &AppRuntime, typing| {
+        runtime.runtimes[&window_id]
+            .has_unsent_user_input
+            .store(typing, std::sync::atomic::Ordering::Release)
+    };
+    typing(&runtime, true);
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    typing(&runtime, false);
     runtime.scan_decision_answers();
     drain_decision_queue(&mut runtime);
     assert!(queue::pending_deliveries(&repo).unwrap().is_empty());

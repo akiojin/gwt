@@ -550,6 +550,23 @@ fn unchanged_gates(
     Ok(())
 }
 
+/// Why a pull request is not marked ready while its review is unfinished
+/// (managed-hooks-v2 FR-263): a remark nobody resolved, also an outdated one,
+/// or review threads that could not be read.
+pub(super) fn open_review_refusal(number: u64, open_threads: Option<usize>) -> Option<String> {
+    match open_threads {
+        Some(0) => None,
+        Some(open) => Some(format!(
+            "pull request #{number} has {open} unresolved review thread(s). Read them with \
+             pr.review_threads, answer and resolve each one, then retry"
+        )),
+        None => Some(format!(
+            "the review threads of pull request #{number} could not be read, so gwt cannot tell \
+             whether a remark is still open. Retry when GitHub answers"
+        )),
+    }
+}
+
 /// Ready is a metadata operation the registered PM may perform for a producer.
 /// Its evidence stays attached to the producing Session, never the PM's own
 /// worktree. CI and review policy continue to gate merging after promotion.
@@ -576,6 +593,12 @@ pub(super) fn ready_by_pm<E: crate::cli::CliEnv>(
                 "PM Ready requires an existing open Draft in this repository",
             ));
         }
+        if let Some(reason) = open_review_refusal(
+            number,
+            fields.unresolved_review_threads.map(|open| open as usize),
+        ) {
+            return Err(refused(reason));
+        }
         let request = CiCreateRequest {
             base: fields.base_ref_name.clone(),
             head: fields.head_ref_name.clone(),
@@ -585,6 +608,18 @@ pub(super) fn ready_by_pm<E: crate::cli::CliEnv>(
             labels: Vec::new(),
         };
         let (target, producing_session, owner) = target_context(&worktree, &Actor::Pm, &request)?;
+        let hidden = env.hidden_in_change(&request.base, &request.head_sha)?;
+        if let Some(reason) = super::hidden_characters::refusal(
+            &worktree,
+            &super::hidden_characters::Asked {
+                branch: &request.head,
+                issue: owner,
+                session: producing_session.as_deref(),
+            },
+            &hidden,
+        )? {
+            return Err(refused(reason));
+        }
         let producing_session =
             producing_session.ok_or_else(|| refused("producing Session is unknown"))?;
         let check_permissions = || -> io::Result<()> {
@@ -745,6 +780,20 @@ fn create<E: crate::cli::CliEnv>(
             )
         })
         .transpose()?;
+    let hidden = env.hidden_in_change(&snapshot.base_sha, &snapshot.head_sha)?;
+    if let Some(reason) = super::hidden_characters::refusal(
+        &worktree,
+        &super::hidden_characters::Asked {
+            branch: &request.head,
+            issue: producing_session
+                .as_ref()
+                .and_then(|session| session.linked_issue_number),
+            session: Some(&session_id),
+        },
+        &hidden,
+    )? {
+        return Err(refused(reason));
+    }
     // Never acquire the worktree-global write lease beneath owner/Session
     // leases: activation acquires global -> owner. Audit outside that boundary.
     let audit_id = uuid::Uuid::new_v4().to_string();
@@ -758,7 +807,17 @@ fn create<E: crate::cli::CliEnv>(
         &file,
         &serde_json::to_vec_pretty(&audit)?,
     )?;
-    let body = format!("{}\n\n<!-- gwt-ci-delivery:{audit_id} head:{} -->\nCI delivery evidence: mandatory GitHub checks passed for `{}` at `{}`. This admits Ready creation only; it does not claim local verification PASS or reopen the execution.\n", request.body, request.head_sha, request.head, request.head_sha);
+    // pr-management FR-007: what the agent whose work this is decided by itself.
+    let issue = producing_session
+        .as_ref()
+        .and_then(|session| session.linked_issue_number);
+    let (own_body, own_decisions) = super::with_own_decisions(
+        env.repo_path(),
+        producing_session.as_ref(),
+        issue,
+        request.body.clone(),
+    );
+    let body = format!("{}\n\n<!-- gwt-ci-delivery:{audit_id} head:{} -->\nCI delivery evidence: mandatory GitHub checks passed for `{}` at `{}`. This admits Ready creation only; it does not claim local verification PASS or reopen the execution.\n", own_body.trim_end(), request.head_sha, request.head, request.head_sha);
     let body = crate::session_launch::with_named_pr_author(&body, producing_session.as_ref());
     let mut dispatch = || -> io::Result<gwt_git::PrStatus> {
         actor(&worktree, &session_id, request)?;
@@ -793,6 +852,9 @@ fn create<E: crate::cli::CliEnv>(
         }
         Actor::Pm => dispatch(),
     };
+    if let (Ok(_), Some(issue), Some(said)) = (&result, issue, own_decisions) {
+        crate::work_results::record_own_decisions(env.repo_path(), issue, said);
+    }
     let observed_head = match &result {
         Ok(pr) => env.fetch_pr_head_sha(pr.number),
         Err(_) => Ok(None),

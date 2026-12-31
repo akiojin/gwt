@@ -10,7 +10,7 @@ use gwt::cli::hook::autonomous_question_guard::{
     evaluate_and_record, QuestionGuardInputs, QUESTION_HANDOFF_SUMMARY,
 };
 use gwt::cli::hook::{HookEvent, HookOutput};
-use gwt::IssueMonitorPrefs;
+use gwt::SchedulerPrefs;
 use serde_json::json;
 
 const NOW: &str = "2026-08-06T05:00:00Z";
@@ -43,7 +43,7 @@ fn inputs<'a>(prefs_path: &'a Path, provider: &'a str) -> QuestionGuardInputs<'a
     }
 }
 
-fn load(prefs_path: &Path) -> IssueMonitorPrefs {
+fn load(prefs_path: &Path) -> SchedulerPrefs {
     let raw = std::fs::read_to_string(prefs_path).expect("prefs written");
     serde_json::from_str(&raw).expect("prefs parse")
 }

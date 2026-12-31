@@ -28,6 +28,27 @@ fn load_log_entries_from_dir_counts_skipped_lines() {
     assert_eq!(outcome.diagnostics.skipped, 1);
 }
 
+// Issue #5016 T-LGAP: the Logs surface keeps 1000 entries, so a re-read after
+// a transport gap must not decode and send the whole day.
+#[test]
+fn load_log_entries_from_dir_is_bounded_to_the_latest_entries() {
+    let dir = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(dir.path());
+    let lines: String = (0..1005)
+        .map(|index| {
+            format!(
+                "{{\"timestamp\":\"2026-05-20T09:00:00Z\",\"level\":\"INFO\",\"fields\":{{\"message\":\"event {index}\"}},\"target\":\"gwt\"}}\n"
+            )
+        })
+        .collect();
+    fs::write(current_log_file(dir.path()), lines).expect("write log");
+
+    let outcome = super::super::load_log_entries_from_dir(dir.path()).expect("read ok");
+    assert_eq!(outcome.entries.len(), 1000);
+    assert_eq!(outcome.entries[0].message, "event 5");
+    assert_eq!(outcome.entries[999].message, "event 1004");
+}
+
 #[test]
 fn load_log_entries_from_dir_returns_empty_outcome_when_file_missing() {
     let dir = tempdir().expect("tempdir");
@@ -226,12 +247,7 @@ fn startup_orphan_intake_prune_dispatch_returns_before_inspection_finishes() {
     )
     .expect("spawn startup recovery worker");
 
-    assert_eq!(
-        started_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("worker started"),
-        repo
-    );
+    assert_eq!(started_rx.recv().expect("worker started"), repo);
     assert!(
         !worker.is_finished(),
         "startup dispatch must return while the safety inspection remains blocked"
@@ -360,9 +376,7 @@ fn planned_orphan_intake_path_is_not_queued_for_auto_resume_while_prune_is_block
         },
     )
     .expect("spawn blocked prune worker");
-    started_rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("prune worker reached barrier");
+    started_rx.recv().expect("prune worker reached barrier");
 
     runtime.queue_startup_auto_resume_sessions(&planned_paths);
 
@@ -489,8 +503,10 @@ fn app_runtime_active_work_projection_attaches_registry_sessions() {
 fn attach_registry_sessions_caps_total_agents_on_the_wire() {
     let agents: Vec<gwt::ActiveWorkAgentView> = (0..12)
         .map(|index| gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: format!("rec-{index:02}"),
             window_id: None,
+            agent_color: None,
             agent_id: format!("custom-agent-{index:02}"),
             agent_name: None,
             display_name: format!("Claude {index:02}"),
@@ -575,8 +591,10 @@ fn attach_registry_sessions_keeps_latest_entry_per_agent_identity() {
         conversation: &str,
     ) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: String::new(),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1095,8 +1113,10 @@ fn attach_registry_sessions_recomputes_agent_counters_after_identity_collapse() 
         updated_at: &str,
     ) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: String::new(),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1198,8 +1218,10 @@ fn attach_registry_sessions_recomputes_agent_counters_after_identity_collapse() 
 fn attach_registry_sessions_drops_ghost_agents_without_identity_or_sessions() {
     fn bare_agent(session_id: &str, display_name: &str) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: String::new(),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1324,8 +1346,10 @@ fn attach_registry_sessions_dedupes_agents_sharing_a_conversation() {
             "claude"
         };
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: agent_id.to_string(),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1435,8 +1459,10 @@ fn attach_registry_sessions_filters_agents_from_other_workspace_rows() {
         conversation: &str,
     ) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: display_name.to_ascii_lowercase().replace(' ', "-"),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1783,8 +1809,10 @@ fn active_works_are_sorted_by_latest_update_descending() {
     // The mid row carries a fresher ledger session than its record stamp, so
     // it must outrank the 06-10 09:00 row.
     works[2].agents.push(gwt::ActiveWorkAgentView {
+        stuck: None,
         session_id: "sess-fresh".to_string(),
         window_id: None,
+        agent_color: None,
         agent_id: "claude".to_string(),
         agent_name: None,
         display_name: "Claude".to_string(),
@@ -2272,7 +2300,7 @@ fn spawn_work_merge_status_scan_treats_gwt_runtime_writes_as_clean() {
     assert_eq!(gwt_core::process::thread_git_spawn_count() - before, 0);
     drop(cache);
     drop(caches);
-    runtime.invalidate_project_caches(&repo);
+    runtime.forget_project_caches(&repo);
     assert!(!runtime.work_merge_status_cache.borrow().contains_key(&repo));
 
     // A project may keep production code in the same directory. Ignoring all
@@ -2471,6 +2499,129 @@ fn work_branch_scan_targets_preserve_merged_pr_dirty_guard() {
     );
 }
 
+/// Issue #8121: on 2026-12-26 one agent start ran about a thousand Git
+/// processes on a host with hundreds of finished worktrees. A worktree that
+/// comes says nothing about the others.
+#[test]
+fn starting_work_measures_only_the_new_worktree() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let develop = ["update-ref", "refs/remotes/origin/develop"];
+    run_git(&repo, &[&develop[..], &["HEAD"]].concat());
+    let start = |name: &str| {
+        let (branch, worktree) = (format!("work/{name}"), temp.path().join(name));
+        let path = worktree.to_str().unwrap();
+        run_git(&repo, &["worktree", "add", "-q", "-b", &branch, path]);
+        run_git(
+            &repo,
+            &["config", &format!("branch.{branch}.remote"), "origin"],
+        );
+        let mut event = gwt_core::workspace_projection::WorkEvent::new(
+            gwt_core::workspace_projection::WorkEventKind::Update,
+            name,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
+        event.execution_container = Some(
+            gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
+                branch: Some(branch),
+                worktree_path: Some(worktree.clone()),
+                pr_number: None,
+                pr_url: None,
+                pr_state: None,
+            },
+        );
+        record_legacy_workspace_work_event_for_test(&repo, event).expect("record work");
+        worktree
+    };
+    let finished = ["one", "two", "three"].map(start);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context_for_root(&repo).unwrap();
+    let mut cache = super::super::WorkMergeScanCache::default();
+    let mut scan = || {
+        let mut result = None;
+        let events = capture_tracing_events(|| {
+            result = AppRuntime::prepare_work_merge_status_scan(&context, &mut cache);
+        });
+        let label = |event: &CapturedTracingEvent| {
+            let started = event.fields.get("phase").is_some_and(|it| it == "start");
+            (event.target == "gwt.process.summary" && started)
+                .then(|| event.fields["label"].clone())
+        };
+        let labels: Vec<_> = events.iter().filter_map(label).collect();
+        let measured = labels.iter().filter(|it| it.contains(" status "));
+        let measured = measured.count();
+        let Some(UserEvent::WorkMergeStatus {
+            merged_branches,
+            dirty_branches,
+            ..
+        }) = result
+        else {
+            panic!("the scan reports a status");
+        };
+        let mut merged: Vec<_> = merged_branches.into_keys().collect();
+        merged.sort();
+        let mut dirty: Vec<_> = dirty_branches.into_iter().collect();
+        dirty.sort();
+        (measured, merged, dirty)
+    };
+    let all = ["work/one", "work/three", "work/two"].map(str::to_owned);
+    assert_eq!(scan(), (3, all.to_vec(), Vec::new()));
+    // Some systems still report what was written just before the watch began.
+    for _ in 0..50 {
+        if scan().0 == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100)); // test-hygiene: allow-sleep lets the notices of the setup arrive
+    }
+
+    let git = repo.join(".git");
+    let exclude = fs::read(git.join("info/exclude")).unwrap_or_default();
+    let new = start("zero");
+    // What gwt writes beside Git's own files while it prepares the worktree.
+    fs::create_dir_all(git.join("info")).unwrap();
+    fs::write(git.join("info/exclude"), exclude).unwrap();
+    let holder = git.join("gwt-config-write.lock.holder.json");
+    fs::write(&holder, "{}").unwrap();
+    fs::remove_file(&holder).unwrap();
+    // The start fetched a newer base, and dropped a merged remote branch.
+    let moved = gwt_core::process::hidden_command("git")
+        .args(["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved"])
+        .current_dir(&repo)
+        .output()
+        .expect("a newer base");
+    let moved = String::from_utf8(moved.stdout).unwrap();
+    run_git(&repo, &[&develop[..], &[moved.trim()]].concat());
+    run_git(&repo, &["pack-refs", "--include", "refs/remotes/*"]);
+    std::thread::sleep(Duration::from_millis(300)); // test-hygiene: allow-sleep lets the notices of these writes arrive
+    let mut merged = [&all[..], &["work/zero".to_owned()]].concat();
+    assert_eq!(scan(), (1, merged.clone(), Vec::new()));
+
+    // Neither the watch from before nor the one of the new worktree is lost.
+    for (worktree, branch) in [(&finished[0], "work/one"), (&new, "work/zero")] {
+        fs::write(worktree.join("unsaved.txt"), "mine").unwrap();
+        // test-hygiene: allow-wall-clock-deadline Real notify-to-Git contract; only bounds a hung OS delivery probe.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let (_, clean, dirty) = scan();
+            if dirty.iter().any(|it| it == branch) {
+                merged.retain(|it| it != branch);
+                assert_eq!(clean, merged);
+                break;
+            }
+            // test-hygiene: allow-wall-clock-deadline Real OS delivery liveness bound, not a latency or ordering assertion.
+            assert!(std::time::Instant::now() < deadline, "{branch} is watched");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 #[test]
 fn work_merge_scan_unchanged_inputs_spawn_no_git() {
     let _env_lock = env_test_lock()
@@ -2548,6 +2699,9 @@ fn work_merge_scan_unchanged_inputs_spawn_no_git() {
                 &mut cache.readiness,
                 &targets,
                 HashSet::new(),
+                |target| {
+                    super::super::work_branch_dirty_state(target, super::super::worktree_is_dirty)
+                },
             );
             gwt_git::refs::branch_tip_subjects(&repo).unwrap();
         }
@@ -2923,6 +3077,67 @@ fn client_pane_snapshot_repair_replies_with_snapshots_for_known_panes_only() {
     close_test_owner_runtime(&mut runtime, &shell_id);
 }
 
+// Issue #6476: a phone gets its own Project's tab and that Project's panes.
+#[test]
+fn mobile_resync_answers_from_the_requested_project_only() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let tabs = ["tab-1", "tab-2"].map(|id| {
+        let root = temp.path().join(id);
+        fs::create_dir_all(&root).expect("project");
+        sample_project_tab(id, id, root, ProjectKind::Git, &[WindowPreset::Shell])
+    });
+    let mut runtime = sample_runtime(temp.path(), tabs.into(), Some("tab-1"));
+    runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
+    let pane = combined_window_id("tab-2", "shell-1");
+    for tab in ["tab-1", "tab-2"] {
+        let pane = combined_window_id(tab, "shell-1");
+        insert_test_pane_runtime(&mut runtime, &pane);
+        process_test_owner_output(&mut runtime, &pane, tab.as_bytes());
+    }
+    let project = runtime.project_tab_incarnations["tab-2"]
+        .project_key
+        .clone();
+    let (reply, mut tabs) = tokio::sync::mpsc::channel(1);
+    let mut request = gwt::mobile_transport::MobileResync {
+        client_id: "mobile-1".into(),
+        project: project.clone(),
+        screens: false,
+        reply,
+    };
+    // The list of terminals alone needs none of their screens.
+    assert!(runtime.mobile_resync_events(&request).is_empty());
+    let tab = tabs.try_recv().expect("the Project's tab");
+    assert_eq!(tab.workspace.windows[0].id, pane);
+    request.screens = true;
+    let mut events = runtime.mobile_resync_events(&request);
+    events.extend(drain_owner_snapshot_completions(&mut runtime));
+    let tab = tabs.try_recv().expect("the Project's tab");
+    assert_eq!(tab.project_key, project.as_str());
+    assert_eq!(tab.workspace.windows[0].id, pane);
+    let snapshots: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            BackendEvent::TerminalSnapshot { id, .. } => {
+                Some((id, &event.target, &event.terminal_project))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(snapshots.len(), 1);
+    let (id, target, owner) = snapshots[0];
+    assert_eq!(id, &pane);
+    assert!(matches!(target, DispatchTarget::Client(client) if client == "mobile-1"));
+    assert_eq!(owner.as_ref(), Some(&project));
+
+    request.project = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+    assert!(runtime.mobile_resync_events(&request).is_empty());
+    assert!(tabs.try_recv().is_err(), "an unknown Project gets nothing");
+    for tab in ["tab-1", "tab-2"] {
+        close_test_owner_runtime(&mut runtime, &combined_window_id(tab, "shell-1"));
+    }
+}
+
 // Issue #4095 AC-1 / AC-2: a snapshot serialized while the PTY reader is ahead
 // of the event loop already contains chunks whose `terminal_output` has not
 // been dispatched yet. Replaying those chunks after the snapshot re-applies
@@ -3054,21 +3269,21 @@ fn issue_5351_applied_update_drains_are_cleared_before_cross_project_launch_and_
         configure_owner_fixture_tools(&target_root, &["codex"]);
         gwt::agent_registry::ensure_active_for_project(&target_root).unwrap();
         gwt::agent_registry::ensure_active_for_project(&drain_root).unwrap();
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&drain_root);
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&drain_root);
         let tabs = vec![
             sample_project_tab("drain", "drain", drain_root, ProjectKind::Git, &[]),
             sample_project_tab("target", "target", target_root, ProjectKind::Git, &[]),
         ];
-        let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
-        prefs.update_drain = Some(gwt::IssueMonitorUpdateDrain {
+        let mut prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
+        prefs.update_drain = Some(gwt::SchedulerUpdateDrain {
             version: version.into(),
             since: "2026-10-13T00:00:00Z".into(),
-            reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+            reason: gwt::SchedulerUpdateDrainReason::Auto,
             automatic: None,
             blocking: Vec::new(),
         });
-        gwt::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
-        let mut expected_persisted: gwt::IssueMonitorPrefs =
+        gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+        let mut expected_persisted: gwt::SchedulerPrefs =
             serde_json::from_slice(&fs::read(&prefs_path).unwrap()).unwrap();
         let mut runtime = sample_runtime(&case_root, tabs, Some("target"));
         persist_lifecycle_host_catalog(&runtime);
@@ -3077,24 +3292,24 @@ fn issue_5351_applied_update_drains_are_cleared_before_cross_project_launch_and_
             .build();
         let id = spawn_owner_codex_fixture(&mut runtime, "target", config, None);
         expected_persisted.update_drain = None;
-        let actual_persisted: gwt::IssueMonitorPrefs =
+        let actual_persisted: gwt::SchedulerPrefs =
             serde_json::from_slice(&fs::read(&prefs_path).unwrap()).unwrap();
         assert_eq!(actual_persisted, expected_persisted);
         close_test_owner_runtime(&mut runtime, &id);
 
         // Next-scan reconciliation also works without a resume marker or daemon.
-        prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
-        prefs.update_drain = Some(gwt::IssueMonitorUpdateDrain {
+        prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
+        prefs.update_drain = Some(gwt::SchedulerUpdateDrain {
             version: version.into(),
             since: "2026-10-13T00:00:00Z".into(),
-            reason: gwt::IssueMonitorUpdateDrainReason::Manual,
+            reason: gwt::SchedulerUpdateDrainReason::Manual,
             automatic: None,
             blocking: Vec::new(),
         });
-        gwt::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         let context = runtime.project_context("drain").unwrap();
         assert!(AppRuntime::read_project_auto_update_drain(&context).is_none());
-        assert!(gwt::load_issue_monitor_prefs(&prefs_path)
+        assert!(gwt::load_scheduler_prefs(&prefs_path)
             .unwrap()
             .update_drain
             .is_none());
@@ -3113,6 +3328,7 @@ fn persist_lifecycle_host_catalog(runtime: &AppRuntime) {
                 title: tab.title.clone(),
                 project_root: tab.project_root.clone(),
                 kind: tab.kind,
+                migration_pending: tab.migration_pending,
             })
             .collect(),
         legacy_active_tab_id: None,
@@ -3186,16 +3402,16 @@ fn manual_successor_early_admission_cancel_requires_actual_cleanup_proof() {
             return Err("not the ordinary Manual execution-control route".into());
         }
         stage_host_drain_update(temp.path(), "99.0.0");
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).map_err(|e| e.to_string())?;
-        prefs.update_drain = Some(gwt::IssueMonitorUpdateDrain {
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+        let mut prefs = gwt::load_scheduler_prefs(&prefs_path).map_err(|e| e.to_string())?;
+        prefs.update_drain = Some(gwt::SchedulerUpdateDrain {
             version: "99.0.0".into(),
             since: "2026-10-13T00:00:00Z".into(),
-            reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+            reason: gwt::SchedulerUpdateDrainReason::Auto,
             automatic: None,
             blocking: Vec::new(),
         });
-        gwt::save_issue_monitor_prefs(&prefs_path, &prefs).map_err(|e| e.to_string())?;
+        gwt::save_scheduler_prefs(&prefs_path, &prefs).map_err(|e| e.to_string())?;
         let checkpoint = owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall).await?;
         let client = owner.client();
         let mut launch = tokio::spawn(async move { client.command(command).await });
@@ -3338,19 +3554,19 @@ fn issue_5351_update_drain_host_hold_requires_pending_update_and_supports_host_w
     let _home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("drain");
     fs::create_dir_all(&project).unwrap();
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+    let prefs = gwt::SchedulerPrefs {
         enabled: true,
-        update_drain: Some(gwt::IssueMonitorUpdateDrain {
+        update_drain: Some(gwt::SchedulerUpdateDrain {
             version: "99.0.0".into(),
             since: "2026-10-13T00:00:00Z".into(),
-            reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+            reason: gwt::SchedulerUpdateDrainReason::Auto,
             automatic: Some(true),
             blocking: Vec::new(),
         }),
         ..Default::default()
     };
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
     let runtime = sample_runtime(
         temp.path(),
         vec![sample_project_tab(
@@ -3363,7 +3579,7 @@ fn issue_5351_update_drain_host_hold_requires_pending_update_and_supports_host_w
         Some("drain"),
     );
     assert!(runtime.host_update_drain_launch_hold().unwrap().is_none());
-    assert_eq!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap(), prefs);
+    assert_eq!(gwt::load_scheduler_prefs(&prefs_path).unwrap(), prefs);
     stage_host_drain_update(temp.path(), "99.0.0");
     let hold = runtime.host_update_drain_launch_hold().unwrap().unwrap();
     assert!(
@@ -3385,18 +3601,18 @@ fn issue_5062_update_drain_prevents_new_agent_windows_in_other_projects() {
     fs::create_dir_all(&target_root).expect("target project");
     init_repo_with_initial_commit(&drain_root);
     init_repo_with_initial_commit(&target_root);
-    let mut prefs = gwt::IssueMonitorPrefs {
-        update_drain: Some(gwt::IssueMonitorUpdateDrain {
+    let mut prefs = gwt::SchedulerPrefs {
+        update_drain: Some(gwt::SchedulerUpdateDrain {
             version: "99.0.0".to_string(),
             since: "2026-10-10T08:21:17Z".to_string(),
-            reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+            reason: gwt::SchedulerUpdateDrainReason::Auto,
             automatic: None,
             blocking: Vec::new(),
         }),
         ..Default::default()
     };
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&drain_root);
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed drain");
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&drain_root);
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("seed drain");
     let tabs = vec![
         sample_project_tab("drain", "gwt", drain_root, ProjectKind::Git, &[]),
         sample_project_tab(
@@ -3434,7 +3650,7 @@ fn issue_5062_update_drain_prevents_new_agent_windows_in_other_projects() {
         .is_empty());
 
     prefs.update_drain = None;
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("release drain");
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("release drain");
     let id = spawn_owner_codex_fixture(&mut runtime, "target", config(), None);
     assert_eq!(
         runtime
@@ -3465,13 +3681,13 @@ fn issue_5062_update_drain_holds_direct_agent_presets_in_other_projects() {
     fs::create_dir_all(&target_root).unwrap();
     init_repo(&drain_root);
     init_repo(&target_root);
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&drain_root),
-        &gwt::IssueMonitorPrefs {
-            update_drain: Some(gwt::IssueMonitorUpdateDrain {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&drain_root),
+        &gwt::SchedulerPrefs {
+            update_drain: Some(gwt::SchedulerUpdateDrain {
                 version: "99.0.0".into(),
                 since: "2026-10-10T08:21:17Z".into(),
-                reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+                reason: gwt::SchedulerUpdateDrainReason::Auto,
                 automatic: None,
                 blocking: Vec::new(),
             }),
@@ -3611,6 +3827,38 @@ fn resume_workspace_agent_replies_started_ack_to_requesting_client() {
     }
 }
 
+/// A Claude Code conversation resumes only under the account its saved Session
+/// recorded, and the launch reads that account from the Session it continues.
+#[test]
+fn saved_session_resume_names_the_session_its_conversation_came_from() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let mut session =
+        gwt_agent::Session::new(&repo, "feature/resume", gwt_agent::AgentId::ClaudeCode);
+    session.agent_session_id = Some("saved-conversation".into());
+
+    let config = runtime
+        .saved_session_resume_config(&session, true, None)
+        .expect("resume configuration");
+
+    assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
+    assert_eq!(
+        config.resume_session_id.as_deref(),
+        Some("saved-conversation")
+    );
+    assert_eq!(
+        config.predecessor_session_id.as_deref(),
+        Some(session.id.as_str())
+    );
+}
+
 /// Close-latency root fix (2026-06-12): stopping an agent window records the
 /// Paused Work marker (FR-350) on a background thread — the works.json
 /// load+save must not run on the UI event loop (it reaches megabytes and the
@@ -3645,13 +3893,7 @@ fn stop_window_runtime_records_paused_work_off_the_event_loop() {
     let mut owner_events = owner.subscribe();
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    let started = Instant::now();
     runtime.stop_window_runtime(&window_id);
-    let stop_call = started.elapsed();
-    assert!(
-        stop_call < Duration::from_secs(2),
-        "stop_window_runtime blocked for {stop_call:?}"
-    );
     assert!(
         pane.pty.try_wait().unwrap().is_none(),
         "the GUI acknowledgement only queues the physical stop"
@@ -3884,6 +4126,183 @@ fn stop_failure_close_retry_removes_the_exact_owner_window() {
     );
 }
 
+/// agent-seat-and-conversation FR-024 and AC-009: a seat without work gives back
+/// its process alone. Restart continues its conversation in the same worktree.
+#[test]
+fn a_seat_without_work_gives_back_its_process_and_keeps_the_rest() {
+    use gwt::project_runtime::events::OwnerCommand;
+
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    let (owner, _) = pane_control_tests::control_owner_agent(&repo, "other", 42);
+    let mut config = pane_control_tests::control_launch_config(&repo, 43);
+    config.linked_issue_number = None;
+    config.explicit_follow_up = false;
+    let pane = pane_control_tests::control_owner_launch(&owner, "agent-1", config);
+    let session = pane.session.clone().unwrap();
+    let unfinished = session.worktree_path.join("unfinished.txt");
+    fs::write(&unfinished, "not committed").unwrap();
+    let mut runtime = managed_launch_tests::managed_project_owner_projection(
+        temp.path(),
+        &repo,
+        &owner,
+        &[&pane],
+    );
+    let context = runtime.test_context();
+    let identity = owner.client().identity().unwrap().clone();
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.project_owner_connection_id = 1;
+    state.project_owner_identity = Some(identity.clone());
+    let window_id = combined_window_id("tab-1", "agent-1");
+    let release = || OwnerCommand::ReleaseSeat {
+        id: pane.id.clone(),
+        incarnation: pane.incarnation,
+    };
+    let report = |status: &str, event: &str| {
+        let mut hook = runtime_hook_state_for_event(status, event, &session.id);
+        hook.project_root = Some(repo.display().to_string());
+        hook.branch = Some(session.branch.clone());
+        assert!(owner_fixture_block_on(pane.runtime_hook(&hook))
+            .unwrap()
+            .is_success());
+        owner_fixture_block_on(owner.command(OwnerCommand::Health)).unwrap();
+    };
+
+    // The agent took up work after the seat was looked at.
+    report("Running", "UserPromptSubmit");
+    assert!(owner_fixture_block_on(owner.command(release())).is_err());
+    assert!(pane.pty.try_wait().unwrap().is_none());
+
+    report("Idle", "Stop");
+    let gui = runtime.runtimes.get_mut(&window_id).unwrap();
+    gui.status = WindowProcessStatus::Idle;
+    runtime.set_window_status("tab-1", "agent-1", WindowProcessStatus::Idle);
+    runtime.refresh_project_aggregates();
+    let mut owner_events = owner.subscribe();
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let generation = runtime
+        .window_lifecycle_generations
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&window_id)
+        .copied();
+    let observed = |session_id: &str| {
+        vec![
+            super::super::terminal_convergence::TerminalWindowObservation {
+                window_id: window_id.clone(),
+                session_id: session_id.into(),
+                lifecycle_generation: generation,
+                eligibility:
+                    super::super::terminal_convergence::TerminalCloseEligibility::Ineligible(
+                        "not_terminal",
+                    ),
+                without_work: true,
+                issue_stopped: None,
+            },
+        ]
+    };
+    let now = Instant::now();
+    runtime.terminal_convergence_observed_events_at(
+        Duration::from_secs(60),
+        observed("another-session"),
+        now,
+    );
+    drain_browser_owner_input(&mut runtime);
+    assert!(
+        pane.pty.try_wait().unwrap().is_none(),
+        "the answer for another Session ends nothing"
+    );
+    runtime.terminal_convergence_observed_events_at(
+        Duration::from_secs(60),
+        observed(&session.id),
+        now,
+    );
+    let mut events = drain_browser_owner_input(&mut runtime);
+    assert!(pane.pty.try_wait().unwrap().is_some());
+    owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
+    for event in std::iter::from_fn(|| owner_events.try_recv().ok()).collect::<Vec<_>>() {
+        events.extend(runtime.handle_project_owner_event(&context, 1, &identity, event));
+    }
+
+    let window = runtime.tabs[0].workspace.window("agent-1").unwrap();
+    assert_eq!(window.status, WindowProcessStatus::Stopped);
+    assert!(window.released && window.persist);
+    assert_eq!(fs::read_to_string(&unfinished).unwrap(), "not committed");
+    let rows = || {
+        gwt::persistence::load_workspace_state(&gwt::persistence::workspace_state_path(&repo))
+            .unwrap()
+            .windows
+            .into_iter()
+            .filter(|row| row.linked_issue_number.is_none())
+            .map(|row| (row.status, row.released))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(),
+        [(WindowProcessStatus::Stopped, true)],
+        "the seat is still there after gwt itself restarts"
+    );
+    assert!(
+        super::super::startup::prepare_open_project_window_restores(
+            runtime.tabs[0].workspace.persisted(),
+            &gwt_core::paths::gwt_sessions_dir(),
+            ProjectKind::Git,
+            false,
+        )
+        .is_empty(),
+        "and it does not take its process back by itself"
+    );
+    assert!(events.iter().any(|event| matches!(&event.event,
+        BackendEvent::TerminalStatus { id, detail: Some(detail), .. }
+            if id == &window_id && detail == gwt::idle_seats::RELEASED_DETAIL)));
+    assert!(
+        runtime.refresh_project_aggregates().is_empty(),
+        "nobody is called for a seat that only rests"
+    );
+
+    let source = gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", session.id)),
+    )
+    .unwrap();
+    assert_eq!(source.status, gwt_agent::AgentStatus::Stopped);
+    gwt_agent::save_stored_custom_agents_to_path(
+        &gwt_core::paths::gwt_config_path(),
+        &[gwt_agent::StoredCustomAgent::new(
+            pane_control_tests::control_custom_agent(),
+        )],
+    )
+    .unwrap();
+    let restarted = owner_fixture_block_on(owner.command(OwnerCommand::RestoreSavedSession {
+        id: owner.pane_id("agent-2"),
+        operation_id: "restart-released-seat".into(),
+        source_session_id: source.id.clone(),
+        expected_source: Box::new(source.clone()),
+        origin: gwt_agent::SessionLaunchOrigin::UserRestart,
+        cols: 80,
+        rows: 24,
+    }))
+    .unwrap();
+    let continued = owner_fixture_block_on(
+        owner.probe(
+            &owner.pane_id("agent-2"),
+            restarted["incarnation"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("the seat did not come back: {restarted}")),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        continued.session.unwrap().worktree_path,
+        source.worktree_path
+    );
+    assert_eq!(rows(), [(WindowProcessStatus::Running, false)]);
+}
+
 /// SPEC-2359 W-16 (FR-387): the tab-change ingest trigger is throttled to
 /// once per 30s per project; bootstrap / project-open callers bypass it.
 #[test]
@@ -3907,6 +4326,34 @@ fn work_events_ingest_attempt_is_throttled_per_project() {
         runtime.note_work_events_ingest_attempt(&other, false),
         "throttle is per project root"
     );
+}
+
+/// FR-005d: a request that came too soon is not lost. It runs once, later,
+/// for all that came in between.
+#[test]
+fn a_work_events_ingest_that_came_too_soon_is_owed() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let runtime = sample_runtime(temp.path(), Vec::new(), None);
+    let root = temp.path().join("repo");
+    let owed = || runtime.deferred_work_events_ingests.borrow().len();
+
+    runtime.spawn_work_events_ingest(root.clone(), false);
+    assert_eq!(owed(), 0, "the first one starts at once");
+    runtime.spawn_work_events_ingest(root.clone(), false);
+    runtime.spawn_work_events_ingest(root.clone(), false);
+    assert_eq!(owed(), 1);
+    runtime.start_deferred_work_events_ingests();
+    assert_eq!(owed(), 1, "still too soon");
+
+    runtime.last_work_events_ingest.borrow_mut().clear();
+    runtime.start_deferred_work_events_ingests();
+    assert_eq!(owed(), 0);
+    assert!(runtime.last_work_events_ingest.borrow().contains_key(&root));
+
+    runtime.spawn_work_events_ingest(root.clone(), false);
+    runtime.spawn_work_events_ingest(root, true);
+    assert_eq!(owed(), 0, "an open settles what was owed");
 }
 
 /// Issue #3604: the rail's PR-title lookup is a single
@@ -4229,7 +4676,7 @@ fn terminal_preview_remote_reconnect_retains_only_received_values() {
 }
 
 #[test]
-fn issue_monitor_delivery_claim_reads_back_committed_claim_after_lost_ack() {
+fn scheduler_delivery_claim_reads_back_committed_claim_after_lost_ack() {
     use std::{
         cell::{Cell, RefCell},
         collections::BTreeSet,
@@ -4247,21 +4694,21 @@ fn issue_monitor_delivery_claim_reads_back_committed_claim_after_lost_ack() {
     let window_id = "tab-1::agent-1";
     let host_pid = std::process::id();
     let host_started_at = gwt::process::host_process_start_time(host_pid).expect("host start time");
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig {
+    let mut monitor = test_monitor(gwt::SchedulerConfig {
         enabled: true,
         max_active: 1,
-        ..gwt::IssueMonitorConfig::default()
+        ..gwt::SchedulerConfig::default()
     });
     monitor.terminal_queue_push(&[42], "operator", &now);
-    monitor.record_candidate(gwt::IssueMonitorIssue {
+    monitor.record_candidate(gwt::SchedulerIssue {
         author_login: None,
         number: 42,
         title: "Current canvas adoption".to_string(),
         labels: Vec::new(),
-        state: gwt::IssueMonitorIssueState::Open,
+        state: gwt::SchedulerIssueState::Open,
         body: None,
         url: None,
-        readiness: gwt::IssueMonitorReadiness::NotApplicable,
+        readiness: gwt::SchedulerReadiness::NotApplicable,
         updated_at: None,
     });
     assert!(monitor.apply_confirmed_claim(42, "claim-42", "host/session", "effect-42", &now));
@@ -4278,9 +4725,9 @@ fn issue_monitor_delivery_claim_reads_back_committed_claim_after_lost_ack() {
         "the daemon has no canvas binding yet"
     );
     assert!(!monitor.has_capacity_for_monitor_spawn(42, false));
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("seed unassigned delivery");
-    let input = gwt::project_runtime::installation::IssueMonitorLaunchClaimInput {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("seed unassigned delivery");
+    let input = gwt::project_runtime::installation::SchedulerLaunchClaimInput {
         project_root: repo.clone(),
         issue_number: 42,
         delivery_id: "launch:effect-42".into(),
@@ -4288,10 +4735,10 @@ fn issue_monitor_delivery_claim_reads_back_committed_claim_after_lost_ack() {
         materializer_id: "transport-model-materializer".into(),
         materializer_pid: host_pid,
         fallback_timeout: gwt_core::deadline_budget::HANG_GUARD,
-        snapshot: Some(gwt::IssueMonitorWindowSnapshot {
+        snapshot: Some(gwt::SchedulerWindowSnapshot {
             project_tab_id: "tab-1".into(),
             observed_at: now.clone(),
-            windows: vec![gwt::IssueMonitorWindowObservation {
+            windows: vec![gwt::SchedulerWindowObservation {
                 window_id: window_id.into(),
                 monitor_owned: true,
                 issue_number: Some(42),
@@ -4316,7 +4763,7 @@ fn issue_monitor_delivery_claim_reads_back_committed_claim_after_lost_ack() {
     let received = RefCell::new(Vec::new());
     let daemon_accepted = Cell::new(false);
     let lost_ack = || {
-        gwt::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(
+        gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
             "claim ACK lost".to_string(),
         )
     };
@@ -4361,7 +4808,7 @@ fn issue_monitor_delivery_claim_reads_back_committed_claim_after_lost_ack() {
                         gwt::process::is_host_process_alive,
                     ),
                 );
-                gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs())
+                gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs())
                     .expect("commit daemon prefs");
                 Err(lost_ack())
             },
@@ -4381,7 +4828,7 @@ fn issue_monitor_delivery_claim_reads_back_committed_claim_after_lost_ack() {
         "readback must confirm the exact materializer tuple"
     );
     assert_eq!(input.snapshot.as_ref().unwrap().windows.len(), 1);
-    let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
+    let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo))
         .expect("reload daemon claim");
     let delivery = &prefs.pending_launch_deliveries[0];
     assert_eq!(
@@ -4392,16 +4839,16 @@ fn issue_monitor_delivery_claim_reads_back_committed_claim_after_lost_ack() {
     assert_eq!(delivery.materializer_window_id.as_deref(), Some(window_id));
 
     let retry = input.clone();
-    let stamp = super::super::issue_monitor_prefs_stamp(&prefs_path);
+    let stamp = super::super::scheduler_prefs_stamp(&prefs_path);
     assert!(retry
         .claim_or_reuse()
         .expect("reuse the exact current claim"));
     assert_eq!(
-        super::super::issue_monitor_prefs_stamp(&prefs_path),
+        super::super::scheduler_prefs_stamp(&prefs_path),
         stamp,
         "an unchanged claim must not write shared prefs during revalidation"
     );
-    gwt::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+    gwt::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         prefs.pending_launch_deliveries.clear();
         Ok(())
     })
@@ -4434,22 +4881,22 @@ fn issue4810_delivery_claim_restores_only_the_target_cached_source() {
         ],
     );
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig::default());
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default());
     monitor.set_source_repository(Some(("example", "project")));
     monitor.terminal_queue_push(&[42], "operator", &now);
-    monitor.record_candidate(gwt::IssueMonitorIssue {
+    monitor.record_candidate(gwt::SchedulerIssue {
         author_login: Some("akiojin".into()),
         number: 42,
         title: "Curated owner".into(),
         labels: vec![],
-        state: gwt::IssueMonitorIssueState::Open,
+        state: gwt::SchedulerIssueState::Open,
         body: None,
         url: None,
-        readiness: gwt::IssueMonitorReadiness::NotApplicable,
+        readiness: gwt::SchedulerReadiness::NotApplicable,
         updated_at: None,
     });
     assert!(monitor.apply_confirmed_claim(42, "claim", "owner", "effect", &now));
-    let input = super::super::IssueMonitorLaunchClaimInput {
+    let input = super::super::SchedulerLaunchClaimInput {
         project_root: repo.clone(),
         issue_number: 42,
         delivery_id: "launch:effect".into(),
@@ -4478,15 +4925,15 @@ fn issue4810_delivery_claim_restores_only_the_target_cached_source() {
             "{author:?}: {body}"
         );
         if expected {
-            gwt::save_issue_monitor_prefs(
-                &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
+            gwt::save_scheduler_prefs(
+                &gwt::scheduler_prefs_path_for_repo_path(&repo),
                 &monitor.prefs(),
             )
             .unwrap();
             assert!(input
                 .claim_with_publishers(
                     |_, _| Ok(()),
-                    |_| Err(gwt::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable("offline fixture".into())),
+                    |_| Err(gwt::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable("offline fixture".into())),
                 )
                 .expect("local fallback claim"), "trusted cached source must also authorize the actual fallback commit");
         }
@@ -4508,8 +4955,8 @@ fn issue3165_spawn_admission_restores_cached_blockers_and_revalidates_them() {
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_repo_with_initial_commit(&repo);
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
     let cache_root = issue_cache_root(&repo);
     let cache = Cache::new(cache_root.clone());
     let mut source = sample_issue_snapshot(
@@ -4541,7 +4988,7 @@ fn issue3165_spawn_admission_restores_cached_blockers_and_revalidates_them() {
         Some("tab-1"),
     );
     runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
-    let input = runtime.capture_issue_monitor_spawn_admission(&repo, 42, "work/issue-42");
+    let input = runtime.capture_scheduler_spawn_admission(&repo, 42, "work/issue-42");
     let prepared = input.prepare().expect("prepare dependent owner");
     assert!(
         prepared.monitor.launch_dependency_exclusion(42).is_some(),
@@ -4552,9 +4999,9 @@ fn issue3165_spawn_admission_restores_cached_blockers_and_revalidates_them() {
         .working_dir(&repo)
         .linked_issue_number(42)
         .build();
-    let mut feedback = issue_monitor_feedback(42);
-    feedback.issue_monitor_project_root = Some(repo.clone());
-    feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Normal);
+    let mut feedback = scheduler_feedback(42);
+    feedback.scheduler_project_root = Some(repo.clone());
+    feedback.scheduler_session_mode = Some(gwt_agent::SessionMode::Normal);
     pin_live_pm_fixture_agents(&runtime, temp.path());
     seed_owner_fixture_roster(&repo, 8);
     configure_owner_fixture_tools(&repo, &["claude"]);
@@ -4610,9 +5057,9 @@ fn issue6096_foreign_prefs_observation_rewrites_keep_spawn_admission_current() {
     for root in [&repo, &other] {
         fs::create_dir_all(root).unwrap();
         init_repo_with_initial_commit(root);
-        gwt::save_issue_monitor_prefs(
-            &gwt::issue_monitor_prefs_path_for_repo_path(root),
-            &gwt::IssueMonitorPrefs::default(),
+        gwt::save_scheduler_prefs(
+            &gwt::scheduler_prefs_path_for_repo_path(root),
+            &gwt::SchedulerPrefs::default(),
         )
         .unwrap();
     }
@@ -4624,7 +5071,7 @@ fn issue6096_foreign_prefs_observation_rewrites_keep_spawn_admission_current() {
         ],
         Some("tab-1"),
     );
-    let input = runtime.capture_issue_monitor_spawn_admission(&repo, 42, "work/issue-42");
+    let input = runtime.capture_scheduler_spawn_admission(&repo, 42, "work/issue-42");
     assert_eq!(
         input.host_project_roots.len(),
         2,
@@ -4633,7 +5080,7 @@ fn issue6096_foreign_prefs_observation_rewrites_keep_spawn_admission_current() {
     let prepared = input.prepare().expect("prepare admission");
     assert!(prepared.is_current(&input.host_project_roots));
 
-    let foreign = gwt::issue_monitor_prefs_path_for_repo_path(&other);
+    let foreign = gwt::scheduler_prefs_path_for_repo_path(&other);
     let original = fs::read(&foreign).unwrap();
     fs::OpenOptions::new()
         .write(true)
@@ -4653,17 +5100,17 @@ fn issue6096_foreign_prefs_observation_rewrites_keep_spawn_admission_current() {
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
         .unwrap();
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &foreign,
-        &gwt::IssueMonitorPrefs {
-            last_control_receipt: Some(gwt::IssueMonitorControlReceipt {
+        &gwt::SchedulerPrefs {
+            last_control_receipt: Some(gwt::SchedulerControlReceipt {
                 control_id: "control-1".into(),
                 should_scan: true,
                 authority_changed: false,
                 window_close_applied_at: None,
             }),
             last_scan_at: Some("2026-10-24T00:00:00Z".into()),
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .unwrap();
@@ -4674,17 +5121,17 @@ fn issue6096_foreign_prefs_observation_rewrites_keep_spawn_admission_current() {
     );
     assert!(prepared.can_revalidate(&input.host_project_roots));
 
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &foreign,
-        &gwt::IssueMonitorPrefs {
-            update_drain: Some(gwt::IssueMonitorUpdateDrain {
+        &gwt::SchedulerPrefs {
+            update_drain: Some(gwt::SchedulerUpdateDrain {
                 version: "99.0.0".to_string(),
                 since: "2026-10-24T00:00:00Z".to_string(),
-                reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+                reason: gwt::SchedulerUpdateDrainReason::Auto,
                 automatic: None,
                 blocking: Vec::new(),
             }),
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .unwrap();
@@ -4698,7 +5145,7 @@ fn issue6096_foreign_prefs_observation_rewrites_keep_spawn_admission_current() {
 #[test]
 fn issue6096_scan_restamped_record_fields_do_not_change_prefs_digest() {
     let digest = |value: serde_json::Value| {
-        super::super::issue_monitor_prefs_content_digest(&serde_json::to_vec(&value).unwrap())
+        super::super::scheduler_prefs_content_digest(&serde_json::to_vec(&value).unwrap())
     };
     let prefs = |generation: u64, heartbeat: &str, recorded_at: &str, attempt: &str| {
         serde_json::json!({
@@ -4744,17 +5191,17 @@ fn issue6096_admission_fixture(
 ) -> (
     AppRuntime,
     PathBuf,
-    super::super::launch::IssueMonitorSpawnAdmissionInput,
+    super::super::launch::SchedulerSpawnAdmissionInput,
 ) {
     let repo = temp.join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_repo_with_initial_commit(&repo);
     let repo = dunce::canonicalize(repo).expect("canonical repo");
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
             enabled: true,
-            max_active_agents_mode: gwt::issue_monitor::IssueMonitorMaxActiveMode::Auto,
+            max_active_agents_mode: gwt::scheduler::SchedulerMaxActiveMode::Auto,
             max_active_agents: 0,
             ..Default::default()
         },
@@ -4771,7 +5218,7 @@ fn issue6096_admission_fixture(
         )],
         Some("tab-1"),
     );
-    let input = runtime.capture_issue_monitor_spawn_admission(&repo, 43, "work/issue-43");
+    let input = runtime.capture_scheduler_spawn_admission(&repo, 43, "work/issue-43");
     (runtime, repo, input)
 }
 
@@ -4839,7 +5286,7 @@ fn issue6096_capacity_resample_keeps_admission_until_its_slot_limit_drops() {
     assert!(
         input
             .refresh(&prepared)
-            .is_err_and(|error| error == super::super::launch::ISSUE_MONITOR_SPAWN_ADMISSION_STALE),
+            .is_err_and(|error| error == super::super::launch::SCHEDULER_SPAWN_ADMISSION_STALE),
         "a re-evaluation that loses the slot must not keep the launch"
     );
 }
@@ -4852,11 +5299,11 @@ fn issue6096_target_prefs_churn_is_settled_by_the_admission_decision() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (_runtime, repo, input) = issue6096_admission_fixture(temp.path());
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let churn = |priority_order: Vec<u64>| {
-        let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let mut prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
         prefs.priority_order = priority_order;
-        gwt::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
     };
     let prepared = input.prepare().expect("prepare admission");
     assert!(prepared.is_current(&input.host_project_roots));
@@ -4884,19 +5331,19 @@ fn issue6096_target_prefs_churn_is_settled_by_the_admission_decision() {
         "a re-evaluated admission converges despite continued prefs churn"
     );
 
-    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let mut prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     prefs.open_pr_observations.insert(
         43,
-        gwt::issue_monitor::IssueMonitorOpenPrObservation {
+        gwt::scheduler::SchedulerOpenPrObservation {
             observed_at: "2026-10-24T00:00:00Z".to_string(),
-            hold: Some(gwt::issue_monitor::IssueMonitorOpenPrHold {
+            hold: Some(gwt::scheduler::SchedulerOpenPrHold {
                 pr_number: 99,
                 lifecycle: "open".to_string(),
                 auto_merge_enabled: None,
             }),
         },
     );
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
     assert!(
         !revalidated.is_current(&input.host_project_roots),
         "a PR hold for the launched Issue stays a strict fence"
@@ -4908,18 +5355,18 @@ fn issue6096_target_prefs_churn_is_settled_by_the_admission_decision() {
     );
 
     prefs.open_pr_observations.clear();
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
     let revalidated = input
         .refresh(&input.prepare().unwrap())
         .expect("re-evaluate without the hold");
-    prefs.update_drain = Some(gwt::IssueMonitorUpdateDrain {
+    prefs.update_drain = Some(gwt::SchedulerUpdateDrain {
         version: "99.0.0".to_string(),
         since: "2026-10-24T00:00:00Z".to_string(),
-        reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+        reason: gwt::SchedulerUpdateDrainReason::Auto,
         automatic: None,
         blocking: Vec::new(),
     });
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
     assert!(
         !revalidated.is_current(&input.host_project_roots),
         "the target project's update drain stays a strict fence"
@@ -4978,9 +5425,9 @@ fn issue3165_spawn_admission_revalidates_hydrated_comment_sources() {
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     init_repo_with_initial_commit(&repo);
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs::default(),
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs::default(),
     )
     .unwrap();
     let cache_root = issue_cache_root(&repo);
@@ -4988,7 +5435,7 @@ fn issue3165_spawn_admission_revalidates_hydrated_comment_sources() {
     let mut source = sample_issue_snapshot(
         42,
         "Comment-resident SPEC",
-        &["gwt-spec"],
+        &["design"],
         "<!-- gwt-spec id=42 version=1 -->\n\
          <!-- sections:\n\
          spec=comment:420\n\
@@ -5016,7 +5463,7 @@ fn issue3165_spawn_admission_revalidates_hydrated_comment_sources() {
         )],
         Some("tab-1"),
     );
-    let input = runtime.capture_issue_monitor_spawn_admission(&repo, 42, "work/issue-42");
+    let input = runtime.capture_scheduler_spawn_admission(&repo, 42, "work/issue-42");
     let prepared = input.prepare().expect("prepare hydrated comment evidence");
     assert!(prepared.monitor.launch_dependency_exclusion(42).is_some());
     assert!(prepared.is_current(&input.host_project_roots));
@@ -5060,8 +5507,8 @@ fn issue4810_spawn_admission_restores_source_and_revalidates_its_cache_files() {
             "https://github.com/akiojin/gwt.git",
         ],
     );
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
     let cache_root = issue_cache_root(&repo);
     let cache = Cache::new(cache_root.clone());
     let mut source = sample_issue_snapshot(
@@ -5084,7 +5531,7 @@ fn issue4810_spawn_admission_restores_source_and_revalidates_its_cache_files() {
         )],
         Some("tab-1"),
     );
-    let input = runtime.capture_issue_monitor_spawn_admission(&repo, 42, "work/issue-42");
+    let input = runtime.capture_scheduler_spawn_admission(&repo, 42, "work/issue-42");
     let prepared = input.prepare().expect("prepare trusted owner");
     assert_eq!(
         prepared

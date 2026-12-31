@@ -1,6 +1,6 @@
 //! Switch requests and read projections; the project owner controls its PTYs.
 use super::*;
-use gwt::issue_monitor::{AgentSwitchAction, AgentSwitchDisposition, AgentSwitchStage};
+use gwt::scheduler::{AgentSwitchAction, AgentSwitchDisposition, AgentSwitchStage};
 
 impl AppRuntime {
     pub(crate) fn agent_switch_events(
@@ -20,9 +20,9 @@ impl AppRuntime {
             .into_iter()
             .filter(|context| seen.insert(context.project_root.clone()))
         {
-            let Ok(prefs) = gwt::load_issue_monitor_prefs(
-                &gwt::issue_monitor_prefs_path_for_repo_path(&context.project_root),
-            ) else {
+            let Ok(prefs) = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
+                &context.project_root,
+            )) else {
                 continue;
             };
             if let Some(state) = self.project_states.get_mut(&context.project_key) {
@@ -43,16 +43,20 @@ impl AppRuntime {
                     }
                 }
             }
-            let pending = prefs.agent_switch_intents.values().any(|intent| {
-                matches!(
-                    intent.stage,
-                    AgentSwitchStage::Requested
-                        | AgentSwitchStage::Checkpointing
-                        | AgentSwitchStage::CheckpointVerified
-                        | AgentSwitchStage::StoppingCurrent
-                        | AgentSwitchStage::LaunchingNext
-                )
-            });
+            let unasked = !prefs
+                .seats_to_ask_before_stop(&gwt::process::current_hostname(), None)
+                .is_empty();
+            let pending = unasked
+                || prefs.agent_switch_intents.values().any(|intent| {
+                    matches!(
+                        intent.stage,
+                        AgentSwitchStage::Requested
+                            | AgentSwitchStage::Checkpointing
+                            | AgentSwitchStage::CheckpointVerified
+                            | AgentSwitchStage::StoppingCurrent
+                            | AgentSwitchStage::LaunchingNext
+                    )
+                });
             if pending {
                 events.extend(self.queue_owner_switch(&context, None, None));
             }
@@ -98,7 +102,7 @@ impl AppRuntime {
                 let outbound = match client_id { Some(client_id) => OutboundEvent::reply(client_id, event), None => OutboundEvent::project(context.project_key, event) };
                 proxy.send(UserEvent::Dispatch(vec![outbound]));
             }
-            if requested { proxy.send(UserEvent::IssueMonitorScheduledTick); }
+            if requested { proxy.send(UserEvent::SchedulerScheduledTick); }
         }) {
             if let Some(client_id) = failed_client {
                 return vec![OutboundEvent::reply(client_id, BackendEvent::AgentSwitchError { project_key: failed_project.to_string(), message, operation_id: None })];

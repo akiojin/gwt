@@ -268,6 +268,7 @@ fn issue_6394_prune_git_stops_at_maintenance_deadline_without_spending_launch_re
     use gwt_core::operation_deadline::{now, ScopedOperationClock, ScopedOperationDeadline};
     use gwt_git::merged_branch_prune::{
         count_unmerged_commits, list_remote_work_branches, push_delete_batch, refresh_remote_refs,
+        remote_branch_heads,
     };
     use std::time::{Duration, Instant};
 
@@ -314,6 +315,8 @@ fn issue_6394_prune_git_stops_at_maintenance_deadline_without_spending_launch_re
         count_unmerged_commits(repo.path(), "develop", "work/issue-1"),
         Some(0)
     );
+    let heads = remote_branch_heads(repo.path(), &[]).unwrap();
+    assert!(heads.contains_key("work/issue-1"));
 
     let started = Instant::now();
     let _clock = ScopedOperationClock::set(started);
@@ -334,7 +337,7 @@ fn issue_6394_prune_git_stops_at_maintenance_deadline_without_spending_launch_re
             None
         );
         assert!(
-            push_delete_batch(repo.path(), &["work/issue-1".to_string()])
+            push_delete_batch(repo.path(), &["work/issue-1".to_string()], &heads)
                 .unwrap_err()
                 .contains("deadline expired")
         );
@@ -347,4 +350,66 @@ fn issue_6394_prune_git_stops_at_maintenance_deadline_without_spending_launch_re
         list_remote_work_branches(repo.path()).unwrap(),
         vec!["work/issue-1"]
     );
+}
+
+/// gui-gwtd-operation-parity FR-025: a branch goes only with the commit that
+/// was checked. What somebody pushed since then stays.
+#[test]
+fn a_branch_that_moved_since_the_fetch_is_kept() {
+    use gwt_git::merged_branch_prune::{refresh_remote_refs, GitPruneEnvironment};
+
+    let repo = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let output = gwt_core::process::hidden_command("git")
+            .current_dir(root)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let url = remote.path().to_str().unwrap();
+    git(remote.path(), &["init", "-q", "--bare"]);
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["remote", "add", "origin", url]);
+    git(repo.path(), &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let branches = ["work/issue-1", "work/issue-2", "work/issue-3"].map(String::from);
+    for branch in &branches {
+        let target = format!("HEAD:refs/heads/{branch}");
+        git(repo.path(), &["push", "-q", "origin", &target]);
+    }
+    git(
+        repo.path(),
+        &["push", "-q", "origin", "HEAD:refs/heads/develop"],
+    );
+    refresh_remote_refs(repo.path()).unwrap();
+    let mut environment = GitPruneEnvironment::new(repo.path(), "develop");
+    for branch in &branches {
+        assert_eq!(environment.unmerged_commits(branch), Some(0));
+    }
+    // After the branches were judged, an agent of this repository pushes, which
+    // moves the tracking ref too, and somebody else deletes one.
+    git(repo.path(), &["commit", "-q", "--allow-empty", "-m", "two"]);
+    git(
+        repo.path(),
+        &["push", "-q", "origin", "HEAD:refs/heads/work/issue-2"],
+    );
+    git(
+        remote.path(),
+        &["update-ref", "-d", "refs/heads/work/issue-3"],
+    );
+
+    let done = execute_prune_with(&branches, PRUNE_BATCH_SIZE, |batch| {
+        environment.delete_batch(batch)
+    });
+    assert_eq!(done.deleted, ["work/issue-1"]);
+    assert_eq!(done.absent, ["work/issue-3"]);
+    assert_eq!(done.failed.len(), 1);
+    assert_eq!(done.failed[0].branch, "work/issue-2");
+    assert!(done.failed[0].reason.contains("new commits"), "{done:?}");
+    let left = git(remote.path(), &["for-each-ref", "--format=%(refname)"]);
+    let left: Vec<&str> = left.lines().collect();
+    assert_eq!(left, ["refs/heads/develop", "refs/heads/work/issue-2"]);
 }

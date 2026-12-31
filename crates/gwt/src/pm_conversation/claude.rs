@@ -64,6 +64,7 @@ pub(super) fn message(
         text,
         timestamp: value["timestamp"].as_str().map(str::to_owned),
         source_key: None,
+        author: None,
     }))
 }
 
@@ -118,5 +119,6 @@ fn queued_owner_message(
             .or_else(|| value["timestamp"].as_str())
             .map(str::to_owned),
         source_key: None,
+        author: None,
     }))
 }

@@ -53,6 +53,8 @@ export const DEFAULT_COALESCE_KINDS = Object.freeze(
     "system_status",
     "issue_monitor_status",
     "pm_status",
+    "log_stream_gap",
+    "task_notes_changed",
   ]),
 );
 

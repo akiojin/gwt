@@ -17,7 +17,9 @@ impl GwtSessionId {
 
     pub(crate) fn required_from_env(event: &str) -> Result<Self, HookError> {
         let Some(session_id) = Self::from_env() else {
-            eprintln!("gwtd hook runtime-state: missing GWT_SESSION_ID event={event}");
+            crate::cli::hook::diagnostics::stderr_line(format_args!(
+                "gwtd hook runtime-state: missing GWT_SESSION_ID event={event}"
+            ));
             return Err(HookError::InvalidEvent(format!(
                 "missing GWT_SESSION_ID for managed hook event {event}"
             )));
@@ -47,7 +49,7 @@ impl HookSessionId {
             .map(|id| Self(id.to_string()))
     }
 
-    fn is_codex_placeholder(&self) -> bool {
+    pub(crate) fn is_codex_placeholder(&self) -> bool {
         self.0 == CODEX_PLACEHOLDER_SESSION_ID
     }
 
@@ -80,6 +82,8 @@ pub(crate) struct RawHookEvent {
     transcript_path: Option<String>,
     prompt: Option<String>,
     cwd: Option<String>,
+    left_work_going: Option<bool>,
+    turn_failure: Option<crate::daemon_runtime::HookTurnFailure>,
     active_skill: Option<String>,
     active_plugin: Option<String>,
 }
@@ -112,6 +116,10 @@ struct RawHookEventWire {
     prompt: Option<String>,
     cwd: Option<String>,
     // Advisory metadata is optional even when a provider cannot describe it.
+    background_tasks: Option<serde_json::Value>,
+    session_crons: Option<serde_json::Value>,
+    error: Option<serde_json::Value>,
+    last_assistant_message: Option<serde_json::Value>,
     active_skill: Option<serde_json::Value>,
     #[serde(rename = "activeSkill")]
     active_skill_camel: Option<serde_json::Value>,
@@ -131,10 +139,35 @@ impl From<RawHookEventWire> for RawHookEvent {
             transcript_path: wire.transcript_path.or(wire.transcript_path_camel),
             prompt: wire.prompt,
             cwd: wire.cwd,
+            left_work_going: left_work_going(&wire.background_tasks, &wire.session_crons),
+            turn_failure: advisory_string(wire.error).map(|cause| {
+                crate::daemon_runtime::HookTurnFailure {
+                    cause: first_chars(&cause),
+                    said: advisory_string(wire.last_assistant_message)
+                        .map(|said| first_chars(&said)),
+                }
+            }),
             active_skill: advisory_string(wire.active_skill.or(wire.active_skill_camel)),
             active_plugin: advisory_string(wire.active_plugin.or(wire.active_plugin_camel)),
         }
     }
+}
+
+/// Claude Code names both lists when a turn ends. A shape gwt does not know is
+/// left out, as from a tool that says nothing.
+fn left_work_going(
+    tasks: &Option<serde_json::Value>,
+    timers: &Option<serde_json::Value>,
+) -> Option<bool> {
+    let any = |list: &Option<serde_json::Value>| Some(!list.as_ref()?.as_array()?.is_empty());
+    match (any(tasks), any(timers)) {
+        (None, None) => None,
+        (tasks, timers) => Some(tasks == Some(true) || timers == Some(true)),
+    }
+}
+
+fn first_chars(text: &str) -> String {
+    text.chars().take(1_000).collect()
 }
 
 fn advisory_string(value: Option<serde_json::Value>) -> Option<String> {
@@ -166,6 +199,10 @@ impl RawHookEvent {
             .filter(|id| !id.is_empty())
     }
 
+    pub(crate) fn turn_failure(&self) -> Option<&crate::daemon_runtime::HookTurnFailure> {
+        self.turn_failure.as_ref()
+    }
+
     pub(crate) fn tool_name(&self) -> Option<&str> {
         self.tool_name.as_deref()
     }
@@ -175,6 +212,11 @@ impl RawHookEvent {
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
+    }
+
+    /// What the end of a turn said about work that goes on without it.
+    pub(crate) fn left_work_going(&self) -> Option<bool> {
+        self.left_work_going
     }
 
     pub(crate) fn prompt(&self) -> Option<&str> {
@@ -253,6 +295,8 @@ mod tests {
             cwd: None,
             active_skill: None,
             active_plugin: None,
+            left_work_going: None,
+            turn_failure: None,
         }
     }
 

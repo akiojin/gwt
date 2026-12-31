@@ -2,7 +2,7 @@
 id: runtime-health-status-strip
 title: Runtime Health Status Strip — gwt/gwtd CPU/RSS KPI
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -89,7 +89,7 @@ gwt を使って複数 agent や terminal を動かしているユーザーと�
 - **FR-004**: runtime health snapshot は合算 CPU%、合算 RSS、process count、runner count、queue pressure、severity、process detail を含めなければならない。
 - **FR-005**: severity は CPU WARN 50%、CPU HOT 100%、RSS WARN 1 GiB、RSS HOT 2 GiB を既定値とし、WARN/HOT 昇格は 3 連続 sample 以上の sustained condition に限定しなければならない。
 - **FR-006**: frontend は status strip に `PERF` cell を追加し、`runtime_health` event から CPU% と memory を compact に表示しなければならない。
-- **FR-007**: frontend は `PERF` cell の hover/focus detail で process 別 CPU/RSS、runner count、queue/drop indicator を表示しなければならない。
+- **FR-007**: frontend は `PERF` cell の hover/focus detail で process 別 CPU/RSS、runner count、queue/drop indicator を表示しなければならない。詳細は、cell を押しても開く（指で使う画面には hover が無い。v2）。
 - **FR-008**: v1 は log file を 5 秒ごとに scan してはならず、in-memory queue/process stats と sysinfo process refresh に限定しなければならない。
 - **FR-009**: runtime health payload と UI は不完全な process 情報や初回 CPU warmup sample でも壊れず、unknown / warming 状態を表示できなければならない。
 - **FR-010**: `PERF` compact cell は `HOT 108% 8.6G` のように severity を先頭に置き、CPU と memory を label なしで短く表示しなければならない。
@@ -173,3 +173,4 @@ gwt を使って複数 agent や terminal を動かしているユーザーと�
 ## 変更履歴
 
 - v1（2026-12-04、#8148）：Issue #3107 から転記。受け入れシナリオ・成功基準へ AC 番号を付番した。
+- v2 r1（2026-12-26、#7007）：意味変更。負荷の詳細は、押しても開くことを足した（FR-007）。

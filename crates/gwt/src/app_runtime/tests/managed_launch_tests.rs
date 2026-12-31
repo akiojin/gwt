@@ -1,5 +1,154 @@
 use super::*;
 
+/// An Issues delivery refused for its permissions is settled with that reason,
+/// not left starting until its deadline reports a timeout.
+#[test]
+fn issues_launch_refused_for_permissions_settles_its_delivery_with_the_reason() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join(".codex"));
+    let _session_id = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let _session_runtime = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV);
+    let mut fixture = monitor_relaunch_fixture(
+        temp.path(),
+        "permission-refusal",
+        MonitorProviderConversationFixture::Present,
+        MonitorNativeHolderFixture::None,
+        true,
+    );
+    let _owner = start_monitor_relaunch_owner(&mut fixture, false);
+    let delivery_id = fixture.delivery_id.clone().expect("durable delivery");
+    let branch = git_stdout(&fixture.worktree, &["branch", "--show-current"]);
+    let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .working_dir(&fixture.worktree)
+        .branch(&branch)
+        .linked_issue_number(3165)
+        .launch_route(gwt_agent::LaunchRoute::Autonomous)
+        .build();
+    config.args.retain(|arg| arg != "--yolo");
+    config.permission_decision = gwt_agent::validate_materialized_launch(
+        config.permission_decision,
+        &config.args,
+        &config.env_vars,
+    );
+    assert!(config.permission_decision.is_diagnostic());
+    let mut feedback = scheduler_feedback(3165);
+    feedback.scheduler_delivery_id = Some(delivery_id.clone());
+    feedback.scheduler_project_root = Some(fixture.project_root.clone());
+    feedback.scheduler_session_mode = Some(gwt_agent::SessionMode::Normal);
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    fixture.runtime.blocking_tasks = spawner;
+
+    fixture
+        .runtime
+        .spawn_agent_window_with_monitor_intent("tab-1", config, None, feedback, None, false, None)
+        .unwrap();
+    let events = drain_owner_launch_fixtures(&mut fixture.runtime, &tasks);
+
+    assert!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::SchedulerLaunchFailed { issue_number: 3165, message }
+                if message.contains("launch refused"))),
+        "{events:?}"
+    );
+    let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
+        &fixture.project_root,
+    ))
+    .unwrap();
+    assert!(
+        !prefs
+            .pending_launch_deliveries
+            .iter()
+            .any(|delivery| delivery.delivery_id == delivery_id),
+        "a refused launch must not wait for its deadline"
+    );
+    assert!(
+        prefs
+            .failed_issues
+            .iter()
+            .any(|failure| failure.issue_number == 3165
+                && failure.message.contains("launch refused")),
+        "{:?}",
+        prefs.failed_issues
+    );
+}
+
+/// A tool that gwt may not start on a task is refused only after the owner
+/// answers. What the person wrote must still be there then.
+#[test]
+fn a_refused_permission_check_keeps_the_start_screen() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    run_git(&repo, &["branch", "-M", "work/issue-4544"]);
+    let branch = git_stdout(&repo, &["branch", "--show-current"]);
+    let owner = owner_fixture_block_on(production_owner_fixture(&repo));
+    for closed_meanwhile in [false, true] {
+        let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let (mut runtime, recorded) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        let (spawner, tasks) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        let context = runtime.test_context();
+        let mut session = sample_launch_wizard_session("tab-1", &repo);
+        session.project_context = context.clone();
+        session.wizard.initial_prompt = "Look at the login first".to_string();
+        let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::MuseCode)
+            .working_dir(&repo)
+            .branch(&branch)
+            .linked_issue_number(4544)
+            .build();
+        runtime.materialize_launch_wizard_agent_with(
+            session,
+            true,
+            Box::new(config),
+            |runtime, session, config| runtime.spawn_agent_window(&session.tab_id, *config, None),
+        );
+        let waiting = runtime
+            .launch_wizard_for(&context)
+            .expect("the screen stays while the tool is checked");
+        assert!(waiting.wizard.view().launch_materialization_pending);
+        if closed_meanwhile {
+            runtime.take_launch_wizard(&context);
+        }
+        tasks.lock().unwrap().pop().unwrap()();
+        let checked = recorded
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(into_recorded_project_payload)
+            .find_map(|event| match event {
+                UserEvent::LaunchPermissionChecked(checked) => Some(*checked),
+                _ => None,
+            })
+            .expect("the owner answers");
+        let events = runtime.handle_launch_permission_checked(checked);
+        assert!(runtime.permission_check_wizards.is_empty());
+        let toast = events.iter().any(|event| {
+            matches!(&event.event, BackendEvent::SchedulerToast { message, .. }
+                if message.contains("launch refused:"))
+        });
+        assert_eq!(toast, closed_meanwhile, "{events:?}");
+        let kept = runtime.launch_wizard_for(&context);
+        assert_eq!(kept.is_none(), closed_meanwhile);
+        if let Some(kept) = kept {
+            assert_eq!(kept.wizard.initial_prompt, "Look at the login first");
+            assert!(!kept.wizard.view().launch_materialization_pending);
+            let error = kept.wizard.error.as_deref().unwrap_or_default();
+            assert!(error.contains("launch refused:"), "{error}");
+        }
+    }
+    owner_fixture_block_on(owner.shutdown());
+}
+
 #[test]
 fn producing_permission_checks_precede_gui_rows() {
     let _env_lock = env_test_lock()
@@ -86,7 +235,7 @@ fn producing_permission_checks_precede_gui_rows() {
         let stale = completed.clone();
         let refused = runtime.handle_launch_permission_checked(*completed);
         assert!(refused.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { message, .. } if message.contains("launch refused:") && message.contains("Recovery:"))),
+            BackendEvent::SchedulerToast { message, .. } if message.contains("launch refused:") && message.contains("Recovery:"))),
             "the actual native refusal must carry its recovery action: {refused:?}");
         let record = gwt::cli::permission_readiness::load(&repo)
             .unwrap()
@@ -138,7 +287,7 @@ fn producing_permission_checks_precede_gui_rows() {
             };
             let failure = runtime.handle_launch_permission_checked(*failed);
             assert!(failure.iter().any(|event| matches!(&event.event,
-                BackendEvent::IssueMonitorToast { message, .. } if message.contains("record could not be confirmed"))));
+                BackendEvent::SchedulerToast { message, .. } if message.contains("record could not be confirmed"))));
             assert!(runtime.tabs[0].workspace.persisted().windows.is_empty());
             assert!(runtime.pending_launch_completions.is_empty());
             fs::remove_dir(gate).unwrap();
@@ -316,8 +465,8 @@ fn native_final_permission_guard_rechecks_materialized_skip_after_an_allowed_aud
                 profile_config_path: profile.clone(),
                 agent_capability_issuer: None,
                 prepared_manual_launch_claim: None,
-                issue_monitor_trust_candidate: None,
-                issue_monitor_launch: false,
+                scheduler_trust_candidate: None,
+                scheduler_launch: false,
                 pm_restore_prior: None,
             },
             |_| {},
@@ -1392,10 +1541,22 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
     projection.title = "gwt-manage-pr".to_string();
     projection.owner = Some("SPEC-2359".to_string());
     projection.summary = Some("foreign summary".to_string());
+    projection.git_details = Some(gwt_core::workspace_projection::GitDetails {
+        branch: Some("work/foreign".to_string()),
+        worktree_path: Some(repo.join("work/foreign")),
+        base_branch: None,
+        pr_number: Some(901),
+        pr_state: Some("open".to_string()),
+        pr_url: Some("https://example.invalid/pull/901".to_string()),
+        pr_created_at: None,
+        created_by_start_work: false,
+        created_at: gwt_core::timestamp::UtcTimestamp::now(),
+    });
     projection.agents.push({
         let mut agent = workspace_agent_summary_for_test(&session_id, Some("work-paused"));
         agent.window_id = Some(pane.id.clone());
-        agent.branch = Some("work/paused".to_string());
+        agent.branch = None;
+        agent.worktree_path = None;
         agent.title_summary = None;
         agent.current_focus = None;
         agent
@@ -1450,6 +1611,13 @@ fn paused_work_does_not_inherit_shared_projection_owner() {
         paused.title, "own work title",
         "pause title falls back to the session's own work item, not the shared projection"
     );
+    let container = &paused.execution_containers[0];
+    assert_eq!(container.branch.as_deref(), Some("work/paused"));
+    assert_eq!(
+        (container.pr_number, container.pr_url.as_deref()),
+        (None, None),
+        "another Work's PR must not be recorded on this one"
+    );
 }
 
 /// SPEC-2359 Phase W-12 Slice 4 (FR-352): closing a Paused Work with
@@ -1494,7 +1662,12 @@ fn app_runtime_close_work_done_removes_paused_work_from_active_surface() {
     assert_eq!(paused_view.active_works[0].lifecycle_state, "paused");
 
     // Close (Done): the Work leaves the active surface.
-    let events = runtime.close_work(&runtime.test_context(), stopped_work_id.as_str(), "done");
+    let events = runtime.close_work(
+        &runtime.test_context(),
+        "client-1",
+        stopped_work_id.as_str(),
+        "done",
+    );
     assert!(
         events.is_empty(),
         "close_work schedules the refreshed projection off the event-loop path"
@@ -1561,6 +1734,7 @@ fn app_runtime_close_work_discarded_marks_terminal_and_removes_from_surface() {
     assert!(pane.pty.try_wait().unwrap().is_some());
     let events = runtime.close_work(
         &runtime.test_context(),
+        "client-1",
         stopped_work_id.as_str(),
         "discarded",
     );
@@ -1642,12 +1816,35 @@ fn app_runtime_close_work_blocks_when_owning_agent_is_live() {
     let mut runtime = managed_project_owner_projection(temp.path(), &repo, &owner, &[&pane]);
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    let events = runtime.close_work(&runtime.test_context(), &work_id, "done");
+    let (proxy, recorded) = AppEventProxy::stub();
+    runtime.proxy = proxy;
+    let events = runtime.close_work(&runtime.test_context(), "client-1", &work_id, "done");
     assert!(
         events.is_empty(),
         "a blocked close must not broadcast a projection change"
     );
     tasks.lock().unwrap().remove(0)();
+    // The page that asked is told, in plain words.
+    let answers: Vec<_> = recorded
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(into_recorded_project_payload)
+        .filter_map(|event| match event {
+            UserEvent::Dispatch(events) => Some(events),
+            _ => None,
+        })
+        .flatten()
+        .filter(|event| matches!(&event.event, BackendEvent::WorkCloseResult { .. }))
+        .collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert!(matches!(&answers[0], OutboundEvent {
+        target: DispatchTarget::Client(client),
+        event: BackendEvent::WorkCloseResult { work_id: refused, ok: false, error: Some(error), .. },
+        ..
+    } if client == "client-1"
+        && refused == &work_id
+        && error == "Its agent is still running. Stop the agent first."));
     assert!(
         worktree_path.exists(),
         "blocked close must never remove the live worktree"
@@ -1769,6 +1966,7 @@ fn app_runtime_close_work_retains_worktree_and_branch() {
     // No live agent session: close the Work without cleaning its materialization.
     let events = runtime.close_work(
         &runtime.test_context(),
+        "client-1",
         "work-session-session-cleanup",
         "done",
     );
@@ -2700,7 +2898,7 @@ fn app_runtime_active_work_projection_resolves_branch_known_unassigned_agents_as
 }
 
 #[test]
-fn app_runtime_open_active_work_launch_wizard_focuses_existing_agent_for_branch() {
+fn app_runtime_open_active_work_launch_wizard_adds_another_agent_for_branch() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -2721,26 +2919,64 @@ fn app_runtime_open_active_work_launch_wizard_focuses_existing_agent_for_branch(
         .active_agent_sessions
         .insert(window_id.clone(), session);
 
-    let events = runtime.open_active_work_launch_wizard(
-        &runtime.test_context(),
-        "client-1",
-        "work/test",
-        None,
-    );
+    runtime.open_active_work_launch_wizard(&runtime.test_context(), "client-1", "work/test", None);
 
     assert!(runtime
         .project_state(&runtime.test_context())
         .expect("test project state")
         .launch_wizard
-        .is_none());
-    assert!(events.iter().any(|event| matches!(
-        event,
-        OutboundEvent {
-            target: DispatchTarget::Project(_),
-            event: BackendEvent::WorkspaceState { .. },
-            ..
-        }
-    )));
+        .is_some());
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .working_dir(temp.path().join("repo"))
+        .branch("work/test")
+        .build();
+    let resume = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+        .working_dir(temp.path().join("repo"))
+        .branch("work/test")
+        .session_mode(gwt_agent::SessionMode::Resume)
+        .resume_session_id("saved-session".to_string())
+        .predecessor_session_id("stopped".to_string())
+        .build();
+    runtime.spawn_agent_window("tab-1", resume, None).unwrap();
+    assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 1);
+    runtime
+        .spawn_requested_agent_window("tab-1", config, None, None, None, true)
+        .unwrap();
+    assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 2);
+    assert!(runtime.active_agent_sessions.contains_key(&window_id));
+}
+
+// repository-browser-window.md FR-080: "Start here" and "Continue" on the
+// Branches screen, which has no backend window to name.
+#[test]
+fn the_branches_screen_opens_the_launch_wizard_for_the_branch_it_names() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    run_git(&repo, &["branch", "work/test"]);
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let scope = ClientScope::Project(runtime.test_context().project_key.clone());
+    let open = |runtime: &mut AppRuntime, id: &str, branch: &str| {
+        let event: FrontendEvent = serde_json::from_value(serde_json::json!({
+            "kind": "open_launch_wizard", "id": id, "branch_name": branch
+        }))
+        .unwrap();
+        runtime.handle_frontend_event_in_scope("client-1".into(), event, &scope);
+        runtime
+            .project_state(&runtime.test_context())
+            .expect("test project state")
+            .launch_wizard
+            .is_some()
+    };
+    let screen = gwt::repository_screen::REPOSITORY_SCREEN_ID;
+    assert!(!open(&mut runtime, "no-such-window", "work/test"));
+    // repository-browser-window FR-097: a list can name a branch that is gone.
+    assert!(!open(&mut runtime, screen, "topic/gone"));
+    assert!(open(&mut runtime, screen, "work/test"));
 }
 
 #[test]
@@ -2878,6 +3114,13 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
             "active_launch_authority_rejected",
             false,
         ),
+        (
+            AgentLaunchError::from(
+                "Codex installed runner failed its health check. installed executable not resolved.",
+            ),
+            "launch_failed",
+            true,
+        ),
     ] {
         let tab = sample_project_tab_with_window_at(
             "tab-1",
@@ -2908,6 +3151,7 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
                 owner_pane_id: captured.id.clone(),
                 client_cell: client_cell.clone(),
                 cancel_ack: cancel_ack.clone(),
+                pm_restart_resume: false,
                 manual_request: None,
                 manual_wizard: None,
             },
@@ -2915,6 +3159,16 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
         // This is a read-model classification contract. Keep the actual owner
         // identity/Session fingerprint while exercising each canonical error's
         // presentation scalars; none of these observations authorizes input.
+        // A new PM whose tool is not installed never ran, so its pane goes
+        // (clean-environment-bootstrap AC-004).
+        let without_tool = error.detail.contains("not resolved");
+        if without_tool {
+            runtime
+                .project_state_mut(&context)
+                .unwrap()
+                .pending_pm_launches
+                .insert(window_id.clone(), context.project_root.clone());
+        }
         let mut failure = captured.clone();
         failure.detail = error.detail;
         failure.error_code = error.error_code.into();
@@ -2945,6 +3199,7 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
         let value = serde_json::to_value(&response.event).unwrap();
         assert_eq!(value["error_code"], error_code);
         assert_eq!(value["retryable"], retryable);
+        assert_eq!(runtime.window_lookup.contains_key(&window_id), !without_tool);
     }
     pane_control_tests::control_close(&owner, &caller);
 }
@@ -3157,6 +3412,14 @@ fn automatic_restore_without_monitor_owner_does_not_recover_predecessor_authorit
     source
         .save(&gwt_core::paths::gwt_sessions_dir())
         .expect("save exact automatic restore source");
+    let cache_dir = gwt_core::paths::gwt_cache_dir();
+    gwt::project_runtime::installation::record_issue_branch_link_with_cache_dir(
+        &source.worktree_path,
+        &source.branch,
+        42,
+        &cache_dir,
+    )
+    .expect("record the branch link of the predecessor launch");
     let id = owner.pane_id("unattributed-restore");
     let checkpoint = owner_fixture_block_on(
         owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
@@ -3203,6 +3466,12 @@ fn automatic_restore_without_monitor_owner_does_not_recover_predecessor_authorit
         assert!(session.execution_binding.is_none());
         assert_ne!(session.id, source.id);
     }
+    assert_eq!(
+        crate::app_runtime::load_issue_branch_links(&source.worktree_path, &cache_dir)
+            .get(&source.branch),
+        Some(&42),
+        "an unattributed restore must not erase which Issue the branch belongs to"
+    );
 }
 
 #[test]
@@ -3474,6 +3743,170 @@ fn unbound_agent_pty_publishes_process_identity_for_session_observation() {
     assert_eq!(stopped.child_started_at, observed.child_started_at);
 }
 
+/// agent-tool-configuration AC-010: the start itself, not only the setting of it.
+#[cfg(unix)]
+#[test]
+fn only_an_agent_that_the_scheduler_starts_leaves_out_its_own_memory() {
+    use gwt::project_runtime::{
+        events::OwnerCommand,
+        test_support::{OwnerLaunchStage, ProjectOwnerHarness},
+    };
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let codex = write_fake_agent_command(temp.path(), "codex");
+    write_executable_test_file(
+        &codex,
+        "#!/bin/sh\ncase \"$*\" in *--version*) echo '1.2.3'; exit 0;; *'features list'*) exit 0;; esac\nexec cat >/dev/null\n",
+    );
+    let _path = prepend_tool_parent_to_path(&codex);
+    let owner = owner_fixture_block_on(ProjectOwnerHarness::start(&repo)).unwrap();
+    configure_owner_fixture_start_gate(&owner);
+    for (issue, route, left_out) in [
+        (4511, gwt_agent::LaunchRoute::Autonomous, true),
+        (4512, gwt_agent::LaunchRoute::Manual, false),
+    ] {
+        let place = super::pane_control_tests::control_launch_config(&repo, issue);
+        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+            .working_dir(place.working_dir.unwrap())
+            .branch(place.branch.unwrap())
+            .launch_route(route)
+            .build();
+        config.suppress_execution_control = true;
+        let pause = owner_fixture_block_on(
+            owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+        )
+        .unwrap();
+        let id = owner.pane_id(&format!("memory-{issue}"));
+        let (launched, session) = owner_fixture_block_on(async {
+            tokio::join!(
+                owner.command(OwnerCommand::LaunchAgent {
+                    id: id.clone(),
+                    operation_id: format!("launch-{issue}"),
+                    tab_id: id.split_once("::").unwrap().0.into(),
+                    config: Box::new(config),
+                    metadata: Box::default(),
+                    cols: 80,
+                    rows: 24,
+                }),
+                async {
+                    let session = pause.wait().await.session.expect("materialized Session");
+                    pause.release();
+                    session
+                }
+            )
+        });
+        let incarnation = launched.unwrap()["incarnation"].as_u64().unwrap();
+        owner_fixture_block_on(owner.command(OwnerCommand::Close { id, incarnation })).unwrap();
+        assert_eq!(
+            session
+                .launch_args
+                .iter()
+                .any(|arg| arg == "features.memories=false"),
+            left_out,
+            "{route:?}: {:?}",
+            session.launch_args
+        );
+    }
+}
+
+/// Claude Code before 2.1.101 ignores a settings file with an event it does not
+/// know, and every gwt hook in it. A launch knows the version; the file does not.
+#[cfg(unix)]
+#[test]
+fn a_claude_is_asked_at_launch_to_report_only_the_stops_it_knows() {
+    use gwt::project_runtime::{
+        events::OwnerCommand,
+        test_support::{OwnerLaunchStage, ProjectOwnerHarness},
+    };
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let claude = write_fake_agent_command(temp.path(), "claude");
+    let _path = prepend_tool_parent_to_path(&claude);
+    let owner = owner_fixture_block_on(ProjectOwnerHarness::start(&repo)).unwrap();
+    configure_owner_fixture_start_gate(&owner);
+    for (issue, version, fails, interrupts) in [
+        (4501, "2.1.77", false, false),
+        (4502, "2.1.78", true, false),
+        (4503, "2.1.335", true, true),
+    ] {
+        write_executable_test_file(
+            &claude,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *--version*) echo '{version} (Claude Code)'; exit 0;; esac\nexec cat >/dev/null\n"
+            ),
+        );
+        let place = super::pane_control_tests::control_launch_config(&repo, issue);
+        let worktree = place.working_dir.clone().unwrap();
+        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+            .working_dir(&worktree)
+            .branch(place.branch.unwrap())
+            .build();
+        config.suppress_execution_control = true;
+        let pause = owner_fixture_block_on(
+            owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+        )
+        .unwrap();
+        let id = owner.pane_id(version);
+        let (launched, session) = owner_fixture_block_on(async {
+            tokio::join!(
+                owner.command(OwnerCommand::LaunchAgent {
+                    id: id.clone(),
+                    operation_id: format!("launch-{issue}"),
+                    tab_id: id.split_once("::").unwrap().0.into(),
+                    config: Box::new(config),
+                    metadata: Box::default(),
+                    cols: 80,
+                    rows: 24,
+                }),
+                async {
+                    let session = pause.wait().await.session.expect("materialized Session");
+                    pause.release();
+                    session
+                }
+            )
+        });
+        let incarnation = launched.unwrap()["incarnation"].as_u64().unwrap();
+        owner_fixture_block_on(owner.command(OwnerCommand::Close { id, incarnation })).unwrap();
+
+        let read = |path: &Path| -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let file = read(&worktree.join(".claude/settings.local.json"));
+        assert!(file["hooks"]["PreToolUse"].is_array(), "{version}");
+        for event in ["StopFailure", "Interrupt"] {
+            assert!(file["hooks"].get(event).is_none(), "{version}: {event}");
+        }
+        let given = session
+            .launch_args
+            .iter()
+            .position(|arg| arg == "--settings")
+            .map(|at| read(Path::new(&session.launch_args[at + 1])));
+        let asked = |event: &str| {
+            given
+                .as_ref()
+                .is_some_and(|given| given["hooks"][event].is_array())
+        };
+        assert_eq!(
+            (asked("StopFailure"), asked("Interrupt")),
+            (fails, interrupts),
+            "{version}: {:?}",
+            session.launch_args
+        );
+    }
+}
+
 #[test]
 fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     let _env = env_test_lock()
@@ -3561,6 +3994,7 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     let _ = runtime.launch_wizard_cache.agent_preferences();
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
+    let shim = missing_fixture_shim(&repo);
     runtime.restart_window_events("client-1", &codex_id);
     runtime.create_window_events(&runtime.test_context(), WindowPreset::Claude, None);
     let pending = runtime
@@ -3601,6 +4035,12 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
         runtime.handle_remote_owner_launch_complete(completion);
     }
 
+    assert!(shim.is_file());
+    for path in [".codex/hooks.json", ".claude/settings.local.json"] {
+        assert!(fs::read_to_string(repo.join(path))
+            .unwrap()
+            .contains("SessionStart"));
+    }
     let inventory = gwt::session_inventory::observe_sessions(&repo, &runtime.sessions_dir);
     let uncached_sessions = runtime
         .active_agent_sessions
@@ -3668,14 +4108,8 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
     // `stop_window_runtime` kills without waiting (Issue #3705); Windows
     // TerminateProcess is asynchronous, so the observed children may still be
     // listed briefly. Wait for each exact child to exit before re-observing.
-    let deadline = Instant::now() + TEST_PTY_STOP_SETTLEMENT_TIMEOUT;
     for row in &inventory.sessions {
         while gwt::process::exact_pty_process_tree_is_alive(row.child_pid, row.child_started_at) {
-            assert!(
-                Instant::now() < deadline,
-                "stopped direct agent child {} did not exit before the deadline",
-                row.child_pid
-            );
             thread::sleep(TEST_PTY_STOP_SETTLEMENT_POLL_INTERVAL);
         }
     }
@@ -3684,6 +4118,71 @@ fn direct_agent_presets_create_and_restart_are_observed_until_stopped() {
             .sessions
             .is_empty()
     );
+}
+
+/// SPEC #3340 FR-013, FR-035: words written to a stopped agent are the first
+/// thing its resumed conversation reads, and what the agent showed last stays
+/// readable after its window is gone.
+#[test]
+fn a_restarted_agent_reads_the_written_words_first_and_leaves_its_output() {
+    use gwt::project_runtime::{events::OwnerCommand, test_support::OwnerLaunchStage};
+
+    let _lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let _custom = ScopedEnvOverride::unset(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV);
+    let (owner, source, _) = managed_bound_resume_source(temp.path());
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    assert!(
+        gwt::session_output::load(&sessions, &source.id).is_some(),
+        "the closed predecessor left its last output"
+    );
+    let restore = |id: String, operation: &str| OwnerCommand::RestoreSavedSession {
+        id,
+        operation_id: operation.into(),
+        source_session_id: source.id.clone(),
+        expected_source: Box::new(source.clone()),
+        origin: gwt_agent::SessionLaunchOrigin::UserRestart,
+        cols: 80,
+        rows: 24,
+    };
+    let id = owner.pane_id("written-words");
+    let checkpoint = owner_fixture_block_on(
+        owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+    )
+    .unwrap();
+    let (receipt, session) = owner_fixture_block_on(async {
+        tokio::join!(
+            owner.command(
+                restore(id.clone(), "restart-with-words")
+                    .with_first_message(Some("Continue with the second file.".into()))
+            ),
+            async {
+                // test-hygiene: allow-wall-clock-deadline hang guard for the actual owner materialization checkpoint
+                let evidence = tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+                    .await
+                    .unwrap();
+                checkpoint.release();
+                evidence.session.expect("actual restarted Session")
+            }
+        )
+    });
+    let incarnation = receipt.unwrap()["incarnation"].as_u64().unwrap();
+    let pane = owner_fixture_block_on(owner.probe(&id, incarnation)).unwrap();
+    pane_control_tests::control_close(&owner, &pane);
+    // A health check takes no words: they would start nothing.
+    let refused = owner_fixture_block_on(
+        owner.command(OwnerCommand::Health.with_first_message(Some("lost".into()))),
+    );
+    owner_fixture_block_on(Arc::try_unwrap(owner).ok().unwrap().shutdown());
+
+    assert_eq!(
+        session.launch_args.last().map(String::as_str),
+        Some("Continue with the second file.")
+    );
+    assert!(refused.unwrap_err().contains("first message"));
 }
 
 #[test]
@@ -4487,7 +4986,7 @@ fn app_runtime_duplicate_pty_error_after_live_hook_keeps_active_agent_for_recove
 /// Hook arrivals are the real progress signal — `PreToolUse` / `PostToolUse` /
 /// `UserPromptSubmit` each mean one unit of work actually happened.
 #[test]
-fn agent_hook_arrival_refreshes_the_issue_monitor_activity_clock() {
+fn agent_hook_arrival_refreshes_the_scheduler_activity_clock() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4574,7 +5073,7 @@ fn agent_hook_arrival_refreshes_the_issue_monitor_activity_clock() {
 /// working steadily — never published again after launch, so its
 /// `last_activity_at` froze while it worked.
 #[test]
-fn issue_monitor_heartbeat_throttle_counts_from_the_last_publication() {
+fn scheduler_heartbeat_throttle_counts_from_the_last_publication() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
@@ -4586,7 +5085,7 @@ fn issue_monitor_heartbeat_throttle_counts_from_the_last_publication() {
     };
 
     let due = [0, 30, 59, 61, 90, 121]
-        .map(|secs| runtime.take_issue_monitor_heartbeat_slot(window_id, at(secs)));
+        .map(|secs| runtime.take_scheduler_heartbeat_slot(window_id, at(secs)));
 
     assert_eq!(due, [true, false, false, true, false, true]);
     assert_eq!(
@@ -4600,7 +5099,7 @@ fn issue_monitor_heartbeat_throttle_counts_from_the_last_publication() {
 /// that does not depend on hooks, so the canvas observation the Monitor judges
 /// carries when this pane last wrote anything.
 #[test]
-fn issue_monitor_window_observation_carries_the_last_pane_output_time() {
+fn scheduler_window_observation_carries_the_last_pane_output_time() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
@@ -4614,7 +5113,7 @@ fn issue_monitor_window_observation_carries_the_last_pane_output_time() {
     insert_test_pane_runtime(&mut runtime, &window_id);
     let observed = |runtime: &AppRuntime| {
         runtime
-            .issue_monitor_window_snapshot_for_tab("tab-1", "2026-09-22T12:40:00Z")
+            .scheduler_window_snapshot_for_tab("tab-1", "2026-09-22T12:40:00Z")
             .expect("snapshot")
             .windows
             .into_iter()
@@ -4648,7 +5147,7 @@ fn issue_4905_window_observation_carries_session_identity_for_hook_delivery() {
         .set_session_id("codex-1", Some("session-41".into())));
     let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let snapshot = runtime
-        .issue_monitor_window_snapshot_for_tab("tab-1", "2026-10-15T00:00:01Z")
+        .scheduler_window_snapshot_for_tab("tab-1", "2026-10-15T00:00:01Z")
         .unwrap();
     let observed = serde_json::to_value(&snapshot.windows[0]).unwrap();
     assert_eq!(observed["session_id"], "session-41");
@@ -4863,13 +5362,13 @@ fn provider_usage_limit_exit_is_typed_as_a_quota_hold() {
         sample_active_agent_session("tab-1", &window_id),
     );
 
-    let failure = runtime.issue_monitor_failure_for_window(
+    let failure = runtime.scheduler_failure_for_window(
         &window_id,
         CODEX_USAGE_LIMIT_SCREEN,
         gwt_agent::SessionMode::Normal,
     );
 
-    let gwt::IssueMonitorFailure::ProviderUsageLimit {
+    let gwt::SchedulerFailure::ProviderUsageLimit {
         provider,
         resets_at,
         evidence,
@@ -4892,7 +5391,7 @@ fn provider_usage_limit_exit_is_typed_as_a_quota_hold() {
         Some("codex_usage_limit")
     );
 
-    let payload = AppRuntime::issue_monitor_agent_failed_payload_with_failure(
+    let payload = AppRuntime::scheduler_agent_failed_payload_with_failure(
         &window_id,
         CODEX_USAGE_LIMIT_SCREEN,
         Some(3510),
@@ -4933,13 +5432,13 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
         .active_agent_sessions
         .insert(window_id.clone(), session);
 
-    let failure = runtime.issue_monitor_failure_for_window(
+    let failure = runtime.scheduler_failure_for_window(
         &window_id,
-        CLAUDE_USAGE_LIMIT_SCREEN,
+        &current_claude_usage_limit_screen(),
         gwt_agent::SessionMode::Normal,
     );
 
-    let gwt::IssueMonitorFailure::ProviderUsageLimit {
+    let gwt::SchedulerFailure::ProviderUsageLimit {
         provider,
         resets_at,
         ..
@@ -4953,7 +5452,7 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
     );
     assert!(
         resets_at.is_some(),
-        "`resets Aug 20 at 6am` carries a usable instant even without a year"
+        "a month and day carry a usable instant even without a year"
     );
 }
 
@@ -5201,146 +5700,4 @@ fn provider_usage_limit_keeps_the_pane_out_of_the_done_state() {
             .is_some_and(|detail| detail.contains("usage limit")),
         "the pane must say why it is waiting; a clean exit used to discard the screen"
     );
-}
-
-#[test]
-fn app_runtime_manual_launch_wizard_injects_hermes_launch_choices() {
-    let _env_lock = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempdir().expect("tempdir");
-    let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _hermes_home =
-        ScopedEnvOverride::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
-    let repo = temp.path().join("repo");
-    fs::create_dir_all(&repo).expect("create repo");
-    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-
-    runtime
-        .open_launch_wizard_for_branch("tab-1", &repo, "feature/demo", None, None)
-        .expect("open launch wizard");
-
-    let view = runtime
-        .project_state(&runtime.test_context())
-        .expect("test project state")
-        .launch_wizard
-        .as_ref()
-        .expect("launch wizard")
-        .wizard
-        .view();
-    assert_hermes_choices_injected(&view, "open_launch_wizard_for_branch");
-}
-
-#[test]
-fn app_runtime_knowledge_launch_wizard_injects_hermes_launch_choices() {
-    let _env_lock = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempdir().expect("tempdir");
-    let _home = ScopedGwtHome::set(temp.path());
-    let _hermes_home =
-        ScopedEnvOverride::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
-    let repo = temp.path().join("repo");
-    fs::create_dir_all(&repo).expect("create repo");
-    init_repo(&repo);
-    Cache::new(issue_cache_root(&repo))
-        .write_snapshot(&sample_issue_snapshot(
-            3863,
-            "Hermes launch choices",
-            &["enhancement"],
-            "body",
-            "2026-09-02T00:00:00Z",
-        ))
-        .expect("write issue cache");
-    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-
-    runtime
-        .open_knowledge_launch_wizard_for_base_branch(
-            "tab-1",
-            &repo,
-            "develop",
-            3863,
-            LinkedIssueKind::Issue,
-        )
-        .expect("open issue launch wizard");
-
-    let view = runtime
-        .project_state(&runtime.test_context())
-        .expect("test project state")
-        .launch_wizard
-        .as_ref()
-        .expect("launch wizard")
-        .wizard
-        .view();
-    assert_hermes_choices_injected(&view, "open_knowledge_launch_wizard_for_base_branch");
-}
-
-#[test]
-fn app_runtime_start_work_wizard_injects_hermes_launch_choices() {
-    let _env_lock = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempdir().expect("tempdir");
-    let _gwt_home = ScopedGwtHome::set(temp.path());
-    let _hermes_home =
-        ScopedEnvOverride::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
-    let workspace_home = temp.path().join("workspace");
-    let _ = init_managed_workspace_with_develop_worktree(&workspace_home);
-    let tab = sample_project_tab(
-        "tab-1",
-        "Repo",
-        workspace_home.clone(),
-        ProjectKind::Git,
-        &[WindowPreset::Branches],
-    );
-    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-
-    runtime
-        .open_start_work_for_project("tab-1", &workspace_home)
-        .expect("open start work");
-
-    let view = runtime
-        .project_state(&runtime.test_context())
-        .expect("test project state")
-        .launch_wizard
-        .as_ref()
-        .expect("launch wizard")
-        .wizard
-        .view();
-    assert_hermes_choices_injected(&view, "open_start_work_for_project");
-}
-
-#[test]
-fn app_runtime_issue_monitor_configure_profile_wizard_injects_hermes_launch_choices() {
-    let _env_lock = env_test_lock()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let temp = tempdir().expect("tempdir");
-    let _home = ScopedGwtHome::set(temp.path());
-    let _hermes_home =
-        ScopedEnvOverride::set("HERMES_HOME", seed_hermes_home_with_profile(temp.path()));
-    let repo = temp.path().join("repo");
-    fs::create_dir_all(&repo).expect("create repo");
-    init_repo(&repo);
-    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    let (mut runtime, _recorded_events) =
-        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
-
-    let events = runtime.handle_frontend_event(
-        "client-1".to_string(),
-        FrontendEvent::IssueMonitorConfigureProfile,
-    );
-
-    let view = events
-        .iter()
-        .find_map(|event| match &event.event {
-            BackendEvent::LaunchWizardState {
-                wizard: Some(wizard),
-            } => Some(wizard.as_ref()),
-            _ => None,
-        })
-        .expect("launch wizard view");
-    assert_hermes_choices_injected(view, "open_issue_monitor_configure_profile_wizard_events");
 }

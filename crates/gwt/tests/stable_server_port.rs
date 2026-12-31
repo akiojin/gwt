@@ -17,7 +17,9 @@ use std::{
 /// AC-4). It lives here rather than in the CI step's `--test-threads=1`, which
 /// is therefore belt-and-braces: this lock is what actually holds.
 static PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
+// Just under nextest's 120-second limit, so a hang still fails here with the
+// child's output. Nothing passes or fails by how fast the host is.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(100);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Issue #4134 AC-4: this file costs 3.9s for nine spawn/stop cycles on macOS
@@ -85,6 +87,15 @@ impl StablePortFixture {
     }
 
     fn spawn(&mut self, extra_args: &[String], forced_secondary: bool) -> RunningGwt {
+        self.spawn_with(&["--no-tray", "--no-open"], extra_args, forced_secondary)
+    }
+
+    fn spawn_with(
+        &mut self,
+        surfaces: &[&str],
+        extra_args: &[String],
+        forced_secondary: bool,
+    ) -> RunningGwt {
         self.run_sequence += 1;
         let url_path = self
             ._temp
@@ -104,7 +115,7 @@ impl StablePortFixture {
         let mut command = hidden_command(env!("CARGO_BIN_EXE_gwt"));
         scrub_git_env(&mut command);
         command
-            .args(["--no-tray", "--no-open"])
+            .args(surfaces)
             .args(extra_args)
             .current_dir(&self.workspace)
             .env("HOME", &self.home)
@@ -158,6 +169,7 @@ impl RunningGwt {
             stderr_path,
         };
         let client = reqwest::blocking::Client::builder()
+            // test-hygiene: allow-wall-clock-deadline One probe of a loop; a slow answer is asked again.
             .timeout(Duration::from_millis(500))
             .build()
             .expect("health client");
@@ -191,6 +203,7 @@ impl RunningGwt {
                 }
             }
             assert!(
+                // test-hygiene: allow-wall-clock-deadline Hang guard only: the health answer decides.
                 Instant::now() < deadline,
                 "gwt did not become ready within {STARTUP_TIMEOUT:?}\nstdout:\n{}\nstderr:\n{}",
                 read_capture(&stdout_path),
@@ -261,6 +274,7 @@ fn terminate_child(child: &mut Child) {
     }
 
     let deadline = started + SHUTDOWN_TIMEOUT;
+    // test-hygiene: allow-wall-clock-deadline Cleanup only: a child that ignores SIGTERM is killed.
     while Instant::now() < deadline {
         if child.try_wait().ok().flatten().is_some() {
             report_phase("shutdown", "exited on SIGTERM", started.elapsed());
@@ -305,6 +319,16 @@ fn implicit_start_persists_actual_port_and_restart_reuses_it() {
         Some(first_port),
         "the URL handoff must happen only after the actual implicit port is persisted"
     );
+    // server-url-surface AC-006, AC-013: the start says the address on stderr,
+    // the same one as in the handoff file.
+    let expected = format!("http://127.0.0.1:{first_port}/");
+    assert_eq!(first.url, expected);
+    let stderr = first.stderr();
+    let printed: Vec<_> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("gwt browser URL: "))
+        .collect();
+    assert_eq!(printed, [expected.as_str()], "{stderr}");
     first.stop();
     let first_config = fixture.config_bytes();
 
@@ -421,4 +445,49 @@ fn forced_secondary_is_transient_and_preserves_primary_config() {
     assert_eq!(fixture.config_bytes(), primary_config);
     secondary.stop();
     primary.stop();
+}
+
+/// tray-only-browser-front-door AC-007, AC-020: a desktop that shows no tray
+/// icons, like the bare X server of this step, still gets the server and its
+/// address.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "tao requires DISPLAY/WAYLAND; run with xvfb-run -a"]
+fn a_desktop_without_a_tray_still_serves_and_says_where() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut fixture = StablePortFixture::new(&base_config(""));
+    let running = fixture.spawn_with(&["--no-open"], &[], false);
+    let stderr = running.stderr();
+    let printed = format!("gwt browser URL: {}", running.url);
+    assert!(stderr.lines().any(|line| line == printed), "{stderr}");
+    running.stop();
+}
+
+/// release-flow AC-021: an installed gwt and one built from a checkout, each
+/// with its own home, run side by side. The end of one leaves the other its
+/// connection, its port and its saved files.
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "tao requires DISPLAY/WAYLAND; run with xvfb-run -a"
+)]
+fn two_homes_run_side_by_side_and_one_end_leaves_the_other() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut installed_home = StablePortFixture::new(&base_config(""));
+    let mut checkout_home = StablePortFixture::new(&base_config(""));
+    let installed = installed_home.spawn(&[], false);
+    let saved = installed_home.config_bytes();
+
+    let checkout = checkout_home.spawn(&[], false);
+    assert_ne!(checkout.port(), installed.port());
+    checkout.stop();
+
+    assert_eq!(installed_home.config_bytes(), saved);
+    let answer = reqwest::blocking::get(format!("{}healthz", installed.url)).expect("still served");
+    assert!(answer.status().is_success());
+    installed.stop();
 }

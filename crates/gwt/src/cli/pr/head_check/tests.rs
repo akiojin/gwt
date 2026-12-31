@@ -205,6 +205,11 @@ impl RemoteFixture {
     }
 
     fn view_for_base(&self, base: Option<&str>) -> String {
+        self.view_from(base, None).0
+    }
+
+    /// The view, and what it asked for besides the PR itself.
+    fn view_from(&self, base: Option<&str>, head: Option<&str>) -> (String, crate::cli::TestEnv) {
         let mut env = crate::cli::TestEnv::new(self.verified_repo.clone());
         let value = serde_json::json!({
             "number": 5278, "title": "fix: bookkeeping freshness",
@@ -240,6 +245,9 @@ impl RemoteFixture {
                 comments: Vec::new(),
             },
         );
+        if let Some(head) = head {
+            env.open_head_repositories.insert(5278, head.into());
+        }
         let mut out = String::new();
         assert_eq!(
             crate::cli::pr::run(
@@ -250,7 +258,7 @@ impl RemoteFixture {
             .unwrap(),
             0
         );
-        out
+        (out, env)
     }
 }
 
@@ -809,4 +817,47 @@ fn view_prefers_a_fresh_canonical_run_over_a_stale_body_marker() {
     assert!(out.contains("classification=matched"), "{out}");
     assert!(out.contains("local_verification_fresh=true"), "{out}");
     assert!(!out.contains("PR head drift detected"), "{out}");
+}
+
+/// Agents repeat this view until the merge, so it asks GitHub once for the
+/// comparison and again only where one answer cannot settle it.
+#[test]
+fn view_compares_an_open_pr_of_this_repository_with_one_read() {
+    let fixture = RemoteFixture::new();
+    fixture.canonical_record();
+    let base = Some(BASE_BRANCH);
+
+    let (own, asked) = fixture.view_from(base, Some("Owner/Repo"));
+    assert!(own.contains("classification=matched"), "{own}");
+    assert_eq!(asked.pr_view_call_log, [5278]);
+    assert_eq!(asked.pr_current_call_count, 0);
+    assert!(asked.completion_pr_call_log.is_empty());
+
+    // The branch of a fork can have the same name, and a closed PR a successor.
+    for head in [Some("someone/repo"), None] {
+        let (other, asked) = fixture.view_from(base, head);
+        assert_eq!(other, own);
+        assert_eq!(asked.pr_current_call_count, 1);
+    }
+}
+
+#[test]
+fn one_pull_answer_holds_the_whole_comparison() {
+    let pull = |state: &str, repo: serde_json::Value| {
+        crate::cli::pr::gh::pr_head_read(&serde_json::json!({
+            "state": state, "body": null,
+            "head": { "ref": "work/a", "sha": "abc", "repo": repo },
+            "base": { "ref": "release" },
+        }))
+    };
+    let named = serde_json::json!({ "full_name": "owner/repo" });
+    let open = pull("open", named.clone());
+    assert_eq!(open.body, "");
+    assert_eq!(open.head_sha.as_deref(), Some("abc"));
+    assert_eq!(open.base_ref_name.as_deref(), Some("release"));
+    assert_eq!(open.open_head_repository.as_deref(), Some("owner/repo"));
+    assert_eq!(pull("closed", named).open_head_repository, None);
+    // The fork is gone.
+    let orphan = pull("open", serde_json::Value::Null);
+    assert_eq!(orphan.open_head_repository, None);
 }

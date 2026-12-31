@@ -25,6 +25,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// How a [`ProcessRequest`] should be executed. Mirrors the
 /// `std::process::Command` idioms documented in the module header.
@@ -36,6 +37,9 @@ pub enum ExecutionMode {
     /// `Command::status()` — wait for exit, stdio inherited. The returned
     /// [`ProcessOutput`] carries the exit status but no stdout/stderr.
     Status,
+    /// Wait for exit without stdio, for at most this long. A process still
+    /// running then is ended and reported as [`ProcessOutput::timed_out`].
+    StatusWithin(Duration),
     /// `Command::output()` — wait for exit and capture stdout/stderr.
     Capture,
 }
@@ -175,6 +179,8 @@ pub struct ProcessOutput {
     pub stderr: String,
     /// PID returned by a successful fire-and-forget spawn.
     pub spawned_pid: Option<u32>,
+    /// The time of [`ExecutionMode::StatusWithin`] ran out.
+    pub timed_out: bool,
 }
 
 impl ProcessOutput {
@@ -187,6 +193,7 @@ impl ProcessOutput {
             stdout: String::new(),
             stderr: String::new(),
             spawned_pid: None,
+            timed_out: false,
         }
     }
 
@@ -199,6 +206,7 @@ impl ProcessOutput {
             stdout: String::new(),
             stderr: String::new(),
             spawned_pid: None,
+            timed_out: false,
         }
     }
 
@@ -211,6 +219,7 @@ impl ProcessOutput {
             stdout: String::new(),
             stderr: String::new(),
             spawned_pid: None,
+            timed_out: false,
         }
     }
 
@@ -284,6 +293,34 @@ impl ProcessExecutor for SystemProcessExecutor {
                 let status = command.status().map_err(|e| e.to_string())?;
                 Ok(output_from_status(status, String::new(), String::new()))
             }
+            ExecutionMode::StatusWithin(limit) => {
+                use std::process::Stdio;
+
+                let mut child = command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+                let started = Instant::now();
+                loop {
+                    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                        return Ok(output_from_status(status, String::new(), String::new()));
+                    }
+                    if started.elapsed() >= limit {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(ProcessOutput {
+                            success: false,
+                            code: None,
+                            status_display: format!("still running after {limit:?}"),
+                            timed_out: true,
+                            ..ProcessOutput::succeeded()
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
             ExecutionMode::Capture => {
                 let output = command.output().map_err(|e| e.to_string())?;
                 Ok(output_from_status(
@@ -323,6 +360,7 @@ fn output_from_status(
         stdout,
         stderr,
         spawned_pid: None,
+        timed_out: false,
     }
 }
 
@@ -619,6 +657,26 @@ mod tests {
             "status display should carry the exit code; got {}",
             output.status_display
         );
+    }
+
+    #[test]
+    fn system_executor_ends_a_process_that_outlives_its_limit() {
+        let limit = Duration::from_secs(30);
+        let output = SystemProcessExecutor
+            .run(failing_request(ExecutionMode::StatusWithin(limit)))
+            .expect("run failing command");
+        assert_eq!((output.code, output.timed_out), (Some(7), false));
+
+        let forever = if cfg!(windows) {
+            ProcessRequest::new("ping").args(["-n", "600", "127.0.0.1"])
+        } else {
+            ProcessRequest::new("sleep").arg("600")
+        };
+        let output = SystemProcessExecutor
+            .run(forever.mode(ExecutionMode::StatusWithin(Duration::from_millis(100))))
+            .expect("start the process");
+        assert!(!output.success);
+        assert!(output.timed_out);
     }
 
     #[test]

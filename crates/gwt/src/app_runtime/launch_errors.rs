@@ -37,7 +37,29 @@ const EXECUTION_BINDING_OWNER_MISMATCH_RECOVERY: &str = concat!(
     "or start a fresh launch for that owner."
 );
 
+/// What a launch that failed says about gwt's own clean-up after it.
+const CLEANUP_STATES: [&str; 2] = [
+    "; exact owner cleanup remains pending:",
+    "; PM reservation retained pending exact reconciliation:",
+];
+
 const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
+    (
+        "claude",
+        concat!(
+            "Claude Code (`claude`) was not found in PATH. ",
+            "Install it with: curl -fsSL https://claude.ai/install.sh | bash. ",
+            "If it is already installed, ensure the install directory is on PATH and restart gwt."
+        ),
+    ),
+    (
+        "codex",
+        concat!(
+            "Codex (`codex`) was not found in PATH. ",
+            "Install it with: curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh. ",
+            "If it is already installed, ensure the install directory is on PATH and restart gwt."
+        ),
+    ),
     (
         "agy",
         concat!(
@@ -48,12 +70,10 @@ const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
         ),
     ),
     (
-        "opencode",
+        "muse",
         concat!(
-            "OpenCode (`opencode`) was not found in PATH. ",
-            "Install it with: npm i -g opencode-ai ",
-            "(or: curl -fsSL https://opencode.ai/install | bash, ",
-            "or: brew install anomalyco/tap/opencode). ",
+            "Muse Code (`muse`) was not found in PATH. ",
+            "Install it with: curl -fsSL https://dev.meta.ai/install.sh | bash. ",
             "If it is already installed, ensure the install directory is on PATH and restart gwt."
         ),
     ),
@@ -103,6 +123,7 @@ impl AppRuntime {
             gwt::LaunchWizardAction::SetLaunchTarget { .. } => "set_launch_target",
             gwt::LaunchWizardAction::SetAgent { .. } => "set_agent",
             gwt::LaunchWizardAction::SetAgentMember { .. } => "set_agent_member",
+            gwt::LaunchWizardAction::SetIssueTool { .. } => "set_issue_tool",
             gwt::LaunchWizardAction::SetModel { .. } => "set_model",
             gwt::LaunchWizardAction::SetReasoning { .. } => "set_reasoning",
             gwt::LaunchWizardAction::SetRuntimeTarget { .. } => "set_runtime_target",
@@ -116,8 +137,7 @@ impl AppRuntime {
             gwt::LaunchWizardAction::SetCodexSpeed { .. } => "set_codex_speed",
             gwt::LaunchWizardAction::SetFastMode { .. } => "set_fast_mode",
             gwt::LaunchWizardAction::SetCodexFastMode { .. } => "set_codex_fast_mode",
-            gwt::LaunchWizardAction::SetHermesOption { .. } => "set_hermes_option",
-            gwt::LaunchWizardAction::SetHermesSafeMode { .. } => "set_hermes_safe_mode",
+            gwt::LaunchWizardAction::SetAccount { .. } => "set_account",
             gwt::LaunchWizardAction::RunAgentSetup => "run_agent_setup",
             gwt::LaunchWizardAction::Submit => "submit",
             gwt::LaunchWizardAction::GotoStep { .. } => "goto_step",
@@ -192,7 +212,7 @@ impl AppRuntime {
             gwt_core::error_ledger::ErrorTarget {
                 issue: view
                     .linked_issue_number
-                    .or(session.issue_monitor_launch_issue_number),
+                    .or(session.scheduler_launch_issue_number),
                 window_id: Some(session.wizard_id.clone()),
                 session_id: session
                     .manual_holder_intent
@@ -209,22 +229,99 @@ impl AppRuntime {
 
     pub(super) fn user_facing_launch_error_detail(detail: &str) -> String {
         if let Some(hint) = Self::missing_binary_install_hint(detail) {
-            return hint.to_string();
+            return hint;
         }
         if detail.contains(gwt_agent::EXECUTION_BINDING_OWNER_MISMATCH) {
             return format!("{detail}{EXECUTION_BINDING_OWNER_MISMATCH_RECOVERY}");
         }
-        detail.to_string()
+        Self::without_internals(detail)
     }
 
-    fn missing_binary_install_hint(detail: &str) -> Option<&'static str> {
-        MISSING_BINARY_INSTALL_HINTS
-            .iter()
-            .find(|(command, _)| {
-                Self::is_missing_binary_error(detail, command)
-                    || Self::is_unresolved_preflight_runner_error(detail, command)
+    /// Why an agent could not be started again. When it was not to be started
+    /// anyway, gwt's clean-up is all that failed, so its cause is told too.
+    pub(super) fn restore_failure_detail(error: &str, refusal: Option<&str>) -> String {
+        let detail = Self::user_facing_launch_error_detail(error);
+        let cause = refusal
+            .filter(|code| gwt::project_runtime::installation::is_expected_restore_exclusion(code))
+            .and_then(|_| {
+                CLEANUP_STATES
+                    .iter()
+                    .find_map(|state| error.split_once(state))
             })
-            .map(|(_, hint)| *hint)
+            .map(|(_, cause)| cause.trim())
+            .filter(|cause| !cause.is_empty());
+        match cause {
+            Some(cause) => {
+                format!("{detail} gwt could not finish cleaning up after it: {cause}")
+            }
+            None => detail,
+        }
+    }
+
+    /// The failure without what only a developer reads: the state of gwt's own
+    /// clean-up after it, and the stack a tool written in JavaScript prints
+    /// when it breaks. The log keeps the whole text.
+    fn without_internals(detail: &str) -> String {
+        let failure = CLEANUP_STATES
+            .iter()
+            .filter_map(|state| detail.find(state))
+            .min()
+            .map_or(detail, |end| &detail[..end]);
+        let is_frame = |line: &str| line.starts_with("at ") && line.contains(':');
+        if !failure.lines().any(|line| is_frame(line.trim())) {
+            return failure.trim().to_string();
+        }
+        let mut kept: Vec<&str> = Vec::new();
+        let mut in_stack = false;
+        for line in failure.lines().map(str::trim) {
+            if is_frame(line) {
+                in_stack = true;
+                continue;
+            }
+            // What Node prints around the stack: the place, the source line,
+            // the mark under it, the fields of the error and its own version.
+            let around = in_stack && matches!(line, "}" | "{")
+                || line.starts_with("node:internal/")
+                || line.starts_with("throw ")
+                || line.starts_with("Node.js v")
+                || line.starts_with("code: '")
+                || line.starts_with("requireStack:")
+                || line.chars().all(|mark| mark == '^');
+            if !around {
+                kept.push(line);
+            }
+        }
+        if kept.is_empty() {
+            return failure.trim().to_string();
+        }
+        kept.join(" ")
+    }
+
+    fn missing_binary_install_hint(detail: &str) -> Option<String> {
+        Self::missing_binary_install_hint_on(detail, cfg!(windows))
+    }
+
+    /// The hint for the platform named. The table spells the Unix command, and
+    /// a tool with an installer of its own has another one on Windows.
+    fn missing_binary_install_hint_on(detail: &str, windows: bool) -> Option<String> {
+        let (command, hint) = MISSING_BINARY_INSTALL_HINTS.iter().find(|(command, _)| {
+            Self::is_missing_binary_error(detail, command)
+                || Self::is_unresolved_preflight_runner_error(detail, command)
+        })?;
+        let tool = gwt_agent::builtin_agent_descriptor_for_command(command);
+        let on = |windows| tool.and_then(|tool| tool.official_install_command_on(windows));
+        Some(match (windows, on(false), on(true)) {
+            (true, Some(unix), Some(windows)) => hint.replace(&unix, &windows),
+            _ => hint.to_string(),
+        })
+    }
+
+    /// The supported tool this launch did not find on the computer.
+    pub(super) fn missing_tool(detail: &str) -> Option<&'static gwt_agent::BuiltinAgentDescriptor> {
+        gwt_agent::builtin_agent_descriptors().iter().find(|tool| {
+            Self::is_missing_binary_error(detail, tool.command)
+                || Self::is_unresolved_preflight_runner_error(detail, tool.command)
+        })
     }
 
     /// A missing installed executable fails the preflight health check before
@@ -306,7 +403,41 @@ mod install_hint_tests {
     fn raw_spawn_failure_still_maps_to_install_hint() {
         let detail = "Unable to spawn agy: No viable candidates found in PATH";
         let user = AppRuntime::user_facing_launch_error_detail(detail);
-        assert!(user.contains("antigravity.google/cli/install.sh"), "{user}");
+        assert!(user.contains(&install_command("agy")), "{user}");
+    }
+
+    /// `curl … | bash` is no use to a person on Windows.
+    #[test]
+    fn a_hint_names_the_command_of_the_platform_it_is_read_on() {
+        for tool in ["agy", "muse"] {
+            let detail = format!("Unable to spawn {tool}: No viable candidates found in PATH");
+            let hint = |windows| {
+                AppRuntime::missing_binary_install_hint_on(&detail, windows).expect("a hint")
+            };
+            assert!(
+                hint(false).contains("/install.sh | bash"),
+                "{}",
+                hint(false)
+            );
+            assert!(hint(true).contains("/install.ps1 | iex"), "{}", hint(true));
+            assert!(!hint(true).contains("curl"), "{}", hint(true));
+        }
+    }
+
+    fn install_command(tool: &str) -> String {
+        gwt_agent::builtin_agent_descriptor_for_command(tool)
+            .and_then(|descriptor| descriptor.official_install_command())
+            .expect("a tool with an installer")
+    }
+
+    // clean-environment-bootstrap AC-005.
+    #[test]
+    fn a_missing_claude_code_or_codex_names_its_install_command() {
+        for tool in ["claude", "codex"] {
+            let detail = format!("Unable to spawn {tool}: No viable candidates found in PATH");
+            let user = AppRuntime::user_facing_launch_error_detail(&detail);
+            assert!(user.contains(&install_command(tool)), "{user}");
+        }
     }
 
     /// SPEC-3864 FR-008 (AC-7): the preflight health check fails before any
@@ -315,12 +446,8 @@ mod install_hint_tests {
     fn preflight_unresolved_runner_maps_to_install_hint() {
         let detail = "Antigravity CLI installed runner failed its health check. installed executable not resolved. Install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash` and relaunch.";
         let user = AppRuntime::user_facing_launch_error_detail(detail);
-        assert!(user.contains("antigravity.google/cli/install.sh"), "{user}");
+        assert!(user.contains(&install_command("agy")), "{user}");
         assert!(user.contains("not found in PATH"), "{user}");
-
-        let opencode = "OpenCode installed runner failed its health check. installed executable not resolved. Install it with `npm i -g opencode-ai` and relaunch.";
-        let user = AppRuntime::user_facing_launch_error_detail(opencode);
-        assert!(user.contains("npm i -g opencode-ai"), "{user}");
     }
 
     #[test]
@@ -328,7 +455,52 @@ mod install_hint_tests {
         // A resolvable-but-broken runner is a different failure; the raw
         // diagnostic must not be replaced by install guidance.
         let detail =
-            "OpenCode installed runner failed its health check. exit status 1; runner broken";
+            "Muse Code installed runner failed its health check. exit status 1; runner broken";
         assert_eq!(AppRuntime::user_facing_launch_error_detail(detail), detail);
+    }
+
+    #[test]
+    fn gwt_s_own_clean_up_is_not_part_of_the_reason() {
+        for state in super::CLEANUP_STATES {
+            let detail =
+                format!("Claude Code is signed out{state} cancelled launch cleanup requires it");
+            assert_eq!(
+                AppRuntime::user_facing_launch_error_detail(&detail),
+                "Claude Code is signed out"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clean_up_that_is_all_that_failed_tells_its_cause() {
+        let error = "The work is finished.; exact owner cleanup remains pending: I/O failure";
+        assert_eq!(
+            AppRuntime::restore_failure_detail(error, Some("closed_work_diagnostic_retained")),
+            "The work is finished. gwt could not finish cleaning up after it: I/O failure"
+        );
+        // The launch itself failed: that is the reason, not the clean-up.
+        for refusal in [None, Some("restore_launch_failed")] {
+            assert_eq!(
+                AppRuntime::restore_failure_detail(error, refusal),
+                "The work is finished."
+            );
+        }
+    }
+
+    #[test]
+    fn a_stack_of_the_tool_leaves_the_sentence_that_says_what_broke() {
+        let detail = "Claude Code installed runner failed its health check. node:internal/modules/cjs/loader:1143\n  throw err;\n  ^\n\nError: Cannot find module '/opt/claude/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1140:15)\n    at node:internal/main/run_main_module:28:49 {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: []\n}\n\nNode.js v20.11.0 Install it with `npm install` and relaunch.";
+        let user = AppRuntime::user_facing_launch_error_detail(detail);
+        assert!(user.contains("Error: Cannot find module"), "{user}");
+        assert!(user.starts_with("Claude Code installed runner"), "{user}");
+        for internal in [
+            "_resolveFilename",
+            "MODULE_NOT_FOUND",
+            "\n",
+            "^",
+            "throw err",
+        ] {
+            assert!(!user.contains(internal), "{internal}: {user}");
+        }
     }
 }

@@ -28,7 +28,7 @@ use tempfile::TempDir;
 const ESCALATION_BODY: &str = "事象: execution.reopen が immutable で拒否された\n\
      原因: Completed ECR はこの window では reopen できない\n\
      依頼: fresh launch を手配してほしい\n\
-     再開条件: #2338 に紐づいた新しい pane が起動されること";
+     再開条件: #2338 に紐づいた新しい pane が起動されること\n待ちの種類: 環境";
 
 struct Fixture {
     home: TempDir,

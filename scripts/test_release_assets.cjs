@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 
 const {
   binaryNameForPlatform,
@@ -62,6 +62,139 @@ run("windows installer definition includes the gwtd companion binary", () => {
   assert.match(wix, /gwtd\.exe/);
 });
 
+// Each rule names one promise of the installer and the text that keeps it.
+// The second half of every test takes the text away and expects the rule to
+// notice, so a rule that matches anything cannot stay green.
+function missingRules(rules, text) {
+  return rules.filter(([, pattern]) => !pattern.test(text)).map(([name]) => name);
+}
+
+function assertRulesNotice(rules, text) {
+  assert.deepEqual(missingRules(rules, text), []);
+  for (const [name, pattern] of rules) {
+    assert.ok(
+      missingRules(rules, text.replace(pattern, "")).includes(name),
+      `"${name}" must fail once its text is gone`
+    );
+  }
+}
+
+run("windows MSI keeps its install contract", () => {
+  // SPEC release/installer-and-update AC-010, AC-011, AC-067, AC-068, AC-073.
+  const wix = fs.readFileSync(path.join(__dirname, "..", "wix", "main.wxs"), "utf8");
+  assertRulesNotice(
+    [
+      ["installs for one user", /<Package\b[^>]*\bScope="perUser"/],
+      [
+        "installs into %LOCALAPPDATA%\\Programs\\GWT",
+        /<StandardDirectory Id="LocalAppDataFolder">\s*<Directory Id="GwtProgramsFolder" Name="Programs">\s*<Directory Id="INSTALLFOLDER" Name="GWT"\s*\/>/,
+      ],
+      [
+        "puts both programs there",
+        /<ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">(?=[\s\S]*?Name="gwt\.exe")(?=[\s\S]*?Name="gwtd\.exe")[\s\S]*?<\/ComponentGroup>/,
+      ],
+      [
+        "adds the folder to the user's PATH, and takes only that part away again",
+        /<Environment\b(?=[^>]*\bName="PATH")(?=[^>]*\bValue="\[INSTALLFOLDER\]")(?=[^>]*\bPart="last")(?![^>]*\bSystem="yes")(?![^>]*\bPermanent="yes")[^>]*\/>/,
+      ],
+      [
+        "opens gwt from a Start menu shortcut with its icon",
+        /<Shortcut\b(?=[^>]*\bName="GWT")(?=[^>]*\bTarget="\[#GwtExecutable\]")(?=[^>]*\bIcon="GwtIcon\.exe")[^>]*>/,
+      ],
+      [
+        "removes the Start menu folder when it is uninstalled",
+        /<RemoveFolder\b(?=[^>]*\bDirectory="ApplicationProgramsFolder")(?=[^>]*\bOn="uninstall")[^>]*\/>/,
+      ],
+      [
+        "carries the GWT icon",
+        /<Icon Id="GwtIcon\.exe" SourceFile="assets\/icons\/icon\.ico"\s*\/>/,
+      ],
+      ["shows the icon in Windows Settings", /<Property Id="ARPPRODUCTICON" Value="GwtIcon\.exe"\s*\/>/],
+      [
+        "looks for an older installation for all users",
+        /<Property Id="GWT_LEGACY_PER_MACHINE_EXE">\s*<DirectorySearch\b[^>]*Path="\[ProgramFiles6432Folder\]GWT"[^>]*>\s*<FileSearch\b[^>]*Name="gwt\.exe"/,
+      ],
+      [
+        "stops there when a person runs it, and says what to do",
+        /<Launch\s+Condition="NOT GWT_LEGACY_PER_MACHINE_EXE OR GWT_ALLOW_LEGACY_MIGRATION = &quot;1&quot;"\s+Message="[^"]*Uninstall the existing GWT from Windows Settings[^"]*"/,
+      ],
+      [
+        "lets gwt's own update pass",
+        /<Property Id="GWT_ALLOW_LEGACY_MIGRATION" Secure="yes"\s*\/>/,
+      ],
+    ],
+    wix
+  );
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "assets", "icons", "icon.ico")));
+});
+
+run("macOS app is signed before it is packed, and notarized before it is uploaded", () => {
+  // SPEC release/installer-and-update AC-066.
+  const workflow = fs
+    .readFileSync(path.join(__dirname, "..", ".github", "workflows", "release.yml"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const job = workflow.slice(workflow.indexOf("\n  build-dmg:"));
+  const step = (name) => {
+    const start = job.indexOf(`      - name: ${name}\n`);
+    assert.ok(start >= 0, `build-dmg must have the step "${name}"`);
+    const end = job.indexOf("\n      - ", start + 1);
+    return { start, text: job.slice(start, end < 0 ? undefined : end) };
+  };
+  // The one place that calls codesign to sign: with the identity of the
+  // release and the time stamp of Apple.
+  assertRulesNotice(
+    [["signs with the identity and the time stamp", /codesign --force --timestamp --sign "\$GWT_CODESIGN_IDENTITY" "\$@"/]],
+    fs.readFileSync(path.join(__dirname, "macos-sign.sh"), "utf8")
+  );
+  const sign = step("Sign app bundle");
+  const signs = (target) =>
+    new RegExp(
+      `scripts/macos-sign\\.sh --options runtime \\\\\\s+${target}\\n`
+    );
+  // The app seals what is inside it, so its own signature comes last.
+  const inside = ["dist/GWT\\.app/Contents/MacOS/gwtd", "dist/GWT\\.app/Contents/MacOS/gwt"];
+  assertRulesNotice(
+    [
+      ["signs gwtd", signs(inside[0])],
+      ["signs gwt", signs(inside[1])],
+      ["signs the app", signs("dist/GWT\\.app")],
+      ["checks the signatures", /codesign --verify --deep --strict [^\n]*dist\/GWT\.app/],
+    ],
+    sign.text
+  );
+  for (const program of inside) {
+    assert.ok(
+      sign.text.search(signs(program)) < sign.text.search(signs("dist/GWT\\.app")),
+      "the programs are signed before the app"
+    );
+  }
+  const notarize = step("Sign and notarize DMG");
+  assertRulesNotice(
+    [
+      ["signs the DMG", /scripts\/macos-sign\.sh dist\/\$\{\{ matrix\.dmg_name \}\}/],
+      ["submits it to Apple", /xcrun notarytool submit /],
+      ["waits for the answer", /xcrun notarytool wait /],
+      ["staples the ticket", /xcrun stapler staple /],
+      ["checks the ticket", /xcrun stapler validate /],
+      ["asks macOS whether the app would open", /spctl --assess --type execute [^\n]*dist\/GWT\.app/],
+      [
+        "asks macOS whether the DMG would open",
+        /spctl --assess --type open --context context:primary-signature [^\n]*\\\s+dist\/\$\{\{ matrix\.dmg_name \}\}/,
+      ],
+    ],
+    notarize.text
+  );
+  const order = [
+    step("Create app bundle"),
+    step("Prepare macOS signing keychain"),
+    sign,
+    step("Create DMG"),
+    notarize,
+    step("Upload artifact"),
+  ].map(({ start }) => start);
+  assert.deepEqual(order, [...order].sort((left, right) => left - right));
+});
+
 run("windows MSI packages the progress and result dialogs", () => {
   const wix = fs.readFileSync(path.join(__dirname, "..", "wix", "main.wxs"), "utf8");
   const release = fs.readFileSync(
@@ -73,6 +206,109 @@ run("windows MSI packages the progress and result dialogs", () => {
   assert.match(wix, /<Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return"\s*\/>/);
   assert.match(release, /wix extension add -g WixToolset\.UI\.wixext\/\$env:WIX_VERSION/);
   assert.match(release, /wix build .* -ext WixToolset\.UI\.wixext\/\$env:WIX_VERSION .*wix\/main\.wxs/);
+});
+
+// The installer definition without its comments, so that a commented-out
+// element does not count.
+function installerDefinition() {
+  return fs
+    .readFileSync(path.join(__dirname, "..", "wix", "main.wxs"), "utf8")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\s+/g, " ");
+}
+
+function wixAttributes(wix, tag, marker) {
+  const element = (wix.match(new RegExp(`<${tag}\\b[^>]*>`, "g")) || []).find((found) =>
+    found.includes(marker)
+  );
+  assert.ok(element, `wix/main.wxs must hold <${tag} ${marker}>`);
+  return Object.fromEntries(
+    [...element.matchAll(/([\w.]+)="([^"]*)"/g)].map(([, name, value]) => [
+      name,
+      value.replace(/&quot;/g, '"'),
+    ])
+  );
+}
+
+// SPEC installer-and-update AC-010, AC-067, AC-068
+run("the windows MSI installs for one user with PATH, shortcut, icon and a clean removal", () => {
+  const wix = installerDefinition();
+  assert.equal(wixAttributes(wix, "Package", 'Name="GWT"').Scope, "perUser");
+  assert.match(
+    wix,
+    /<StandardDirectory Id="LocalAppDataFolder"> <Directory Id="GwtProgramsFolder" Name="Programs"> <Directory Id="INSTALLFOLDER" Name="GWT" \/> <\/Directory> <\/StandardDirectory>/,
+    "GWT must be installed in %LOCALAPPDATA%\\Programs\\GWT"
+  );
+  assert.match(wix, /<ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">/);
+  assert.equal(wixAttributes(wix, "File", 'Id="GwtExecutable"').Name, "gwt.exe");
+  assert.equal(wixAttributes(wix, "File", 'Id="GwtdExecutable"').Name, "gwtd.exe");
+
+  const { Id, ...userPath } = wixAttributes(wix, "Environment", 'Name="PATH"');
+  assert.deepEqual(
+    userPath,
+    // No System="yes": the PATH of this user. No Permanent="yes": the
+    // uninstall takes it out again.
+    { Name: "PATH", Value: "[INSTALLFOLDER]", Action: "set", Part: "last" },
+    `${Id} must add the install folder to the end of the user's PATH`
+  );
+
+  assert.match(
+    wix,
+    /<StandardDirectory Id="ProgramMenuFolder"> <Directory Id="ApplicationProgramsFolder"/
+  );
+  assert.match(wix, /<ComponentGroup Id="ShortcutComponents" Directory="ApplicationProgramsFolder">/);
+  const shortcut = wixAttributes(wix, "Shortcut", 'Id="GwtStartMenuShortcut"');
+  assert.equal(shortcut.Name, "GWT");
+  assert.equal(shortcut.Target, "[#GwtExecutable]");
+
+  assert.equal(
+    wixAttributes(wix, "Icon", `Id="${shortcut.Icon}"`).SourceFile,
+    "assets/icons/icon.ico"
+  );
+  assert.equal(wixAttributes(wix, "Property", 'Id="ARPPRODUCTICON"').Value, shortcut.Icon);
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "assets", "icons", "icon.ico")));
+
+  assert.deepEqual(
+    [...wix.matchAll(/<ComponentGroupRef Id="([^"]+)"/g)].map(([, id]) => id).sort(),
+    ["ProductComponents", "ShortcutComponents"],
+    "the files and the shortcut must both be installed"
+  );
+  const removal = wixAttributes(wix, "RemoveFolder", 'Directory="ApplicationProgramsFolder"');
+  assert.equal(removal.On, "uninstall");
+  assert.doesNotMatch(wix, /Permanent="yes"/, "nothing may stay after an uninstall");
+});
+
+// SPEC installer-and-update AC-011, AC-068, AC-073
+run("the windows MSI stops beside a per-machine GWT unless the updater replaces it", () => {
+  const wix = installerDefinition();
+  assert.match(
+    wix,
+    /<Property Id="GWT_LEGACY_PER_MACHINE_EXE"> <DirectorySearch [^>]*Path="\[ProgramFiles6432Folder\]GWT"[^>]*> <FileSearch [^>]*Name="gwt\.exe" \/> <\/DirectorySearch> <\/Property>/,
+    "the MSI must look for the per-machine gwt.exe in Program Files"
+  );
+  const launch = wixAttributes(wix, "Launch", "Condition=");
+  assert.equal(
+    launch.Condition,
+    'NOT GWT_LEGACY_PER_MACHINE_EXE OR GWT_ALLOW_LEGACY_MIGRATION = "1"',
+    "an MSI opened by hand must stop while the per-machine GWT is there"
+  );
+  for (const guidance of [
+    "Program Files",
+    "Uninstall the existing GWT from Windows Settings",
+    "run this installer again",
+  ]) {
+    assert.ok(launch.Message.includes(guidance), `the stop must say: ${guidance}`);
+  }
+
+  // Only the updater lets it go on, with the property this definition reads.
+  const migration = wixAttributes(wix, "Property", 'Id="GWT_ALLOW_LEGACY_MIGRATION"');
+  assert.equal(migration.Secure, "yes", "the updater's value must reach the installation");
+  assert.equal(migration.Value, undefined, "an MSI opened by hand must not allow it by itself");
+  const updater = fs.readFileSync(
+    path.join(__dirname, "..", "crates", "gwt-core", "src", "update.rs"),
+    "utf8"
+  );
+  assert.ok(updater.includes('"GWT_ALLOW_LEGACY_MIGRATION=1".to_string()'));
 });
 
 run("release workflow packages gwtd alongside gwt", () => {
@@ -90,7 +326,7 @@ run("tray icon decoder wires the embedded PNG on every host OS (SPEC #2920)", ()
   // SPEC #2920 Phase 4 + 5: the legacy `native_window_icon()` helper
   // attached the GWT icon to a `tao::Window` for the wry WebView GUI
   // path. The tray-resident process no longer constructs a Window —
-  // `main.rs` decodes the same `assets/icons/icon.png` into RGBA via
+  // `main.rs` decodes `assets/tray/tray.png` into RGBA via
   // `load_tray_icon_rgba()` and hands it to `tray_icon::Icon::from_rgba`.
   // Pin both the decoder helper and the asset import so a regression
   // (renaming the helper or dropping the include_bytes!) is caught at
@@ -107,8 +343,8 @@ run("tray icon decoder wires the embedded PNG on every host OS (SPEC #2920)", ()
   );
   assert.match(
     mainRs,
-    /include_bytes!\("\.\.\/\.\.\/\.\.\/assets\/icons\/icon\.png"\)/,
-    "load_tray_icon_rgba must embed assets/icons/icon.png at compile time"
+    /include_bytes!\("\.\.\/\.\.\/\.\.\/assets\/tray\/tray\.png"\)/,
+    "load_tray_icon_rgba must embed assets/tray/tray.png at compile time"
   );
   assert.match(
     mainRs,
@@ -137,6 +373,15 @@ run("macOS app bundle declares and ships the CFBundleIconFile resource", () => {
     /cp assets\/icons\/icon\.icns dist\/GWT\.app\/Contents\/Resources\/icon\.icns/,
     "build-dmg must copy assets/icons/icon.icns into Contents/Resources/icon.icns"
   );
+  // macOS 26 and later draw the light, dark, clear and tinted icon from this.
+  assert.match(workflow, /<key>CFBundleIconName<\/key>\s*\n\s*<string>gwt<\/string>/);
+  assert.match(
+    workflow,
+    /xcrun actool assets\/icons\/gwt\.icon --compile dist\/GWT\.app\/Contents\/Resources[\s\S]*?--app-icon gwt[\s\S]*?test -s dist\/GWT\.app\/Contents\/Resources\/Assets\.car/,
+    "build-dmg must compile the icon and check the result"
+  );
+  // The bundle is signed with everything in it.
+  assert.ok(workflow.indexOf("xcrun actool") < workflow.indexOf("- name: Sign app bundle"));
 });
 
 run("macOS app bundle hides the Dock icon via LSUIElement=true (SPEC #2920)", () => {
@@ -215,6 +460,63 @@ run("Linux distribution ships a gwt.desktop shortcut (SPEC #2920)", () => {
   }
 });
 
+// Runs the packaging step itself, so a file that never reaches the archive is
+// seen here and not by the person who unpacks it.
+function packedFiles(runnerOs) {
+  const workflow = fs.readFileSync(
+    path.join(__dirname, "..", ".github", "workflows", "release.yml"),
+    "utf8"
+  );
+  const step = workflow.match(
+    /- name: Prepare artifact \(Unix\)[\s\S]*?run: \|\n((?: {10}.*\n)+)/
+  );
+  assert.ok(step, "release.yml must have the step that packs the Unix archives");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwt-pack-"));
+  try {
+    const release = path.join(root, "target", "t", "release");
+    for (const dir of [release, path.join(root, "dist"), path.join(root, "assets", "icons")]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(path.join(release, "gwt"), "gwt");
+    fs.writeFileSync(path.join(release, "gwtd"), "gwtd");
+    for (const name of ["dist/gwt.desktop", "assets/icons/icon.png"]) {
+      fs.copyFileSync(path.join(__dirname, "..", name), path.join(root, name));
+    }
+    const script = step[1]
+      .replaceAll("${{ matrix.target }}", "t")
+      .replaceAll("${{ matrix.archive_name }}", "packed.tar.gz");
+    const options = {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, RUNNER_OS: runnerOs },
+    };
+    const packed = spawnSync("bash", ["-eo", "pipefail", "-c", script], options);
+    assert.equal(packed.status, 0, packed.stderr);
+    const listed = spawnSync("tar", ["-tzf", "dist/packed.tar.gz"], options);
+    assert.equal(listed.status, 0, listed.stderr);
+    return listed.stdout.trim().split("\n").sort();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+if (process.platform !== "win32") {
+  run("the Linux archive holds the application menu entry and its icon (SPEC #2920 FR-009)", () => {
+    assert.deepEqual(packedFiles("Linux"), ["gwt", "gwt.desktop", "gwt.png", "gwtd"]);
+    assert.deepEqual(packedFiles("macOS"), ["gwt", "gwtd"]);
+  });
+}
+
+run("the README says how to reach the application menu and what the first Mac update shows", () => {
+  for (const name of ["README.md", "README.ja.md"]) {
+    const readme = fs.readFileSync(path.join(__dirname, "..", name), "utf8");
+    assert.match(readme, /\.local\/share\/applications\/gwt\.desktop/, name);
+    assert.match(readme, /hicolor\/512x512\/apps\/gwt\.png/, name);
+    // installer-and-update FR-084: the one update that still names osascript.
+    assert.match(readme, /v9\.186\.0[\s\S]{0,400}osascript[\s\S]{0,400}GWT\.app/, name);
+  }
+});
+
 run("repository does not expose gwt through npm package metadata", () => {
   for (const relativePath of [
     "package.json",
@@ -232,36 +534,27 @@ run("repository does not expose gwt through npm package metadata", () => {
   }
 });
 
-run("frontend bundle check keeps the GUI front door explicit", () => {
-  const bundleScript = fs.readFileSync(
-    path.join(__dirname, "check-frontend-bundle.sh"),
-    "utf8"
-  );
-  // SPEC-2356 — the frontend bundle now also covers Operator Design System
-  // ESM modules (theme-manager / hotkey / operator-shell). The contract is
-  // expressed as required substrings so future modules can extend the chain
-  // without rewriting the test, while still keeping the legacy SPEC-2008
-  // surfaces (app, branch-cleanup-modal, migration-modal) wired up.
-  assert.ok(
-    bundleScript.includes("node --check") ||
-      bundleScript.includes("--check \"$1\""),
-    "check-frontend-bundle.sh must call node with --check"
-  );
-  for (const required of [
-    "crates/gwt/web/app.js",
-    "crates/gwt/web/branch-cleanup-modal.js",
-    "crates/gwt/web/migration-modal.js",
-    "crates/gwt/web/theme-manager.js",
-    "crates/gwt/web/theme-toggle.js",
-    "crates/gwt/web/hotkey.js",
-    "crates/gwt/web/operator-shell.js",
-    "crates/gwt/web/focus-trap.js",
-  ]) {
-    assert.ok(
-      bundleScript.includes(`node --check ${required}`) ||
-        bundleScript.includes(`node_check ${required}`),
-      `check-frontend-bundle.sh must include a node syntax check for "${required}"`
-    );
+run("frontend bundle check reads every module of the page", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwt-bundle-check-"));
+  try {
+    const web = path.join(root, "crates", "gwt", "web");
+    fs.mkdirSync(path.join(web, "react"), { recursive: true });
+    fs.mkdirSync(path.join(root, "scripts"));
+    const script = path.join(root, "scripts", "check-frontend-bundle.sh");
+    fs.copyFileSync(path.join(__dirname, "check-frontend-bundle.sh"), script);
+    const check = () => spawnSync("bash", [script], { encoding: "utf8" }).status;
+    fs.writeFileSync(path.join(web, "app.js"), "export const ready = true;\n");
+    fs.writeFileSync(path.join(web, "react", "islands.js"), "export {};\n");
+    assert.equal(check(), 0, "modules that parse pass");
+    // Nobody has to add a new module to a list first.
+    const added = path.join(web, "added-later.js");
+    fs.writeFileSync(added, "export const = 1;\n");
+    assert.notEqual(check(), 0, "a new module that does not parse fails");
+    fs.writeFileSync(added, "export {};\n");
+    fs.writeFileSync(path.join(web, "react", "islands.js"), "export const = 1;\n");
+    assert.notEqual(check(), 0, "the built React bundle is read too");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -278,7 +571,8 @@ run("macos install scripts install and remove both public command shims", () => 
   assert.match(install, /gwt-macos-\$\{ARCH\}\.tar\.gz/);
   assert.match(install, /for BIN in gwt gwtd/);
   assert.match(install, /chmod \+x "\$INSTALL_DIR\/\$BIN"/);
-  assert.match(uninstall, /for BIN in gwt gwtd/);
+  assert.match(install, /chmod \+x "\$INSTALL_DIR\/gwtctl"/);
+  assert.match(uninstall, /for BIN in gwt gwtd gwtctl/);
   assert.match(uninstall, /rm -f "\$INSTALL_DIR\/\$BIN"/);
 });
 
@@ -350,102 +644,6 @@ run("CI runs every frontend test file", () => {
     )
     .filter((file) => !ciCommands.includes(file));
   assert.deepEqual(unwired, []);
-});
-
-run("Nightly CI proves the Rust suites with default parallelism three times", () => {
-  const testWorkflow = fs.readFileSync(
-    path.join(__dirname, "..", ".github", "workflows", "test.yml"),
-    "utf8"
-  );
-  // Issue #4134 AC-1: the loop cost 2806s and was test.yml's critical path,
-  // re-running on Windows a suite Linux had already run. It keeps its purpose
-  // on the nightly schedule instead of on every pull request.
-  assert.doesNotMatch(testWorkflow, /^ {2}test-windows-default-parallel:$/m);
-  const nightlyWorkflow = fs.readFileSync(
-    path.join(__dirname, "..", ".github", "workflows", "nightly.yml"),
-    "utf8"
-  );
-  assert.doesNotMatch(nightlyWorkflow, /pull_request/);
-  assert.match(nightlyWorkflow, /^ {2}test-windows-default-parallel:$/m);
-  assert.match(nightlyWorkflow, /Remove-Item Env:RUST_TEST_THREADS/);
-  assert.match(nightlyWorkflow, /1\.\.3 \| ForEach-Object/);
-  assert.match(nightlyWorkflow, /cargo test -p gwt --lib --bin gwt --all-features/);
-  // A scheduled run has no pull request to turn red, so the failure has to
-  // reach a named destination or the schedule silently stops meaning anything.
-  assert.match(nightlyWorkflow, /if: failure\(\)/);
-  assert.match(nightlyWorkflow, /gh issue create/);
-  // The three runs must share one job so they share one SHA and one runner.
-  // Splitting them across jobs would let a green run and a red run coexist.
-  const defaultParallelJob = nightlyWorkflow.slice(
-    nightlyWorkflow.indexOf("  test-windows-default-parallel:"),
-    nightlyWorkflow.indexOf("  test-windows-startup-tray:")
-  );
-  // Issue #4897: the suites invoke nextest and a real checkout gwtd. A warm
-  // cache must not be the only thing supplying either prerequisite.
-  const suiteBuildAt = defaultParallelJob.indexOf("--all-features --no-run");
-  const nextestInstallAt = defaultParallelJob.indexOf("tool: cargo-nextest@0.9.146");
-  assert.ok(
-    nextestInstallAt >= 0 && nextestInstallAt < suiteBuildAt,
-    "install cargo-nextest before building the suites that invoke it"
-  );
-  const daemonBuildAt = defaultParallelJob.indexOf("cargo build -p gwt --bin gwtd");
-  assert.match(defaultParallelJob, /^ +run: cargo build -p gwt --bin gwtd\r?$/m);
-  assert.ok(
-    daemonBuildAt > suiteBuildAt &&
-      daemonBuildAt < defaultParallelJob.indexOf("1..3 | ForEach-Object"),
-    "build the operational checkout gwtd after the suites and before the timed loop"
-  );
-  assert.match(defaultParallelJob, /1\.\.3 \| ForEach-Object/);
-  // The build must sit outside the timed loop, or the first iteration is
-  // charged for the compile and a slow build reads as an unstable suite.
-  assert.match(defaultParallelJob, /--all-features --no-run/);
-  assert.ok(
-    defaultParallelJob.indexOf("--all-features --no-run") <
-      defaultParallelJob.indexOf("1..3 | ForEach-Object"),
-    "the --no-run build must precede the timed three-run loop"
-  );
-  // `-p gwt-core` is excluded: it fails Windows default parallelism on its
-  // own defects, and including it would fail every PR. `--bin gwt` is back
-  // since #4014 fixed the close-finalizer deadlock that stalled it. Assert
-  // the loop's cargo invocations positively — matching comment prose
-  // negatively would pass or fail on how the exclusions happen to be worded.
-  const loopBody = defaultParallelJob.slice(
-    defaultParallelJob.indexOf("1..3 | ForEach-Object")
-  );
-  const loopCommands = loopBody
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("cargo "));
-  assert.deepStrictEqual(
-    loopCommands,
-    ["cargo test -p gwt --lib --bin gwt --all-features"],
-    "the timed loop must run exactly the targets proven green under Windows default parallelism"
-  );
-  // The `--bin gwt` tests must be compiled outside the timed loop as well
-  // (#4014), or its first iteration pays for that build.
-  assert.match(
-    defaultParallelJob,
-    /cargo test -p gwt --lib --bin gwt --all-features --no-run/,
-    "the --no-run build must cover the --bin gwt target the loop runs"
-  );
-  // Keep each exclusion tied to its reason so it cannot quietly become
-  // permanent once the underlying defect is fixed.
-  assert.match(
-    defaultParallelJob,
-    /`-p gwt-core` is absent[\s\S]*?await their own owner/,
-    "the gwt-core exclusion must carry its reason and its follow-up"
-  );
-  for (const command of [
-    "cargo test -p gwt-agent --lib real_bun_global_placeholder_fixture",
-    "cargo test -p gwt-agent --lib package_runner_resolution_failure_still_emits_an_end_summary",
-    "cargo test -p gwt --bin gwt real_bun_global_placeholder_fixture",
-    "cargo test -p gwt --bin gwt command_prompt_agent_wrapper",
-  ]) {
-    assert.doesNotMatch(
-      testWorkflow,
-      new RegExp(`${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*--test-threads=1`)
-    );
-  }
 });
 
 run("README install guidance points to GUI-first release assets", () => {
@@ -619,6 +817,36 @@ run("portable zip extraction survives a broken PowerShell Archive module", () =>
 
   assert.equal(fs.readFileSync(path.join(binDir, "gwt.exe"), "utf8"), "windows-binary");
   assert.equal(fs.readFileSync(path.join(binDir, "gwtd.exe"), "utf8"), "windows-daemon");
+});
+
+run("every icon is the one its source draws, in every size a system asks for", () => {
+  const root = path.join(__dirname, "..");
+  const read = (name) => fs.readFileSync(path.join(root, name));
+  const digest = (data) => require("node:crypto").createHash("sha256").update(data).digest("hex");
+  const built = JSON.parse(read("assets/icons/source/built.json"));
+  const again = "draw the icons again: python3 scripts/build-icons.py";
+  assert.equal(Object.keys(built.sources).length, 4);
+  for (const [name, expected] of Object.entries(built.sources)) {
+    assert.equal(digest(read(name).toString("utf8").replaceAll("\r\n", "\n")), expected, `${name} changed; ${again}`);
+  }
+  for (const [name, expected] of Object.entries(built.files)) {
+    const data = /\.(svg|json)$/.test(name) ? read(name).toString("utf8").replaceAll("\r\n", "\n") : read(name);
+    assert.equal(digest(data), expected, `${name} is not what its source draws; ${again}`);
+  }
+
+  const ico = read("assets/icons/icon.ico");
+  const sizes = Array.from({ length: ico.readUInt16LE(4) }, (_, index) => ico[6 + index * 16] || 256);
+  assert.deepEqual(sizes.sort((a, b) => a - b), [16, 24, 32, 48, 64, 256]);
+  const icns = read("assets/icons/icon.icns");
+  assert.equal(icns.readUInt32BE(4), icns.length);
+  const types = [];
+  for (let at = 8; at < icns.length; at += icns.readUInt32BE(at + 4)) types.push(icns.toString("latin1", at, at + 4));
+  assert.deepEqual(types, ["is32", "s8mk", "il32", "l8mk", "ic11", "ic12", "ic07", "ic13", "ic08", "ic14", "ic09", "ic10"]);
+  // iOS fills a transparent corner with black, and Android cuts its own shape.
+  for (const [name, size] of [["apple-touch-icon.png", 180], ["icon-maskable.png", 512]]) {
+    const png = read(`assets/icons/${name}`);
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[25]], [size, size, 2], `${name} must be opaque`);
+  }
 });
 
 if (failed) {

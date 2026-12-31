@@ -1,6 +1,6 @@
 //! Bounded, read-only summaries. TaskStore remains the tracking authority.
 
-use gwt_core::pm_request_tasks::{ActorKind, Snapshot, TaskStatus, TaskStore};
+use gwt_core::pm_request_tasks::{ActorKind, Snapshot, TaskDraft, TaskStatus, TaskStore};
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -72,7 +72,17 @@ impl PmTaskBoundedText {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PmTaskDetail {
     pub status: TaskStatus,
+    pub condition_revision: u64,
+    pub review_generation: u64,
+    pub review_required: bool,
+    pub editable_draft: Option<TaskDraft>,
     pub original: Option<PmTaskBoundedText>,
+    /// The request was carried over from an earlier conversation, and gwt did
+    /// not see it being written.
+    #[serde(default)]
+    pub unverified: bool,
+    #[serde(default)]
+    pub issue_numbers: Vec<u64>,
     pub purpose: PmTaskBoundedText,
     pub completion_conditions: Vec<PmTaskBoundedText>,
     pub completion_condition_total: usize,
@@ -106,6 +116,29 @@ pub fn task_detail(state: &Snapshot, selected_key: &str) -> Option<PmTaskDetail>
         .completion
         .as_ref()
         .map_or(&[][..], |completion| completion.evidence.as_slice());
+    let draft = &task.draft;
+    let bounded = draft.title.chars().count() <= 240
+        && draft.purpose.chars().count() <= 1000
+        && draft.completion_conditions.len() <= 20
+        && draft
+            .completion_conditions
+            .iter()
+            .all(|value| value.chars().count() <= 1000)
+        && draft.issue_numbers.len() <= 50
+        && draft.goal_ids.len() <= 50
+        && draft
+            .goal_ids
+            .iter()
+            .all(|value| value.chars().count() <= 240)
+        && draft
+            .assignee
+            .as_ref()
+            .is_none_or(|value| value.chars().count() <= 240);
+    let editable_draft = bounded.then(|| {
+        let mut draft = draft.clone();
+        draft.id.clear();
+        draft
+    });
     let mut history = Vec::new();
     let mut history_total = 0;
     for receipt in state.receipts.iter().rev().filter(|receipt| {
@@ -126,12 +159,21 @@ pub fn task_detail(state: &Snapshot, selected_key: &str) -> Option<PmTaskDetail>
             });
         }
     }
+    let earlier = state.unverified_history.get(&task.source_id);
     Some(PmTaskDetail {
         status: task.status,
+        condition_revision: task.condition_revision,
+        review_generation: task.review_generation,
+        review_required: task.review_required,
+        editable_draft,
         original: state
             .sources
             .get(&task.source_id)
-            .map(|source| PmTaskBoundedText::new(&source.original, 4000)),
+            .map(|source| source.original.as_str())
+            .or_else(|| earlier.and_then(|source| source.original.as_deref()))
+            .map(|original| PmTaskBoundedText::new(original, 4000)),
+        unverified: earlier.is_some(),
+        issue_numbers: draft.issue_numbers.iter().take(50).copied().collect(),
         purpose: PmTaskBoundedText::new(&task.draft.purpose, 1000),
         completion_conditions: task
             .draft
@@ -174,8 +216,9 @@ pub(super) fn load(repo: &Path) -> PmTaskOverview {
     };
     let unfinished =
         |status: TaskStatus| !matches!(status, TaskStatus::Completed | TaskStatus::Cancelled);
-    // Count direct children before the preview limit; cancellation does not
-    // satisfy a parent's completion conditions and grandchildren are separate.
+    // Count direct children before the preview limit. A cancelled child is not
+    // progress: its parent still needs its own review and evidence.
+    // Grandchildren are separate.
     let mut child_progress: HashMap<&str, PmTaskChildProgress> = HashMap::new();
     for task in state.tasks.values() {
         if let Some(parent) = task.parent_id.as_deref() {
@@ -268,6 +311,7 @@ mod tests {
         let detail = task_detail(&snapshot, &selected_key).expect("selected saved task");
         assert_eq!(detail.original.as_ref().unwrap().text, "原".repeat(4000));
         assert_eq!(detail.original.as_ref().unwrap().total_chars, 4001);
+        assert!(!detail.unverified);
         assert_eq!(detail.purpose.text, "目".repeat(1000));
         assert_eq!(detail.purpose.total_chars, 1001);
         assert_eq!(detail.completion_condition_total, 21);
@@ -285,6 +329,14 @@ mod tests {
         assert_eq!(detail.history[0].actor_id.total_chars, 241);
         assert_eq!(detail.history[0].reason.text, "由".repeat(1000));
         let serialized = serde_json::to_string(&detail).unwrap();
+        let metadata = serde_json::to_value(&detail).unwrap();
+        assert_eq!(metadata["condition_revision"], 1);
+        assert_eq!(metadata["review_generation"], 1);
+        assert_eq!(metadata["review_required"], false);
+        assert!(
+            metadata["editable_draft"].is_null(),
+            "truncated fields must not be editable"
+        );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&serialized).unwrap()["status"],
             "completed"
@@ -303,10 +355,31 @@ mod tests {
             );
         }
         snapshot.sources.clear();
+        let saved = snapshot.tasks.get_mut("private-task").unwrap();
+        saved.draft.purpose = "A bounded purpose".into();
+        saved.draft.completion_conditions = vec!["A bounded condition".into()];
+        let editable =
+            serde_json::to_value(task_detail(&snapshot, &selected_key).unwrap()).unwrap();
+        assert_eq!(editable["editable_draft"]["id"], "");
+        assert_eq!(editable["editable_draft"]["purpose"], "A bounded purpose");
         assert!(task_detail(&snapshot, &selected_key)
             .unwrap()
             .original
             .is_none());
         assert!(task_detail(&snapshot, &key("unknown")).is_none());
+
+        // Carried over from an earlier conversation, with or without its words.
+        let saved = snapshot.tasks.get_mut("private-task").unwrap();
+        saved.draft.issue_numbers = (1..=51).collect();
+        for original in [Some("Earlier words"), None] {
+            snapshot.unverified_history = serde_json::from_value(json!({"private-source":{
+                "id":"private-source","project_key":"fixture","original":original,
+                "status":"unknown","completion_evidence":["PRIVATE-EVIDENCE"]}}))
+            .unwrap();
+            let earlier = task_detail(&snapshot, &selected_key).unwrap();
+            assert!(earlier.unverified);
+            assert_eq!(earlier.original.map(|text| text.text).as_deref(), original);
+            assert_eq!(earlier.issue_numbers, (1..=50).collect::<Vec<_>>());
+        }
     }
 }

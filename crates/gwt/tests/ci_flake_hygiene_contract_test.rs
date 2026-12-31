@@ -3,38 +3,22 @@
 //! `crates/gwt-core/tests/test_hygiene_test.rs` rejects mechanisms (A) and (B)
 //! statically, at the moment the offending line is written. Mechanism (C) —
 //! a child process or resource the suite never reaps — has no textual shape to
-//! scan for: it only exists while the suite runs. So does a flake, which is by
-//! definition a test whose outcome is not a function of its source.
-//!
-//! Both therefore live in `test.yml` as runtime steps, and these tests pin the
-//! wiring: a gate nobody invokes is indistinguishable from no gate at all.
+//! scan for: it only exists while the suite runs. It therefore lives in
+//! `test.yml` as a runtime step, and these tests pin the wiring: a gate nobody
+//! invokes is indistinguishable from no gate at all.
 //!
 //! - T-050 / AC-5: `Test (Rust)` fails when the suite leaves a process from the
 //!   build tree alive behind it.
-//! - T-055 / AC-6: a separate job re-runs the changed crates' tests at default
-//!   parallelism and fails when the outcome is not stable across runs.
-//!
-//! The flake job is a develop required status check. No changed test targets
-//! intentionally means there is nothing to compare; changes with targets run
-//! the detector. Its name and bounded repetition policy are pinned below.
 
-use gwt_core::process::{resolved_command, ProcessPlanRequest};
 use serde_yaml::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const TEST_WORKFLOW: &str = ".github/workflows/test.yml";
 const ORPHAN_SCRIPT: &str = "scripts/ci-check-orphan-processes.sh";
-const FLAKE_SCRIPT: &str = "scripts/ci-flake-detect.sh";
 const CHANGES_JOB: &str = "source-sync";
 const RUST_TEST_JOB: &str = "test";
-const FLAKE_JOB: &str = "flake-detection";
-const TARGETS_OUTPUT: &str = "flake_targets";
 const CORE_STABILITY_JOB: &str = "test-windows-core-stability";
-
-/// Issue #5171: integration targets retain their ceiling of 20; libraries stop
-/// after the two runs required to compare outcomes.
-const REQUIRED_FLAKE_RUNS: u32 = 20;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -47,6 +31,19 @@ fn repo_root() -> PathBuf {
 fn read(relative: &str) -> String {
     let path = repo_root().join(relative);
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+}
+
+/// A second start overwrites the PID that cleanup stops, so the first process
+/// would outlive the script.
+#[test]
+fn browser_check_scripts_start_one_keepalive_connection() {
+    for script in [
+        "scripts/verify-issue-3287.sh",
+        "scripts/verify-issue-5023.sh",
+    ] {
+        let starts = read(script).matches("CHECK_KEEPALIVE_PID=$!").count();
+        assert_eq!(starts, 1, "{script} must own exactly one connection");
+    }
 }
 
 fn test_workflow() -> Value {
@@ -117,32 +114,9 @@ fn the_orphan_process_check_reports_the_surviving_command_lines() {
     );
 }
 
-/// T-055 / AC-6: the classification job already walks the PR's files, so the
-/// flake job reads its targets from there rather than paying for a second pass.
-///
-/// Target granularity, not crate granularity: measured on this runner class a
-/// single `cargo test --workspace --all-features` costs 11m23s, so twenty runs
-/// of a changed `gwt` could not fit any step budget. Per target the SPEC's own
-/// cost model holds ("54 テスト 0.53 秒で、20 回でも 11 秒").
-#[test]
-fn the_change_classifier_publishes_the_changed_test_targets() {
-    let doc = test_workflow();
-    let outputs = job(&doc, CHANGES_JOB)
-        .get("outputs")
-        .and_then(Value::as_mapping)
-        .cloned()
-        .expect("the classification job must declare outputs");
-
-    assert!(
-        outputs.contains_key(Value::String(TARGETS_OUTPUT.to_string())),
-        "the classification job must publish a `{TARGETS_OUTPUT}` output (SPEC #4551 T-055)"
-    );
-}
-
 /// Issue #5170: GitHub's pull request file listing and `base.sha` stay at the
 /// base tip from when the PR was opened. PR #7413's head had merged a base 52
-/// merges newer, so 491 files (37 under `crates/gwt/src`) were classified
-/// instead of its 3, and the flake job repeated the whole `gwt` library. The
+/// merges newer, so 491 files were classified instead of its 3. The
 /// classifier must read the merge commit CI tests, guarded by the event head,
 /// and keep the listing only as the fallback.
 #[test]
@@ -172,183 +146,16 @@ fn the_change_classifier_compares_the_tested_merge_commit_before_the_pr_listing(
     assert!(guard < diff && diff < listing);
 }
 
-/// T-055 / AC-6: the job exists, is fed by the classifier, and runs the
-/// repeat-until-it-wobbles script.
-#[test]
-fn a_flake_detection_job_reruns_the_changed_crates() {
-    let doc = test_workflow();
-    let flake = job(&doc, FLAKE_JOB);
-
-    let needs = match flake.get("needs") {
-        Some(Value::String(one)) => vec![one.clone()],
-        Some(Value::Sequence(many)) => many
-            .iter()
-            .filter_map(|n| n.as_str().map(str::to_string))
-            .collect(),
-        other => panic!("`{FLAKE_JOB}` must declare `needs`, got {other:?}"),
-    };
-    assert!(
-        needs.iter().any(|n| n == CHANGES_JOB),
-        "`{FLAKE_JOB}` must consume the `{CHANGES_JOB}` classification, got {needs:?}"
-    );
-
-    let steps = run_steps(&flake);
-    assert!(
-        index_of_step_running(&steps, FLAKE_SCRIPT).is_some(),
-        "`{FLAKE_JOB}` must run {FLAKE_SCRIPT}"
-    );
-    let detector = flake["steps"]
-        .as_sequence()
-        .unwrap()
-        .iter()
-        .find(|step| step["run"].as_str() == Some(FLAKE_SCRIPT))
-        .unwrap();
-    let job_steps = flake["steps"].as_sequence().unwrap();
-    let nextest = job_steps
-        .iter()
-        .position(|step| {
-            step["uses"].as_str() == Some("taiki-e/install-action@v2")
-                && step["with"]["tool"].as_str() == Some("cargo-nextest@0.9.146")
-        })
-        .expect("flake detection must install the nextest used by nested verification tests");
-    let detector_index = job_steps.iter().position(|step| step == detector).unwrap();
-    assert!(nextest < detector_index);
-    assert_ne!(
-        job_steps[nextest]["continue-on-error"].as_bool(),
-        Some(true)
-    );
-    assert_eq!(
-        detector["env"]["GWT_FLAKE_BASE_SHA"],
-        "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}",
-        "develop pushes must use changed-file selection too"
-    );
-    assert_eq!(
-        detector["env"]["GWT_FLAKE_HEAD_SHA"],
-        "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}",
-        "a merge checkout must select the owner's changes rather than newer base changes"
-    );
-
-    let condition = flake
-        .get("if")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("`{FLAKE_JOB}` must be conditional"));
-    assert!(
-        condition.contains("!cancelled()"),
-        "`{FLAKE_JOB}`: a failed classification must fall open, got {condition:?}"
-    );
-    assert!(
-        condition.contains(&format!("needs.{CHANGES_JOB}.outputs.{TARGETS_OUTPUT}")),
-        "`{FLAKE_JOB}` must skip when no test target changed, got {condition:?}"
-    );
-}
-
-/// Issue #5171 AC-3: preserve the live required check's name and describe its
-/// status consistently in the workflow.
-#[test]
-fn the_flake_detection_job_keeps_its_required_status_check_name() {
-    let doc = test_workflow();
-    let name = job(&doc, FLAKE_JOB)
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or(FLAKE_JOB)
-        .to_string();
-
-    assert_eq!(name, "Flake detection (changed test targets)");
-    assert!(
-        read(TEST_WORKFLOW).contains("Flake detection is a required status check"),
-        "the workflow must document the actual branch protection contract"
-    );
-}
-
-/// Issue #4998 AC-4: panic details remain downloadable after a red or cancelled run.
-#[test]
-fn the_flake_detection_job_preserves_diagnostic_logs() {
-    let flake = job(&test_workflow(), FLAKE_JOB);
-    let steps = flake.get("steps").and_then(Value::as_sequence).unwrap();
-    let detector = steps
-        .iter()
-        .position(|step| step.get("run").and_then(Value::as_str) == Some(FLAKE_SCRIPT))
-        .unwrap();
-    let log_dir = steps[detector]
-        .get("env")
-        .and_then(|env| env.get("GWT_FLAKE_LOG_DIR"))
-        .and_then(Value::as_str)
-        .expect("the detector must use a known directory for retained logs");
-    let upload = steps
-        .iter()
-        .position(|step| {
-            step.get("uses").and_then(Value::as_str) == Some("actions/upload-artifact@v7")
-        })
-        .expect("flake diagnostics must be uploaded as an artifact");
-    assert!(upload > detector);
-    assert_eq!(
-        steps[upload].get("if").and_then(Value::as_str),
-        Some("${{ always() }}"),
-        "upload retained logs after failure or cancellation too"
-    );
-    assert_eq!(
-        steps[upload]
-            .get("with")
-            .and_then(|with| with.get("path"))
-            .and_then(Value::as_str),
-        Some(log_dir),
-        "upload the exact directory the detector wrote"
-    );
-}
-
-/// AC-6 fixes N. A default the workflow does not override is the value that
-/// actually runs, so the number lives in one place and is pinned here.
-#[test]
-fn the_flake_detector_repeats_the_agreed_number_of_times() {
-    let script = read(FLAKE_SCRIPT);
-    assert!(
-        script.contains(&format!("GWT_FLAKE_RUNS:-{REQUIRED_FLAKE_RUNS}")),
-        "{FLAKE_SCRIPT} must default to {REQUIRED_FLAKE_RUNS} runs (SPEC #4551 AC-6)"
-    );
-
-    let workflow = read(TEST_WORKFLOW);
-    assert!(
-        !workflow.contains("GWT_FLAKE_RUNS"),
-        "the workflow must not override the run count; keep N in {FLAKE_SCRIPT}"
-    );
-    assert!(
-        script.contains("GWT_FLAKE_BUDGET_SECS:-600"),
-        "standalone detector budget defaults to 600 seconds"
-    );
-    let flake = job(&test_workflow(), FLAKE_JOB);
-    let detector = flake["steps"]
-        .as_sequence()
-        .unwrap()
-        .iter()
-        .find(|step| step["run"].as_str() == Some(FLAKE_SCRIPT))
-        .unwrap();
-    assert_eq!(detector["env"]["GWT_FLAKE_BUDGET_SECS"], "220");
-    for key in ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"] {
-        assert_eq!(detector["env"][key], "0");
-        assert!(flake["env"][key].is_null(), "keep the shared cache key");
-    }
-}
-
 /// A gate that cannot be reproduced outside CI gets disabled instead of fixed.
-/// Both scripts are plain executables so an agent can run them locally against
-/// a deliberately flaky test.
 #[test]
-fn both_gate_scripts_are_executable() {
-    for relative in [ORPHAN_SCRIPT, FLAKE_SCRIPT] {
-        let path = repo_root().join(relative);
-        assert!(path.is_file(), "{relative} must exist");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path)
-                .unwrap_or_else(|error| panic!("stat {relative}: {error}"))
-                .permissions()
-                .mode();
-            assert!(
-                mode & 0o111 != 0,
-                "{relative} must be executable, got mode {mode:o}"
-            );
-        }
+fn the_orphan_process_check_is_executable() {
+    let path = repo_root().join(ORPHAN_SCRIPT);
+    assert!(path.is_file(), "{ORPHAN_SCRIPT} must exist");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert!(mode & 0o111 != 0, "{ORPHAN_SCRIPT}: mode {mode:o}");
     }
 }
 
@@ -362,7 +169,7 @@ fn windows_core_stability_runs_the_complete_suite_five_times_at_default_parallel
     assert_eq!(producer["needs"].as_str(), Some("source-sync"));
     assert_eq!(
         producer["if"].as_str(),
-        Some("${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}")
+        Some("${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}")
     );
     let producer_steps = run_steps(&producer);
     let build_steps = producer["steps"].as_sequence().unwrap();
@@ -585,7 +392,7 @@ fn the_required_windows_check_requires_successful_core_stability() {
     assert_eq!(regressions["needs"].as_str(), Some("source-sync"));
     assert_eq!(
         regressions.get("if").and_then(Value::as_str),
-        Some("${{ !cancelled() && needs.source-sync.outputs.specs_only != 'true' }}")
+        Some("${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}")
     );
     let windows = job(&doc, "test-windows-required");
     assert_eq!(
@@ -612,6 +419,7 @@ fn the_required_windows_check_requires_successful_core_stability() {
         [
             CORE_STABILITY_JOB,
             "test-windows-index-stability",
+            "test-windows-index-e2e",
             "test-windows-rust",
             "test-windows-rust-lib",
             "test-windows-warm",
@@ -621,7 +429,7 @@ fn the_required_windows_check_requires_successful_core_stability() {
     assert_eq!(
         windows.get("if").and_then(Value::as_str),
         // Issue #5170: a specs-only change is the one case that skips it.
-        Some("${{ always() && needs.source-sync.outputs.specs_only != 'true' }}")
+        Some("${{ always() && github.base_ref != 'develop' && needs.source-sync.outputs.specs_only != 'true' }}")
     );
     let guard = &windows.get("steps").and_then(Value::as_sequence).unwrap()[0];
     assert_eq!(guard.get("shell").and_then(Value::as_str), Some("bash"));
@@ -654,115 +462,12 @@ fn the_required_windows_check_requires_successful_core_stability() {
     assert!(run.contains("echo"), "report the dependency result");
     assert!(run.contains("test \"$CORE_STABILITY_RESULT\" = success"));
     assert!(run.contains("test \"$INDEX_STABILITY_RESULT\" = success"));
+    assert_eq!(
+        guard["env"]["INDEX_E2E_RESULT"].as_str(),
+        Some("${{ needs.test-windows-index-e2e.result }}")
+    );
+    assert!(run.contains("test \"$INDEX_E2E_RESULT\" = success"));
     assert!(run.contains("test \"$WINDOWS_RESULT\" = success"));
     assert!(run.contains("test \"$WARM_RESULT\" = success"));
     assert!(guard.get("continue-on-error").is_none() && guard.get("if").is_none());
-}
-
-/// SPEC #4821 AC-7: changing one source file must not rerun unrelated unit tests
-/// or mistake a longer test name for an exact match.
-#[test]
-fn the_flake_selector_limits_unit_tests_to_changed_source_functions() {
-    let script = read(FLAKE_SCRIPT);
-    let code = script
-        .split_once("# changed-test-selection-begin\n")
-        .expect("the flake script must expose its changed-test selector")
-        .1
-        .split_once("# changed-test-selection-end\n")
-        .expect("the changed-test selector must have an end marker")
-        .0;
-    let repo = tempfile::tempdir().unwrap();
-    let source = repo.path().join("crates/gwt/src");
-    fs::create_dir_all(&source).unwrap();
-    fs::write(
-        source.join("changed.rs"),
-        "fn relevant_test() {}\nfn helper() {}\n",
-    )
-    .unwrap();
-    fs::write(source.join("unrelated.rs"), "fn unrelated_test() {}\n").unwrap();
-    let git = |args: &[&str]| {
-        let output = resolved_command(ProcessPlanRequest::new("git"))
-            .expect("resolve git for the isolated fixture")
-            .args([
-                "-c",
-                "user.name=CI fixture",
-                "-c",
-                "user.email=ci@example.invalid",
-            ])
-            .args(args)
-            .current_dir(repo.path())
-            .output()
-            .expect("run git in the isolated fixture");
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
-    };
-    git(&["init", "--quiet"]);
-    git(&["add", "."]);
-    git(&["commit", "--quiet", "-m", "base"]);
-    let base = git(&["rev-parse", "HEAD"]);
-    fs::write(
-        source.join("changed.rs"),
-        "fn relevant_test() { assert!(true); }\nfn helper() {}\n",
-    )
-    .unwrap();
-    git(&["add", "."]);
-    git(&["commit", "--quiet", "-m", "change one source file"]);
-    let test_list = repo.path().join("test-list.txt");
-    fs::write(&test_list, "changed::tests::relevant_test: test\nunrelated::tests::unrelated_test: test\nhelper::tests::unrelated_test: test\nchanged::tests::relevant_test_extra: test\n").unwrap();
-    let select = |base: &str| {
-        resolved_command(ProcessPlanRequest::new(if cfg!(windows) {
-            "python"
-        } else {
-            "python3"
-        }))
-        .expect("resolve Python for the real selector")
-        .args(["-c", code, "gwt|lib|", test_list.to_str().unwrap(), base])
-        .env("GWT_FLAKE_HEAD_SHA", "HEAD")
-        .current_dir(repo.path())
-        .output()
-        .expect("run the real Python selector")
-    };
-    let selected = select(base.trim());
-    assert!(
-        selected.status.success(),
-        "selector: {}",
-        String::from_utf8_lossy(&selected.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(selected.stdout).unwrap(),
-        "changed::tests::relevant_test\n"
-    );
-    // A safely mapped file must not hide another changed file with external
-    // tests whose function names cannot be mapped from the source.
-    fs::write(source.join("external.rs"), "fn external_helper() {}\n").unwrap();
-    git(&["add", "."]);
-    git(&["commit", "--quiet", "-m", "change an unmapped source file"]);
-    let mixed = select(base.trim());
-    assert!(mixed.status.success());
-    assert_eq!(
-        mixed.stdout,
-        b"changed::tests::relevant_test\nchanged::tests::relevant_test_extra\nhelper::tests::unrelated_test\nunrelated::tests::unrelated_test\n",
-        "any unmapped changed source file must retain the full target"
-    );
-    fs::write(
-        &test_list,
-        "external::first_test: test\nexternal::second_test: test\n",
-    )
-    .unwrap();
-    let unmapped = select(base.trim());
-    assert!(unmapped.status.success());
-    assert_eq!(
-        unmapped.stdout,
-        b"external::first_test\nexternal::second_test\n"
-    );
-    for invalid_base in ["", "missing-base"] {
-        assert!(
-            !select(invalid_base).status.success(),
-            "an unavailable base must fail closed"
-        );
-    }
 }

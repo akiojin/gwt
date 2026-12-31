@@ -21,10 +21,7 @@ fn cli_command_family_split_round_trip_parses() {
     let cmd = parse_issue_args(&[s("spec"), s("list")]).expect("parse issue spec list");
     assert!(matches!(
         cmd,
-        CliCommand::Issue(IssueCommand::SpecList {
-            phase: None,
-            state: None
-        })
+        CliCommand::Issue(IssueCommand::SpecList { state: None })
     ));
 
     // legacy parser fixture: issue view 42 --refresh

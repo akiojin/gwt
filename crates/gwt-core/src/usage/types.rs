@@ -35,6 +35,18 @@ pub enum UsageProvider {
     OpenClaw,
     /// No usage source of its own yet: reported as [`UsageState::Unknown`].
     Hermes,
+    /// `muse usage` exists, but its output format is undocumented (Issue
+    /// #9054): reported as [`UsageState::Unknown`].
+    MuseCode,
+    /// Documents no way to read its plan quota (Issue #9072).
+    QwenCode,
+    /// Documents no way to read its plan quota (Issue #9072).
+    #[serde(rename = "zcode")]
+    ZCode,
+    /// A GLM Coding Plan of Z.ai. It is no tool of its own: Claude Code or
+    /// Codex works with its key ([`super::zai`]).
+    #[serde(rename = "zai")]
+    ZAi,
 }
 
 impl UsageProvider {
@@ -49,6 +61,10 @@ impl UsageProvider {
             UsageProvider::OpenCode => "opencode",
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
+            UsageProvider::MuseCode => "muse_code",
+            UsageProvider::QwenCode => "qwen_code",
+            UsageProvider::ZCode => "zcode",
+            UsageProvider::ZAi => "zai",
         }
     }
 
@@ -64,6 +80,10 @@ impl UsageProvider {
             UsageProvider::OpenCode => "opencode",
             UsageProvider::OpenClaw => "openclaw",
             UsageProvider::Hermes => "hermes",
+            UsageProvider::MuseCode => "muse",
+            UsageProvider::QwenCode => "qwen",
+            UsageProvider::ZCode => "zcode",
+            UsageProvider::ZAi => "company-zai",
         }
     }
 }
@@ -139,6 +159,22 @@ pub fn clamp_percent(value: f32) -> f32 {
     }
 }
 
+/// Where a limit is going at the present pace (FR-055). It is only shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UsageForecast {
+    /// Likely full around `at`, before the reset.
+    Limit { at: UtcTimestamp },
+    /// Likely not full when it resets.
+    Lasts,
+    /// Close to full when it resets, either way.
+    Close,
+    /// Not measured for long enough.
+    Early,
+    /// Not used lately, so there is no pace.
+    Idle,
+}
+
 /// One rate-limit window with current utilization and optional reset instant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageWindow {
@@ -150,6 +186,8 @@ pub struct UsageWindow {
     /// from `kind`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<UsageForecast>,
 }
 
 impl UsageWindow {
@@ -160,7 +198,17 @@ impl UsageWindow {
             used_percent: clamp_percent(used_percent),
             resets_at,
             window_minutes: None,
+            forecast: None,
         }
+    }
+
+    /// How long the window is: as reported, or as its kind says.
+    pub fn length_minutes(&self) -> Option<u32> {
+        self.window_minutes.or(match self.kind {
+            WindowKind::FiveHour => Some(FIVE_HOUR_MINUTES),
+            WindowKind::Unknown => None,
+            _ => Some(WEEKLY_MINUTES),
+        })
     }
 
     /// Attach the upstream-reported window length.
@@ -190,7 +238,8 @@ pub enum UsageState {
     Unknown { reason: String },
 }
 
-/// Optional Claude usage credits, in the units reported by the provider.
+/// Optional Claude usage credits. The amounts are in the smallest unit of
+/// `currency`, cents for USD, as Claude Code reports them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtraUsage {
@@ -220,6 +269,10 @@ pub struct LimitObservation {
     /// `None` when the notice named no reset instant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<UtcTimestamp>,
+    /// The model series it holds back, such as `fable`, where the others of the
+    /// account can go on. `None`: all of them, as far as the notice says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
 }
 
 /// Account-level usage for one account of a provider's pool.
@@ -269,6 +322,15 @@ impl ProviderUsage {
         }
     }
 
+    /// Whether a limit that everything on this account shares is reached.
+    pub fn shared_limit_reached(&self) -> bool {
+        self.limit_reached
+            || self.windows.iter().any(|window| {
+                matches!(window.kind, WindowKind::FiveHour | WindowKind::Weekly)
+                    && window.used_percent >= 100.0
+            })
+    }
+
     /// The pool account id this row describes: its own, or the provider's
     /// default account for a row from before accounts were pooled.
     pub fn pool_account(&self) -> &str {
@@ -312,6 +374,9 @@ pub struct SessionUsage {
     pub session_id: String,
     pub provider: UsageProvider,
     pub model: Option<String>,
+    /// The model asked for, when the session runs another one (Issue #9052).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substituted_for: Option<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
@@ -450,6 +515,10 @@ mod tests {
             // SPEC #7347: every built-in agent has a provider row.
             (UsageProvider::OpenCode, "opencode", "opencode"),
             (UsageProvider::OpenClaw, "openclaw", "openclaw"),
+            (UsageProvider::MuseCode, "muse_code", "muse"),
+            (UsageProvider::QwenCode, "qwen_code", "qwen"),
+            (UsageProvider::ZCode, "zcode", "zcode"),
+            (UsageProvider::ZAi, "zai", "company-zai"),
             (UsageProvider::Hermes, "hermes", "hermes"),
         ] {
             assert_eq!(provider.as_str(), wire);
@@ -523,6 +592,7 @@ mod tests {
         pooled.last_limit = Some(LimitObservation {
             detected_at: "2026-11-24T01:00:00Z".parse().unwrap(),
             resets_at: Some("2026-11-24T06:00:00Z".parse().unwrap()),
+            series: None,
         });
         let json = serde_json::to_value(&pooled).unwrap();
         assert_eq!(json["pool_account_id"], "grok-2");
@@ -616,6 +686,7 @@ mod tests {
                 session_id: "s1".into(),
                 provider: UsageProvider::ClaudeCode,
                 model: Some("claude-opus-4-7".into()),
+                substituted_for: None,
                 input_tokens: 10,
                 output_tokens: 5,
                 total_tokens: 15,

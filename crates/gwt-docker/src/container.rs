@@ -80,46 +80,38 @@ fn docker_binary() -> OsString {
     gwt_core::env::var_os("GWT_DOCKER_BIN").unwrap_or_else(|| OsString::from("docker"))
 }
 
-// SPEC-2809 / SPEC-1924 Phase D-docker — per-spawn correlation id so the
-// Console window can render an invocation header between distinct docker
-// commands. Atomic so multiple compose calls from parallel handlers do not
-// collide.
-static DOCKER_SPAWN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-fn next_docker_spawn_id() -> u64 {
-    DOCKER_SPAWN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-fn emit_docker_start(spawn_id: u64, action: &str, args: &[&str]) {
-    let label = format!("docker {}", args.join(" "));
+/// Puts `$ docker …` on the hub, so the Console window's docker tab shows the
+/// command instead of a number (SPEC-2809).
+fn emit_docker_start(
+    hub: &gwt_core::process_console::ProcessConsoleHub,
+    action: &str,
+    args: &[&str],
+) -> gwt_core::process_console::RunningCommand {
+    let running = gwt_core::process_console::RunningCommand::start(
+        hub,
+        gwt_core::process_console::ProcessKind::Docker,
+        format!("docker {}", args.join(" ")),
+        None,
+    );
     tracing::info!(
         target: "gwt.process.summary",
         kind = "docker",
-        spawn_id = spawn_id,
-        label = %label,
+        spawn_id = running.spawn_id(),
+        label = %running.label(),
         action = action,
         phase = "start",
         "process start",
     );
-    // SPEC-2809 (revised) — push the command banner so the Console
-    // window's docker tab shows the actual command rather than an
-    // opaque spawn_id.
-    gwt_core::process::push_command_banner_to_hub(
-        gwt_core::process_console::ProcessKind::Docker,
-        spawn_id,
-        &label,
-        None,
-    );
+    running
 }
 
-fn emit_docker_end(spawn_id: u64, action: &str, exit_code: Option<i32>, duration_ms: u64) {
-    gwt_core::process::push_command_summary_to_hub(
-        gwt_core::process_console::ProcessKind::Docker,
-        spawn_id,
-        action,
-        exit_code,
-        duration_ms,
-    );
+fn emit_docker_end(
+    running: gwt_core::process_console::RunningCommand,
+    action: &str,
+    exit_code: Option<i32>,
+) {
+    let spawn_id = running.spawn_id();
+    let duration_ms = running.end(exit_code);
     tracing::info!(
         target: "gwt.process.summary",
         kind = "docker",
@@ -185,6 +177,19 @@ fn docker_compose_up_timeout() -> Duration {
 fn docker_compose_exec_timeout() -> Duration {
     const DEFAULT_TIMEOUT_MS: u64 = 120_000;
     gwt_core::env::var("GWT_DOCKER_COMPOSE_EXEC_TIMEOUT_MS")
+        .ok()
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .map(Duration::from_millis)
+        .unwrap_or_else(|| Duration::from_millis(DEFAULT_TIMEOUT_MS))
+}
+
+/// Stopping waits for the program inside: Docker gives it 10 seconds before it
+/// is ended, longer when the Compose file says so. The generic 5 seconds cut
+/// that short and reported a failure for a stop that went on.
+fn docker_compose_stop_timeout() -> Duration {
+    const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+    gwt_core::env::var("GWT_DOCKER_COMPOSE_STOP_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -368,11 +373,36 @@ where
     // / streaming loop below is unchanged because rewriting it as async
     // would risk regressing compose timeout semantics.
     let hub = gwt_core::process_console::global();
-    let spawn_id = next_docker_spawn_id();
-    emit_docker_start(spawn_id, action, args);
-    let started_at = Instant::now();
-    let mut on_line = wrap_on_line_with_hub(on_line, hub.clone(), spawn_id);
+    let running = emit_docker_start(&hub, action, args);
+    let result = stream_container_runtime(
+        runtime_binary,
+        args,
+        action,
+        current_dir,
+        timeout,
+        envs,
+        wrap_on_line_with_hub(on_line, hub, running.spawn_id()),
+    );
+    if let Err(error) = &result {
+        running.say(&error.to_string());
+    }
+    let exit_code = result.as_ref().ok().and_then(|output| output.status.code());
+    emit_docker_end(running, action, exit_code);
+    result
+}
 
+fn stream_container_runtime<F>(
+    runtime_binary: &std::ffi::OsStr,
+    args: &[&str],
+    action: &str,
+    current_dir: Option<&std::path::Path>,
+    timeout: Duration,
+    envs: &[(String, String)],
+    mut on_line: F,
+) -> Result<Output>
+where
+    F: FnMut(CommandOutputStream, &str),
+{
     let mut command = gwt_core::process::hidden_command(runtime_binary);
     command
         .args(args)
@@ -464,13 +494,6 @@ where
         &mut collected_stdout,
         &mut collected_stderr,
         &mut on_line,
-    );
-
-    emit_docker_end(
-        spawn_id,
-        action,
-        status.code(),
-        started_at.elapsed().as_millis() as u64,
     );
 
     Ok(Output {
@@ -1001,11 +1024,20 @@ pub fn compose_service_user_is_root_with_files(
 
 /// Stop a compose service.
 pub fn compose_stop(compose_file: &Path, service: &str) -> Result<()> {
-    let compose_file = compose_file.display().to_string();
-    let output = run_docker_with_timeout_in_dir(
-        &["compose", "-f", &compose_file, "stop", service],
+    compose_stop_with_files(&[compose_file.to_path_buf()], service)
+}
+
+/// Stop a compose service using all Compose files.
+pub fn compose_stop_with_files(compose_files: &[PathBuf], service: &str) -> Result<()> {
+    let mut args = vec!["compose".to_string()];
+    args.extend(compose_file_args(compose_files));
+    args.extend(["stop".to_string(), service.to_string()]);
+    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let output = run_docker_with_timeout_in_dir_and_timeout(
+        &arg_refs,
         "docker compose stop",
-        Some(compose_parent_dir(std::path::Path::new(&compose_file))),
+        Some(compose_parent_dir_for_files(compose_files)),
+        docker_compose_stop_timeout(),
     )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -1029,10 +1061,11 @@ pub fn compose_restart_with_files(compose_files: &[PathBuf], service: &str) -> R
     args.extend(compose_file_args(compose_files));
     args.extend(["restart".to_string(), service.to_string()]);
     let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let output = run_docker_with_timeout_in_dir(
+    let output = run_docker_with_timeout_in_dir_and_timeout(
         &arg_refs,
         "docker compose restart",
         Some(compose_parent_dir_for_files(compose_files)),
+        docker_compose_stop_timeout(),
     )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -1043,6 +1076,57 @@ pub fn compose_restart_with_files(compose_files: &[PathBuf], service: &str) -> R
         }));
     }
     Ok(())
+}
+
+/// One container that Compose made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeContainer {
+    /// The folder of the first Compose file, as Compose recorded it.
+    pub working_dir: PathBuf,
+    pub service: String,
+    pub status: ComposeServiceStatus,
+}
+
+/// List every container that Compose made on this computer, stopped ones
+/// included, with one command for all projects.
+pub fn list_compose_containers() -> Result<Vec<ComposeContainer>> {
+    let output = run_docker_status_query_with_retry(
+        &[
+            "ps",
+            "--all",
+            "--filter",
+            "label=com.docker.compose.service",
+            "--format",
+            "{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Label \"com.docker.compose.service\"}}\t{{.State}}",
+        ],
+        "docker ps",
+        None,
+    )?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(GwtError::Docker(if stderr.is_empty() {
+            "docker ps failed".to_string()
+        } else {
+            stderr
+        }));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t').map(str::trim);
+            let working_dir = parts.next().filter(|dir| !dir.is_empty())?;
+            let service = parts.next().filter(|service| !service.is_empty())?;
+            Some(ComposeContainer {
+                working_dir: PathBuf::from(working_dir),
+                service: service.to_string(),
+                status: match parts.next()?.to_ascii_lowercase().as_str() {
+                    "running" => ComposeServiceStatus::Running,
+                    "exited" => ComposeServiceStatus::Exited,
+                    _ => ComposeServiceStatus::Stopped,
+                },
+            })
+        })
+        .collect())
 }
 
 /// List all containers (including stopped ones).
@@ -1739,6 +1823,43 @@ mod tests {
             &log_path,
             &format!("compose\n-f\n{}\nrestart\napp\n", compose_path.display()),
         );
+    }
+
+    #[test]
+    fn list_compose_containers_reads_folder_service_and_state() {
+        let script = "#!/bin/sh\nprintf '/work/one\\tapp\\trunning\\n/work/one\\tdb\\texited\\n\\t\\trunning\\n/work/two\\tapp\\tpaused\\n'\n";
+        with_fake_docker(script, |_| {
+            let found = list_compose_containers().expect("docker ps");
+            let seen: Vec<_> = found
+                .iter()
+                .map(|container| {
+                    (
+                        container.working_dir.to_str().unwrap(),
+                        container.service.as_str(),
+                        container.status,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    ("/work/one", "app", ComposeServiceStatus::Running),
+                    ("/work/one", "db", ComposeServiceStatus::Exited),
+                    ("/work/two", "app", ComposeServiceStatus::Stopped),
+                ]
+            );
+        });
+    }
+
+    /// Docker waits 10 seconds for the program inside before it ends it.
+    #[test]
+    fn stopping_and_restarting_outlast_the_grace_period_of_docker() {
+        with_fake_docker("#!/bin/sh\nsleep 1\n", |_| {
+            let _short = gwt_core::env::ScopedEnvOverride::set("GWT_DOCKER_TIMEOUT_MS", "100");
+            let file = [std::env::temp_dir().join("docker-compose.yml")];
+            compose_stop_with_files(&file, "app").expect("stop");
+            compose_restart_with_files(&file, "app").expect("restart");
+        });
     }
 
     #[test]

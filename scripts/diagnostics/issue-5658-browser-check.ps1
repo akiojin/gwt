@@ -38,6 +38,7 @@ $deps = Join-Path $env:LOCALAPPDATA 'Temp/gwt-playwright-win-1.49.1'
 $realProfile = $env:USERPROFILE
 $runId = [Guid]::NewGuid().ToString('N')
 $checkHome = Join-Path $checkout "target/issue-5658-home-$runId"
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $artifacts = Join-Path $checkout "crates/gwt/playwright/test-results/issue-5658-$Label-$runId"
 $process = $null
 $daemon = $null
@@ -499,6 +500,7 @@ defaultArgs = ["$providerToml", "$receiptsToml"]
         try {
             if ($daemon -and !$daemon.HasExited) { Stop-Process -Id $daemon.Id; if (!$daemon.WaitForExit(5000)) { throw 'Owned daemon survived cleanup' } }
         } finally {
+            Remove-DirectoryLink "$checkHome/.gwt/runtime"
             foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
             # Playwright clears its output directory on entry; retain launch
             # measurements in memory until the runner has finished.

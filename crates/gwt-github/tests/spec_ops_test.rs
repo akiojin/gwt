@@ -35,6 +35,7 @@ fn legacy_artifact_plan_reads_and_edits_through_canonical_sections() {
                 "<!-- GWT_SPEC_ARTIFACT:doc:{name}.md -->\r\ndoc:{name}.md\r\n\r\n{content}"
             ),
             updated_at: UpdatedAt::new("legacy"),
+            origin: None,
         });
     }
     cache.write_snapshot(&snapshot).unwrap();
@@ -60,6 +61,37 @@ fn legacy_artifact_plan_reads_and_edits_through_canonical_sections() {
         .comments
         .iter()
         .all(|comment| after.comments.contains(comment)));
+}
+
+/// A change made from the section keeps what another writer put there between
+/// the first read and the write.
+#[test]
+fn a_rewrite_starts_from_what_the_section_holds_under_the_lock() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let client = FakeIssueClient::new();
+    seed_spec(&client, &cache, 1, "original", "tasks");
+    let ops = SpecOps::new(client, cache);
+    let number = IssueNumber(1);
+    assert_eq!(ops.read_section(number, &n("spec")).unwrap(), "original");
+    ops.write_section(number, &n("spec"), "original\nanother writer")
+        .unwrap();
+    ops.rewrite_section(number, &n("spec"), |current, _| {
+        Ok(format!("{}\nmine", current.unwrap()))
+    })
+    .unwrap();
+    assert_eq!(
+        ops.read_section(number, &n("spec")).unwrap(),
+        "original\nanother writer\nmine"
+    );
+    let refused = ops.rewrite_section(number, &n("spec"), |_, _| {
+        Err(SpecOpsError::Validation("no".into()))
+    });
+    assert!(refused.is_err());
+    assert_eq!(
+        ops.read_section(number, &n("spec")).unwrap(),
+        "original\nanother writer\nmine"
+    );
 }
 
 #[test]
@@ -108,7 +140,7 @@ fn repair_broken_spec_and_tasks_restores_diagnosis_and_editing() {
     snapshot.comments.push(CommentSnapshot {
         id: CommentId(7),
         body: "<!-- artifact:tasks BEGIN -->\n<!-- artifact:tasks BEGIN -->\ntasks\n<!-- artifact:tasks END -->\n<!-- artifact:tasks END -->\n".into(),
-        updated_at: UpdatedAt::new("broken"),
+        updated_at: UpdatedAt::new("broken"), origin: None,
     });
     client.seed(snapshot);
     let ops = SpecOps::new(client, cache);
@@ -317,7 +349,7 @@ fn seed_spec(
         number: IssueNumber(number),
         title: format!("SPEC {number}"),
         body,
-        labels: vec!["gwt-spec".to_string(), "phase/review".to_string()],
+        labels: vec!["design".to_string(), "category-review".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new(format!("seed-{number}")),
         comments: Vec::new(),
@@ -341,7 +373,7 @@ fn write_section_refuses_body_with_unparseable_sections_index() {
         number: IssueNumber(4388),
         title: "SPEC with a broken index".to_string(),
         body: "<!-- gwt-spec id=4388 version=1 -->\n<!-- sections: {} -->\n\nbody\n".to_string(),
-        labels: vec!["gwt-spec".to_string()],
+        labels: vec!["design".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new("seed-4388"),
         comments: Vec::new(),
@@ -484,7 +516,7 @@ fn red_64_write_section_oversized_succeeds_via_multipart() {
 
 // RED-65: create_spec call order: create_issue -> create_comment* -> patch_body
 #[test]
-fn red_65_create_spec_call_order() {
+fn issue_8632_create_spec_preserves_only_requested_labels_and_call_order() {
     let tmp = TempDir::new().unwrap();
     let cache = Cache::new(tmp.path().to_path_buf());
     let client = FakeIssueClient::new();
@@ -496,7 +528,7 @@ fn red_65_create_spec_call_order() {
     sections.insert(n("plan"), "plan body".to_string());
 
     let snap = ops
-        .create_spec("Test SPEC", sections, &["phase/draft".to_string()])
+        .create_spec("Test SPEC", sections, &["documentation".to_string()])
         .unwrap();
 
     let log = ops.client().call_log();
@@ -516,9 +548,7 @@ fn red_65_create_spec_call_order() {
     assert!(create_issue_idx < create_comment_idx);
     assert!(create_comment_idx < patch_body_idx);
 
-    // Labels include both gwt-spec and phase/draft.
-    assert!(snap.labels.contains(&"gwt-spec".to_string()));
-    assert!(snap.labels.contains(&"phase/draft".to_string()));
+    assert_eq!(snap.labels, ["documentation"]);
 }
 
 // RED-66: read_section for missing section returns SectionNotFound
@@ -858,7 +888,7 @@ fn section_write_preserves_same_timestamp_remote_index_update() {
     );
 }
 
-// Issue #7825: a hand-written gwt-spec Issue has neither the header nor the
+// Issue #7825: a hand-written SPEC Issue has neither the header nor the
 // sections index. Section writes must refuse it with guidance, and
 // `wrap_unstructured_body` must turn the unchanged prose into the `spec`
 // section so plan / tasks can be saved and read back.
@@ -868,7 +898,7 @@ fn seed_headerless(client: &FakeIssueClient, cache: &Cache, number: u64, body: &
         number: IssueNumber(number),
         title: "hand-written SPEC".to_string(),
         body: body.to_string(),
-        labels: vec!["gwt-spec".to_string()],
+        labels: vec!["design".to_string()],
         state: IssueState::Open,
         updated_at: UpdatedAt::new(format!("seed-{number}")),
         comments: Vec::new(),

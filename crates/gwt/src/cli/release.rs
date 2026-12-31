@@ -79,6 +79,12 @@ pub(super) fn run<E: CliEnv>(
         &options.release_branch,
         build_stamp(),
     );
+    let waits = matches!(
+        outcome.check.state,
+        ReleaseCheckState::PrOpen | ReleaseCheckState::Stalled
+    );
+    let version = outcome.check.pending_version.as_deref().filter(|_| waits);
+    crate::pm_audit::release_waits(&repo_path, version);
     render(&outcome, &generation, Some(&repo_path), out)
 }
 
@@ -166,6 +172,7 @@ pub fn status_json(outcome: &ReleasePrEnsure, generation: &RuntimeGeneration) ->
         "update_wait_overdue": false,
         "last_apply_result": null,
         "last_apply_failure": null,
+        "awaiting_os_restart": null,
         "version_source": "github_remote_tags",
         "release_pr": check.release_pr,
         "release_branch": check.release_branch,
@@ -244,6 +251,8 @@ fn status_json_with_local(
     });
     payload["update_wait_overdue"] = serde_json::json!(overdue);
     payload["last_apply_result"] = serde_json::json!(result);
+    let awaiting_os_restart = crate::update_settings::awaiting_os_restart();
+    payload["awaiting_os_restart"] = serde_json::json!(awaiting_os_restart);
     payload["last_apply_failure"] = serde_json::json!(failure);
 
     let current_failure = wait
@@ -260,7 +269,12 @@ fn status_json_with_local(
             serde_json::json!({"version":manifest.version}),
         )
     });
-    if deferred && can_apply {
+    if let Some(version) = awaiting_os_restart {
+        payload["owner_action"] = serde_json::json!(format!(
+            "{} Tell the user; gwt never restarts Windows.",
+            update::os_restart_notice(&version)
+        ));
+    } else if deferred && can_apply {
         payload["owner_action"] = serde_json::json!(format!(
             "automatic apply of v{} is deferred; Issues launches resume; apply the staged update in the GUI when ready",
             pending.as_ref().unwrap().version,
@@ -346,6 +360,7 @@ mod tests {
             "update_wait",
             "last_apply_result",
             "last_apply_failure",
+            "awaiting_os_restart",
         ] {
             assert_eq!(
                 payload.get(field),
@@ -504,6 +519,7 @@ mod tests {
             recorded_at: "2026-10-01T01:00:00Z".into(),
             message: Some("payload copy failed".into()),
             notify_on_gui_startup: false,
+            target_exe: None,
         })
         .unwrap();
         let failed = status_json_with_local(&outcome, &generation, home.path());

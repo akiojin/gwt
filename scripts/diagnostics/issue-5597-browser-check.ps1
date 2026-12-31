@@ -11,6 +11,7 @@ $deps = Join-Path $env:LOCALAPPDATA 'Temp/gwt-playwright-win-1.49.1'
 $realProfile = $env:USERPROFILE
 $runId = [Guid]::NewGuid().ToString('N')
 $checkHome = Join-Path $checkout "target/issue-5597-home-$runId"
+. (Join-Path $checkout 'scripts/lib/directory-link.ps1')
 $artifacts = Join-Path $checkout "crates/gwt/playwright/test-results/issue-5597-$runId"
 $process = $null
 $keeper = $null
@@ -109,6 +110,7 @@ try {
             if (!$process.HasExited) { throw "Owned checkout PID $($process.Id) survived cleanup" }
         }
     } finally {
+        Remove-DirectoryLink "$checkHome/.gwt/runtime"
         foreach ($key in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key]) }
         if ($process) {
             @{pid=$process.Id;exited=$process.HasExited;cleaned_at=[DateTime]::UtcNow.ToString('o')} |

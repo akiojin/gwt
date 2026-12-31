@@ -2,15 +2,17 @@
 
 use std::{
     collections::HashMap,
-    fs::{File, Metadata},
+    fs::{DirEntry, File, Metadata},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 pub(crate) struct JsonlCache<T> {
     files: HashMap<PathBuf, CachedFile<T>>,
     bytes_read: u64,
+    #[cfg(test)]
+    pub(crate) opened: usize,
 }
 
 impl<T> Default for JsonlCache<T> {
@@ -18,15 +20,134 @@ impl<T> Default for JsonlCache<T> {
         Self {
             files: HashMap::new(),
             bytes_read: 0,
+            #[cfg(test)]
+            opened: 0,
         }
     }
 }
 
+/// A transcript as this poll's directory listing saw it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ListedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) modified: SystemTime,
+    pub(crate) len: u64,
+    /// Which file this is, where a listing can tell.
+    identity: Option<(u64, u64)>,
+}
+
+impl ListedFile {
+    pub(crate) fn new(path: PathBuf, metadata: &Metadata) -> Option<Self> {
+        Some(Self {
+            path,
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+            #[cfg(unix)]
+            identity: Some(unix_identity(metadata)),
+            #[cfg(not(unix))]
+            identity: None,
+        })
+    }
+
+    pub(crate) fn of(path: PathBuf, entry: &DirEntry) -> Option<Self> {
+        // The entry of a link tells about the link, not about the transcript.
+        let metadata = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => entry.metadata(),
+            _ => std::fs::metadata(&path),
+        };
+        Self::new(path, &metadata.ok()?)
+    }
+}
+
+/// What earlier listings of one home said about its transcripts. A host keeps
+/// thousands that ended long ago, and a stat of each on every poll costs more
+/// than reading the few that grew (Issue #8121).
+#[derive(Default)]
+pub(crate) struct ListingMemory {
+    known: HashMap<PathBuf, ListedFile>,
+    stated_all_at: Option<Instant>,
+}
+
+/// A transcript that nobody wrote for this long belongs to a conversation that
+/// ended, unless its Session is still open.
+const SETTLED_TRANSCRIPT_AGE: Duration = Duration::from_secs(10 * 60);
+/// Look at every transcript again after this long, for a conversation that
+/// went on outside gwt.
+const LISTING_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+impl ListingMemory {
+    /// List with `list`, which gets the answer for each file. A file that
+    /// `may_grow`, that is new or that was written lately is always stat'ed.
+    pub(crate) fn list(
+        &mut self,
+        now: (SystemTime, Instant),
+        may_grow: impl Fn(&Path) -> bool,
+        list: impl FnOnce(&mut dyn FnMut(PathBuf, &DirEntry) -> Option<ListedFile>) -> Vec<ListedFile>,
+    ) -> Vec<ListedFile> {
+        let (now, instant) = now;
+        let stat_all = self
+            .stated_all_at
+            .is_none_or(|at| instant.saturating_duration_since(at) >= LISTING_INTERVAL);
+        if stat_all {
+            self.stated_all_at = Some(instant);
+        }
+        let known = std::mem::take(&mut self.known);
+        let files = list(&mut |path, entry| {
+            let settled = known.get(&path).filter(|known| {
+                !stat_all
+                    && now
+                        .duration_since(known.modified)
+                        .is_ok_and(|age| age >= SETTLED_TRANSCRIPT_AGE)
+                    && !may_grow(&path)
+            });
+            match settled {
+                Some(known) => Some(known.clone()),
+                None => ListedFile::of(path, entry),
+            }
+        });
+        self.known = files
+            .iter()
+            .map(|file| (file.path.clone(), file.clone()))
+            .collect();
+        files
+    }
+}
+
+/// Newest first; equal times keep the order of the listing.
+pub(crate) fn sort_newest_first(files: &mut [ListedFile]) {
+    files.sort_by_key(|file| std::cmp::Reverse(file.modified));
+}
+
 impl<T: Default> JsonlCache<T> {
+    /// Like [`Self::read`], for a file that this poll just listed. A host keeps
+    /// the transcript of every conversation, and nearly all of them ended long
+    /// ago: one that is listed as it was read is not opened (Issue #8121).
+    pub(crate) fn read_listed(
+        &mut self,
+        file: &ListedFile,
+        apply: impl FnMut(&mut T, &str),
+    ) -> Option<&T> {
+        let unchanged = self.files.get(&file.path).is_some_and(|cached| {
+            cached.version.modified == Some(file.modified)
+                && cached.version.len == file.len
+                && file
+                    .identity
+                    .is_none_or(|identity| identity == cached.version.identity)
+        });
+        if unchanged {
+            return self.cached(&file.path);
+        }
+        self.read(&file.path, apply)
+    }
+
     /// Cache parsed state, retaining only the last unterminated line as text.
     /// Provider JSONL files are append-only; a changed length on the same file
     /// identity is treated as append unless the file became shorter.
     pub(crate) fn read(&mut self, path: &Path, mut apply: impl FnMut(&mut T, &str)) -> Option<&T> {
+        #[cfg(test)]
+        {
+            self.opened += 1;
+        }
         // Remove first so failures cannot return an old aggregate. Open even
         // unchanged files to check that they remain readable.
         let previous = self.files.remove(path);
@@ -102,9 +223,14 @@ impl FileVersion {
 }
 
 #[cfg(unix)]
-fn file_identity(_file: &File, metadata: &Metadata) -> io::Result<(u64, u64)> {
+fn unix_identity(metadata: &Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
-    Ok((metadata.dev(), metadata.ino()))
+    (metadata.dev(), metadata.ino())
+}
+
+#[cfg(unix)]
+fn file_identity(_file: &File, metadata: &Metadata) -> io::Result<(u64, u64)> {
+    Ok(unix_identity(metadata))
 }
 
 #[cfg(windows)]
@@ -159,7 +285,8 @@ impl<T: Default> CachedFile<T> {
     ) -> io::Result<bool> {
         file.seek(SeekFrom::Start(self.offset))?;
         let mut reader = file.take(end - self.offset);
-        let mut buffer = [0; 8192];
+        // A transcript is often megabytes, and an append is a few lines.
+        let mut buffer = vec![0; (end - self.offset).clamp(1, 64 * 1024) as usize];
         loop {
             let count = reader.read(&mut buffer)?;
             if count == 0 {
@@ -167,15 +294,19 @@ impl<T: Default> CachedFile<T> {
             }
             *bytes_read += count as u64;
             self.offset += count as u64;
-            for part in buffer[..count].split_inclusive(|byte| *byte == b'\n') {
+            let mut rest = &buffer[..count];
+            while !rest.is_empty() {
+                let end = memchr::memchr(b'\n', rest).map_or(rest.len(), |at| at + 1);
+                let (part, after) = rest.split_at(end);
+                rest = after;
                 if self.tail_applied && part.iter().any(|byte| !byte.is_ascii_whitespace()) {
                     return Ok(false);
                 }
                 self.tail.extend_from_slice(part);
                 if part.last() == Some(&b'\n') {
                     if !self.tail_applied {
-                        let line = std::str::from_utf8(&self.tail)
-                            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                        // One damaged character must not hide the other lines.
+                        let line = String::from_utf8_lossy(&self.tail);
                         apply(&mut self.value, line.trim_end_matches(['\r', '\n']));
                     }
                     self.tail.clear();
@@ -189,11 +320,10 @@ impl<T: Default> CachedFile<T> {
                 "file truncated",
             ));
         }
-        let tail = match std::str::from_utf8(&self.tail) {
-            Ok(tail) => tail,
-            // A provider can pause in the middle of a UTF-8 character too.
-            Err(error) if error.error_len().is_none() => return Ok(true),
-            Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
+        // A provider can pause in the middle of a character. A damaged one is
+        // replaced once the line is complete.
+        let Ok(tail) = std::str::from_utf8(&self.tail) else {
+            return Ok(true);
         };
         // Existing provider readers accept a complete final JSON value even
         // without a newline. Defer incomplete JSON until later appended bytes.
@@ -214,7 +344,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use super::JsonlCache;
+    use super::*;
 
     fn append(path: &Path, text: impl AsRef<[u8]>) {
         OpenOptions::new()
@@ -233,6 +363,62 @@ mod tests {
                 }
             })
             .cloned()
+    }
+
+    /// Issue #8121: a listing asks the filesystem only about transcripts that
+    /// can have changed.
+    #[test]
+    fn a_transcript_of_an_ended_conversation_is_not_looked_at_on_every_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str, age: Duration| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+        };
+        let old = SETTLED_TRANSCRIPT_AGE * 2;
+        for name in ["ended", "open", "gone"] {
+            write(name, "1", old);
+        }
+        write("recent", "1", Duration::ZERO);
+        let mut memory = ListingMemory::default();
+        let start = Instant::now();
+        let mut lengths = |after: Duration| {
+            let now = (SystemTime::now(), start + after);
+            let files = memory.list(
+                now,
+                |path| path.ends_with("open"),
+                |list| {
+                    std::fs::read_dir(dir.path())
+                        .unwrap()
+                        .flatten()
+                        .filter_map(|entry| list(entry.path(), &entry))
+                        .collect()
+                },
+            );
+            files
+                .into_iter()
+                .map(|file| (file.path.file_name().unwrap().to_owned(), file.len))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let expected = |rows: &[(&str, u64)]| {
+            rows.iter()
+                .map(|(name, len)| (std::ffi::OsString::from(name), *len))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let first = expected(&[("ended", 1), ("open", 1), ("gone", 1), ("recent", 1)]);
+        assert_eq!(lengths(Duration::ZERO), first);
+
+        for name in ["ended", "open", "recent"] {
+            write(name, "22", old);
+        }
+        write("new", "22", old);
+        std::fs::remove_file(dir.path().join("gone")).unwrap();
+        let soon = expected(&[("ended", 1), ("open", 2), ("recent", 2), ("new", 2)]);
+        assert_eq!(lengths(Duration::from_secs(15)), soon);
+
+        let later = expected(&[("ended", 2), ("open", 2), ("recent", 2), ("new", 2)]);
+        assert_eq!(lengths(LISTING_INTERVAL), later);
     }
 
     #[test]
@@ -323,8 +509,59 @@ mod tests {
         assert_eq!(read(&mut cache, &path), Some(vec![5]));
     }
 
+    #[cfg(unix)]
+    fn list(path: &Path) -> ListedFile {
+        fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.path() == path)
+            .and_then(|entry| ListedFile::of(entry.path(), &entry))
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn write_at(path: &Path, text: &str, modified: SystemTime) {
+        fs::write(path, text).unwrap();
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_modified(modified).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn missing_non_file_and_invalid_utf8_do_not_serve_stale_values() {
+    fn a_replaced_transcript_of_the_same_time_and_length_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let replacement = dir.path().join("replacement.jsonl");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        write_at(&path, "1\n", modified);
+        write_at(&replacement, "2\n", modified);
+        let mut cache = JsonlCache::<Vec<u64>>::default();
+        let mut read = |file: &ListedFile| {
+            let values = cache.read_listed(file, |values, line| values.push(line.parse().unwrap()));
+            (values.cloned(), cache.opened)
+        };
+        assert_eq!(read(&list(&path)), (Some(vec![1]), 1));
+        assert_eq!(read(&list(&path)), (Some(vec![1]), 1));
+
+        fs::rename(&replacement, &path).unwrap();
+        assert_eq!(read(&list(&path)), (Some(vec![2]), 2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_transcript_is_listed_as_the_file_it_points_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.jsonl");
+        let link = dir.path().join("link.jsonl");
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        write_at(&target, "1\n2\n", modified);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let listed = list(&link);
+        assert_eq!((listed.modified, listed.len), (modified, 4));
+    }
+
+    #[test]
+    fn missing_and_non_file_paths_do_not_serve_stale_values() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.jsonl");
         fs::write(&path, "1\n").unwrap();
@@ -337,13 +574,20 @@ mod tests {
         fs::remove_dir(&path).unwrap();
         fs::write(&path, "2\n").unwrap();
         assert_eq!(read(&mut cache, &path), Some(vec![2]));
-        append(&path, "3\n");
-        OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(&[0xff])
-            .unwrap();
-        assert_eq!(read(&mut cache, &path), None);
+    }
+
+    /// One damaged character used to hide the whole conversation.
+    #[test]
+    fn a_damaged_character_hides_only_its_own_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        fs::write(&path, b"1\n\xff\n2\n").unwrap();
+        let mut cache = JsonlCache::default();
+        assert_eq!(read(&mut cache, &path), Some(vec![1, 2]));
+        append(&path, b"\xff");
+        assert_eq!(read(&mut cache, &path), Some(vec![1, 2]));
+        append(&path, b"\n3\n");
+        assert_eq!(read(&mut cache, &path), Some(vec![1, 2, 3]));
+        assert_eq!(cache.bytes_read(), fs::metadata(&path).unwrap().len());
     }
 }

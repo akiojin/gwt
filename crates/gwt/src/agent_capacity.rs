@@ -11,9 +11,19 @@ use serde::{Deserialize, Serialize};
 
 const SNAPSHOT_TTL_SECS: u64 = 30;
 const TARGET_TTL_SECS: u64 = 600;
+/// A target walk costs its whole tick budget, and the measured sizes of build
+/// output change slowly. Rest this many times as long as one round of walks
+/// took before measuring again, instead of walking large targets all the time
+/// (Issue #8121).
+const TARGET_WALK_REST_FACTOR: u64 = 10;
+/// A measurement is never older than twice this.
+const TARGET_REMEASURE_MAX_SECS: u64 = 3_600;
 const RAM_FLOOR_BYTES: u64 = 512 * 1024 * 1024;
 const SCAN_ENTRIES_PER_REFRESH: usize = 2_048;
 const SCAN_TIME_PER_REFRESH: Duration = Duration::from_millis(20);
+/// Nobody waits for a target that was measured before, or for one beside the
+/// projects', so those walks take this part of a refresh (Issue #8121).
+const QUIET_SCAN_PART: u32 = 4;
 pub const CAPACITY_TICK_INTERVAL: Duration = Duration::from_secs(5);
 const MACHINE_REFRESH_SECS: u64 = 10;
 const MAX_REASON_CHARS: usize = 512;
@@ -53,6 +63,10 @@ pub struct AgentCapacity {
     pub observed_at: Option<u64>,
     #[serde(default)]
     pub expires_at: Option<u64>,
+    /// The machine is about to run out of memory, so nothing starts, whatever
+    /// the limit (issue-monitor-autonomous-mode FR-091).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_critical: bool,
 }
 
 impl AgentCapacity {
@@ -63,6 +77,49 @@ impl AgentCapacity {
             _ => false,
         }
     }
+
+    /// The workers this computer's load leaves room for (work-slots FR-005).
+    /// While a part cannot be measured, the parts that are decide: one record
+    /// nobody can read is no reason to work as if the computer were idle.
+    /// `None` without any current measurement.
+    pub(crate) fn measured_worker_limit(&self) -> Option<usize> {
+        let budget = self.measured_budget();
+        if self.measurement_complete && self.is_fresh() {
+            return Some(self.recommended_worker_limit);
+        }
+        Some(workers_within(
+            budget?.saturating_sub(self.other_live_agents),
+            self.own_pm_agents,
+            self.own_untracked_workers,
+        ))
+    }
+
+    /// The processes this computer has room for, by the parts that could be
+    /// measured. `None` without any current measurement.
+    pub(crate) fn measured_budget(&self) -> Option<usize> {
+        if !self.is_fresh() {
+            return None;
+        }
+        if self.measurement_complete {
+            return self.machine_budget;
+        }
+        (self.constraints.iter())
+            .filter_map(|row| row.capacity)
+            .min()
+    }
+
+    /// Who works on this computer outside the tasks of this project.
+    pub(crate) fn workers_outside(&self) -> usize {
+        self.other_live_agents
+            .saturating_sub(self.other_pm_agents)
+            .saturating_add(self.own_untracked_workers)
+    }
+}
+
+/// What is left for the scheduler of a project's share of the machine, with a
+/// place kept for its Project Manager.
+fn workers_within(total: usize, pm: usize, untracked: usize) -> usize {
+    total.saturating_sub(pm.max(1)).saturating_sub(untracked)
 }
 
 /// Worker-prepared capacity overlay. The GUI applies only these three fields;
@@ -75,7 +132,7 @@ pub struct CapacityUpdate {
 }
 
 impl CapacityUpdate {
-    pub fn from_status(status: &crate::IssueMonitorStatusView) -> Self {
+    pub fn from_status(status: &crate::SchedulerStatusView) -> Self {
         Self {
             capacity: status.agent_capacity.clone(),
             limits: Some((status.max_active_agents, status.max_active_agents_override)),
@@ -83,9 +140,14 @@ impl CapacityUpdate {
         }
     }
 
-    pub fn read(project_root: &Path, previous: Option<&Self>) -> Self {
+    /// Derive one project's update from the census its tick already read.
+    pub fn read_from(
+        census: &CapacityCensus,
+        project_root: &Path,
+        previous: Option<&Self>,
+    ) -> Self {
         Self::read_with(project_root, previous, |root| {
-            project_capacity(root, &BTreeSet::new(), 0)
+            census.project_capacity(root, &BTreeSet::new(), 0)
         })
     }
 
@@ -96,12 +158,20 @@ impl CapacityUpdate {
     ) -> Self {
         let capacity = read_capacity(project_root);
         let fresh = capacity.is_fresh();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-        let monitor = match crate::load_issue_monitor_prefs(&prefs_path).and_then(|prefs| {
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
+        let kept = KeptMonitor::stamp(&prefs_path);
+        if let Some(limits) = KeptMonitor::limits(&prefs_path, kept.as_ref(), &capacity) {
+            return Self {
+                capacity,
+                limits: Some(limits),
+                fresh,
+            };
+        }
+        let monitor = match crate::load_scheduler_prefs(&prefs_path).and_then(|prefs| {
             let roster_owned = prefs.agent_roster.is_some();
             let policy = crate::machine_agent_settings::ensure_migrated()?;
             let mut monitor =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
             monitor.apply_machine_policy(&policy);
             Ok((monitor, roster_owned))
         }) {
@@ -109,8 +179,7 @@ impl CapacityUpdate {
             Err(error) => {
                 tracing::warn!(%error, "capacity display could not read Monitor prefs; retaining last valid mode");
                 previous.and_then(|value| value.limits).map(|(_, manual)| {
-                    let mut monitor =
-                        crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+                    let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
                     monitor.set_max_active_agents_override(manual);
                     (monitor, false)
                 })
@@ -123,10 +192,11 @@ impl CapacityUpdate {
                 }
             }
             monitor.set_agent_capacity_for_project(project_root, capacity.clone());
-            (
-                monitor.effective_max_active_agents(),
-                monitor.max_active_agents_policy().0,
-            )
+            let limits = limits_of(&monitor);
+            if let Some(stamp) = kept.filter(|_| roster_owned) {
+                KeptMonitor::keep(prefs_path, stamp, monitor);
+            }
+            limits
         });
         Self {
             capacity,
@@ -146,6 +216,77 @@ impl CapacityUpdate {
         before.observed_at = self.capacity.observed_at;
         before.expires_at = self.capacity.expires_at;
         self.fresh != previous.fresh || self.limits != previous.limits || self.capacity != before
+    }
+}
+
+fn limits_of(monitor: &crate::SchedulerState) -> (usize, Option<usize>) {
+    (
+        monitor.effective_max_active_agents(),
+        monitor.max_active_agents_policy().0,
+    )
+}
+
+/// A project's settings as this process last read them for its limits. The
+/// machine is measured again all the time; the settings change when somebody
+/// changes them, and reading a long history for each measurement was a good part
+/// of an idle host's work (Issue #8631).
+struct KeptMonitor {
+    path: PathBuf,
+    stamp: MonitorStamp,
+    monitor: crate::SchedulerState,
+}
+
+#[derive(PartialEq)]
+struct MonitorStamp {
+    files: crate::agent_registry::GenerationFiles,
+    policy: crate::machine_agent_settings::Policy,
+}
+
+static KEPT_MONITORS: Mutex<Vec<KeptMonitor>> = Mutex::new(Vec::new());
+
+impl KeptMonitor {
+    const PROJECTS: usize = 32;
+
+    fn all() -> std::sync::MutexGuard<'static, Vec<Self>> {
+        KEPT_MONITORS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn stamp(path: &Path) -> Option<MonitorStamp> {
+        Some(MonitorStamp {
+            files: crate::agent_registry::GenerationFiles::of_project(path)?,
+            policy: crate::machine_agent_settings::load().ok()??,
+        })
+    }
+
+    fn limits(
+        path: &Path,
+        stamp: Option<&MonitorStamp>,
+        capacity: &AgentCapacity,
+    ) -> Option<(usize, Option<usize>)> {
+        let mut kept = Self::all();
+        let known = kept.iter_mut().find(|known| known.path == path)?;
+        if Some(&known.stamp) != stamp {
+            return None;
+        }
+        // With a list of agents the measurement lowers no saved number, so
+        // there is no reduction to report here.
+        known.monitor.set_agent_capacity(capacity.clone());
+        Some(limits_of(&known.monitor))
+    }
+
+    fn keep(path: PathBuf, stamp: MonitorStamp, monitor: crate::SchedulerState) {
+        let mut kept = Self::all();
+        kept.retain(|known| known.path != path);
+        if kept.len() >= Self::PROJECTS {
+            kept.remove(0);
+        }
+        kept.push(Self {
+            path,
+            stamp,
+            monitor,
+        });
     }
 }
 
@@ -186,7 +327,7 @@ mod notification_tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let root = home.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let prefs = crate::IssueMonitorPrefs {
+        let prefs = crate::SchedulerPrefs {
             agent_roster: Some(
                 serde_json::from_value(serde_json::json!({
                     "schema_version": 1, "revision": 1,
@@ -202,25 +343,23 @@ mod notification_tests {
                 }))
                 .unwrap(),
             ),
-            max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
             max_active_agents: 2,
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&root),
-            &prefs,
-        )
-        .unwrap();
+        crate::save_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root), &prefs)
+            .unwrap();
         let sample = AgentCapacity {
             measurement_complete: true,
             recommended_worker_limit: 2,
             ..Default::default()
         };
-        let source = crate::issue_monitor::IssueMonitorMaxActiveChangeSource::Gui;
+        let source = crate::scheduler::SchedulerMaxActiveChangeSource::Gui;
         crate::machine_agent_settings::set(Some(1), source, "2026-11-04T00:00:00Z").unwrap();
         let manual = CapacityUpdate::read_with(&root, None, |_| sample.clone());
         assert_eq!(manual.limits, Some((1, Some(1))));
-        crate::machine_agent_settings::set(None, source, "2026-11-04T00:00:01Z").unwrap();
+        crate::machine_agent_settings::set_workers(Some(2), Some(true), "2026-11-04T00:00:01Z")
+            .unwrap();
         let auto = CapacityUpdate::read_with(&root, Some(&manual), |_| sample.clone());
         assert_eq!(
             auto.limits,
@@ -228,7 +367,14 @@ mod notification_tests {
             "roster Manual prefs cannot undo machine Auto"
         );
 
-        std::fs::write(crate::machine_agent_settings::path(), b"corrupt").unwrap();
+        let policy_path = crate::machine_agent_settings::path();
+        std::fs::write(&policy_path, b"corrupt").unwrap();
+        let recovered = CapacityUpdate::read_with(&root, Some(&manual), |_| sample.clone());
+        assert_eq!(
+            recovered.limits, auto.limits,
+            "the last good copy answers for an unreadable policy"
+        );
+        std::fs::write(policy_path.with_extension("last-good.json"), b"corrupt").unwrap();
         let retained = CapacityUpdate::read_with(&root, Some(&manual), |_| sample.clone());
         assert_eq!(
             retained.limits, manual.limits,
@@ -239,6 +385,73 @@ mod notification_tests {
             unknown.limits, None,
             "an unreadable policy is not confirmed Auto"
         );
+    }
+
+    /// Issue #8631: a measurement every few seconds read the whole history of
+    /// every project for two numbers that only a change of settings moves.
+    #[test]
+    fn limits_follow_the_settings_and_the_measurement_without_reading_the_history_again() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let member = |name: &str, last: u8| {
+            serde_json::json!({
+                "agent_member_id": format!("00000000-0000-4000-8000-00000000673{last}"),
+                "name": name, "enabled": true, "agent_id": "codex",
+                "created_at": "2026-11-04T00:00:00Z"
+            })
+        };
+        let roster = serde_json::json!({
+            "schema_version": 1, "revision": 1,
+            "members": [member("Ada", 2), member("Bob", 3)]
+        });
+        let prefs = crate::SchedulerPrefs {
+            agent_roster: Some(serde_json::from_value(roster).unwrap()),
+            ..Default::default()
+        };
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        crate::agent_registry::ensure_active_for_project(&root).unwrap();
+        let source = crate::scheduler::SchedulerMaxActiveChangeSource::Gui;
+        crate::machine_agent_settings::set(Some(1), source, "2026-11-04T00:00:00Z").unwrap();
+        // A file that was written a moment ago is read again.
+        while KeptMonitor::stamp(&path).is_none() {
+            std::thread::yield_now();
+        }
+        let sample = |limit| AgentCapacity {
+            measurement_complete: true,
+            recommended_worker_limit: limit,
+            ..Default::default()
+        };
+        let limits = |limit| CapacityUpdate::read_with(&root, None, |_| sample(limit)).limits;
+        let kept = |path: &Path| {
+            let stamp = KeptMonitor::stamp(path);
+            KeptMonitor::limits(path, stamp.as_ref(), &sample(2)).is_some()
+        };
+        let first = limits(2);
+        assert_eq!(first, Some((1, Some(1))));
+        assert!(kept(&path));
+        assert_eq!(limits(2), first);
+
+        crate::machine_agent_settings::set_workers(Some(2), Some(true), "2026-11-04T00:00:01Z")
+            .unwrap();
+        assert!(!kept(&path));
+        assert_eq!(limits(2), Some((2, None)));
+        assert_eq!(
+            limits(1),
+            Some((1, None)),
+            "a lower measurement counts at once"
+        );
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
+            prefs.merged_issues.push(8631);
+            Ok(())
+        })
+        .unwrap();
+        assert!(!kept(&path));
     }
 }
 
@@ -251,6 +464,7 @@ struct MachineCapacitySnapshot {
     performance_cores: Option<usize>,
     gui_cpu_millicores: Option<u64>,
     available_ram_bytes: Option<u64>,
+    memory_critical: bool,
     per_agent_ram_bytes: u64,
     free_disk_bytes: Option<u64>,
     targets: BTreeMap<PathBuf, TargetMeasurement>,
@@ -280,15 +494,50 @@ struct TargetMeasurement {
     /// Short lease renewed while a refresh walk of the same path advances.
     #[serde(default)]
     refreshed_until: u64,
+    /// Ticks this measurement's walk spent scanning.
+    #[serde(default)]
+    walk_ticks: u64,
+    /// Rest before the next walk; zero in files of older versions.
+    #[serde(default)]
+    remeasure_after: u64,
+    /// When a refresh last asked for this target; zero in files of older versions.
+    #[serde(default)]
+    last_requested_at: u64,
 }
 
 impl TargetMeasurement {
+    fn remeasure_after(&self) -> u64 {
+        self.remeasure_after.max(TARGET_TTL_SECS / 2)
+    }
+
+    /// End of the TTL itself, without a refresh lease.
+    fn expires_at(&self) -> u64 {
+        self.observed_at
+            .saturating_add(self.remeasure_after().saturating_mul(2))
+    }
+
+    /// A long rest is only for a target that stays in use. After the plain TTL
+    /// without a request, its files may have changed unseen, also when the same
+    /// project opens again.
+    fn in_use(&self, now: u64) -> bool {
+        now < self
+            .observed_at
+            .max(self.last_requested_at)
+            .saturating_add(TARGET_TTL_SECS)
+    }
+
     /// TTL from completion, extended only by a live refresh lease.
     fn valid_until(&self) -> u64 {
-        self.observed_at
-            .saturating_add(TARGET_TTL_SECS)
-            .max(self.refreshed_until)
+        self.expires_at().max(self.refreshed_until)
     }
+}
+
+/// Rest between rounds of target walks, from what the last round cost.
+fn target_remeasure_after(round_ticks: u64) -> u64 {
+    round_ticks
+        .saturating_mul(CAPACITY_TICK_INTERVAL.as_secs())
+        .saturating_mul(TARGET_WALK_REST_FACTOR)
+        .clamp(TARGET_TTL_SECS / 2, TARGET_REMEASURE_MAX_SECS)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -424,9 +673,7 @@ fn calculate(input: &Inputs) -> AgentCapacity {
         .join(",");
     let total = budget.unwrap_or(0).saturating_sub(input.other);
     let pm_reserve = input.pm.max(1);
-    let workers = total
-        .saturating_sub(pm_reserve)
-        .saturating_sub(input.untracked);
+    let workers = workers_within(total, input.pm, input.untracked);
     let missing = constraints
         .iter()
         .filter(|row| row.capacity.is_none())
@@ -436,7 +683,7 @@ fn calculate(input: &Inputs) -> AgentCapacity {
     let reason = format!(
         "{}; other={}; own_pm={}; pm_reserve={}; own_untracked={}; monitor_reviews={}",
         if complete {
-            "measured machine budget".to_string()
+            "measured on this computer".to_string()
         } else {
             format!(
                 "measurement_unavailable: {}; inventory_complete={}",
@@ -519,20 +766,52 @@ pub(crate) fn fresh_machine_budget() -> Option<usize> {
         .and_then(|snapshot| snapshot.machine_budget)
 }
 
-/// Reuse the sampler's exact identities while the registry serializes new slots.
-/// This performs no process scan and takes no machine-policy writer lock.
-pub(crate) fn registry_assignment_census(
-) -> io::Result<Option<(Option<usize>, MachineSessionInventory)>> {
-    let Some(snapshot) = read_current_machine_snapshot()? else {
-        return Ok(None);
+/// Whether memory and disk have room for one more process beside `running`.
+/// The processor is left out: agents that only wait do not use it.
+pub(crate) fn has_room_beside(running: usize) -> bool {
+    let Some(snapshot) = read_current_machine_snapshot().ok().flatten() else {
+        return false;
     };
-    if !snapshot.inventory.uncertainties.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "Machine Agent census is uncertain; wait for its next observation",
-        ));
+    !snapshot.memory_critical
+        && ["ram", "disk"].iter().all(|resource| {
+            (snapshot.constraints.iter())
+                .find(|row| row.resource == *resource)
+                .and_then(|row| row.capacity)
+                .is_some_and(|capacity| capacity > running)
+        })
+}
+
+/// The current machine sample: when it was taken, and whether memory was about
+/// to run out. `None` without a current sample.
+pub(crate) fn machine_memory_sample() -> Option<(u64, bool)> {
+    read_current_machine_snapshot()
+        .ok()
+        .flatten()
+        .map(|snapshot| (snapshot.observed_at, snapshot.memory_critical))
+}
+
+/// Free memory below which a machine without its own danger signal counts as
+/// about to run out: 1/32 of it, between 256 MiB and 1 GiB.
+fn memory_reserve_bytes(total: u64) -> u64 {
+    (total / 32).clamp(1 << 28, 1 << 30)
+}
+
+#[cfg(test)]
+thread_local! {
+    static MEMORY_IS_CRITICAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn memory_is_critical(level: Option<u32>, total: u64, available: u64) -> bool {
+    #[cfg(test)]
+    if MEMORY_IS_CRITICAL.get() {
+        return true;
     }
-    Ok(Some((snapshot.machine_budget, snapshot.inventory)))
+    match level {
+        // macOS: 1 normal, 2 warning, 4 critical. Its free memory alone says
+        // little, because the system compresses and swaps.
+        Some(level) => level >= 4,
+        None => total > 0 && available < memory_reserve_bytes(total),
+    }
 }
 
 fn fresh(observed_at: u64, expires_at: u64, now: u64) -> bool {
@@ -546,19 +825,79 @@ pub fn project_capacity(
     monitored_session_ids: &BTreeSet<String>,
     own_monitor_review_count: usize,
 ) -> AgentCapacity {
-    match read_snapshot(&snapshot_path()) {
-        Ok(snapshot) => project_capacity_at(
-            &snapshot,
-            project_root,
-            monitored_session_ids,
-            own_monitor_review_count,
-            epoch_seconds(),
-        ),
-        Err(error) => AgentCapacity {
-            reason: format!("snapshot_unavailable: {error}"),
-            ..AgentCapacity::default()
-        },
+    CapacityCensus::read().project_capacity(
+        project_root,
+        monitored_session_ids,
+        own_monitor_review_count,
+    )
+}
+
+/// The shared census as one tick read it. Every open project derives its own
+/// capacity from the same bytes, so the tick decodes them once (Issue #8121).
+pub struct CapacityCensus(io::Result<MachineCapacitySnapshot>);
+
+impl CapacityCensus {
+    pub fn read() -> Self {
+        Self(read_snapshot(&snapshot_path()))
     }
+
+    pub fn project_capacity(
+        &self,
+        project_root: &Path,
+        monitored_session_ids: &BTreeSet<String>,
+        own_monitor_review_count: usize,
+    ) -> AgentCapacity {
+        match &self.0 {
+            Ok(snapshot) => project_capacity_at(
+                snapshot,
+                project_root,
+                monitored_session_ids,
+                own_monitor_review_count,
+                epoch_seconds(),
+            ),
+            Err(error) => AgentCapacity {
+                reason: format!("snapshot_unavailable: {error}"),
+                ..AgentCapacity::default()
+            },
+        }
+    }
+}
+
+/// The sessions of the project at `root`, and all the others.
+fn split_by_project<'a>(
+    sessions: &'a [crate::session_inventory::MachineSessionObservation],
+    root: &Path,
+) -> (
+    Vec<&'a crate::session_inventory::MachineSessionObservation>,
+    Vec<&'a crate::session_inventory::MachineSessionObservation>,
+) {
+    let repo_hash = gwt_core::repo_hash::detect_repo_identity(root)
+        .map(|identity| identity.hash.as_str().to_string());
+    // The sessions of one project name the same root: resolve it once.
+    let mut same_root = BTreeMap::new();
+    sessions.iter().partition(|row| {
+        repo_hash
+            .as_ref()
+            .is_some_and(|hash| row.repo_hash.as_ref() == Some(hash))
+            || *same_root
+                .entry(row.project_root.as_path())
+                .or_insert_with(|| {
+                    row.project_root == root || normalized(&row.project_root) == root
+                })
+    })
+}
+
+/// [`AgentCapacity::workers_outside`] of the project at `project_root`, by what
+/// runs now.
+pub(crate) fn workers_outside(
+    sessions: &[crate::session_inventory::MachineSessionObservation],
+    project_root: &Path,
+) -> usize {
+    let (own, other) = split_by_project(sessions, &normalized(project_root));
+    (other.into_iter())
+        .chain(own.into_iter().filter(|row| !row.monitor_owned))
+        .filter(|row| row.role != MachineSessionRole::Pm)
+        .count()
 }
 
 fn project_capacity_at(
@@ -569,26 +908,7 @@ fn project_capacity_at(
     now: u64,
 ) -> AgentCapacity {
     let root = normalized(project_root);
-    let repo_hash = gwt_core::repo_hash::detect_repo_identity(&root)
-        .map(|identity| identity.hash.as_str().to_string());
-    let is_own = |row: &crate::session_inventory::MachineSessionObservation| {
-        normalized(&row.project_root) == root
-            || repo_hash
-                .as_ref()
-                .is_some_and(|hash| row.repo_hash.as_ref() == Some(hash))
-    };
-    let own = snapshot
-        .inventory
-        .sessions
-        .iter()
-        .filter(|row| is_own(row))
-        .collect::<Vec<_>>();
-    let other = snapshot
-        .inventory
-        .sessions
-        .iter()
-        .filter(|row| !is_own(row))
-        .collect::<Vec<_>>();
+    let (own, other) = split_by_project(&snapshot.inventory.sessions, &root);
     let tracked = |row: &crate::session_inventory::MachineSessionObservation| {
         row.monitor_owned || monitored.contains(&row.session.session_id)
     };
@@ -661,6 +981,7 @@ fn project_capacity_at(
     view.other_review_agents = count_role(&other, MachineSessionRole::Review);
     view.observed_at = Some(snapshot.observed_at);
     view.expires_at = Some(snapshot.expires_at);
+    view.memory_critical = current && snapshot.memory_critical;
     let mut diagnostics = Vec::new();
     if !current {
         diagnostics.push("snapshot_expired: wait for the next measurement".to_string());
@@ -841,21 +1162,36 @@ impl RuntimeProbe {
             .min();
         let mut diagnostics = machine.diagnostics;
         diagnostics.extend(disk_errors);
-        let mut targets = previous.targets;
-        targets.retain(|_, value| fresh(value.observed_at, value.valid_until(), now));
         let paths = roots
             .into_iter()
             .map(|root| root.join("target"))
             .collect::<BTreeSet<_>>();
+        let mut targets = previous.targets;
+        targets.retain(|_, value| {
+            fresh(value.observed_at, value.valid_until(), now) && value.in_use(now)
+        });
+        for path in &paths {
+            if let Some(value) = targets.get_mut(path) {
+                value.last_requested_at = now;
+            }
+        }
         self.walks.retain(|_, walk| {
             walk.last_requested_at <= now
                 && now.saturating_sub(walk.last_requested_at) < TARGET_TTL_SECS
         });
-        let deadline = Instant::now() + SCAN_TIME_PER_REFRESH;
-        let mut remaining = SCAN_ENTRIES_PER_REFRESH;
+        let started = Instant::now();
+        let own_targets = project_roots
+            .iter()
+            .map(|root| normalized(root).join("target"))
+            .collect::<BTreeSet<_>>();
+        let mut awaited_entries = SCAN_ENTRIES_PER_REFRESH;
+        let mut quiet_entries = SCAN_ENTRIES_PER_REFRESH / QUIET_SCAN_PART as usize;
         for path in paths {
             if targets.get(&path).is_some_and(|sample| {
-                sample.bytes > 0 && now < sample.observed_at.saturating_add(TARGET_TTL_SECS / 2)
+                sample.bytes > 0
+                    && now < sample.observed_at.saturating_add(sample.remeasure_after())
+                    // `cargo clean` must not leave the old size for an hour.
+                    && path.is_dir()
             }) {
                 continue;
             }
@@ -868,21 +1204,40 @@ impl RuntimeProbe {
                 });
             walk.last_requested_at = now;
             let started_at = walk.started_at;
-            let budget_before = remaining;
-            let measurement = match advance(walk, &mut remaining, deadline) {
+            // Admission waits for the first measurement of a project's own target.
+            let (remaining, time) = if own_targets.contains(&path) && !targets.contains_key(&path) {
+                (&mut awaited_entries, SCAN_TIME_PER_REFRESH)
+            } else {
+                (&mut quiet_entries, SCAN_TIME_PER_REFRESH / QUIET_SCAN_PART)
+            };
+            let budget_before = *remaining;
+            let measurement = match advance(walk, remaining, started + time) {
                 // Missing build output is known zero consumption, not a failed sensor.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(0)),
                 result => result,
             };
+            let advanced = *remaining < budget_before;
+            if advanced {
+                walk.ticks += 1;
+            }
+            let walk_ticks = walk.ticks;
             match measurement {
                 Ok(Some(bytes)) => {
                     self.walks.remove(&path);
+                    let others = targets
+                        .iter()
+                        .filter(|(other, _)| **other != path)
+                        .map(|(_, sample)| sample.walk_ticks)
+                        .sum::<u64>();
                     targets.insert(
                         path,
                         TargetMeasurement {
                             bytes,
                             observed_at: now,
                             refreshed_until: 0,
+                            walk_ticks,
+                            remeasure_after: target_remeasure_after(others + walk_ticks),
+                            last_requested_at: now,
                         },
                     );
                 }
@@ -892,10 +1247,10 @@ impl RuntimeProbe {
                     // completed sample's TTL keeps advancing, keep that sample
                     // published on a short lease; a stalled, failed or
                     // post-expiry walk lets it lapse.
-                    if let Some(sample) = targets.get_mut(&path).filter(|sample| {
-                        remaining < budget_before
-                            && started_at < sample.observed_at.saturating_add(TARGET_TTL_SECS)
-                    }) {
+                    if let Some(sample) = targets
+                        .get_mut(&path)
+                        .filter(|sample| advanced && started_at < sample.expires_at())
+                    {
                         sample.refreshed_until = now.saturating_add(SNAPSHOT_TTL_SECS);
                     }
                     diagnostics.push(format!(
@@ -913,21 +1268,16 @@ impl RuntimeProbe {
                 }
             }
         }
+        // Everything the sample measured is published, whatever it measures.
         let mut snapshot = MachineCapacitySnapshot {
-            observed_at: machine.observed_at,
-            expires_at: machine.expires_at,
-            sample_completed_at: machine.sample_completed_at,
-            performance_cores: machine.performance_cores,
-            gui_cpu_millicores: machine.gui_cpu_millicores,
-            gui_identities: machine.gui_identities,
-            available_ram_bytes: machine.available_ram_bytes,
-            per_agent_ram_bytes: machine.per_agent_ram_bytes,
             free_disk_bytes,
             disk_observations,
             targets,
             inventory,
             diagnostics,
-            ..MachineCapacitySnapshot::default()
+            // Counted again below; a reused sample already holds its counts.
+            projects: BTreeMap::new(),
+            ..machine
         };
         let target = snapshot
             .targets
@@ -970,7 +1320,10 @@ impl RuntimeProbe {
             }
         }
         let bytes = serde_json::to_vec(&snapshot).map_err(io::Error::other)?;
-        gwt_github::cache::write_atomic(&snapshot_path(), &bytes)
+        // It is out of date in 30 seconds and written again in five, so nobody
+        // needs it to outlast a crash of the system.
+        use gwt_github::cache::{write_atomic_with_durability, Durability::RenameOnly};
+        write_atomic_with_durability(&snapshot_path(), &bytes, RenameOnly)
     }
 
     fn sample_machine(
@@ -1080,6 +1433,11 @@ impl RuntimeProbe {
             gui_cpu_millicores: cpu,
             gui_identities: current_gui,
             available_ram_bytes: (system.total_memory() > 0).then(|| system.available_memory()),
+            memory_critical: memory_is_critical(
+                sysctl_u32("kern.memorystatus_vm_pressure_level"),
+                system.total_memory(),
+                system.available_memory(),
+            ),
             per_agent_ram_bytes,
             inventory,
             diagnostics,
@@ -1136,6 +1494,10 @@ fn select_core_budget(
 }
 
 fn sysctl_cores(key: &str) -> Option<usize> {
+    sysctl_u32(key).map(|value| value as usize)
+}
+
+fn sysctl_u32(key: &str) -> Option<u32> {
     #[cfg(target_os = "macos")]
     {
         let key = std::ffi::CString::new(key).ok()?;
@@ -1151,8 +1513,7 @@ fn sysctl_cores(key: &str) -> Option<usize> {
                 0,
             )
         };
-        (result == 0 && length == std::mem::size_of_val(&value) && value > 0)
-            .then_some(value as usize)
+        (result == 0 && length == std::mem::size_of_val(&value) && value > 0).then_some(value)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1168,6 +1529,7 @@ struct TargetWalk {
     bytes: u64,
     last_requested_at: u64,
     started_at: u64,
+    ticks: u64,
 }
 
 impl TargetWalk {
@@ -1179,6 +1541,7 @@ impl TargetWalk {
             bytes: 0,
             last_requested_at: 0,
             started_at: 0,
+            ticks: 0,
         }
     }
 
@@ -1259,6 +1622,17 @@ mod tests {
             inventory_complete: true,
             ..Inputs::default()
         }
+    }
+
+    #[test]
+    fn memory_is_critical_by_the_system_signal_or_the_last_reserve() {
+        const GIB: u64 = 1 << 30;
+        assert!(memory_is_critical(Some(4), 16 * GIB, 8 * GIB));
+        assert!(!memory_is_critical(Some(2), 16 * GIB, 1));
+        assert!(memory_is_critical(None, 16 * GIB, GIB / 2 - 1));
+        assert!(!memory_is_critical(None, 16 * GIB, GIB / 2));
+        assert!(!memory_is_critical(None, 128 * GIB, GIB), "at most 1 GiB");
+        assert!(!memory_is_critical(None, 0, 0), "not measured");
     }
 
     #[test]
@@ -1349,6 +1723,35 @@ mod tests {
             assert_eq!(view.recommended_worker_limit, 0);
             assert!(!view.reason.is_empty());
         }
+    }
+
+    /// work-slots FR-005: what is measured still limits when a part is not.
+    #[test]
+    fn a_missing_measurement_leaves_the_others_as_the_limit() {
+        let limit = |input: Inputs| {
+            let now = epoch_seconds();
+            AgentCapacity {
+                observed_at: Some(now),
+                expires_at: Some(now + 30),
+                ..calculate(&input)
+            }
+            .measured_worker_limit()
+        };
+        let complete = limit(Inputs {
+            cores: Some(5),
+            ..measured()
+        });
+        assert_eq!(
+            limit(Inputs {
+                cores: Some(5),
+                inventory_complete: false,
+                ..measured()
+            }),
+            complete
+        );
+        assert!(complete.is_some_and(|workers| workers < 5));
+        assert_eq!(limit(Inputs::default()), None);
+        assert_eq!(calculate(&Inputs::default()).measured_worker_limit(), None);
     }
 
     #[test]
@@ -1471,6 +1874,9 @@ mod tests {
                     bytes: 5,
                     observed_at: 100,
                     refreshed_until: 0,
+                    walk_ticks: 0,
+                    remeasure_after: 0,
+                    last_requested_at: 0,
                 },
             )]),
             ..MachineCapacitySnapshot::default()
@@ -1745,11 +2151,11 @@ mod tests {
         let pending = project_capacity_at(&snapshot, temp.path(), &BTreeSet::new(), 0, 101);
         assert!(!pending.measurement_complete);
         assert!(pending.reason.contains("wait"), "{}", pending.reason);
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 max_active_agents: 7,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         );
         monitor.set_agent_capacity(pending);
@@ -1798,11 +2204,11 @@ mod tests {
         }
         std::fs::create_dir_all(capacity_directory()).unwrap();
         std::fs::write(snapshot_path(), serde_json::to_vec(&sample).unwrap()).unwrap();
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 max_active_agents: 9,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         );
         // The daemon refreshes on a Tokio worker; diagnostics must not panic or
@@ -2148,6 +2554,38 @@ mod tests {
             .contains_key(&normalized(&second)));
     }
 
+    /// Issue #8121: one tick reads the shared file once, however many projects
+    /// are open, and each project still gets its own capacity from it.
+    #[test]
+    fn one_census_read_serves_every_open_project() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let roots = ["first", "second"].map(|name| {
+            let root = temp.path().join(name);
+            std::fs::create_dir_all(root.join("target")).unwrap();
+            std::fs::write(root.join("target/artifact"), [0_u8; 1]).unwrap();
+            normalized(&root)
+        });
+        let mut probe = RuntimeProbe::default();
+        for root in &roots {
+            refresh_target_measurement(root, || probe.refresh_projects(&roots));
+        }
+        let direct = roots
+            .each_ref()
+            .map(|root| project_capacity(root, &BTreeSet::new(), 0));
+        let census = CapacityCensus::read();
+        std::fs::remove_file(snapshot_path()).unwrap();
+        for (root, direct) in roots.iter().zip(direct) {
+            let update = CapacityUpdate::read_from(&census, root, None);
+            assert_eq!(update.capacity, direct);
+        }
+        let missing = CapacityUpdate::read_from(&CapacityCensus::read(), &roots[0], None);
+        assert!(missing.capacity.reason.starts_with("snapshot_unavailable"));
+    }
+
     #[test]
     fn missing_foreign_targets_and_failed_disks_do_not_block_auto_capacity() {
         let _lock = crate::env_test_lock()
@@ -2190,9 +2628,9 @@ mod tests {
         assert!(view.measurement_complete, "{}", view.reason);
         assert_eq!(view.machine_budget, Some(8));
         assert_eq!(view.recommended_total_count, 7);
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs::default(),
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs::default(),
         );
         monitor.set_agent_capacity(view.clone());
         assert_eq!(monitor.effective_max_active_agents(), 6);
@@ -2383,6 +2821,102 @@ mod tests {
         );
     }
 
+    /// Issue #8121: large targets were walked without a pause, 20 ms of every
+    /// 5 s tick, for a size that hardly changes.
+    #[test]
+    fn a_costly_target_walk_rests_in_proportion_and_a_cheap_one_does_not() {
+        assert_eq!(target_remeasure_after(1), TARGET_TTL_SECS / 2);
+        assert_eq!(target_remeasure_after(20), 1_000);
+        assert_eq!(target_remeasure_after(5_000), TARGET_REMEASURE_MAX_SECS);
+
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        let root = normalized(&root);
+        let target = root.join("target");
+        let mut probe = RuntimeProbe::default();
+        for _ in 0..19 {
+            refresh_with(&mut probe, &root, progressing);
+        }
+        let measured = refresh_with(&mut probe, &root, |remaining| {
+            *remaining -= 1;
+            Some(8)
+        });
+        assert_eq!(measured.targets[&target].remeasure_after(), 1_000);
+
+        // Past the plain TTL it still counts, and no walk starts.
+        age_target(&mut probe, &target, TARGET_TTL_SECS + 1, false);
+        let resting = refresh_with(&mut probe, &root, |_| panic!("the walk must rest"));
+        assert_eq!(resting.targets[&target].bytes, 8);
+        assert!(project_capacity(&root, &BTreeSet::new(), 0)
+            .constraints
+            .iter()
+            .all(|row| !row.reason.contains("measured target unavailable")));
+
+        // The rest ends, and a removed target ends it early.
+        age_target(&mut probe, &target, 400, false);
+        assert_eq!(
+            refresh_with(&mut probe, &root, |_| Some(9)).targets[&target].bytes,
+            9
+        );
+        std::fs::remove_dir(&target).unwrap();
+        assert_eq!(
+            refresh_with(&mut probe, &root, |_| Some(0)).targets[&target].bytes,
+            0
+        );
+    }
+
+    #[test]
+    fn a_target_nobody_uses_leaves_after_the_plain_ttl() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (used, closed) = (temp.path().join("used"), temp.path().join("closed"));
+        for root in [&used, &closed] {
+            std::fs::create_dir_all(root.join("target")).unwrap();
+        }
+        let (used, closed) = (normalized(&used), normalized(&closed));
+        let now = epoch_seconds();
+        let sample = TargetMeasurement {
+            bytes: 8,
+            observed_at: now - TARGET_TTL_SECS - 1,
+            refreshed_until: 0,
+            walk_ticks: 100,
+            remeasure_after: TARGET_REMEASURE_MAX_SECS,
+            last_requested_at: 0,
+        };
+        let mut snapshot = MachineCapacitySnapshot::default();
+        for (root, last_requested_at) in [(&used, now - 1), (&closed, sample.observed_at)] {
+            snapshot.targets.insert(
+                root.join("target"),
+                TargetMeasurement {
+                    last_requested_at,
+                    ..sample.clone()
+                },
+            );
+        }
+        std::fs::create_dir_all(capacity_directory()).unwrap();
+        gwt_github::cache::write_atomic(&snapshot_path(), &serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+        let next = refresh_with(&mut RuntimeProbe::default(), &used, |_| {
+            panic!("the measurement in use is still resting")
+        });
+        assert!(next.targets.contains_key(&used.join("target")));
+        assert!(!next.targets.contains_key(&closed.join("target")));
+
+        // Opening it again does not bring the old size back.
+        gwt_github::cache::write_atomic(&snapshot_path(), &serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+        let next = refresh_with(&mut RuntimeProbe::default(), &closed, |_| Some(9));
+        assert_eq!(next.targets[&closed.join("target")].bytes, 9);
+    }
+
     #[test]
     fn refresh_walk_started_after_expiry_does_not_revive_the_measurement() {
         let _lock = crate::env_test_lock()
@@ -2404,6 +2938,9 @@ mod tests {
                 // Issue #6071: a lease that outlives a slow test run. With
                 // `now + 1` a second-boundary crossing let the entry lapse.
                 refreshed_until: now + 10 * SNAPSHOT_TTL_SECS,
+                walk_ticks: 0,
+                remeasure_after: 0,
+                last_requested_at: now,
             },
         );
         std::fs::create_dir_all(capacity_directory()).unwrap();
@@ -2423,5 +2960,51 @@ mod tests {
             now + 10 * SNAPSHOT_TTL_SECS,
             "a walk started after expiry must not extend the lease"
         );
+    }
+
+    /// The daemon and the app read the memory danger from the published file.
+    #[test]
+    fn a_refresh_publishes_that_memory_is_critical() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        MEMORY_IS_CRITICAL.set(true);
+        let refreshed = RuntimeProbe::default()
+            .refresh_projects_with_scan(std::slice::from_ref(&root), |_, _, _| Ok(Some(0)));
+        MEMORY_IS_CRITICAL.set(false);
+        refreshed.unwrap();
+        assert!(read_snapshot(&snapshot_path()).unwrap().memory_critical);
+    }
+
+    /// A new process reuses the sample another one just published, and its
+    /// counts of that sample's sessions are not added to the published ones.
+    #[test]
+    fn a_reused_sample_counts_its_sessions_once() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = normalized(&root);
+        let refresh = || {
+            RuntimeProbe::default()
+                .refresh_projects_with_scan(std::slice::from_ref(&root), |_, _, _| Ok(Some(0)))
+                .unwrap();
+            read_snapshot(&snapshot_path()).unwrap()
+        };
+        let mut published = refresh();
+        published.inventory.sessions = vec![row(&root, "pm", MachineSessionRole::Pm, false)];
+        let bytes = serde_json::to_vec(&published).unwrap();
+        gwt_github::cache::write_atomic(&snapshot_path(), &bytes).unwrap();
+        for _ in 0..2 {
+            let count = refresh().projects[&root].clone();
+            assert_eq!((count.total, count.pm), (1, 1));
+        }
     }
 }

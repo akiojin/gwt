@@ -28,7 +28,6 @@ const DOCKER_GWT_OVERRIDE_HEADER: &str =
     "# Auto-generated docker-compose override for gwt bundle mounting";
 const DOCKER_GWT_OVERRIDE_FILE_NAME: &str = "docker-compose.gwt.override.yml";
 const DOCKER_USER_OVERRIDE_FILE_NAME: &str = "docker-compose.override.yml";
-const START_WORK_BASE_BRANCH_CANDIDATES: [&str; 1] = ["origin/develop"];
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PreparedProcessLaunch {
@@ -509,6 +508,9 @@ where
         lookup_gwt_bin,
     } = deps;
 
+    if let Some(notice) = config.agent_id.retired_notice() {
+        return Err(notice);
+    }
     resolve_launch_worktree(repo_path, &mut config)?;
     normalize_launch_config_working_dir(&mut config);
     let container_runtime = apply_docker_runtime_to_launch_config(repo_path, &mut config)?;
@@ -725,10 +727,9 @@ pub fn resolve_launch_worktree_request(
     let remote_branch_ref = origin_remote_ref(&branch_name);
 
     if is_start_work_branch_name(&branch_name) {
-        manager
-            .prepare_start_work_remote_develop()
-            .map_err(|err| format!("failed to prepare origin/develop for Start Work: {err}"))?;
-        base_branch = "origin/develop".to_string();
+        base_branch = manager
+            .prepare_start_work_base()
+            .map_err(|err| format!("failed to prepare the base branch for Start Work: {err}"))?;
         remote_base_ref = origin_remote_ref(&base_branch);
     } else {
         manager
@@ -740,21 +741,9 @@ pub fn resolve_launch_worktree_request(
         .remote_branch_exists(&remote_base_ref)
         .map_err(|err| format!("failed to verify remote base branch {remote_base_ref}: {err}"))?
     {
-        if let Some(fallback_base_branch) =
-            refallback_start_work_base_branch(&branch_name, &base_branch, |candidate| {
-                let candidate_ref = origin_remote_ref(candidate);
-                manager.remote_branch_exists(&candidate_ref).map_err(|err| {
-                    format!("failed to verify remote base branch {candidate_ref}: {err}")
-                })
-            })?
-        {
-            base_branch = fallback_base_branch;
-            remote_base_ref = origin_remote_ref(&base_branch);
-        } else {
-            return Err(format!(
-                "remote base branch does not exist: {remote_base_ref}"
-            ));
-        }
+        return Err(format!(
+            "remote base branch does not exist: {remote_base_ref}"
+        ));
     }
 
     if !manager
@@ -816,6 +805,35 @@ pub fn resolve_host_runner_health_checked(
     )
 }
 
+/// The same check for the scheduler, which asks on every scan whether an idle
+/// member's runner could take work. It starts nothing, so an accepted Codex
+/// configuration is reused while every file it was read from is unchanged
+/// (Issue #8121). A launch still asks the CLI itself.
+pub fn check_idle_host_runner_health(config: &mut LaunchConfig) -> Result<(), String> {
+    static CACHE: std::sync::OnceLock<IdleCodexConfigCache> = std::sync::OnceLock::new();
+    let accepted = CACHE.get_or_init(IdleCodexConfigCache::default);
+    resolve_host_runner_health_checked_with_probe(
+        config,
+        |kind, command, args, env_vars, remove_env, cwd| {
+            let now = Instant::now();
+            let call = HostRunnerProbeCall {
+                kind,
+                command,
+                args,
+                env_vars,
+                remove_env,
+                cwd,
+            };
+            if kind == HostRunnerProbeKind::CodexConfig {
+                accepted.probe(now, call, probe_host_runner_outcome)
+            } else {
+                direct_runner_probe_cache().probe(now, call, probe_host_runner_outcome)
+            }
+        },
+    )
+    .map(|_| ())
+}
+
 #[doc(hidden)]
 pub fn resolve_host_runner_health_checked_with_probe<F>(
     config: &mut LaunchConfig,
@@ -859,8 +877,8 @@ where
     if !outcome.success {
         let setup = config
             .agent_id
-            .distribution()
-            .install_shell_command()
+            .builtin_descriptor()
+            .and_then(|descriptor| descriptor.official_install_command())
             .map_or_else(
                 || "Install the agent manually and relaunch.".to_string(),
                 |command| format!("Install it with `{command}` and relaunch."),
@@ -894,7 +912,7 @@ where
     }
     if config.agent_id == AgentId::Antigravity {
         if let Some(error) = config.model.as_deref().and_then(|model| {
-            crate::antigravity_models::antigravity_model_launch_error(
+            crate::antigravity::antigravity_model_launch_error(
                 model,
                 report.version_output.as_deref(),
             )
@@ -1402,6 +1420,147 @@ fn direct_runner_probe_cache() -> &'static DirectRunnerProbeCache {
     CACHE.get_or_init(DirectRunnerProbeCache::default)
 }
 
+/// Everything an accepted `codex features list` depended on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CodexConfigFingerprint {
+    runner: DirectRunnerFingerprint,
+    cwd: Option<PathBuf>,
+    /// Digest only: the environment can hold credentials.
+    environment: u64,
+    files: Vec<(PathBuf, std::time::SystemTime, u64)>,
+}
+
+impl CodexConfigFingerprint {
+    fn of(call: &HostRunnerProbeCall<'_>) -> Option<Self> {
+        use std::hash::{Hash, Hasher};
+        let runner = DirectRunnerFingerprint::of(call.command, &call.args)?;
+        let environment = codex_config_probe_environment(call.env_vars, call.remove_env)
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let variable = |name: &str| {
+            environment
+                .iter()
+                .find(|(key, value)| {
+                    !value.is_empty()
+                        && if cfg!(windows) {
+                            key.eq_ignore_ascii_case(name)
+                        } else {
+                            key.as_str() == name
+                        }
+                })
+                .map(|(_, value)| PathBuf::from(value))
+        };
+        let home = variable("CODEX_HOME")
+            .map(|path| match call.cwd.as_ref() {
+                Some(cwd) if path.is_relative() => cwd.join(path),
+                _ => path,
+            })
+            .or_else(|| {
+                variable("HOME")
+                    .or_else(|| variable("USERPROFILE"))
+                    .map(|home| home.join(".codex"))
+            })?;
+        let mut files = Vec::new();
+        let mut stat = |path: PathBuf| -> std::io::Result<()> {
+            match std::fs::metadata(&path) {
+                Ok(metadata) => {
+                    files.push((path, metadata.modified()?, metadata.len()));
+                    Ok(())
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            }
+        };
+        // The user's file and every profile beside it.
+        match std::fs::read_dir(&home) {
+            Ok(entries) => {
+                for entry in entries {
+                    let path = entry.ok()?.path();
+                    if path
+                        .extension()
+                        .is_some_and(|extension| extension == "toml")
+                    {
+                        stat(path).ok()?;
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        // Project files, from the checkout up.
+        for directory in call.cwd.iter().flat_map(|cwd| cwd.ancestors()) {
+            stat(directory.join(".codex/config.toml")).ok()?;
+        }
+        for path in ["/etc/codex/config.toml", "/etc/codex/managed_config.toml"] {
+            stat(PathBuf::from(path)).ok()?;
+        }
+        files.sort();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        environment.hash(&mut hasher);
+        Some(Self {
+            runner,
+            cwd: call.cwd.clone(),
+            environment: hasher.finish(),
+            files,
+        })
+    }
+}
+
+/// Accepted Codex configurations of idle members. Refusals and timeouts are
+/// asked again on the next scan, and the shared TTL bounds any input that the
+/// fingerprint does not know about.
+#[derive(Default)]
+struct IdleCodexConfigCache {
+    accepted: Mutex<HashMap<CodexConfigFingerprint, (Instant, HostRunnerProbeOutcome)>>,
+}
+
+impl IdleCodexConfigCache {
+    fn probe(
+        &self,
+        now: Instant,
+        call: HostRunnerProbeCall<'_>,
+        probe: impl FnOnce(
+            HostRunnerProbeKind,
+            &str,
+            Vec<String>,
+            &HashMap<String, String>,
+            &[String],
+            Option<PathBuf>,
+        ) -> HostRunnerProbeOutcome,
+    ) -> HostRunnerProbeOutcome {
+        // Taken before the CLI reads the files, so an edit during the probe
+        // leaves an entry that no later scan matches.
+        let key = CodexConfigFingerprint::of(&call);
+        if let Some(key) = key.as_ref() {
+            let mut accepted = self
+                .accepted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            accepted.retain(|_, (at, _)| {
+                now.saturating_duration_since(*at) < DIRECT_RUNNER_PROBE_CACHE_TTL
+            });
+            if let Some((_, outcome)) = accepted.get(key) {
+                return outcome.clone();
+            }
+        }
+        let outcome = probe(
+            call.kind,
+            call.command,
+            call.args,
+            call.env_vars,
+            call.remove_env,
+            call.cwd,
+        );
+        if let Some(key) = key.filter(|_| outcome.success) {
+            self.accepted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key, (now, outcome.clone()));
+        }
+        outcome
+    }
+}
+
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn probe_host_runner_with_timeout(
@@ -1653,9 +1812,15 @@ fn probe_host_runner_bounded_with_hub(
         timeout,
         poll_interval,
     } = request;
-    let spawn_id = next_agent_spawn_id();
     let label = runner_probe_trace_label(kind);
     let start = Instant::now();
+    let running = gwt_core::process_console::RunningCommand::start(
+        hub,
+        gwt_core::process_console::ProcessKind::AgentBootstrap,
+        label,
+        None,
+    );
+    let spawn_id = running.spawn_id();
     tracing::info!(
         target: "gwt.process.summary",
         kind = "agent",
@@ -1732,6 +1897,7 @@ fn probe_host_runner_bounded_with_hub(
         poll_interval,
     );
     publish_runner_probe_capture(hub, spawn_id, &outcome.stdout, &outcome.stderr);
+    running.end(outcome.exit_code);
     let note = if outcome.timed_out {
         Some("timeout")
     } else if outcome.error.is_some() {
@@ -2330,12 +2496,6 @@ fn is_absolute_windows_executable(candidate: &str) -> bool {
         && candidate.to_ascii_lowercase().ends_with(".exe")
 }
 
-static AGENT_SPAWN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-fn next_agent_spawn_id() -> u64 {
-    AGENT_SPAWN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 #[cfg(test)]
 fn command_matches_runner(command: &str, runner: &str) -> bool {
     let path = Path::new(command);
@@ -2773,7 +2933,7 @@ fn resolve_docker_launch_plan(
         compose_files: docker_launch_compose_files(worktree, &compose_file),
         service: service.name.clone(),
         container_cwd,
-        target_arch: docker_bundle_target_arch(service)?,
+        target_arch: docker_bundle_target_arch(&service.name, service.platform.as_deref())?,
     })
 }
 
@@ -2781,12 +2941,12 @@ fn docker_binary_for_launch() -> String {
     gwt_core::env::var("GWT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
 }
 
-fn docker_bundle_target_arch(service: &gwt_docker::ComposeService) -> Result<String, String> {
-    if let Some(platform) = service.platform.as_deref() {
+/// Architecture of the Linux bundle a Compose service needs.
+pub fn docker_bundle_target_arch(service: &str, platform: Option<&str>) -> Result<String, String> {
+    if let Some(platform) = platform {
         return docker_platform_target_arch(platform).ok_or_else(|| {
             format!(
-                "Docker service {} specifies unsupported platform {}; expected x86_64/amd64 or aarch64/arm64",
-                service.name, platform
+                "Docker service {service} specifies unsupported platform {platform}; expected x86_64/amd64 or aarch64/arm64"
             )
         });
     }
@@ -2863,7 +3023,11 @@ fn docker_devcontainer_defaults(
         return None;
     }
 
-    let config = gwt_docker::DevContainerConfig::load(&path).ok()?;
+    let config = gwt_docker::DevContainerConfig::load(&path)
+        .inspect_err(|error| {
+            tracing::warn!(path = %path.display(), %error, "devcontainer.json is ignored");
+        })
+        .ok()?;
     let compose_file = config
         .docker_compose_file
         .as_ref()
@@ -2976,30 +3140,6 @@ fn origin_remote_ref(branch_name: &str) -> String {
     } else {
         format!("origin/{branch_name}")
     }
-}
-
-fn refallback_start_work_base_branch<E>(
-    branch_name: &str,
-    selected_base_branch: &str,
-    mut remote_branch_exists: impl FnMut(&str) -> Result<bool, E>,
-) -> Result<Option<String>, E> {
-    if !is_start_work_branch_name(branch_name)
-        || !START_WORK_BASE_BRANCH_CANDIDATES.contains(&selected_base_branch)
-    {
-        return Ok(None);
-    }
-    if remote_branch_exists(selected_base_branch)? {
-        return Ok(Some(selected_base_branch.to_string()));
-    }
-    for candidate in START_WORK_BASE_BRANCH_CANDIDATES {
-        if candidate == selected_base_branch {
-            continue;
-        }
-        if remote_branch_exists(candidate)? {
-            return Ok(Some(candidate.to_string()));
-        }
-    }
-    Ok(None)
 }
 
 fn is_start_work_branch_name(branch_name: &str) -> bool {
@@ -4013,7 +4153,7 @@ fi
         let mut config = sample_direct_codex_launch_config(temp.path());
         config.agent_id = AgentId::Antigravity;
         config.command = "/usr/local/bin/agy".into();
-        config.model = Some("Gemini 3.1 Pro".into());
+        config.model = Some("gemini-4-neon".into());
         let result =
             resolve_host_runner_health_checked_with_probe(&mut config, |_, _, _, _, _, _| {
                 HostRunnerProbeOutcome {
@@ -4140,6 +4280,115 @@ fi
             );
         }
         assert_eq!(probes.get(), 4, "configuration preflights are not cached");
+    }
+
+    #[test]
+    fn issue_8121_idle_codex_config_is_reused_until_one_of_its_inputs_changes() {
+        let temp = tempdir().expect("tempdir");
+        let runner = temp.path().join("codex");
+        fs::write(&runner, "runner").expect("write runner");
+        let command = runner.display().to_string();
+        let home = temp.path().join("home");
+        let project = temp.path().join("project");
+        let checkout = project.join("checkout");
+        fs::create_dir_all(&home).expect("home");
+        fs::create_dir_all(&checkout).expect("checkout");
+        let mut env = HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]);
+        let cache = IdleCodexConfigCache::default();
+        let probes = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let ask = |now: Instant, env: &HashMap<String, String>, success: bool| {
+            let mut call = cache_probe_call(HostRunnerProbeKind::CodexConfig, &command, env);
+            call.args = vec!["features".into(), "list".into()];
+            call.cwd = Some(checkout.clone());
+            let outcome = cache.probe(now, call, |_, _, _, _, _, _| {
+                probes.set(probes.get() + 1);
+                HostRunnerProbeOutcome {
+                    success,
+                    ..HostRunnerProbeOutcome::success()
+                }
+            });
+            assert!(probes.get() == 0 || outcome.success || !success);
+            probes.get()
+        };
+
+        // A refusal is asked again: the repair may be anywhere.
+        assert_eq!(ask(started, &env, false), 1);
+        assert_eq!(ask(started, &env, true), 2);
+        assert_eq!(ask(started, &env, true), 2, "unchanged inputs are reused");
+
+        let mut expected = 2;
+        for path in [
+            home.join("config.toml"),
+            home.join("work.config.toml"),
+            checkout.join(".codex/config.toml"),
+            project.join(".codex/config.toml"),
+        ] {
+            fs::create_dir_all(path.parent().expect("parent")).expect("config dir");
+            for content in ["model = \"a\"\n", "model = \"longer\"\n"] {
+                fs::write(&path, content).expect("write config");
+                expected += 1;
+                assert_eq!(ask(started, &env, true), expected, "{}", path.display());
+                assert_eq!(ask(started, &env, true), expected, "{}", path.display());
+            }
+        }
+        fs::write(&runner, "updated runner").expect("replace runner");
+        assert_eq!(ask(started, &env, true), expected + 1);
+        env.insert("OPENAI_BASE_URL".into(), "http://127.0.0.1:1".into());
+        assert_eq!(ask(started, &env, true), expected + 2);
+        let expired = started + DIRECT_RUNNER_PROBE_CACHE_TTL;
+        assert_eq!(ask(expired, &env, true), expected + 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn issue_8121_repeated_idle_checks_start_the_codex_cli_once() {
+        let temp = tempdir().expect("tempdir");
+        let home = temp.path().join("codex-home");
+        fs::create_dir_all(&home).expect("home");
+        let calls = temp.path().join("calls");
+        let runner = temp.path().join("codex");
+        gwt_core::test_support::write_executable_script(
+            &runner,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.164.0'; fi\n",
+                calls.display()
+            ),
+        )
+        .expect("runner");
+        let build = || {
+            let mut config = AgentLaunchBuilder::new(AgentId::Codex)
+                .working_dir(temp.path())
+                .build();
+            config.command = runner.display().to_string();
+            config
+                .env_vars
+                .insert("CODEX_HOME".into(), home.display().to_string());
+            config
+        };
+        let started = || {
+            fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+
+        for _ in 0..3 {
+            check_idle_host_runner_health(&mut build()).expect("healthy runner");
+        }
+        assert_eq!(
+            started(),
+            2,
+            "one version probe and one configuration probe"
+        );
+
+        // A launch does not lean on the scheduler's answer.
+        resolve_host_runner_health_checked(&mut build()).expect("healthy runner");
+        assert_eq!(
+            started(),
+            3,
+            "a launch asks the CLI about its configuration"
+        );
     }
 
     #[test]
@@ -4853,7 +5102,13 @@ fi
         }
         assert!(outcome.stdout.trim().is_empty());
         assert!(outcome.stderr.trim().is_empty());
-        assert!(console.trim().is_empty());
+        // The command itself and how it ended, and nothing that it printed.
+        let (start, end) = console.split_once('\n').expect("two lines");
+        assert_eq!(start, "$ direct runner health probe");
+        assert!(
+            end.starts_with("→ exit=1 (") && !end.contains('\n'),
+            "{end}"
+        );
     }
 
     #[cfg(unix)]

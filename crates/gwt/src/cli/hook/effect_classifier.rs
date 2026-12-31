@@ -219,7 +219,7 @@ fn classify_json_operation(
         }
     } else if operation == "execution.continue" {
         (GovernanceEffect::Protected, REASON_KNOWN_PROTECTED)
-    } else if workflow_policy::is_read_only_json_envelope_operation(&operation) {
+    } else if workflow_policy::is_read_only_json_envelope_call(&operation, params) {
         (GovernanceEffect::Observe, REASON_KNOWN_READ_ONLY)
     } else if is_explicitly_reversible_json_operation(&operation) {
         (GovernanceEffect::Reversible, REASON_KNOWN_REVERSIBLE)
@@ -252,22 +252,21 @@ fn issue_label_is_safety_sensitive(params: Option<&serde_json::Value>) -> bool {
         return true;
     }
     match action {
-        "add" => labels.iter().any(|label| {
+        "add" => false,
+        "remove" => labels.iter().any(|label| {
             label
                 .as_str()
-                .is_some_and(|label| label.eq_ignore_ascii_case("auto-merge"))
-        }),
-        "remove" => labels.iter().any(|label| {
-            label.as_str().is_some_and(|label| {
-                label.eq_ignore_ascii_case("hold") || label.eq_ignore_ascii_case("gwt-spec")
-            })
+                .is_some_and(|label| label.eq_ignore_ascii_case("hold"))
         }),
         _ => true,
     }
 }
 
 fn is_explicitly_reversible_json_operation(operation: &str) -> bool {
-    matches!(operation, "pr.edit" | "pr.close" | "workspace.update")
+    matches!(
+        operation,
+        "pm.message.reply" | "pr.edit" | "pr.close" | "workspace.update"
+    )
 }
 
 fn classify_segment(segment: &str, cwd: &Path, managed_root: &Path) -> Option<EffectObservation> {
