@@ -82,7 +82,7 @@ export function createSettingsSurface({
   signal,
   // Opens a view of Tools and accounts.
   onOpenTools = () => {},
-  reload = () => document.defaultView?.location.reload(),
+  reload = () => document.defaultView?.location?.reload(),
   // gwt's own log, which also holds what updates recorded.
   onOpenLogs = () => {},
   // What a button does that the page has no command for (`op:command`).
@@ -228,6 +228,15 @@ export function createSettingsSurface({
     if (value === undefined || value > most) setSystemStatus(problem, "error");
     else setAgentResource({ [name]: value });
   }
+
+  // The words of a language come with the page, so the page that chose another
+  // one is read anew once it is saved. A phone gets its pages from the computer.
+  let languageAsked = false;
+  systemSettingsModel.subscribe(state => state.statusKind, kind => {
+    if (!languageAsked || kind === "info") return;
+    languageAsked = false;
+    if (kind === "success" && !phone) reload();
+  });
 
   // What the backend last said is saved. A refused save goes back to it, so
   // the screen never keeps showing a choice that is not in effect.
@@ -555,14 +564,7 @@ export function createSettingsSurface({
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
-        // Its words come with the page, so this page is read anew once it is
-        // saved. A phone gets its pages from the computer when it opens them.
-        const stop = systemSettingsModel.subscribe(() => {
-          const { statusKind } = systemSettingsModel.read();
-          if (statusKind === "info") return;
-          stop();
-          if (statusKind === "success" && !phone) reload();
-        });
+        languageAsked = true;
         saveSystem({ language }, { language });
       },
       setCodexTrust: trust => saveSystem({ codexTrustManagedHooks: trust }, { codex_trust_managed_hooks: trust }),
