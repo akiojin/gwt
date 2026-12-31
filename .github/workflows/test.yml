@@ -1769,11 +1769,12 @@ jobs:
           test "$SUITE_RESULT" = success
       # FR-034 (Issue #9104): a develop pull request that changes a screen says
       # how its look was checked, or it does not merge. The record is read as it
-      # stands now, so one added late needs only "re-run failed jobs".
+      # stands now, so one added late needs only "re-run failed jobs". Only the
+      # literal `false` skips: a classification that failed asks for the record.
       - name: Require a record of the visual check
         if: >-
           ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' &&
-          needs.source-sync.outputs.screen == 'true' }}
+          needs.source-sync.outputs.screen != 'false' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -1784,7 +1785,8 @@ jobs:
             exit 0
           fi
           body="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER" --jq '.body // ""')"
-          if grep -Eiq '^[-* ]*Agent Visual Check:[* ]*(pass|n/a *\([^)]+\))' <<<"$body"; then
+          # Emphasis, backticks and full-width parentheses are ways to write it.
+          if tr -d '*`\r' <<<"$body" | LC_ALL=C.UTF-8 grep -Eiq '^ *(- *(\[x\] *)?)?Agent Visual Check: *(pass *(\(|（|$)|n/a *(\(|（) *[^ )）])'; then
             exit 0
           fi
           echo "::error::This pull request changes a screen, and its body does not say how the look was checked. Add the line 'Agent Visual Check: pass (what you looked at)' or, when nothing a person sees changes, 'Agent Visual Check: n/a (why)', then re-run the failed jobs. To have this workflow take the images in both themes, add 'Headed Evidence: CI' and push again."

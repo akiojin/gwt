@@ -779,7 +779,7 @@ fn a_screen_change_without_a_record_of_the_visual_check_does_not_merge() {
         step["if"].as_str(),
         Some(
             "${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && \
-             needs.source-sync.outputs.screen == 'true' }}"
+             needs.source-sync.outputs.screen != 'false' }}"
         )
     );
     assert!(step.get("continue-on-error").is_none());
@@ -811,6 +811,9 @@ fn a_screen_change_without_a_record_of_the_visual_check_does_not_merge() {
         "Summary\r\nAgent Visual Check: pass (WebKit, 390px and 1280px)\r\n",
         "- Agent Visual Check: pass",
         "**Agent Visual Check:** n/a (only the order of requests changes)",
+        "**Agent Visual Check**: n/a（見える所は変わらない）",
+        "`Agent Visual Check: pass (WebKit)`",
+        "- [x] Agent Visual Check: pass（390px と 1280px）",
     ] {
         assert!(merges("", body), "refused: {body}");
     }
@@ -820,6 +823,9 @@ fn a_screen_change_without_a_record_of_the_visual_check_does_not_merge() {
         "Agent Visual Check: pending (CI headed)",
         "Agent Visual Check: fail (the button is cut off)",
         "Agent Visual Check: n/a",
+        "Agent Visual Check: n/a ( )",
+        "Agent Visual Check: pass | fail(<reason>) | n/a (no UI surface)",
+        "Agent Visual Check: passing is still pending",
         "We did the Agent Visual Check: pass",
         // The images were not asked for when the run started.
         "Headed Evidence: CI",
