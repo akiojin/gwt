@@ -1391,6 +1391,16 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     runtime.retry_transient_pm_launch_failures();
     assert!(runtime.pending_startup_pm_tabs.is_empty());
     fs::remove_file(&limits).unwrap();
+    let told = || gwt::pm_registry::load_pm_prefs(&prefs).unwrap().start_block;
+    // Where it can go on just where it was, nothing said before gwt closed is
+    // left: it would hide why that fails.
+    let said = gwt::pm_registry::PmStartBlock::new(
+        gwt::pm_registry::PmStartBlockKind::LaunchFailed,
+        super::super::pm::THE_LAST_PM_STILL_RUNS.to_string(),
+    );
+    gwt::pm_registry::record_pm_start_block(&prefs, said).unwrap();
+    assert!(!runtime.pm_restore_is_left_to_its_start("tab-1", &session));
+    assert!(told().is_none());
     refused(&first, "2999-01-02T00:00:00Z");
     runtime.retry_transient_pm_launch_failures();
     assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
@@ -1408,7 +1418,6 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     assert_eq!(registered(), Some(session.id.clone()));
     assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
     // The person reads why, and a start by hand does not give it up either.
-    let told = || gwt::pm_registry::load_pm_prefs(&prefs).unwrap().start_block;
     assert!(told().unwrap().reason.contains("still running"));
     let refused = runtime.restart_pm(&context, false).err().unwrap();
     assert!(refused.contains("still running"), "{refused}");
@@ -1428,6 +1437,21 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     runtime.restart_pm(&context, false).unwrap_err();
     assert!(told().is_some());
     assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    // Also where the switch went off while gwt still meant to look.
+    runtime.set_pm_auto_start_events(&context, false);
+    assert!(told().is_none());
+    runtime.restart_pm(&context, false).unwrap_err();
+    assert!(told().is_some());
+    // Switched off from a terminal, gwt hears of it at its next look.
+    gwt::pm_registry::set_pm_auto_start(&repo, true).unwrap();
+    assert!(!starts(&mut runtime));
+    assert!(told().is_some());
+    gwt::pm_registry::set_pm_auto_start(&repo, false).unwrap();
+    assert!(!starts(&mut runtime));
+    assert!(told().is_none());
+    runtime.restart_pm(&context, false).unwrap_err();
+    assert!(!starts(&mut runtime));
+    assert!(told().is_some(), "asked for by hand");
     fs::remove_file(&sidecar).unwrap();
     assert!(starts(&mut runtime));
     assert!(told().is_none());

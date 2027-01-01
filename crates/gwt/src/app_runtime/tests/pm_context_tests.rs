@@ -3795,15 +3795,16 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
     gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
     assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
     let state = runtime.project_state(&context).unwrap();
-    assert_eq!(state.pm_to_bring_back.as_deref(), Some("pm-1"));
+    let comes_back = state.pm_to_bring_back.as_ref().unwrap();
+    assert_eq!(comes_back.session, "pm-1");
     runtime.keep_closed_pm_away(&context, "tab-1::pm");
     let state = runtime.project_state(&context).unwrap();
-    assert_eq!(state.pm_to_bring_back, None);
+    assert!(state.pm_to_bring_back.is_none());
 
     let busy = "Machine Agent census is uncertain; wait for its next observation";
     assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", busy));
     let state = runtime.project_state_mut(&context).unwrap();
-    assert_eq!(state.pm_to_bring_back.take().as_deref(), Some("pm-1"));
+    assert_eq!(state.pm_to_bring_back.take().unwrap().session, "pm-1");
     runtime.pending_pm_launch_retry_tabs.clear();
 
     // A start by hand takes the place of the one that waits.

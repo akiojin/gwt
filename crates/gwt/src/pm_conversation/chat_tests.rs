@@ -287,11 +287,13 @@ fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
         "Error: You've hit your usage limit. Upgrade to Pro or try again at Dec 31st, 2026 6:00 AM.",
         "Error: You've hit your usage limit. Upgrade to Pro or try again at Dec 29th, 2026 6:00 AM.",
     ];
-    const OTHERS: [&str; 4] = [
+    // Waiting does not end the last one: a person has to raise it.
+    const OTHERS: [&str; 5] = [
         "Error: API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
         "Error: Server is temporarily limiting requests (not your usage limit)",
         "Error: Selected model is at capacity. Please try a different model.",
         "Error: Please run /login",
+        "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
     ];
     with_each_tool(|chat| {
         let is_claude = chat.session.agent_id == AgentId::ClaudeCode;
