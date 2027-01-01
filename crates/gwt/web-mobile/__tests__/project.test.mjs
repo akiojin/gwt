@@ -70,6 +70,20 @@ test("the talk is drawn as text, and the count says what waits", () => {
   assert.equal(screen.tabs[1].count.hidden, true, "a question put off does not call");
 });
 
+// task-site FR-023
+test("the PM shows its face where it begins to speak, and waves once", () => {
+  const now = NOW.toISOString(), pm = (id, more) => ({ id, pm: true, text: id, at: now, ...more });
+  const talk = view({ questions: [question()], messages: [pm("m1"), pm("m2"), { id: "m3", pm: false, text: "Yes", at: now }, pm("m4")] });
+  const { screen } = open({ view: talk });
+  const faces = () => [...screen.said.children].map(node => node.querySelector(".pm-face"));
+  assert.deepEqual(faces().map(Boolean), [true, false, false, true]);
+  assert.equal(faces()[0].getAttribute("aria-hidden"), "true");
+  assert.equal(faces()[3].firstChild.dataset.told, "waves");
+  screen.receive({ ...talk, messages: talk.messages.map(message => ({ ...message, about: "Task #7" })) });
+  assert.equal(faces()[3].firstChild.dataset.told, undefined, "it was drawn anew");
+  assert.ok(screen.node.querySelector(".card .pm-face"), "the one who asks is the PM");
+});
+
 /// What stands in the talk of the person's own: the words, what became of them
 /// and what can be done.
 const own = screen => [...screen.log.querySelectorAll(".mine")].map(node => ({

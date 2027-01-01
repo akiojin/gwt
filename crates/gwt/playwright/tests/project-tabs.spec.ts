@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
-import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
+import { focusLiveWindow, gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 
 test.describe("Project tabs", () => {
   const browserErrors = new WeakMap<Page, string[]>();
@@ -23,7 +23,8 @@ test.describe("Project tabs", () => {
       const patches: any[] = [];
       let windowId = "";
       page.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => {
-        const event = JSON.parse(String(payload));
+        if (typeof payload !== "string") return;
+        const event = JSON.parse(payload);
         if (event.kind === "active_work_projection_patch") patches.push(event.projection);
         if (event.kind === "workspace_state") {
           for (const tab of event.workspace.tabs) {
@@ -96,14 +97,16 @@ test.describe("Project tabs", () => {
     page.on("websocket", (socket) => {
       sockets.push(socket.url());
       socket.on("framesent", ({ payload }) => {
-        const event = JSON.parse(String(payload));
+        if (typeof payload !== "string") return;
+        const event = JSON.parse(payload);
         if (event.kind === "terminal_input") inputFrames.push({
           scope: new URL(socket.url()).searchParams.get("repo_hash"),
           id: event.id, data: event.data,
         });
       });
       socket.on("framereceived", ({ payload }) => {
-        const event = JSON.parse(String(payload));
+        if (typeof payload !== "string") return;
+        const event = JSON.parse(payload);
         if (event.kind === "terminal_output") {
           terminalOutputs.set(event.id, (terminalOutputs.get(event.id) ?? "")
             + Buffer.from(event.data_base64, "base64").toString("utf8"));
@@ -139,6 +142,8 @@ test.describe("Project tabs", () => {
     const id = newIds()[0]!;
     const shell = page.locator(`${shellSelector}[data-id="${id}"]`);
     try {
+      // A window that somebody else opens does not take the screen a person is on.
+      await focusLiveWindow(page, id);
       await expect(shell).toBeVisible();
       await expect.poll(() => page.evaluate((id) =>
         window.__gwtTerminalTestApi.metrics(id).isReady, id)).toBe(true);

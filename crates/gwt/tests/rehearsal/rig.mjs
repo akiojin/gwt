@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 import { Connection } from "../../web-mobile/link.js";
 import { Asks } from "../../web-mobile/project.js";
 
@@ -186,12 +187,17 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
       if (state.latest !== version) throw new Error(`no update to ${version}: ${JSON.stringify(state)}`);
       await rig.ask({ kind: "apply_update_start" }, "update_ready", 120_000);
       const impact = await rig.ask({ kind: "get_update_restart_impact", request_id: "impact" }, "update_restart_impact");
+      await rig.replaced(() => rig.send({ kind: "apply_update_restart_now" }), gone);
+      return impact;
+    },
+    // gwt goes for the version it downloaded, and the next one is there.
+    async replaced(restart, gone = () => {}) {
+      rig.startedAgain = true;
       rmSync(at("url"), { force: true });
-      rig.send({ kind: "apply_update_restart_now" });
+      restart();
       await inTime(rig.gwt.over, 60_000, "gwt did not leave for the update");
       gone();
       await rig.arrives(() => false);
-      return impact;
     },
     // An update is found while nobody is there: every page is closed, and only
     // gwt itself can go on. Answers once the next gwt is up. `known` runs before
@@ -222,6 +228,11 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     async connectPhone() {
       await phone.does({ pair: rig.key }, "paired");
       await rig.phones({ action: "enable" });
+      return rig.phoneAgain();
+    },
+    // The same phone comes back, as its page does by itself: nobody lets it in
+    // and nobody turns anything on.
+    async phoneAgain() {
       await rig.until("phone connections are on", async () => { const { enabled, link } = await rig.phones({ action: "status" }); return enabled && link && !link.github_problem; }, 60_000);
       await phone.does({ dial: true }, "connected");
       return phone.opens();
@@ -300,8 +311,29 @@ async function startPhone(file, home, env, at) {
   return { row, does: (ask, until) => { tell(ask); return hears(until); }, opens() {
     const channel = { readyState: "open", send: text => tell({ send: JSON.parse(text) }) };
     const connection = new Connection({ addEventListener() {}, close() {} }, channel, { follow: ({ frame }) => { follow = frame; } });
-    const asks = new Asks(frame => connection.send(frame)), view = { now: null, ask: ask => asks.ask(ask) };
-    connection.onEvent = event => { if (event.kind === "mobile_ask_result") asks.receive(event); else if (event.kind === "mobile_project") view.now = event; };
+    const asks = new Asks(frame => connection.send(frame));
+    // `screen` is what a page of the computer hears on this phone, and what the
+    // computer did not take from it.
+    const view = { now: null, screen: [], ask: ask => asks.ask(ask),
+      async openScreens() {
+        await inTime(new Promise(done => { opened = done; connection.send({ type: "screen", on: true }); }), 30_000, "the computer did not open its screens");
+        view.askScreen({ kind: "frontend_ready" });
+      },
+      askScreen: event => connection.send({ type: "screen_ask", part: JSON.stringify(event), more: false }) };
+    let parts = [], opened = () => {};
+    connection.onEvent = event => {
+      if (event.kind === "mobile_ask_result") asks.receive(event);
+      else if (event.kind === "mobile_project") view.now = event;
+      else if (event.type === "screen_opened") opened();
+      else if (event.type === "screen_refused") view.screen.push(event);
+      else if (event.type === "screen_chunk" && event.id !== "files") {
+        if (event.index === 0) parts = [];
+        parts.push(Buffer.from(event.data_base64, "base64"));
+        if (parts.length < event.count) return;
+        const whole = Buffer.concat(parts);
+        view.screen.push(JSON.parse(event.gzip ? gunzipSync(whole) : whole));
+      }
+    };
     connection.start();
     connection.send({ type: "terminals", on: false }); connection.send({ type: "project_open" });
     return view;

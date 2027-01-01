@@ -198,3 +198,20 @@ test("another project taking over the page moves the mark of the one in view, an
   side.setCurrent(B);
   assert.equal(side.store.read(), after, "the same project again draws nothing");
 });
+
+test("the street shows who works, those who run first, and what was finished last", () => {
+  const side = createSideList();
+  const works = (id, state, agent_id, more = {}) => task(id, state, { agent_id, window_id: `tab::${id}`, ...more });
+  const party = () => side.store.read().party, today = new Date().toISOString();
+  side.receive(whole([project(A, "gwt")], [works("rests", "idle", "codex")]));
+  assert.equal(party(), null, "nobody works and nothing was built");
+  side.receive(change([], [works("asks", "waiting", "claude"), works("goes", "running", "codex", { issue_number: 7, name: "fix: x" }), works("held", "running", "grok", { window_id: null })]));
+  assert.deepEqual([party().count, party().members.map(row => [row.id, row.worker.trade])], [2, [["goes", "carpenter"], ["asks", "foreman"]]], "a task without an agent does not stand there");
+  side.receive(change([], ["a", "b", "c"].map(id => works(id, "running", "claude"))));
+  assert.deepEqual([party().count, party().members.length], [5, 4]);
+  assert.ok(party().members.every(row => row.state === "running"));
+  const latest = Array.from({ length: 20 }, (_, i) => ({ issue_number: i + 1, title: i ? "x" : "perf: x", labels: [], landed_at: i ? "2026-01-01T00:00:00Z" : today }));
+  side.receive(whole([project(A, "gwt", { town: { total: 312, today: 1, latest } })], []));
+  assert.deepEqual([party().count, party().total, party().today, party().size, party().built.length], [0, 312, 1, 3, 16], "all that came before is only a number and a size");
+  assert.deepEqual(party().built.slice(0, 2).map(({ number, house }) => [number, house.row, house.lit]), [[1, 7, true], [2, 2, false]], "the lights are on in what was finished today");
+});

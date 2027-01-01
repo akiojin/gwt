@@ -5610,6 +5610,9 @@ impl AppRuntime {
         context: &ProjectContext,
         events: &[OutboundEvent],
     ) {
+        for event in events {
+            self.keep_commits(context, &event.event);
+        }
         if events.iter().any(|event| match &event.event {
             BackendEvent::AgentRoster { roster, .. } => {
                 roster.project_key == context.project_key.as_str()
@@ -5713,7 +5716,7 @@ impl AppRuntime {
     }
 
     pub(crate) fn agent_roster_refreshed_events(
-        &self,
+        &mut self,
         context: &ProjectContext,
         foreground: &Arc<()>,
         event: BackendEvent,
@@ -5721,6 +5724,7 @@ impl AppRuntime {
         if !self.agent_roster_refresh_is_current(context, foreground) {
             return Vec::new();
         }
+        self.keep_commits(context, &event);
         vec![OutboundEvent::project(context.project_key.clone(), event)]
     }
 

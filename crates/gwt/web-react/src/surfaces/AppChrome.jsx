@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { PixelIcon, PixelText, hasIcon } from "../components/Pixel.jsx";
 import { MovingRows } from "../components/MovingRows.jsx";
 import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -22,31 +23,12 @@ const selectProjects = state => state.projects;
 const selectFooterVersion = state => state.footer.version;
 const selectCurrentProject = state => state.projects.find(project => project.current) ?? null;
 
-// One line icon for each screen, drawn with the text's colour.
-const ICONS = {
-  home: ["M3 11l9-8 9 8", "M5 9.5V21h14V9.5", "M10 21v-6h4v6"],
-  notifications: ["M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9", "M13.7 21a2 2 0 0 1-3.4 0"],
-  projects: ["M3 6h6l2 2h10v11H3z"],
-  environments: ["M4 4h16v7H4z", "M4 13h16v7H4z", "M8 7.5h.01", "M8 16.5h.01"],
-  updates: ["M20 11a8 8 0 1 0-2.3 5.7", "M20 5v6h-6"],
-  bug: ["M8 9a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0z", "M9.5 5.5L8 3", "M14.5 5.5L16 3", "M8 12H4", "M20 12h-4", "M8 8L5 6.5", "M16 8l3-1.5", "M8 16l-3 1.5", "M16 16l3 1.5"],
-  settings: ["M4 8h16", "M4 16h16", "M14 6v4", "M9 14v4"],
-  open: ["M12 5v14", "M5 12h14"],
-  tasks: ["M4 6h16", "M4 12h16", "M4 18h10"],
-  more: ["M4 4h6v6H4z", "M14 4h6v6h-6z", "M4 14h6v6H4z", "M14 14h6v6h-6z"],
-  history: ["M3.5 12a8.5 8.5 0 1 0 2.8-6.3", "M4 4v4.5h4.5", "M12 8v4.5l3 2"],
-  specs: ["M6 3h8l4 4v14H6z", "M14 3v4h4", "M9 12h6", "M9 16h6"],
-  index: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z", "M20 20l-4-4"],
-  branches: ["M6 9a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z", "M6 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z", "M18 9a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z", "M6 9v6", "M18 9c0 4-5 4.5-9.5 7"],
-  logs: ["M3 5h18v14H3z", "M7 9.5l3 2.5-3 2.5", "M12.5 15H17"],
+// One picture for each screen, drawn with the text's colour.
+const PICTURES = { "project-settings": "settings", history: "clock", index: "search" };
+const ScreenIcon = ({ name }) => {
+  const picture = PICTURES[name] ?? name;
+  return hasIcon(picture) ? <PixelIcon name={picture} className="app-head__icon" /> : null;
 };
-ICONS["project-settings"] = ICONS.settings;
-
-const ScreenIcon = ({ name }) => ICONS[name] ? (
-  <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-    {ICONS[name].map(path => <path key={path} d={path} />)}
-  </svg>
-) : null;
 
 function Entry({ entry, onActivate }) {
   const expanded = entry.expanded;
@@ -197,7 +179,7 @@ function SideTasks({ store, onFollow }) {
           {more.length ? (
             <li>
               <button type="button" className="side-fold" data-side-more aria-expanded={open} onClick={() => setOpen(!open)}>
-                <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
+                <PixelIcon name={open ? "up" : "down"} />
                 {open ? "Show fewer" : `${more.length} more`}
               </button>
             </li>
@@ -242,8 +224,7 @@ export function AppHeaderNav({ store, side, onChoose, onFollow, hosts: { head, m
 function SideHead({ model }) {
   return (
     <>
-      <span className="app-side__logo" aria-hidden="true">g</span>
-      <span className="app-head__brand">{model.brand}</span>
+      <span className="app-head__brand"><PixelText>{model.brand}</PixelText></span>
       {model.device ? <span className="app-head__device" title="This computer">{model.device}</span> : null}
     </>
   );
@@ -303,7 +284,7 @@ export function ProjectScreens({ store, onChoose }) {
       <button type="button" className="project-screens__tab" ref={moreRef} data-project-more aria-haspopup="menu" aria-expanded={open}
         aria-controls="project-more" aria-current={current ? "page" : undefined} onClick={() => setOpen(!open)}>
         {current ? current.label : "More"}
-        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 6l4 4 4-4" /></svg>
+        <PixelIcon name="down" />
       </button>
       <div className="project-screens__menu" id="project-more" role="menu" aria-label="More screens" hidden={!open} ref={menuRef}>
         {rest.map(entry => (
@@ -356,7 +337,7 @@ function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
         aria-expanded={open} aria-controls="project-switch-menu" onClick={() => setOpen(!open)}>
         {current ? <ProjectIcon project={current} /> : null}
         <span className="app-head__project-name">{name}</span>
-        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
+        <PixelIcon name={open ? "up" : "down"} />
       </button>
       <nav className="project-switch__menu" id="project-switch-menu" ref={menu} aria-label={label} hidden={!open}>
         <ul className="side-list">
@@ -381,7 +362,7 @@ function ShowNavigation({ store, onToggleNavigation }) {
   const copy = useStoreSelector(store, selectShowNavigation);
   return copy ? (
     <button type="button" className="app-head__item app-head__show" data-show-navigation title={copy.title} aria-label={copy.label} onClick={onToggleNavigation}>
-      <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v14H4z" /><path d="M9 5v14" /></svg>
+      <PixelIcon name="sidebar" className="app-head__icon" />
     </button>
   ) : null;
 }
@@ -392,9 +373,7 @@ function Sharing({ store, onChoose }) {
   return sharing ? (
     <button type="button" className="app-head__sharing" data-project-sharing={sharing.paused ? "paused" : "on"}
       title={sharing.title} aria-label={`${sharing.label}. ${sharing.title}`} onClick={() => onChoose("team")}>
-      <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M16 4.5a3.5 3.5 0 0 1 0 6.5" /><path d="M18 14.5a6.5 6.5 0 0 1 3.5 5.5" />
-      </svg>
+      <PixelIcon name="people" className="app-head__icon" />
       <span className="app-head__sharing-label">{sharing.label}</span>
     </button>
   ) : null;

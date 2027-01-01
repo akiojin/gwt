@@ -1473,9 +1473,7 @@ impl AppRuntime {
                     snapshot.held_verification_leases = lease_ids.clone();
                     issue_numbers.extend(snapshot.pending_acquire_claims.iter().copied());
                     for worktree in &snapshot.active_executions {
-                        if let Ok(Some(record)) =
-                            gwt::cli::execution_state::load(Path::new(worktree))
-                        {
+                        if let Ok(Some(record)) = gwt::cli::execution_state::load(&worktree.path) {
                             issue_numbers.insert(record.owner_number);
                         }
                     }

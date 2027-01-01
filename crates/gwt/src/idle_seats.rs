@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::{Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gwt_agent::{AgentStatus, LaunchRuntimeTarget, Session, SessionRuntimeState};
@@ -77,16 +77,7 @@ pub fn work_of_seat(
     if facts.window_status != WindowProcessStatus::Idle || session.status != AgentStatus::Idle {
         return Some("not_idle");
     }
-    let last = [
-        Some(session.last_activity_at),
-        session.last_hook_event_at,
-        session.last_completed_stop_at,
-    ]
-    .into_iter()
-    .flatten()
-    .max()
-    .unwrap_or(now);
-    if now.whole_seconds_since(last) < RELEASE_AFTER.as_secs() as i64 {
+    if now.whole_seconds_since(last_work(session)) < RELEASE_AFTER.as_secs() as i64 {
         return Some("recent");
     }
     if session.exact_resume_session_id().is_none() {
@@ -192,6 +183,65 @@ pub fn may_release(
         Some(in_use) => Err(in_use),
         None => Ok(()),
     }
+}
+
+/// When the agent last did something.
+fn last_work(session: &Session) -> UtcTimestamp {
+    [session.last_hook_event_at, session.last_completed_stop_at]
+        .into_iter()
+        .flatten()
+        .fold(session.last_activity_at, UtcTimestamp::max)
+}
+
+/// For how long the agent of this Session has done nothing, where its record
+/// can be read.
+pub fn secs_since_work(session_id: &str, sessions_dir: &Path, now: UtcTimestamp) -> Option<u64> {
+    let session = Session::load(&sessions_dir.join(format!("{session_id}.toml"))).ok()?;
+    u64::try_from(now.whole_seconds_since(last_work(&session)).max(0)).ok()
+}
+
+/// Whether an agent that ended its turn left work going that ends with its
+/// process `cli`. What can't be read counts as work. An answer holds for
+/// [`CHECK_EVERY`], since each one reads every process of the computer.
+pub fn left_work_going(session_id: &str, cli: u32, sessions_dir: &Path) -> bool {
+    type Answers = HashMap<(String, u32), (Instant, bool)>;
+    static ANSWERS: OnceLock<Mutex<Answers>> = OnceLock::new();
+    let answers = || {
+        ANSWERS
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let seat = (session_id.to_string(), cli);
+    let known = answers().get(&seat).copied();
+    if let Some((_, left)) = known.filter(|(at, _)| at.elapsed() < CHECK_EVERY) {
+        return left;
+    }
+    let left = reads_as_left_work(session_id, cli, sessions_dir);
+    let mut answers = answers();
+    answers.retain(|_, (at, _)| at.elapsed() < CHECK_EVERY);
+    answers.insert(seat, (Instant::now(), left));
+    left
+}
+
+fn reads_as_left_work(session_id: &str, cli: u32, sessions_dir: &Path) -> bool {
+    let Ok(session) = Session::load(&sessions_dir.join(format!("{session_id}.toml"))) else {
+        return true;
+    };
+    if session.runtime_target != LaunchRuntimeTarget::Host {
+        return true;
+    }
+    let observed = crate::session_inventory::observe_session(&session, sessions_dir);
+    let ([process], []) = (
+        observed.sessions.as_slice(),
+        observed.uncertainties.as_slice(),
+    ) else {
+        return true;
+    };
+    let path = gwt_agent::runtime_state_path_for_pid(sessions_dir, process.host_pid, session_id);
+    SessionRuntimeState::load(&path).map_or(true, |runtime| {
+        use_of_seat(&runtime, started_work_below(cli), || false).is_some()
+    })
 }
 
 /// Whether a process below `cli` is work the agent left in the background, such

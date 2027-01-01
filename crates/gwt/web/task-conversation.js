@@ -20,6 +20,7 @@ import { notResumed } from "./task-sessions.js";
 //     theme: { number, title } | null,
 //     tokens: what the whole task used, { reading, error, facts } | null,
 //     stop: { state, line, detail, busy, error } | null,
+//     site: how the building site shows the task (site-work.js) | null,
 //     status: what the task is doing, { state, stateLabel }, or null while its
 //     one agent says it better,
 //     waits: why it does not start yet, [{ text, help }],
@@ -313,7 +314,7 @@ function taskConversationView(state) {
     sessions: task.sessions, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
     unreadable: Boolean(selected && unsupported(own)),
     writing: state.writing, items, typing, notes: task.notes || [],
-    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, status: task.status ?? null, finishedAt: task.finishedAt || "", result: task.result ?? null, decided: task.decided ?? null, answered: task.answered ?? null,
+    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, site: task.site ?? null, status: task.status ?? null, finishedAt: task.finishedAt || "", result: task.result ?? null, decided: task.decided ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set([...reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
       .map(read => read.conversation?.detail).filter(Boolean), ...(written && unsupported(own) ? [`gwt cannot read ${selected.tool}'s conversation yet.`] : [])])],

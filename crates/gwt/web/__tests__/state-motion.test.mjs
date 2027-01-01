@@ -292,8 +292,7 @@ test("only what works or loads keeps moving, and less motion stops the rest", ()
     assert.doesNotMatch(rule(selector), /infinite/, selector);
   }
   assert.match(css, /prefers-reduced-motion: reduce\) \{\s*\.rolling__digit, \.copy-mark__done \{ animation: none; \}/);
-  assert.match(css, /\.progress-ring\[data-at-once\] \.progress-ring__fill, \.op-usage-bar__fill\[data-at-once\] \{ transition: none; \}/);
-  assert.match(rule(".progress-ring__fill"), /transition: stroke-dashoffset var\(--motion-slow\)/);
+  assert.match(readFileSync(new URL("../styles/app.css", import.meta.url), "utf8"), /prefers-reduced-motion: no-preference\) \{ \.task-mark \.px-mark\[data-turning="true"\] \{ animation: task-mark-hits/);
 });
 
 test("a filled button never fades between its colours, and stays filled while its work goes on", () => {
