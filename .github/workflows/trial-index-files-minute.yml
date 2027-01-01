@@ -1,0 +1,33 @@
+name: Trial index files minute (never merged)
+on:
+  push:
+    branches: [claude/trial-index-files-minute]
+permissions:
+  contents: read
+concurrency:
+  group: trial-index-files-minute
+  cancel-in-progress: true
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install chromadb==1.5.5 portalocker==2.10.1
+      - name: Measure
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git init -q "$RUNNER_TEMP/project"
+          cd "$RUNNER_TEMP/project"
+          git remote add origin https://github.com/akiojin/gwt.git
+          git fetch -q --depth 1 origin refs/tags/v9.188.0-rc.10:refs/tags/old refs/tags/v9.188.0-rc.42:refs/tags/new
+          cd "$GITHUB_WORKSPACE"
+          python -u .github/bench/files_minute.py crates/gwt-core/runtime/chroma_index_runner.py "$RUNNER_TEMP/project" $(git -C "$RUNNER_TEMP/project" rev-parse old^{commit}) $(git -C "$RUNNER_TEMP/project" rev-parse new^{commit})
