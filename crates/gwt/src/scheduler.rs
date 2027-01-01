@@ -39,6 +39,7 @@ mod incident;
 pub mod person_order;
 mod person_pause;
 mod person_stop;
+mod review_tally;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
@@ -49,6 +50,7 @@ pub use incident::{
 };
 pub use person_pause::{PersonPause, PersonPauseReading};
 pub use person_stop::{stop_project_for_person, PersonStops};
+pub use review_tally::{ConditionsMet, ReviewTally};
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
@@ -139,7 +141,7 @@ pub use environments::{
     normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
 };
 pub use project_crew::{ProjectCrew, ProjectCrewMember};
-pub(crate) use quota::provider_quota_reset_label;
+pub(crate) use quota::{provider_quota_reset_label, unknown_reset_retry_after};
 use quota::{PROVIDER_QUOTA_UNKNOWN_RESET_AT, PROVIDER_QUOTA_UNKNOWN_RESET_LABEL};
 
 const GITHUB_AUTH_SETUP_MESSAGE: &str = concat!(
@@ -6308,6 +6310,13 @@ pub struct AutonomousIssueSummary {
     /// The failed tries that make up `attempts`, the oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tries: Vec<AutonomousTry>,
+    /// What the last review confirmed (task-site FR-018). Unset where it is
+    /// not known: the marks that the agent put itself are no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<ConditionsMet>,
+    /// How often a review sent the task back since it last landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_back: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -7245,6 +7254,9 @@ pub struct AutonomousIssueRecord {
     /// The next review of the very same thing is then not needed, once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_stands: bool,
+    /// What the reviews said so far, for the status.
+    #[serde(default, skip_serializing_if = "ReviewTally::is_empty")]
+    pub review_tally: ReviewTally,
     /// Issue #9047: the merged correction of a failed delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrected_delivery: Option<CorrectedDelivery>,
@@ -7346,6 +7358,10 @@ pub struct AutonomousSwitchHalt {
 pub struct AutonomousWorkFailure {
     pub failed_at: String,
     pub message: String,
+    /// Issue #9883: the Session that ended so, as long as nothing else starts.
+    /// Its pane may still be open and is not a running agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// One counted try that failed (task-conversation-screen FR-080).
@@ -8283,6 +8299,7 @@ impl AutonomousIssueRecord {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -10256,6 +10273,14 @@ pub fn record_autonomous_question_handoff(
     .map(|_| ())
 }
 
+/// How many Issues that cannot start are read beside a full head, to see their
+/// hold end (Issue #9883). It bounds what a long queue asks of GitHub.
+const HELD_READ_AHEAD: usize = 4;
+/// How long the same ones are read: some passes of the reader and of the scan.
+const HELD_READ_TURN_SECS: usize = 300;
+/// How long before its retry time an Issue is read: two passes of the reader.
+const HELD_READ_LEAD: time::Duration = time::Duration::minutes(2);
+
 impl SchedulerState {
     fn autonomous_handoff_delivery_target_is_live(
         &self,
@@ -11869,6 +11894,7 @@ impl SchedulerState {
         snapshot: crate::scheduler_gate::AcceptanceSnapshot,
     ) {
         let record = self.autonomous_record_mut(issue_number);
+        record.forget_confirmed_unless(&snapshot);
         record.acceptance_snapshot = Some(snapshot);
         record.criteria_change = None;
     }
@@ -12115,6 +12141,7 @@ impl SchedulerState {
         record.work_failure = work_failed.then(|| AutonomousWorkFailure {
             failed_at: now.to_string(),
             message: message.clone(),
+            session_id: None,
         });
         record.retry_not_before = if awaits_assignment {
             None
@@ -18639,6 +18666,8 @@ impl SchedulerState {
                     let handoff = self.open_autonomous_handoff(record.issue_number);
                     AutonomousIssueSummary {
                         issue_number: record.issue_number,
+                        conditions: record.conditions_met(),
+                        sent_back: record.times_sent_back(),
                         phase,
                         attempts: record.attempts,
                         non_agent_attempts: record.non_agent_attempts,
@@ -20072,7 +20101,9 @@ impl SchedulerState {
                 // Use the existing reopen fence without resetting retry history.
                 let retry_record = self.autonomous_records.get(&issue_number).cloned();
                 if self.clear_completion_hold(issue_number) {
-                    if let Some(record) = retry_record {
+                    if let Some(mut record) = retry_record {
+                        // What the reviews said was about what landed.
+                        record.review_tally = Default::default();
                         self.autonomous_records.insert(issue_number, record);
                     }
                 }
@@ -21555,6 +21586,18 @@ impl SchedulerState {
         host: &str,
         absent: &BTreeSet<u64>,
     ) -> crate::issue_cache::MonitorWorkingSetTargets {
+        self.working_set_targets_with_holds_of(self, host, absent)
+    }
+
+    /// [`Self::monitor_working_set_targets`] with the holds that `saved` knows.
+    /// A commit names the head that the reader saw: a hold which this very scan
+    /// ended is no reason to refuse the starts it chose (Issue #9883).
+    pub(crate) fn working_set_targets_with_holds_of(
+        &self,
+        saved: &Self,
+        host: &str,
+        absent: &BTreeSet<u64>,
+    ) -> crate::issue_cache::MonitorWorkingSetTargets {
         let prefs = self.prefs();
         let queue: Vec<u64> = prefs
             .terminal_queues
@@ -21575,7 +21618,10 @@ impl SchedulerState {
                         // Keep it in the head until a launch or runtime binds it.
                         (Self::is_in_flight_phase(record.phase)
                             && (record.phase != AutonomousPhase::Implementing
-                                || record.active_launch_id.is_some()
+                                // Issue #9883: a queued one that no launch
+                                // tracks keeps the id of an earlier launch.
+                                || (record.active_launch_id.is_some()
+                                    && !queue.contains(&record.issue_number))
                                 || record.pending_cancelled_claim_phase().is_some()
                                 || self.active_launches.contains(&record.issue_number)
                                 || self.has_observed_monitor_runtime(record.issue_number)))
@@ -21603,32 +21649,62 @@ impl SchedulerState {
             .filter(|number| !active.contains(number) && !absent.contains(number))
             .copied()
             .collect();
-        let shared = SharedPrefs::new();
-        let startable: BTreeSet<u64> = waiting
+        // Issue #9883: nor may one that is known not to start before a person,
+        // GitHub or the clock ends its hold.
+        let (shared, saved_prefs) = (SharedPrefs::new(), SharedPrefs::new());
+        let at = gwt_core::timestamp::UtcTimestamp::now();
+        let now = format_rfc3339_utc(at);
+        let (held, mut head): (Vec<u64>, Vec<u64>) = waiting.into_iter().partition(|number| {
+            self.agent_schedule_launch_exclusion_in(&shared, *number)
+                .is_some()
+                || saved.saved_start_hold(&saved_prefs, *number, &now)
+        });
+        head.truncate(free + 1);
+        // The held ones come last: an unread row ends the choice of a scan.
+        let spare = (free + 1).saturating_sub(head.len());
+        let (fill, rest) = held.split_at(spare.min(held.len()));
+        head.extend(fill);
+        // One whose retry time comes is read before it does. Else the scan that
+        // finds it ready would wait for the next pass of the reader.
+        let soon = format_rfc3339_utc(at + HELD_READ_LEAD);
+        let (ready_soon, resting): (Vec<u64>, Vec<u64>) = rest
             .iter()
-            .copied()
-            .filter(|number| {
-                self.agent_schedule_launch_exclusion_in(&shared, *number)
-                    .is_none()
-            })
-            .take(free + 1)
-            .collect();
-        let spare = (free + 1).saturating_sub(startable.len());
-        let fill: BTreeSet<u64> = waiting
-            .iter()
-            .copied()
-            .filter(|number| !startable.contains(number))
-            .take(spare)
-            .collect();
-        let head = waiting
-            .into_iter()
-            .filter(|number| startable.contains(number) || fill.contains(number))
-            .collect();
+            .partition(|number| !saved.saved_start_hold(&saved_prefs, **number, &soon));
+        head.extend(ready_soon.into_iter().take(HELD_READ_AHEAD));
+        // Only reading the others shows that GitHub ended their hold, so they
+        // take turns.
+        let turn = usize::try_from(at.timestamp()).unwrap_or(0) / HELD_READ_TURN_SECS;
+        let first = (turn * HELD_READ_AHEAD) % resting.len().max(1);
+        head.extend(
+            resting
+                .iter()
+                .cycle()
+                .skip(first)
+                .take(HELD_READ_AHEAD.min(resting.len())),
+        );
         crate::issue_cache::MonitorWorkingSetTargets {
             queue,
             head,
             active,
         }
+    }
+
+    /// Whether `number` is known not to start now. It reads saved facts only:
+    /// the background reader knows no others, and it has to name the same head
+    /// as the scan.
+    fn saved_start_hold(&self, prefs: &SharedPrefs, number: u64, now: &str) -> bool {
+        self.failed_issues.contains_key(&number)
+            || self
+                .autonomous_record(number)
+                .is_some_and(|record| record.phase == AutonomousPhase::NeedsHuman)
+            || self.open_pr_launch_held(number)
+            || (self.autonomous_mode
+                && self
+                    .merged_issue_settlements
+                    .get(&number)
+                    .is_some_and(|settled| recall::delivered_wait(&settled.action).is_some()))
+            || self.incident_holding(number).is_some()
+            || !self.retry_ready_for_saved_profile_in(prefs, number, now)
     }
 
     fn occupied_slot_count(&self) -> usize {
@@ -22888,6 +22964,7 @@ impl SchedulerState {
             record.work_failure = Some(AutonomousWorkFailure {
                 failed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 message: "the independent review of the merged source failed".into(),
+                session_id: None,
             });
         }
         Some(passed)
@@ -23013,6 +23090,10 @@ impl SchedulerState {
         }
         let findings_only =
             defer_external && outcome == crate::scheduler_review::ReviewGateOutcome::Findings;
+        let confirmed = crate::scheduler_review::confirmed_criteria(verdict_raw, &required);
+        let record = self.autonomous_record_mut(issue_number);
+        let confirmed = confirmed.filter(|_| record.judges_conditions(&required));
+        record.count_review(passed, confirmed);
         self.record_review_verdict_with_failures(
             issue_number,
             passed,
@@ -26532,6 +26613,13 @@ impl SchedulerState {
             );
             // A cached idle verdict belongs to the predecessor, not this ACK.
             self.invalidate_idle_launch_observation(issue_number, &window_id);
+            if let Some(failure) = self
+                .autonomous_records
+                .get_mut(&issue_number)
+                .and_then(|record| record.work_failure.as_mut())
+            {
+                failure.session_id = None;
+            }
         }
         self.launching_claimed_at.remove(&issue_number);
         // Issue #4150: the refusals belonged to the launch this one replaces.
@@ -27455,6 +27543,7 @@ impl SchedulerState {
                     && matching_live_launch_owner(live_launch_owners, window_id)
                         == Some(*issue_number)
                     && self.window_observation_covers_launch(*issue_number, window_id, observed_at)
+                    && !self.launch_ended_in_window(*issue_number, window_id, observed_at)
             })
             .collect::<BTreeMap<_, _>>();
 
@@ -27504,6 +27593,47 @@ impl SchedulerState {
             );
         }
         readopted
+    }
+
+    /// Issue #9883: whether the pane belongs to a launch that ended, and only
+    /// waits to be closed. Its Session still names the task, so it looked like
+    /// an agent whose launch was lost.
+    fn launch_ended_in_window(
+        &self,
+        issue_number: u64,
+        window_id: &str,
+        observed_at: &str,
+    ) -> bool {
+        if self
+            .idle_pane_closes_requested
+            .iter()
+            .any(|closing| scheduler_window_ids_match(closing, window_id))
+        {
+            return true;
+        }
+        let Some(failure) = self
+            .autonomous_record(issue_number)
+            .and_then(|record| record.work_failure.as_ref())
+        else {
+            return false;
+        };
+        let ended_here = failure.session_id.is_some()
+            && failure.session_id.as_deref() == self.session_in_window(window_id);
+        ended_here
+            || parse_rfc3339_utc(&failure.failed_at)
+                .zip(parse_rfc3339_utc(observed_at))
+                .is_some_and(|(failed, observed)| observed <= failed)
+    }
+
+    /// The Session the last look at the windows saw in `window_id`.
+    fn session_in_window(&self, window_id: &str) -> Option<&str> {
+        self.window_snapshot
+            .as_ref()?
+            .windows
+            .iter()
+            .find(|window| scheduler_window_ids_match(&window.window_id, window_id))?
+            .session_id
+            .as_deref()
     }
 
     /// The park an earlier version put on the Issue of a live pane it did not
@@ -27777,6 +27907,9 @@ impl SchedulerState {
         self.queued_launch_session_strategies.remove(&issue_number);
         self.pending_review_dispatches
             .retain(|pending| pending.issue_number != issue_number);
+        if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
+            record.active_launch_id = None;
+        }
         // Issue #3844: ending active tracking also ends its launch-scoped wait.
         self.end_autonomous_wait(issue_number);
     }
@@ -31774,8 +31907,12 @@ impl SchedulerState {
         observation: &SchedulerExecutionObservation,
         now: &str,
     ) -> bool {
+        let ended = observation
+            .exited_holder_session_id
+            .clone()
+            .or_else(|| observation.held_holder_session_id.clone());
         if self.gave_up_on_remaining_work(number, observation)
-            && self.return_launch_to_pm(number, NO_ACTION_WITH_WORK_LEFT, now)
+            && self.return_launch_to_pm(number, NO_ACTION_WITH_WORK_LEFT, ended.clone(), now)
         {
             return false;
         }
@@ -31826,7 +31963,7 @@ impl SchedulerState {
                 false,
             );
         } else if settlement != SchedulerExecutionSettlement::Blocked
-            || !self.return_launch_to_pm(number, SETTLED_AS_BLOCKED, now)
+            || !self.return_launch_to_pm(number, SETTLED_AS_BLOCKED, ended, now)
         {
             self.terminal_queue_remove(&[number], now);
         }
@@ -31841,7 +31978,13 @@ impl SchedulerState {
     /// Returns false, changing nothing, when there is no such decision to make:
     /// no member can be assigned, the work is delivered or in review, or the
     /// Issue already ended or waits for a person.
-    fn return_launch_to_pm(&mut self, number: u64, message: &str, now: &str) -> bool {
+    fn return_launch_to_pm(
+        &mut self,
+        number: u64,
+        message: &str,
+        ended_session: Option<String>,
+        now: &str,
+    ) -> bool {
         let handed_over = self.merged_issues.contains(&number)
             || self.current_delivery_retires_failure(number)
             || self.autonomous_record(number).is_some_and(|record| {
@@ -31868,6 +32011,9 @@ impl SchedulerState {
             SchedulerFailureClass::Agent,
             now,
         );
+        if let Some(failure) = &mut self.autonomous_record_mut(number).work_failure {
+            failure.session_id = ended_session;
+        }
         true
     }
 
@@ -32066,23 +32212,24 @@ impl SchedulerState {
             .idle_windows
             .iter()
             .filter(|idle| idle.bound && idle.idle_kind == SchedulerIdleKind::ExecutionSettled)
-            .filter_map(|idle| idle.issue_number)
-            .filter(|number| outcome.released.contains(number))
-            .filter_map(|number| {
+            .filter_map(|idle| Some((idle.issue_number?, &idle.window_id)))
+            .filter(|(number, _)| outcome.released.contains(number))
+            .filter_map(|(number, window_id)| {
+                let ended = self.session_in_window(window_id).map(str::to_string);
                 let observation = settlements.get(&number)?;
                 if observation.holder_host_dead && !observation.process_held {
                     return None;
                 }
                 if observation.settlement == SchedulerExecutionSettlement::Blocked {
-                    Some((number, SETTLED_AS_BLOCKED))
+                    Some((number, SETTLED_AS_BLOCKED, ended))
                 } else {
                     self.gave_up_on_remaining_work(number, observation)
-                        .then_some((number, NO_ACTION_WITH_WORK_LEFT))
+                        .then_some((number, NO_ACTION_WITH_WORK_LEFT, ended))
                 }
             })
             .collect::<Vec<_>>();
-        for (number, message) in returned {
-            self.return_launch_to_pm(number, message, now);
+        for (number, message, ended) in returned {
+            self.return_launch_to_pm(number, message, ended, now);
         }
         self.prune_dead_terminal_launches(&mut outcome, settlements, now);
         outcome
@@ -34416,7 +34563,7 @@ mod tests {
         assert!(!targets.active.contains(&44));
         assert!(targets.head.contains(&44));
 
-        monitor.set_active_launch_id(44, Some("launch-44".into()));
+        monitor.readopt_live_launch(44, "tab-1::agent-44");
         let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
         let targets = reader
             .monitor_working_set_targets(&crate::process::current_hostname(), &BTreeSet::new());
@@ -34427,6 +34574,94 @@ mod tests {
     /// Issue #8651 (FR-8651-6): the working set keeps this terminal's whole
     /// queue, reads ahead only free slots + 1 of it, and always holds what
     /// is launched.
+    /// Issue #9883: the Issues that cannot start hold no place of the ones
+    /// behind them, and the reader and the scan agree on who comes next.
+    #[test]
+    fn issues_that_cannot_start_leave_their_places_to_the_ones_behind() {
+        let host = crate::process::current_hostname();
+        let now = "2026-12-01T00:00:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            SchedulerConfig::default(),
+            SchedulerPrefs {
+                autonomous_mode: true,
+                max_active_agents_mode: SchedulerMaxActiveMode::Manual,
+                max_active_agents: 1,
+                merged_issue_settlements: vec![MergedIssueSettlement {
+                    issue_number: 72,
+                    pr_number: 7,
+                    merge_sha: Some("aaa".into()),
+                    action: MergedIssueSettlementAction::AwaitVerification {
+                        unmet: vec!["AC-1".into()],
+                    },
+                    settled_at: now.into(),
+                    verification_declaration: None,
+                }]
+                .into(),
+                ..SchedulerPrefs::default()
+            },
+        );
+        monitor.terminal_queue_push(&[71, 72, 73, 74, 75], "owner", now);
+        for _ in 0..monitor.autonomous_tuning.max_attempts {
+            monitor.record_classified_autonomous_failure(
+                71,
+                "already has an Active execution",
+                SchedulerFailureClass::Infrastructure,
+                now,
+            );
+        }
+        assert_eq!(
+            monitor.autonomous_record(71).unwrap().phase,
+            AutonomousPhase::NeedsHuman
+        );
+
+        let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        let targets = reader.monitor_working_set_targets(&host, &BTreeSet::new());
+        assert_eq!(targets.queue, [71, 72, 73, 74, 75]);
+        // One free slot and one spare; the held ones are read after them.
+        assert_eq!(targets.head[..2], [73, 74]);
+        assert_eq!(
+            targets.head[2..].iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([&71, &72])
+        );
+        assert_eq!(
+            targets,
+            monitor.monitor_working_set_targets(&host, &BTreeSet::new())
+        );
+
+        // Put back by the PM, it leads again.
+        monitor.requeue_failed_issue(71, "repaired", now);
+        assert_eq!(
+            monitor
+                .working_set_targets_with_holds_of(&reader, &host, &BTreeSet::new())
+                .head[..2],
+            [73, 74],
+            "a hold that ended since the head was read does not refuse the starts chosen from it"
+        );
+        assert_eq!(
+            monitor
+                .monitor_working_set_targets(&host, &BTreeSet::new())
+                .head,
+            [71, 73, 72]
+        );
+
+        // One that waits for its retry time is read before the time comes.
+        let retry_in = |minutes| {
+            format_rfc3339_utc(
+                gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(minutes),
+            )
+        };
+        monitor.terminal_queue_push(&[76, 77, 78, 79, 80, 81], "owner", now);
+        for number in 71..=80 {
+            monitor.autonomous_record_mut(number).retry_not_before = Some(retry_in(30));
+        }
+        monitor.autonomous_record_mut(80).retry_not_before = Some(retry_in(1));
+        let head = monitor
+            .monitor_working_set_targets(&host, &BTreeSet::new())
+            .head;
+        assert_eq!(head[..3], [81, 71, 80], "{head:?}");
+        assert_eq!(head.len(), 3 + HELD_READ_AHEAD, "{head:?}");
+    }
+
     #[test]
     fn issue_8651_working_set_targets_follow_free_slots_and_the_terminal_queue() {
         let host = "host-a";
@@ -37174,6 +37409,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37319,6 +37555,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37410,6 +37647,7 @@ mod tests {
                 review_passed: None,
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -37501,6 +37739,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37581,6 +37820,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -65310,15 +65550,9 @@ mod tests {
             observed.get_mut(&42).unwrap().exited_holder_session_id = Some("holder".into());
             return monitor.reconcile_dead_terminal_launches(&observed, IDLE_NOW);
         }
-        monitor.record_window_snapshot(idle_snapshot(
-            IDLE_NOW,
-            vec![idle_observation(
-                "tab-1::agent-42",
-                Some(42),
-                WindowState::Idle,
-                false,
-            )],
-        ));
+        let mut pane = idle_observation("tab-1::agent-42", Some(42), WindowState::Idle, false);
+        pane.session_id = Some("member-42".into());
+        monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, vec![pane]));
         monitor.reconcile_idle_windows(&observed, IDLE_NOW)
     }
 
@@ -65385,6 +65619,104 @@ mod tests {
             );
             assert!(monitor.agent_schedule_launch_exclusion(42).is_some());
         }
+    }
+
+    /// Issue #9883: the scan that returned the task to the PM took its pane,
+    /// which was still being closed, for an agent whose launch was lost. The
+    /// task then named that pane for good, was read as running, and stood first
+    /// in the queue without ever starting.
+    #[test]
+    fn a_pane_that_is_being_closed_does_not_take_its_task_back() {
+        const LATER: &str = "2026-09-07T05:00:00Z";
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let window = "tab-1::agent-42";
+        let live = BTreeMap::from([(window.to_string(), 42)]);
+        for reloaded in [false, true] {
+            let mut monitor = launched_member_monitor();
+            assert_eq!(settle_member_as_blocked(&mut monitor, false).released, [42]);
+            let failure = monitor.autonomous_record(42).unwrap().work_failure.clone();
+            assert_eq!(failure.unwrap().session_id.as_deref(), Some("member-42"));
+            let mut observed_at = IDLE_NOW;
+            if reloaded {
+                // Opened again: only the settings are left, and the pane is
+                // still there in a later look.
+                observed_at = LATER;
+                let mut snapshot = monitor.window_snapshot.clone().unwrap();
+                snapshot.observed_at = LATER.into();
+                monitor = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+                monitor.record_window_snapshot(snapshot);
+            }
+            assert!(
+                monitor
+                    .readopt_live_launch_bindings(&live, observed_at)
+                    .is_empty(),
+                "reloaded={reloaded}"
+            );
+            assert_eq!(monitor.active_count(), 0, "reloaded={reloaded}");
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(
+                (record.phase, record.active_launch_id.as_deref()),
+                (AutonomousPhase::Idle, None),
+                "reloaded={reloaded}"
+            );
+            assert!(monitor.launch_ended_in_window(42, window, observed_at));
+            monitor.complete_active_launch(42, window.to_string());
+            assert!(!monitor.launch_ended_in_window(42, window, LATER));
+        }
+    }
+
+    /// Issue #9883: the settings that version left behind, as they were found:
+    /// queued first and decided again after the failure, but still named as
+    /// implementing in a pane that is gone. It comes first again by itself.
+    #[test]
+    fn a_queued_task_that_still_names_a_gone_pane_is_read_first() {
+        let host = crate::process::current_hostname();
+        let saved = serde_json::json!({
+            "enabled": true,
+            "autonomous_mode": true,
+            "max_active_agents": 3,
+            "autonomous_records": [{
+                "issue_number": 42,
+                "phase": "implementing",
+                "attempts": 1,
+                "active_launch_id": "tab-1::agent-42",
+                "work_failure": {
+                    "failed_at": "2026-12-31T08:20:34.280701Z",
+                    "message": SETTLED_AS_BLOCKED,
+                },
+            }],
+            "terminal_queues": {host.clone(): {"entries": [
+                {"number": 42, "queued_at": "2026-12-31T08:10:00Z", "queued_by": "pm"},
+                {"number": 43, "queued_at": "2026-12-31T08:11:00Z", "queued_by": "pm"},
+            ]}},
+            "launch_reservations": [{
+                "reservation_id": "0ca36e26",
+                "issue_number": 42,
+                "requested_at": "2026-12-31T08:27:04.660702Z",
+            }],
+            "agent_issue_schedule": {"revision": 1, "reservations": [], "starts": [{
+                "host_id": host,
+                "issue_number": 42,
+                "decided_by": "user",
+                "decided_at": "2026-12-31T08:27:04.661305Z",
+            }]},
+        });
+        let mut all = serde_json::to_value(SchedulerPrefs::default()).unwrap();
+        for (key, value) in saved.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        let prefs: SchedulerPrefs = serde_json::from_value(all).unwrap();
+        let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), prefs);
+        let targets = monitor.monitor_working_set_targets(&host, &BTreeSet::new());
+        assert_eq!(targets.head, [42, 43]);
+        assert_eq!(targets.active, Vec::<u64>::new());
+        assert!(monitor.start_is_decided(42));
+
+        // One that runs is still read as running.
+        monitor.readopt_live_launch(42, "tab-1::agent-42");
+        let targets = monitor.monitor_working_set_targets(&host, &BTreeSet::new());
+        assert_eq!((targets.head, targets.active), (vec![43], vec![42]));
     }
 
     /// Issue #7936: a member that found nothing to do used to be started again

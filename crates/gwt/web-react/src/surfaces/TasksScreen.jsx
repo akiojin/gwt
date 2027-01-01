@@ -1,9 +1,10 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
 import { MovingRows } from "../components/MovingRows.jsx";
-import { ProgressRing } from "../components/ProgressRing.jsx";
+import { Cells, PixelIcon, PixelText } from "../components/Pixel.jsx";
 import { RollingNumber } from "../components/RollingNumber.jsx";
 import { ThemeKind } from "../components/ThemeKind.jsx";
+import { Town, Worker } from "../components/Site.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { usePressHold } from "../hosts/usePressHold.js";
@@ -50,11 +51,11 @@ const COPY = {
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: rest => `Show more (${rest} left)`,
+  past: count => `Show ${count} from more than 3 days ago`,
+  hidePast: "Hide the older ones",
 };
 
-const Chevron = ({ open }) => (
-  <svg className="task-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} /></svg>
-);
+const Chevron = ({ open }) => <PixelIcon name={open ? "down" : "right"} className="task-chevron" />;
 
 function RunBar({ run, autonomy, actions }) {
   const project = useProjectRun(autonomy);
@@ -72,10 +73,10 @@ function RunBar({ run, autonomy, actions }) {
         {run.waits ? <span className="task-run__waits" role="status" data-role="decision-waits" data-stopped={run.waits.stopped || undefined}>{run.waits.text}</span> : null}
       </div>
       <div className="task-run__counts">
-        <span>Running <b data-count="running"><RollingNumber value={run.running} /></b></span>
-        <span>Queued <b data-count="queued"><RollingNumber value={run.queued} /></b></span>
-        {run.doneToday == null ? null : <span>Finished today <b data-count="done-today"><RollingNumber value={run.doneToday} /></b></span>}
-        <button type="button" className="task-link" data-action="monitor-settings" title={run.limitTitle} onClick={actions.openSettings}>{run.limit}</button>
+        <span>Running <b data-count="running"><PixelText>{run.running}</PixelText></b></span>
+        <span>Queued <b data-count="queued"><PixelText>{run.queued}</PixelText></b></span>
+        {run.doneToday == null ? null : <span>Finished today <b data-count="done-today"><PixelText>{run.doneToday}</PixelText></b></span>}
+        <button type="button" className="task-link" data-action="monitor-settings" title={run.limitTitle} onClick={actions.openSettings}><span>{run.limit}</span>{run.places ? <Cells full={run.places.used} of={run.places.all} /> : null}</button>
         {run.capacity?.attention ? <CapacityButton capacity={run.capacity} onOpen={actions.openCapacity} /> : null}
         {run.failure ? <button type="button" className="task-link" data-action="monitor-diagnostics" data-tone="blocked" aria-haspopup="dialog"
           onClick={actions.openDiagnostics}>{run.failure}</button> : null}
@@ -139,8 +140,8 @@ const Row = memo(function Row({ row, current, actions }) {
         <label className="task-pick"><input type="checkbox" data-action="queue-select" checked={row.checked} onChange={() => actions.pick(row.number)}
           aria-label={`Select task #${row.number}`} /></label>
       ) : null}
-      <button type="button" className="knowledge-row-select" title={row.help} aria-current={current ? "true" : undefined} onClick={() => actions.open(row.number)}>
-        <TaskMark state={row.mark} />
+      <button type="button" className="knowledge-row-select" data-worker={row.worker ? "" : undefined} title={row.help} aria-current={current ? "true" : undefined} onClick={() => actions.open(row.number)}>
+        {row.worker ? <Worker {...row.worker} /> : <TaskMark state={row.mark} />}
         <span className="task-row__text">
           <span className="task-row__title">
             <span className="knowledge-row-number">{`#${row.number}`}</span>
@@ -155,13 +156,19 @@ const Row = memo(function Row({ row, current, actions }) {
             </small>
           ) : null}
         </span>
-        <span className="task-row__state">{row.state}</span>
+        <span className="task-row__state" data-mark={row.mark}>{row.worker ? <TaskMark state={row.mark} still /> : null}{row.state}</span>
       </button>
     </div>
   );
 });
 
 const orderOf = rows => rows.map(row => row.number).join();
+
+// What ended days ago is behind this (project-per-browser-tab FR-052).
+const PastButton = ({ of: { past, pastShown }, action, onShow }) => past ? (
+  <button type="button" className="task-more" data-action={action} aria-expanded={pastShown} onClick={() => onShow(pastShown ? 0 : 1)}>
+    <Chevron open={!pastShown} />{pastShown ? COPY.hidePast : COPY.past(past)}</button>
+) : null;
 
 function Section({ section, selected, scene, onPress, actions }) {
   return (
@@ -177,7 +184,7 @@ function Section({ section, selected, scene, onPress, actions }) {
         </button>
         {section.progress ? (
           <>
-            <span className="task-tally">{section.progress.total ? <><ProgressRing percent={section.progress.percent} />
+            <span className="task-tally">{section.progress.total ? <><Cells full={section.progress.done} of={section.progress.total} />
               <span><RollingNumber value={section.progress.done} />{` of ${section.progress.total} tasks finished`}</span></> : "No tasks yet"}</span>
             <button type="button" className="text-button" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
           </>
@@ -190,6 +197,7 @@ function Section({ section, selected, scene, onPress, actions }) {
           {section.more ? <button type="button" className="task-more" data-action="show-waiting" onClick={() => actions.show(section.id, section.more.next)}>
             <Chevron open />{COPY.waiting(section.more.rest)}</button> : null}
           {section.less ? <button type="button" className="task-more" data-action="show-fewer" onClick={() => actions.show(section.id)}>{COPY.fewer}</button> : null}
+          <PastButton of={section} action="show-past-tasks" onShow={shown => actions.show(`past:${section.id}`, shown)} />
         </MovingRows>
       )}
     </section>
@@ -231,7 +239,7 @@ function NotResumed({ view, actions }) {
 function LooseWork({ loose, actions }) {
   return (
     <>
-      {loose.agents.length ? (
+      {loose.agents.length || loose.past ? (
         <section className="task-section" data-task-section="one-off" aria-label={COPY.oneOff}>
           <div className="task-section__head"><h2>{COPY.oneOff}</h2></div>
           <div className="task-rows" role="list" aria-label={COPY.oneOff}>
@@ -247,6 +255,7 @@ function LooseWork({ loose, actions }) {
                 </button>
               </div>
             ))}
+            <PastButton of={loose} action="show-past-agents" onShow={shown => actions.show("pastAgents", shown)} />
           </div>
         </section>
       ) : null}
@@ -333,6 +342,7 @@ function List({ view: now, selected, actions }) {
   return (
     <>
       <RunBar run={view.run} autonomy={view.autonomy} actions={actions} />
+      {view.town ? <Town town={view.town} /> : null}
       <div className="task-bar">
         <SearchBox query={view.query} onQuery={actions.search} inputRef={inputRef} />
         <div className="task-filters" role="group" aria-label={COPY.filters} ref={filters}>

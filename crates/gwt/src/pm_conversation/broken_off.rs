@@ -23,6 +23,11 @@ pub(crate) fn last_turn_was_broken_off(session: &Session) -> bool {
         .is_some_and(|at| at.is_none_or(|at| at + WITH_THE_END < session.updated_at))
 }
 
+/// The same for a session that goes on, by its record.
+pub(super) fn in_record(path: &std::path::Path, agent: &AgentId) -> bool {
+    tail(path).is_ok_and(|records| broken_off_at(agent, &records).is_some())
+}
+
 fn tail(path: &std::path::Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let from = file.metadata()?.len().saturating_sub(TAIL_BYTES);

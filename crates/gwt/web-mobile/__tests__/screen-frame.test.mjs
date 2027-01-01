@@ -8,6 +8,7 @@ import { parseHTML } from "linkedom";
 import { screenPage } from "../build.mjs";
 import { phoneStorage } from "./phone-storage.mjs";
 import { ScreenFrame, forgetFiles } from "../screen-frame.js";
+import { Uploads } from "../uploads.js";
 
 const settle = (ms = 30) => new Promise(resolve => setTimeout(resolve, ms));
 /// A busy computer takes its time.
@@ -48,8 +49,9 @@ function phone({ files = FILES, storage = phoneStorage([]), place = "studio", sc
     }
     return node;
   };
+  const uploads = new Uploads();
   const screens = new ScreenFrame(element, document.getElementById("host"), {
-    place, project: KEY, screens: known, shows: screen => opened.push(`shows ${screen}`), openTerminal: id => opened.push(`terminal ${id}`), openQuestions: () => opened.push("questions"),
+    uploads, place, project: KEY, screens: known, shows: screen => opened.push(`shows ${screen}`), openTerminal: id => opened.push(`terminal ${id}`), openQuestions: () => opened.push("questions"),
     open: address => opened.push(address),
   });
   const connection = {
@@ -66,6 +68,7 @@ function phone({ files = FILES, storage = phoneStorage([]), place = "studio", sc
   };
   const page = message => shown.at(-1).port.postMessage(message);
   const start = async () => {
+    uploads.follows(connection.send);
     screens.follows(connection);
     screens.show();
     await until(() => shown.length);
@@ -73,7 +76,7 @@ function phone({ files = FILES, storage = phoneStorage([]), place = "studio", sc
   };
   const note = () => (screens.note.hidden ? "" : screens.note.textContent);
   open.push(screens);
-  return { screens, connection, sent, opened, heard, shown, page, start, note, storage };
+  return { screens, uploads, connection, sent, opened, heard, shown, page, start, note, storage };
 }
 
 test("the computer's screens run in a frame without this page's origin", async () => {
@@ -135,6 +138,38 @@ test("each computer's files are its own and come once", async () => {
   assert.equal(third.sent[0].have, null);
 });
 
+test("what is too long for the phone is named once, until the person goes on", async () => {
+  const { screens, page, note, start, shown } = phone();
+  await start();
+  const refuse = kind => screens.receive({ type: "screen_refused", kind, why: "too_long" });
+  refuse("knowledge_detail");
+  assert.equal(note(), "This task is too long for this phone. Look at it on your computer.");
+  // Another one says so too. The same again leaves the page alone.
+  refuse("active_work_projection");
+  assert.equal(note(), "The list of work is too long for this phone. Look at it on your computer.");
+  refuse("knowledge_detail");
+  assert.match(note(), /^The list of work/);
+  // They open the next task, which is as long.
+  page({ shows: "task" });
+  await until(() => !note());
+  refuse("knowledge_detail");
+  assert.match(note(), /^This task is/);
+  screens.choose("specs");
+  assert.equal(note(), "");
+  refuse("a_new_kind");
+  assert.equal(note(), "Something on this screen is too long for this phone. Look at it on your computer.");
+  screens.away();
+  assert.equal(note(), "");
+  screens.show();
+  // What the person sent is told each time.
+  for (let sent = 0; sent < 2; sent += 1) {
+    refuse("");
+    assert.equal(note(), "What you sent is too long for this phone. Make it shorter, or send it on your computer.");
+    screens.note.hidden = true;
+  }
+  assert.equal(shown.length, 1);
+});
+
 test("what a page in the frame wants is looked at first", async () => {
   const { page, opened, note, start, shown } = phone();
   await start();
@@ -157,6 +192,18 @@ test("what a page in the frame wants is looked at first", async () => {
   assert.ok(shown.length < 6, String(shown.length));
 });
 
+// mobile-remote-access FR-058: a task number in the talk.
+test("a task that is named elsewhere opens, before the pages are there and after", async () => {
+  const { shown, screens, start } = phone();
+  screens.openTask(42);
+  await start();
+  assert.equal(shown.at(-1).started.place, `/p/${KEY}?issue=42`);
+  screens.openTask(7);
+  await until(() => shown.length === 2);
+  shown.at(-1).onload();
+  assert.equal(shown.at(-1).started.place, `/p/${KEY}?issue=7`);
+});
+
 test("a screen that is chosen opens once the pages are there, and only one the computer shows is told of", async () => {
   const { screens, page, heard, opened, start } = phone();
   await start();
@@ -175,7 +222,7 @@ test("a screen that is chosen opens once the pages are there, and only one the c
 });
 
 test("files go one after the other, in parts, and stop when they are taken back or the connection ends", async () => {
-  const { screens, page, heard, sent, start } = phone();
+  const { screens, uploads, page, heard, sent, start } = phone();
   await start();
   page({ connect: true });
   await until(() => heard.length);
@@ -187,13 +234,13 @@ test("files go one after the other, in parts, and stop when they are taken back 
   await until(() => parts(1).length === 16);
   assert.deepEqual(sent.find(({ type }) => type === "screen_upload"), { type: "screen_upload", id: 1, name: "a.png", mime_type: "image/png", size: 200_000 });
   assert.ok(sent.every(frame => JSON.stringify(frame).length <= 16 * 1024));
-  screens.receive({ type: "screen_upload", id: 1, written: 12_000 });
+  uploads.receive({ type: "screen_upload", id: 1, written: 12_000 });
   await settle();
   assert.equal(parts(1).length, 16, "the computer has not written the rest");
-  screens.receive({ type: "screen_upload", id: 1, written: 192_000 });
+  uploads.receive({ type: "screen_upload", id: 1, written: 192_000 });
   await until(() => parts(1).length === 17);
   assert.deepEqual(Buffer.concat(parts(1).map(({ data_base64 }) => Buffer.from(data_base64, "base64"))), Buffer.from(bytes));
-  screens.receive({ type: "screen_uploaded", id: 1, upload_id: "kept" });
+  uploads.receive({ type: "screen_uploaded", id: 1, upload_id: "kept" });
   await until(() => parts(2).length === 1);
   await until(() => told().length === 3);
   assert.deepEqual(told(), [{ id: "a", written: 12_000 }, { id: "a", written: 192_000 }, { id: "a", kept: "kept" }]);

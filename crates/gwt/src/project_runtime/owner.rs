@@ -4716,7 +4716,7 @@ impl OwnerState {
                         if !reported {
                             release();
                         }
-                        let began = std::cell::Cell::new(false);
+                        let reached = std::cell::Cell::default();
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
                                 &writers, &id, &entry, bytes,
@@ -4730,17 +4730,33 @@ impl OwnerState {
                                             &entry,
                                             text.as_deref().expect("typed input"),
                                             None,
-                                            &began,
+                                            &reached,
                                         )
                                     },
                                     || {
                                         release();
                                         question()
                                     },
-                                    || began.get(),
+                                    || reached.get() != super::agent_dispatch::Reached::Nothing,
                                 );
                                 started = last;
-                                result
+                                // Without bracketed paste the tool took the lines
+                                // of it before the last Enter was refused.
+                                let is_begun =
+                                    reached.get() == super::agent_dispatch::Reached::Agent;
+                                result.map_err(|error| {
+                                    use gwt_terminal::submit::{
+                                        ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT,
+                                    };
+                                    let is_refused = [ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT]
+                                        .iter()
+                                        .any(|why| error.contains(why));
+                                    if is_begun && is_refused {
+                                        super::events::ONLY_A_PART_WENT.into()
+                                    } else {
+                                        error
+                                    }
+                                })
                             }
                         };
                         let result = result
@@ -4754,7 +4770,7 @@ impl OwnerState {
                             bytes,
                             typed,
                             started,
-                            began: began.get(),
+                            began: reached.get() == super::agent_dispatch::Reached::Agent,
                         });
                         let _ = sender.send(OwnerMessage::InputWritten {
                             reply,
@@ -7552,6 +7568,14 @@ impl OwnerState {
                         if let Err(cause) = recorded {
                             tracing::warn!(%cause, "launch refusal was not recorded");
                         }
+                        if error == super::installation::SCHEDULER_SPAWN_ADMISSION_STALE
+                            && admission_feedback
+                                .as_ref()
+                                .is_some_and(|feedback| feedback.scheduler_review_dispatch)
+                        {
+                            input.launch_feedback_context = admission_feedback.clone();
+                            review_held_before_its_folder = true;
+                        }
                     })
                     .map_err(AgentLaunchError::from)?;
                     phase.finish();
@@ -8183,7 +8207,7 @@ impl OwnerState {
                     && admission_feedback
                         .as_ref()
                         .is_some_and(|feedback| feedback.scheduler_review_dispatch)
-                    && crate::machine_agent_admission::is_capacity_hold(&error.detail);
+                    && super::installation::review_start_waits(&error.detail);
                 if deferred_review {
                     let cleanup = (|| {
                         if review_held_before_its_folder && input.current.load(Ordering::Acquire) {
@@ -8729,15 +8753,14 @@ impl OwnerState {
                         operation.cancellation_cleaned = true;
                     }
                     self.refresh_registry_projection();
-                    let review_capacity_deferred =
-                        crate::machine_agent_admission::is_capacity_hold(&error.detail)
-                            && input
-                                .launch_feedback_context
-                                .as_ref()
-                                .is_some_and(|feedback| feedback.scheduler_review_dispatch);
+                    let review_deferred = super::installation::review_start_waits(&error.detail)
+                        && input
+                            .launch_feedback_context
+                            .as_ref()
+                            .is_some_and(|feedback| feedback.scheduler_review_dispatch);
                     // A pending review only exists in the requesting GUI.
                     // Its exact RPC receipt identifies the launch operation.
-                    if !review_capacity_deferred {
+                    if !review_deferred {
                         if !launch_withdrawn {
                             let _ = self.events.send(OwnerEvent::LaunchFailed {
                                 id: id.clone(),
@@ -13641,7 +13664,8 @@ impl OwnerState {
                     // agent-interruption-lifecycle FR-086: the answer to the key
                     // came before the screen could tell.
                     let deleted = runtime.pty.shows_deleted();
-                    if std::mem::replace(&mut runtime.told_deleted, deleted) != deleted {
+                    let is_new = runtime.pty.shows_deleted_anew();
+                    if std::mem::replace(&mut runtime.told_deleted, deleted) != deleted || is_new {
                         let _ = self.events.send(OwnerEvent::Invalidated);
                     }
                     runtime.output_bytes = runtime.output_bytes.saturating_add(data.len() as u64);
@@ -15368,7 +15392,12 @@ fn close_runtime_inner(
         )?;
     }
     if let Some(agent) = runtime.agent.as_ref() {
+        let is_gone = agent.snapshot.session_mode == gwt_agent::SessionMode::Resume
+            && super::runtime_events::conversation_is_gone(runtime.detail.as_deref());
         let pm_cause = match cause {
+            CloseCause::PmGenericCrash | CloseCause::DiagnosticExit if is_gone => {
+                super::pm_delivery::PmLifecycleCause::ConversationGone
+            }
             CloseCause::PmGenericCrash => super::pm_delivery::PmLifecycleCause::Crash,
             CloseCause::ExplicitClose | CloseCause::ExplicitStop | CloseCause::NaturalExit => {
                 super::pm_delivery::PmLifecycleCause::Deregister

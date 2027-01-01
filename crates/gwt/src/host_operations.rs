@@ -9,10 +9,14 @@
 //! [`Access::Confirm`] rows change nothing until the user approved that exact
 //! run on its Decide card. [`OWNER_ONLY`] lists what the PM is never offered.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use gwt_core::pm_authorization::{
     self as authority, Authorization, ConfirmationText, ConfirmedAuthorization, OperationIntent,
+    OperationScope,
 };
 use gwt_core::pm_change::ChangeRow;
 use serde::{Deserialize, Serialize};
@@ -665,6 +669,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SaveStartNote",
         "Write the note on the task's screen in gwt, under Note for the agent. What the PM wants the agent to know goes into the Issue.",
     ),
+    (
+        "SetClosedProjectListed",
+        "Press Take off the list on the closed project on gwt's Home, or Undo to bring it back. Opening the project brings it back too.",
+    ),
     ("SignInPoolAccount", SIGN_IN),
     (
         "StandingInstructions",
@@ -715,6 +723,11 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
 /// the event, the value, and what the PM tells the user to do.
 pub const OWNER_ONLY_VALUES: &[(&str, &str, &str)] = &[
     (
+        "CloneProjectStart",
+        "trusts_files",
+        "Only the person says whether they trust the files of a new project, under Open a project. Without an answer there, Claude Code, Codex and Antigravity CLI ask in their own terminal.",
+    ),
+    (
         "RetryBoardSharing",
         "allow_public",
         "Press Share them with everybody in gwt's Settings, under Notifications & messages. Everybody on the internet can then read this project's messages.",
@@ -731,6 +744,11 @@ pub const OWNER_ONLY_VALUES: &[(&str, &str, &str)] = &[
         "SetProjectMark",
         "picture",
         "Choose the image in gwt's Settings, under This project.",
+    ),
+    (
+        "UpdateMachineSettings",
+        "bypass_answer",
+        "Only the person answers whether Claude Code may run without asking first, on gwt's Home.",
     ),
     (
         "UpdateMachineSettings",
@@ -1242,6 +1260,33 @@ fn reply_failure(reply: &Value) -> Option<String> {
         );
     }
     message("error")
+}
+
+/// Whether the person is asked for a change of how much runs at once and of
+/// nothing else, as only a card for exactly that says it: the name of what is
+/// allowed holds a digest of every value.
+pub fn asks_for_tasks_at_once(scope: &OperationScope) -> bool {
+    static ASKS: LazyLock<Vec<OperationScope>> = LazyLock::new(|| {
+        let counts =
+            std::iter::once(None).chain((1..=crate::machine_settings::MAX_WORKERS).map(Some));
+        counts
+            .flat_map(|count| [None, Some(true), Some(false)].map(|lower| (count, lower)))
+            .filter(|asked| *asked != (None, None))
+            .filter_map(|(worker_count, lower_when_busy)| {
+                let change = crate::machine_settings::MachineSettingsChange {
+                    worker_count,
+                    lower_when_busy,
+                    ..Default::default()
+                };
+                let intent = OperationIntent {
+                    operation: "settings.machine.set".into(),
+                    params: serde_json::to_value(change).ok()?,
+                };
+                intent.scope().ok()
+            })
+            .collect()
+    });
+    ASKS.contains(scope)
 }
 
 /// Whether the screen offers Restart for this window: an agent that stopped or

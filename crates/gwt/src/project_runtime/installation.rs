@@ -2425,6 +2425,13 @@ pub const SCHEDULER_SPAWN_ADMISSION_STALE: &str =
 /// 21 seconds between retries allow at most three preparations in any minute.
 pub const MONITOR_STALE_RETRY_SECS: u64 = 21;
 
+/// A review refused for one of these never started, and the same review can
+/// start a little later, so it goes back to the Scheduler (#9836).
+pub fn review_start_waits(detail: &str) -> bool {
+    detail == SCHEDULER_SPAWN_ADMISSION_STALE
+        || crate::machine_agent_admission::is_capacity_hold(detail)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SchedulerAdmissionFileVersion {
     Metadata(Option<(std::time::SystemTime, u64)>),
@@ -4138,6 +4145,9 @@ pub(crate) fn prepare_owner_agent_admission(
         resume_title
     } else if let Some(prepared) = &prepared {
         prepared.purpose_title.clone()
+    } else if config.purpose.is_some() {
+        // What the person asked for now, not what the branch was for before.
+        config.purpose.clone()
     } else {
         agent_launch_purpose_title(
             input.project_root,
@@ -6163,6 +6173,76 @@ mod owner_admission_tests {
             result.is_ok(),
             "the launch Issues selected must pass the owner re-check: {:?}",
             result.err()
+        );
+    }
+
+    /// launch-wizard FR-198: a branch keeps what it was for, and the request
+    /// says what this work is for.
+    #[test]
+    fn work_without_an_issue_keeps_its_own_name_on_a_branch_that_had_one() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let init = gwt_core::process::hidden_command("git")
+            .current_dir(&root)
+            .args(["init", "-q"])
+            .status();
+        assert!(init.unwrap().success());
+        let branch = "work/issue-42";
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let mut before =
+            gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&root);
+        before.owner = Some("Issue #42".into());
+        before.git_details = Some(gwt_core::workspace_projection::GitDetails {
+            branch: Some(branch.into()),
+            worktree_path: None,
+            base_branch: None,
+            pr_number: None,
+            pr_state: None,
+            pr_url: None,
+            pr_created_at: None,
+            created_by_start_work: true,
+            created_at: now,
+        });
+        gwt_core::workspace_projection::save_workspace_projection(&root, &before).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roots = || Ok(vec![root.clone()]);
+        let known = std::collections::HashSet::new();
+        let runtime_handles = std::collections::HashMap::new();
+        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+            .working_dir(&root)
+            .model("gpt-6.1-sol")
+            .reasoning_level("medium")
+            .build();
+        config.branch = Some(branch.into());
+        config.purpose = Some("Look at the updates".into());
+        let input = OwnerAgentAdmissionInput {
+            project_root: &root,
+            sessions_dir: &sessions,
+            issue_link_cache_dir: temp.path(),
+            window_id: "pane",
+            materializer_id: "test",
+            load_host_project_roots: &roots,
+            snapshot: crate::SchedulerWindowSnapshot {
+                project_tab_id: "tab".into(),
+                observed_at: now.to_rfc3339(),
+                windows: vec![],
+            },
+            snapshot_tabs: Default::default(),
+            runtime_handles: &runtime_handles,
+            known_names: &known,
+            metadata: OwnerLaunchMetadata::default(),
+            is_continue_work: false,
+            restore_source: None,
+        };
+        let admitted = prepare_owner_agent_admission(input, &mut config).unwrap();
+        assert_eq!(
+            admitted.purpose_title.as_deref(),
+            Some("Look at the updates")
         );
     }
 

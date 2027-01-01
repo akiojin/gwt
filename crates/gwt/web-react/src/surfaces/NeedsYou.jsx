@@ -8,6 +8,8 @@ import { focusElement } from "../hosts/focus.js";
 import { isComposing, sendsOnEnter } from "../hosts/keys.js";
 import { scrollIntoCenter } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
+import { isPast } from "../../../web/recent.js";
+import { PixelIcon } from "../components/Pixel.jsx";
 
 // The Needs you tab of a project, and the same list for every project at
 // `/?view=decisions` (pm-conversation-home FR-032 to FR-034). Every question is
@@ -34,7 +36,10 @@ const COPY = {
   unrecorded: count => `${count} not written down yet`,
   unrecordedHint: "The PM or the agent writes an answer into the task's Issue or the spec, so that later work finds it.",
   takenBack: "Taken back by the PM",
+  showTakenBack: "Show these questions",
+  hideTakenBack: "Hide these questions",
   deferred: "Decide later",
+  old: days => `Asked ${days} days ago. It may not matter any more.`,
   own: "Answer in your own words",
   ownLabel: "Your answer",
   send: "Send answer",
@@ -63,9 +68,7 @@ const SHOWN_CHANGES = 3;
 // A short list needs no search.
 const FIND_FROM = 5;
 
-const Chevron = ({ open = null }) => (
-  <svg className="task-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open === null ? "M6 4l4 4-4 4" : open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
-);
+const Chevron = ({ open = null }) => <PixelIcon name={open === null ? "right" : open ? "up" : "down"} className="task-chevron" />;
 
 function Time({ iso }) {
   const label = relativeTimeLabel(iso);
@@ -135,6 +138,7 @@ export function Answer({ card, busy, onAsk, actions }) {
   return (
     <div className="need-card__body">
       {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
+      {card.askedDaysAgo ? <p className="need-card__lead" data-need-old>{COPY.old(card.askedDaysAgo)}</p> : null}
       {card.rule ? <RuleAsked rule={card.rule} /> : null}
       {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
       {card.changes?.times > 1 ? <p className="need-card__lead">{COPY.times(card.changes.times)}</p> : null}
@@ -200,17 +204,32 @@ function Answered({ row, busy, actions }) {
   );
 }
 
-// The queue keeps every answer; the page shows the newest, and finds the rest.
+// The queue keeps every answer; the page shows those of the last days, and the
+// rest once a person asks or searches (project-per-browser-tab FR-052).
 function EarlierAnswers({ rows, find, busy, actions }) {
   const [words, setWords] = useState(find.words);
+  const [all, setAll] = useState(false);
   const searching = words.trim() !== "";
+  const shown = all || searching ? rows : rows.filter(row => row.record?.waits || !isPast(row.at));
+  const more = () => { if (shown.length === rows.length) actions.moreAnswers(); setAll(true); };
   return (
     <Section id="answered" title={COPY.answered} count={find.unrecorded ? COPY.unrecorded(find.unrecorded) : searching ? COPY.found(find.count) : find.count}>
       {searching || find.count > FIND_FROM ? <input type="search" className="settings-input need-find" aria-label={COPY.find} placeholder={COPY.findHint} value={words}
         onInput={event => { setWords(event.currentTarget.value); actions.findAnswers(event.currentTarget.value); }} /> : null}
-      <div className="need-rows">{rows.map(row => <Answered key={row.id} row={row} busy={busy} actions={actions} />)}</div>
+      {shown.length ? <div className="need-rows">{shown.map(row => <Answered key={row.id} row={row} busy={busy} actions={actions} />)}</div> : null}
       {searching && !rows.length ? <p className="gwt-home__note" role="status">{COPY.notFound}</p> : null}
-      {find.count > rows.length && rows.length ? <button type="button" className="text-button" data-need-more onClick={actions.moreAnswers}>{COPY.more}</button> : null}
+      {find.count > shown.length && rows.length ? <button type="button" className="text-button" data-need-more onClick={more}>{COPY.more}</button> : null}
+    </Section>
+  );
+}
+
+// What the PM took back needs nothing, so it opens when a person looks for it.
+function TakenBackList({ rows, busy, actions }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Section id="taken-back" title={COPY.takenBack} count={rows.length}>
+      <button type="button" className="text-button" data-need-show-taken-back aria-expanded={open} onClick={() => setOpen(!open)}>{open ? COPY.hideTakenBack : COPY.showTakenBack}</button>
+      {open ? <div className="need-rows">{rows.map(row => <TakenBack key={row.id} row={row} busy={busy} actions={actions} />)}</div> : null}
     </Section>
   );
 }
@@ -275,9 +294,7 @@ export function NeedsYou({ view, actions }) {
       </Section> : null}
       {needs.changed.length ? <Section id="changed" title={COPY.changed} count={COPY.toCheck(needs.changed.length)}><div className="need-cards">{cards(needs.changed)}</div></Section> : null}
       {needs.answered.length || needs.find.words ? <EarlierAnswers rows={needs.answered} find={needs.find} busy={busy} actions={actions} /> : null}
-      {needs.takenBack.length ? <Section id="taken-back" title={COPY.takenBack} count={needs.takenBack.length}>
-        <div className="need-rows">{needs.takenBack.map(row => <TakenBack key={row.id} row={row} busy={busy} actions={actions} />)}</div>
-      </Section> : null}
+      {needs.takenBack.length ? <TakenBackList rows={needs.takenBack} busy={busy} actions={actions} /> : null}
     </MovingRows>
   );
 }

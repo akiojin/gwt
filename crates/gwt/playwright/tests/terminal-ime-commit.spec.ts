@@ -75,6 +75,7 @@ test("an IME composition commit reaches the PTY once", async ({ page }, info) =>
         this.dispatchEvent(new CloseEvent("close"));
       }
     }
+    (window as any).__gwtPlaywrightTestBridge = true;
     Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureWebSocket });
     window.__imeFixture = { sent, echoes };
   });
@@ -83,7 +84,8 @@ test("an IME composition commit reaches the PTY once", async ({ page }, info) =>
   await expect(tile).toBeVisible();
   const terminal = tile.locator(".xterm-helper-textarea");
   await expect(terminal).toBeAttached();
-  // At once, so on a slow start before the terminal has its size: it is kept.
+  // What comes before the first fit is not from a person, and gwt drops it (#2924).
+  await expect.poll(() => page.evaluate(() => (window as any).__gwtTerminalTestApi?.metrics("agent-1")?.isReady)).toBe(true);
   await terminal.focus();
   await page.keyboard.type("a");
   const chunks = () => page.evaluate(() => window.__imeFixture.sent
@@ -133,17 +135,20 @@ test("an IME composition commit reaches the PTY once", async ({ page }, info) =>
       page.keyboard.press("Enter")]);
   }
   await expect.poll(async () => (await chunks()).slice(from).join("")).toBe("日本語\r日本語\rははは\r");
-  // Nor is it sent again for the key that began it, which the page hears first.
-  const next = (await chunks()).length;
-  await Promise.all([
-    page.evaluate(() => { const until = performance.now() + 400; while (performance.now() < until); }),
-    cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229 }),
-    cdp.send("Input.imeSetComposition", { text: "日本語", selectionStart: 3, selectionEnd: 3 }),
-    cdp.send("Input.insertText", { text: "日本語" }),
-    page.keyboard.press("Backspace")]);
-  await expect.poll(async () => (await chunks()).slice(next).join("")).toBe("日本語\x7f");
-  await page.waitForTimeout(200);
-  expect((await chunks()).slice(next).join("")).toBe("日本語\x7f");
+  // Nor is it sent again for the key that began it, which the page hears first,
+  // and neither is the letter after it.
+  for (const [name, data] of [["Backspace", "\x7f"], ["Space", " "]]) {
+    const next = (await chunks()).length;
+    await Promise.all([
+      page.evaluate(() => { const until = performance.now() + 400; while (performance.now() < until); }),
+      cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Process", windowsVirtualKeyCode: 229 }),
+      cdp.send("Input.imeSetComposition", { text: "日本語", selectionStart: 3, selectionEnd: 3 }),
+      cdp.send("Input.insertText", { text: "日本語" }),
+      page.keyboard.press(name)]);
+    await expect.poll(async () => (await chunks()).slice(next).join("")).toBe(`日本語${data}`);
+    await page.waitForTimeout(200);
+    expect((await chunks()).slice(next).join("")).toBe(`日本語${data}`);
+  }
   await cdp.detach();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const screenshot = info.outputPath("ime-commit-once.png");

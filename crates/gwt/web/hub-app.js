@@ -135,6 +135,8 @@ const HUB_RESULT_KINDS = new Set([
 
 function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = () => {}, touched, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, receiveSideList = () => {}, side, setUpdate = () => {}, themeManager = null }) {
   let projectNotes = new Map();
+  // The closed project a person took off the list last.
+  let takenOff = null;
   let catalog = { app_version: "", projects: [], recent_projects: [] };
   let socket = null;
   let reconnectTimer = null;
@@ -151,6 +153,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   const catalogResults = createUiStateStore(null);
   const openResults = createUiStateStore(null);
   const machineResults = createUiStateStore(null);
+  const bypassQuestions = createUiStateStore(null);
 
   // `data-hub` marks the page; the picker is the Projects view inside it.
   const root = createPageMain(doc, "gwt-hub-page");
@@ -186,7 +189,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   });
 
   const home = createHomeConversation({
-    document: doc, window: win, send, notices,
+    document: doc, window: win, send, notices, side,
     onPmChange: setPm,
     onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); render(); setWaiting(Object.fromEntries(notes.map(note => [note.key, note.waiting]))); },
     onAddProject: openFrom,
@@ -227,6 +230,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   const changeNotice = createDetachedIslandContainer(doc);
   const registrationNotice = createRegistrationNotice({ container: changeNotice, send });
   machineResults.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
+  bypassQuestions.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
   // It came while this page is open: gwt may have something to say about it.
   const overallPm = createUiStateStore(null);
   let overallPmWas = null;
@@ -425,6 +429,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     const before = placed, keepKeyboard = keepKeyboardOnScreen(doc);
     // "Opened …" was read once another screen is chosen.
     said.update(state => state.needs || state.opened && next !== view ? { ...state, needs: "", opened: null } : state);
+    if (next !== view) takenOff = null;
     placed = view = HUB_VIEWS.includes(next) ? next : "home";
     markView();
     drawOffline();
@@ -439,6 +444,9 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     if (view === "open" && before !== view) send({ kind: "get_execution_environments" });
     if (before && before !== view) keepKeyboard();
     if (view !== "setup") initialSetup.leave();
+    // An account can have a question by now, most of all one that was just
+    // signed in.
+    if (before && before !== view && (view === "home" || ["setup", "environments"].includes(before))) send({ kind: "get_machine_settings" });
     if (view === "environments" && before !== view) {
       environments.open("environments");
       send({ kind: "list_supported_agents" });
@@ -473,10 +481,16 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     ].filter(Boolean);
   }
 
-  function render() {
-    // Issue #8079 AC-2: an open Project is listed once, under Open.
+  // Issue #8079 AC-2: an open Project is listed once, under Open.
+  function closedProjects() {
     const openKeys = new Set(catalog.projects.map(project => project.project_key));
-    const closed = catalog.recent_projects.filter(project => !project.project_key || !openKeys.has(project.project_key));
+    return catalog.recent_projects.filter(project => !project.project_key || !openKeys.has(project.project_key));
+  }
+
+  function render() {
+    const closed = closedProjects(), lines = [...closed];
+    // Its line stands where it was once it is gone from the list.
+    if (takenOff && ![...catalog.projects, ...closed].some(project => project.project_key === takenOff.project_key)) lines.splice(takenOff.place, 0, takenOff);
     const searchable = catalog.projects.length + closed.length >= SEARCH_MIN_PROJECTS;
     page.update(state => {
       const search = searchable ? state.search ?? "" : null, needle = (search ?? "").trim().toLowerCase();
@@ -487,12 +501,23 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
         open: { total: catalog.projects.length, rows: found(catalog.projects).map(project => ({ ...entry(project), facts: factsOf(project), autonomy: project.autonomy ?? null,
           health: project.owner_health ? { state: project.owner_health.state, label: project.owner_health.record_repair ? "Needs you" : HEALTH_LABELS[project.owner_health.state] || "Connecting",
             detail: project.owner_health.detail || "" } : null })) },
-        closed: { total: closed.length, rows: found(closed).map(project => ({ ...entry(project), gone: Boolean(project.folder_gone),
+        closed: { total: lines.length, rows: found(lines).map(project => ({ ...entry(project), off: Boolean(project.off), gone: Boolean(project.folder_gone),
           opened: Number.isFinite(Date.parse(project.opened_at)) ? `Last opened ${formatClockTime(project.opened_at).text}` : "" })) },
         // One the search leaves out keeps its place here: it was tried or not.
         orphans: (catalog.orphan_daemons || []).map((project, _, all) => ({ ...entry(project), shown: found(all).includes(project), detail: project.detail, token: project.observation_token || null,
           retried: state.orphans.some(before => before.retried && before.token === project.observation_token) })) };
     });
+  }
+
+  // project-list-screen FR-018: the list alone changes, so the line of the
+  // project says so in its place and offers to undo it.
+  function setListed(key, listed) {
+    const closed = closedProjects(), place = closed.findIndex(project => project.project_key === key);
+    if (send({ kind: "set_closed_project_listed", project_key: key, listed }) !== "sent") return;
+    // What was pressed goes away; its answer to the press takes the keyboard.
+    focusWhenShown(doc, listed ? `[data-project-row="${key}"] a` : `[data-off-list="${key}"] button`);
+    takenOff = listed ? null : { ...closed[place], place, off: true };
+    render();
   }
 
   // Issue #7728: the Hub list and Settings show the same stop/start surface.
@@ -507,6 +532,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     search(text) { page.update(state => ({ ...state, search: text })); render(); },
     openFolder: () => openFrom("folder"),
     close: key => closeController.request(key, { projectWide: true }),
+    setListed,
     // One try for each look at a project that did not finish.
     retry(token) {
       page.update(state => ({ ...state, orphans: state.orphans.map(project => project.token === token ? { ...project, retried: true } : project) }));
@@ -588,7 +614,8 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
     if (event?.kind === "first_run_setup") setupSnapshots.update(() => ({ ...event.view }));
     if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
     if (event?.kind === "projects_folder_look") { projectsFolder.looked(event); return true; }
-    if (event?.kind === "machine_settings") {
+    if (event?.kind === "bypass_notice") { bypassQuestions.update(() => event); return; }
+    if (event?.kind === "machine_settings" && !event.only_tasks_at_once) {
       projectsFolder.receive(event);
       machineResults.update(() => event);
     }

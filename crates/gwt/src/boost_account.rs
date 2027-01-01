@@ -229,7 +229,7 @@ mod tests {
                 ..sign_in("grok", "auth.json", serde_json::json!({}))
             },
         ];
-        store
+        store.without_open_notices()
     }
 
     /// Both read a minute ago, half of the week used, and no paid use.

@@ -739,10 +739,10 @@ fn build_fixture_runtime_with_budgets(
                 &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
                 control_budget,
             );
-            let prefs = crate::cli::daemon::server::OwnerDaemonFixture::prefs_budget_pin();
+            let locks = crate::cli::daemon::server::OwnerDaemonFixture::lock_budget_pins();
             let env = pin_owner_fixture_env(&fixture_env);
             FIXTURE_THREAD_GUARDS
-                .with(|guard| *guard.borrow_mut() = Some((home, wake, control, prefs, env)));
+                .with(|guard| *guard.borrow_mut() = Some((home, wake, control, locks, env)));
         })
         .on_thread_stop(|| {
             FIXTURE_THREAD_GUARDS.with(|guard| {
@@ -792,7 +792,7 @@ type FixtureThreadGuards = (
     gwt_core::test_support::ScopedGwtHome,
     gwt_core::deadline_budget::ScopedDeadlineBudget,
     gwt_core::deadline_budget::ScopedDeadlineBudget,
-    Option<gwt_core::deadline_budget::ScopedDeadlineBudget>,
+    Vec<gwt_core::deadline_budget::ScopedDeadlineBudget>,
     Vec<gwt_core::test_support::ScopedEnvOverride>,
 );
 

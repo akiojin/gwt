@@ -19,7 +19,8 @@ name: Prepare Release
 # never decides the version. `bump=auto` caps at minor; the markers are
 # logged below and listed in the Release PR body so the information is not
 # lost. A major release happens only when the person triggering this
-# workflow chooses `bump=major` explicitly.
+# workflow chooses `bump=major` explicitly, or when the owner decided the
+# version in `.github/next-release-version`.
 
 on:
   workflow_dispatch:
@@ -29,8 +30,9 @@ on:
         # return major, so it is safe by construction, and it keeps the
         # commit-derived patch/minor distinction that a fixed `minor`
         # default would lose (fix-only ranges become patch releases).
-        # `major` is reachable only by choosing it here.
-        description: "Version bump level (auto never returns major; choose major explicitly)"
+        # `major` is reachable only by choosing it here, or by a version that
+        # the owner decided in `.github/next-release-version`.
+        description: "Version bump level (auto takes the version in .github/next-release-version when there is one, and is never major by itself)"
         type: choice
         options:
           - auto

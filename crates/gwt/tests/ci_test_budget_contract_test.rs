@@ -381,7 +381,7 @@ const LIBRARY_FILTERS: &str =
     "home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: \
     launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: \
     pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: \
-    persistence:: account_homes:: account_switch:: project_runtime:: \
+    persistence:: notices:: account_homes:: account_switch:: project_runtime:: \
     project_work_events:: execution_environments:: environment_choice:: index_worker:: \
     pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: \
     cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: \
@@ -808,14 +808,19 @@ fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
     let steps = workflow["jobs"][LIVE_JOB]["steps"].as_sequence().unwrap();
     let position = |name: &str| steps.iter().position(|step| step["name"] == name);
     let walk = position("Walk a task from the request to the report").unwrap();
-    assert!(position("Build checkout binaries for the live Issues regression").unwrap() < walk);
+    for build in [
+        "Build checkout binaries for the live Issues regression",
+        "Build the phone that a walk connects to gwt",
+    ] {
+        assert!(position(build).unwrap() < walk, "{build}");
+    }
     let step = &steps[walk];
     assert!(step["if"].is_null() && step["continue-on-error"].is_null());
     assert_eq!(step["timeout-minutes"].as_u64(), Some(12));
     let file = "crates/gwt/tests/rehearsal/flows.test.mjs";
     assert_eq!(step["run"], format!("node --test {file}"));
     let flows = read(file);
-    assert_eq!(flows.matches("  test(\"").count(), 10);
+    assert_eq!(flows.matches("  test(\"").count(), 15);
     assert!(!flows.contains(".skip") && !flows.contains(".only"));
 }
 

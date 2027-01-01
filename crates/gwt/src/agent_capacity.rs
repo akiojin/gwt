@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::session_inventory::{MachineSessionInventory, MachineSessionRole};
@@ -25,6 +25,29 @@ const SCAN_TIME_PER_REFRESH: Duration = Duration::from_millis(20);
 /// projects', so those walks take this part of a refresh (Issue #8121).
 const QUIET_SCAN_PART: u32 = 4;
 pub const CAPACITY_TICK_INTERVAL: Duration = Duration::from_secs(5);
+/// Whether the person changed how much runs at once since the last look.
+static CHANGED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Look again now, so that every open screen shows the new number at once.
+pub(crate) fn look_now() {
+    let (changed, told) = &CHANGED;
+    *changed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    told.notify_all();
+}
+
+/// Wait until it is time to look again.
+pub fn wait_for_next_look() {
+    let (changed, told) = &CHANGED;
+    let changed = changed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut changed, _) = told
+        .wait_timeout_while(changed, CAPACITY_TICK_INTERVAL, |changed| !*changed)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *changed = false;
+}
 const MACHINE_REFRESH_SECS: u64 = 10;
 const MAX_REASON_CHARS: usize = 512;
 
@@ -1344,7 +1367,8 @@ impl RuntimeProbe {
             .processes()
             .values()
             .filter(|process| {
-                is_gui_process(process.exe().unwrap_or_else(|| Path::new(process.name())))
+                is_whole_process(process)
+                    && is_gui_process(process.exe().unwrap_or_else(|| Path::new(process.name())))
             })
             .map(sysinfo::Process::pid)
             .collect::<Vec<_>>();
@@ -1444,6 +1468,13 @@ impl RuntimeProbe {
             ..MachineCapacitySnapshot::default()
         })
     }
+}
+
+/// Linux lists each thread like a process with the program of its own. A gwt
+/// starts and ends threads all the time: counted as more of them, each new one
+/// started the CPU baseline over, and no agent was admitted for minutes.
+fn is_whole_process(process: &sysinfo::Process) -> bool {
+    process.thread_kind().is_none()
 }
 
 fn is_gui_process(path: &Path) -> bool {
@@ -2306,6 +2337,40 @@ mod tests {
         for name in ["gwtd", "gwt-helper", "codex", "cargo"] {
             assert!(!is_gui_process(Path::new(name)));
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_threads_of_a_gwt_are_not_more_of_them() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || ended.recv());
+        let mut probe = RuntimeProbe::default();
+        probe
+            .sample_machine(&MachineCapacitySnapshot::default(), epoch_seconds())
+            .unwrap();
+        drop(end);
+        let _ = thread.join();
+        let own = sysinfo::Pid::from_u32(std::process::id());
+        let system = probe.system.as_ref().unwrap();
+        let program = system.process(own).unwrap().exe().unwrap();
+        let listed = system
+            .processes()
+            .values()
+            .filter(|row| row.exe() == Some(program))
+            .filter(|row| row.pid() == own || row.parent() == Some(own))
+            .collect::<Vec<_>>();
+        assert!(listed.len() > 1, "the census lists the threads too");
+        let whole = listed
+            .iter()
+            .filter(|row| is_whole_process(row))
+            .map(|row| row.pid())
+            .collect::<Vec<_>>();
+        assert_eq!(whole, [own]);
     }
 
     /// Issue #8121: between samples only the processes that started, were

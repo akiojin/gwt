@@ -1,6 +1,7 @@
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { NOTIFICATION_CATEGORIES, CATEGORY_LABEL, countNotices } from "./notification-center.js";
 import { createNoticeList, shownNotice } from "./notice-list.js";
+import { isPastNotice } from "./recent.js";
 
 // The Notifications screen of Home: the notices of every open project and of
 // this machine (notification-toast-center FR-037).
@@ -20,18 +21,18 @@ export function createAllNotices({ document, send, projectName, open, openSettin
   const element = createDetachedIslandContainer(document);
   const list = createNoticeList({ send });
   let filter = "all";
+  // Whether what is more than three days old is in sight (FR-048).
+  let earlier = false;
   let shown = false;
   let island = null;
-
-  const ids = () => list.read().rows.map(row => row.id);
 
   function draw() {
     if (!shown) return;
     const { rows, dropped } = list.read();
-    const { unreadCount, categoryCounts } = countNotices(rows);
+    const { unreadCount, categoryCounts } = countNotices(rows, now());
     const view = {
       rows: rows.map(row => shownNotice(row, row.project_key === null ? null : projectName(row.project_key))),
-      dropped, filter, now: now(), unread: unreadCount, lead: LEAD, openSettings,
+      dropped, filter, earlier, now: now(), unread: unreadCount, lead: LEAD, openSettings,
       categories: NOTIFICATION_CATEGORIES, categoryLabels: CATEGORY_LABEL, categoryCounts,
       ...actions,
     };
@@ -47,17 +48,22 @@ export function createAllNotices({ document, send, projectName, open, openSettin
       list.markRead([id]);
       if (row) open(row);
     },
-    markAllRead: () => list.markRead(ids()),
+    markAllRead: () => list.markRead(list.read().rows.filter(row => !isPastNotice(row, now())).map(row => row.id)),
     dismiss: id => list.dismiss([id]),
-    clear: () => list.dismiss(list.read().rows.filter(row => filter === "all" || row.category === filter).map(row => row.id)),
+    // What is folded stays.
+    clear: () => list.dismiss(list.read().rows
+      .filter(row => (filter === "all" || row.category === filter) && (earlier || !isPastNotice(row, now()))).map(row => row.id)),
     setFilter(next) { filter = next; draw(); },
+    setEarlier(next) { earlier = next; draw(); },
   };
 
-  list.subscribe(rows => {
-    const { unreadCount, unreadDecisions, unreadHasError } = countNotices(rows);
+  // A notice can grow old between two changes, so the bell counts with the screen.
+  function tell() {
+    const { unreadCount, unreadDecisions, unreadHasError } = countNotices(list.read().rows, now());
     onCount({ count: unreadCount, decisions: unreadDecisions, hasError: unreadHasError });
     draw();
-  });
+  }
+  list.subscribe(tell);
 
   return {
     element, list, activate: actions.activate,
@@ -65,7 +71,8 @@ export function createAllNotices({ document, send, projectName, open, openSettin
     // The screen is drawn only while it shows.
     setShown(next) {
       shown = next;
-      draw();
+      if (next && list.read().loaded) tell();
+      else draw();
     },
     // The names of the projects arrive on their own.
     refresh: draw,

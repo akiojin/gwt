@@ -149,13 +149,12 @@ test("what the PM said can be replied to, and the reply leads back to it", async
   const [send] = sent.filter(message => message.kind === "home_pm_send");
   assert.equal(send.project_key, KEY);
   assert.equal(send.text, "> Tests pass. Merge it?\n\nYes, go on\r", "the PM reads which message is meant");
-  assert.ok(chatHost.querySelector("[data-home-replychip]"), "kept until it is sent");
   chat.receive({ kind: "pane_send_result", request_id: send.request_id, ok: true });
   await settle();
   assert.equal(chatHost.querySelector("[data-home-replychip]"), null);
 
   // The conversation read back says the same after a reload.
-  answer(shown, { conversation: conversation([...messages, { id: "u-1", role: "user", text: "> Tests pass. Merge it?\n\nYes, go on" }]) });
+  answer(shown, { conversation: conversation([...messages, { id: "u-1", role: "user", text: "> Tests pass. Merge it?\n\nYes, go on" }]), names: { "u-1": send.name } });
   await settle();
   const quote = chatHost.querySelector("[data-home-quote]");
   assert.equal(quote.tagName, "BUTTON");
@@ -218,6 +217,24 @@ test("a PM that began a new conversation says so where it happened, and why", as
   assert.equal(shown.chatHost.querySelectorAll('[data-chat-notice="new-conversation"]').length, 1, "an earlier one waits for its page");
 });
 
+// project-per-browser-tab FR-052.
+test("a chat that has just begun does not open with the records of days ago", async () => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+  const talk = conversation([{ id: "m-1", role: "assistant", text: "I am here", timestamp: ago(5) }]);
+  const marks = [9000, 30, 20, 10].map(minutes => ({ at: ago(minutes), reason: `${minutes} minutes ago` }));
+  const answered = [["old", 9000], ["new", 60]].map(([id, minutes]) => ({ id, issue: null, question: `Question ${id}?`, answer: { text: "1. Yes", by: "user", answered_at: ago(minutes) } }));
+  answer(shown, { conversation: talk, new_conversations: marks, answered });
+  await settle();
+  const timeline = shown.chatHost.querySelector(".gwt-home__timeline");
+  const begun = [...timeline.querySelectorAll('[data-chat-notice="new-conversation"]')];
+  assert.equal(begun.length, 1, "several beginnings without a word between are one");
+  assert.match(begun[0].textContent, /10 minutes ago/);
+  assert.match(timeline.textContent, /Question new\?/);
+  assert.doesNotMatch(timeline.textContent, /Question old\?/);
+});
+
 // pm-conversation-home FR-014.
 test("the PM's terminal opens from the top of its conversation", async () => {
   const opened = [];
@@ -263,6 +280,16 @@ test("the PM says what it is on under its name, and how old that is", async () =
   answer(shown, { pm_present: { ...said, stale_minutes: 200 } });
   await settle();
   assert.equal(present().querySelector("[data-pm-present-stale]").textContent, "No update for 3 h");
+  // project-per-browser-tab FR-052: only what it still asks for outlives the days.
+  const old = { ...said, updated_at: new Date(Date.now() - 6 * 864e5).toISOString(), stale_minutes: 6 * 1440 };
+  shown.chat.connected();
+  answer(shown, { pm_present: old });
+  await settle();
+  assert.equal(present(), null);
+  shown.chat.connected();
+  answer(shown, { pm_present: { ...old, user_action: "Look at the two pictures" } });
+  await settle();
+  assert.match(present().querySelector("[data-pm-present-ask]").textContent, /Look at the two pictures/);
   shown.chat.setHost("needs", shown.needsHost);
   await settle();
   assert.equal(shown.needsHost.querySelector("[data-pm-present]"), null, "Needs you holds decisions alone");

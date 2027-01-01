@@ -1551,12 +1551,21 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
         .write_snapshot(&super::sample_issue_snapshot(44, "New", &[], "", ""))
         .unwrap();
     assert!(woken(&monitor, "23:01"));
+    let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
+    let is_one_round = || {
+        let state = gwt::pm_registry::load_pm_loop_state(&loop_path);
+        state.expect("loop state").is_one_round
+    };
+    assert!(!is_one_round());
 
     gwt::overall_pm::set_enabled(false).unwrap();
     assert!(
         woken(&monitor, "23:05"),
-        "off, every interval wakes it again"
+        "off, it looks on its own after a while"
     );
+    assert!(is_one_round());
+    assert!(!woken(&monitor, "23:06"), "and less often after each look");
+    assert!(woken(&monitor, "23:07"));
 
     // A project whose daemon scans: the saved state holds no Issues, so what
     // the daemon published last counts.
@@ -1565,11 +1574,16 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     assert!(saved.inbox.is_empty());
     let standing = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let criteria = std::cell::RefCell::new(None);
+    let old = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let reason = |state, gone: [u64; 1]| {
         let mut rows = vec![pm_wake_inbox_item(42, state)];
         rows[0].criteria_change = criteria.borrow().clone();
         let now = "2026-12-27T00:00:00Z";
-        let tick = gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &gone.into(), now, || {
+        let premises = gwt::decision_premises::Premises {
+            gone_issues: gone.into(),
+            old: old.borrow().clone(),
+        };
+        let tick = gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &premises, now, || {
             standing.borrow().clone()
         });
         let reason = tick.reason(&repo, now);
@@ -1597,6 +1611,10 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     }
     assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [7]), round);
     assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), round);
+    // Questions that got old are told together, once (decision-queue FR-036).
+    *old.borrow_mut() = ["one:1".to_string(), "two:1".to_string()].into();
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), round);
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), None);
 }
 
 /// SPEC #4320 AC-3/AC-7: an unresolved Concern is standing supervision work
@@ -1989,6 +2007,8 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         "{} bytes",
         periodic.prompt.len()
     );
+    let again = gwt::pm_registry::PM_AGAIN_WAKE_INSTRUCTION;
+    assert!(super::super::pm::supervision_prompt(again).len() < 1024);
 
     // Issue #3632 FR-4/AC-5: the cycle a silent PM just ran is still visible
     // outside the conversation, so "quiet" stays distinguishable from "dead"
@@ -2181,6 +2201,8 @@ fn daemon_status_runs_the_pm_wake_check_with_the_inbox_already_held() {
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     let inbox = vec![pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
     runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
+    // The overall PM is off here, and the check still sees what is held.
+    assert_eq!(runtime.inbox_for_pm_tick(&repo), Some(inbox.clone()));
     let context = runtime.test_context();
     let checked = |runtime: &AppRuntime| {
         runtime
@@ -2608,11 +2630,25 @@ fn a_question_whose_issue_closed_wakes_the_pm_once() {
     runtime
         .project_state_mut(&context)
         .expect("project state")
-        .gone_question_issues = [45].into();
+        .question_premises
+        .gone_issues = [45].into();
     let wake = runtime
         .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:01:00Z")
         .expect("the closed Issue is news");
     assert!(wake.prompt.contains("question_gone:45"), "{}", wake.prompt);
+    runtime
+        .project_state_mut(&context)
+        .expect("project state")
+        .question_premises
+        .old = ["asked-in-november:1".to_string()].into();
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:30:00Z")
+        .expect("a question that got old is news");
+    assert!(
+        wake.prompt.contains("question_old:asked-in-november"),
+        "{}",
+        wake.prompt
+    );
     assert!(
         runtime
             .pm_wake_decision_at(&repo, &inbox, "2026-08-10T02:00:00Z")
@@ -2711,7 +2747,8 @@ fn the_scheduled_read_finds_questions_whose_issue_closed() {
         runtime
             .project_state(&context)
             .expect("project state")
-            .gone_question_issues,
+            .question_premises
+            .gone_issues,
         [45].into()
     );
 }

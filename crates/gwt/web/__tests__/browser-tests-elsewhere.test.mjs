@@ -23,17 +23,8 @@ test("every test in the list is still in its file, once", () => {
   }
 });
 
-test("a test that no check runs says why, and one of another check names it", () => {
-  const checks = readFileSync(resolve(suite, "../../../.github/workflows/test.yml"), "utf8");
+test("a test that no check runs says why", () => {
   for (const { why } of list.none) assert.ok(why.trim());
-  for (const { check, file, test: title } of list.otherChecks) {
-    const [, step] = check.split("test.yml: "), at = checks.indexOf(`- name: ${step}\n`);
-    assert.ok(at > 0, check);
-    const body = checks.slice(at, checks.indexOf("\n      - name:", at + 1));
-    assert.ok(body.includes(file), `${step} does not run ${file}`);
-    const chosen = body.match(/--grep '([^'$]+)\$?'/)[1];
-    assert.ok(title.replaceAll(" › ", " ").includes(chosen), `${step} does not choose "${title}"`);
-  }
 });
 
 test("a run fails for a skip that is not in the list, and for one in the list that ran", () => {

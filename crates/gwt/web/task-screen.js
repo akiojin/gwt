@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createTaskConversation } from "./task-conversation.js";
+import { createSite, recordOf, siteOf } from "./site-work.js";
 import { createTaskAnswers, waitsForChecks } from "./task-answers.js";
 import { uploadAttachmentFile } from "./attachment-upload.js";
 import { OUT_OF_QUEUE, decidedOf, notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
@@ -22,6 +23,8 @@ function stateOf(task) {
     if (task.asked === "paused") return inWords("stopped", "stopped");
     if (task.asked === "error" && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("error", "error");
   }
+  // Nothing goes on with it any more, whatever it once ended with.
+  if (failure && !working.length && task.asked === "stopped") return { state: "stopped", stateLabel: "Stopped" };
   // gwt gave it up. Until a question is there, the Project Manager looks at it.
   if (failure?.held && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("stopped", "stopped");
   if (working.length) return sessions.length > 1 ? inWords("running", "active") : null;
@@ -225,9 +228,18 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   // Putting a stopped task back can be refused as well.
   const withRefusal = (stop, number) => stop?.state === "stopped" && queueing.number === number && queueing.error ? { ...stop, error: queueing.error } : stop;
   const taskFor = (number, { title, loneWindow } = {}) => taskOf(number, { ...read(), title, loneWindow });
+  const follows = createSite();
+  // The lights are on in what was finished today, or a moment ago.
+  const wasToday = at => !at || new Date(at).toDateString() === new Date().toDateString();
+  function siteNow(task) {
+    const { status, statusObserved = true, showsSite = true } = read(), state = (stateOf(task) ?? task.sessions[0])?.state;
+    return showsSite && follows.follow(siteOf(task, { state, record: recordOf(status ?? undefined, rowOf(task.number), task.number),
+      issue: { labels: rowOf(task.number)?.issue?.labels ?? [] }, town: read().town ?? null, lit: wasToday(read().finishedTaskOf?.(task.number)?.landed_at) }), statusObserved);
+  }
   const draw = () => {
     const { number, loneWindow, title, shown } = place.read();
-    if (!shown || (number ?? loneWindow) === null) return;
+    // What happens while nobody looks is not told afterwards.
+    if (!shown || (number ?? loneWindow) === null) { follows.follow(null); return; }
     const found = withTokens(taskFor(number, { title, loneWindow }), number !== null && used.number === number ? used : null);
     // What an agent without an issue said stays when its window is closed.
     if (loneWindow && !found.sessions.length && !found.failure) return;
@@ -239,7 +251,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       answers: notes.answers.filter(({ id }) => id !== notes.said?.id), sessions: found.sessions.map(session => ({ ...session, paused: pausedOf(session, notes.paused) })), question: notes.question, answered: notes.said } : {}),
       // The question stands in the conversation itself; answering it is what helps.
       ...(found.failure?.held && notes.number === number && notes.question ? { failure: null } : {}), ...(number ? { stop: withRefusal(stopFor(found), number) } : {}) };
-    talk.show({ ...task, status: stateOf(task) });
+    talk.show({ ...task, status: stateOf(task), site: siteNow(task) });
     const session = task.sessions.find(({ windowId }) => windowId && windowId === wanted);
     wanted = null;
     if (session) talk.actions.select(session.id, onTerminal ? "terminal" : "conversation");

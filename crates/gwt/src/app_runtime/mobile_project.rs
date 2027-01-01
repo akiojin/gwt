@@ -1,7 +1,7 @@
 //! The project of a connected phone: its talk, questions and tasks, and what
 //! the person asks from there (Issue #6476, FR-034).
 use super::{
-    home_conversation::home_send_refusal,
+    home_conversation::{home_send_done, home_send_refusal},
     pm_chat::{decide, DecisionRequest},
     AppRuntime, OutboundEvent, UserEvent,
 };
@@ -23,7 +23,7 @@ fn answer_from_screen(
     root: std::path::PathBuf,
     (client_id, id, request_id): (String, String, u64),
     decision: String,
-    text: Option<String>,
+    (text, sure): (Option<String>, bool),
     still_allowed: impl Fn() -> bool,
 ) {
     let waiting = gwt::pm_current::load_decisions(&root);
@@ -32,7 +32,7 @@ fn answer_from_screen(
         Some(_) => (text, "answer"),
         None => (None, "defer"),
     };
-    let request = match answer_to(&decision, asked, items.unwrap_or_default()) {
+    let request = match answer_to(&decision, asked, sure, items.unwrap_or_default()) {
         Ok(MobileDeed::Answer { text, .. }) => DecisionRequest::Answer(text),
         Ok(_) => DecisionRequest::Defer,
         Err(refusal) => {
@@ -45,6 +45,10 @@ fn answer_from_screen(
                     action: action.to_owned(),
                     ok: false,
                     error: Some(refusal.to_string()),
+                    sure: match refusal {
+                        MobileRefusal::NotSure(why) => Some(why.to_owned()),
+                        _ => None,
+                    },
                     decisions: waiting,
                 },
             )]));
@@ -244,18 +248,19 @@ impl AppRuntime {
         // A page of the computer opens its project when it connects. A phone
         // opens none, and a closed one stays closed.
         let root = self.mobile_project_root(project)?;
-        let (id, request_id, decision, text) = match event {
+        let (id, request_id, decision, answer) = match event {
             FrontendEvent::AnswerDecision {
                 id,
                 request_id,
                 decision_id,
                 answer,
-            } => (id, request_id, decision_id, Some(answer)),
+                sure,
+            } => (id, request_id, decision_id, (Some(answer), sure)),
             FrontendEvent::DeferDecision {
                 id,
                 request_id,
                 decision_id,
-            } => (id, request_id, decision_id, None),
+            } => (id, request_id, decision_id, (None, false)),
             event => {
                 return Some(UserEvent::Frontend {
                     client_id,
@@ -274,7 +279,7 @@ impl AppRuntime {
                 root,
                 (client_id, id, request_id),
                 decision,
-                text,
+                answer,
                 still_allowed,
             );
         });
@@ -296,20 +301,40 @@ impl AppRuntime {
         }
         if matches!(ask, MobileAsk::Tell { .. }) {
             return match ask.admit(&[]) {
-                Ok(MobileDeed::Tell(text)) => self.home_pm_send_events(
+                Ok(MobileDeed::Tell { text, files, name }) => self.home_pm_send_events(
                     client_id,
                     project.as_str(),
                     &format!("{text}\r"),
                     id,
-                    Vec::new(),
-                    Some(FromPhone {
-                        device_id: phone,
-                        still_allowed: Box::new(still_allowed),
-                    }),
+                    // Only files that came whole, by the name they got then.
+                    (files.into_iter())
+                        .map(|file| gwt::FileAttachment::Uploaded {
+                            upload_id: file.upload_id,
+                            filename: file.filename,
+                            mime_type: None,
+                            size: file.size,
+                        })
+                        .collect(),
+                    (
+                        name,
+                        Some(FromPhone {
+                            device_id: phone,
+                            still_allowed: Box::new(still_allowed),
+                        }),
+                    ),
                 ),
                 Ok(_) => Vec::new(),
                 Err(refusal) => home_send_refusal(&client_id, id, &refusal.to_string()),
             };
+        }
+        if let MobileAsk::Forget { name } = &ask {
+            if let Some(words) = self.pm_words_for_key(project.as_str()) {
+                words
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .forget(name);
+            }
+            return vec![home_send_done(&client_id, id)];
         }
         let Some(root) = self.mobile_project_root(project) else {
             return home_send_refusal(&client_id, id, "This project is not open on your computer.");
@@ -323,7 +348,7 @@ impl AppRuntime {
                     (question, DecisionRequest::Answer(text))
                 }
                 Ok(MobileDeed::Later { question }) => (question, DecisionRequest::Defer),
-                Ok(MobileDeed::Tell(_)) => return,
+                Ok(MobileDeed::Tell { .. } | MobileDeed::Forget { .. }) => return,
                 Err(refusal) => {
                     let reason = match (refusal, waiting) {
                         (MobileRefusal::Gone, None) => {

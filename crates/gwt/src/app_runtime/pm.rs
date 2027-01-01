@@ -115,6 +115,17 @@ pub(crate) struct PmFallbackRestarts {
     /// is released before the start, which can fail, so it is kept until one is
     /// registered: that one reads the handover, whichever start it was.
     left_behind: Option<String>,
+    /// The next start is one that waited for the person's answer to a notice.
+    after_an_answer: bool,
+}
+
+/// The PMs that wait for the person's answer to Claude Code's notice
+/// (agent-management FR-261).
+#[derive(Default)]
+pub(crate) struct PmsWithoutAnAnswer {
+    pub(super) tabs: std::collections::BTreeSet<String>,
+    /// What the open screens ask.
+    pub(super) asked: Option<gwt::bypass_notice::BypassQuestion>,
 }
 
 impl PmFallbackRestarts {
@@ -693,6 +704,9 @@ impl AppRuntime {
             return Vec::new();
         }
         let project_root = tab.project_root.clone();
+        if let Some(state) = self.project_state_for_root_mut(&project_root) {
+            state.pm_start_waits_until = None;
+        }
         if !matches!(
             trigger,
             PmEnsureTrigger::Restart(_)
@@ -867,9 +881,20 @@ impl AppRuntime {
         }
         let registered_session =
             registered_session.filter(|session| session.worktree_path.exists());
+        // A Restart goes by the same order, and its launch chooses the account.
+        if matches!(
+            trigger,
+            PmEnsureTrigger::Automatic | PmEnsureTrigger::Explicit
+        ) {
+            if let Some(events) = self.start_pm_where_there_is_room(tab_id, &project_root, &prefs) {
+                return events;
+            }
+        }
         if let Some(state) = self.project_state_for_root_mut(&project_root) {
             state.pm_fallback_restarts.deferred_source = None;
+            state.pm_fallback_restarts.after_an_answer = false;
         }
+        self.pms_without_an_answer.tabs.remove(tab_id);
         Self::clear_pm_start_block(&project_root);
         let mut events = Vec::new();
         if let PmEnsureTrigger::RestartFallback(reason) = &trigger {
@@ -912,6 +937,131 @@ impl AppRuntime {
             events.extend(self.spawn_pm_agent(tab_id, &project_root, restart_source, left_behind));
         }
         events
+    }
+
+    /// launch-resolver FR-039: do not start this PM on an account that is known
+    /// to be at its limit. Its conversation goes on where there is room, and
+    /// while there is none, the PM is not started. `None` where nothing speaks
+    /// against the start.
+    fn start_pm_where_there_is_room(
+        &mut self,
+        tab_id: &str,
+        project_root: &Path,
+        prefs: &pm_registry::PmPrefs,
+    ) -> Option<Vec<OutboundEvent>> {
+        use pm_registry::ProjectManagerStart;
+        match self.pm_start_now(project_root, prefs) {
+            ProjectManagerStart::Now => None,
+            ProjectManagerStart::Elsewhere => {
+                // The window it had before gwt closed goes with the move.
+                let left = self.pm_window_left_open(tab_id, prefs);
+                if let (Some(window), Some(state)) =
+                    (&left, self.project_state_for_root_mut(project_root))
+                {
+                    state.failed_pm_windows.insert(window.clone());
+                }
+                let moved = self.move_pm_off_its_limit(project_root);
+                if let (None, Some(window), Some(state)) =
+                    (&moved, &left, self.project_state_for_root_mut(project_root))
+                {
+                    state.failed_pm_windows.remove(window);
+                }
+                moved
+            }
+            // Nobody comes back to a PM that gwt does not start by itself.
+            ProjectManagerStart::WaitsUntil(_) if !prefs.settings.auto_start => None,
+            ProjectManagerStart::WaitsUntil(until) => {
+                let state = self.project_state_for_root_mut(project_root)?;
+                state.pm_start_waits_until = Some(until);
+                // What the startup holds back for the PM does not wait for this.
+                if let Some(deadline) = state.startup_pm_wait_until.as_mut() {
+                    *deadline = Instant::now();
+                }
+                tracing::info!(
+                    project_root = %project_root.display(),
+                    until = %until.to_rfc3339(),
+                    "every account the Project Manager can use is at its usage limit; it starts when one is back"
+                );
+                if !self
+                    .pending_pm_launch_retry_tabs
+                    .iter()
+                    .any(|tab| tab == tab_id)
+                {
+                    self.pending_pm_launch_retry_tabs.push(tab_id.to_owned());
+                }
+                self.queue_gui_slice_continue();
+                Some(Vec::new())
+            }
+        }
+    }
+
+    fn pm_window_left_open(&self, tab_id: &str, prefs: &pm_registry::PmPrefs) -> Option<String> {
+        let session = &prefs.registration.as_ref()?.session_id;
+        self.project_window_of_session(self.project_key_for_tab(tab_id)?, session)
+    }
+
+    /// launch-resolver FR-039: a restore goes on with a Session just where it
+    /// was. Where that is known to be used up, the start of the Project Manager
+    /// comes instead, which looks for room first.
+    pub(super) fn pm_restore_is_left_to_its_start(
+        &mut self,
+        tab_id: &str,
+        session: &gwt_agent::Session,
+    ) -> bool {
+        let Some(root) = self.tab(tab_id).map(|tab| tab.project_root.clone()) else {
+            return false;
+        };
+        let prefs = pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root));
+        let is_its_own = |prefs: &pm_registry::PmPrefs| {
+            prefs.settings.auto_start
+                && prefs
+                    .registration
+                    .as_ref()
+                    .is_some_and(|registration| registration.session_id == session.id)
+        };
+        let Some(prefs) = prefs.ok().filter(is_its_own) else {
+            return false;
+        };
+        if self.pm_start_now(&root, &prefs) == pm_registry::ProjectManagerStart::Now {
+            return false;
+        }
+        if !self.pending_startup_pm_tabs.iter().any(|tab| tab == tab_id) {
+            self.pending_startup_pm_tabs.push(tab_id.to_owned());
+            self.queue_gui_slice_continue();
+        }
+        true
+    }
+
+    fn pm_start_now(
+        &self,
+        project_root: &Path,
+        prefs: &pm_registry::PmPrefs,
+    ) -> pm_registry::ProjectManagerStart {
+        let conversation = prefs.registration.as_ref().and_then(|registration| {
+            Self::pm_runs_on(&self.sessions_dir, &registration.session_id)
+        });
+        pm_registry::project_manager_start(
+            project_root,
+            &prefs.settings.launch_profile_or_default().agent_id,
+            conversation.as_ref(),
+        )
+    }
+
+    /// Until when a PM that does not run was not started, because every
+    /// account is at its limit.
+    pub(super) fn pm_start_waits(&self, project_root: &Path) -> Option<gwt::pm_limit::PmLimit> {
+        let state = self.project_state_for_root(project_root)?;
+        let is_live = || {
+            self.pm_session_for_root(project_root)
+                .and_then(|session| self.live_pm_window_id(session))
+                .is_some()
+        };
+        let returns_at = state
+            .pm_start_waits_until
+            .filter(|_| !self.starts_a_pm(state) && !is_live());
+        returns_at.map(|at| gwt::pm_limit::PmLimit {
+            returns_at: Some(at),
+        })
     }
 
     /// #4486 AC-7: persist why the PM did not start, for the refusals a
@@ -963,10 +1113,90 @@ impl AppRuntime {
         }
         if let Some(tool) = Self::missing_tool(detail) {
             self.hold_pm_until_its_tool_is_installed(context, window_id, tool);
+        } else if gwt::bypass_notice::waits_for_the_answer(detail) {
+            if let Some(state) = self.project_state_mut(context) {
+                state.pending_pm_launches.remove(window_id);
+            }
+            Self::record_pm_start_block(
+                &context.project_root,
+                pm_registry::PmStartBlockKind::LaunchFailed,
+                Self::user_facing_launch_error_detail(detail),
+            );
+            // The conversation goes on after the answer.
+            if let Some(state) = self.project_state_mut(context) {
+                let restarts = &mut state.pm_fallback_restarts;
+                let source = restarts.left_behind.clone();
+                restarts.deferred_source = restarts.deferred_source.take().or(source);
+            }
+            self.hold_pm_until_the_notice_is_answered(&context.tab_id);
         } else {
             self.report_pm_launch_failure(context, window_id, detail);
         }
         true
+    }
+
+    /// Whether `detail` names a step of the person that comes before this
+    /// start. It says nothing against the conversation, which goes on after it.
+    pub(super) fn a_step_comes_first(detail: &str) -> bool {
+        Self::missing_tool(detail).is_some() || gwt::bypass_notice::waits_for_the_answer(detail)
+    }
+
+    /// agent-management FR-261: the PM starts once the person has answered, also
+    /// where it was asked for by hand and nothing starts it by itself.
+    fn hold_pm_until_the_notice_is_answered(&mut self, tab_id: &str) {
+        let Some(root) = self.tab(tab_id).map(|tab| tab.project_root.clone()) else {
+            return;
+        };
+        tracing::info!(
+            project_root = %root.display(),
+            "the Project Manager waits for the answer to Claude Code's notice"
+        );
+        if let Some(state) = self.project_state_for_root_mut(&root) {
+            state.pm_fallback_restarts.after_an_answer = true;
+        }
+        self.pms_without_an_answer.tabs.insert(tab_id.to_string());
+        for event in self.bypass_question_events() {
+            self.proxy.send(UserEvent::Dispatch(vec![event]));
+        }
+    }
+
+    pub(crate) fn bypass_notice_answered(&mut self) -> Vec<OutboundEvent> {
+        self.start_pms_that_need_no_answer();
+        // Another window may still show it.
+        self.show_bypass_question(gwt::bypass_notice::question())
+    }
+
+    /// Start the PMs that have an account to start on again: the person
+    /// answered, here or in Claude Code itself, or changed the accounts. Where
+    /// something else is in the way now, the start says what.
+    pub(crate) fn start_pms_that_need_no_answer(&mut self) {
+        if self.pms_without_an_answer.tabs.is_empty() {
+            return;
+        }
+        let nothing_asked = gwt::bypass_notice::question().is_none();
+        let mut waiting = std::mem::take(&mut self.pms_without_an_answer.tabs);
+        let mut queued = false;
+        waiting.retain(|tab_id| {
+            let Some(root) = self.tab(tab_id).map(|tab| tab.project_root.clone()) else {
+                return false;
+            };
+            let prefs =
+                pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root));
+            let has_a_place = nothing_asked
+                || prefs.is_ok_and(|prefs| {
+                    let profile = prefs.settings.launch_profile_with_agent_defaults(&root);
+                    pm_registry::project_manager_has_a_place(&root, &profile.agent_id)
+                });
+            if has_a_place && !self.pending_startup_pm_tabs.contains(tab_id) {
+                self.pending_startup_pm_tabs.push(tab_id.clone());
+                queued = true;
+            }
+            !has_a_place
+        });
+        self.pms_without_an_answer.tabs = waiting;
+        if queued {
+            self.queue_gui_slice_continue();
+        }
     }
 
     /// clean-environment-bootstrap FR-003: a tool that is not there yet is a
@@ -1076,6 +1306,19 @@ impl AppRuntime {
         {
             return None;
         }
+        // Nor does a question about its account. Where another one is free, the
+        // PM goes on there.
+        if gwt::bypass_notice::waits_for_the_answer(detail) {
+            let prefs = pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
+            let another = pm_registry::load_pm_prefs(&prefs).is_ok_and(|prefs| {
+                let root = &context.project_root;
+                let profile = prefs.settings.launch_profile_with_agent_defaults(root);
+                pm_registry::project_manager_has_a_place(root, &profile.agent_id)
+            });
+            if !another {
+                return None;
+            }
+        }
         if refusal.is_some_and(|reason| {
             reason.code == "unregistered_pm"
                 && reason.source_session_id == feedback.source_session_id
@@ -1175,20 +1418,23 @@ impl AppRuntime {
 
     /// How a queued PM tab starts: the Restart that had to wait, once its wait is
     /// over, or an ordinary automatic start.
-    pub(super) fn queued_pm_ensure_trigger(&mut self, tab_id: &str) -> PmEnsureTrigger {
+    pub(crate) fn queued_pm_ensure_trigger(&mut self, tab_id: &str) -> PmEnsureTrigger {
         if self.pm_fallback_restart_is_waiting(tab_id) {
             return PmEnsureTrigger::Automatic;
         }
-        self.project_context(tab_id)
-            .and_then(|context| {
-                self.project_state_mut(&context)?
-                    .pm_fallback_restarts
-                    .deferred_source
-                    .take()
-            })
-            .map_or(PmEnsureTrigger::Automatic, |source| {
-                PmEnsureTrigger::Restart(Some(source))
-            })
+        let Some(context) = self.project_context(tab_id) else {
+            return PmEnsureTrigger::Automatic;
+        };
+        let Some(state) = self.project_state_mut(&context) else {
+            return PmEnsureTrigger::Automatic;
+        };
+        let restarts = &mut state.pm_fallback_restarts;
+        let answered = std::mem::take(&mut restarts.after_an_answer);
+        match restarts.deferred_source.take() {
+            Some(source) => PmEnsureTrigger::Restart(Some(source)),
+            None if answered => PmEnsureTrigger::Explicit,
+            None => PmEnsureTrigger::Automatic,
+        }
     }
 
     /// Issue #7664: queue the automatic PM ensure again for every tab whose
@@ -1197,6 +1443,7 @@ impl AppRuntime {
     /// tab or an already-live PM is dropped, and a PM launch still in flight
     /// keeps its tab for the next tick.
     pub(crate) fn retry_transient_pm_launch_failures(&mut self) {
+        self.start_pms_that_need_no_answer();
         let tabs = std::mem::take(&mut self.pending_pm_launch_retry_tabs);
         let mut queued = false;
         for tab_id in tabs {
@@ -1205,27 +1452,63 @@ impl AppRuntime {
             };
             if self.pm_fallback_restart_is_waiting(&tab_id)
                 || self.project_state_for_root(&root).is_some_and(|state| {
-                    state
-                        .pending_pm_launches
-                        .values()
-                        .any(|pending| pending == &root)
+                    self.starts_a_pm(state)
+                        || state
+                            .pending_pm_launches
+                            .values()
+                            .any(|pending| pending == &root)
                 })
             {
                 self.pending_pm_launch_retry_tabs.push(tab_id);
                 continue;
             }
-            let live = pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root))
-                .ok()
-                .and_then(|prefs| prefs.registration)
+            let prefs =
+                pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root)).ok();
+            let live = prefs
+                .as_ref()
+                .and_then(|prefs| prefs.registration.as_ref())
                 .is_some_and(|registration| {
                     self.live_pm_window_id(&registration.session_id).is_some()
                 });
-            if live || self.pending_startup_pm_tabs.contains(&tab_id) {
+            if live {
+                // It can have come back without this wait.
+                if let Some(state) = self.project_state_for_root_mut(&root) {
+                    state.pm_start_waits_until = None;
+                }
                 continue;
+            }
+            if self.pending_startup_pm_tabs.contains(&tab_id) {
+                continue;
+            }
+            // Its wait after a crash is not over.
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+            let waits = prefs
+                .as_ref()
+                .filter(|prefs| prefs.settings.auto_start)
+                .and_then(|prefs| prefs.registration.as_ref())
+                .is_some_and(|registration| !pm_registry::pm_respawn_allowed(registration, &now));
+            if waits {
+                self.pending_pm_launch_retry_tabs.push(tab_id);
+                continue;
+            }
+            // Another account can have room before the time that was named, and
+            // that time can move.
+            if self.pm_start_waits(&root).is_some() {
+                // Turned off since, it is not started any more.
+                let start = prefs
+                    .filter(|prefs| prefs.settings.auto_start)
+                    .map(|prefs| self.pm_start_now(&root, &prefs));
+                if let Some(pm_registry::ProjectManagerStart::WaitsUntil(until)) = start {
+                    if let Some(state) = self.project_state_for_root_mut(&root) {
+                        state.pm_start_waits_until = Some(until);
+                    }
+                    self.pending_pm_launch_retry_tabs.push(tab_id);
+                    continue;
+                }
             }
             tracing::info!(
                 project_root = %root.display(),
-                "PM ensure: retrying after a transient machine capacity refusal"
+                "PM ensure: retrying after a start that had to wait"
             );
             self.pending_startup_pm_tabs.push(tab_id);
             queued = true;
@@ -1941,12 +2224,7 @@ impl AppRuntime {
             return None;
         }
         let mut signals = pm_wake_signals(inbox);
-        signals.extend(
-            self.project_state(&context)?
-                .gone_question_issues
-                .iter()
-                .map(|issue| format!("question_gone:{issue}")),
-        );
+        signals.extend(self.project_state(&context)?.question_premises.signals());
         let Some(seen) = self.project_state(&context)?.pm_wake_seen.get(project_root) else {
             self.project_state_mut(&context)?
                 .pm_wake_seen
@@ -2536,6 +2814,7 @@ impl AppRuntime {
             &pm_registry::PmLoopState {
                 last_wake_at: Some(now.to_string()),
                 last_wake_id: wake_id.clone(),
+                is_one_round: reason == gwt::pm_quiet::Reason::Again,
                 ..pm_registry::PmLoopState::default()
             },
         ) {
@@ -3673,10 +3952,52 @@ impl AppRuntime {
         );
         self.project_pm_starting(context, &mut status);
         let mut events = vec![OutboundEvent::project(context.project_key.clone(), status)];
-        if outcome.respawn {
+        if outcome.conversation_is_gone {
+            events.extend(self.start_pm_after_a_lost_conversation(context, &outcome.session_id));
+        } else if outcome.respawn {
             events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, PmEnsureTrigger::Explicit));
+        } else if outcome.prefs.registration.is_some() {
+            // It waits after a crash, and nobody else brings it back.
+            self.retry_pm_later(&context.tab_id);
         }
         events
+    }
+
+    /// The tool does not have the conversation any more, so opening it again
+    /// would only end the same way. The next one starts a new conversation and
+    /// reads what gwt keeps of this one.
+    fn start_pm_after_a_lost_conversation(
+        &mut self,
+        context: &super::ProjectContext,
+        session: &str,
+    ) -> Vec<OutboundEvent> {
+        let window = self.project_window_of_session(&context.project_key, session);
+        let Some(state) = self.project_state_mut(context) else {
+            return Vec::new();
+        };
+        state.failed_pm_windows.extend(window);
+        let restarts = &mut state.pm_fallback_restarts;
+        restarts.left_behind = Some(session.to_owned());
+        let starts_now = restarts.admit(Instant::now());
+        tracing::warn!(
+            project_root = %context.project_root.display(),
+            session_id = session,
+            starts_now,
+            "the tool of the Project Manager does not have its conversation any more; starting a new one"
+        );
+        if starts_now {
+            let trigger = PmEnsureTrigger::RestartFallback(CONVERSATION_GONE.into());
+            return self.ensure_pm_agent_for_tab(&context.tab_id, trigger);
+        }
+        self.retry_pm_later(&context.tab_id);
+        Vec::new()
+    }
+
+    fn retry_pm_later(&mut self, tab_id: &str) {
+        let tabs = &mut self.pending_pm_launch_retry_tabs;
+        if !tabs.iter().any(|tab| tab == tab_id) {
+            tabs.push(tab_id.to_owned());
+        }
     }
 
     /// The next start takes the place of the ones that failed.
@@ -3981,6 +4302,14 @@ impl AppRuntime {
                         error.clone(),
                     );
                 }
+                if gwt::bypass_notice::waits_for_the_answer(&error) {
+                    // The conversation goes on after the answer.
+                    if let Some(state) = self.project_state_for_root_mut(project_root) {
+                        state.pm_fallback_restarts.deferred_source =
+                            restart_source.map(str::to_string);
+                    }
+                    self.hold_pm_until_the_notice_is_answered(tab_id);
+                }
                 return self.pm_worktree_preparation_failed_events(project_root, &error);
             }
         };
@@ -4207,7 +4536,11 @@ impl AppRuntime {
                 host_notice: false,
                 notification_transition: None,
                 notification_transition_id: None,
-                level: "error".to_string(),
+                level: if gwt::bypass_notice::waits_for_the_answer(error) {
+                    "info".to_string()
+                } else {
+                    "error".to_string()
+                },
                 message: if error.contains(gwt::execution_environments::WAITS_FOR_A_YES) {
                     format!("The Project Manager waits. {error}")
                 } else {
@@ -5818,7 +6151,7 @@ mod delivery_tests {
                 status: None,
                 error: None,
                 pm_tick: Default::default(),
-                gone_question_issues: Default::default(),
+                question_premises: Default::default(),
             },
         );
         assert!(events.is_empty());

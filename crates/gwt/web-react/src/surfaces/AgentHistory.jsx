@@ -129,7 +129,7 @@ function UnassignedIssue({ row, targets, snapshot, blockedReason, onAssign }) {
           <option value="">Choose member</option>
           {targets.map(member => <option key={member.member_id} value={member.member_id}>{member.name}</option>)}
         </select>
-        <button type="button" disabled={!!reason} aria-description={reason} title={reason}
+        <button type="button" className="plank" disabled={!!reason} aria-description={reason} title={reason}
           aria-label={`Assign issue #${row.issueNumber}`}
           onClick={() => onAssign(row.issueNumber, target, snapshot)}>Assign</button>
       </div>
@@ -428,7 +428,7 @@ function SelectedMember({ plans, activityUnavailable, member, number, current, c
       </section>
       {current && (
         <div className="roster-actions">
-          <button key={currentKey} type="button" className="roster-open" onClick={onOpen}>Open its session</button>
+          <button key={currentKey} type="button" className="plank roster-open" onClick={onOpen}>Open its session</button>
         </div>
       )}
     </>

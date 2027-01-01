@@ -46,8 +46,8 @@ function Now({ store, canChange, onChange }) {
         <p className="gwt-hub__at-once" data-at-once="">
           <span>Tasks at once</span>
           <span><b>{atOnce.running}</b> of {atOnce.limit}</span>
-          <span className="gwt-hub__places" aria-hidden="true">
-            {Array.from({ length: atOnce.limit }, (_, index) => <i key={index} data-on={index < atOnce.running ? "" : undefined} data-held={index >= atOnce.running && index < atOnce.taken ? "" : undefined} />)}
+          <span className="gwt-hub__places cells" aria-hidden="true">
+            {Array.from({ length: atOnce.limit }, (_, index) => <i key={index} data-on={index < atOnce.running ? "" : undefined} data-full={index < atOnce.running || undefined} data-held={index >= atOnce.running && index < atOnce.taken ? "" : undefined} />)}
           </span>
           {atOnce.taken > atOnce.running ? <span data-held-places="">{`${atOnce.taken - atOnce.running} more ${atOnce.taken - atOnce.running === 1 ? "place is" : "places are"} kept by agents that wait or review`}</span> : null}
           <span>{atOnce.free ? `${atOnce.free} more can start` : "No more can start now"}</span>
@@ -94,7 +94,7 @@ const useSideRow = (side, key) => useStoreSelector(side, useMemo(() => state => 
 function OpenRow({ project, side, actions }) {
   const { key, name, health, autonomy, facts } = project;
   const known = useSideRow(side, key);
-  const screen = (view, label) => <a className="text-button" href={`${project.href}?view=${view}`} aria-label={`${label} of ${name}`}>{label}</a>;
+  const screen = (view, label) => <a className="text-button plank" href={`${project.href}?view=${view}`} aria-label={`${label} of ${name}`}>{label}</a>;
   const wrong = [
     known?.trouble ? ["trouble", known.trouble] : null,
     known?.errors ? ["error", `${known.errors} ${known.errors === 1 ? "error" : "errors"}`] : null,
@@ -116,7 +116,7 @@ function OpenRow({ project, side, actions }) {
       </span>
       <span className="gwt-hub__screens">
         {screen("issues", "Tasks")}{screen("project-settings", "Settings")}
-        <button type="button" className="text-button" data-close-project={key} onClick={() => actions.close(key)}>Close Project</button>
+        <button type="button" className="text-button plank" data-close-project={key} onClick={() => actions.close(key)}>Close Project</button>
       </span>
     </div>
   );
@@ -125,14 +125,21 @@ function OpenRow({ project, side, actions }) {
 // The runtime finds the key of a closed project later; until then it is shown
 // and leads nowhere, because a link must never carry a path.
 function ClosedRow({ project, actions }) {
-  const { gone, opened } = project;
+  const { gone, opened, off } = project;
+  if (off) return <div className="gwt-hub__row" data-off-list={project.key}>
+    <div className="gwt-hub__main"><p className="gwt-hub__off">{project.name} is off this list. Its files and records stay. Opening it brings it back.</p></div>
+    <span className="gwt-hub__screens"><button type="button" className="text-button plank" data-put-back="" aria-label={`Undo: put ${project.name} back on this list`} onClick={() => actions.setListed(project.key, true)}>Undo</button></span>
+  </div>;
   return project.key ? <div className="gwt-hub__row" data-project-row={project.key}>
     <div className="gwt-hub__main">
       <ProjectLink project={project} />
       {gone || opened ? <p className="gwt-hub__facts">{gone ? <span className="gwt-hub__fact" data-fact="unknown">The project was moved, renamed or deleted</span> : null}
         {opened ? <span className="gwt-hub__fact" data-fact="at">{opened}</span> : null}</p> : null}
     </div>
-    {gone ? <span className="gwt-hub__screens"><button type="button" className="text-button" data-find-folder="" aria-label={`Open the folder of ${project.name} from where it is now`} onClick={actions.openFolder}>Open its folder…</button></span> : null}
+    <span className="gwt-hub__screens">
+      {gone ? <button type="button" className="text-button plank" data-find-folder="" aria-label={`Open the folder of ${project.name} from where it is now`} onClick={actions.openFolder}>Open its folder…</button> : null}
+      <button type="button" className="text-button plank" data-take-off-list="" aria-label={`Take ${project.name} off the list`} onClick={() => actions.setListed(project.key, false)}>Take off the list</button>
+    </span>
   </div>
     : <span className="gwt-hub__project is-pending" aria-disabled="true">{project.name}</span>;
 }
@@ -142,7 +149,7 @@ function OrphanRow({ project, actions }) {
     <div className="gwt-hub__orphan">
       <span className="gwt-hub__project">{project.name}</span>
       <span className="gwt-hub__orphan-detail">{project.detail}</span>
-      <button type="button" className="text-button" data-orphan-retry="" disabled={!project.token || project.retried} onClick={() => actions.retry(project.token)}>Retry shutdown</button>
+      <button type="button" className="text-button plank" data-orphan-retry="" disabled={!project.token || project.retried} onClick={() => actions.retry(project.token)}>Retry shutdown</button>
     </div>
   );
 }

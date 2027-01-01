@@ -219,12 +219,9 @@ test.describe("Themes", () => {
     await expect(section(page, "none").locator(".knowledge-row-title")).toHaveText(["Task of its own"]);
     // AC-2: the number the backend counted.
     await expect(tasks.locator('[data-count="done-today"]')).toHaveText("5");
-    // The ring is drawn: a quarter of the way round for one of four issues.
-    const ring = section(page, 7007).locator(".task-tally .progress-ring__fill");
-    await expect.poll(() => ring.evaluate(node => {
-      const { strokeDasharray, strokeDashoffset } = getComputedStyle(node);
-      return Math.round((1 - parseFloat(strokeDashoffset) / parseFloat(strokeDasharray)) * 100);
-    })).toBe(25);
+    // The gauge has a cell for each of the four issues, and one is filled.
+    await expect(section(page, 7007).locator(".task-tally .cells i")).toHaveCount(4);
+    await expect(section(page, 7007).locator(".task-tally .cells i[data-full]")).toHaveCount(1);
     await page.screenshot({ path: info.outputPath("themes-list.png"), fullPage: true });
 
     await section(page, 7007).getByRole("button", { name: "Open theme" }).click();

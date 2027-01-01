@@ -103,29 +103,34 @@ input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); b
 .camera video { width: 100%; max-height: 65dvh; aspect-ratio: 3 / 4; border-radius: var(--radius-lg); background: var(--color-canvas-dark); object-fit: cover; }
 
 .session-head { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-1) var(--space-3) var(--space-1) 0; }
-.session-head .back { flex: none; width: 48px; padding: 0; font-size: 28px; font-weight: 400; line-height: 1; }
+.session-head .back { display: flex; flex: none; gap: var(--space-1); align-items: center; padding: 0 var(--space-2) 0 var(--space-3); font-size: 15px; font-weight: 400; }
+.session-head .back i { font-size: 28px; font-style: normal; line-height: 1; }
 .session-title { flex: 1; min-width: 0; font-size: 15px; }
 .session-title, .session-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-title small { display: block; color: var(--color-text-muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
 .project:not([data-screen="terminal"]) .session-head select { display: none; }
 .session-head select { max-width: 50%; min-height: 44px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font-size: 16px; }
 /* xterm names its own box "terminal", so this one has another name. */
-.terminal-view { flex: 1; overflow: auto; min-height: 0; padding: var(--space-2); background: var(--color-canvas-dark); color: var(--color-terminal-text); }
+.terminal-view { flex: 1; overflow: auto; overscroll-behavior: contain; touch-action: pan-x pinch-zoom; min-height: 0; padding: var(--space-2); background: var(--color-canvas-dark); color: var(--color-terminal-text); }
 .terminal-view .xterm { width: max-content; }
 .terminal-view .xterm-viewport { background: none; }
 .terminal-view { position: relative; }
+/* Over the last lines, and it takes no room from them. */
+.latest { position: relative; z-index: 1; align-self: flex-end; flex: none; height: 44px; min-height: 0; margin: -56px var(--space-3) 12px 0; padding: 0 var(--space-4); border-radius: 22px; background: var(--color-surface-elevated); box-shadow: 0 2px 8px rgb(0 0 0 / 35%); font-size: 14px; }
 .terminal-view .blank { position: absolute; inset: var(--space-4) var(--space-4) auto; z-index: 1; max-width: 420px; color: var(--color-terminal-text); font-size: 15px; }
 .terminal-probe { position: absolute; visibility: hidden; font-family: var(--font-mono), monospace; line-height: normal; white-space: pre; }
 /* The last screens of a connection that is away: seen to be old, and nothing can be sent. */
 .notice { display: flex; position: absolute; top: calc(env(safe-area-inset-top) + 60px); left: 50%; z-index: 2; gap: var(--space-2); align-items: center; width: max-content; max-width: calc(100% - 2 * var(--space-4)); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 14px; line-height: 1.4; transform: translateX(-50%); }
 .notice[hidden] { display: none; }
 .notice i { flex: none; width: 14px; height: 14px; border: 2px solid var(--color-border-strong); border-top-color: var(--color-state-active); border-radius: 50%; animation: turn 0.9s linear infinite; }
-.away :is(.talk, .list, .tasks, .terminal-view .xterm) { opacity: 0.45; }
-.away :is(.pane, .list) button { border-color: var(--color-border); background: var(--color-surface-elevated); color: var(--color-text-disabled); }
+.away :is(.talk, .list, .tasks, .terminal-view .xterm) { opacity: 0.7; }
+.away :is(.pane, .list) button { color: var(--color-text-disabled); }
+.away :is(.pane, .list) button:not(.quiet) { border-color: var(--color-border); background: var(--color-surface-elevated); }
 @media (prefers-reduced-motion: reduce) { .notice i { border-color: var(--color-state-active); animation: glow var(--motion-pulse) ease-in-out infinite; } }
 .session-foot { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3) var(--space-3); }
-.keys { display: flex; gap: var(--space-2); overflow-x: auto; }
-.keys button { flex: none; min-width: 48px; min-height: 44px; padding: 0 var(--space-3); font-size: 14px; }
+/* All of them are seen at once, also on the smallest phone: none is cut at the edge. */
+.keys { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.keys button { flex: 1 1 auto; min-width: 44px; min-height: 44px; padding: 0 2px; font-size: 14px; white-space: nowrap; }
 .typing { display: flex; gap: var(--space-2); }
 .typing button { flex: none; }
 

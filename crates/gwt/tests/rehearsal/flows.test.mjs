@@ -2,25 +2,31 @@
 // and GitHub are stand-ins: no account, no key and no network is used.
 //
 //   cargo build -p gwt --bin gwt --bin gwtd
+//   cargo build -p gwt --example rehearsal_phone
 //   node --test crates/gwt/tests/rehearsal/flows.test.mjs
 //
 // GWT_REHEARSAL_BIN names the folder of another build.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
+import { layOlderHome } from "./older-home.mjs";
 import { open, sleep } from "./rig.mjs";
 
 const ASKED = "Please make it say goodbye as well as hello.", TITLE = "Say goodbye as well as hello";
 const NUMBER = 2; // The theme is #1.
 
 // The flows run side by side, and most of their time is waiting. Only the start
-// of a gwt keeps a machine busy, so they start one after another.
+// of a gwt keeps a machine busy, so they start one after another. With more than
+// eight at once a machine of four cores is late enough to change what happens.
 let started = Promise.resolve();
 const afterTheOthers = work => { const own = started.then(work); started = own.catch(() => {}); return own; };
 
-async function walk(options, body) {
+async function walk({ older, ...options }, body) {
+  // The home of a person who used that version before.
+  if (older) options.home = layOlderHome(older);
   const rig = await open(options), passed = [], began = Date.now();
   const step = async (name, work) => { const from = Date.now(); const value = await work(); passed.push(`${((Date.now() - began) / 1000).toFixed(0)}s  ${name} (${((Date.now() - from) / 1000).toFixed(1)}s)`); return value; };
   try {
@@ -29,15 +35,18 @@ async function walk(options, body) {
       // The first one is opened last, so it is the page the person looks at.
       for (const name of (options.projects ?? ["rehearsal"]).toReversed()) {
         const key = await rig.openProject(name);
-        const found = await rig.until("the project is looked at", () => rig.latest("migration_detected", key));
-        rig.sendPage({ kind: "start_migration", tab_id: found.tab_id });
-        await rig.until("the project is ready", () => rig.latest("migration_done", key), 120_000);
+        if (!older) {
+          const found = await rig.until("the project is looked at", () => rig.latest("migration_detected", key));
+          rig.sendPage({ kind: "start_migration", tab_id: found.tab_id });
+          await rig.until("the project is ready", () => rig.latest("migration_done", key), 120_000);
+        }
         await rig.until("the PM runs", () => rig.latest("pm_status", key)?.is_running, 120_000);
-        rig.sendPage({ kind: "set_project_autonomy", running: true, automatic: true });
+        if (!older) rig.sendPage({ kind: "set_project_autonomy", running: true, automatic: true });
       }
     }));
     await body(watching(rig), step);
     await step("nothing waits for the person at the end", () => assert.deepEqual(open_notices(rig).filter(row => row.category === "decision"), []));
+    await step("no tool asked for an answer that only a person can give", () => assert.deepEqual(rig.lines("questions.jsonl").filter(row => !options.asks?.(row.cwd)), []));
     await step("nothing stopped a stand-in part", () => {
       assert.deepEqual(rig.lines("mistakes.jsonl"), []);
       // Only while gwt starts again may a note of an agent not get there.
@@ -52,8 +61,9 @@ async function walk(options, body) {
     writeFileSync(rig.at("messages.jsonl"), rig.messages.map(said => JSON.stringify(said)).join("\n"));
     throw error;
   } finally { await rig.close(); }
-  // A daemon may still write its last lines.
-  rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+  // A daemon may still write its last lines. The other walks go on meanwhile,
+  // and some of them go by the clock.
+  await rm(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
 }
 
 // Who waited for whom when it stopped. The log can be read where the kept home
@@ -91,7 +101,9 @@ function limitFor(ms) {
 const FIRST = ".claude", LONG = 3 * 60 * 60_000;
 const isAgent = cwd => cwd.endsWith(`issue-${NUMBER}`), isPm = cwd => /[/\\]pm[/\\]runtime$/.test(cwd);
 const sum = file => createHash("sha256").update(readFileSync(file)).digest("hex");
-const conversationIn = (home, session) => readdirSync(home, { recursive: true }).find(name => basename(name) === `${session}.jsonl`);
+// Only where conversations are: the locks beside them come and go while it reads.
+const conversationIn = (home, session) => (existsSync(join(home, "projects")) ? readdirSync(join(home, "projects"), { recursive: true }) : [])
+  .filter(name => basename(name) === `${session}.jsonl`).map(name => join("projects", name))[0];
 
 // The person adds a second account of Claude Code; which agents start on it,
 // and which on the first.
@@ -161,7 +173,7 @@ function watching(rig) {
   });
 }
 
-describe("a task from the request to the report", { concurrency: true, timeout: 540_000 }, () => {
+describe("a task from the request to the report", { concurrency: 8, timeout: 660_000 }, () => {
   // The person asks while the PM still starts.
   test("asked, answered, stopped, put back, merged and reported", () => walk({ pace: 12, boot: 3000 }, async (rig, step) => {
     await step("the PM makes a theme and one task", () => rig.asks());
@@ -245,6 +257,23 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     assert.ok(!rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && /usage limit has reset/.test(row.params.question)), "the PM answers people only");
   }));
 
+  // pm-agent AS-PM-RESTART-FAST-EXIT. Claude Code deletes old conversations.
+  test("the conversation of the PM is gone from its tool", () => walk({ pace: 12 }, async (rig, step) => {
+    const ask = async what => { const from = await rig.answers(); await rig.takes("How is this project doing?"); await rig.until(what, async () => await rig.answers() > from, 60_000, 1000); };
+    await step("the PM answers", () => ask("the first answer"));
+    const starts = () => rig.lines("claude-starts.jsonl").filter(row => isPm(row.cwd));
+    const before = starts().length;
+    await step("a new conversation takes its place", async () => {
+      await rig.powerCut();
+      rmSync(rig.at(`${FIRST}/projects`), { recursive: true, force: true });
+      await rig.start(); await rig.openProject();
+      await rig.until("the PM starts anew", () => starts().slice(before).find(row => !row.argv.includes("--resume")), 90_000);
+      await sleep(10_000);
+      assert.ok(starts().length - before <= 3, `started ${starts().length - before} times`);
+    });
+    await step("the PM answers again", () => ask("the second answer"));
+  }));
+
   // scheduler AC-048. A limit takes the task off its agent for a moment, and the
   // next look, some 20 seconds later, gives it back.
   test("a limit, and the machine goes down right after it", () => walk({ pace: 12 }, async (rig, step) => {
@@ -275,7 +304,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
 
   // The seat host is off until a person turns it on. With it, an agent outlives
   // the gwtd that started it, gwt itself, and an update.
-  test("with the seat host: an ended gwtd, an ended gwt and an update on the way", { skip: process.platform === "win32" && "a seat host needs a Unix socket" }, () => walk({ pace: 40, updates: true, config: "[project_owner]\nseat_host = true\n" }, async (rig, step) => {
+  // The update comes while the agent still works: about 30 s after the answer,
+  // and later on a busy machine.
+  test("with the seat host: an ended gwtd, an ended gwt and an update on the way", { skip: process.platform === "win32" && "a seat host needs a Unix socket" }, () => walk({ pace: 60, updates: true, config: "[project_owner]\nseat_host = true\n" }, async (rig, step) => {
     const seats = () => rig.processes().filter(({ args }) => args.includes("/parts/claude.cjs")).map(({ pid }) => pid).sort();
     const hosts = () => rig.processes().filter(({ args }) => args.includes("__gwt-seat-host"));
     const same = async (before, what) => {
@@ -301,9 +332,13 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await same(before, "the agent works after the restart");
     });
     await step("an update restarts gwt, and the agent goes on", async () => {
-      const impact = await rig.update();
-      // Every agent at work goes on. The PM that rests between two requests is
-      // not at work, so the dialog counts it on neither side.
+      // The PM ends its turn while no gwt is there to hear it. The rest of the
+      // walk needs a PM that is woken again.
+      rig.weather({ held: "Stop", in: "pm/runtime" });
+      await rig.takes("How is this project doing?");
+      await rig.until("the PM is about to end its turn", () => rig.lines("held.jsonl").length);
+      const impact = await rig.update(() => rig.weather({}));
+      // Every agent at work goes on, and nothing else is counted.
       const working = impact.blocking.filter(({ kind }) => kind === "active_pane").length;
       assert.ok(working > 0, JSON.stringify(impact));
       assert.equal(impact.continuing_agents, working, JSON.stringify(impact));
@@ -322,6 +357,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
   const OPEN = ["greeter", "clock", "poem", "tally"];
   test("four Codex agents started by hand at once, and one in a project that is not trusted", () => walk({
     projects: [...OPEN, "private"], codex: folder => `model = "gpt-6-astra"\n\n[projects."${folder("private")}"]\ntrust_level = "untrusted"\n`,
+    asks: cwd => cwd.includes("/work/private/"),
   }, async (rig, step) => {
     const starts = () => rig.lines("codex-starts.jsonl"), of = name => starts().filter(row => row.cwd.startsWith(rig.at(`work/${name}/work/`)));
     const settings = () => readFileSync(rig.at(".codex/config.toml"), "utf8").split(/^(?=\[)/m);
@@ -331,6 +367,9 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.until("five agents", () => starts().length >= 5, 120_000);
       for (const name of [...OPEN, "private"]) assert.equal(of(name).length, 1, name);
     });
+    // launch-wizard FR-198: without an Issue, the request is what names it.
+    await step("each has the name of what the person asked for", () => rig.until("five names", () =>
+      Object.keys(rig.pages).every(page => JSON.stringify(rig.latest("workspace_state", page) ?? {}).includes('"purpose_title":"Look around"'))));
     await step("only what gwt made for the four is trusted, with its hooks", () => {
       const made = OPEN.map(name => of(name)[0].cwd);
       assert.deepEqual(levels(), { [rig.at("work/private")]: "untrusted", ...Object.fromEntries(made.map(folder => [folder, "trusted"])) });
@@ -343,7 +382,7 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       const shown = name => rig.messages.filter(said => said.kind === "terminal_status" && said.page === keys[names.indexOf(name)] && said.id.endsWith("::agent-2"));
       await rig.until("the four rest", () => OPEN.every(name => shown(name).at(-1)?.status === "idle"));
       assert.deepEqual(names.filter(name => shown(name).some(said => said.status === "waiting")), ["private"]);
-      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Codex is waiting for your input."]);
+      assert.deepEqual(open_notices(rig).filter(row => row.category === "decision").map(row => row.message), ["Look around is waiting for your input."]);
       rig.pages[keys.at(-1)].send(JSON.stringify({ kind: "terminal_input", id: shown("private")[0].id, data: "\r" }));
       await rig.until("the fifth goes on", () => shown("private").at(-1).status === "idle");
     });
@@ -474,7 +513,8 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
         // A gwt that remembers nothing of the limits may ask each account once.
         const again = killed === "powerCut" ? 1 : 0;
         await sleep(Math.max(0, soon.until - Date.now() - 2000));
-        assert.equal(second.first(isAgent).length, first + again);
+        // By the time of each start: a busy machine may look a little late.
+        assert.equal(second.first(isAgent).filter(row => Date.parse(row.at) < soon.until).length, first + again);
         first += again;
       });
       const starts = second.starts(isAgent).length;
@@ -537,14 +577,11 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       assert.ok(told);
     });
     const HOW = "How is this project doing?";
-    // gwt trusts the worktrees it makes, and leaves this folder to the person.
-    await step("the PM goes to Codex too, which asks about its folder once", async () => {
-      const sent = await rig.tell(HOW);
-      const asks = await rig.until("Codex asks", () => rig.messages.findLast(said => said.kind === "terminal_status" && /Codex asks something/.test(said.detail)), 120_000);
-      rig.sendPage({ kind: "terminal_input", id: asks.id, data: "\r" });
-      // Asked while Codex shows its question, the person is told that nothing
-      // was sent, and asks again.
-      if (!sent.ok) await rig.until("the question is sent", async () => (await rig.tell(HOW)).ok, 60_000, 1000);
+    // Its folder is gwt's own, so Codex begins there without a question.
+    await step("the PM goes to Codex too, and nobody is asked", async () => {
+      // gwt keeps what is said to it on its way there.
+      await rig.takes(HOW);
+      await rig.until("Codex starts", () => codex(isPm).length === 1, 120_000);
     });
     await step("the PM answers the question it was asked before", async () => {
       await rig.until("the answer", rig.answers, 120_000, 1000);
@@ -634,6 +671,143 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
       await rig.until("it ends", () => !rig.pms().includes(overall), 60_000);
       assert.deepEqual(kept(), before);
       assert.equal(await rig.all(), undefined);
+    });
+  }));
+
+  // mobile-remote-access FR-063 and FR-064. How a phone itself comes back is
+  // walked in mobile_link_test.rs and phone-page.spec.ts.
+  test("an update with nobody at the computer, and phone connections are on again", () => walk({ pace: 12, updates: true }, async (rig, step) => {
+    let port;
+    await step("phone connections are off until a person turns them on", async () => {
+      assert.equal((await rig.phones({ action: "status" })).enabled, false);
+      assert.equal((await rig.phones({ action: "enable" })).enabled, true);
+      port = (await rig.phones({ action: "fixed_port", on: true })).link.udp_port;
+      assert.ok(port);
+      rig.sendPage({ kind: "set_auto_apply_updates", enabled: true });
+      await rig.until("automatic updates are on", () => rig.latest("update_settings")?.status.auto_apply_updates_effective);
+    });
+    await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere());
+    await step("phone connections are on again, at the same port", async () => {
+      await rig.until("they are on", async () => (await rig.phones({ action: "status" })).enabled, 130_000);
+      const view = await rig.phones({ action: "status" });
+      assert.deepEqual([view.link.udp_port, view.link.udp_port_problem, view.resuming, view.unsaved_choice], [port, null, null, null]);
+    });
+    await step("what the person turns off stays off", async () => {
+      await rig.phones({ action: "disable" });
+      // The next one takes the storage as soon as this one is gone.
+      rig.quit(); await rig.until("gwt has ended", () => !rig.processes().some(({ args }) => /\/app\/gwt( |$)/.test(args)), 60_000);
+      await rig.start(); await sleep(3_000);
+      const view = await rig.phones({ action: "status" });
+      assert.deepEqual([view.enabled, view.resuming], [false, null]);
+    });
+  }));
+
+  // mobile-remote-access FR-065. The PC's screen and its PM take no part in the
+  // answer: only what the person presses on the phone lets gwt act.
+  test("the person is away and lets gwt download its update from the phone", () => walk({ pace: 12, updates: true, phone: true }, async (rig, step) => {
+    const answers = () => rig.lines("typed.jsonl").filter(row => isPm(row.cwd) && /^Answer to /.test(row.text));
+    const runs = () => rig.lines("update-downloads.jsonl");
+    let phone, version, question;
+    await step("the phone shows the project, and nothing waits", async () => {
+      phone = await rig.connectPhone();
+      await rig.until("the project on the phone", () => phone.now);
+      assert.deepEqual(phone.now.questions, []);
+    });
+    await step("the phone asks the PM for the new version, and gets the question with all it means", async () => {
+      version = rig.updates.offer();
+      const found = await rig.ask({ kind: "check_for_updates" }, "update_check_result");
+      if (!found.result) await rig.until("the update is found", () => rig.messages.findLast(row => row.kind === "update_check_result" && row.result));
+      await phone.ask({ ask: "tell", text: `Please get gwt ${version}.` });
+      question = await rig.until("the question on the phone", () => phone.now.questions[0], 120_000);
+      const words = JSON.stringify(question);
+      assert.ok(words.includes(version) && words.includes("You asked for the newest version."), words);
+      assert.deepEqual([question.sure, question.exact, question.on_computer], [undefined, true, false], "a download can be thrown away, so one press is enough");
+      // gwt shows the question before the call that made it has come back.
+      await rig.until("the PM's call is over", () => runs().length, 30_000);
+      assert.deepEqual([runs().map(row => row.performed), rig.updates.fetched()], [[false], 0], "nothing has happened before the answer");
+    });
+    await step("one press on the phone lets gwt download it, once", async () => {
+      await phone.ask({ ask: "choose", question: question.id, option: 0 });
+      await assert.rejects(phone.ask({ ask: "choose", question: question.id, option: 0 }), /no longer waits/);
+      await rig.until("the download", () => rig.updates.fetched(), 120_000);
+      await rig.until("the PM's second call", () => runs().length > 1);
+      await rig.until("nothing waits on the phone", () => phone.now.questions.length === 0);
+      await sleep(3_000);
+      assert.deepEqual([answers().length, runs().map(row => row.performed), rig.updates.fetched()], [1, [false, true], 1]);
+    });
+  }));
+
+  // installer-and-update FR-125. gwt says once that there is a new version.
+  test("a new version is known, then automatic updates are switched on, and gwt updates by itself", () => walk({ pace: 12, updates: true }, async (rig, step) => {
+    await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere(async () => {
+      // Time for a download that nobody switched on.
+      await sleep(3_000);
+      assert.equal(rig.latest("update_ready"), undefined);
+      // As the PM saves it, from a process of its own.
+      const file = rig.at(".gwt/config.toml"), before = existsSync(file) ? readFileSync(file, "utf8") : "";
+      assert.doesNotMatch(before, /^auto_apply_updates *= *true/m);
+      writeFileSync(file, `auto_apply_updates = true\n${before.replace(/^auto_apply_updates.*\n/m, "")}`);
+    }));
+  }));
+
+  // Nobody but this knows what gwt meets on a PC that has used it: records of
+  // the version before, and tools that were answered there. Whatever is asked
+  // here, by a tool or by gwt, is asked on each of those PCs after the update.
+  test("after the update from the version before: a task is done, and nobody is asked", { skip: process.platform !== "linux" && "the records name the folders of a Linux home" }, () => walk({ older: "9.187.0", projects: ["greeter", "clock"], pace: 12, codex: () => "", codexWorks: true }, async (rig, step) => {
+    const HOW = "How is this project doing?", [clock, greeter] = Object.keys(rig.pages), OLD = [5, 6, 7];
+    const json = file => JSON.parse(readFileSync(rig.at(file), "utf8")), state = `.gwt/projects/${greeter}/project-state`;
+    const conversation = async key => (await rig.homeView()).projects.find(project => project.project_key === key).conversation.messages;
+    const told = async key => (await conversation(key)).filter(row => row.role === "assistant" && /and I changed nothing\.$/.test(row.text)).length;
+    const takes = (words, key) => rig.until("the PM takes it", async () => (await rig.tell(words, key)).ok, 60_000, 1000);
+    // A task that was stopped before gwt started stands in no list, so what gwt
+    // says of the queue is read.
+    const stopped = () => (rig.latest("issue_monitor_status", greeter)?.status.task_stops ?? []).filter(row => row.state === "stopped" && row.by === "person").map(row => row.issue_number);
+    // Who was started, and where. The PMs are not told here.
+    const started = () => [...new Set([...rig.lines("claude-starts.jsonl"), ...rig.lines("codex-starts.jsonl")].map(row => row.cwd.replace(rig.home, "~")))].filter(cwd => !isPm(cwd));
+    await step("the tasks and the conversations of before are there", async () => {
+      await rig.until("the tasks that the person stopped", () => stopped().length === OLD.length, 60_000);
+      assert.deepEqual(stopped(), OLD);
+      assert.ok((await conversation(greeter)).some(row => row.text === "Please make it say goodbye in three ways."));
+    });
+    await step("both PMs answer", async () => {
+      for (const key of [greeter, clock]) {
+        const before = await told(key);
+        await takes(HOW, key);
+        await rig.until("the PM answers", async () => await told(key) > before, 120_000, 1000);
+      }
+    });
+    const pulls = (await rig.github()).pulls.length;
+    const task = await step("a new task starts, and its agent asks how to do it", async () => {
+      const last = Math.max(...(await rig.github()).issues.map(issue => issue.number));
+      await takes(ASKED);
+      const question = await rig.until("the agent asks", async () => (await rig.homePage()).decisions.find(row => row.issue > last), 180_000, 1500);
+      rig.answer(question); return question.issue;
+    });
+    await step("it is merged and closed", async () => {
+      await rig.until("the pull request is merged", async () => (await rig.github()).pulls.slice(pulls).some(pull => pull.state === "MERGED" || pull.merged), 300_000, 2000);
+      await rig.until("the task is closed", async () => (await rig.github()).issues.find(issue => issue.number === task).state === "CLOSED", 180_000, 2000);
+    });
+    await step("the PC starts gwt again, and both PMs still answer", async () => {
+      rig.quit(); await rig.gwt.over; rig.startedAgain = true;
+      // From here on only what the new gwt says counts.
+      rig.messages.length = 0;
+      await rig.start(); for (const name of ["clock", "greeter"]) { const key = await rig.openProject(name); await rig.until("the PM runs", () => rig.latest("pm_status", key)?.is_running, 120_000); }
+      for (const key of [greeter, clock]) { const before = await told(key); await takes(HOW, key); await rig.until("the PM answers", async () => await told(key) > before, 120_000, 1000); }
+    });
+    await step("nobody else was started, and what was stopped stays stopped", async () => {
+      assert.deepEqual(started().sort(), ["~/work/greeter/.intake", `~/work/greeter/work/issue-${task}`], "one agent, and the one that reviewed it");
+      await rig.until("the tasks that the person stopped", () => stopped().length === OLD.length, 60_000);
+      assert.deepEqual(stopped(), OLD);
+    });
+    await step("beside the person's own answers, only folders that gwt made are trusted", () => {
+      const trusted = Object.entries(json(".claude.json").projects).filter(([, row]) => row.hasTrustDialogAccepted).map(([folder]) => folder.replace(rig.home, "~"));
+      const codex = [...readFileSync(rig.at(".codex/config.toml"), "utf8").matchAll(/^\[projects\."(.*)"\]$/gm)].map(([, folder]) => folder.replace(rig.home, "~"));
+      // The new task may go to either tool, and each hears only of its own folders.
+      const person = ["~/work/clock", "~/work/greeter"], room = key => `~/.gwt/projects/${key}/pm/runtime`;
+      const beyond = (folders, known) => folders.filter(folder => !known.includes(folder));
+      assert.deepEqual(beyond(person, trusted), []);
+      assert.deepEqual(beyond(trusted, [...person, room(greeter), "~/work/greeter/greeter.git"]), []);
+      assert.deepEqual(beyond(codex, [room(clock), "~/work/greeter/.intake", `~/work/greeter/work/issue-${task}`]), []);
     });
   }));
 });

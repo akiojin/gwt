@@ -170,6 +170,7 @@ pub(super) fn ingest(
     let mut round = rounds().remove(history.dir()).unwrap_or_default();
     if let Some(entries) = entries {
         // Without a watch every store is looked at.
+        store_watch::note_listed(project_root, entries.iter().map(|entry| entry.path.clone()));
         let watch = store_watch::of(project_root);
         let watch = watch.as_deref();
         take_in_worktrees(
@@ -247,6 +248,7 @@ fn take_in_worktrees(
         .collect::<HashMap<_, _>>();
     let lookup = std::cell::Cell::new(Some(VerifiedGroupLookup::Intake(&folded)));
     let mut vanished = folded.keys().cloned().collect::<HashSet<_>>();
+    let mut doubts = BTreeMap::<_, usize>::new();
     // Before anything is read: what moves from here on is for the next pass.
     let position = watch.and_then(|watch| {
         watch.look_again();
@@ -286,6 +288,8 @@ fn take_in_worktrees(
             continue;
         }
         limit.looked_at += 1;
+        let doubt = watch.map_or("no watch", |watch| watch.doubt(&name, &entry.path));
+        *doubts.entry(doubt).or_default() += 1;
         round.insert(name.clone(), false);
         let looked_at = |revision| {
             if let Some((watch, position)) = watch.zip(position) {
@@ -372,6 +376,7 @@ fn take_in_worktrees(
             Err(Unread::History(error)) => return Err(error),
         }
     }
+    note_looked_at(entries.len(), &doubts, watch);
     for name in vanished {
         history.remove_source(&name);
         let sidecar = shard_snapshot_path(&scans_dir, &name);
@@ -381,6 +386,27 @@ fn take_in_worktrees(
         let _ = std::fs::remove_file(sidecar);
     }
     Ok(())
+}
+
+/// More than the few that move, come new or are looked at again.
+const MANY_STORES: usize = 32;
+
+/// Why a pass looked at many stores: for the log, because on a busy host that is
+/// most of what the pass costs.
+fn note_looked_at(stores: usize, doubts: &BTreeMap<&str, usize>, watch: Option<&StoreWatch>) {
+    let wide = watch.and_then(StoreWatch::take_wide_change);
+    let looked_at: usize = doubts.values().sum();
+    if looked_at <= MANY_STORES {
+        return;
+    }
+    let wide = wide.unwrap_or_else(|| "none".to_owned());
+    let reason = format!("{doubts:?}, last wide change: {wide}");
+    tracing::info!(
+        stores,
+        looked_at,
+        reason,
+        "work history: many stores were looked at"
+    );
 }
 
 /// Issue #8302: an event that was moved before any pass read it is nowhere

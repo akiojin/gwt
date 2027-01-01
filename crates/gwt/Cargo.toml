@@ -74,6 +74,12 @@ path = "examples/gwtd.rs"
 test = false
 harness = false
 
+# The phone that tests/rehearsal/flows.test.mjs connects to the real gwt.
+[[example]]
+name = "rehearsal_phone"
+path = "examples/rehearsal_phone.rs"
+test = false
+
 [[example]]
 name = "socket_fixtures"
 path = "examples/socket_fixtures.rs"

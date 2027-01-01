@@ -524,6 +524,12 @@ pub enum FrontendEvent {
     ReapOrphanDaemon {
         observation_token: String,
     },
+    /// project-list-screen FR-018: take a closed project off the list, or put
+    /// it back. Nothing of the project is deleted.
+    SetClosedProjectListed {
+        project_key: String,
+        listed: bool,
+    },
     FrontendReady,
     /// frontend-protocol FR-089: the screens of these terminals, and nothing
     /// else of the project. Replies with [`BackendEvent::TerminalSnapshot`].
@@ -678,6 +684,9 @@ pub enum FrontendEvent {
         /// The person left "Moves on by itself" off: it opens stopped.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
+        /// Whether the person trusts the files of this new project, when asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trusts_files: Option<bool>,
     },
     ReopenRecentProject {
         path: String,
@@ -692,6 +701,9 @@ pub enum FrontendEvent {
         /// The person left "Moves on by itself" off: it opens stopped.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
+        /// Whether the person trusts the files of this new project, when asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trusts_files: Option<bool>,
     },
     PreviewCloseProject {
         project_key: String,
@@ -845,7 +857,8 @@ pub enum FrontendEvent {
         project_keys: Vec<String>,
         request_id: u64,
     },
-    /// The owner takes back a message of the overall PM's chat.
+    /// The owner takes back a message of the overall PM's chat, or is done with
+    /// one that did not get to a project's PM, by the name the page gave it.
     HomeMessageCancel {
         message_id: String,
         request_id: u64,
@@ -893,6 +906,10 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(default)]
         attachments: Vec<FileAttachment>,
+        /// What the page calls the message. It is the same when it is sent
+        /// again, so that the PM gets it once.
+        #[serde(default)]
+        name: Option<String>,
     },
     /// Issue #7742: answer one waiting decision of an open project from Home.
     /// The queue belongs to the project, so no PM has to be running.
@@ -1053,6 +1070,9 @@ pub enum FrontendEvent {
         request_id: u64,
         decision_id: String,
         answer: String,
+        /// The person was asked once more, see [`BackendEvent::DecisionResult`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sure: bool,
     },
     /// "Decide later": keep the decision waiting at the tail of the queue.
     DeferDecision {
@@ -2592,6 +2612,10 @@ pub struct SideProjectView {
     pub disconnected: bool,
     /// The first tasks in line, while the project starts tasks by itself.
     pub next: Vec<SideNextView>,
+    /// What it built so far (task-site FR-020); none before its first
+    /// finished task, and while that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town: Option<std::sync::Arc<crate::work_results::town::Town>>,
 }
 
 /// One task in line, for the list of projects (project-list-screen FR-009).
@@ -2690,10 +2714,52 @@ pub struct SideTaskView {
     pub issue_number: Option<u64>,
     pub title: String,
     pub state: SideTaskState,
+    /// It is at work, or something happened to it in the last three days. The
+    /// pages show the others only where a person looks for them.
+    pub recent: bool,
     /// When its newest agent started, in milliseconds.
     pub started_at_ms: Option<u64>,
     /// The agent window that opens it, while there is one.
     pub window_id: Option<String>,
+    /// The tool of that window, for its figure on Home.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// The names of the labels of its Issue, for the kind of its building
+    /// (task-site FR-021). This and what follows is only there for a recent
+    /// task, and where it is known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// The commits of its work that the project's base does not have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commits: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<Box<SideTaskRecord>>,
+}
+
+/// What the scheduler recorded of a task, as far as its picture shows it. The
+/// fields are named as in [`crate::scheduler::AutonomousIssueSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideTaskRecord {
+    pub phase: crate::AutonomousPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<crate::scheduler::ConditionsMet>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_hold: Option<SideGateHold>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_failure: Option<SideReviewFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideGateHold {
+    pub reason: String,
+    /// The names of the required checks that failed.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub failed_checks: std::collections::BTreeMap<String, bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideReviewFailure {
+    pub reviewed_sha: String,
 }
 
 /// One line of what gwt's own commands printed, or where one starts and ends.
@@ -2825,6 +2891,18 @@ pub struct HomeProjectConversationView {
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
+    /// The PM is in the middle of a turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pm_working: bool,
+    /// Which run of gwt knows what was said, see [`crate::pm_words::run`].
+    pub run: String,
+    /// What the person said to the PM and its conversation does not hold yet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<crate::pm_words::SentWords>,
+    /// What the pages that sent them call messages of the conversation and
+    /// words in `held`, by their id.
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub names: std::collections::HashMap<String, String>,
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
@@ -2877,6 +2955,10 @@ impl HomeProjectConversationView {
             pm_present: None,
             new_conversations: Vec::new(),
             held: Vec::new(),
+            pm_working: false,
+            run: crate::pm_words::run().to_owned(),
+            sent: Vec::new(),
+            names: Default::default(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
             checks: Vec::new(),
@@ -4515,6 +4597,10 @@ pub enum BackendEvent {
         action: String,
         ok: bool,
         error: Option<String>,
+        /// What to ask the person once more, on a phone alone. Nothing was
+        /// recorded; the same answer with `sure` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sure: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
     },
@@ -4809,6 +4895,9 @@ pub enum BackendEvent {
         /// record of from before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         runs: Option<bool>,
+        /// Whether to ask if the person trusts the files of this project.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        asks_trust: bool,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -4932,6 +5021,11 @@ pub enum BackendEvent {
     WindowState {
         window_id: String,
         state: WindowProcessStatus,
+        /// Why, as [`Self::TerminalStatus`] says it right after this. A page
+        /// that knew the state before the reason would show, for a moment, an
+        /// agent at its usage limit as one that waits for the person.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     BranchEntries {
         id: String,
@@ -5651,9 +5745,17 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// The account whose Claude Code notice waits for the person's answer, or
+    /// none any more (agent-management FR-261).
+    BypassNotice {
+        question: Option<crate::bypass_notice::BypassQuestion>,
+    },
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
     MachineSettings {
+        /// It tells how much runs at once, and nothing else changed.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        only_tasks_at_once: bool,
         /// Where gwt keeps its settings, with the home directory as `~`.
         settings_directory: String,
         /// Where a new project is put now.
@@ -5688,6 +5790,9 @@ pub enum BackendEvent {
         /// Say once what the overall Project Manager changes.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         overall_pm_notice: bool,
+        /// The account whose Claude Code notice waits for the person's answer.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bypass_question: Option<crate::bypass_notice::BypassQuestion>,
         /// How agents registered earlier were told to work. New work does not
         /// get it; the person can copy it.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -5946,6 +6051,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "projects_folder_look",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "bypass_notice",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -7002,6 +7112,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::BypassNotice { .. } => "bypass_notice",
             BackendEvent::ProjectsFolderLook { .. } => "projects_folder_look",
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",
@@ -7262,6 +7373,7 @@ mod tests {
             action: "defer".into(),
             ok: true,
             error: None,
+            sure: None,
             decisions: Some(queue),
         };
         let value = serde_json::to_value(&result).unwrap();
@@ -8331,6 +8443,7 @@ mod tests {
             clone_exists: false,
             environments_chosen: false,
             runs: None,
+            asks_trust: false,
         };
         assert_eq!(reply.delivery_policy().kind, "project_inspected");
         assert_eq!(
@@ -10018,6 +10131,7 @@ mod tests {
         let event = BackendEvent::WindowState {
             window_id: "window-1".to_string(),
             state: WindowState::Waiting,
+            detail: None,
         };
 
         let value = serde_json::to_value(&event).expect("serialize window state");

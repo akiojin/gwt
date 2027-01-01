@@ -755,6 +755,7 @@ fn a_project_opens_from_the_home_folder_as_the_same_one_as_from_its_real_place()
                 accounts: None,
                 base_branch: None,
                 stopped: false,
+                trusts_files: None,
             },
             &ClientScope::Hub,
         );
@@ -1539,7 +1540,7 @@ fn app_runtime_runtime_status_uses_lightweight_events_for_non_structural_status(
     );
     assert!(matches!(
         &events[0].event,
-        BackendEvent::WindowState { window_id: id, state }
+        BackendEvent::WindowState { window_id: id, state, .. }
             if id == &window_id && *state == WindowProcessStatus::Error
     ));
     assert!(

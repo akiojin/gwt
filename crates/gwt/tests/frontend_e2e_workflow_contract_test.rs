@@ -191,10 +191,34 @@ fn what_the_browser_suite_skips_is_named_and_runs_with_the_real_gwt() {
         })
         .expect("the job runs what elsewhere.json names under live");
     assert!(step["if"].is_null() && step["continue-on-error"].is_null());
-    assert!(step["run"]
-        .as_str()
-        .unwrap()
-        .ends_with(&format!("--shard=${{{{ matrix.half }}}}/{}", halves.len())));
+    assert!(step["run"].as_str().unwrap().contains(&format!(
+        "--shard=${{{{ matrix.half }}}}/{} -- --headed",
+        halves.len()
+    )));
+    // What the list says another check runs, that check does choose.
+    let list: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join("crates/gwt/playwright/elsewhere.json")).unwrap(),
+    )
+    .unwrap();
+    for row in list["otherChecks"].as_array().unwrap() {
+        let name = row["check"].as_str().unwrap();
+        let step = name.strip_prefix("test.yml: ").unwrap();
+        let run = jobs
+            .as_mapping()
+            .unwrap()
+            .values()
+            .filter_map(|job| job["steps"].as_sequence())
+            .flatten()
+            .find(|candidate| candidate["name"] == step)
+            .unwrap_or_else(|| panic!("no step {name}"))["run"]
+            .as_str()
+            .unwrap();
+        assert!(run.contains(row["file"].as_str().unwrap()), "{name}");
+        let chosen = run.split("--grep '").nth(1).unwrap();
+        let chosen = chosen.split('\'').next().unwrap().trim_end_matches('$');
+        let test = row["test"].as_str().unwrap().replace(" › ", " ");
+        assert!(test.contains(chosen), "{name} does not choose {test}");
+    }
     let gate = &jobs["test-rust-required"];
     assert!(gate["needs"]
         .as_sequence()

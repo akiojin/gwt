@@ -186,7 +186,7 @@ export function ProjectAutonomy({ run, projectTitle = "", switchLabel = "", show
         </>
       )}
       {buttons.map(action => (
-        <button type="button" className="text-button" key={action.kind}
+        <button type="button" className="text-button plank" key={action.kind}
           data-project-autonomy-action={action.kind} {...waitingProps(waiting)} onClick={event => { if (!waiting) action.run(event); }}>
           {action.label}
         </button>

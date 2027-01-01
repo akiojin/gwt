@@ -424,9 +424,21 @@ pub fn prepare_agent_launch(
             .map_or((None, None, None), |selected| {
                 (Some(selected.account), selected.copilot, selected.key)
             });
+        if let Some(account) = execution_account.as_ref() {
+            pass_bypass_answer_on(
+                &mut config,
+                &account.account_id,
+                gwt_core::paths::home_dir().as_deref(),
+            );
+        }
         if config.agent_id == gwt_agent::AgentId::Antigravity {
-            if let Some(managed_worktree) = managed_codex_worktree.as_ref() {
-                trust_folder_for_this_start(&mut config, managed_worktree)?;
+            let trusted = managed_codex_worktree.clone().or_else(|| {
+                worktree_of_trusted_project(&worktree_path)
+                    .inspect_err(|error| tracing::warn!(%error, "Antigravity CLI may ask"))
+                    .ok()?
+            });
+            if let Some(worktree) = trusted.as_ref() {
+                trust_folder_for_this_start(&mut config, worktree)?;
             }
         } else if let Some(managed_worktree) = managed_codex_worktree.as_ref() {
             let report = register_codex_managed_project_trust_for_resolved_launch(
@@ -448,6 +460,17 @@ pub fn prepare_agent_launch(
                 emit(AgentLaunchEvent::Progress {
                     message: "Trusted the gwt-managed Codex worktree.".to_string(),
                 });
+            }
+        }
+        if managed_codex_worktree.is_none() {
+            // The tool asks in the terminal when gwt cannot tell it.
+            if let Err(error) = tell_tool_what_is_trusted(
+                &profile_config_path,
+                Path::new(&project_root),
+                &config,
+                gwt_core::paths::home_dir().as_deref(),
+            ) {
+                tracing::warn!(%error, "the tool may ask about its folder");
             }
         }
         if let Some(repository) = configure_grok_repository_trust(&mut config, &worktree_path)? {
@@ -2194,6 +2217,206 @@ pub fn hand_started_codex_worktree(
         path: folder,
         made_from: vec![project_root.to_path_buf(), main_worktree_root],
     })
+}
+
+/// Before Claude Code or Codex starts on the Host, name the folder it need not
+/// ask about: the Project Manager's own one, which gwt makes and nobody chooses
+/// (agent-management FR-258), the one of a repository that the person trusted
+/// before gwt changed its layout (FR-259), or of one they trusted in gwt when
+/// they opened it (FR-260).
+pub fn tell_tool_what_is_trusted(
+    profile_config_path: &Path,
+    project_root: &Path,
+    config: &gwt_agent::LaunchConfig,
+    os_user_home: Option<&Path>,
+) -> Result<bool, String> {
+    let Some(worktree) = config.working_dir.as_deref().filter(|_| {
+        config.runtime_target == gwt_agent::LaunchRuntimeTarget::Host
+            && matches!(
+                config.agent_id,
+                gwt_agent::AgentId::ClaudeCode | gwt_agent::AgentId::Codex
+            )
+    }) else {
+        return Ok(false);
+    };
+    let room = gwt::pm_registry::is_canonical_pm_worktree(worktree)
+        .then(|| gwt::pm_registry::ensure_pm_runtime_dir_for_pm_worktree(worktree))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    match (&config.agent_id, room) {
+        (gwt_agent::AgentId::ClaudeCode, room) => {
+            let known = match &room {
+                Some(room) => Some(canonical_launch_path(room, "Project Manager folder")?),
+                None => worktree_of_trusted_project(worktree)?
+                    .and_then(|worktree| crate::project_trust::place_of(worktree.path())),
+            };
+            let folder = room.unwrap_or_else(|| worktree.to_path_buf());
+            let state = claude_state_path(&folder, &config.env_vars, os_user_home)?;
+            crate::account_homes::tell_claude_what_is_trusted(&state, &folder, known.as_deref())
+                .map_err(|error| format!("{}: {error}", state.display()))
+        }
+        (gwt_agent::AgentId::Codex, Some(room)) => {
+            let main_worktree_root = gwt_git::worktree::main_worktree_root(worktree)
+                .map_err(|error| error.to_string())?;
+            // The config this Codex reads, as for the hooks in the folder.
+            let codex_config_path = effective_host_codex_config_path(
+                &room,
+                &config.env_vars,
+                HostEnvKeySemantics::native(),
+                os_user_home,
+            )?;
+            gwt_skills::register_codex_project_trust_made_from(
+                &room,
+                &[project_root.to_path_buf(), main_worktree_root, room.clone()],
+                &codex_config_path,
+            )
+            .map(|_| true)
+            .map_err(|error| error.to_string())
+        }
+        (gwt_agent::AgentId::Codex, None) => {
+            let folder = match worktree_of_trusted_project(worktree)? {
+                Some(folder) => folder,
+                None => match codex_worktree_trusted_before(worktree, config, os_user_home)? {
+                    Some(folder) => folder,
+                    None => return Ok(false),
+                },
+            };
+            register_codex_managed_project_trust_for_resolved_launch(
+                profile_config_path,
+                &folder,
+                config,
+                None,
+            )
+            .map(|report| report.is_some())
+        }
+        _ => Ok(false),
+    }
+}
+
+/// The folder of this start, when Git knows it as part of the repository that
+/// the person trusted in gwt (agent-management FR-260).
+fn worktree_of_trusted_project(worktree: &Path) -> Result<Option<ManagedCodexWorktree>, String> {
+    if !crate::project_trust::is_trusted(worktree).map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let folder = canonical_launch_path(worktree, "launch worktree")?;
+    let Some(common) = gwt_core::repo_hash::repository_common_dir(&folder) else {
+        return Ok(None);
+    };
+    // Another worktree may be on a disk that is away.
+    let is_folder = |known: &Path| {
+        known.file_name() == folder.file_name()
+            && canonical_launch_path(known, "worktree").is_ok_and(|known| known == folder)
+    };
+    let known = common.ends_with(".git") && common.parent().is_some_and(is_folder)
+        || gwt_core::repo_hash::linked_worktree_roots(&common)
+            .iter()
+            .any(|known| is_folder(known));
+    Ok(known.then(|| ManagedCodexWorktree {
+        path: folder.clone(),
+        made_from: vec![folder, common],
+    }))
+}
+
+/// Codex takes the answer for a repository's own folder for all its worktrees,
+/// but not once the Git data is a bare repository below that folder.
+fn codex_worktree_trusted_before(
+    worktree: &Path,
+    config: &gwt_agent::LaunchConfig,
+    os_user_home: Option<&Path>,
+) -> Result<Option<ManagedCodexWorktree>, String> {
+    if !worktree.join(".git").is_file() {
+        return Ok(None);
+    }
+    let folder = canonical_launch_path(worktree, "launch worktree")?;
+    let common = gwt_core::repo_hash::repository_common_dir(&folder);
+    let Some((common, before)) = common.and_then(|common| {
+        let before = crate::account_homes::folder_before_the_layout_changed(&common)?;
+        Some((common, before))
+    }) else {
+        return Ok(None);
+    };
+    let codex_config_path = effective_host_codex_config_path(
+        &folder,
+        &config.env_vars,
+        HostEnvKeySemantics::native(),
+        os_user_home,
+    )?;
+    // Another worktree may be on a disk that is away.
+    let trusted = gwt_skills::codex_project_is_trusted(&before, &codex_config_path)
+        .map_err(|error| error.to_string())?
+        && gwt_core::repo_hash::linked_worktree_roots(&common)
+            .iter()
+            .any(|known| {
+                known.file_name() == folder.file_name()
+                    && canonical_launch_path(known, "worktree").is_ok_and(|known| known == folder)
+            });
+    Ok(trusted.then(|| ManagedCodexWorktree {
+        path: folder.clone(),
+        made_from: vec![folder, common],
+    }))
+}
+
+/// Tell Claude Code what the person answered to its notice about running
+/// without asking (agent-management FR-261).
+pub fn pass_bypass_answer_on(
+    config: &mut gwt_agent::LaunchConfig,
+    account_id: &str,
+    os_user_home: Option<&Path>,
+) {
+    if config.agent_id != gwt_agent::AgentId::ClaudeCode {
+        return;
+    }
+    let folder = config.working_dir.clone().unwrap_or_default();
+    let passed_on = claude_homes(&folder, &config.env_vars, os_user_home)
+        .map_err(std::io::Error::other)
+        .and_then(|(settings, _)| {
+            crate::bypass_notice::pass_the_answer_on(config, account_id, &settings)
+        });
+    if let Err(error) = passed_on {
+        tracing::warn!(%error, "Claude Code may show its notice in the terminal");
+    }
+}
+
+/// The folders of Claude Code's settings and of the file with its answers.
+fn claude_homes(
+    child_cwd: &Path,
+    env_vars: &HashMap<String, String>,
+    os_user_home: Option<&Path>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let semantics = HostEnvKeySemantics::native();
+    let value = |key| {
+        effective_host_env_value(env_vars, key, semantics)
+            .map(|value| value.filter(|value| !value.is_empty()))
+    };
+    Ok(match value("CLAUDE_CONFIG_DIR")? {
+        Some(home) => (child_cwd.join(home), child_cwd.join(home)),
+        None => {
+            let home = match semantics {
+                HostEnvKeySemantics::CaseSensitive => value("HOME")?.map(PathBuf::from),
+                HostEnvKeySemantics::WindowsCaseInsensitive => os_user_home.map(Path::to_path_buf),
+            }
+            .filter(|home| home.is_absolute())
+            .ok_or("cannot determine the home of Claude Code")?;
+            (home.join(".claude"), home)
+        }
+    })
+}
+
+/// The file in which Claude Code keeps what a person answered.
+fn claude_state_path(
+    child_cwd: &Path,
+    env_vars: &HashMap<String, String>,
+    os_user_home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let (settings, state) = claude_homes(child_cwd, env_vars, os_user_home)?;
+    if settings.join(".config.json").exists() {
+        return Err("Claude Code keeps its answers in an older file here".into());
+    }
+    Ok(gwt_config::home::test_isolated_config_path(
+        state.join(".claude.json"),
+        Path::new(".claude.json"),
+    ))
 }
 
 pub fn register_codex_managed_project_trust_for_resolved_launch(

@@ -53,6 +53,7 @@ use tokio::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+const PORT_TAKEN: &str = "Another program on this computer uses this port.";
 const LINK_FILE: &str = "link.json";
 const KEY_FILE: &str = "host-key.p8";
 /// The fixed port, while the person uses one. Apart from the link file, so
@@ -60,6 +61,9 @@ const KEY_FILE: &str = "host-key.p8";
 const PORT_FILE: &str = "udp-port.json";
 /// When each phone was last connected. Only shown; nothing is decided by it.
 const SEEN_FILE: &str = "last-connected.json";
+/// Stands there while the person wants phone connections on. It lets nobody
+/// in: only the phones on the saved list come back, each with its own key.
+const ON_FILE: &str = "turned-on.json";
 /// What gwt knows of the keys it has to withdraw. Holds no key.
 const REFUSED_FILE: &str = "refused-keys.json";
 /// So often in a row GitHub may refuse one key before gwt stops asking.
@@ -73,6 +77,9 @@ const PORTS: std::ops::Range<u16> = 20_000..32_000;
 /// a day without any phone.
 const PAIRING_WAIT: Duration = Duration::from_secs(2);
 const USUAL_WAIT: Duration = Duration::from_secs(5);
+/// So long a phone that was put away is awaited as closely as a new one: it
+/// comes back many times a day, and its person waits for it.
+const COMES_BACK: u64 = 10 * 60;
 const QUIET_WAIT: Duration = Duration::from_secs(15);
 const QUIET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// With little allowance left, gwt's own work goes first.
@@ -458,10 +465,51 @@ pub(crate) fn read_optional(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, S
 
 /// Whether phone connections were ever turned on here.
 pub(super) fn was_used(home: &Path) -> bool {
-    home.join(".gwt/mobile/host").join(LINK_FILE).is_file()
+    host_directory(home).join(LINK_FILE).is_file()
+}
+
+/// Whether the person left phone connections on.
+pub(super) fn was_left_on(directory: &Path) -> Result<bool, StoreError> {
+    let path = directory.join(ON_FILE);
+    Ok(read_optional(&path)?.is_some_and(|bytes| bytes.as_slice() == b"true"))
+}
+
+/// Phone connections stay off after a restart. Works on storage that takes
+/// nothing new, and while another gwt holds it.
+pub(super) fn forget_on(directory: &Path) -> std::io::Result<()> {
+    let gone = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    };
+    std::fs::remove_file(directory.join(ON_FILE)).or_else(gone)?;
+    // Also when it was gone already: the last try may have failed right here.
+    #[cfg(unix)]
+    std::fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .or_else(gone)?;
+    Ok(())
+}
+
+pub(super) fn host_directory(home: &Path) -> std::path::PathBuf {
+    home.join(".gwt/mobile/host")
 }
 
 impl Link {
+    /// Phone connections come back by themselves after a restart.
+    pub(super) fn keep_on(&self) -> Result<(), StoreError> {
+        write_private(&self.store, ON_FILE, b"true")
+    }
+
+    /// Say at once that the fixed port is taken, not only once a phone calls.
+    /// gwt keeps the number: the person's router lets that one through.
+    pub(super) fn look_at_port(&self) {
+        let is_taken = self.udp.port().is_some_and(|port| {
+            std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
+        });
+        locked(&self.status).udp_port_problem = is_taken.then(|| PORT_TAKEN.to_owned());
+    }
+
     /// Load or first create this PC's identity. Makes no network call.
     pub(super) fn open(home: &Path, setup: LinkSetup) -> Result<Opened, LinkError> {
         let directory = private_directory(home, &["mobile", "host"])?;
@@ -774,6 +822,17 @@ impl Link {
                 }
             }
         });
+    }
+
+    /// Whether a phone left a moment ago.
+    fn awaits_one_back(&self) -> bool {
+        let now = self.setup.github_waits.now();
+        locked(&self.presence).phones.values().any(|phone| {
+            phone.connected == 0
+                && (phone.last)
+                    .and_then(|last| now.checked_sub(last))
+                    .is_some_and(|away| away < COMES_BACK)
+        })
     }
 
     /// Phone connections are turned off, which cuts every phone off.
@@ -1827,7 +1886,7 @@ impl Runner {
         }
         let repository = locked(&self.link.stored).repository.clone();
         let [pairing_wait, usual_wait] = self.link.setup.waits;
-        let mut wait = if self.open.is_some() {
+        let mut wait = if self.open.is_some() || self.link.awaits_one_back() {
             pairing_wait
         } else if self.last_use.elapsed() >= QUIET_AFTER {
             QUIET_WAIT
@@ -1941,8 +2000,7 @@ impl Runner {
             if let Some(error) = &problem {
                 tracing::warn!(%error, "mobile connection without its fixed port");
             }
-            locked(&self.link.status).udp_port_problem =
-                problem.map(|_| "Another program on this computer uses this port.".to_owned());
+            locked(&self.link.status).udp_port_problem = problem.map(|_| PORT_TAKEN.to_owned());
             let candidates = sockets.candidates(&self.link.setup.stun).await;
             Handshake::begin(
                 self.link.binding.clone(),
@@ -2341,6 +2399,26 @@ mod tests {
             let kept: Stored = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(kept.withdrawn.len(), 2 * round, "the older one came last");
         }
+    }
+
+    #[test]
+    fn a_phone_that_was_just_put_away_is_awaited_for_a_while() {
+        let home = tempfile::tempdir().unwrap();
+        let link = link(home.path());
+        let now = 1_800_000_000;
+        locked(&link.stored).phones.push(Phone {
+            slot: new_key_slot(),
+            token: Token(Zeroizing::new("key".into())),
+            device_id: Some("one".into()),
+        });
+        assert!(!link.awaits_one_back(), "no phone was here");
+        link.joined("one", now);
+        assert!(!link.awaits_one_back());
+        link.left("one", now);
+        assert!(link.awaits_one_back());
+        link.joined("one", now);
+        link.left("one", now - COMES_BACK);
+        assert!(!link.awaits_one_back());
     }
 
     #[test]

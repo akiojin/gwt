@@ -902,6 +902,15 @@ impl FinalizedAgentCapabilityLaunch<'_> {
             let scan = crate::cli::execution_state::inspect_startup_active_generation_ledgers(&[
                 worktree.to_path_buf(),
             ]);
+            crate::cli::execution_state::forget_kept_generation(worktree, owner.number);
+            for failure in &scan.failures {
+                tracing::warn!(
+                    owner_number = owner.number,
+                    path = %failure.path.display(),
+                    error = %failure.message,
+                    "a launch could not look at an Active generation"
+                );
+            }
             for candidate in scan
                 .candidates
                 .into_iter()
@@ -922,28 +931,24 @@ impl FinalizedAgentCapabilityLaunch<'_> {
                 else {
                     continue;
                 };
-                // SPEC #3590 AC-1: every holder that may still be producing
-                // (Live / Unknown) is left to the Active owner gate below.
-                // Any other runtime evidence — exited, stopped, absent,
-                // dead-Host or defunct — goes to the reaper, which is the
-                // single judge of whether it releases the generation and
-                // revalidates it under leases.
-                if !matches!(
-                    crate::cli::execution_state::classify_exact_session_runtime(
-                        sessions_dir,
-                        &holder
-                    )
-                    .map_err(|error| error.to_string())?,
-                    crate::cli::execution_state::ExactSessionRuntimeDisposition::Live
-                        | crate::cli::execution_state::ExactSessionRuntimeDisposition::Unknown
-                ) {
+                // The reaper is the single judge of whether the holder may
+                // still be producing (SPEC #3590 AC-1). It proves that under
+                // the leases, and says why when it leaves the generation to
+                // the Active owner gate below, which also stands when the
+                // reaper fails.
+                if let Err(error) =
                     crate::cli::execution_state::reap_startup_defunct_active_generation(
                         &candidate,
                         sessions_dir,
                         &holder,
                         &[],
                     )
-                    .map_err(|error| error.to_string())?;
+                {
+                    tracing::warn!(
+                        owner_number = owner.number,
+                        %error,
+                        "a launch could not release an Active generation"
+                    );
                 }
             }
         }
@@ -974,8 +979,11 @@ impl FinalizedAgentCapabilityLaunch<'_> {
                 )
                 .into());
             }
+            let why = crate::cli::execution_state::kept_generation_reason(worktree, owner.number)
+                .map(|why| format!(". gwt could not release it: {why}"))
+                .unwrap_or_default();
             return Err(format!(
-                "Issues owner {} #{} already has an Active execution; inspect execution.status and continue the existing holder; if stale, use its recommended recovery before requeueing",
+                "Issues owner {} #{} already has an Active execution; inspect execution.status and continue the existing holder; if stale, use its recommended recovery before requeueing. An earlier agent of this task may still be running: close its window, then choose Try again{why}",
                 owner.kind.as_str(),
                 owner.number,
             ).into());

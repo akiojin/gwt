@@ -69,6 +69,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         workClosePendingKey,
       } from "/launch-pending-controller.js";
       import { createConfirmSheet } from "/confirm-sheet.js";
+      import { createAskedTwice } from "/asked-twice.js";
       import { createStartByHand } from "/start-by-hand.js";
       import { createConnectionOverlay, NOT_SENT, whileDisconnected } from "/connection-overlay.js";
       import { createChatNotices, githubStopOf, noticeMark } from "/chat-notices.js";
@@ -152,6 +153,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         decodeTerminalSnapshotBoundary,
         elementHasLayoutBox,
         gateTerminalInputForReadiness,
+        dropTypedEarly,
+        holdTypedEarly,
+        isOneAsciiByte,
         takeTypedEarly,
         mergeTerminalActivationIntent,
         observeTerminalFontMetricsReady,
@@ -166,7 +170,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } from "/terminal-viewport-reflow.js";
       // Issue #7702: drop the compositionend echo of an IME commit xterm
       // already sent from keydown. Registered below, after terminal.open().
-      import { createTerminalInputCommitGate, typedText } from "/terminal-input-commit.js";
+      import { createTerminalInputCommitGate, draftOfKeys, typedText } from "/terminal-input-commit.js";
 
       import {
         createProjectionSpliceReceiver,
@@ -270,6 +274,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Issue #7740: the shared header's destinations. A later slice adds a
       // screen by adding its row to /app-chrome.js and its handler here.
       const confirmSheet = createConfirmSheet({ document });
+      const askTwiceModel = createUiStateStore(null);
+      const askedTwice = createAskedTwice({ asks: askTwiceModel, send, sheet: confirmSheet, tell: event => receive(event) });
       const footerInfo = createFooterInfo({ document,
         onVersion: () => releaseNotesWindow.open(versionState.latest || versionState.current || null) });
       const appChrome = pageChrome.show({
@@ -995,6 +1001,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function send(message) {
         if (signal.aborted) return "unavailable";
+        askedTwice.sends(message);
         const liveInputHandoff = (message.kind === "terminal_input" || message.kind === "pane_send_input")
           && socket?.readyState !== WebSocket.OPEN
           && socketInputHandoff?.projectKey === activeProjectKey()
@@ -1235,6 +1242,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!connected) {
           executionEnvironments.connectionLost();
           finishedWork.disconnected();
+          askedTwice.lost();
           projectsFolder.connectionLost();
         } else {
           // The chat tells of the chosen accounts that nothing can start with
@@ -3387,13 +3395,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (terminalMap.get(windowId)?.readOnly === true) {
             return;
           }
-          // Issue #2924: drop pre-ready onData firings — see
+          // Issue #2924: drop pre-ready onData firings that nobody typed — see
           // gateTerminalInputForReadiness in terminal-viewport-reflow.js
           // for the contract. The runtime is fetched fresh each firing so
           // a late teardown/dispose race resolves cleanly.
           const current = terminalMap.get(windowId);
           const gate = gateTerminalInputForReadiness({ runtime: current, data, typed: commitGate.typing() });
           if (!gate.forward && !gate.hold) {
+            if (commitGate.pasting() || !isOneAsciiByte(data)) dropTypedEarly(current);
             console.debug("[gwt_input_trace:onData:dropped]", {
               seq: inputTraceSeq,
               windowId,
@@ -3413,7 +3422,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             return;
           }
           if (gate.hold) {
-            (current.typedEarly ??= []).push(settled.data);
+            // Without a connection it is lost, and nothing of it is sent later.
+            if (wsState === WebSocket.OPEN) holdTypedEarly(current, settled.data);
+            else {
+              dropTypedEarly(current);
+              connectionOverlay.reportInputDropped();
+            }
             return;
           }
           console.debug("[gwt_input_trace:onData]", {
@@ -3635,7 +3649,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         runtime.initialFitCancel = null;
         startupMetrics.onTerminalReady(windowId, runtime);
         const typed = takeTypedEarly(runtime);
-        if (typed && !writeInConversation(windowId, typed)) send({ kind: "terminal_input", id: windowId, data: typed });
+        if (typed.length && !runtime.readOnly && !writeInConversation(windowId, draftOfKeys(typed))) {
+          for (const data of typed) send({ kind: "terminal_input", id: windowId, data });
+        }
 
         if (pendingSnapshotMap.has(windowId)) {
           runtime.snapshotWriteCoordinator.start();
@@ -3795,6 +3811,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openLoneAgent: id => openTask({ windowId: id }),
         taskStop: number => readTaskStop(number),
         taskReplies: taskReplyModel, projectKey: routeProjectKey,
+        showsWorkers: () => showsSite,
+        commitsOf: id => worksTelemetryModel.read().by_window?.[id]?.ahead_of_base ?? null,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
         agentAccountChoice: id => worksTelemetryModel.read().by_window?.[id]?.account_choice,
@@ -5156,6 +5174,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "pm_request_task":
           case "pane_send_result":
           case "decision_result": {
+            if (event.sure) { askTwiceModel.update(() => event); break; }
             applyPmWindowReceiveEvent(event);
             if (["pane_send_result", "decision_result"].includes(event.kind)) taskReplyModel.update(() => event);
             break;
@@ -5273,7 +5292,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "window_state":
             terminalStatusModel.update(() => ({
-              kind: event.kind, id: event.window_id, status: event.state,
+              kind: event.kind, id: event.window_id, status: event.state, detail: event.detail,
             }));
             break;
           case "project_index_status":
@@ -5529,7 +5548,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "projects_folder_look": projectsFolder.looked(event); break;
           case "machine_settings":
             // The folder's own row says what became of it.
-            applyMachineSettings(projectsFolder.receive(event) ? { ...event, error: undefined } : event);
+            applyMachineSettings(!event.only_tasks_at_once && projectsFolder.receive(event) ? { ...event, error: undefined } : event);
             break;
           case "setup_checks":
           case "first_run_setup_error":
@@ -5925,15 +5944,17 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       const setSpecsHost = hostedScreen(projectSpecs.element, shown => { if (shown) projectSpecs.reload(); });
       // task-conversation-screen: one task, its conversation first.
+      // `?site=off` shows the page without the figures, to compare its load.
+      const showsSite = new URLSearchParams(window.location.search).get("site") !== "off";
       const readTaskSources = () => ({
         projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
         roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
-        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
+        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status, statusObserved: schedulerModel.read().statusObserved,
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
-        askedOf: appChrome.taskAsked.of,
+        askedOf: appChrome.taskAsked.of, town: appChrome.taskAsked.town(),
         finishedTaskOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number),
-        toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
+        showsSite, toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
       });
       readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({

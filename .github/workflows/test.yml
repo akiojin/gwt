@@ -432,7 +432,7 @@ jobs:
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
-    timeout-minutes: 107
+    timeout-minutes: 122
     steps:
       - uses: actions/checkout@v7
       - name: Snapshot real HOME project stores
@@ -500,6 +500,13 @@ jobs:
             --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
           node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
         timeout-minutes: 10
+      # Its helpers come from the tests, so it is built apart: together with gwt
+      # it would arm the guards of the tests in gwt itself.
+      - name: Build the phone that a walk connects to gwt
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo build -p gwt --example rehearsal_phone
+        timeout-minutes: 15
       # A whole task with stand-ins for the PM, the agents and GitHub: what
       # stops between two parts shows in no test of one part.
       - name: Walk a task from the request to the report
@@ -551,8 +558,11 @@ jobs:
       fail-fast: false
       matrix:
         half: [1, 2]
+    # It runs gwt and the page. It has nothing to write on GitHub.
+    permissions:
+      contents: read
     concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-linux-live-gwt-${{ matrix.half }}
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-${{ matrix.half }}-test-linux-live-gwt
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
@@ -593,7 +603,7 @@ jobs:
         run: bash scripts/install-playwright-browsers.sh all
         timeout-minutes: 18
       - name: Run the browser tests that need the real gwt
-        run: dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs --shard=${{ matrix.half }}/2
+        run: dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs --shard=${{ matrix.half }}/2 -- --headed
         timeout-minutes: 30
       - name: Retain what failed
         if: ${{ failure() }}
@@ -1314,7 +1324,7 @@ jobs:
         run: |
           node scripts/ci-windows-tests.mjs run-lib gwt-agent lib gwt_agent
           node scripts/ci-windows-tests.mjs run-lib gwt-terminal lib gwt_terminal
-          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: persistence:: account_homes:: account_switch:: project_runtime:: project_work_events:: execution_environments:: environment_choice:: index_worker:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: usage_collection::
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt home_path:: agent_registry::outside_change:: cli::tray:: launch_runtime:: launch_wizard:: managed_assets:: agent_maintenance:: agents_migration:: pm_registry:: pm_conversation:: session_finalizer:: session_inventory:: persistence:: notices:: account_homes:: account_switch:: project_runtime:: project_work_events:: execution_environments:: environment_choice:: index_worker:: pane_runtime:: gui_single_instance:: update_drain:: update_settings:: cli::update:: cli::open:: preset:: window_state:: worktree:: branch_cleanup:: cli::worktree_gc:: docker_launch:: process:: scheduler_worker:: machine_settings:: first_run_setup:: setup_checks:: issue_cache:: daemon_runtime:: mobile_connection:: mobile_host:: usage_collection::
         timeout-minutes: 15
       - name: Run the tests of the worktree, settings, skill, record and container crates
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

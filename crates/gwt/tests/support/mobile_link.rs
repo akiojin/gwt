@@ -495,7 +495,9 @@ pub struct Pc {
     launcher: MobileSessionLauncher,
     /// What the Project's screens on this PC share with the phone.
     pub hub: ClientHub,
-    home: Arc<tempfile::TempDir>,
+    home: std::path::PathBuf,
+    /// A home that is gone with this PC.
+    _own_home: Option<Arc<tempfile::TempDir>>,
     endpoint: String,
     now: fn() -> u64,
     github_waits: GitHubWaits,
@@ -516,6 +518,14 @@ pub struct Pc {
 
 impl Pc {
     pub fn new(endpoint: String, now: fn() -> u64) -> Self {
+        let own = tempfile::tempdir().unwrap();
+        let mut pc = Self::at(own.path().to_owned(), endpoint, now);
+        pc._own_home = Some(Arc::new(own));
+        pc
+    }
+
+    /// The PC of this home, whose phones another gwt there takes over.
+    pub fn at(home: std::path::PathBuf, endpoint: String, now: fn() -> u64) -> Self {
         let hub = ClientHub::default();
         let events = hub.clone();
         let held = Arc::<Mutex<Option<Vec<Arc<MobileInputRequest>>>>>::default();
@@ -556,7 +566,8 @@ impl Pc {
                 stopped,
                 now,
             ),
-            home: Arc::new(tempfile::tempdir().unwrap()),
+            home,
+            _own_home: None,
             endpoint,
             now,
             github_waits: GitHubWaits::new(now),
@@ -585,7 +596,7 @@ impl Pc {
     /// Make the PC's private storage refuse every write, or accept it again.
     /// It never keeps phones inside a repository, on any system.
     pub fn refuse_writes(&self, refuse: bool) {
-        let marker = self.home.path().join(".gwt/mobile/host/.git");
+        let marker = self.home.join(".gwt/mobile/host/.git");
         if refuse {
             std::fs::write(marker, "").unwrap();
         } else {
@@ -595,24 +606,22 @@ impl Pc {
 
     /// Where gwt keeps the phones' keys and those to withdraw.
     pub fn kept_keys(&self) -> std::path::PathBuf {
-        self.home.path().join(".gwt/mobile/host/link.json")
+        self.home.join(".gwt/mobile/host/link.json")
     }
 
     /// How often GitHub refused to withdraw which key.
     pub fn refused_keys(&self) -> std::path::PathBuf {
-        self.home.path().join(".gwt/mobile/host/refused-keys.json")
+        self.home.join(".gwt/mobile/host/refused-keys.json")
     }
 
     /// The times that gwt keeps of when a phone was connected last.
     pub fn kept_times(&self) -> std::path::PathBuf {
-        self.home
-            .path()
-            .join(".gwt/mobile/host/last-connected.json")
+        self.home.join(".gwt/mobile/host/last-connected.json")
     }
 
     /// Stand a folder where the list of phones is written, or take it away.
     pub fn block_device_list(&self, block: bool) {
-        let list = self.home.path().join(".gwt/mobile/host/devices.json");
+        let list = self.home.join(".gwt/mobile/host/devices.json");
         if block {
             let _ = std::fs::remove_file(&list);
             std::fs::create_dir(list).unwrap();
@@ -632,13 +641,58 @@ impl Pc {
         panic!("the PC stayed off");
     }
 
-    pub fn panel(&self, action: Value) -> Result<Value, String> {
-        let action: PanelAction = serde_json::from_value(action).expect("a panel action");
+    /// gwt ends, by quitting or for an update, and starts again.
+    pub async fn restart(&self) {
+        self.end();
+        self.start().await;
+    }
+
+    pub fn end(&self) {
+        let mut host = self.host.lock().unwrap();
+        host.disable();
+        *host = MobileHost::default();
+    }
+
+    /// As the app does it: once at the start, and again as long as it is told.
+    pub async fn start(&self) {
+        // The gwt that ended is gone in the meantime.
+        if self.resume(true) {
+            self.start_again().await;
+        }
+    }
+
+    pub async fn start_again(&self) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        while self.resume(false) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// A second gwt of the same person on this computer.
+    pub fn other_gwt(&self) -> Self {
+        Self {
+            host: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    pub fn resume(&self, is_start: bool) -> bool {
+        let setup = self.setup();
+        let mut host = self.host.lock().unwrap();
+        host.resume(&self.launcher, &self.home, || Some(setup(app())), is_start)
+    }
+
+    /// Whether phone connections would come back after a restart.
+    pub fn stays_on(&self) -> bool {
+        self.home.join(".gwt/mobile/host/turned-on.json").exists()
+    }
+
+    fn setup(&self) -> impl Fn(MobileApp) -> LinkSetup {
         let (endpoint, spent) = (self.endpoint.clone(), self.spent.clone());
         let signed_out = self.signed_out.clone();
         let other_account = self.other_account.clone();
         let waits = self.github_waits.clone();
-        let setup = move |app: MobileApp| {
+        move |app: MobileApp| {
             let (spent, signed_out) = (spent.clone(), signed_out.clone());
             let other_account = other_account.clone();
             let mut setup = LinkSetup::new(
@@ -661,16 +715,17 @@ impl Pc {
             setup.stun = Vec::new();
             setup.waits = [Duration::from_millis(200); 2];
             setup
-        };
+        }
+    }
+
+    pub fn panel(&self, action: Value) -> Result<Value, String> {
+        let action: PanelAction = serde_json::from_value(action).expect("a panel action");
+        let setup = self.setup();
         let asked = RefCell::new(Vec::new());
         let context = PanelContext {
             launcher: &self.launcher,
-            home: self.home.path(),
-            app: Some(MobileApp {
-                client_id: "Iv1.test".into(),
-                slug: "gwt-test".into(),
-                page_origin: PAGE_ORIGIN.into(),
-            }),
+            home: &self.home,
+            app: Some(app()),
             setup: &setup,
             window: &|phone, _| asked.borrow_mut().push(phone.request_id),
         };
@@ -688,6 +743,14 @@ impl Pc {
     pub fn answer(&self, request_id: &str, answer: Result<bool, String>) {
         let mut host = self.host.lock().unwrap();
         host.answer_phone(request_id, answer, (self.now)());
+    }
+}
+
+fn app() -> MobileApp {
+    MobileApp {
+        client_id: "Iv1.test".into(),
+        slug: "gwt-test".into(),
+        page_origin: PAGE_ORIGIN.into(),
     }
 }
 

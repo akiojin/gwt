@@ -127,6 +127,45 @@ test("your own repositories that could not be read say why, and a search still w
   assert.equal(last("github_repository_search").query, "library");
 });
 
+// first-run-setup FR-052: asked once, answered by the person, and nothing opens before.
+test("gwt asks once whether the files of a new project are trusted", () => {
+  const { find, last, type, answer, press, document } = fixture("?view=open&from=url");
+  const look = extra => { type("https://github.com/example/library-desk"); answer(found, { clone_parent: "/home/dev/Workspace", ...extra }); };
+  const choose = id => find(`[data-open-trust] input[value="${id}"]`).dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
+  look({ asks_trust: true });
+  assert.match(find("[data-open-trust]").textContent, /Do you trust the files.*run on this computer without asking.*this project only/);
+  assert.equal(find("[data-open-trust] input[checked]"), null);
+  assert.equal(find("[data-open-start]").disabled, true);
+  choose("no");
+  assert.equal(find("[data-open-start]").disabled, false);
+  choose("yes");
+  press("[data-open-start]");
+  assert.equal(last("clone_project_start").trusts_files, true);
+
+  const other = fixture("?view=open&from=url");
+  other.type("https://github.com/example/library-desk");
+  other.answer(found, { clone_parent: "/home/dev/Workspace", asks_trust: true });
+  other.find('[data-open-trust] input[value="no"]').dispatchEvent(new other.document.defaultView.Event("click", { bubbles: true }));
+  other.press("[data-open-start]");
+  assert.equal(other.last("clone_project_start").trusts_files, false);
+
+  // A yes for one project is not one for the next.
+  const next = fixture("?view=open&from=url");
+  const pick = name => { next.type(`https://github.com/example/${name}`); next.answer(found, { clone_parent: "/home/dev/Workspace", asks_trust: true }); };
+  pick("library-desk");
+  next.find('[data-open-trust] input[value="yes"]').dispatchEvent(new next.document.defaultView.Event("click", { bubbles: true }));
+  next.press("[data-setup-back]");
+  pick("garden");
+  assert.equal(next.find("[data-open-start]").disabled, true);
+  // One that is not asked about says nothing.
+  next.press("[data-setup-back]");
+  next.type("https://github.com/example/known");
+  next.answer(found, { clone_parent: "/home/dev/Workspace" });
+  assert.equal(next.find("[data-open-trust]"), null);
+  next.press("[data-open-start]");
+  assert.equal("trusts_files" in next.last("clone_project_start"), false);
+});
+
 // FR-047: what a project does by itself is decided before it opens.
 test("a new project can open stopped, and one from before keeps how it was left", () => {
   const { find, last, type, answer, press } = fixture("?view=open&from=url");

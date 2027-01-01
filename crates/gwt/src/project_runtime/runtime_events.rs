@@ -8,6 +8,13 @@ use crate as gwt;
 
 pub const AGENT_ERROR_TAIL_MAX_CHARS: usize = 240;
 const EXACT_RESUME_FAILURE_SIGNATURE: &str = "No conversation found with session ID";
+const EXACT_RESUME_FAILED: &str = "Exact session restore failed. The agent no longer has this conversation; use Continue work to start a new conversation with handoff context.";
+
+/// Whether an agent ended because its tool does not have the conversation any
+/// more. Opening it again can only end the same way.
+pub(crate) fn conversation_is_gone(detail: Option<&str>) -> bool {
+    detail == Some(EXACT_RESUME_FAILED)
+}
 const PROVIDER_ERROR_PREFIX: &str = "Error: ";
 const RESUME_WRITER_CONFLICT_OUTER_PREFIX: &str = "Failed to resume session from ";
 const RESUME_WRITER_CONFLICT_PREFIX: &str = "thread/resume failed during TUI bootstrap:";
@@ -106,10 +113,22 @@ pub fn account_limit_for(
     failure: &crate::SchedulerFailure,
     detected_at: UtcTimestamp,
 ) -> Option<gwt_core::usage::account_limits::AccountLimit> {
-    let crate::SchedulerFailure::ProviderUsageLimit { resets_at, .. } = failure else {
+    let crate::SchedulerFailure::ProviderUsageLimit {
+        resets_at,
+        evidence,
+        ..
+    } = failure
+    else {
         return None;
     };
     let provider = provider_of_session(session)?;
+    let screen = evidence.as_deref().and_then(|seen| {
+        gwt_core::usage::limit_notice::detect_provider_limit_screen_match(
+            seen.screen_text.as_deref()?,
+            detected_at,
+        )
+    });
+    let named = screen.and_then(|matched| matched.limit);
     Some(gwt_core::usage::account_limits::AccountLimit {
         provider,
         account_id: session.execution_account.as_ref().map_or_else(
@@ -119,8 +138,20 @@ pub fn account_limit_for(
         observation: gwt_core::usage::LimitObservation {
             detected_at,
             resets_at: resets_at.as_deref().and_then(UtcTimestamp::parse_rfc3339),
+            series: series_at_its_limit(named.as_deref(), session.model.as_deref()),
         },
     })
+}
+
+/// The model series that a limit holds back while the others of the account can
+/// go on. A notice that does not say which limit it is speaks for the series
+/// that was refused, and for no other.
+fn series_at_its_limit(named: Option<&str>, refused: Option<&str>) -> Option<String> {
+    let says = named.or(refused)?.to_ascii_lowercase();
+    crate::environment_choice::SERIES_WITH_A_LIMIT
+        .into_iter()
+        .find(|series| says.contains(series))
+        .map(str::to_string)
 }
 
 /// Record [`account_limit_for`] in the host's account limit file.
@@ -284,14 +315,7 @@ fn tagged_agent_error_detail(
         tail.to_string()
     };
     if tail.contains(EXACT_RESUME_FAILURE_SIGNATURE) {
-        return (
-            Some(
-                "Exact session restore failed. The agent no longer has this conversation; \
-             use Continue work to start a new conversation with handoff context."
-                    .to_string(),
-            ),
-            RecognizedActionable,
-        );
+        return (Some(EXACT_RESUME_FAILED.to_string()), RecognizedActionable);
     }
     let detail = match base {
         Some(base) if !base.is_empty() => Some(format!("{base} — last output: {tail}")),
@@ -922,6 +946,9 @@ const QUOTA_SETTLE_SECS: i64 = 120;
 /// The same for a tool that does not tell that it stopped, once its account
 /// reads as used up. The screen may not be redrawn yet.
 const QUIET_AT_LIMIT_SECS: i64 = 10;
+/// The same for a refusal of Claude Code without the time of its reset: the menu
+/// that says it is drawn right after the refusal is told.
+const RESET_IS_DRAWN_SECS: i64 = 1;
 /// How long before a refusal a reading may be to speak against it.
 const USAGE_READING_SECS: i64 = 600;
 /// From here an account can fill up between a reading and the refusal.
@@ -1405,6 +1432,7 @@ pub fn observe_screen_policy(
         _ => {}
     }
     let mut not_the_limit = None;
+    let mut its_time_is_drawn_next = false;
     let limited = limited_tool(input.company, input.agent_id);
     if state.quota_hold.is_none() {
         let of_company = input.company.and_then(|company| {
@@ -1479,6 +1507,13 @@ pub fn observe_screen_policy(
                     false => limit_usage(input.accounts, refusal, first_seen, input.now),
                 };
                 let settles = match (stands, usage) {
+                    (StandsStill::Refused, _)
+                        if notice.resets_at.is_none()
+                            && notice.provider
+                                == Some(gwt_core::usage::UsageProvider::ClaudeCode) =>
+                    {
+                        RESET_IS_DRAWN_SECS
+                    }
                     (StandsStill::Refused, _) | (StandsStill::Ended, LimitUsage::Full) => 0,
                     (StandsStill::Quiet, LimitUsage::Full) => QUIET_AT_LIMIT_SECS,
                     _ => QUOTA_SETTLE_SECS,
@@ -1486,6 +1521,7 @@ pub fn observe_screen_policy(
                 let due = first_seen + time::Duration::seconds(settles);
                 if input.now < due {
                     state.quota_candidate_due = Some(due);
+                    its_time_is_drawn_next = settles == RESET_IS_DRAWN_SECS;
                 } else if usage == LimitUsage::Room {
                     state.quota_candidate_due = None;
                     not_the_limit = Some(gwt_core::usage::ProviderApiError {
@@ -1510,6 +1546,12 @@ pub fn observe_screen_policy(
                 }
             }
         }
+    }
+    if its_time_is_drawn_next {
+        // It is a limit, and only its time is missing. Told as another error
+        // until then, it would wake the Project Manager for each limit.
+        state.api_error = None;
+        return outcome;
     }
     let mut auth_agent = input
         .screen
@@ -1830,9 +1872,9 @@ mod tests {
                     .map(|said| gwt_core::usage::TurnFailure::new("rate_limit", Some(said))),
                 ..Default::default()
             };
-            let outcome = observe_screen_policy(
-                &mut state,
-                ScreenPolicyInput {
+            let drawn = now + time::Duration::seconds(super::RESET_IS_DRAWN_SECS);
+            let mut observe = |screen: &str, now| {
+                let input = ScreenPolicyInput {
                     queued: false,
                     window_id: "owner::agent",
                     preset: crate::WindowPreset::Agent,
@@ -1844,8 +1886,17 @@ mod tests {
                     accounts: &[account(used)],
                     now,
                     monotonic_now: std::time::Instant::now(),
-                },
-            );
+                };
+                let outcome = observe_screen_policy(&mut state, input);
+                (outcome, state.quota_candidate_due)
+            };
+            let (mut outcome, due) = observe(screen, now);
+            // The time of the reset can come a moment after the refusal.
+            if due == Some(drawn) {
+                assert_eq!(outcome.failure, None);
+                let (told, _) = observe(screen, drawn);
+                outcome = told;
+            }
             // The person is told of it where no other account takes the work.
             let held = state.quota_hold.is_some();
             assert_eq!(outcome.failure.is_some(), held);
@@ -1869,6 +1920,50 @@ mod tests {
             assert_eq!(look(reworded, Some(crowded), 100.0), (false, true));
         }
         assert_eq!(look(reworded, None, 100.0), (false, true));
+    }
+
+    /// agent-interruption-lifecycle FR-090: Claude Code tells of the refusal
+    /// before it draws the menu that says when the account has room again.
+    #[test]
+    fn a_refusal_waits_a_moment_for_the_time_of_its_reset() {
+        use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
+        let now = "2026-12-30T12:00:00Z".parse().unwrap();
+        let refusal = "You've hit your monthly spend limit · raise it at clau.de/usage-credits";
+        let menu = "What do you want to do?\n\n❯ 1. Stop and wait for limit to reset\n  2. Wait here, then continue automatically at Dec 31 at 6am\n  3. Add funds to continue with usage credits";
+        let mut state = RuntimePolicyState {
+            quota_refusal_reported: true,
+            turn_failure: Some(gwt_core::usage::TurnFailure::new(
+                "rate_limit",
+                Some(refusal),
+            )),
+            ..Default::default()
+        };
+        let mut observe = |screen: &str| {
+            let input = ScreenPolicyInput {
+                queued: false,
+                window_id: "owner::agent",
+                preset: crate::WindowPreset::Agent,
+                agent_id: Some("claude"),
+                company: None,
+                hook_state: Some(crate::WindowState::Running),
+                cli: Default::default(),
+                screen: Some(screen),
+                accounts: &[],
+                now,
+                monotonic_now: std::time::Instant::now(),
+            };
+            let failure = observe_screen_policy(&mut state, input).failure;
+            (failure, super::early_stop(&state))
+        };
+        let above = format!("❯ How far is it?\n  ⎿  {refusal}\n");
+        // Until then it is no other error that the Project Manager hears of.
+        assert_eq!(observe(&above), (None, None));
+        let (Some(crate::SchedulerFailure::ProviderUsageLimit { resets_at, .. }), None) =
+            observe(&format!("{above}\n{menu}"))
+        else {
+            panic!("the limit is told as soon as the menu is there");
+        };
+        assert!(resets_at.is_some(), "with the time that it has");
     }
 
     /// The limit of another model, and a reading from before the reset, say
@@ -2281,7 +2376,10 @@ mod tests {
     fn a_limit_that_only_the_report_names_stops_the_agent_too() {
         use super::{observe_screen_policy, RuntimePolicyState, ScreenPolicyInput};
         let words = "You've hit your weekly limit";
-        let observe = |state: &mut RuntimePolicyState, screen| {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        // The report does not say until when, so the screen has a moment to.
+        let drawn = now + time::Duration::seconds(super::RESET_IS_DRAWN_SECS);
+        let observe = |state: &mut RuntimePolicyState, screen, now| {
             observe_screen_policy(
                 state,
                 ScreenPolicyInput {
@@ -2294,7 +2392,7 @@ mod tests {
                     cli: Default::default(),
                     screen: Some(screen),
                     accounts: &[],
-                    now: gwt_core::timestamp::UtcTimestamp::now(),
+                    now,
                     monotonic_now: std::time::Instant::now(),
                 },
             )
@@ -2305,14 +2403,20 @@ mod tests {
                 turn_failure: Some(gwt_core::usage::TurnFailure::new("rate_limit", Some(said))),
                 ..Default::default()
             };
-            let outcome = observe(&mut state, "● Done so far.\n\n❯ ");
+            let screen = "● Done so far.\n\n❯ ";
+            let mut outcome = observe(&mut state, screen, now);
+            if held {
+                assert_eq!(outcome.failure, None);
+                assert_eq!(state.quota_candidate_due, Some(drawn));
+                outcome = observe(&mut state, screen, drawn);
+            }
             assert_eq!(state.quota_hold.is_some(), held, "{said}");
             assert_eq!(outcome.failure.is_some(), held);
             let detail = outcome.detail.unwrap();
             assert_eq!(detail.contains("usage limit reached"), held, "{detail}");
             assert_eq!(state.api_error.is_some(), !held);
             // The next look at the same words finds nothing new.
-            assert!(observe(&mut state, "❯ ").failure.is_none());
+            assert!(observe(&mut state, "❯ ", drawn).failure.is_none());
         }
     }
 
@@ -2344,7 +2448,7 @@ mod tests {
                     ..Default::default()
                 };
                 let accounts: Vec<_> = account.into_iter().collect();
-                let held = [0, 9, 10, 119, 120, 3600].into_iter().find(|seconds| {
+                let held = [0, 1, 9, 10, 119, 120, 3600].into_iter().find(|seconds| {
                     observe_screen_policy(
                         &mut state,
                         ScreenPolicyInput {
@@ -2385,7 +2489,9 @@ mod tests {
             }
             // Full and stopped.
             assert_eq!(held(Some(Idle), false, full(false)), (Some(0), false));
-            assert_eq!(held(Some(Running), true, full(false)), (Some(0), false));
+            // Claude Code draws the time of the reset a moment after its refusal.
+            let refused = Some(i64::from(agent == "claude"));
+            assert_eq!(held(Some(Running), true, full(false)), (refused, false));
             // Full, and nothing tells that the turn ended.
             assert_eq!(held(Some(Running), false, full(true)), (Some(10), false));
             // Stopped, and no reading speaks of now.
@@ -2393,7 +2499,7 @@ mod tests {
             let nearly = reading(provider, 97.0, false, at(-60));
             for account in [None, Some(old), Some(nearly)] {
                 assert_eq!(held(Some(Idle), false, account.clone()), (Some(120), false));
-                assert_eq!(held(Some(Running), true, account), (Some(0), false));
+                assert_eq!(held(Some(Running), true, account), (refused, false));
             }
             // Stopped, but the account is not full: another reason.
             let room = Some(reading(provider, 40.0, false, at(-60)));
@@ -2414,8 +2520,8 @@ mod tests {
         // A limit that gwt has no reading of counts by the refusal alone.
         for (name, held) in [
             ("weekly", None),
-            ("Fable weekly", Some(0)),
-            ("holiday", Some(0)),
+            ("Fable weekly", Some(1)),
+            ("holiday", Some(1)),
         ] {
             let screen = claude.replace("weekly", name);
             let room = Some(reading(UsageProvider::ClaudeCode, 40.0, false, at(-60)));
@@ -2688,6 +2794,31 @@ mod tests {
             gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-11-24T06:00:00Z")
         );
 
+        // A limit of one series leaves the others of the account.
+        let mut series = |model: Option<&str>, words: Option<&str>| {
+            session.model = model.map(str::to_string);
+            let limit = crate::SchedulerFailure::ProviderUsageLimit {
+                provider: "claude".into(),
+                resets_at: Some("2026-11-24T06:00:00Z".into()),
+                evidence: words.map(|words| {
+                    let evidence = serde_json::json!({
+                        "recorded_at": "2026-11-24T02:00:00Z",
+                        "source": "screen_notice",
+                        "screen_text": format!("{words} \u{b7} resets Nov 30 at 6am\n/usage-credits "),
+                    });
+                    serde_json::from_value(evidence).unwrap()
+                }),
+            };
+            let limit = super::account_limit_for(&session, &limit, detected_at).unwrap();
+            limit.observation.series
+        };
+        assert_eq!(series(None, None), None);
+        assert_eq!(series(Some("claude-fable-5-2"), None).unwrap(), "fable");
+        let fable = "You've hit your Fable weekly limit";
+        assert_eq!(series(Some("opus"), Some(fable)).unwrap(), "fable");
+        let weekly = "You've hit your weekly limit";
+        assert_eq!(series(Some("fable"), Some(weekly)), None, "all of them");
+
         session.execution_account = Some(gwt_agent::ExecutionAccount {
             account_id: "claude-2".into(),
             env_key: "CLAUDE_CONFIG_DIR".into(),
@@ -2791,9 +2922,15 @@ mod tests {
             super::AgentErrorDetailKind::RecognizedActionable
         ));
         assert!(context.promote(&approval, Some("codex"), None).is_none());
-        let quota = "Claude usage limit reached. Your limit will reset at 3pm.";
+        // The CLI prints the time of this computer, wherever that is.
+        let reset = (now + time::Duration::hours(3)).local_datetime();
+        let quota = format!(
+            "Claude usage limit reached. Your limit will reset at {}:{:02}.",
+            reset.hour(),
+            reset.minute()
+        );
         let screen = format!("{}\n{quota}", super::EXACT_RESUME_FAILURE_SIGNATURE);
-        let released = gwt_core::usage::detect_provider_limit_notice(quota, now)
+        let released = gwt_core::usage::detect_provider_limit_notice(&quota, now)
             .expect("existing relative reset fixture");
         assert!(context.promote(&screen, Some("claude"), None).is_none());
         assert!(context.promote(&screen, Some("codex"), None).is_some());
@@ -2855,7 +2992,8 @@ mod tests {
         use super::{classify_exit, ExitPolicyInput, RuntimePolicyState};
         let now =
             gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-08-22T09:00:00Z").unwrap();
-        let screen="■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage\n  to purchase more credits or try again at Aug 22nd, 2026 12:46 PM.";
+        // The next day is still ahead in every time zone.
+        let screen="■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage\n  to purchase more credits or try again at Aug 23rd, 2026 12:46 PM.";
         let notice = gwt_core::usage::detect_provider_limit_notice(screen, now)
             .expect("existing provider quota fixture");
         let input = || ExitPolicyInput {

@@ -427,9 +427,10 @@ fn task_reconciliation_wakes_remain_internal_and_preserve_human_text() {
     );
     let periodic = crate::pm_registry::PM_PERIODIC_WAKE_INSTRUCTION;
     let still = crate::pm_registry::PM_STILL_WAKE_INSTRUCTION;
+    let again = crate::pm_registry::PM_AGAIN_WAKE_INSTRUCTION;
     let delta = "[gwt] Monitor activity while the PM was idle (needs_human:42). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).";
     let due = crate::pm_quiet::Reason::Due(vec!["weekly review".into()]).instruction();
-    for base in [periodic, still, &due, delta] {
+    for base in [periodic, again, still, &due, delta] {
         let old = format!("{base}{suffix}");
         let new = format!(
             "{base} Read `pm.request_tasks.read`; absent or unreadable is unresolved.{suffix}"
@@ -921,6 +922,48 @@ fn home_reads_older_pages_by_message_id_without_reparsing_the_transcript() {
         reader.read_for_session(&session).messages.len(),
         MAX_MESSAGES
     );
+}
+
+/// Issue #6476: Claude Code keeps a long message as a pasted one.
+#[test]
+fn a_page_shows_a_long_message_as_it_was_written() {
+    let _env = gwt_core::test_support::env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
+    let dir = home.path().join("projects/project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pasted =
+        "\n\n<pasted_content id=\"c676\">\nFirst\n\nSecond\n</pasted_content id=\"c676\">\n";
+    // gwt typed behind words that waited in the input line.
+    let id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+    let tick = crate::pm_registry::protected_pm_delivery_prompt(id, "Look at #4.").unwrap();
+    let both = format!("Where is it?{}", tick.trim_end());
+    let records = [
+        claude_message("1", "user", json!(pasted)),
+        claude_message("2", "user", json!(" Short ")),
+        claude_message("3", "user", json!(both)),
+        claude_message("4", "user", json!(tick)),
+    ];
+    std::fs::write(dir.join("conversation.jsonl"), lines(&records)).unwrap();
+    let mut session = Session::new(Path::new("/work/project"), "pm", AgentId::ClaudeCode);
+    session.agent_session_id = Some("conversation".to_owned());
+    let mut reader = PmConversationReader::default();
+    let native: Vec<_> = (reader.read_for_session(&session).messages.into_iter())
+        .map(|message| message.text)
+        .collect();
+    let shown: Vec<_> = (reader
+        .read_home_page(&session, None)
+        .latest
+        .messages
+        .into_iter())
+    .map(|message| message.text)
+    .collect();
+    assert_eq!(shown[0], "First\n\nSecond");
+    assert_eq!(shown[1], native[1]);
+    assert_eq!(shown[2..], ["Where is it?"]);
+    assert!(native[0].contains("<pasted_content"), "{native:?}");
 }
 
 /// Issue #8086: Claude records a message submitted while the PM is mid-turn

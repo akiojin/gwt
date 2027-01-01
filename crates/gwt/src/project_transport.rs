@@ -137,6 +137,7 @@ impl OutboundEvent {
                     | BackendEvent::SystemSettingsError { .. }
                     | BackendEvent::MachineSettings { .. }
                     | BackendEvent::ProjectsFolderLook { .. }
+                    | BackendEvent::BypassNotice { .. }
                     | BackendEvent::SetupChecks { .. }
                     | BackendEvent::FirstRunSetupError { .. }
                     | BackendEvent::AutostartStatus { .. }
@@ -388,6 +389,9 @@ pub enum TransportEvent {
 const LOSSY_HIGH_WATER: usize = 256;
 const DRAIN_LOW_WATER: usize = 32;
 const LOSSLESS_HARD_CAP: usize = 8192;
+/// What a waiting `pane.name` hears when the capability of its call is not, or
+/// not yet, the current one.
+pub const AGENT_CAPABILITY_REFUSAL: &str = "Agent capability is missing, stale, or unavailable";
 pub const AGENT_STALE_BINDING_CLOSE: ClientCloseFrame = ClientCloseFrame {
     code: 1008,
     reason: "execution binding is no longer current",
@@ -1305,6 +1309,8 @@ pub struct ClientHub {
     /// The project pages of late, newest last. How something ended still
     /// belongs to the project when the page that asked for it is gone.
     late_pages: Arc<Mutex<VecDeque<(String, gwt_core::repo_hash::ProjectKey)>>>,
+    /// gwt is about to end for an update and starts again.
+    updating: Arc<tokio::sync::watch::Sender<bool>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1442,6 +1448,16 @@ fn target_selects(
 }
 
 impl ClientHub {
+    /// Connected phones hear it, as they lose their connection by it
+    /// (mobile-remote-access FR-064).
+    pub fn set_updating(&self, updating: bool) {
+        self.updating.send_replace(updating);
+    }
+
+    pub(crate) fn updating(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.updating.subscribe()
+    }
+
     #[doc(hidden)]
     pub fn capture_project_binding(&self, client_id: &str) -> Option<ClientProjectBinding> {
         let clients = self.clients.lock().ok()?;
@@ -1884,6 +1900,11 @@ impl ClientHub {
     }
 
     pub fn dispatch(&self, events: Vec<OutboundEvent>) {
+        // The event loop asks several times for each thing that happens, mostly
+        // with nothing to send (Issue #8121).
+        if events.is_empty() {
+            return;
+        }
         // Snapshot queue handles under a short-lived lock so serialization
         // and per-client enqueue work happen outside the registry mutex. This
         // keeps register/unregister responsive even when the broadcast batch
@@ -3564,12 +3585,7 @@ async fn send_agent_fence_close<S>(
 ) where
     S: futures_util::Sink<Message> + Unpin,
 {
-    refuse_pending_agent_names(
-        sender,
-        pending_names,
-        "Agent capability is missing, stale, or unavailable",
-    )
-    .await;
+    refuse_pending_agent_names(sender, pending_names, AGENT_CAPABILITY_REFUSAL).await;
     send_agent_close_frame(sender, close_frame).await;
 }
 
@@ -5825,6 +5841,7 @@ mod tests {
         let status = |state| BackendEvent::WindowState {
             window_id: "pane-a".into(),
             state,
+            detail: None,
         };
         queue.enqueue(&prepare_outbound(&status(
             crate::WindowProcessStatus::Starting,
@@ -5875,6 +5892,7 @@ mod tests {
             queue.enqueue(&prepare_outbound(&BackendEvent::WindowState {
                 window_id: pane.into(),
                 state,
+                detail: None,
             }));
         }
 
@@ -5998,6 +6016,7 @@ mod tests {
             BackendEvent::WindowState {
                 window_id: "pane".into(),
                 state: crate::WindowProcessStatus::Stopped,
+                detail: None,
             },
             BackendEvent::SchedulerInbox { items: Vec::new() },
             BackendEvent::BoardEntries {

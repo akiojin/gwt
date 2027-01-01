@@ -8,11 +8,17 @@ const CRATE = path.join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT ?? path.resolve
 // Where `web-mobile/build.mjs` takes the files that are not the page's own.
 const SHARED: Record<string, string> = {
   "vendor/tokens.css": "web/styles/tokens.css",
+  "vendor/site.css": "web/styles/site.css",
+  "vendor/site-motions.css": "web/styles/site-motions.css",
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
+  "composer-files.js": "web/composer-files.js",
+  "outbox.js": "web/outbox.js",
+  "markdown-tree.js": "web-react/src/hosts/markdown-tree.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
+  "terminal-wheel-scroll.js": "web/terminal-wheel-scroll.js",
 };
 const TYPES: Record<string, string> = { ".mjs": "text/javascript", ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
 
@@ -49,6 +55,25 @@ const VIEW = {
   ],
 };
 
+/// Two questions that let gwt act: one press for what can be undone, and one
+/// more for what cannot.
+const DECIDE = [
+  { label: "Approve", effect: "run it once", recommended: false },
+  { label: "Decline", effect: "do not run it", recommended: false },
+];
+const ACTS = [
+  {
+    id: "update", question: "Allow the PM to download the update?", why: "gwt downloads gwt 9.190.0 and does not install it yet.\n\nWhere: gwt on this computer\n\nYou asked for the newest version.", issue: null,
+    at: "2026-12-26T08:55:00Z", later: false, exact: true, on_computer: false, options: DECIDE,
+    more: [{ label: "Exact request", text: 'update.download {"version":"9.190.0"}' }, { label: "Impact", text: "A download that is not installed can be thrown away." }],
+  },
+  {
+    id: "theme", question: "Allow the PM to delete the theme “A guide for new people”?", why: "gwt deletes theme #12 for good. Its tasks stay.\n\nWhere: this project\n\nNobody has worked on it since spring.", issue: null,
+    at: "2026-12-26T08:50:00Z", later: false, exact: true, on_computer: true, sure: "It can delete something, and gwt cannot bring that back.", options: DECIDE,
+    more: [{ label: "Exact request", text: 'pm.theme.delete {"number":12}' }],
+  },
+];
+
 /// The browser of the tests has a mouse, and the page then takes it for a
 /// computer. Here it is a phone, unless a test says otherwise.
 async function serve(page: Page, script = "", atDesk = false) {
@@ -60,6 +85,8 @@ async function serve(page: Page, script = "", atDesk = false) {
   await page.route(`${ORIGIN}/**`, async route => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     const file = path.join(CRATE, SHARED[name] ?? `web-mobile/${name}`);
+    // Where the style sheet lies on the computer. The build puts it beside it.
+    if (name === "site/people.png") return route.fulfill({ contentType: "image/png", body: await readFile(path.join(CRATE, "web/site/people.png")) });
     const body = await readFile(file, "utf8").catch(() => null);
     if (body === null) return route.fulfill({ status: 404 });
     return route.fulfill({
@@ -153,9 +180,10 @@ async function serveKnown(page: Page, atDesk = false) {
         const phone = (window.phone ??= { sent: [], connects: 0, without: null });
         phone.connects += 1;
         if (phone.connect === "wait") return new Promise(() => {});
-        if (phone.connect === "ended") throw new LinkFailure("ended");
+        if (["ended", "computer"].includes(phone.connect)) throw new LinkFailure(phone.connect);
         const channel = { readyState: "open", send: text => phone.sent.push(JSON.parse(text)), close() {} };
         const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
+        phone.peer = peer;
         phone.turn = state => {
           peer.connectionState = state;
           peer.dispatchEvent(new Event("connectionstatechange"));
@@ -261,6 +289,45 @@ test("a terminal used on the phone fits its screen", async ({ page }, info) => {
   await expect.poll(async () => (await sizes()).length).toBe(4);
 });
 
+// mobile-remote-access FR-056, AC-057
+test("a finger reads the lines before, and the page stays where it is", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  const rows = page.locator(".xterm-rows");
+  await expect(rows).toContainText("ready for you");
+  const receive = (text: string) => page.evaluate(text => (window as any).phone.receive({ kind: "terminal_output", id: "w1", data_base64: btoa(text) }), text);
+  await receive(Array.from({ length: 200 }, (_, line) => `\r\nline ${line + 1}.`).join(""));
+  await expect(rows).toContainText("line 200.");
+  const latest = page.getByRole("button", { name: "Latest" });
+  await expect(latest).toBeHidden();
+  const cdp = await page.context().newCDPSession(page);
+  const swipe = async (from: number, to: number) => {
+    const at = (y: number) => [{ x: 200, y }];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(from) });
+    for (let step = 1; step <= 8; step++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(from + ((to - from) * step) / 8) });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await swipe(150, 450);
+  await expect(latest).toBeVisible();
+  await expect(rows).not.toContainText("line 200.");
+  expect(await page.evaluate(() => [scrollY, document.documentElement.scrollHeight - innerHeight])).toEqual([0, 0]);
+  const shot = info.outputPath("phone-terminal-above-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-terminal-above-390", { path: shot, contentType: "image/png" });
+  // What comes meanwhile does not take the lines away.
+  await page.waitForTimeout(1_500);
+  const read = await rows.innerText();
+  await receive("\r\nline 201.");
+  await page.waitForTimeout(200);
+  expect(await rows.innerText()).toBe(read);
+  await latest.click();
+  await expect(rows).toContainText("line 201.");
+  await expect(latest).toBeHidden();
+});
+
 // mobile-remote-access FR-042, AC-042
 test("the last screen stays while a lost connection comes back", async ({ page }, info) => {
   await serveKnown(page);
@@ -275,10 +342,11 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await expect(notice).toBeHidden();
 
   await turn("disconnected");
-  await expect(notice).toBeVisible();
   await expect(rowsText).toContainText("ready for you");
   await line.fill("half written");
+  await expect(notice, "a short one is not spoken of").toBeHidden();
   await page.getByRole("button", { name: "Send" }).click();
+  await expect(notice, "who tries to send hears why it does not go").toBeVisible();
   await page.getByRole("button", { name: "Enter", exact: true }).click();
   expect(await typed(), "nothing is sent to a computer that is away").toEqual([]);
   await expect(line).toHaveValue("half written");
@@ -296,10 +364,12 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   // A computer that is there again but sends no screen: nothing old stays.
   await page.evaluate(() => { (window as any).phone.without = "terminal_snapshot"; });
   await turn("failed");
-  await page.clock.runFor(5_000);
+  await page.clock.runFor(2_500);
+  await expect(notice).toBeHidden();
+  await page.clock.runFor(1_000);
   await expect(notice).toBeVisible();
   await expect(rowsText).toContainText("ready for you");
-  await page.clock.runFor(3_500);
+  await page.clock.runFor(12_000);
   await expect(notice).toBeHidden();
   await expect(rowsText).not.toContainText("ready for you");
   await page.evaluate(() => { (window as any).phone.without = null; });
@@ -312,10 +382,11 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   // The time starts again when the phone is looked at again.
   await page.evaluate(() => { (window as any).phone.connect = "wait"; });
   await turn("failed");
+  await page.clock.runFor(14_000);
   await expect(notice).toBeVisible();
-  await page.clock.runFor(7_000);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await page.clock.runFor(7_000);
+  await expect(notice, "a person who comes back is not told at once").toBeHidden();
+  await page.clock.runFor(14_000);
   await expect(notice).toBeVisible();
   await page.clock.runFor(1_500);
   await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
@@ -327,6 +398,78 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await turn("failed");
   await expect(page.getByRole("heading", { name: "This phone’s access has ended" })).toBeVisible();
   await expect(rowsText).toHaveCount(0);
+});
+
+// mobile-remote-access FR-062, AC-067
+test("a connection that died without a word is noticed and made anew by itself", async ({ page }) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  const asked = await page.evaluate(() => (window as any).phone.sent.filter(({ type }: any) => /^terminal_watch$|^project_open$/.test(type)));
+  expect(asked[0].type, "only what is on the screen is sent, from the start").toBe("terminal_watch");
+  expect(asked.filter(({ type }: any) => type === "terminal_watch").at(-1)).toEqual({ type: "terminal_watch", window: "w1" });
+
+  // The browser goes on saying "connected", and not one byte arrives.
+  await page.evaluate(() => {
+    const still = new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: 5 }]]);
+    (window as any).phone.peer.getStats = async () => still;
+  });
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeVisible({ timeout: 12_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).phone.connects), { timeout: 12_000 }).toBe(2);
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeHidden();
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+});
+
+// mobile-remote-access FR-064, AC-069
+test("an update of gwt is no fault, and nobody has to press anything", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.clock.install();
+  await page.goto(`${ORIGIN}/`);
+  const rowsText = page.locator(".xterm-rows");
+  const connects = () => page.evaluate(() => (window as any).phone.connects);
+  await expect(rowsText).toContainText("ready for you");
+  await page.evaluate(() => (window as any).phone.receive({ type: "updating", on: true }));
+  const updating = page.getByText("gwt is updating on the computer. This page connects again by itself.");
+  await expect(updating).toBeVisible();
+  const shot = info.outputPath("phone-updating-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-updating-390", { path: shot, contentType: "image/png" });
+  // Every key under the terminal is seen whole, also on the smallest phone.
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 780 });
+    const cut = await page.locator(".keys button").evaluateAll(keys => keys.filter(key => {
+      const box = key.getBoundingClientRect(), row = key.parentElement!.getBoundingClientRect();
+      return box.left < row.left - 0.5 || box.right > row.right + 0.5 || key.scrollWidth > key.clientWidth;
+    }).map(key => key.textContent));
+    expect(cut, `at ${width} px`).toEqual([]);
+  }
+
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(60_000);
+  await expect.poll(connects, "it goes on asking").toBeGreaterThan(5);
+  await expect(updating).toBeVisible();
+  await expect(rowsText, "the last screen can be read meanwhile").toContainText("ready for you");
+  await expect(page.getByRole("heading", { name: /Connecting|did not answer/ })).toHaveCount(0);
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(6_000);
+  await expect(updating).toBeHidden();
+  await expect(rowsText).toContainText("ready for you");
+
+  // One that ends without a word is asked again by itself, too.
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(30_000);
+  await expect(page.getByRole("heading", { name: /did not answer/ })).toBeVisible();
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(61_000);
+  await expect(rowsText).toContainText("ready for you");
 });
 
 // mobile-remote-access FR-042, AC-042
@@ -355,29 +498,31 @@ test("a connection that breaks again and again is made anew less and less often"
   await isBack(1_000, 4);
   await lose();
   await isBack(5_500, 5);
+  await lose();
+  await isBack(15_500, 6);
 
   // A longer pause is said, and the person need not wait for it.
   await lose();
-  await page.clock.runFor(9_000);
+  await page.clock.runFor(16_000);
   await expect(page.getByRole("heading", { name: "Connecting to your computer" })).toBeVisible();
   await expect(page.getByText("The connection keeps breaking.")).toBeVisible();
-  expect(await connects()).toBe(5);
+  expect(await connects()).toBe(6);
   const shot = info.outputPath("phone-pause-390.png");
   await page.screenshot({ path: shot });
   await info.attach("phone-pause-390", { path: shot, contentType: "image/png" });
   await page.getByRole("button", { name: "Try now" }).click();
-  await isBack(100, 6);
+  await isBack(100, 7);
   // Neither does a person who comes back from another app.
   await lose();
   await page.clock.runFor(1_000);
-  expect(await connects()).toBe(6);
+  expect(await connects()).toBe(7);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await isBack(100, 7);
+  await isBack(100, 8);
 
   // One that stayed for a minute comes back at once.
   await page.clock.runFor(61_000);
   await lose();
-  await isBack(100, 8);
+  await isBack(100, 9);
 });
 
 test("a page that cannot open does not blame the computer", async ({ page }, info) => {
@@ -483,10 +628,14 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
     };
     const asked: object[] = [];
     const ask = async (what: object) => void asked.push(what);
-    const screen = new ProjectScreen(element, { ask, kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
+    // The computer has the first file, and the other one is still on its way.
+    const upload = ({ name, size }: File) => new Promise(resolve => name === "shot.png" && resolve({ upload_id: "u1", filename: name, size }));
+    const screen = new ProjectScreen(element, { ask, upload, kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
     document.getElementById("page")!.replaceChildren(screen.node);
+    screen.follows(true);
     screen.receive(view);
-    Object.assign(window, { asked });
+    screen.offer([{ id: "specs", name: "Specs" }], true);
+    Object.assign(window, { asked, project: screen });
   }, VIEW);
 
   const tabs = page.getByRole("navigation", { name: "Screens" });
@@ -507,6 +656,19 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
 
   await expect(page.getByText("The PM has reached its usage limit until")).toBeVisible();
   await shoot("pm");
+  // mobile-remote-access FR-054, AC-059
+  await expect(page.getByRole("button", { name: "Attach photos or files" })).toBeInViewport({ ratio: 1 });
+  const long = "A recording of the whole screen with a name that is much longer than a phone is wide.mov";
+  await page.locator('input[type="file"]').setInputFiles(["shot.png", long].map(name => ({ name, mimeType: "image/png", buffer: Buffer.from("x") })));
+  const chosen = page.getByRole("list", { name: "Files to send" });
+  await expect(chosen.getByRole("listitem")).toHaveCount(2);
+  await expect(chosen.getByText("Adding…")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+  await shoot("pm-files");
+  await page.getByRole("button", { name: `Remove ${long}` }).click();
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked.pop())).toEqual({ ask: "tell", text: "", files: [{ upload_id: "u1", filename: "shot.png", size: 1 }] });
+  await expect(chosen).toBeHidden();
 
   await tabs.getByRole("button", { name: "Needs you" }).click();
   await expect(tabs.getByRole("button", { name: "Needs you" })).toContainText("2");
@@ -515,9 +677,38 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await page.getByRole("button", { name: "Settings" }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked)).toEqual([{ ask: "choose", question: "name", option: 0 }]);
 
+  // mobile-remote-access FR-065, AC-070
+  await page.evaluate(view => (window as any).project.receive(view), { ...VIEW, questions: ACTS });
+  await expect(page.getByText("gwt 9.190.0")).toBeVisible();
+  await shoot("acts");
+  const risky = page.locator("article", { hasText: "theme #12" });
+  await risky.getByText("Details").click();
+  await shoot("acts-details");
+  // A list that just changed takes no press for a moment, as the finger may
+  // have been on its way to what stood there before.
+  await page.waitForTimeout(800);
+  await risky.getByRole("button", { name: /^Approve/ }).click();
+  const twice = page.getByRole("group", { name: "Are you sure?" });
+  await expect(twice).toContainText("gwt cannot bring that back");
+  await shoot("acts-sure");
+  await page.waitForTimeout(800);
+  await twice.getByRole("button", { name: "Cancel" }).click();
+  await expect(twice).toBeHidden();
+  const choices = () => page.evaluate(() => (window as unknown as { asked: object[] }).asked.slice(1));
+  expect(await choices()).toEqual([]);
+  await page.waitForTimeout(800);
+  await risky.getByRole("button", { name: /^Approve/ }).click();
+  await page.waitForTimeout(800);
+  await twice.getByRole("button", { name: "Approve" }).click();
+  await expect.poll(choices).toEqual([{ ask: "choose", question: "theme", option: 0, sure: true }]);
+
   await tabs.getByRole("button", { name: "Tasks" }).click();
-  await expect(page.getByText("Problem · #398")).toBeVisible();
+  await expect(page.locator(".pane > .tasks > li > .task")).toHaveCount(2);
+  await expect(page.getByText("Problem · #398")).toBeHidden();
   await shoot("tasks");
+  await page.getByText("Not running: 3").click();
+  await expect(page.getByText("Problem · #398")).toBeVisible();
+  await shoot("tasks-all");
 });
 
 // mobile-remote-access FR-043, AC-043
@@ -757,7 +948,14 @@ test("what waits on every computer is answered in the list, each at its own", as
   const later = of("7th").getByRole("button", { name: "Decide later" });
   const [before, asked] = [(await later.boundingBox())!.y, await at("7th", "host.asks().length")];
   await turn("6th", "disconnected");
-  await later.evaluate(button => (button as HTMLButtonElement).click());
+  await later.evaluate((button, before) => new Promise<void>(done => {
+    const look = () => {
+      if (button.getBoundingClientRect().y === before) return requestAnimationFrame(look);
+      (button as HTMLButtonElement).click();
+      done();
+    };
+    look();
+  }), before);
   expect((await later.boundingBox())!.y).not.toBe(before);
   expect(await at("7th", "host.asks().length"), "it had just moved").toBe(asked);
   await turn("6th", "connected");
