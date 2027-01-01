@@ -123,12 +123,25 @@ fn hidden_characters_refusal(
     head: &str,
 ) -> std::io::Result<Option<String>> {
     use crate::cli::pr::{head_check, hidden_characters};
-    let key = format!("{}@{base_branch}@{head}", repo_path.display());
+    // Keep the worktree context when there is one. A workspace home can only
+    // stand in for its bare repository when that repository is unambiguous.
+    let git_root = if gwt_core::repo_hash::resolve_git_dir(repo_path).is_some() {
+        repo_path.to_path_buf()
+    } else {
+        let common_dir = gwt_core::repo_hash::repository_common_dir(repo_path).ok_or_else(|| {
+            std::io::Error::other(format!(
+                "cannot resolve a unique Git repository for the PR comparison at {}",
+                repo_path.display()
+            ))
+        })?;
+        gwt_core::paths::normalize_windows_child_process_path(&common_dir)
+    };
+    let key = format!("{}@{base_branch}@{head}", git_root.display());
     let now = Instant::now();
     let hidden = match HIDDEN_CHARACTERS.get(&key, now, Some(Duration::MAX)) {
         Some(hidden) => hidden,
         None => {
-            let hidden = head_check::hidden_in(repo_path, "origin", base_branch, head)?;
+            let hidden = head_check::hidden_in(&git_root, "origin", base_branch, head)?;
             HIDDEN_CHARACTERS.insert(key, now, hidden.clone());
             hidden
         }
@@ -12395,8 +12408,103 @@ exit 0
         assert_eq!(monitor.queued_issue_numbers(), vec![42]);
     }
 
+    #[test]
+    fn issue_9911_hidden_character_read_uses_the_project_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let origin = temp.path().join("origin");
+        let layout = temp.path().join("layout");
+        let bare = layout.join("repo.git");
+        let linked = layout.join("work");
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir(&origin).unwrap();
+        std::fs::create_dir(&layout).unwrap();
+        let git = |repo: &Path, args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                ])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?} in {}: {}",
+                repo.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&origin, &["init", "-q", "-b", "develop"]);
+        git(&origin, &["commit", "-qm", "base", "--allow-empty"]);
+        git(
+            &layout,
+            &["clone", "-q", "--bare", origin.to_str().unwrap(), "repo.git"],
+        );
+        git(&bare, &["worktree", "add", "-qb", "pr", "../work"]);
+        let commit = |contents: &str| {
+            std::fs::write(linked.join("review.txt"), contents).unwrap();
+            git(&linked, &["add", "review.txt"]);
+            git(&linked, &["commit", "-qm", "change"]);
+            git(&linked, &["rev-parse", "HEAD"])
+        };
+        let clean = commit("A readable change.\n");
+        let hidden = commit("A line with four hidden spaces: \u{200b}\u{200b}\u{200b}\u{200b}\n");
+        git(
+            temp.path(),
+            &["clone", "-q", bare.to_str().unwrap(), "checkout"],
+        );
+        let origin_url = git(&bare, &["config", "--local", "--get", "remote.origin.url"]);
+
+        let read = |path: &Path, base, head| hidden_characters_refusal(path, base, "pr", 9911, head);
+        let raw = crate::cli::pr::head_check::hidden_in;
+        assert!(raw(&linked, "origin", "develop", &clean).unwrap().is_empty());
+        let parent_error = raw(&layout, "origin", "develop", &clean).unwrap_err();
+        assert!(
+            parent_error.to_string().contains("git ls-remote"),
+            "{parent_error}"
+        );
+        assert!(read(&checkout, "develop", &clean).unwrap().is_none());
+        for _ in 0..2 {
+            assert!(read(&layout, "develop", &clean).unwrap().is_none());
+        }
+        let missing_base = read(&layout, "missing-base", &clean).unwrap_err();
+        assert!(missing_base.to_string().contains("refs/heads/missing-base"));
+        for path in [&layout, &checkout] {
+            let refusal = read(path, "develop", &hidden).unwrap().unwrap();
+            assert!(refusal.contains("review.txt"), "{refusal}");
+        }
+
+        git(
+            &layout,
+            &["clone", "-q", "--bare", bare.to_str().unwrap(), "another.git"],
+        );
+        assert!(raw(&layout.join("another.git"), "origin", "develop", &clean)
+            .unwrap()
+            .is_empty());
+        assert!(
+            read(&layout, "develop", &clean).is_err(),
+            "an ambiguous layout must fail even for a previously scanned head"
+        );
+        assert!(!layout.join(".git").exists());
+        assert!(git(&linked, &["status", "--porcelain"]).is_empty());
+        assert_eq!(
+            git(&bare, &["config", "--local", "--get", "remote.origin.url"]),
+            origin_url
+        );
+    }
+
     /// What the scan reads from git, for a head that is in no repository.
     fn read_as_hiding(repo: &Path, head: &str, hidden: usize) {
+        let repo = gwt_core::paths::normalize_windows_child_process_path(
+            &dunce::canonicalize(repo).unwrap(),
+        );
         let mut change = gwt_core::hidden_text::HiddenInChange::default();
         if hidden > 0 {
             change.lines.push(gwt_core::hidden_text::HiddenLine {
@@ -12488,7 +12596,7 @@ exit 0
         };
         // autonomous-execution-auto-merge AC-023: a head that hides characters
         // gets no review until they are gone or the user agrees.
-        read_as_hiding(&container_root, "abc123", 40);
+        read_as_hiding(&bare_repo, "abc123", 40);
         let scan = |monitor: &mut SchedulerState, now: &str| {
             advance_one_autonomous_issue(
                 monitor,
@@ -12520,8 +12628,8 @@ exit 0
                 .len(),
             1
         );
-        read_as_hiding(&container_root, "abc123", 0);
-        read_as_hiding(&container_root, "def456", 0);
+        read_as_hiding(&bare_repo, "abc123", 0);
+        read_as_hiding(&bare_repo, "def456", 0);
 
         assert_eq!(
             scan(&mut monitor, "2026-07-28T00:10:00Z"),
@@ -12769,7 +12877,7 @@ exit 0
             (&["AC-1", "#43 AC-1", "#44"][..], true),
         ] {
             let mut monitor = start();
-            read_as_hiding(&container_root, "abc123", 0);
+            read_as_hiding(&bare_repo, "abc123", 0);
             scan(&mut monitor, &issues).expect("the review starts");
             let dispatches = monitor.take_pending_review_dispatches();
             assert_eq!(
@@ -12881,7 +12989,7 @@ exit 0
             };
             let issues = CandidateSnapshot::default().loaded(&mut monitor).issues;
             assert!(issues.is_empty(), "the scan holds no row for the Issue");
-            read_as_hiding(&container_root, "abc123", 0);
+            read_as_hiding(&bare_repo, "abc123", 0);
             let scan = |monitor: &mut SchedulerState| {
                 advance_one_autonomous_issue(
                     monitor,
