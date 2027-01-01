@@ -61,7 +61,7 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       account_order: ["claude", "codex", "claude-2", "claude-3", "local:1", ...(withGoogle ? ["agy"] : []), ...(withCompanies ? ["key:zai", "key:deepseek"] : [])],
       accounts_found: foundGoogle ? ["agy"] : [],
       accounts_off: ["claude-3", ...(foundGoogle ? ["agy"] : []), ...(withCompanies ? ["key:deepseek"] : [])],
-      model_servers: [{ id: "local:1", name: "192.168.0.20:1234", address: "http://192.168.0.20:1234", key_end: "9c1d", model: "qwen3-coder",
+      model_servers: [{ id: "local:1", name: "192.168.0.20:1234", address: "http://192.168.0.20:1234", key_end: "9c1d", model: "qwen3-coder", own_work: "level_1", starts_with: ["qwen3-coder"],
         models: ["qwen3-coder", "gpt-oss"], tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] },
         ...(withCompanies ? [companyKey("zai", "Z.ai", "GLM", { key_end: "77aa", model: "glm-5.4", models: ["glm-5.4", "glm-5.3"], starts_with: ["glm-5.4"] }),
           companyKey("deepseek", "DeepSeek", "DeepSeek", { key_end: "0b2e", model: "deepseek-v4.1-flash", models: ["deepseek-v4.1-flash"], starts_with: ["deepseek-v4.1-flash"] })] : [])],
@@ -285,7 +285,7 @@ test.describe("Opening a project", () => {
 
     // tools-and-accounts FR-032: which accounts it uses, before it opens.
     const accounts = open.locator('[data-open-row="accounts"]');
-    await expect(accounts).toContainText("Same as this computer · 2 accounts");
+    await expect(accounts).toContainText("Same as this computer · 3 accounts");
     await accounts.getByRole("button", { name: "Change: Accounts" }).click();
     await accounts.getByRole("radio", { name: /^Choose for this project/ }).check();
     await accounts.getByRole("checkbox", { name: /Night work/ }).uncheck();
@@ -303,7 +303,7 @@ test.describe("Opening a project", () => {
     await expect(open.locator('[data-open-steps] [aria-current="step"]')).toContainText("Copy the repository to this computer");
     await picture(page, info, "open-starting");
     const started = await page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "clone_project_start"));
-    expect(started.accounts).toEqual(["claude", "claude-2"]);
+    expect(started.accounts).toEqual(["claude", "claude-2", "local:1"]);
     expect(started.base_branch).toBe("release/next");
   });
 
@@ -443,7 +443,11 @@ test.describe("Agents and accounts of this computer", () => {
     await page.getByRole("button", { name: "← Accounts" }).click();
     await page.locator('[data-account="local:1"] .gwt-env__open').click();
     await expect(page.getByRole("button", { name: "Read the list again" })).toBeVisible();
+    await expect(page.getByLabel("Tasks gwt gives it by itself")).toHaveValue("level_1");
     await picture(page, info, "accounts-local-model");
+    await page.getByLabel("Tasks gwt gives it by itself").selectOption("asked");
+    const chosen = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "model_server"));
+    expect(chosen).toEqual([{ kind: "model_server", action: { kind: "choose_own_work", id: "local:1", own_work: "asked" } }]);
   });
 
   test("tools-and-accounts FR-028: a tool is a row with its name and its buttons", async ({ page }, info) => {

@@ -4012,9 +4012,15 @@ pub struct ModelServerView {
     /// Why no work can start with it, when none can.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_ready: Option<String>,
-    /// The models gwt starts work with by itself, for a key of another company.
+    /// The models gwt starts work with by itself.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub starts_with: Vec<String>,
+    /// Which work gwt gives a local model by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_work: Option<crate::execution_environments::model_servers::OwnWork>,
+    /// Why a local model starts nothing now, although it is ready otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 }
 
 /// What the person is told about a server before adding it.
@@ -4059,6 +4065,11 @@ pub enum ModelServerAction {
     ChooseModel {
         id: String,
         model: String,
+    },
+    /// Which work gwt gives a local model by itself.
+    ChooseOwnWork {
+        id: String,
+        own_work: crate::execution_environments::model_servers::OwnWork,
     },
     /// Read the list of models again.
     Refresh {

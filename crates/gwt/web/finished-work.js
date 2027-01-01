@@ -13,8 +13,10 @@ export function createFinishedWork({ send, repliesModel }) {
   let request = 0;
   const receive = event => {
     if (event.request_id !== request) return;
+    // The id of a local model says nothing to a person.
+    const named = work => (work || []).map(one => event.names?.[one.tool] ? { ...one, name: event.names[one.tool] } : one);
     store.update(state => event.error ? { ...state, loading: false, error: event.error }
-      : { rows: event.rows || [], tools: event.tools || [], finished: event.finished || [], loading: false, error: "" });
+      : { rows: named(event.rows), tools: event.tools || [], finished: named(event.finished), loading: false, error: "" });
   };
   repliesModel?.subscribe(({ reply }) => reply, reply => { if (reply) receive(reply); });
   return {
@@ -48,7 +50,7 @@ function finishedDays(finished = [], { query = "", now = Date.now() } = {}) {
     const label = day === today ? "Today" : day === yesterday ? "Yesterday" : Number.isNaN(day) ? "Earlier" : DAY.format(day);
     if (!days.has(label)) days.set(label, []);
     days.get(label).push({ number: task.issue_number, title, at: clockOf(task.landed_at),
-      work: [toolName(task.tool), task.model].filter(Boolean).join(" · "), time: workTime(task.minutes),
+      work: [task.name || toolName(task.tool), task.model].filter(Boolean).join(" · "), time: workTime(task.minutes),
       decided: task.own_decisions ? `${task.own_decisions} decided without asking you` : "" });
   }
   return [...days].map(([label, rows]) => ({ label, rows }));
@@ -101,7 +103,7 @@ export function resultsView({ rows, tools, error, loading }, now) {
     || String(right.level || "").localeCompare(String(left.level || "")) || right.done - left.done
     || String(left.model || left.tool).localeCompare(String(right.model || right.tool)))
     .map(row => ({ id: [row.kind, row.level, row.tool, row.model].join(":"), kind: KINDS[row.kind] || "Kind not set", level: LEVELS[row.level] || "No level",
-      model: row.model || "Tool default", tool: toolName(row.tool),
+      model: row.model || "Tool default", tool: row.name || toolName(row.tool),
       counts: [["Finished", row.done], ["First try", row.first_try], ["Returned", row.sent_back], ["Raised", row.raised], ["Gave up", row.gave_up]],
       time: workTime(row.median_minutes) || "—" })) };
 }

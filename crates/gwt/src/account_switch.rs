@@ -11,7 +11,7 @@ use gwt_core::{timestamp::UtcTimestamp, usage::account_limits::AccountLimit};
 
 use crate::{
     account_homes::{self, VerifiedCopilot, COPILOT_TOKEN_ENV},
-    execution_environments::{self, api_key_accounts, model_servers, Account, Store},
+    execution_environments::{self, api_key_accounts, local_models, model_servers, Account, Store},
     github_apps::keys::{OsSecretStore, SecretStore},
 };
 
@@ -620,9 +620,22 @@ fn model_server_for_launch(
         )
     });
     let by_model = by_model.flatten();
-    // Its key was turned off or deleted between the choice and the start. An
-    // account of the tool's own maker has no such model; a service that the
-    // person set up by hand can have it.
+    // It was turned off or deleted between the choice and the start. Its id is
+    // the model of nobody.
+    let local = config.model.as_deref();
+    if let Some(tool) = local.filter(|model| {
+        by_model.is_none()
+            && before.is_none()
+            && config.execution_account_id.is_none()
+            && local_models::is_local_model(model)
+    }) {
+        return Err(format!(
+            "{} takes no work of this project any more.",
+            local_models::name(tool)
+        ));
+    }
+    // The same for a key. An account of the tool's own maker has no such model;
+    // a service that the person set up by hand can have it.
     if decided_by_model && by_model.is_none() && !config.env_vars.contains_key("ANTHROPIC_BASE_URL")
     {
         if let Some(company) = execution_environments::companies::registered_for(
@@ -670,8 +683,15 @@ fn model_server_for_launch(
         return Err(reason.to_string());
     }
     let key = model_servers::key_of(keys, server).map_err(|error| error.to_string())?;
-    if let Some(reason) = not_answering(server, key.as_deref()) {
-        return Err(reason);
+    let stopped = not_answering(server, key.as_deref());
+    model_servers::note_answer(server, stopped.clone());
+    if let Some(reason) = stopped {
+        // Work that starts by itself waits for the server or goes elsewhere.
+        return Err(if started_by_hand(config) {
+            reason
+        } else {
+            crate::scheduler::no_agent_ready_refusal(&local_models::wait_reason(&reason))
+        });
     }
     let key = server.connect(config, key.as_deref())?;
     Ok(Some(PoolAccountLaunch {
@@ -1505,6 +1525,38 @@ mod tests {
         assert!(start_in_project("model-server-zai").is_err());
         assert!(start_in_project("model-server-work").is_ok());
         assert_eq!(offered(), ["model-server-work"]);
+
+        // tools-and-accounts AC-067: work gwt gives a local model names it by
+        // its id, and starts there or nowhere.
+        let given = |id: &str, stopped: Option<&str>| {
+            let mut config = new(AgentId::ClaudeCode, None);
+            config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+            config.model = Some(id.to_owned());
+            // A service of the person's own changes nothing about it.
+            let own = "http://127.0.0.1:5678".to_owned();
+            config.env_vars.insert("ANTHROPIC_BASE_URL".into(), own);
+            let stopped = stopped.map(str::to_owned);
+            let launch =
+                model_server_for_launch(&mut config, None, None, &OneKey, |_, _| stopped.clone());
+            (launch, config)
+        };
+        let (there, config) = given("model-server-work", None);
+        assert_eq!(
+            there.unwrap().unwrap().account.account_id,
+            "model-server-work"
+        );
+        assert_eq!(config.model.as_deref(), Some("qwen3-coder"));
+        assert_eq!(
+            config.env_vars["ANTHROPIC_BASE_URL"],
+            "http://127.0.0.1:1234"
+        );
+        let why = given("model-server-work", Some("It is off."))
+            .0
+            .err()
+            .unwrap();
+        assert!(why.contains(local_models::STARTS_AFTER), "{why}");
+        let why = given("model-server-gone", None).0.err().unwrap();
+        assert!(why.contains("takes no work"), "{why}");
 
         // Work that names none is left to the accounts of the makers.
         for id in [None, Some("claude")] {

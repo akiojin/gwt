@@ -30,6 +30,10 @@ test("finished work is read when it is asked for, and only the latest answer cou
   work.load();
   work.disconnected();
   assert.match(work.store.read().error, /Not connected/);
+  const desk = "model-server-1", local = { ...task(3, "Easy", at(0, 9)), tool: desk, model: "qwen3-coder" };
+  work.load();
+  receive({ request_id: sent.at(-1).request_id, rows: [], finished: [local], names: { [desk]: "Local model desk" } });
+  assert.equal(finishedView(work.store.read(), { now: NOW }).days[0].rows[0].work, "Local model desk · qwen3-coder");
 });
 
 test("finished tasks stand under their day with the tool, the model and the time", () => {

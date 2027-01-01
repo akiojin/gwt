@@ -8,7 +8,7 @@ use super::workspace::{
     save_workspace_launch_projection, WorkspaceLaunchProjectionKind,
 };
 use super::{launch_finalization::*, launch_payload::*, ActiveLaunchHandshakeCleanup};
-use crate::execution_environments::companies;
+use crate::execution_environments::{companies, local_models};
 use crate::launch_runtime::same_worktree_path;
 use crate::session_launch::{
     durable_launch_recovery_exists, recovery::clear_durable_launch_recovery,
@@ -3680,6 +3680,24 @@ struct WorkToRecord {
     chosen: Option<crate::work_results::ToolChoice>,
 }
 
+/// The tool this launch counts as and its model, for the records. A local model
+/// is known by its server, also where a person chose it for this launch.
+fn what_works(config: &gwt_agent::LaunchConfig) -> (String, Option<String>) {
+    let model = config.model.as_deref();
+    let own = config.agent_id.command();
+    let chosen = config.execution_account_id.as_deref();
+    let tool = match chosen.filter(|id| local_models::is_here(id)) {
+        Some(id) => id.to_owned(),
+        None => companies::tool_of(own, model),
+    };
+    // An id stands for the model until the launch is connected.
+    let named = match local_models::is_local_model(&tool) {
+        true => Some(local_models::model_name(&tool)),
+        false => model.map(str::to_owned),
+    };
+    (tool, named)
+}
+
 /// Keep with the Session that the agent's proficiency chose its model
 /// (Issue #9052).
 fn record_model_rank(
@@ -3688,12 +3706,9 @@ fn record_model_rank(
 ) {
     config.env_vars.remove("GWT_AGENT_MODEL_RANK");
     config.env_vars.remove("GWT_AGENT_MODEL_SUBSTITUTED_FOR");
+    let (tool, model) = what_works(config);
     let Some(record) = level.and_then(|level| {
-        crate::launch_wizard::model_ranks::rank_record(
-            &companies::tool_of(config.agent_id.command(), config.model.as_deref()),
-            level,
-            config.model.as_deref(),
-        )
+        crate::launch_wizard::model_ranks::rank_record(&tool, level, model.as_deref())
     }) else {
         return;
     };
@@ -4430,7 +4445,7 @@ pub(crate) fn prepare_owner_agent_admission(
             let own = config.agent_id.command();
             let work = prefs.work_to_start(store.as_ref(), number, Some(own));
             let chosen = store.map(|store| {
-                let tool = companies::tool_of(own, config.model.as_deref());
+                let (tool, _) = what_works(config);
                 let by_hand = config.launch_route.is_attended();
                 prefs.why_tool(&store, &work, &tool, by_hand)
             });
@@ -4443,12 +4458,19 @@ pub(crate) fn prepare_owner_agent_admission(
         });
         // A session without an Issue has no level to record.
         record_model_rank(config, work.as_ref().map(|start| start.work.level));
+        let (tool, model) = what_works(config);
+        // Work on the key of a company is recorded with the tool that runs on
+        // it, and read by its model.
+        let tool = match local_models::is_local_model(&tool) {
+            true => tool,
+            false => config.agent_id.command().to_owned(),
+        };
         if let Some(number) = worked_issue.filter(|_| review_dispatch) {
             if let Err(error) = crate::work_results::merges::record_review(
                 input.project_root,
                 number,
-                config.agent_id.command(),
-                config.model.as_deref(),
+                &tool,
+                model.as_deref(),
             ) {
                 tracing::warn!(%error, number, "who reviews this work could not be recorded");
             }
@@ -4472,8 +4494,8 @@ pub(crate) fn prepare_owner_agent_admission(
             .requeue_reason
             .is_some();
             let start = crate::work_results::WorkStart {
-                tool: config.agent_id.command(),
-                model: config.model.as_deref(),
+                tool: &tool,
+                model: model.as_deref(),
                 kind: work.as_ref().and_then(|start| start.work.kind),
                 level: work.as_ref().map(|start| start.work.level),
                 sent_back,

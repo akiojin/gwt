@@ -333,6 +333,18 @@ test("two sign-ins that look the same are told apart", () => {
   assert.deepEqual(details({ claude: { email: "team@example.com" } }).map(([, detail]) => detail), ["", "", ""]);
 });
 
+// tools-and-accounts FR-057 and FR-058
+test("a local model says which tasks it takes by itself, or why it takes none now", () => {
+  const { whole } = inOrder();
+  const desk = { id: "model-server-3", name: "desk:1234", address: "http://desk:1234", model: "qwen3-coder", own_work: "level_1", starts_with: ["qwen3-coder"], tools: [{ tool: "claude", name: "Claude Code", installed: true }] };
+  const state = server => accountColumn({ ...whole, model_servers: [server], account_order: [server.id] }, [])[0].state;
+  assert.deepEqual(state(desk), { kind: "available", label: "Takes easy tasks (Level 1)" });
+  assert.equal(state({ ...desk, own_work: "level_3" }).label, "Takes tasks of every level");
+  assert.equal(state({ ...desk, own_work: "asked", starts_with: undefined }).label, "Used only when you choose it");
+  const why = "The local model desk does not answer. Start its server.";
+  assert.deepEqual(state({ ...desk, stopped: why }), { kind: "settings", label: why });
+});
+
 // tools-and-accounts FR-034, FR-042 to FR-044
 test("a key of another company is a row of that company, used like the other accounts", () => {
   const { whole } = inOrder();

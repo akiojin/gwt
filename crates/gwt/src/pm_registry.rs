@@ -916,7 +916,9 @@ impl PmLaunchProfile {
             RankedModel::Model(model) => Some(model),
             // Only where no environment of the machine offers the level. The
             // Session records it.
-            RankedModel::ToolChooses | RankedModel::Unavailable { .. } => None,
+            RankedModel::ToolChooses
+            | RankedModel::Unavailable { .. }
+            | RankedModel::Stopped(_) => None,
         };
         let mut candidate = crate::SchedulerLaunchProfile {
             model: self.model.clone(),

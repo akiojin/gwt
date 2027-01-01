@@ -652,6 +652,9 @@ pub struct ExitPolicyInput<'a> {
     pub agent_id: Option<&'a str>,
     /// The company whose key the agent runs on.
     pub company: Option<OtherCompany>,
+    /// Whether it runs on a local model, which has no plan and no sign-in. What
+    /// its screen says of a limit is something the agent reads or writes.
+    pub on_a_local_model: bool,
     pub has_agent_session: bool,
     /// The PM starts again by itself, so its exit is never shown as cut off.
     pub is_pm: bool,
@@ -787,6 +790,7 @@ pub fn classify_exit(
             match input.company {
                 Some(company) => company_refusal::on_screen(&haystack)
                     .map(|refusal| company_notice(company, refusal, input.accounts, input.now)),
+                None if input.on_a_local_model => None,
                 None => gwt_core::usage::detect_provider_limit_notice(&haystack, input.now)
                     .filter(|notice| notice.provider == quota_provider(input.agent_id))
                     .filter(|notice| state.released_quota_notice.as_ref() != Some(notice))
@@ -921,6 +925,9 @@ pub struct ScreenPolicyInput<'a> {
     pub agent_id: Option<&'a str>,
     /// The company whose key the agent runs on.
     pub company: Option<OtherCompany>,
+    /// Whether it runs on a local model, which has no plan and no sign-in. What
+    /// its screen says of a limit is something the agent reads or writes.
+    pub on_a_local_model: bool,
     /// What the agent's hooks last said.
     pub hook_state: Option<crate::WindowProcessStatus>,
     pub cli: CliTells,
@@ -1132,11 +1139,16 @@ fn used_up_until(
         .max()
 }
 
+/// Whether the agent runs on something else than the service of the tool's maker.
+fn on_a_server(input: &ScreenPolicyInput<'_>) -> bool {
+    input.company.is_some() || input.on_a_local_model
+}
+
 /// Whether the tool's report has the words of its maker for a plan of which
 /// nothing is left. They are the limit whatever gwt read before.
 fn says_its_plan_is_used_up(state: &RuntimePolicyState, input: &ScreenPolicyInput<'_>) -> bool {
     let words_of = (state.turn_failure.as_ref()).and_then(|failure| failure.used_up);
-    input.company.is_none() && words_of.is_some() && words_of == tells_of_its_plan(input.agent_id)
+    !on_a_server(input) && words_of.is_some() && words_of == tells_of_its_plan(input.agent_id)
 }
 
 /// The limit that the tool's own report told of, with its words, which its screen
@@ -1147,7 +1159,7 @@ fn told_limit(
     input: &ScreenPolicyInput<'_>,
 ) -> Option<(String, gwt_core::usage::ProviderLimitNotice)> {
     // The server of another company refuses in its own words.
-    if input.company.is_some() {
+    if on_a_server(input) {
         return None;
     }
     let failure = state.turn_failure.as_ref()?;
@@ -1467,7 +1479,7 @@ pub fn observe_screen_policy(
                     company_notice(*company, *refusal, input.accounts, input.now);
                 (text.as_str(), Some(notice), detail)
             }
-            None if input.company.is_some() => Default::default(),
+            None if on_a_server(&input) => Default::default(),
             None => input
                 .screen
                 .and_then(|screen| Some((screen, limit_in(screen, &input)?)))
@@ -1559,7 +1571,7 @@ pub fn observe_screen_policy(
         // A refused key of another company says nothing about the tool's own
         // sign-in.
         .filter(|provider| {
-            input.company.is_none() && Some(*provider) == sign_in_provider(input.agent_id)
+            !on_a_server(&input) && Some(*provider) == sign_in_provider(input.agent_id)
         })
         .map(gwt_core::usage::UsageProvider::agent_command);
     let mut detected = auth_agent
@@ -1728,6 +1740,7 @@ mod tests {
                     preset: WindowPreset::Agent,
                     agent_id: Some(agent),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: None,
                     cli: Default::default(),
                     screen: Some(screen),
@@ -1774,6 +1787,7 @@ mod tests {
                     preset: WindowPreset::Agent,
                     agent_id: Some("claude"),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: None,
                     cli: Default::default(),
                     screen: Some(&dialog),
@@ -1819,6 +1833,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some(agent),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: None,
                     cli: Default::default(),
                     screen: Some(screen),
@@ -1880,6 +1895,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: Some(crate::WindowState::Running),
                     cli: Default::default(),
                     screen: Some(screen),
@@ -1945,6 +1961,7 @@ mod tests {
                 preset: crate::WindowPreset::Agent,
                 agent_id: Some("claude"),
                 company: None,
+                on_a_local_model: false,
                 hook_state: Some(crate::WindowState::Running),
                 cli: Default::default(),
                 screen: Some(screen),
@@ -1993,6 +2010,7 @@ mod tests {
                 preset: crate::WindowPreset::Agent,
                 agent_id: Some("claude"),
                 company,
+                on_a_local_model: false,
                 hook_state: Some(crate::WindowState::Running),
                 cli: Default::default(),
                 screen: None,
@@ -2110,6 +2128,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("codex"),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: Some(hook_state),
                     cli: Default::default(),
                     screen: Some(screen),
@@ -2168,6 +2187,7 @@ mod tests {
                 preset: crate::WindowPreset::Agent,
                 agent_id: Some("codex"),
                 company: None,
+                on_a_local_model: false,
                 hook_state: Some(Starting),
                 cli: Default::default(),
                 screen: Some(folder),
@@ -2193,6 +2213,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: Some(Starting),
                     cli: Default::default(),
                     screen: Some(limit),
@@ -2243,6 +2264,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: None,
                     cli: Default::default(),
                     screen: Some(screen),
@@ -2305,6 +2327,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some(agent_id),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: None,
                     cli: Default::default(),
                     screen: Some(asks),
@@ -2341,6 +2364,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some(agent_id),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: Some(crate::WindowState::Idle),
                     cli: Default::default(),
                     screen: Some(""),
@@ -2388,6 +2412,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: Some(crate::WindowState::Running),
                     cli: Default::default(),
                     screen: Some(screen),
@@ -2457,6 +2482,7 @@ mod tests {
                             preset: crate::WindowPreset::Agent,
                             agent_id: Some(agent),
                             company: None,
+                            on_a_local_model: false,
                             hook_state: hook,
                             cli: Default::default(),
                             screen: Some(screen),
@@ -2564,6 +2590,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
                     company: Some(OtherCompany::ZAi),
+                    on_a_local_model: false,
                     hook_state: Some(crate::WindowState::Idle),
                     cli: Default::default(),
                     screen: Some(""),
@@ -2632,6 +2659,7 @@ mod tests {
                         preset: crate::WindowPreset::Agent,
                         agent_id: Some("codex"),
                         company: Some(OtherCompany::ZAi),
+                        on_a_local_model: false,
                         hook_state: Some(crate::WindowState::Idle),
                         cli: Default::default(),
                         screen: Some(
@@ -2731,6 +2759,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
                     company: None,
+                    on_a_local_model: false,
                     hook_state: Some(hook),
                     cli: CliTells {
                         reports_failures: true,
@@ -2846,6 +2875,7 @@ mod tests {
             preset: crate::WindowPreset::Agent,
             agent_id: Some("codex"),
             company: None,
+            on_a_local_model: false,
             has_agent_session: true,
             is_pm: false,
             raw_status: crate::WindowProcessStatus::Error,
@@ -2952,6 +2982,7 @@ mod tests {
                     preset: crate::WindowPreset::Agent,
                     agent_id: Some("claude"),
                     company: None,
+                    on_a_local_model: false,
                     has_agent_session,
                     is_pm,
                     raw_status: Stopped,
@@ -3001,6 +3032,7 @@ mod tests {
             preset: crate::WindowPreset::Agent,
             agent_id: Some("codex"),
             company: None,
+            on_a_local_model: false,
             has_agent_session: true,
             is_pm: false,
             raw_status: crate::WindowProcessStatus::Stopped,

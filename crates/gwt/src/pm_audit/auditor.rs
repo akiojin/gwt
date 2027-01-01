@@ -184,7 +184,7 @@ fn with_room(
         match model_for(tool.command(), level) {
             RankedModel::Model(model) => Some(Some(model)),
             RankedModel::ToolChooses => Some(None),
-            RankedModel::Unavailable { .. } => None,
+            RankedModel::Unavailable { .. } | RankedModel::Stopped(_) => None,
         }
     })?;
     let account = crate::usage_reading::account_to_start(

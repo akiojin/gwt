@@ -12723,6 +12723,9 @@ impl OwnerState {
         let company = (runtime.agent.as_ref()).and_then(|agent| {
             crate::execution_environments::companies::company_of_session(&agent.snapshot)
         });
+        let on_a_local_model = (runtime.agent.as_ref()).is_some_and(|agent| {
+            crate::execution_environments::local_models::runs(&agent.snapshot)
+        });
         let mut outcome = super::runtime_events::observe_screen_policy(
             &mut runtime.policy,
             super::runtime_events::ScreenPolicyInput {
@@ -12731,6 +12734,7 @@ impl OwnerState {
                 preset,
                 agent_id: agent_id.as_deref(),
                 company,
+                on_a_local_model,
                 hook_state: runtime.hook_status,
                 cli: runtime
                     .agent
@@ -13349,6 +13353,9 @@ impl OwnerState {
         let company = (runtime.agent.as_ref()).and_then(|agent| {
             crate::execution_environments::companies::company_of_session(&agent.snapshot)
         });
+        let on_a_local_model = (runtime.agent.as_ref()).is_some_and(|agent| {
+            crate::execution_environments::local_models::runs(&agent.snapshot)
+        });
         let outcome = super::runtime_events::classify_exit(
             &mut runtime.policy,
             super::runtime_events::ExitPolicyInput {
@@ -13356,6 +13363,7 @@ impl OwnerState {
                 preset,
                 agent_id: agent_id.as_deref(),
                 company,
+                on_a_local_model,
                 has_agent_session: runtime.agent.is_some(),
                 is_pm,
                 raw_status,

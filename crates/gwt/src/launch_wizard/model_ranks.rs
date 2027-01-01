@@ -9,7 +9,7 @@
 //! together with FR-003 of the specification, which says how the first values
 //! were set.
 
-use crate::agent_names::Proficiency;
+use crate::{agent_names::Proficiency, execution_environments::local_models};
 use gwt_agent::{model_connection::OtherCompany, AgentId};
 
 /// Names the table in Session records. Change it with any row.
@@ -75,6 +75,8 @@ pub(crate) enum RankedModel {
         /// The series the level needs, where the maker has series.
         series: Option<&'static str>,
     },
+    /// The model is on a server that is stopped. The text says which.
+    Stopped(String),
 }
 
 fn at_level(tool: &AgentId, level: Proficiency) -> RankedModel {
@@ -138,6 +140,14 @@ pub(crate) fn model_for(tool: &str, level: Proficiency) -> RankedModel {
             RankedModel::Model,
         );
     }
+    // The person said how hard the work is that a local model can do.
+    if local_models::is_local_model(tool) {
+        return match local_models::offer(tool, level) {
+            local_models::Offer::Nothing => RankedModel::Unavailable { series: None },
+            local_models::Offer::Model(model) => RankedModel::Model(model),
+            local_models::Offer::Stopped(why) => RankedModel::Stopped(why),
+        };
+    }
     gwt_agent::resolve_agent_id(tool)
         .map_or(RankedModel::ToolChooses, |tool| at_level(&tool, level))
 }
@@ -150,11 +160,13 @@ pub(crate) fn has_levels(tool: &str) -> bool {
 /// The level to start work at whose level nobody decided. It is `first`, unless
 /// no model of any of `tools` is in that row at all: a machine with Grok Build
 /// alone starts at Level 1 instead of waiting for a tool it does not have. A
-/// tool whose list lacks the model only now still counts.
+/// tool whose list lacks the model only now still counts. A local model does
+/// not: the person said which levels it gets (tools-and-accounts FR-057).
 pub(crate) fn first_level_offered(tools: &[String], first: Proficiency) -> Proficiency {
     let offers = |level: Proficiency| {
         tools
             .iter()
+            .filter(|tool| !local_models::is_local_model(tool))
             .any(|tool| model_for(tool, level) != RankedModel::Unavailable { series: None })
     };
     let index = first as usize;
@@ -168,8 +180,10 @@ pub(crate) fn first_level_offered(tools: &[String], first: Proficiency) -> Profi
 /// Why `tool` cannot start work of `level` now, in words for the user, or
 /// `None` when it can. A tool gwt knows no models of gives no reason here.
 pub(crate) fn level_unavailable(tool: &str, level: Proficiency) -> Option<String> {
-    let RankedModel::Unavailable { series } = model_for(tool, level) else {
-        return None;
+    let series = match model_for(tool, level) {
+        RankedModel::Unavailable { series } => series,
+        RankedModel::Stopped(why) => return Some(local_models::wait_reason(&why)),
+        RankedModel::ToolChooses | RankedModel::Model(_) => return None,
     };
     let name = crate::execution_environments::tool_name(tool);
     let level = level as usize + 1;

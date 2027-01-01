@@ -7,7 +7,7 @@ import { LaterProjects } from "./ExecutionEnvironmentForms.jsx";
 // available stays visible, disabled, with its reason.
 
 // tools-and-accounts FR-034: a local model is never used without a choice.
-export const CHOSEN_ONLY = "gwt does not start work with it by itself. Choose it under Account when you start an agent.";
+const EASY_TASKS_FIRST = "gwt gives this model easy tasks (Level 1) by itself. You can change that in its details.";
 const KEEPS_KEY = "gwt keeps the key in the credential store of this computer. The screen shows only its last 4 characters.";
 
 function Makers({ choices, onPick }) {
@@ -133,6 +133,7 @@ function LocalFields({ look, onLook, onForgetLook }) {
           {found.sends_in_clear ? <p className="exec-env__reason">This connection is not encrypted. A key and the work sent to this server can be read on the way.</p> : null}
           <ModelPicker id={`${id}-model`} models={found.models} value={model} onChange={setModel} />
           <ServerTools tools={found.tools} />
+          {found.tools.length ? <p className="exec-env__hint">{EASY_TASKS_FIRST}</p> : null}
         </>
       ) : null}
     </>

@@ -296,6 +296,43 @@ pub fn last_tool(project_root: &Path, issue_number: u64) -> Option<String> {
         })
 }
 
+/// The tool that work on an Issue started with last, over all its starts in a
+/// row there. A start that says nothing about who chose was one by hand.
+pub(crate) struct LastStarts {
+    pub tool: String,
+    /// When the last of them was.
+    pub at: String,
+    /// Whether a person started one of them. gwt starts such work again on the
+    /// same tool, which does not make it gwt's own choice.
+    pub by_hand: bool,
+    /// The tools of the starts before, the latest first.
+    pub before: Vec<String>,
+}
+
+pub(crate) fn last_starts(project_root: &Path, issue_number: u64) -> Option<LastStarts> {
+    let lines = read(project_root).unwrap_or_default();
+    let mut starts = lines.into_iter().rev().filter_map(|line| match line.event {
+        Event::Started { tool, chosen, .. } if line.issue_number == issue_number => {
+            let by_hand = chosen.is_none_or(|chosen| chosen.by == ChosenBy::Hand);
+            Some((tool, line.at, by_hand))
+        }
+        _ => None,
+    });
+    let (tool, at, by_hand) = starts.next()?;
+    let before: Vec<_> = starts.collect();
+    let by_hand = by_hand
+        || (before.iter())
+            .take_while(|(before, _, _)| *before == tool)
+            .any(|(_, _, by_hand)| *by_hand);
+    let before = before.into_iter().map(|(before, _, _)| before).collect();
+    Some(LastStarts {
+        tool,
+        at,
+        by_hand,
+        before,
+    })
+}
+
 /// One Issue whose work landed, as its last landing recorded it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FinishedTask {
@@ -328,6 +365,9 @@ pub struct FinishedWork {
     pub tools: Vec<scores::ToolStanding>,
     /// The latest first, at most [`FINISHED_LIMIT`].
     pub finished: Vec<FinishedTask>,
+    /// What the person calls each local model among the tools of the two lists.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
 }
 
 pub const FINISHED_LIMIT: usize = 200;
@@ -349,8 +389,15 @@ pub fn finished_work(project_root: &Path) -> io::Result<FinishedWork> {
         task.own_decisions = decided.get(&task.issue_number).map_or(0, Vec::len);
         task.title = crate::issue_cache::load_issue_title_from_cache(&cache, task.issue_number);
     }
+    let rows = summarize(project_root)?;
+    let tools = (rows.iter().map(|row| &row.tool)).chain(finished.iter().map(|task| &task.tool));
+    let names = tools
+        .filter(|tool| crate::execution_environments::local_models::is_local_model(tool))
+        .map(|tool| (tool.clone(), crate::execution_environments::tool_name(tool)))
+        .collect();
     Ok(FinishedWork {
-        rows: summarize(project_root)?,
+        names,
+        rows,
         // An unreadable list of accounts hides no finished work.
         tools: tool_standings(project_root).unwrap_or_else(|error| {
             tracing::warn!(%error, "how each tool does could not be read");

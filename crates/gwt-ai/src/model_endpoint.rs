@@ -23,6 +23,8 @@ use crate::models_probe::parse_models_response;
 
 const NO_SUCH_PATH: &str = "v1/gwt-asks-for-a-path-that-does-not-exist";
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
+/// Shorter, so that the end of it is told apart from a slow answer.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// More than any list of models needs, so that an answer without an end does
 /// not fill the memory.
 const MAX_BODY: u64 = 1024 * 1024;
@@ -199,6 +201,7 @@ fn client_for<'a>(
     }
     let mut client = Client::builder()
         .timeout(TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
         // A redirect would take the key to an address nobody entered.
         .redirect(Policy::none());
     if address.is_this_computer() {
@@ -359,7 +362,9 @@ fn key_problem(has_key: bool) -> EndpointProblem {
 }
 
 pub(crate) fn not_answered(error: &reqwest::Error) -> EndpointProblem {
-    if error.is_timeout() {
+    // A computer that is off takes no connection, which can look like one that
+    // is slow. Only what took the connection is slow.
+    if error.is_timeout() && !error.is_connect() {
         EndpointProblem::TimedOut
     } else {
         EndpointProblem::Unreachable
