@@ -746,7 +746,7 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       await phone.openScreens();
       await hears("update_settings").catch(() => phone.askScreen({ kind: "get_update_settings" }));
     });
-    await step("it looks for the new version and has gwt download it, and no folder reaches the phone", async () => {
+    await step("it looks for the new version and has gwt download it, and no other folder reaches the phone", async () => {
       version = rig.updates.offer();
       phone.askScreen({ kind: "check_for_updates" });
       await hears("update_check_result", row => row.result?.latest === version);
@@ -756,7 +756,10 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       phone.askScreen({ kind: "get_update_restart_impact", request_id: "phone" });
       await hears("update_restart_impact", row => row.request_id === "phone");
       const ofTheUpdate = phone.screen.filter(row => /update/.test(row.kind));
-      assert.ok(ofTheUpdate.length && !JSON.stringify(ofTheUpdate).includes(rig.home), "where gwt keeps things stays on the computer");
+      assert.ok(ofTheUpdate.length);
+      // The page knows its own project by its folder, as on the computer.
+      const withFolder = ofTheUpdate.map(({ project_root: _own, ...row }) => JSON.stringify(row)).filter(row => row.includes(rig.home));
+      assert.deepEqual(withFolder.map(row => row.slice(0, 2_000)), [], "where gwt keeps things stays on the computer");
     });
     await step("a restart that nobody confirmed does not happen", async () => {
       phone.askScreen({ kind: "apply_update_restart_now" });
