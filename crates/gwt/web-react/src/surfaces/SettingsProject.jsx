@@ -9,6 +9,7 @@ import { focusElement } from "../hosts/focus.js";
 import { DrawnBy, MountPoint } from "../hosts/MountPoint.jsx";
 import { useAwaitedAnswer } from "../hosts/useAwaitedAnswer.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { TasksAtOnce } from "./SettingsMachine.jsx";
 import { mergeWaitChoices, mergeWaitText, projectCapacityNote } from "./settings-texts.js";
 
 const selectState = state => state;
@@ -185,9 +186,9 @@ function HowWorkRuns({ active, project, phone, base, state, pmPaused, pmStatus, 
           {...explainedProps({ key: "settings-monitor-autonomous",
             text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
       </SettingsRow>
-      <SettingsRow title="Tasks at once" help={projectCapacityNote(status)} data-project-capacity="">
-        {phone ? null : <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>}
-      </SettingsRow>
+      {phone ? null : <SettingsRow title="Tasks at once" help={projectCapacityNote(status)} data-project-capacity="">
+        <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>
+      </SettingsRow>}
       {status?.delivery_limits ? <DeliveryLimits limits={status.delivery_limits} actions={actions} /> : null}
       {project.root ? <BaseBranch store={base} root={project.root} actions={actions} /> : null}
       {project.root && !phone && mounts.cleanup ? <MountPoint mount={mounts.cleanup} active={active} /> : null}
@@ -224,6 +225,10 @@ export function SettingsProject({ windowId, active, project, phone, reportsNote,
   const { environments = null, environmentsError = null } = state;
   const view = useMemo(() => ({ view: environments, error: environmentsError }), [environments, environmentsError]);
   return <>
+    {phone ? <>
+      <h3 className="settings-card-title">The whole computer</h3>
+      <div className="settings-card"><TasksAtOnce stores={stores} project={project} save={actions.saveMachine} /></div>
+    </> : null}
     {project.root && !phone ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
     {project.root && !phone ? <Place project={project} actions={actions} /> : null}
     <HowWorkRuns active={active} project={project} phone={phone} base={stores.projectBase} state={state} pmPaused={paused} pmStatus={stores.pmStatus} reportsNote={reportsNote} actions={actions} mounts={mounts} />

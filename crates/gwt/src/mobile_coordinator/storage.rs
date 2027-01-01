@@ -119,6 +119,11 @@ impl LockedDirectory {
         Ok(guard)
     }
 
+    /// Unchecked: only to take something of gwt's own away.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(crate) fn check(&self) -> Result<(), StoreError> {
         let directory = open_directory(&self.path)?;
         let lock = open_private_file(&self.path.join("registry.lock"), false)?;

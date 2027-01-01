@@ -170,6 +170,7 @@ root_js_modules! {
     // SPEC-2359 W-17 (FR-399) — full-screen Reconnecting overlay while the
     // WebSocket bridge is down.
     "confirm-sheet.js" => "createConfirmSheet",
+    "asked-twice.js" => "createAskedTwice",
     "start-by-hand.js" => "createStartByHand",
     "connection-overlay.js" => "createConnectionOverlay",
     // SPEC-3015 — generated protocol enum contract (wire values serde-derived
@@ -235,6 +236,7 @@ root_js_modules! {
     "task-sessions.js" => "taskOf",
     "task-answers.js" => "createTaskAnswers",
     "composer-files.js" => "createComposerFiles",
+    "outbox.js" => "class Outbox",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
     "screen-history.js" => "createScreenHistory",

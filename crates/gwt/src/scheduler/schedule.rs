@@ -2192,6 +2192,7 @@ mod tests {
                 record.work_failure = Some(AutonomousWorkFailure {
                     failed_at: failed_at.into(),
                     message: "the review rejected the change".into(),
+                    session_id: None,
                 });
                 prefs.autonomous_records = vec![record];
                 Ok(())

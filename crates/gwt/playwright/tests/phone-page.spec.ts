@@ -11,6 +11,8 @@ const SHARED: Record<string, string> = {
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
   "composer-files.js": "web/composer-files.js",
+  "outbox.js": "web/outbox.js",
+  "markdown-tree.js": "web-react/src/hosts/markdown-tree.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
@@ -50,6 +52,25 @@ const VIEW = {
     { issue: null, title: "Codex", state: "stopped", window: "w4" },
   ],
 };
+
+/// Two questions that let gwt act: one press for what can be undone, and one
+/// more for what cannot.
+const DECIDE = [
+  { label: "Approve", effect: "run it once", recommended: false },
+  { label: "Decline", effect: "do not run it", recommended: false },
+];
+const ACTS = [
+  {
+    id: "update", question: "Allow the PM to download the update?", why: "gwt downloads gwt 9.190.0 and does not install it yet.\n\nWhere: gwt on this computer\n\nYou asked for the newest version.", issue: null,
+    at: "2026-12-26T08:55:00Z", later: false, exact: true, on_computer: false, options: DECIDE,
+    more: [{ label: "Exact request", text: 'update.download {"version":"9.190.0"}' }, { label: "Impact", text: "A download that is not installed can be thrown away." }],
+  },
+  {
+    id: "theme", question: "Allow the PM to delete the theme “A guide for new people”?", why: "gwt deletes theme #12 for good. Its tasks stay.\n\nWhere: this project\n\nNobody has worked on it since spring.", issue: null,
+    at: "2026-12-26T08:50:00Z", later: false, exact: true, on_computer: true, sure: "It can delete something, and gwt cannot bring that back.", options: DECIDE,
+    more: [{ label: "Exact request", text: 'pm.theme.delete {"number":12}' }],
+  },
+];
 
 /// The browser of the tests has a mouse, and the page then takes it for a
 /// computer. Here it is a phone, unless a test says otherwise.
@@ -155,9 +176,10 @@ async function serveKnown(page: Page, atDesk = false) {
         const phone = (window.phone ??= { sent: [], connects: 0, without: null });
         phone.connects += 1;
         if (phone.connect === "wait") return new Promise(() => {});
-        if (phone.connect === "ended") throw new LinkFailure("ended");
+        if (["ended", "computer"].includes(phone.connect)) throw new LinkFailure(phone.connect);
         const channel = { readyState: "open", send: text => phone.sent.push(JSON.parse(text)), close() {} };
         const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
+        phone.peer = peer;
         phone.turn = state => {
           peer.connectionState = state;
           peer.dispatchEvent(new Event("connectionstatechange"));
@@ -374,6 +396,69 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await expect(rowsText).toHaveCount(0);
 });
 
+// mobile-remote-access FR-062, AC-067
+test("a connection that died without a word is noticed and made anew by itself", async ({ page }) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  const asked = await page.evaluate(() => (window as any).phone.sent.filter(({ type }: any) => /^terminal_watch$|^project_open$/.test(type)));
+  expect(asked[0].type, "only what is on the screen is sent, from the start").toBe("terminal_watch");
+  expect(asked.filter(({ type }: any) => type === "terminal_watch").at(-1)).toEqual({ type: "terminal_watch", window: "w1" });
+
+  // The browser goes on saying "connected", and not one byte arrives.
+  await page.evaluate(() => {
+    const still = new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: 5 }]]);
+    (window as any).phone.peer.getStats = async () => still;
+  });
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeVisible({ timeout: 12_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).phone.connects), { timeout: 12_000 }).toBe(2);
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeHidden();
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+});
+
+// mobile-remote-access FR-064, AC-069
+test("an update of gwt is no fault, and nobody has to press anything", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.clock.install();
+  await page.goto(`${ORIGIN}/`);
+  const rowsText = page.locator(".xterm-rows");
+  const connects = () => page.evaluate(() => (window as any).phone.connects);
+  await expect(rowsText).toContainText("ready for you");
+  await page.evaluate(() => (window as any).phone.receive({ type: "updating", on: true }));
+  const updating = page.getByText("gwt is updating on the computer. This page connects again by itself.");
+  await expect(updating).toBeVisible();
+  const shot = info.outputPath("phone-updating-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-updating-390", { path: shot, contentType: "image/png" });
+
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(60_000);
+  await expect.poll(connects, "it goes on asking").toBeGreaterThan(5);
+  await expect(updating).toBeVisible();
+  await expect(rowsText, "the last screen can be read meanwhile").toContainText("ready for you");
+  await expect(page.getByRole("heading", { name: /Connecting|did not answer/ })).toHaveCount(0);
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(6_000);
+  await expect(updating).toBeHidden();
+  await expect(rowsText).toContainText("ready for you");
+
+  // One that ends without a word is asked again by itself, too.
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(30_000);
+  await expect(page.getByRole("heading", { name: /did not answer/ })).toBeVisible();
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(61_000);
+  await expect(rowsText).toContainText("ready for you");
+});
+
 // mobile-remote-access FR-042, AC-042
 test("a connection that breaks again and again is made anew less and less often", async ({ page }, info) => {
   await serveKnown(page);
@@ -534,9 +619,10 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
     const upload = ({ name, size }: File) => new Promise(resolve => name === "shot.png" && resolve({ upload_id: "u1", filename: name, size }));
     const screen = new ProjectScreen(element, { ask, upload, kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
     document.getElementById("page")!.replaceChildren(screen.node);
+    screen.follows(true);
     screen.receive(view);
     screen.offer([{ id: "specs", name: "Specs" }], true);
-    Object.assign(window, { asked });
+    Object.assign(window, { asked, project: screen });
   }, VIEW);
 
   const tabs = page.getByRole("navigation", { name: "Screens" });
@@ -577,6 +663,31 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await shoot("questions");
   await page.getByRole("button", { name: "Settings" }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked)).toEqual([{ ask: "choose", question: "name", option: 0 }]);
+
+  // mobile-remote-access FR-065, AC-070
+  await page.evaluate(view => (window as any).project.receive(view), { ...VIEW, questions: ACTS });
+  await expect(page.getByText("gwt 9.190.0")).toBeVisible();
+  await shoot("acts");
+  const risky = page.locator("article", { hasText: "theme #12" });
+  await risky.getByText("Details").click();
+  await shoot("acts-details");
+  // A list that just changed takes no press for a moment, as the finger may
+  // have been on its way to what stood there before.
+  await page.waitForTimeout(800);
+  await risky.getByRole("button", { name: /^Approve/ }).click();
+  const twice = page.getByRole("group", { name: "Are you sure?" });
+  await expect(twice).toContainText("gwt cannot bring that back");
+  await shoot("acts-sure");
+  await page.waitForTimeout(800);
+  await twice.getByRole("button", { name: "Cancel" }).click();
+  await expect(twice).toBeHidden();
+  const choices = () => page.evaluate(() => (window as unknown as { asked: object[] }).asked.slice(1));
+  expect(await choices()).toEqual([]);
+  await page.waitForTimeout(800);
+  await risky.getByRole("button", { name: /^Approve/ }).click();
+  await page.waitForTimeout(800);
+  await twice.getByRole("button", { name: "Approve" }).click();
+  await expect.poll(choices).toEqual([{ ask: "choose", question: "theme", option: 0, sure: true }]);
 
   await tabs.getByRole("button", { name: "Tasks" }).click();
   await expect(page.locator(".pane > .tasks > li > .task")).toHaveCount(2);

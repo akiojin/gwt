@@ -857,7 +857,8 @@ pub enum FrontendEvent {
         project_keys: Vec<String>,
         request_id: u64,
     },
-    /// The owner takes back a message of the overall PM's chat.
+    /// The owner takes back a message of the overall PM's chat, or is done with
+    /// one that did not get to a project's PM, by the name the page gave it.
     HomeMessageCancel {
         message_id: String,
         request_id: u64,
@@ -905,6 +906,10 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(default)]
         attachments: Vec<FileAttachment>,
+        /// What the page calls the message. It is the same when it is sent
+        /// again, so that the PM gets it once.
+        #[serde(default)]
+        name: Option<String>,
     },
     /// Issue #7742: answer one waiting decision of an open project from Home.
     /// The queue belongs to the project, so no PM has to be running.
@@ -1065,6 +1070,9 @@ pub enum FrontendEvent {
         request_id: u64,
         decision_id: String,
         answer: String,
+        /// The person was asked once more, see [`BackendEvent::DecisionResult`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sure: bool,
     },
     /// "Decide later": keep the decision waiting at the tail of the queue.
     DeferDecision {
@@ -2840,6 +2848,18 @@ pub struct HomeProjectConversationView {
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
+    /// The PM is in the middle of a turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pm_working: bool,
+    /// Which run of gwt knows what was said, see [`crate::pm_words::run`].
+    pub run: String,
+    /// What the person said to the PM and its conversation does not hold yet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<crate::pm_words::SentWords>,
+    /// What the pages that sent them call messages of the conversation and
+    /// words in `held`, by their id.
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub names: std::collections::HashMap<String, String>,
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
@@ -2892,6 +2912,10 @@ impl HomeProjectConversationView {
             pm_present: None,
             new_conversations: Vec::new(),
             held: Vec::new(),
+            pm_working: false,
+            run: crate::pm_words::run().to_owned(),
+            sent: Vec::new(),
+            names: Default::default(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
             checks: Vec::new(),
@@ -4530,6 +4554,10 @@ pub enum BackendEvent {
         action: String,
         ok: bool,
         error: Option<String>,
+        /// What to ask the person once more, on a phone alone. Nothing was
+        /// recorded; the same answer with `sure` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sure: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
     },
@@ -5677,6 +5705,9 @@ pub enum BackendEvent {
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
     MachineSettings {
+        /// It tells how much runs at once, and nothing else changed.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        only_tasks_at_once: bool,
         /// Where gwt keeps its settings, with the home directory as `~`.
         settings_directory: String,
         /// Where a new project is put now.
@@ -7294,6 +7325,7 @@ mod tests {
             action: "defer".into(),
             ok: true,
             error: None,
+            sure: None,
             decisions: Some(queue),
         };
         let value = serde_json::to_value(&result).unwrap();

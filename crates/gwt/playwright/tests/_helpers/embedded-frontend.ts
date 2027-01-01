@@ -29,6 +29,7 @@ const ROOT_MODULES = new Set([
   // Monitor: why work does not start, and addresses in terminal output.
   "monitor-issues.js",
   "start-notes.js",
+  "asked-twice.js",
   "issue-talk.js",
   "terminal-links.js",
   "terminal-widths.js",
@@ -44,6 +45,7 @@ const ROOT_MODULES = new Set([
   "task-sessions.js",
   "task-answers.js",
   "composer-files.js",
+  "outbox.js",
   "side-list.js",
   "screen-history.js",
   "project-picture.js",

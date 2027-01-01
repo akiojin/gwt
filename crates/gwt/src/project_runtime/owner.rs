@@ -4740,7 +4740,23 @@ impl OwnerState {
                                     || reached.get() != super::agent_dispatch::Reached::Nothing,
                                 );
                                 started = last;
-                                result
+                                // Without bracketed paste the tool took the lines
+                                // of it before the last Enter was refused.
+                                let is_begun =
+                                    reached.get() == super::agent_dispatch::Reached::Agent;
+                                result.map_err(|error| {
+                                    use gwt_terminal::submit::{
+                                        ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT,
+                                    };
+                                    let is_refused = [ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT]
+                                        .iter()
+                                        .any(|why| error.contains(why));
+                                    if is_begun && is_refused {
+                                        super::events::ONLY_A_PART_WENT.into()
+                                    } else {
+                                        error
+                                    }
+                                })
                             }
                         };
                         let result = result

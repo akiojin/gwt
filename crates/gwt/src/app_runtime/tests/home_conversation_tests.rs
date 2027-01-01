@@ -575,12 +575,13 @@ fn a_phone_reads_and_answers_only_its_own_project() {
     assert_eq!(seen.questions.len(), 2);
 
     // The computer's own page on the phone may answer no more than this.
-    let screen = |project, request_id, decision: &str, allowed: bool| {
+    let screen = |project, request_id, decision: &str, answer: &str, allowed: bool| {
         let event = FrontendEvent::AnswerDecision {
             id: "home".into(),
             request_id,
             decision_id: decision.into(),
-            answer: "2. Rename".into(),
+            answer: answer.into(),
+            sure: false,
         };
         let passed = runtime.carry_out_screen(project, "home".into(), event, move || allowed);
         assert!(passed.is_none(), "it is not answered as a page of the PC");
@@ -588,18 +589,29 @@ fn a_phone_reads_and_answers_only_its_own_project() {
         let mut results = decision_results(&recorded).into_iter();
         results
             .find(|result| result["request_id"] == request_id)
-            .map(|result| result["error"].as_str().unwrap().to_owned())
+            .map(|result| {
+                (
+                    result["error"].as_str().unwrap().to_owned(),
+                    result["sure"].is_string(),
+                )
+            })
     };
-    assert_eq!(screen(&project, 11, &name, false), None);
-    assert_eq!(screen(&other, 12, &name, true), None);
-    let error = screen(&project, 13, &report, true).unwrap();
-    assert!(error.contains("on your computer"), "{error}");
-    let error = screen(&project, 14, "gone", true).unwrap();
-    assert!(error.contains("no longer waits"), "{error}");
+    assert_eq!(screen(&project, 11, &name, "2. Rename", false), None);
+    assert_eq!(screen(&other, 12, &name, "2. Rename", true), None);
+    let (error, asks) = screen(&project, 13, &report, "1. Keep", true).unwrap();
+    assert!(asks && error.contains("Nothing was sent"), "{error}");
+    let (error, asks) = screen(&project, 14, "gone", "2. Rename", true).unwrap();
+    assert!(!asks && error.contains("no longer waits"), "{error}");
 
     let choose = |question: &str| MobileAsk::Choose {
         question: question.into(),
         option: 1,
+        sure: false,
+    };
+    let twice = MobileAsk::Choose {
+        question: report.clone(),
+        option: 0,
+        sure: false,
     };
     let mut ask = |project, id, ask, allowed: bool| {
         let events = runtime.carry_out_ask(
@@ -634,7 +646,7 @@ fn a_phone_reads_and_answers_only_its_own_project() {
     assert_eq!(ask(&project, 1, choose(&name), false), None);
     for (id, project, asked, words) in [
         (2, &other, choose(&name), "not open"),
-        (3, &project, choose(&report), "on your computer"),
+        (3, &project, twice, "Nothing was sent"),
         (4, &project, choose("gone"), "no longer waits"),
         (
             5,
@@ -642,6 +654,7 @@ fn a_phone_reads_and_answers_only_its_own_project() {
             MobileAsk::Tell {
                 text: "Hi".into(),
                 files: Vec::new(),
+                name: None,
             },
             "No Project Manager",
         ),
