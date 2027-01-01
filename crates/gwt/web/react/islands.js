@@ -17303,7 +17303,7 @@ function Rules({ state, scope, items, error, phone, actions, openOther }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
         project ? "What AI may do in this project." : "What AI may do in every project.",
         " The PM and the agents follow it from their next step on. ",
-        phone ? "Tell the PM a rule, and you approve it on the computer." : "Tell the PM a rule, and it asks you here in gwt to approve it.",
+        phone ? "Tell the PM a rule, and it asks you under Needs you to approve it." : "Tell the PM a rule, and it asks you here in gwt to approve it.",
         phone ? " Those for every project are on the computer, where you also change a rule or take it out." : project ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
           " ",
           others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in ",

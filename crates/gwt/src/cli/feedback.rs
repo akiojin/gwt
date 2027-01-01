@@ -82,7 +82,7 @@ fn feedback_decision(root: &Path, id: &str, prompt: &str) -> gwt_core::Result<()
 /// Whether the user's answer is a yes to sending: the Send option itself, or a
 /// typed answer that says nothing but yes. Anything longer, "Send nothing"
 /// included, keeps the report local.
-fn consents_to_send(answer: &str) -> bool {
+pub(crate) fn consents_to_send(answer: &str) -> bool {
     let answer = answer.trim();
     let typed = answer
         .trim_end_matches(['.', '!', '。', '！'])
