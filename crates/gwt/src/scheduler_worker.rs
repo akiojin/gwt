@@ -123,9 +123,12 @@ fn hidden_characters_refusal(
     head: &str,
 ) -> std::io::Result<Option<String>> {
     use crate::cli::pr::{head_check, hidden_characters};
-    // Keep the worktree context when there is one. A workspace home can only
-    // stand in for its bare repository when that repository is unambiguous.
-    let git_root = if gwt_core::repo_hash::resolve_git_dir(repo_path).is_some() {
+    // Keep the context of a folder that is a repository or has a `.git` of its
+    // own, even a broken one: git reports that failure. A workspace home can
+    // only stand in for its bare repository when that one is unambiguous.
+    let has_own_git = !matches!(repo_path.join(".git").try_exists(), Ok(false))
+        || gwt_core::repo_hash::resolve_git_dir(repo_path).is_some();
+    let git_root = if has_own_git {
         repo_path.to_path_buf()
     } else {
         let common_dir = gwt_core::repo_hash::repository_common_dir(repo_path).ok_or_else(|| {
@@ -12480,6 +12483,15 @@ exit 0
             let refusal = read(path, "develop", &hidden).unwrap().unwrap();
             assert!(refusal.contains("review.txt"), "{refusal}");
         }
+
+        // A folder with a broken `.git` of its own is not the workspace home of
+        // the repository below it.
+        std::fs::write(layout.join(".git"), "not a gitdir file").unwrap();
+        assert!(
+            read(&layout, "develop", &clean).is_err(),
+            "a broken .git must not send the comparison to another repository"
+        );
+        std::fs::remove_file(layout.join(".git")).unwrap();
 
         git(
             &layout,
