@@ -4875,6 +4875,186 @@ fn issue_7072_update_drain_reaps_stopped_holder_without_monitor_scan() {
     );
 }
 
+/// installer-and-update FR-126: an agent that waits keeps its task, and may do
+/// so for days. Only one that works, or left work going, keeps an update
+/// waiting.
+#[test]
+fn an_update_does_not_wait_for_an_agent_that_does_not_work() {
+    let id = "tab-1::agent-1";
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Agent {
+        AtALimit,
+        AtALimitWithItsProcess,
+        WaitsForAReview,
+        LeftACommandRunning,
+        AsksThePerson,
+        Works,
+    }
+    use Agent::*;
+    for agent in [
+        AtALimit,
+        AtALimitWithItsProcess,
+        WaitsForAReview,
+        LeftACommandRunning,
+        AsksThePerson,
+        Works,
+    ] {
+        // A shell of the agent stands for the command.
+        if agent == LeftACommandRunning && cfg!(windows) {
+            continue;
+        }
+        let temp = tempdir().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        init_git_clone_with_origin(&repo);
+        let worktree = temp.path().join("owner");
+        let path = worktree.to_str().unwrap();
+        run_git(&repo, &["worktree", "add", "-b", "work/owner", path]);
+        let tab = sample_project_tab_with_window_at(
+            "tab-1",
+            "agent-1",
+            repo.clone(),
+            WindowPreset::Agent,
+            WindowProcessStatus::Waiting,
+        );
+        let (mut runtime, events) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        runtime.rebuild_window_lookup();
+        let session_id = "waiting-holder";
+        seed_defunct_active_owner(
+            &runtime.sessions_dir,
+            &repo,
+            &worktree,
+            "work/owner",
+            gwt::cli::execution_state::ExecutionOwnerKey {
+                kind: gwt::cli::execution_state::ExecutionOwnerKind::Issue,
+                number: 7072,
+            },
+            session_id,
+            gwt_agent::AgentStatus::Idle,
+        );
+        let with_process = agent != AtALimit;
+        if with_process {
+            if agent == LeftACommandRunning {
+                let script = "sh -c 'sleep 600; :' & wait";
+                insert_test_pane_runtime_with_command(
+                    &mut runtime,
+                    id,
+                    "sh".into(),
+                    vec!["-c".into(), script.into()],
+                    80,
+                    24,
+                );
+            } else {
+                insert_test_pane_runtime(&mut runtime, id);
+            }
+            let status = match agent {
+                Works => WindowProcessStatus::Running,
+                AsksThePerson | AtALimitWithItsProcess => WindowProcessStatus::Waiting,
+                _ => WindowProcessStatus::Idle,
+            };
+            runtime.window_hook_states.insert(id.into(), status);
+            runtime.runtimes.get_mut(id).unwrap().status = status;
+            let session =
+                gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{session_id}.toml")))
+                    .unwrap();
+            let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+                .unwrap()
+                .unwrap();
+            let pid = std::process::id();
+            let started_at = gwt::process::host_process_start_time(pid).unwrap();
+            let mut state = gwt_agent::SessionRuntimeState::for_execution_process(
+                gwt_agent::AgentStatus::Idle,
+                &identity,
+                pid.into(),
+                started_at,
+                pid,
+                started_at,
+            );
+            state.active_tool_calls = Some(Default::default());
+            state
+                .save(&gwt_agent::runtime_state_path(
+                    &runtime.sessions_dir,
+                    session_id,
+                ))
+                .unwrap();
+        }
+        if matches!(agent, AtALimit | AtALimitWithItsProcess) {
+            let saved = serde_json::from_value(serde_json::json!({
+                "windows": [{
+                    "id": "agent-1", "title": "Codex", "preset": "agent",
+                    "geometry": {"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
+                    "z_index": 1, "status": "waiting", "session_id": session_id,
+                    "at_limit": true,
+                }],
+                "next_z_index": 2,
+            }))
+            .unwrap();
+            gwt::save_workspace_state(&gwt::persistence::workspace_state_path(&worktree), &saved)
+                .unwrap();
+        }
+        let mut active = sample_active_agent_session("tab-1", id);
+        active.session_id = session_id.into();
+        active.worktree_path = worktree.clone();
+        runtime.active_agent_sessions.insert(id.into(), active);
+        let since = gwt_core::timestamp::UtcTimestamp::now();
+        gwt::save_scheduler_prefs(
+            &gwt::scheduler_prefs_path_for_repo_path(&repo),
+            &gwt::SchedulerPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                update_drain: Some(gwt::SchedulerUpdateDrain {
+                    version: "99.0.0".into(),
+                    since: since.to_rfc3339(),
+                    reason: gwt::SchedulerUpdateDrainReason::Auto,
+                    automatic: Some(false),
+                    blocking: Vec::new(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut applied_by = |secs: i64| {
+            runtime.update_drain_tick_events_and_drain_at(since + time::Duration::seconds(secs));
+            let events = events.lock().unwrap();
+            let applied = events.iter().any(|event| {
+                matches!(
+                    recorded_project_payload(event),
+                    UserEvent::ApplyUpdateDrained { .. }
+                )
+            });
+            applied
+        };
+        for minute in 0..10 {
+            assert!(!applied_by(minute * 60), "{agent:?} may go on any moment");
+        }
+        applied_by(600);
+        applied_by(615);
+        assert_eq!(
+            applied_by(675),
+            matches!(agent, AtALimit | AtALimitWithItsProcess | WaitsForAReview),
+            "{agent:?}"
+        );
+        if matches!(agent, LeftACommandRunning | AsksThePerson) {
+            for minute in 12..=121 {
+                assert!(!applied_by(minute * 60), "{agent:?} has something open");
+            }
+            assert!(applied_by(7_335), "{agent:?} holds no update for ever");
+        }
+        assert_eq!(
+            gwt::cli::execution_state::load(&worktree)
+                .unwrap()
+                .unwrap()
+                .status,
+            gwt::cli::execution_state::ExecutionControlStatus::Active,
+            "{agent:?} keeps its task for the time after the restart"
+        );
+        if with_process {
+            close_test_owner_runtime(&mut runtime, id);
+        }
+    }
+}
+
 #[test]
 fn app_runtime_update_drain_tick_applies_after_quiescence_and_grace() {
     let temp = tempdir().expect("tempdir");
