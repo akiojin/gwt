@@ -237,15 +237,21 @@ pub fn issue_cache_root_for_repo_path_or_detached(repo_path: &Path) -> PathBuf {
 /// trimmed `title` from `<cache_root>/<issue_number>/meta.json`, or `None`
 /// when the cache entry is missing, unreadable, or has an empty title.
 pub fn load_issue_title_from_cache(cache_root: &Path, issue_number: u64) -> Option<String> {
+    title_and_labels_in_cache(cache_root, issue_number).map(|(title, _)| title)
+}
+
+/// The same with the names of its labels.
+pub(crate) fn title_and_labels_in_cache(
+    cache_root: &Path,
+    issue_number: u64,
+) -> Option<(String, Vec<String>)> {
     let path = cache_root.join(issue_number.to_string()).join("meta.json");
     let bytes = fs::read(&path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let title = value.get("title")?.as_str()?.trim();
-    if title.is_empty() {
-        None
-    } else {
-        Some(title.to_string())
-    }
+    let labels = value.get("labels").and_then(Value::as_array);
+    let labels = labels.into_iter().flatten().filter_map(Value::as_str);
+    (!title.is_empty()).then(|| (title.to_string(), labels.map(str::to_string).collect()))
 }
 
 /// Whether `issue_number` is OPEN according to `<cache_root>/<n>/meta.json`.

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
@@ -15,6 +15,13 @@ const NORMAL_AA = 4.5;
 const LARGE_AA = 3.0;
 
 const REQUIRED_PAIRS = [
+  ["--color-text", "--px-mine", NORMAL_AA, "the words of the person"],
+  ["--color-text-strong", "--px-lift", NORMAL_AA, "the words on a plank"],
+  ["--px-tape-dark", "--px-tape", NORMAL_AA, "a count on the tape"],
+  ["--px-night-text", "--px-sky-night", NORMAL_AA, "the words above a site at night, in both themes"],
+  ["--px-night-muted", "--px-sky-night", NORMAL_AA, "the second line above a site at night"],
+  ["--px-off", "--px-card", LARGE_AA, "a switch that is off, on its card"],
+  ["--px-knob", "--px-off", LARGE_AA, "the knob of a switch that is off"],
   ["--color-text", "--color-canvas", NORMAL_AA, "body text on canvas"],
   ["--color-text", "--color-surface", NORMAL_AA, "body text on surface"],
   ["--color-text", "--color-surface-elevated", NORMAL_AA, "body text on surface-elevated"],
@@ -162,26 +169,6 @@ test("v3 surface styles resolve colors through tokens", () => {
     const literalColors = css.match(/(?<=[\s:(,])#[0-9a-f]{3,8}(?=[\s,;)]|$)|\brgba?\(/gi) ?? [];
     assert.deepEqual(literalColors, [], sheet);
     assert.doesNotMatch(css, /text-transform:\s*uppercase/, sheet);
-  }
-});
-
-test("both themes use the mock v4 palette", () => {
-  const mock = readFileSync(resolve(realpathSync(here), "../../../../docs/design/issue-7007/mock-full-refresh-v4.html"), "utf8");
-  const reference = theme => {
-    const block = mock.match(new RegExp(`html\\[data-theme=${theme}\\]\\{([^}]*)\\}`))[1];
-    return name => block.match(new RegExp(`--${name}:(#[0-9a-f]+);`))?.[1];
-  };
-  // Light text tones are darker than the mock where its own value misses AA.
-  const pairs = {
-    dark: { canvas: "canvas", surface: "surface", raised: "surface-elevated", "ink-1": "text",
-      accent: "accent", human: "state-needs-input", run: "state-active", danger: "state-blocked" },
-    light: { surface: "surface", "ink-1": "text", accent: "button-bg" },
-  };
-  for (const [theme, tokens] of Object.entries(pairs)) {
-    const expected = reference(theme);
-    for (const [name, token] of Object.entries(tokens)) {
-      assert.equal((theme === "dark" ? dark : light)[`--color-${token}`], expected(name), `${theme} ${token}`);
-    }
   }
 });
 
@@ -518,4 +505,15 @@ test("a rule that styles a text field gives it the field ground", () => {
     }
   }
   assert.deepEqual(wrong, []);
+});
+
+// operator-design-system FR-097: the frames are painted, and the system's own
+// colours take painted grounds out of nobody's way by themselves.
+test("the frames of dots become one plain line in the system's own colours", () => {
+  const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
+  const forced = css.slice(css.indexOf("/* The system's own colours: one plain line"));
+  const framed = css.match(/:root\[data-theme\] :is\(([^{]*)\) \{\n  --line: var\(--px-line\)/)[1].split(", ").filter(name => !name.includes("notifications"));
+  assert.ok(framed.length > 8);
+  for (const name of [...framed, ".task-run"]) assert.ok(forced.includes(name), name);
+  assert.match(forced, /border: 2px solid CanvasText !important; background: Canvas !important;/);
 });

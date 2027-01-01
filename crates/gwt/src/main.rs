@@ -3423,6 +3423,8 @@ enum UserEvent {
     /// When agents at rest worked last: the Session and the time, by their
     /// combined window ids.
     AgentRestsRead(HashMap<String, (String, u64)>),
+    /// What the projects built so far, where that changed.
+    TownsRead(gwt::work_results::town::Towns),
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
@@ -6555,6 +6557,7 @@ mod tests {
             project_aggregates: Default::default(),
             sent_side_list: None,
             agent_rests: HashMap::new(),
+            task_sites: Default::default(),
             notices: Default::default(),
             board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
@@ -6635,6 +6638,7 @@ mod tests {
             pending_update_resume_notice: None,
             active_agent_sessions: HashMap::new(),
             pool_account_logins: HashMap::new(),
+            phone_pages: Default::default(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
             decision_answers_held: Default::default(),
@@ -6646,6 +6650,7 @@ mod tests {
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
+            quiet_executions: Default::default(),
             update_hours: Default::default(),
             automatic_update_watch: Default::default(),
             project_marks: Default::default(),
@@ -8407,7 +8412,7 @@ mod tests {
         );
         assert!(matches!(
             error_events[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &claude_one_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -8433,7 +8438,7 @@ mod tests {
         ));
         assert!(matches!(
             close_events[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &claude_two_id && state == WindowProcessStatus::Stopped
         ));
         assert!(matches!(
@@ -9590,7 +9595,7 @@ mod tests {
         assert!(!runtime.window_details.contains_key(&shell_id));
         assert!(matches!(
             status_events[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &shell_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -9624,7 +9629,7 @@ mod tests {
         let raw_missing = runtime.start_window("tab-1", "ghost", WindowPreset::Agent);
         assert!(matches!(
             raw_missing[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &raw_missing_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -9643,7 +9648,7 @@ mod tests {
         let shell_raw_missing = runtime.start_window("tab-1", "ghost", WindowPreset::Shell);
         assert!(matches!(
             shell_raw_missing[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &raw_missing_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -13397,6 +13402,7 @@ fn main() -> std::io::Result<()> {
                         .project_context_for_root(&project_root)
                         .is_none_or(|context| clients.has_project_browser_clients(&context.project_key));
                     let admission = if unwatched_rosters.hold(&project_root, watched) {
+                        app.forget_commits(&project_root);
                         AgentRosterRefreshAdmission::Covered
                     } else {
                         let seats = app.open_seat_session_ids();
@@ -14014,6 +14020,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::AgentRestsRead(since)) => {
                 clients.dispatch(app.agent_rests_read(since));
+            }
+            Event::UserEvent(UserEvent::TownsRead(towns)) => {
+                clients.dispatch(app.towns_read(towns));
             }
             Event::UserEvent(UserEvent::ProjectObservationInvalidationCompleted(completed)) => {
                 app.project_observation_invalidation_completed(*completed);

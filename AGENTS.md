@@ -108,7 +108,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 - 全コミットを Conventional Commits 形式で書き、変更内容と種別（`feat` / `fix` / `docs:` 等）を 1 対 1 で一致させる。
 - コミット前に `bunx commitlint --from HEAD~1 --to HEAD` を実行し、エラーがあれば push しない。subject は 100 文字以内。
-- `type!:` と `BREAKING CHANGE:` footer はバージョンを決めない。メジャー昇格はユーザーが Prepare Release で `bump=major` を明示した場合のみ。
+- `type!:` と `BREAKING CHANGE:` footer はバージョンを決めない。メジャー昇格はユーザーが Prepare Release で `bump=major` を明示した場合か、オーナーが決めた版番号を `.github/next-release-version` に書いた場合のみ。
 - 1 コミットで複数タスクを抱き合わせない。変更点は日本語でコミットログに書く。
 - develop への直接 push は許可するが、`origin/develop` を取り込んだ上で fast-forward を維持し、履歴を壊さない。
 

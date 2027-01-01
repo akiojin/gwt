@@ -3,7 +3,7 @@ id: model-capability-mapping
 title: "モデルの対応表（熟練度の段から、起動するモデルへ）"
 area: core
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on:
   - agent-presets
@@ -127,6 +127,7 @@ supersedes_issues: []
 
 ### 見直しの記録
 
+- 2027-01-01（v9.188.0 の前）：Coding Agent Index v2.1、Code Migration v1.1、Terminal-Bench 4.1（2026-12-31 の更新）、SWE Atlas、SWE-rebench（2026-12-15 の更新）を見た。席は動かさない。Opus 5.6、Sonnet 5.6、Gemini Helium を測った3つ目の機関は、まだ見つからない。Coding Agent Index の載せているモデルの一覧はグラフにだけ出るので、今回は読めていない。
 - 2026-12-29：Coding Agent Index v2.1、Code Migration v1.1、Terminal-Bench 4.1、SWE Atlas v1.1、SWE-rebench（2026-12-15 の更新）を見た。席は動かさない。
   - GLM-5.4 を足した。GLM-5.3 の席（Level 1）を引き継ぐ。Vals AI と SWE-rebench の 2 機関が測り、どちらも Sol より下。
   - Gemini Helium を足した。Google のモデルカードが Gemini 4 Hydrogen から作ったと示し、Hydrogen の代わりとして出したので、Hydrogen の席（Level 2）を一緒に使う。測ったのは 2 機関で、Hydrogen との上下も、Level 2 のほかのモデルとの上下も、まだはっきりしない。空き 1 席は使わない。
@@ -181,3 +182,4 @@ supersedes_issues: []
 - v1 r1（2026-12-24、#9052）：初版。オーナー裁定（2026-12-08、2026-12-10）と agent-registry FR-031〜FR-034 から起草し、未決だった置き場と更新の手順を定めた。Level 3 を Fable と Astra にすることはオーナー裁定（2026-12-24）。
 - v2 r1（2026-12-24、#9052）：意味変更。熟練度を課題ごとの値から受け取る形に合わせ、FR-007・FR-009・FR-010・FR-013・FR-015 と対応する受け入れ基準に置き換えを書いた。
 - v3 r1（2026-12-29、#8149）：意味変更。段を、独立した 4 つの機関の結果で比べた順位と、段ごとの席数で決める形にした（FR-019〜FR-026、AC-013、AC-015）。GLM-5.4 を Level 1 に、Gemini Helium を Level 2 に足した（FR-003、AC-014）。根拠：オーナーの言葉（2026-12-29、変更注記）。比べと入れ替えの細かい条件と数（3 機関、30 件、20 ポイント、3 点）は、起草した担当の案。
+- v3 r2（2027-01-01）：v9.188.0 の前の見直しを記録した。席は動かさない（FR-026）。

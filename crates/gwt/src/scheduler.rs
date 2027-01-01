@@ -39,6 +39,7 @@ mod incident;
 pub mod person_order;
 mod person_pause;
 mod person_stop;
+mod review_tally;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
@@ -49,6 +50,7 @@ pub use incident::{
 };
 pub use person_pause::{PersonPause, PersonPauseReading};
 pub use person_stop::{stop_project_for_person, PersonStops};
+pub use review_tally::{ConditionsMet, ReviewTally};
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
@@ -6308,6 +6310,13 @@ pub struct AutonomousIssueSummary {
     /// The failed tries that make up `attempts`, the oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tries: Vec<AutonomousTry>,
+    /// What the last review confirmed (task-site FR-018). Unset where it is
+    /// not known: the marks that the agent put itself are no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<ConditionsMet>,
+    /// How often a review sent the task back since it last landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_back: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -7245,6 +7254,9 @@ pub struct AutonomousIssueRecord {
     /// The next review of the very same thing is then not needed, once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_stands: bool,
+    /// What the reviews said so far, for the status.
+    #[serde(default, skip_serializing_if = "ReviewTally::is_empty")]
+    pub review_tally: ReviewTally,
     /// Issue #9047: the merged correction of a failed delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrected_delivery: Option<CorrectedDelivery>,
@@ -8287,6 +8299,7 @@ impl AutonomousIssueRecord {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -11881,6 +11894,7 @@ impl SchedulerState {
         snapshot: crate::scheduler_gate::AcceptanceSnapshot,
     ) {
         let record = self.autonomous_record_mut(issue_number);
+        record.forget_confirmed_unless(&snapshot);
         record.acceptance_snapshot = Some(snapshot);
         record.criteria_change = None;
     }
@@ -18652,6 +18666,8 @@ impl SchedulerState {
                     let handoff = self.open_autonomous_handoff(record.issue_number);
                     AutonomousIssueSummary {
                         issue_number: record.issue_number,
+                        conditions: record.conditions_met(),
+                        sent_back: record.times_sent_back(),
                         phase,
                         attempts: record.attempts,
                         non_agent_attempts: record.non_agent_attempts,
@@ -20085,7 +20101,9 @@ impl SchedulerState {
                 // Use the existing reopen fence without resetting retry history.
                 let retry_record = self.autonomous_records.get(&issue_number).cloned();
                 if self.clear_completion_hold(issue_number) {
-                    if let Some(record) = retry_record {
+                    if let Some(mut record) = retry_record {
+                        // What the reviews said was about what landed.
+                        record.review_tally = Default::default();
                         self.autonomous_records.insert(issue_number, record);
                     }
                 }
@@ -23072,6 +23090,10 @@ impl SchedulerState {
         }
         let findings_only =
             defer_external && outcome == crate::scheduler_review::ReviewGateOutcome::Findings;
+        let confirmed = crate::scheduler_review::confirmed_criteria(verdict_raw, &required);
+        let record = self.autonomous_record_mut(issue_number);
+        let confirmed = confirmed.filter(|_| record.judges_conditions(&required));
+        record.count_review(passed, confirmed);
         self.record_review_verdict_with_failures(
             issue_number,
             passed,
@@ -37387,6 +37409,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37532,6 +37555,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37623,6 +37647,7 @@ mod tests {
                 review_passed: None,
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -37714,6 +37739,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37794,6 +37820,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,

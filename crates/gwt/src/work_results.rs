@@ -22,6 +22,7 @@ pub mod levels;
 pub mod merges;
 pub mod scores;
 pub mod timing;
+pub mod town;
 
 /// What decided which tool work started on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,14 +375,18 @@ pub fn finished_since(
     project_root: &Path,
     start: gwt_core::timestamp::UtcTimestamp,
 ) -> io::Result<usize> {
-    let now = gwt_core::timestamp::UtcTimestamp::now();
     let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
     let tasks = finished(&read(project_root)?, &closed_in(&cache));
-    Ok(tasks
+    Ok(landed_since(&tasks, start))
+}
+
+fn landed_since(tasks: &[FinishedTask], start: gwt_core::timestamp::UtcTimestamp) -> usize {
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    tasks
         .iter()
         .filter_map(|task| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&task.landed_at))
         .filter(|landed| (start..=now).contains(landed))
-        .count())
+        .count()
 }
 
 /// Whether the last read of GitHub saw the Issue closed.

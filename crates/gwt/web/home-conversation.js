@@ -849,6 +849,8 @@ export function createHomeConversation({
   onOpenTask = (key, issue, windowId = null) => win.location.assign(projectSessionUrlPath(key, { issue, window: windowId })), projectKey = null,
   // Reads one page of a saved Session of this project.
   sendToProject = () => "unavailable",
+  // The tasks of every project, for who is at work now.
+  side = null,
 }) {
   const query = new URL(win.location.href).searchParams;
   // `projectKey` is the project whose own page this is: it shows that project
@@ -1342,7 +1344,7 @@ export function createHomeConversation({
 
   notices?.store.subscribe(current => current, () => model.update(() => shownView(state.read())));
   const container = createDetachedIslandContainer(document);
-  const island = mountIsland("home-conversation", container, { store: model, actions });
+  const island = mountIsland("home-conversation", container, { store: model, actions, side });
 
   function dispose() {
     connectionLost();

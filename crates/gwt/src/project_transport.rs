@@ -1335,7 +1335,8 @@ impl ClientRegistration {
     }
 
     /// Whether an event is meant for this phone's screen: its own project's or
-    /// a reply to it. What goes to every page is about the whole computer.
+    /// a reply to it. What goes to every page is about the whole computer, and
+    /// of that a phone hears what [`crate::mobile_screen::for_every_phone`] says.
     fn shows_on_phone(&self, client_id: &str, target: &DispatchTarget) -> bool {
         self.phone_screen
             && matches!(
@@ -1354,7 +1355,10 @@ impl ClientRegistration {
         let ClientScope::Project(project) = &self.scope else {
             return None;
         };
-        if !self.shows_on_phone(client_id, target) {
+        let to_all = self.phone_screen
+            && *target == DispatchTarget::All
+            && crate::mobile_screen::for_every_phone(event);
+        if !to_all && !self.shows_on_phone(client_id, target) {
             return None;
         }
         match crate::mobile_screen::for_phone(event, project) {
@@ -5841,6 +5845,7 @@ mod tests {
         let status = |state| BackendEvent::WindowState {
             window_id: "pane-a".into(),
             state,
+            detail: None,
         };
         queue.enqueue(&prepare_outbound(&status(
             crate::WindowProcessStatus::Starting,
@@ -5891,6 +5896,7 @@ mod tests {
             queue.enqueue(&prepare_outbound(&BackendEvent::WindowState {
                 window_id: pane.into(),
                 state,
+                detail: None,
             }));
         }
 
@@ -6014,6 +6020,7 @@ mod tests {
             BackendEvent::WindowState {
                 window_id: "pane".into(),
                 state: crate::WindowProcessStatus::Stopped,
+                detail: None,
             },
             BackendEvent::SchedulerInbox { items: Vec::new() },
             BackendEvent::BoardEntries {

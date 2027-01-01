@@ -17,7 +17,8 @@ Actions → `Prepare Release` → `Run workflow` を押すだけで、CI が dev
 その commit を固定した `release/vX.Y.Z` から main への Release PR を作成する。
 develop への後続マージで release head / CI は動かない。`bump` 入力は `auto`（既定。breaking marker を検出しても
 minor 止まりで、marker はログと Release PR 本文に列挙されるだけ。Issue #4373）/ `patch` /
-`minor` / `major`。**メジャーはユーザーが `major` を明示した場合のみ。**
+`minor` / `major`。**メジャーはユーザーが `major` を明示した場合か、
+オーナーが決めた版番号が `.github/next-release-version` にある場合のみ。**
 
 起動する前に、モデルの対応表を見直す。手順は
 [`specs/core/model-capability-mapping.md`](../../specs/core/model-capability-mapping.md) の FR-019〜FR-026。
@@ -146,7 +147,7 @@ HAS_FIX=$(git log ${PREV_TAG}..HEAD --pretty=format:"%s" --no-merges | grep -cE 
 
 算出結果を `NEW_VERSION`（`v` なし、例: `8.4.0`）として記録。
 
-**メジャーバージョン更新**: コミット内容から自動で導かない。ユーザーがステップ5で「メジャーで出す」と明示的に指示した場合のみ MAJOR + 1 に置き換える（Issue #4373）。
+**メジャーバージョン更新**: コミット内容から自動で導かない。ユーザーがステップ5で「メジャーで出す」と明示的に指示した場合のみ MAJOR + 1 に置き換える（Issue #4373）。オーナーが決めた版番号が `.github/next-release-version` にあり、算出結果より大きい時は、その版番号を使う（release-flow FR-RC12）。
 
 #### 4.4 重複チェック
 
