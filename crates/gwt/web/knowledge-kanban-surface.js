@@ -992,7 +992,7 @@ export function createKnowledgeKanbanSurface({
           maxActive: count(status.max_active_agents ?? 1) };
       }
 
-      const schedulerModel = createUiStateStore({ standings: {}, inboxByIssue: {}, inboxObserved: false, statusObserved: false, counts: schedulerCounts(),
+      const schedulerModel = createUiStateStore({ standings: null, inboxByIssue: {}, inboxObserved: false, statusObserved: false, counts: schedulerCounts(),
         humanAttention: { count: null, summary: "", byIssue: {} },
         steeringAttention: { count: null, summary: "", byIssue: {} },
         reviewAttention: { count: null, summary: "", byIssue: {} },
@@ -1283,7 +1283,11 @@ export function createKnowledgeKanbanSurface({
       }
 
       function applyTaskStandings(event) {
-        schedulerModel.update(model => ({ ...model, standings: withStandings(model.standings, event) }));
+        const before = schedulerModel.read().standings;
+        const standings = withStandings(before, event);
+        if (!standings) return false;
+        if (standings !== before) schedulerModel.update(model => ({ ...model, standings }));
+        return true;
       }
 
       function applySchedulerInbox(items) {
@@ -2615,9 +2619,9 @@ export function createKnowledgeKanbanSurface({
       }
 
       // How a task stands is gwt's to say; the page only shows it.
-      const standingOfTask = (number, closed = false) => standingView(schedulerModel.read().standings[number], { closed });
-      const standingOf = entry => entry.closedSince ? standingView(null, { closed: true })
-        : standingOfTask(entry.number, issueEntryStateKey(entry) === "closed");
+      const standingOfTask = (number, closed = false) => standingView(schedulerModel.read().standings?.tasks[number], { closed });
+      // A newer detail can invalidate the queue entry before the next snapshot.
+      const standingOf = entry => standingOfTask(entry.closedSince ? null : entry.number, issueEntryStateKey(entry) === "closed");
 
       // Only an issue whose place in the launch queue a person decides can be moved.
       const issueQueueMovable = (entry, { group }) => !issueHasLocalAgent(entry) && !["active", "done"].includes(group);
@@ -2913,7 +2917,9 @@ export function createKnowledgeKanbanSurface({
       // FR-049: a failure reads as what happened, what it means and what to do,
       // above everything else the detail holds.
       function issueDetailFailure(entry, localLive) {
-        const recovery = issueStopReason(entry) === null ? issueLaunchRecovery(entry) : "", { group, reason } = standingOf(entry);
+        const { group, reason, paused } = standingOf(entry);
+        if (paused) return null;
+        const recovery = issueStopReason(entry) === null ? issueLaunchRecovery(entry) : "";
         if (group !== "error" && !recovery) return null;
         return [
           ["What happened", String(entry?.error_message || "").trim() || reason],
@@ -2934,7 +2940,7 @@ export function createKnowledgeKanbanSurface({
         // The queue learns that an issue closed a while after the detail.
         const closed = Number(detail?.number) === number && detail.state?.toLowerCase() === "closed";
         if (closed && issueEntryStateKey(entry) !== "closed") {
-          entry = { ...entry, state: "closed", closedSince: standingOf(entry).group !== "active", queue_position: undefined, queued_by: undefined,
+          entry = { ...entry, state: "closed", closedSince: standingOf(entry).group === "queued", queue_position: undefined, queued_by: undefined,
             monitor_state: entry.monitor_state === "queued" ? undefined : entry.monitor_state };
         }
         const work = issueWorkRowForEntry(getActiveWorkProjection?.(), entry);
@@ -3599,6 +3605,7 @@ export function createKnowledgeKanbanSurface({
           reason: why || fact("reason") || (wait?.scope === "issue" ? wait.text : "") || cause,
           notes: [{ key: "unwatched", text: unwatched ? "gwt cannot follow this agent: its hooks do not work" : "" }, { key: "stuck", text: stuck?.label }, ...["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
             // Who holds the task is already the reason it is stuck.
+            .filter(key => key !== "recovery" || !paused)
             .filter(key => key !== "elsewhere" || stuck?.kind !== "conflict")
             .map(key => ({ key, text: fact(key) || (key === "recorded" && primary.key === "work:recorded" ? primary.label : "") }))]
             .filter(note => note.text),

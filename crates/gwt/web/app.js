@@ -1371,6 +1371,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         socketReceiveDispatcher?.dispose?.();
         socketReceiveDispatcherGeneration += 1;
         const ownGeneration = socketReceiveDispatcherGeneration;
+        schedulerModel.update(model => ({ ...model, standings: null }));
         socketReceiveDispatcher = createSocketReceiveDispatcher({
           receive: (event) => {
             if (ownGeneration !== socketReceiveDispatcherGeneration) {
@@ -5270,7 +5271,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             scheduleSchedulerProjectionRefresh();
             break;
           case "task_standings":
-            applyTaskStandings(event);
+            if (!applyTaskStandings(event) && socketProjectKey) connectSocket(true);
             break;
           case "issue_monitor_launch_failed":
             scheduleSchedulerProjectionRefresh();

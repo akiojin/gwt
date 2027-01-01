@@ -4,22 +4,22 @@
 
 const GROUPS = { needs_you: "needs", error: "error", running: "active", stuck: "stopped", queued: "queued", not_queued: "backlog", finished: "done" };
 
-// gwt has nothing to say of a task that is in no queue and has no agent.
-const quiet = closed => ({ state: closed ? "finished" : "not_queued" });
-
-// The page can hear first that an Issue was closed.
-const waits = ({ state }) => state === "queued" || state === "not_queued";
-
-// The standings by issue number, after what gwt sent.
-export function withStandings(before, { full, tasks, removed }) {
-  const now = { ...(full ? {} : before), ...tasks };
+// A gap requires a new connection and its complete snapshot.
+export function withStandings(before, { revision, full, tasks, removed }) {
+  if (!Number.isSafeInteger(revision) || revision < 1) return null;
+  if (before && revision <= before.revision) return before;
+  if (full) return { revision, tasks };
+  if (!before || revision !== before.revision + 1) return null;
+  const now = { ...before.tasks, ...tasks };
   for (const number of removed || []) delete now[number];
-  return now;
+  return { revision, tasks: now };
 }
 
 // `halted`: somebody stopped it, or nothing goes on with it any more. `paused`:
 // its agent waits for something gwt goes on with. `idle`: its agent has nothing to do.
 export function standingView(standing, { closed = false } = {}) {
-  const { state, pause = null, kind = null, reason = "", next = null } = !standing || closed && waits(standing) ? quiet(closed) : standing;
-  return { group: GROUPS[state] ?? "backlog", halted: pause === "stopped", paused: pause === "waits", idle: pause === "idle", kind, reason, next };
+  // Only uncatalogued tasks lack an answer. Never override a supplied state.
+  const { state, pause = null, kind = null, reason = "", next = null } = standing ?? {};
+  const fallback = closed ? "done" : "backlog";
+  return { group: GROUPS[state] ?? fallback, halted: pause === "stopped", paused: pause === "waits", idle: pause === "idle", kind, reason, next };
 }

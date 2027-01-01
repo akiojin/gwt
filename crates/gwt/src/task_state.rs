@@ -537,9 +537,9 @@ impl<'a> TaskStanding<'a> {
         if landed && rest() || closed && !has_live {
             return Self::new(TaskState::Finished, None);
         }
-        // How the agent of a task that landed ended says nothing about the task.
+        // An earlier error only describes this task once no agent is live.
         let failed = TaskAgent::first(agents, |agent| {
-            agent.status == WindowProcessStatus::Error && (agent.live || !landed)
+            agent.status == WindowProcessStatus::Error && (agent.live || !has_live)
         });
         if works || closed {
             let running = Self::new(TaskState::Running, Some(NextMove::Agent));

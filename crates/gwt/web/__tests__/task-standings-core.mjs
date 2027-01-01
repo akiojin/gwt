@@ -55,7 +55,7 @@ export function standIn(TABLE) {
         [number, standingFor(row, { queued: line ? line.has(number) : Number.isFinite(row.queue_position), ...more(number) })]));
       // gwt sends a change, not the same again.
       if (told === (told = JSON.stringify(tasks))) return;
-      surface.applyTaskStandings({ kind: "task_standings", full: true, tasks, removed: [] });
+      surface.applyTaskStandings({ kind: "task_standings", revision: (surface.schedulerModel.read().standings?.revision ?? 0) + 1, full: true, tasks, removed: [] });
     };
     for (const source of sources) source.subscribe(state => state, tell);
     const after = work => (...given) => { const result = work(...given); tell(); return result; };

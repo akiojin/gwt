@@ -1206,6 +1206,7 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
     persisted.windows = [
         ("runs", WindowProcessStatus::Running, 1),
         ("asks", WindowProcessStatus::Waiting, 2),
+        ("previous", WindowProcessStatus::Error, 3),
         ("limit", WindowProcessStatus::Waiting, 3),
         ("idle", WindowProcessStatus::Idle, 4),
         ("ended", WindowProcessStatus::Error, 5),
@@ -1232,7 +1233,11 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
         at_work(&mut runtime, id, status);
     }
     let limit = "claude usage limit reached \u{2014} resumes after 2026-12-27T08:17:00Z";
-    let details = [("a::limit", limit), ("a::ended", "It broke.")];
+    let details = [
+        ("a::limit", limit),
+        ("a::ended", "It broke."),
+        ("a::previous", "Old failure"),
+    ];
     let details = details.map(|(id, detail)| (id.to_string(), detail.to_string()));
     runtime.window_details.extend(details);
     let waiting = WindowProcessStatus::Waiting;
@@ -1297,7 +1302,7 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
     };
     let mut told = events.iter().filter(own).map(|event| match &event.event {
         BackendEvent::TaskStandings {
-            full: true, tasks, ..
+            full: true, revision: 1, tasks, ..
         } => tasks.clone(),
         other => panic!("{other:?}"),
     });
@@ -1320,6 +1325,9 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
         .map(|standing| serde_json::to_string(&standing.state).unwrap())
         .collect();
     assert_eq!(words.len(), 7, "{words:?}");
+    assert_eq!(screens[&3].state, task_state::TaskState::Stuck);
+    assert_eq!(screens[&3].reason.as_deref(), Some(limit));
+    assert_eq!(screens[&3].next, Some(task_state::NextMove::Gwt));
     assert_eq!(screens[&3].pause, Some(task_state::TaskPause::Waits));
 
     // A page that connects later, or once more, gets what the others have, and
@@ -1327,7 +1335,7 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
     let sync = runtime.frontend_project_sync_events("late", &context);
     let mut whole = sync.into_iter().filter_map(|event| match event.event {
         BackendEvent::TaskStandings {
-            full: true, tasks, ..
+            full: true, revision: 1, tasks, ..
         } => Some((event.target, tasks)),
         _ => None,
     });
@@ -1341,7 +1349,7 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
     let change = events.iter().find(own).expect("one is gone");
     assert!(matches!(
         &change.event,
-        BackendEvent::TaskStandings { full: false, tasks, removed }
+        BackendEvent::TaskStandings { full: false, revision: 2, tasks, removed }
             if tasks.is_empty() && removed == &[22]
     ));
 }

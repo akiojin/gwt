@@ -135,6 +135,26 @@ fn word(standing: &TaskStanding<'_>) -> String {
 }
 
 #[test]
+fn a_previous_failure_cannot_replace_a_live_wait_or_its_reason() {
+    let previous = TaskAgent::new(WindowProcessStatus::Error, false, false, Some("Old failure"));
+    let mut agents = agents_of("waits");
+    let reason = agents[0].detail.clone();
+    agents.push(previous);
+    for _ in 0..2 {
+        let facts = TaskFacts {
+            agents: &agents,
+            ..Default::default()
+        };
+        let answer = TaskStanding::of(&facts);
+        assert_eq!(answer.state, TaskState::Stuck);
+        assert_eq!(answer.pause, Some(TaskPause::Waits));
+        assert_eq!(answer.reason, reason);
+        assert_eq!(answer.next, Some(NextMove::Gwt));
+        agents.reverse();
+    }
+}
+
+#[test]
 fn every_state_of_the_queue_is_one_of_the_words() {
     let lines: Vec<&str> = TABLE.trim().lines().collect();
     assert_eq!(lines.len(), ROWS.len());
@@ -145,6 +165,10 @@ fn every_state_of_the_queue_is_one_of_the_words() {
         let words: Vec<_> = words.collect();
         let shown = BESIDE.map(|beside| word(&standing(row(state), beside)));
         assert_eq!(shown.to_vec(), words, "{state:?}: {BESIDE:?}");
+        if state == Row::SourceExcluded {
+            let legacy: Row = serde_json::from_str(r#""hold_excluded""#).unwrap();
+            assert_eq!(BESIDE.map(|beside| word(&standing(row(legacy), beside))), shown);
+        }
     }
 }
 

@@ -17112,6 +17112,38 @@ esac
     }
 
     #[test]
+    fn scheduler_status_gives_the_pm_and_cli_the_current_wait() {
+        use crate::{task_state::TaskAgent, WindowProcessStatus};
+
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut monitor = crate::SchedulerState::with_prefs(Default::default(), Default::default());
+        monitor.inbox = vec![serde_json::from_value(serde_json::json!({
+            "issue": { "number": 9167, "title": "A task", "labels": [], "state": "open" },
+            "state": "launched",
+        }))
+        .unwrap()];
+        let mut status = monitor.agent_status();
+        let reason = "claude usage limit reached \u{2014} resumes after 2026-12-27T08:17:00Z";
+        let agents = vec![
+            TaskAgent::new(WindowProcessStatus::Error, false, false, Some("Old failure")),
+            TaskAgent::new(WindowProcessStatus::Waiting, true, true, Some(reason)),
+        ];
+        status.task_agents = Some([(9167, agents)].into());
+        let mut output = serde_json::json!(status);
+        attach_task_standings(&repo, &mut status, &mut output);
+        assert_eq!(output["inbox"][0]["state"], "launched");
+        assert_eq!(
+            output["inbox"][0]["task"],
+            serde_json::json!({
+                "state": "stuck", "pause": "waits", "reason": reason, "next": "gwt"
+            })
+        );
+    }
+
+    #[test]
     fn scheduler_status_excludes_only_cache_proven_closed_board_owners() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));

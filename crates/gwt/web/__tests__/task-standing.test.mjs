@@ -24,16 +24,21 @@ test("AC-3: the pages show every answer of gwt and decide none of them", () => {
     assert.doesNotMatch(source, /monitor_state|needs_human|launch_failed|status_category/, file);
   }
   const surface = readFileSync(new URL("../knowledge-kanban-surface.js", import.meta.url), "utf8");
-  assert.equal(surface.match(/standingView\(/g).length, 2, "one place asks how a task stands");
+  assert.equal(surface.match(/standingView\(/g).length, 1, "one place asks how a task stands");
   assert.doesNotMatch(surface, /return "(?:needs|error|stopped|active|backlog)"/);
 });
 
 test("a change keeps the rest, and the whole list replaces it", () => {
   const running = { state: "running" }, queued = { state: "queued" };
-  const first = withStandings({}, { full: true, tasks: { 1: running, 2: queued } });
-  assert.deepEqual(first, { 1: running, 2: queued });
-  assert.deepEqual(withStandings(first, { full: false, tasks: { 3: queued }, removed: [1] }), { 2: queued, 3: queued });
-  assert.deepEqual(withStandings(first, { full: true, tasks: { 3: queued }, removed: [] }), { 3: queued });
+  const first = withStandings(null, { revision: 5, full: true, tasks: { 1: running, 2: queued } });
+  assert.deepEqual(first.tasks, { 1: running, 2: queued });
+  const delta = { revision: 6, full: false, tasks: { 3: queued }, removed: [1] };
+  const next = withStandings(first, delta);
+  assert.deepEqual(next.tasks, { 2: queued, 3: queued });
+  assert.equal(withStandings(next, delta), next);
+  assert.equal(withStandings(next, { ...delta, revision: 8 }), null, "missing update requires a snapshot");
+  assert.equal(withStandings(null, delta), null);
+  assert.deepEqual(withStandings(null, { full: true, revision: 1, tasks: { 3: queued } }).tasks, { 3: queued });
 });
 
 test("gwt has nothing to say of a task that waits in no queue", () => {
@@ -41,8 +46,8 @@ test("gwt has nothing to say of a task that waits in no queue", () => {
   assert.equal(standingView(undefined, { closed: true }).group, "done");
 });
 
-test("a closed task waits for nobody, and what gwt says of its agents holds", () => {
+test("a cached closed flag cannot replace the state sent by gwt", () => {
   const group = state => standingView({ state, reason: "It broke." }, { closed: true }).group;
-  assert.deepEqual(["queued", "not_queued", "finished"].map(group), ["done", "done", "done"]);
+  assert.deepEqual(["queued", "not_queued", "finished"].map(group), ["queued", "backlog", "done"]);
   assert.deepEqual(["running", "needs_you", "error"].map(group), ["active", "needs", "error"]);
 });

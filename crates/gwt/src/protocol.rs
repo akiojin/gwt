@@ -4362,6 +4362,7 @@ pub enum BackendEvent {
     /// (work-item-model-unification FR-018): everything once, then only what
     /// changed. A task that is not here is closed or nobody has queued it.
     TaskStandings {
+        revision: u64,
         full: bool,
         tasks: std::collections::BTreeMap<u64, crate::task_state::TaskStanding<'static>>,
         /// The tasks that are no longer listed.

@@ -67,7 +67,11 @@ fn now_ms() -> u64 {
 }
 
 /// How the tasks of one project stood when its pages heard of them last.
-pub(crate) type Standings = BTreeMap<u64, TaskStanding<'static>>;
+#[derive(Default)]
+pub(crate) struct Standings {
+    revision: u64,
+    tasks: BTreeMap<u64, TaskStanding<'static>>,
+}
 
 /// What a project's pages have to change; `None` in it takes a task out.
 type StandingsChange = Vec<(u64, Option<TaskStanding<'static>>)>;
@@ -392,17 +396,17 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         let mut events = Vec::with_capacity(changes.len());
         for (key, change) in changes {
-            let known = self.sent_standings.contains_key(&key);
             let told = self.sent_standings.entry(key.clone()).or_default();
-            let (mut tasks, mut removed) = (Standings::new(), Vec::new());
+            told.revision += 1;
+            let (mut tasks, mut removed) = (BTreeMap::new(), Vec::new());
             for (number, standing) in change {
                 match standing {
                     Some(standing) => {
-                        told.insert(number, standing.clone());
+                        told.tasks.insert(number, standing.clone());
                         tasks.insert(number, standing);
                     }
                     None => {
-                        told.remove(&number);
+                        told.tasks.remove(&number);
                         removed.push(number);
                     }
                 }
@@ -410,7 +414,8 @@ impl AppRuntime {
             events.push(OutboundEvent::project(
                 key,
                 BackendEvent::TaskStandings {
-                    full: !known,
+                    revision: told.revision,
+                    full: told.revision == 1,
                     tasks,
                     removed,
                 },
@@ -426,12 +431,13 @@ impl AppRuntime {
         context: &ProjectContext,
         client_id: &str,
     ) -> Option<OutboundEvent> {
-        let tasks = self.sent_standings.get(&context.project_key)?.clone();
+        let told = self.sent_standings.get(&context.project_key)?;
         Some(OutboundEvent::reply(
             client_id,
             BackendEvent::TaskStandings {
+                revision: told.revision,
                 full: true,
-                tasks,
+                tasks: told.tasks.clone(),
                 removed: Vec::new(),
             },
         ))
@@ -707,8 +713,9 @@ impl AppRuntime {
                 if works && !agent.live {
                     state = SideTaskState::Stopped;
                 }
-                if let Some(number) = number {
-                    works_on.entry(number).or_default().agents.push(agent);
+                let mut work = number.map(|number| works_on.entry(number).or_default());
+                if let Some(own) = &mut work {
+                    own.agents.push(agent);
                 }
                 // The agent of a task that landed ended; nothing was stopped,
                 // and how the agent ended says nothing about the task.
@@ -717,8 +724,8 @@ impl AppRuntime {
                 {
                     continue;
                 }
-                let work = number.and_then(|number| works_on.get_mut(&number));
-                if let Some((own, row)) = work.and_then(|work| work.row.map(|row| (work, row))) {
+                if let Some(IssueWork { row: Some(row), counted, .. }) = &mut work {
+                    let row = *row;
                     let task: &mut SideTaskView = &mut list.tasks[row];
                     task.recent |= recent;
                     // Two agents at rest: the later one says how the task
@@ -738,14 +745,13 @@ impl AppRuntime {
                     task.started_at_ms = task.started_at_ms.max(started);
                     // What is not known of this one is not told of another.
                     let turn = Some((works, started));
-                    if commits_itself && turn > own.counted {
-                        (task.commits, own.counted) = (own_commits, turn);
+                    if commits_itself && turn > *counted {
+                        (task.commits, *counted) = (own_commits, turn);
                     }
                     continue;
                 }
-                match number {
-                    Some(number) => {
-                        let work = works_on.entry(number).or_default();
+                match work {
+                    Some(work) => {
                         work.row = Some(list.tasks.len());
                         work.counted = commits_itself.then_some((works, started));
                     }
@@ -783,7 +789,7 @@ impl AppRuntime {
             for number in issues.keys().chain(noted) {
                 works_on.entry(*number).or_default();
             }
-            let told = self.sent_standings.get(key);
+            let told = self.sent_standings.get(key).map(|sent| &sent.tasks);
             let mut change = StandingsChange::new();
             let mut numbers: Vec<_> = works_on.iter_mut().collect();
             numbers.sort_by_key(|(number, _)| **number);
