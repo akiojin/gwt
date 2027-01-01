@@ -62,12 +62,12 @@ const DECIDE = [
 const ACTS = [
   {
     id: "update", question: "Allow the PM to download the update?", why: "gwt downloads gwt 9.190.0 and does not install it yet.\n\nWhere: gwt on this computer\n\nYou asked for the newest version.", issue: null,
-    at: "2026-12-26T08:55:00Z", later: false, on_computer: false, options: DECIDE,
+    at: "2026-12-26T08:55:00Z", later: false, exact: true, on_computer: false, options: DECIDE,
     more: [{ label: "Exact request", text: 'update.download {"version":"9.190.0"}' }, { label: "Impact", text: "A download that is not installed can be thrown away." }],
   },
   {
     id: "theme", question: "Allow the PM to delete the theme “A guide for new people”?", why: "gwt deletes theme #12 for good. Its tasks stay.\n\nWhere: this project\n\nNobody has worked on it since spring.", issue: null,
-    at: "2026-12-26T08:50:00Z", later: false, on_computer: true, sure: "It can delete something, and gwt cannot bring that back.", options: DECIDE,
+    at: "2026-12-26T08:50:00Z", later: false, exact: true, on_computer: true, sure: "It can delete something, and gwt cannot bring that back.", options: DECIDE,
     more: [{ label: "Exact request", text: 'pm.theme.delete {"number":12}' }],
   },
 ];

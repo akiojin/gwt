@@ -1969,6 +1969,7 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
                 request_id: 5,
                 decision_id: card.id,
                 answer: card.options[option].clone(),
+                sure: false,
             },
         );
         let told = drain_decision_queue(&mut runtime);
@@ -2348,6 +2349,7 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
             request_id: 5,
             decision_id: item.id.clone(),
             answer: "1. Keep JSON".into(),
+            sure: false,
         },
     );
     assert!(

@@ -518,7 +518,7 @@ test("a question is answered by its option, in own words, or put off", async () 
 test("what nobody can take back is asked once more, and only then sent", async () => {
   const sure = "gwt cannot bring that back.";
   const more = [{ label: "Exact request", text: "- <b>number</b>: 7" }];
-  const risky = question({ why: "Theme: #7\nWhere: This project in gwt", sure, more, on_computer: true });
+  const risky = question({ why: "Theme: #7\nWhere: This project in gwt", sure, more, exact: true, on_computer: true });
   const { screen, asked, press, settle } = open({ view: view({ questions: [risky] }) });
   const buttons = () => [...screen.questions.querySelectorAll("button")].map(button => button.textContent);
   assert.match(screen.questions.textContent, /Theme: #7\nWhere: This project in gwt/);
@@ -550,6 +550,16 @@ test("what nobody can take back is asked once more, and only then sent", async (
   press("Keep");
   screen.receive(view({ questions: [question({ id: "q2" })] }));
   assert.doesNotMatch(screen.questions.textContent, /Are you sure/);
+});
+
+test("what a yes allows is shown to the letter, and an address is not hidden", () => {
+  const why = "Post this: [the log](https://example.com/secret) **now**";
+  for (const [exact, links] of [[true, 0], [false, 1]]) {
+    const { screen } = open({ view: view({ questions: [question({ why, exact, on_computer: exact })] }) });
+    assert.equal(screen.questions.querySelectorAll("a").length, links);
+    assert.equal(screen.questions.textContent.includes(why), exact);
+    assert.ok(screen.questions.querySelector(".choice"), "the phone answers it");
+  }
 });
 
 test("an earlier gwt takes what makes it act only on the computer", () => {

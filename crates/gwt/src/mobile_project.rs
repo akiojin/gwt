@@ -13,7 +13,7 @@ use std::{
 };
 
 use gwt_core::{
-    decision_queue::{AnsweredBy, AnsweredDecision, DecisionItem},
+    decision_queue::{AnsweredBy, AnsweredDecision, DecisionItem, FEEDBACK_TARGET_PREFIX},
     repo_hash::ProjectKey,
     timestamp::UtcTimestamp,
 };
@@ -24,7 +24,7 @@ use crate::{
     board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock, MarkdownInline},
     mobile_connection::{MobileAuthorization, MobileConnection, PeerBinding},
     mobile_screen::{MobileScreenRequest, ScreenFiles, ScreenUpload},
-    mobile_sure::before_the_yes,
+    mobile_sure::{before_the_yes, option_of},
     pm_conversation::{PmConversationAvailability, PmConversationMessage, PmConversationRole},
     pm_hold::PmHold,
     pm_words::{PmWords, SentState},
@@ -161,8 +161,12 @@ pub struct MobileQuestion {
     /// What stands behind Details, as on the card of the computer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<MobileFact>,
-    /// For a page from before `sure`, which cannot ask once more: it leaves
-    /// this question to the computer.
+    /// The words are what the person allows, so the page shows them as they are,
+    /// with no link in place of an address. Always sent: a page knows by it
+    /// that this gwt takes every answer.
+    pub exact: bool,
+    /// For a page from before `exact`, which cannot ask once more or show all
+    /// of it: it leaves this question to the computer.
     pub on_computer: bool,
 }
 
@@ -522,10 +526,12 @@ fn told(item: &DecisionItem) -> (String, Vec<MobileFact>) {
         .filter(|text| !text.is_empty() && **text != item.question)
         .cloned();
     let reason = text(&item.reason);
+    // What others will read stands before the answer, not behind Details.
+    let public = item.target.starts_with(FEEDBACK_TARGET_PREFIX);
     let changed = item.changed.as_ref().map(|card| {
         let place = (!card.place.is_empty()).then(|| format!("Where: {}", card.place));
         // Keep and Undo are for all of them.
-        let count = card.older + card.changes.len();
+        let count = changes(item);
         let all =
             (count > 1).then(|| format!("The newest of {count} changes. Details has the rest."));
         [all, Some(card.summary()), place].into_iter().flatten()
@@ -534,6 +540,7 @@ fn told(item: &DecisionItem) -> (String, Vec<MobileFact>) {
     let explains = item.changed.is_none() && item.recommendation.is_some();
     let lead = match changed {
         Some(lines) => Some(lines.collect::<Vec<_>>().join("\n")),
+        None if public => happened.clone(),
         None => text(&item.detail_text)
             .or_else(|| reason.clone().filter(|_| explains))
             .or_else(|| happened.clone()),
@@ -575,13 +582,17 @@ fn question(item: &DecisionItem) -> MobileQuestion {
         None => why,
     };
     let sure = before_the_yes(item);
+    let is_linked = why.contains("](");
+    let exact = item.confirms.is_some()
+        || item.changed.is_some()
+        || item.target.starts_with(FEEDBACK_TARGET_PREFIX);
     MobileQuestion {
         id: opening(item),
         question: item.question.clone(),
         // Nothing of what the person allows is cut. A card holds 16 KiB.
-        why: match item.confirms {
-            Some(_) => why.trim_end().to_owned(),
-            None => shortened(why.trim_end()),
+        why: match exact {
+            true => why.trim_end().to_owned(),
+            false => shortened(why.trim_end()),
         },
         issue: item.issue,
         at: item.created_at,
@@ -589,7 +600,8 @@ fn question(item: &DecisionItem) -> MobileQuestion {
         later: item.deferred_seq.is_some(),
         sure,
         more,
-        on_computer: sure.is_some(),
+        exact,
+        on_computer: sure.is_some() || changes(item) > 1 || (exact && is_linked),
     }
 }
 
@@ -633,6 +645,11 @@ impl MobileProjectView {
     }
 }
 
+/// How many changes of the PM a card is for.
+fn changes(item: &DecisionItem) -> usize {
+    (item.changed.as_ref()).map_or(0, |card| card.older + card.changes.len())
+}
+
 /// The name of a question for the phone. One that the person took up again gets
 /// another, so that an answer to what was open before does not settle it. So
 /// does a card that gained a change of the PM: Keep is for what was shown.
@@ -641,7 +658,7 @@ fn opening(item: &DecisionItem) -> String {
     if !item.earlier.is_empty() {
         name.push_str(&format!("#{}", item.earlier.len()));
     }
-    let changes = (item.changed.as_ref()).map_or(0, |card| card.older + card.changes.len());
+    let changes = changes(item);
     if changes > 1 {
         name.push_str(&format!("+{changes}"));
     }
@@ -663,7 +680,7 @@ pub fn answer_to(
         .ok_or(MobileRefusal::Gone)?;
     let question = opening(item);
     match text {
-        Some(text) => match item.option_in(&text) {
+        Some(text) => match option_of(item, &text) {
             Some(option) => MobileAsk::Choose {
                 question,
                 option,
@@ -727,7 +744,7 @@ impl MobileAsk {
                 let item = find(&question)?;
                 let text = written(text)?;
                 // Written out, an option is still that option.
-                match item.option_in(&text) {
+                match option_of(item, &text) {
                     Some(option) => choose(item, option, false)?,
                     None => MobileDeed::Answer {
                         question: item.id.clone(),
@@ -938,7 +955,7 @@ mod tests {
         let waiting = [approval("update.download", json!({"version": "9.188.0"}))];
         let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();
         let shown = &seen.questions[0];
-        assert!(!shown.on_computer && shown.sure.is_none());
+        assert!(shown.exact && !shown.on_computer && shown.sure.is_none());
         assert_eq!(
             shown.why,
             "What it lets happen.\nVersion: \"9.188.0\"\nWhy: It has the fix you waited for\nWhere: gwt on this computer\n\nIt runs once."
@@ -1006,6 +1023,14 @@ mod tests {
             assert_eq!(choose(0, false), refused);
             let written = ask(json!({"ask": "answer", "question": "ask", "text": yes}));
             assert_eq!(written.admit(&waiting), refused);
+            // What sends a report also takes a plain yes.
+            for word in ["Yes.", "はい", "send it"] {
+                let public = waiting[0].target.starts_with(FEEDBACK_TARGET_PREFIX);
+                let said = ask(json!({"ask": "answer", "question": "ask", "text": word}));
+                assert_eq!(said.admit(&waiting) == refused, public, "{word}");
+                let on_screen = answer_to("ask", Some(word.into()), false, &waiting);
+                assert_eq!(on_screen == refused, public, "{word}");
+            }
             let on_screen = |sure| answer_to("ask", Some(yes.into()), sure, &waiting);
             assert_eq!(on_screen(false), refused);
             for given in [choose(0, true), on_screen(true)] {
@@ -1015,6 +1040,23 @@ mod tests {
             }
             assert!(choose(1, false).is_ok(), "a no changes nothing");
         }
+    }
+
+    /// An address in what the person allows is not hidden behind other words,
+    /// and a page that would hide it leaves the question to the computer.
+    #[test]
+    fn what_the_person_allows_is_shown_as_it_is() {
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let text = "Post this: [the log](https://example.com/secret)";
+        let waiting = vec![item(
+            "post",
+            json!({"kind": "pm_decision", "materials": text, "recommendation": null,
+                "confirms": {"operation": "issue.monitor.outside_issue", "params_sha256": "0"}}),
+        )];
+        let seen = MobileProjectView::new(&project, &view(waiting), &[]).unwrap();
+        let shown = &seen.questions[0];
+        assert!(shown.why.contains(text), "{}", shown.why);
+        assert!(shown.exact && shown.on_computer && shown.sure.is_none());
     }
 
     /// Keep is for the changes that the phone showed, not for one that came
@@ -1033,6 +1075,8 @@ mod tests {
         let shown = MobileProjectView::new(&project, &view(card(1).to_vec()), &[]).unwrap();
         let keep = json!({"ask": "choose", "question": shown.questions[0].id, "option": 0});
         assert!(ask(keep.clone()).admit(&card(1)).is_ok());
+        let two = MobileProjectView::new(&project, &view(card(2).to_vec()), &[]).unwrap();
+        assert!(two.questions[0].on_computer, "an earlier page shows one");
         assert_eq!(ask(keep).admit(&card(2)), Err(MobileRefusal::Gone));
     }
 

@@ -718,7 +718,9 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       question = await rig.until("the question on the phone", () => phone.now.questions[0], 120_000);
       const words = JSON.stringify(question);
       assert.ok(words.includes(version) && words.includes("You asked for the newest version."), words);
-      assert.deepEqual([question.sure, question.on_computer], [undefined, false], "a download can be thrown away, so one press is enough");
+      assert.deepEqual([question.sure, question.exact, question.on_computer], [undefined, true, false], "a download can be thrown away, so one press is enough");
+      // gwt shows the question before the call that made it has come back.
+      await rig.until("the PM's call is over", () => runs().length, 30_000);
       assert.deepEqual([runs().map(row => row.performed), rig.updates.fetched()], [[false], 0], "nothing has happened before the answer");
     });
     await step("one press on the phone lets gwt download it, once", async () => {

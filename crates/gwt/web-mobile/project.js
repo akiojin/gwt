@@ -827,18 +827,19 @@ export class ProjectScreen {
   }
 
   /// `sure` is what to ask once more before the first option goes, as nobody can
-  /// take that one back. `more` stands behind Details. An earlier gwt has
-  /// neither, and takes some answers only on the computer.
-  card({ id, question, why, issue, at, options, later, sure, more = [], on_computer: onComputer }) {
+  /// take that one back. `more` stands behind Details. What is `exact` says what
+  /// a yes allows, so it is shown to the letter. An earlier gwt has none of
+  /// these, and takes some answers only on the computer.
+  card({ id, question, why, issue, at, options, later, sure, more = [], exact, on_computer: onComputer }) {
     const { element } = this;
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
     const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
-    const body = [element("h2", {}, ...this.written(question)), element("small", {}, about)];
-    if (why) body.push(element("p", {}, ...this.written(why)));
+    const body = [element("h2", {}, ...(exact ? [question] : this.written(question))), element("small", {}, about)];
+    if (why) body.push(exact ? element("p", {}, why) : element("p", {}, ...this.written(why)));
     if (more.length) body.push(this.details(id, more));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
-    if (onComputer && !sure) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
+    if (onComputer && exact === undefined) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
     else {
       const button = (label, act, className = "") => {
         const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));

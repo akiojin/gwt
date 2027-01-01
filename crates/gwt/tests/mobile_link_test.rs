@@ -15,7 +15,7 @@ use gwt::{
 };
 use gwt_core::repo_hash::ProjectKey;
 use phone::{Code, Line, Phone, PATIENCE};
-use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
+use ring::signature::{KeyPair as _, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
 use serde_json::{json, Value};
 use std::{
     sync::{

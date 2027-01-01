@@ -50,3 +50,13 @@ test("an answer from before the connection was lost is not sent again", async ()
   await settle();
   assert.deepEqual([asked, sent, told.length], [[], [], 1]);
 });
+
+test("a yes that comes after the connection was lost sends nothing", async () => {
+  const { twice, hears, sent, told, asked, settle } = page();
+  hears(ASKS);
+  twice.lost();
+  asked[0].answer(true);
+  await settle();
+  assert.deepEqual(sent, []);
+  assert.match(told[0].error, /Not connected/);
+});
