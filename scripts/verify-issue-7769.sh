@@ -4,7 +4,7 @@
 #   cargo build -p gwt --bin gwt --bin gwtd
 # Host prerequisites: Claude Code and Codex installed, Codex started at least
 # once (it writes models_cache.json), `agy` and `grok` not installed.
-# Extra arguments go to Playwright, including verify.run's --headed and reporter.
+# Extra arguments go to Playwright, including verify.run's --trace=on and reporter.
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"

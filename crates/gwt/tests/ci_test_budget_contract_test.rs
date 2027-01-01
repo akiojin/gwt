@@ -712,7 +712,7 @@ fn required_linux_live_job_runs_t94418_in_both_themes() {
         "issue-queue-launch-live.spec.ts",
         "--grep 'T94418 operator hold survives ordinary exit until explicit requeue$'",
         "--project=chromium-dark --project=chromium-light",
-        "--workers=1 --retries=0 --headed --trace=on",
+        "--workers=1 --retries=0 --trace=on",
         "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0",
     ] {
         assert!(
@@ -720,6 +720,8 @@ fn required_linux_live_job_runs_t94418_in_both_themes() {
             "missing T94418 requirement {argument}"
         );
     }
+    // Issue #9937: the display is for gwt's own GTK loop; the browser is headless.
+    assert!(!run.contains("--headed"));
     // Issue #7662: a Linux-only failure must leave its trace and backend logs.
     let retain = position("Retain Issues operator hold evidence")
         .expect("T94418 failures must retain trace and backend log evidence");
@@ -777,7 +779,7 @@ fn required_linux_live_job_gates_in_budget_perf_routes_in_both_themes() {
         "--project=chromium-dark --project=chromium-light",
         "--workers=1",
         "--retries=0",
-        "--headed",
+        "--trace=on",
         "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0",
     ] {
         assert!(
@@ -785,6 +787,7 @@ fn required_linux_live_job_gates_in_budget_perf_routes_in_both_themes() {
             "missing route budget gate requirement {argument}"
         );
     }
+    assert!(!run.contains("--headed"));
     let paths = steps[retain]["with"]["path"].as_str().unwrap();
     assert!(paths.contains("linux-route-budget-headed.json"));
     let spec = read("crates/gwt/playwright/tests/route-inventory-live.spec.ts");

@@ -6,26 +6,33 @@
 //
 //   cargo build -p gwt --bin gwt --bin gwtd
 //   node scripts/run-live-visual-tests.mjs [--shard=1/2] [file.spec.ts …] [-- <playwright options>]
+//
+// The browser is headless (Issue #9937). Each --project that is asked for is
+// a theme, run apart with a gwt of its own; without one it is chromium-dark.
+// Under `verify.run`, GWT_HEADED_E2E_REPORT gets the evidence of every run
+// added up, and a run that left none fails.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import pm from "../crates/gwt/playwright/tests/_helpers/pm-state.cjs";
 import { open } from "../crates/gwt/tests/rehearsal/rig.mjs";
+import { plan, sum } from "./live-visual-run.mjs";
 
 const { seedFixturePm } = pm;
 const root = resolve(import.meta.dirname, ".."), tests = join(root, "crates/gwt/playwright/tests");
-const split = process.argv.indexOf("--"), options = split < 0 ? [] : process.argv.slice(split + 1);
-const args = process.argv.slice(2, split < 0 ? undefined : split), wanted = args.filter(arg => !arg.startsWith("--"));
-const [part, parts] = (args.find(arg => arg.startsWith("--shard="))?.slice(8) ?? "1/1").split("/").map(Number);
+const { wanted, part, parts, options, projects, reporter } = plan(process.argv.slice(2));
+const evidence = process.env.GWT_HEADED_E2E_REPORT, measured = [];
 // The slowest file took four minutes on a runner.
 const LIMIT = 10 * 60_000;
 // Specs that start a gwt of their own wait for one of these words.
 const OWN = Object.fromEntries(["ACCOUNT_ADOPTION", "ACCOUNTS_POOL", "AGENT_IDLE_WAKE", "CLOSED_OWNER", "COORDINATION_HARNESS", "EXACT_RELAUNCH", "ISSUE_6842", "LAUNCH_WIZARD_HELPER", "QUEUE_LAUNCH", "RECOVERY_RECEIPTS", "REMOTE_COMMAND_RECOVERY", "RETIRED_RESTORE", "ROUTE_BUDGET_GATE", "STARTUP_TRAY", "TASK_EXPERIENCE", "UPDATE_DRAIN_GHOST"].map(name => [`GWT_PLAYWRIGHT_${name}`, "1"]));
 
-function playwright(spec, titles, env, report) {
+function playwright(spec, titles, env, report, theme) {
   const grep = titles.map(title => title.split(" › ").join(" ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  const child = spawn("bash", [join(root, "scripts/run-visual-tests.sh"), spec, `--grep=(${grep})$`, "--project=chromium-dark", "--workers=1", "--retries=0", "--trace=retain-on-failure", "--reporter=json", ...options],
+  // Each run writes the evidence of its own browser; they are added up at the end.
+  if (evidence) { measured.push(`${evidence}.${measured.length}`); env = { ...env, GWT_HEADED_E2E_REPORT: measured.at(-1) }; }
+  const child = spawn("bash", [join(root, "scripts/run-visual-tests.sh"), spec, `--grep=(${grep})$`, `--project=${theme}`, "--workers=1", "--retries=0", "--trace=retain-on-failure", reporter, ...options],
     { cwd: root, env: { ...process.env, ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: report }, stdio: ["ignore", "ignore", "inherit"], detached: true });
   const limit = setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch { /* it has ended */ } }, LIMIT);
   return new Promise(done => child.once("close", code => { clearTimeout(limit); done(code); }));
@@ -75,18 +82,18 @@ if (unknown.length) throw new Error(`not under "live" in elsewhere.json: ${unkno
 const files = Object.keys(live).filter((file, index) => (wanted.length ? wanted.includes(file) : index % parts === part - 1));
 const out = mkdtempSync(join(tmpdir(), "gwt-live-specs-")), wrong = [];
 let passed = 0;
-for (const file of files) {
-  const from = Date.now(), report = join(out, `${file}.json`), text = readFileSync(join(tests, file), "utf8"), left = new Set(live[file]);
+for (const [file, theme] of files.flatMap(file => projects.map(theme => [file, theme]))) {
+  const from = Date.now(), report = join(out, `${file}.${theme}.json`), text = readFileSync(join(tests, file), "utf8"), left = new Set(live[file]);
   let rig, env = OWN, trouble = "", ended = 0;
   const before = wrong.length;
   try {
     if (/GWT_PLAYWRIGHT_BASE_URL/.test(text)) ({ rig, env } = await project(text));
-    ended = await playwright(file, live[file], env, report);
+    ended = await playwright(file, live[file], env, report, theme);
     if (ended === null) trouble = `stopped after ${LIMIT / 60_000} minutes`;
   } catch (error) { trouble = error.message; }
   let rows = [];
   try { const read = JSON.parse(readFileSync(report, "utf8")); rows = read.suites.flatMap(suite => [...results(suite)]); trouble ||= read.errors.map(row => plain(row.message)).join("; ").slice(0, 400); } catch (error) { trouble ||= `no report: ${error.message}`; }
-  console.log(`\n${file} (${((Date.now() - from) / 1000).toFixed(0)}s)`);
+  console.log(`\n${file} [${theme}] (${((Date.now() - from) / 1000).toFixed(0)}s)`);
   for (const { title, status, skip, ms, error } of rows) {
     left.delete(title);
     if (status === "expected") { passed += 1; console.log(`  passed ${(ms / 1000).toFixed(1)}s ${title}`); continue; }
@@ -98,6 +105,10 @@ for (const file of files) {
   if (ended && wrong.length === before) trouble ||= `every test passed, and Playwright still ended with ${ended}`;
   if (trouble) { wrong.push(`${file}: ${trouble}`); console.log(`  ${trouble}`); if (rig) try { console.log(readFileSync(rig.at("gwt.log"), "utf8").slice(-1500)); } catch { /* it wrote none */ } }
   if (rig) { await rig.close(); rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); }
+}
+if (evidence) {
+  const reports = measured.map(path => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { wrong.push(`no browser evidence: ${path}`); return undefined; } });
+  writeFileSync(evidence, JSON.stringify(sum(reports)));
 }
 console.log(`\n${passed} passed${wrong.length ? `, and these did not:\n  ${wrong.join("\n  ")}` : ""}`);
 process.exitCode = wrong.length || !passed ? 1 : 0;
