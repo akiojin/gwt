@@ -20898,20 +20898,36 @@ function NotResumed({ view, actions }) {
     ] })
   ] });
 }
+const LoneAgents = ({ agents, actions }) => agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-row", role: "listitem", "data-window-id": agent.id, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", onClick: () => actions.openLoneAgent(agent.id), children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: agent.mark }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__title", children: agent.title }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: agent.meta.map((part) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: part }, part)) })
+  ] }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: agent.state })
+] }) }, agent.id));
 function LooseWork({ loose, actions }) {
+  const { agents, stopped } = loose;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    loose.agents.length || loose.past ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "one-off", "aria-label": COPY.oneOff, children: [
+    agents.length || stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "one-off", "aria-label": COPY.oneOff, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-section__head", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: COPY.oneOff }) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-rows", role: "list", "aria-label": COPY.oneOff, children: [
-        loose.agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-row", role: "listitem", "data-window-id": agent.id, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", onClick: () => actions.openLoneAgent(agent.id), children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: agent.mark }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__title", children: agent.title }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: agent.meta.map((part) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: part }, part)) })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: agent.state })
-        ] }) }, agent.id)),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PastButton, { of: loose, action: "show-past-agents", onShow: (shown) => actions.show("pastAgents", shown) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoneAgents, { agents, actions }),
+        stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+          "button",
+          {
+            type: "button",
+            className: "task-more",
+            "data-action": "show-stopped-agents",
+            "aria-expanded": stopped.open,
+            onClick: () => actions.show("stoppedAgents", stopped.open ? 0 : 1),
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: stopped.open }),
+              stopped.label
+            ]
+          }
+        ) : null,
+        stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoneAgents, { agents: stopped.agents, actions }) : null
       ] })
     ] }) : null,
     loose.terminals.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "terminals", "aria-label": COPY.terminals, children: [
