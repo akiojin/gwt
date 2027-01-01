@@ -180,6 +180,102 @@ fn worktrees_and_refs_fold_like_the_complete_engine_and_then_cost_nothing() {
     assert_eq!(project.answer(), project.complete_answer());
 }
 
+/// Issue #9838: another host finished its Work and then recorded the PR. Read
+/// from `origin`, by either engine, the record links the PR to the Work that
+/// runs here and leaves it running, also with what it waits for (#9839).
+#[test]
+fn a_pr_record_of_a_finished_host_leaves_the_work_of_this_one_running() {
+    use gwt_core::workspace_projection::{WorkEvent, WorkEventKind, WorkspaceStatusCategory};
+
+    const WAITING: &str = "The check waits for its turn";
+    for engine in [Incremental, Full] {
+        let project = Project::new();
+        write_shard(&project.repo, "evt-main", "work-main");
+        let mine = project.worktree("mine", "work/shared");
+        let line = |id: &str, at: &str, change: &dyn Fn(&mut WorkEvent)| {
+            let mut event: WorkEvent =
+                serde_json::from_str(&portable_line(id, "work-shared", "work/shared")).unwrap();
+            event.updated_at = at.parse().unwrap();
+            change(&mut event);
+            serde_json::to_string(&event).unwrap()
+        };
+        let started = line("evt-start", "2026-09-15T01:00:00Z", &|event| {
+            event.kind = WorkEventKind::Start;
+        });
+        write_shard_line(&mine, "evt-start", &started);
+        let waiting = line("evt-waiting", "2026-09-15T02:00:00Z", &|event| {
+            event.status_category = Some(WorkspaceStatusCategory::Active);
+            event.summary = Some(WAITING.into());
+        });
+        write_shard_line(&mine, "evt-waiting", &waiting);
+        let pass = || {
+            let summary = project.pass_with(engine, &project.works());
+            assert_eq!(summary.load_error, None, "{engine:?}");
+        };
+        pass();
+        let before = project.item("work-shared");
+        assert_eq!(before.status_category, WorkspaceStatusCategory::Active);
+
+        let recorded = line("evt-pr", "2026-09-15T03:00:00Z", &|event| {
+            event.kind = WorkEventKind::Pr;
+            event.status_category = Some(WorkspaceStatusCategory::Done);
+            event.title = None;
+            let container = event.execution_container.as_mut().unwrap();
+            container.pr_number = Some(8852);
+            container.pr_url = Some("https://example.test/pull/8852".into());
+            container.pr_state = Some("OPEN".into());
+        });
+        // The close the other host wrote next to it is ignored as well.
+        let closed = line("evt-done", "2026-09-15T02:30:00Z", &|event| {
+            event.kind = WorkEventKind::Done;
+            event.status_category = Some(WorkspaceStatusCategory::Done);
+        });
+        let mut shard = PathBuf::new();
+        project.origin_branch_of("work/other-host", || {
+            shard = write_shard_line(&project.repo, "evt-pr", &recorded);
+            let start = write_shard_line(&project.repo, "evt-start", &started);
+            let done = write_shard_line(&project.repo, "evt-done", &closed);
+            vec![shard.clone(), start, done]
+        });
+        pass();
+
+        let work = project.item("work-shared");
+        assert!(
+            work.events.iter().any(|event| event.id == "evt-pr"),
+            "{engine:?} took the record in"
+        );
+        assert_eq!(
+            work.status_category,
+            WorkspaceStatusCategory::Active,
+            "{engine:?}"
+        );
+        assert_eq!(work.completed_at, None, "{engine:?}");
+        assert_eq!(work.words_for_now(), Some(WAITING), "{engine:?}");
+        let [container] = work.execution_containers.as_slice() else {
+            panic!("{engine:?}: one container: {:?}", work.execution_containers);
+        };
+        assert_eq!(container.worktree_path.as_ref(), Some(&mine), "{engine:?}");
+        assert_eq!(container.pr_number, Some(8852), "{engine:?}");
+        assert_eq!(container.pr_state.as_deref(), Some("OPEN"), "{engine:?}");
+
+        // AC-3: the record stays as the other host wrote it.
+        let object = format!(
+            "refs/remotes/origin/work/other-host:{}",
+            shard.strip_prefix(&project.repo).unwrap().display()
+        );
+        let kept = gwt_core::process::hidden_command("git")
+            .args(["show", &object.replace('\\', "/")])
+            .current_dir(&project.repo)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(kept.stdout).unwrap().trim_end(),
+            recorded,
+            "{engine:?}"
+        );
+    }
+}
+
 /// AC-005, FR-014: a branch that vanished, or was rewritten, takes no history
 /// along and asks for no rebuild.
 #[test]
