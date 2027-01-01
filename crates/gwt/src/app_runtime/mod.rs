@@ -19026,7 +19026,9 @@ impl AppRuntime {
                         .pending_launch_feedback_contexts
                         .get(&window_id)
                         .and_then(|feedback| feedback.pending_review_dispatch.as_deref())
-                        .filter(|_| gwt::machine_agent_admission::is_capacity_hold(&detail));
+                        .filter(|_| {
+                            gwt::project_runtime::installation::review_start_waits(&detail)
+                        });
                     let mut events = if let Some(dispatch) = deferred_review {
                         self.defer_scheduler_review_dispatch_events(
                             &context,
