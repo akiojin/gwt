@@ -13,21 +13,22 @@ const PROJECT = process.env.GWT_PLAYWRIGHT_PROJECT_ROOT ?? "";
 const STATE = process.env.GWT_PLAYWRIGHT_PROJECT_STATE ?? "";
 const KEY = process.env.GWT_PLAYWRIGHT_PROJECT_KEY ?? "";
 
-const SHOWN = ["Is the release out?", "The release failed. I check it.", "1. Wait for the fix (Recommended)"];
+// Each tool has words of its own, so that the talk of one cannot pass for the other.
+const shown = (tool: string) => [`Is the release out, ${tool}?`, `The release failed, says ${tool}. I check it.`, "1. Wait for the fix (Recommended)"];
 const WORKING = "Comparing the records now";
 
 type Said = { role: "user" | "assistant"; text: string; goesOn?: boolean };
-const TALK: Said[] = [
-  { role: "user", text: SHOWN[0] },
+const talk = (tool: string): Said[] => [
+  { role: "user", text: shown(tool)[0] },
   { role: "assistant", text: WORKING, goesOn: true },
-  { role: "assistant", text: `${SHOWN[1]}\n\n${SHOWN[2]}\n2. Ship it today` },
+  { role: "assistant", text: `${shown(tool)[1]}\n\n${shown(tool)[2]}\n2. Ship it today` },
   // A round of its own without news.
   { role: "assistant", text: WORKING, goesOn: true },
   { role: "assistant", text: "[gwt] Reports only" },
 ];
 
 function seed(tool: "ClaudeCode" | "Codex") {
-  const id = `talk-${tool.toLowerCase()}`, at = new Date().toISOString();
+  const id = `talk-${tool.toLowerCase()}`, at = new Date().toISOString(), TALK = talk(tool);
   const records = tool === "Codex"
     ? [{ type: "session_meta", payload: { id, cwd: PROJECT } }, ...TALK.map(({ role, text, goesOn }, index) => ({ type: "response_item",
       payload: { type: "message", id: `${id}-${index}`, role, phase: goesOn ? "commentary" : "final_answer",
@@ -68,7 +69,7 @@ test.describe("the chat with a PM (live backend)", () => {
           await page.setViewportSize({ width, height });
           await page.goto(new URL(`/p/${KEY}?view=chat`, BASE).toString());
           const chat = page.getByRole("log", { name: /^Conversation with/ });
-          for (const text of SHOWN) await expect(chat).toContainText(text.replace(/^1\. /, ""));
+          for (const text of shown(tool)) await expect(chat).toContainText(text.replace(/^1\. /, ""));
           await expect(chat).not.toContainText(WORKING);
           await expect(chat).not.toContainText("Reports only");
           await page.screenshot({ path: info.outputPath(`${tool}-${size}-${theme}.png`) });
