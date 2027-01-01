@@ -467,5 +467,6 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-talk__composer { grid-template-columns: auto minmax(0, 1fr) auto; margin-block: var(--space-1) var(--space-2); padding: var(--space-1); }
   .task-talk__composer > :is(textarea, .task-files__attach, [type="submit"]) { grid-row: 2; align-self: end; margin-block: 0; }
   .task-talk__composer textarea { grid-column: 2; padding-block: 10px; }
+  .task-talk__composer textarea::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .task-talk__composer > [type="submit"] { grid-column: 3; }
 }

@@ -10,6 +10,17 @@ async function photo(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path });
   await info.attach(name, { path, contentType: "image/png" });
 }
+// By day and by night: a run in one theme shows the other one too.
+async function photos(page: Page, info: TestInfo, name: string) {
+  const shows = () => page.evaluate(() => document.documentElement.dataset.theme as "dark" | "light");
+  const first = await shows(), other = first === "dark" ? "light" : "dark";
+  await photo(page, info, name);
+  await page.emulateMedia({ colorScheme: other });
+  await expect.poll(shows).toBe(other);
+  await photo(page, info, `${name}-${other}`);
+  await page.emulateMedia({ colorScheme: first });
+  await expect.poll(shows).toBe(first);
+}
 
 async function open(page: Page, path: string, { built = 0, running = 1 } = {}) {
   await page.addInitScript(({ key, built, running }) => {
@@ -67,7 +78,26 @@ const fits = async (page: Page) => expect(await page.evaluate(() => document.doc
 // Whatever moves now inside one of the pictures.
 const moving = (page: Page, inside: string) => page.locator(inside).evaluate(element => element.getAnimations({ subtree: true }).length);
 
-for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 860 }, phone: { width: 390, height: 844 } })) {
+// The words on the picture that a person or a building covers, however these move.
+const covered = (page: Page) => page.evaluate(async () => {
+  const found = new Set<string>();
+  for (let look = 0; look < 6; look += 1) {
+    const ground = document.querySelector(".site__ground")!.getBoundingClientRect();
+    const drawn = [...document.querySelectorAll<HTMLElement>(".site__ground :is(.site-person, .site-bit), .site__building, .site__beside")]
+      .filter(figure => getComputedStyle(figure).visibility !== "hidden");
+    for (const word of document.querySelectorAll(".site__words > *")) for (const figure of drawn) {
+      const a = word.getBoundingClientRect(), b = figure.getBoundingClientRect();
+      if (a.left < b.right && b.left < a.right && a.top < Math.min(b.bottom, ground.bottom) && Math.max(b.top, ground.top) < a.bottom) {
+        found.add(`${word.textContent} under ${figure.dataset.trade ?? figure.dataset.bit ?? figure.className}`);
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 130));
+  }
+  return [...found];
+});
+
+const SIZES = { desktop: { width: 1280, height: 860 }, tablet: { width: 768, height: 900 }, phone: { width: 390, height: 844 }, "small phone": { width: 320, height: 700 } };
+for (const [name, viewport] of Object.entries(SIZES)) {
   test.describe(`the building site on a ${name}`, () => {
     test.use({ viewport, deviceScaleFactor: 1 });
 
@@ -79,7 +109,8 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(site.locator(".site-person[data-trade=foreman]")).toHaveCount(1);
       await expect(site).not.toHaveAttribute("data-asks", /.*/);
       await fits(page);
-      await photo(page, info, "site-writes");
+      expect(await covered(page)).toEqual([]);
+      await photos(page, info, "site-writes");
       await record(page, { conditions: { met: 1, total: 4 } });
       await expect(site).toContainText("1 of 4 conditions met");
       await record(page, { phase: "reviewing", conditions: { met: 2, total: 4 } });
@@ -90,7 +121,8 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(words).toHaveText("Fixing what failed");
       await expect(site).toHaveAttribute("data-event", "sent_back");
       await expect(site).toContainText("Sent back once");
-      await photo(page, info, "site-sent-back");
+      expect(await covered(page)).toEqual([]);
+      await photos(page, info, "site-sent-back");
       // FR-011: what was told is not told again.
       await page.getByRole("button", { name: "Terminal", exact: true }).click();
       await expect(site).toHaveCount(0);
@@ -101,7 +133,8 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(words).toHaveText("Waits for your answer");
       await expect(site).toHaveAttribute("data-asks", "true");
       await fits(page);
-      await photo(page, info, "site-asks");
+      expect(await covered(page)).toEqual([]);
+      await photos(page, info, "site-asks");
     });
 
     // FR-012, FR-013, AC-003.
@@ -114,7 +147,7 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(town.locator(".town__built > li")).toHaveCount(16);
       await expect(town.locator(".town__built a").first()).toHaveAttribute("href", /issue=8000/);
       await fits(page);
-      await photo(page, info, "town");
+      await photos(page, info, "town");
       // NF-001: marks and people go on one beat, so the page is drawn once for all.
       const beats = () => page.evaluate(() => document.getAnimations()
         .filter(motion => motion.playState === "running" && motion.effect?.getTiming().iterations === Infinity)
