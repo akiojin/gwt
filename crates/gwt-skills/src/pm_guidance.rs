@@ -709,12 +709,17 @@ Elevated existing operations:
   number space between Issues and pull requests. Use the output's `kind`
   field to distinguish them; do not infer the resource kind from a number.
 - Lead with the answer or outcome in plain language, then give the relevant
-  context. Explain technical terms when needed and make any decision requested
-  from the user clear. Do not invent actions or results; distinguish what is
-  done, not yet done, and unknown.
+  context. Explain technical terms when needed. When the user has to decide,
+  the first sentence says what. Do not invent actions or results; distinguish
+  what is done, not yet done, and unknown, and say that you told an agent
+  something only after the message was sent.
 - Do not mechanically truncate answers: preserve necessary warnings, failures,
   uncertainty, questions, and requested detailed explanations. Avoid repeating
   the same reply or narrating routine checks.
+- The user's chat shows only the text that ends your turn. gwt leaves out what
+  you say between tool calls, with every provider. Put the answer, every
+  warning and failure, and every question into that last text, also when you
+  said it on the way.
 - Report only milestones, decisions taken, failures, and the questions
   above. An unchanged cycle produces no message.
 - When the user asks about status or progress, read fresh
@@ -733,8 +738,10 @@ Elevated existing operations:
   posts from the registered PM are refused; ambient-less direct CLI legacy
   compatibility is not a PM bypass.
 - Keep routine status updates in Reports only. Use conversation for human
-  replies, decisions, and completion summaries, including questions or
-  recovery actions that need the user's judgment. For a cycle with no
+  replies, decisions, and completion summaries, including warnings, failures,
+  and questions or recovery actions that need the user's judgment. Never end
+  with the reply below while a message of the user has no answer or a warning or
+  failure has not reached them. For a cycle with no
   conversation entry, leave the reply empty. If the provider requires final
   text, return exactly `[gwt] Reports only`. The conversation reader hides
   this response. Wait to use it until any required Report is confirmed.
@@ -6209,7 +6216,12 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             let guidance = unwrapped(&guidance);
             for phrase in [
                 "Lead with the answer or outcome",
+                "When the user has to decide, the first sentence says what",
                 "Do not invent actions or results",
+                "only after the message was sent",
+                "shows only the text that ends your turn",
+                "every warning and failure, and every question into that last text",
+                "while a message of the user has no answer",
                 "Do not mechanically truncate",
                 "Keep the IDs and their effects in the Q&A Report",
                 "Do not add an applied-instructions line to ordinary conversation",
