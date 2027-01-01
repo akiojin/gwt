@@ -1260,6 +1260,8 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
     let deadline = runtime
         .next_runtime_output_deadline()
         .expect("existing preview batch");
+    // Issue #8121: no screen draws the tail, so it doesn't follow each output.
+    assert!(deadline > std::time::Instant::now() + std::time::Duration::from_secs(1));
     let timing = capture_tracing_events(|| {
         assert!(runtime.flush_runtime_output_batches(deadline).iter().any(|event| matches!(&event.event, BackendEvent::TerminalPreview { text, .. } if text == "owner screen")));
     });
