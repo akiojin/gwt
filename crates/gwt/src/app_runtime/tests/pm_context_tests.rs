@@ -3010,7 +3010,12 @@ fn workspace_view_marks_only_the_registered_pm_window() {
     fs::write(
         native_dir.join("native-pm.jsonl"),
         format!(
-            "{}\n",
+            "{}\n{}\n",
+            serde_json::json!({
+                "type":"assistant", "uuid":"working", "sessionId":"native-pm", "cwd":repo,
+                "message":{"role":"assistant","stop_reason":"tool_use",
+                    "content":[{"type":"text","text":"I look at it"}]}
+            }),
             serde_json::json!({
                 "type":"assistant", "uuid":"answer", "sessionId":"native-pm", "cwd":repo,
                 "message":{"role":"assistant","content":[{"type":"text","text":"PM answer"}]}

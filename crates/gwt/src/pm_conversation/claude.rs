@@ -1,5 +1,4 @@
 use super::{same_path, PmConversationMessage, PmConversationRole};
-use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde_json::Value;
 use std::path::Path;
 
@@ -47,9 +46,7 @@ pub(super) fn message(
             .join("\n"),
         _ => return Ok(None),
     };
-    if text.trim().is_empty()
-        || (role == PmConversationRole::Assistant && text.trim() == REPORTS_ONLY_RESPONSE)
-    {
+    if text.trim().is_empty() {
         return Ok(None);
     }
     let uuid = value["uuid"]
@@ -66,6 +63,12 @@ pub(super) fn message(
         source_key: None,
         author: None,
     }))
+}
+
+/// Whether the PM goes on working after these words: they came with a call of a
+/// tool. What Claude Code itself says of a failure is never that.
+pub(super) fn goes_on(value: &Value) -> bool {
+    value["message"]["stop_reason"] == "tool_use" && value["isApiErrorMessage"] != true
 }
 
 fn verify_identity(value: &Value, id: &str, cwd: &Path) -> Result<(), &'static str> {

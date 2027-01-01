@@ -1,5 +1,4 @@
 use super::{same_path, PmConversationMessage, PmConversationRole};
-use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde_json::Value;
 use std::path::Path;
 
@@ -40,6 +39,12 @@ pub(super) fn is_context(text: &str) -> bool {
         .any(|(start, end)| text.starts_with(start) && text.ends_with(end))
 }
 
+/// Whether the PM goes on working after these words.
+pub(super) fn goes_on(value: &Value) -> bool {
+    let payload = &value["payload"];
+    payload["phase"] == "commentary" || payload["channel"] == "commentary"
+}
+
 pub(super) fn message(value: &Value) -> Result<Option<PmConversationMessage>, &'static str> {
     let payload = &value["payload"];
     if value["type"] != "response_item" || payload["type"] != "message" {
@@ -78,9 +83,7 @@ pub(super) fn message(value: &Value) -> Result<Option<PmConversationMessage>, &'
         .filter(|text| role != PmConversationRole::User || !is_context(text))
         .collect::<Vec<_>>()
         .join("\n");
-    if text.trim().is_empty()
-        || (role == PmConversationRole::Assistant && text.trim() == REPORTS_ONLY_RESPONSE)
-    {
+    if text.trim().is_empty() {
         return Ok(None);
     }
     let id = payload["id"]

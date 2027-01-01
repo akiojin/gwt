@@ -1052,7 +1052,7 @@ impl AppRuntime {
             let mut reader = reader
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let snapshot = reader.read_for_session(&session);
+            let snapshot = reader.read_chat(&session);
             proxy.send(UserEvent::PmConversationLoaded {
                 client_id,
                 window_id,

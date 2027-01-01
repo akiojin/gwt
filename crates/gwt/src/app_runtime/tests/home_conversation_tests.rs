@@ -736,3 +736,89 @@ fn the_menu_bar_counts_the_waiting_decisions_with_no_page_open() {
         UserEvent::WaitingDecisionsCounted { waiting, .. } if waiting.count == 4
     )));
 }
+
+/// pm-conversation-home AC-077: the PM's window, Home and the phone show the
+/// same of a PM on either tool.
+#[test]
+fn every_chat_shows_the_answers_of_a_pm_and_not_its_work() {
+    use gwt_agent::AgentId;
+    const WARNING: &str = "The release failed. I check it.";
+    for agent in [AgentId::ClaudeCode, AgentId::Codex] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let native = temp.path().join("native");
+        let _claude = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native);
+        let _codex = ScopedEnvOverride::set("CODEX_HOME", &native);
+        let (mut runtime, recorded, tasks, key) = home_runtime(temp.path());
+        let is_claude = agent == AgentId::ClaudeCode;
+        let line = |id: &str, role: &str, text: &str, goes_on: bool| {
+            if is_claude {
+                serde_json::json!({"type": role, "uuid": id, "sessionId": "talk", "cwd": temp.path(),
+                    "message": {"role": role, "content": [{"type": "text", "text": text}],
+                        "stop_reason": if goes_on { "tool_use" } else { "end_turn" }}})
+            } else {
+                let kind = if role == "user" { "input_text" } else { "output_text" };
+                serde_json::json!({"type": "response_item", "payload": {"type": "message",
+                    "id": id, "role": role, "content": [{"type": kind, "text": text}],
+                    "phase": if goes_on { "commentary" } else { "final_answer" }}})
+            }
+        };
+        let records = [
+            serde_json::json!({"type": "session_meta",
+                "payload": {"id": "talk", "cwd": temp.path()}}),
+            line("1", "user", "Is it out?", false),
+            line("2", "assistant", "I check it.", true),
+            line("3", "assistant", WARNING, false),
+        ];
+        let file = native.join(if is_claude {
+            "projects/project/talk.jsonl"
+        } else {
+            "sessions/2026/12/31/rollout-2026-12-31T00-00-00-talk.jsonl"
+        });
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, records.map(|record| format!("{record}\n")).concat()).unwrap();
+        let mut session = gwt_agent::Session::new(temp.path(), "pm", agent.clone());
+        session.id = "pm-session".into();
+        session.agent_session_id = Some("talk".into());
+        session.save(&runtime.sessions_dir).unwrap();
+        gwt::pm_registry::save_pm_prefs(
+            &gwt::pm_registry::pm_prefs_path_for_repo_path(temp.path()),
+            &gwt::pm_registry::PmPrefs {
+                registration: Some(pm_registration_fixture("pm-session", temp.path())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        hub_event(
+            &mut runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+        );
+        for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+            task();
+        }
+        let projects = std::mem::take(&mut *recorded.lock().unwrap())
+            .into_iter()
+            .filter_map(|event| match event {
+                UserEvent::Dispatch(events) => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .find_map(|event| match event.event {
+                BackendEvent::HomeConversation { projects, .. } => Some(projects),
+                _ => None,
+            })
+            .expect("the conversation");
+        let on_home: Vec<_> = (projects[0].conversation.iter())
+            .flat_map(|page| &page.latest.messages)
+            .map(|message| message.text.as_str())
+            .collect();
+        assert_eq!(on_home, ["Is it out?", WARNING], "{agent:?}");
+        let key = gwt_core::repo_hash::ProjectKey::parse(&key).unwrap();
+        let phone = gwt::mobile_project::MobileProjectView::new(&key, &projects[0], &[]).unwrap();
+        let on_phone: Vec<_> = (phone.messages.iter())
+            .map(|message| message.text.as_str())
+            .collect();
+        assert_eq!(on_phone, on_home, "{agent:?}");
+    }
+}

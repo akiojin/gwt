@@ -7,6 +7,7 @@ use std::{
 };
 
 use gwt_agent::{AgentId, Session};
+use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +114,7 @@ mod claude;
 mod codex;
 pub(crate) mod recorded;
 mod session;
+mod speech;
 pub use session::{
     SessionAsking, SessionQuestion, SessionQuestionOption, SessionStep, SessionStepKind,
     SessionStepName, SessionStepState, SessionWork, SessionWorkPage,
@@ -345,12 +347,20 @@ struct CachedConversation {
     stamp: SourceStamp,
     offset: u64,
     snapshot: PmConversationSnapshot,
-    message_indices: HashMap<String, usize>,
+    heard: Heard,
     identity_seen: bool,
     skipped_records: bool,
     /// See [`PmConversationReader::was_broken_off`].
     broken_off: Option<bool>,
     work: Option<session::WorkLog>,
+}
+
+/// What was read so far, next to the messages themselves.
+#[derive(Default)]
+struct Heard {
+    /// Where each message is.
+    indices: HashMap<String, usize>,
+    speech: speech::Speech,
 }
 
 /// Shown with a conversation that has a record gwt could not read, so that
@@ -359,21 +369,29 @@ const SKIPPED_RECORDS_DETAIL: &str =
     "Some conversation records are too large or damaged, so they are not shown.";
 
 impl CachedConversation {
-    fn page(&self, limit: usize, before: Option<&str>) -> HomeConversationPage {
+    /// `chat`: only what the chat of a PM shows.
+    fn page(&self, limit: usize, before: Option<&str>, chat: bool) -> HomeConversationPage {
         if !self.identity_seen {
             return unavailable_page(
                 self.key
                     .unavailable("Conversation identity has not been verified."),
             );
         }
-        let messages = &self.snapshot.messages;
-        let latest = page_start(messages, limit);
-        let end = before.and_then(|id| self.message_indices.get(id).copied());
+        let all = &self.snapshot.messages;
+        let messages: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| !chat || self.heard.speech.is_shown(*at))
+            .map(|(_, message)| message)
+            .collect();
+        let copied = |part: &[&PmConversationMessage]| part.iter().copied().cloned().collect();
+        let latest = page_start(&messages, limit);
+        let end = before.and_then(|id| messages.iter().position(|message| message.id == id));
         let start = end.map_or(latest, |end| page_start(&messages[..end], limit));
         let mut snapshot = PmConversationSnapshot {
             conversation_id: self.snapshot.conversation_id.clone(),
             availability: PmConversationAvailability::Ready,
-            messages: messages[latest..].to_vec(),
+            messages: copied(&messages[latest..]),
             detail: None,
         };
         if latest > 0 {
@@ -386,18 +404,18 @@ impl CachedConversation {
             latest: snapshot,
             work: self.work.as_ref().map_or_else(Vec::new, |work| {
                 work.entries(
-                    messages,
+                    all,
                     &[start..end.unwrap_or(start), latest..messages.len()],
                 )
             }),
             asking: self.work.as_ref().and_then(|work| work.asking().cloned()),
-            older_messages: end.map_or_else(Vec::new, |end| messages[start..end].to_vec()),
+            older_messages: end.map_or_else(Vec::new, |end| copied(&messages[start..end])),
             has_older: start > 0,
         }
     }
 }
 
-fn page_start(messages: &[PmConversationMessage], limit: usize) -> usize {
+fn page_start(messages: &[&PmConversationMessage], limit: usize) -> usize {
     let mut bytes = 0;
     let selected = messages
         .iter()
@@ -421,6 +439,17 @@ fn unavailable_page(latest: PmConversationSnapshot) -> HomeConversationPage {
         work: Vec::new(),
         asking: None,
     }
+}
+
+/// The person reads what they wrote, not how the tool wrapped it. Every other
+/// reader compares it with what a hook was given.
+fn as_the_person_wrote(mut page: HomeConversationPage) -> HomeConversationPage {
+    for message in page.messages_mut() {
+        if message.role == PmConversationRole::User {
+            message.text = as_written(std::mem::take(&mut message.text));
+        }
+    }
+    page
 }
 
 impl PmConversationReader {
@@ -478,16 +507,36 @@ impl PmConversationReader {
         session: &Session,
         before: Option<&str>,
     ) -> HomeConversationPage {
-        let mut page = self.read_page(session, 50, before);
-        // The person reads what they wrote, not how the tool wrapped it. Every
-        // other reader compares it with what a hook was given.
-        let messages = page.latest.messages.iter_mut();
-        for message in messages.chain(&mut page.older_messages) {
-            if message.role == PmConversationRole::User {
-                message.text = as_written(std::mem::take(&mut message.text));
-            }
+        as_the_person_wrote(self.read_page(session, 50, before))
+    }
+
+    /// What the chat of a PM shows: no words it says while it works (FR-073).
+    /// Every reader that looks for what happened takes [`Self::read_for_session`].
+    pub fn read_chat(&mut self, session: &Session) -> PmConversationSnapshot {
+        self.chat_page(session, MAX_MESSAGES, None).latest
+    }
+
+    /// The same for a page of Home, which a phone gets too.
+    pub fn read_chat_page(
+        &mut self,
+        session: &Session,
+        before: Option<&str>,
+    ) -> HomeConversationPage {
+        as_the_person_wrote(self.chat_page(session, 50, before))
+    }
+
+    fn chat_page(
+        &mut self,
+        session: &Session,
+        limit: usize,
+        before: Option<&str>,
+    ) -> HomeConversationPage {
+        let read = self.read_page(session, 1, None);
+        // A read that failed leaves nothing behind.
+        match &self.cached {
+            Some(cached) => cached.page(limit, before, true),
+            None => read,
         }
-        page
     }
 
     fn read_page(
@@ -562,7 +611,7 @@ impl PmConversationReader {
         };
         if let Some(cached) = &self.cached {
             if cached.key == key && cached.path == path && cached.stamp == stamp {
-                return cached.page(limit, before);
+                return cached.page(limit, before, false);
             }
             // A shorter file, replacement, or same-length rewrite is a new
             // source generation. Only growth of the same file is an append.
@@ -584,7 +633,7 @@ impl PmConversationReader {
             path,
             stamp: stamp.clone(),
             offset: 0,
-            message_indices: HashMap::new(),
+            heard: Heard::default(),
             identity_seen: false,
             skipped_records: false,
             broken_off: None,
@@ -604,7 +653,7 @@ impl PmConversationReader {
                     &cached.key,
                     &mut cached.snapshot,
                     &mut cached.identity_seen,
-                    &mut cached.message_indices,
+                    &mut cached.heard,
                     &mut cached.skipped_records,
                     cached.work.as_mut().map(|work| (work, cached.offset)),
                 )
@@ -618,7 +667,7 @@ impl PmConversationReader {
                 {
                     self.processed_bytes += bytes;
                 }
-                cached.page(limit, before)
+                cached.page(limit, before, false)
             }
             Err(detail) => {
                 self.cached = None;
@@ -745,13 +794,13 @@ fn parse_reader(
         &key,
         &mut snapshot,
         &mut identity_seen,
-        &mut HashMap::new(),
+        &mut Heard::default(),
         &mut skipped_records,
         None,
     ) {
         Ok(_) if identity_seen => {
             snapshot.detail = skipped_records.then(|| SKIPPED_RECORDS_DETAIL.to_owned());
-            let start = page_start(&snapshot.messages, MAX_MESSAGES);
+            let start = page_start(&snapshot.messages.iter().collect::<Vec<_>>(), MAX_MESSAGES);
             snapshot.messages.drain(..start);
             snapshot
         }
@@ -765,7 +814,7 @@ fn scan_records(
     key: &ConversationKey,
     snapshot: &mut PmConversationSnapshot,
     identity_seen: &mut bool,
-    message_indices: &mut HashMap<String, usize>,
+    heard: &mut Heard,
     skipped_records: &mut bool,
     mut work: Option<(&mut session::WorkLog, u64)>,
 ) -> Result<u64, &'static str> {
@@ -827,11 +876,16 @@ fn scan_records(
                 },
                 identity_seen,
                 &mut snapshot.messages,
-                message_indices,
+                &mut heard.indices,
             );
             continue;
         }
-        let message = match key.agent {
+        // pm-conversation-home FR-073, AC-077: see `speech`.
+        let broken_off = broken_off::broke_off(&key.agent, &value) == Some(true);
+        if broken_off {
+            heard.speech.broken_off();
+        }
+        let (message, meanwhile) = match key.agent {
             AgentId::ClaudeCode => {
                 let message = claude::message(&value, &key.id, &key.cwd)?;
                 if matches!(value["type"].as_str(), Some("user" | "assistant"))
@@ -843,15 +897,16 @@ fn scan_records(
                 {
                     *identity_seen = true;
                 }
-                message
+                (message, claude::goes_on(&value))
             }
             AgentId::Codex => {
                 *identity_seen |= codex::validate_identity(&value, &key.id, &key.cwd)?;
-                codex::message(&value)?
+                (codex::message(&value)?, codex::goes_on(&value))
             }
             _ => {
                 *identity_seen |= value["conversation"] == key.id.as_str();
-                recorded::message(&value, &key.id)?
+                // The hooks keep only what ended a turn.
+                (recorded::message(&value, &key.id)?, false)
             }
         };
         let Some(mut message) = message else {
@@ -860,14 +915,29 @@ fn scan_records(
         if message.role == PmConversationRole::User && internal_prompt(&message.text) {
             continue;
         }
+        if message.role == PmConversationRole::Assistant
+            && message.text.trim() == REPORTS_ONLY_RESPONSE
+        {
+            heard.speech.ended_silent();
+            continue;
+        }
         if message.role == PmConversationRole::User {
             let source_id = native_request_source_id(key.agent.command(), &key.id, &message.id);
             message.source_key = Some(gwt_core::pm_authorization::digest(source_id.as_bytes()));
         }
-        if let Some(&index) = message_indices.get(&message.id) {
+        let index = heard.indices.get(&message.id).copied();
+        let index = index.unwrap_or(snapshot.messages.len());
+        match message.role {
+            // The mark of a broken turn has a person's name on it.
+            PmConversationRole::User if broken_off => {}
+            PmConversationRole::User => heard.speech.person_spoke(),
+            PmConversationRole::Assistant if meanwhile => heard.speech.said_meanwhile(index),
+            PmConversationRole::Assistant => heard.speech.said(index),
+        }
+        if index < snapshot.messages.len() {
             snapshot.messages[index] = message;
         } else {
-            message_indices.insert(message.id.clone(), snapshot.messages.len());
+            heard.indices.insert(message.id.clone(), index);
             snapshot.messages.push(message);
         }
     }
@@ -1025,6 +1095,8 @@ fn single_internal_prompt(text: &str) -> bool {
     false
 }
 
+#[cfg(test)]
+mod chat_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
