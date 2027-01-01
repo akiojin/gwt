@@ -384,9 +384,19 @@ struct Heard {
 const SKIPPED_RECORDS_DETAIL: &str =
     "Some conversation records are too large or damaged, so they are not shown.";
 
+/// What a reader of a conversation is shown.
+#[derive(Clone, Copy)]
+enum Shows {
+    /// What the chat of a PM shows.
+    Chat,
+    /// For who looks for an answer: a turn that failed has none.
+    Answers,
+    /// For who takes the work over, also why the one before ended.
+    Everything,
+}
+
 impl CachedConversation {
-    /// `chat`: only what the chat of a PM shows.
-    fn page(&self, limit: usize, before: Option<&str>, chat: bool) -> HomeConversationPage {
+    fn page(&self, limit: usize, before: Option<&str>, shows: Shows) -> HomeConversationPage {
         if !self.identity_seen {
             return unavailable_page(
                 self.key
@@ -399,11 +409,11 @@ impl CachedConversation {
             .enumerate()
             .filter(|(at, _)| {
                 let heard = &self.heard;
-                !(if chat {
-                    heard.meanwhile.contains(at) || heard.limits.contains(at)
-                } else {
-                    heard.failures.contains(at)
-                })
+                !match shows {
+                    Shows::Chat => heard.meanwhile.contains(at) || heard.limits.contains(at),
+                    Shows::Answers => heard.failures.contains(at),
+                    Shows::Everything => false,
+                }
             })
             .map(|(_, message)| message)
             .collect();
@@ -536,6 +546,15 @@ impl PmConversationReader {
         as_the_person_wrote(self.read_page(session, 50, before))
     }
 
+    /// For who goes on with the work of this conversation in another one.
+    pub(crate) fn read_for_handover(
+        &mut self,
+        session: &Session,
+        before: Option<&str>,
+    ) -> HomeConversationPage {
+        as_the_person_wrote(self.page_of(session, 50, before, Shows::Everything))
+    }
+
     /// What ended the newest turn of a PM: its last words after what was given
     /// to it last. None when it said nothing, or only something on the way
     /// (FR-073). The same marks tell that as in the chat.
@@ -559,7 +578,8 @@ impl PmConversationReader {
     /// What the chat of a PM shows: no words it says while it works (FR-073).
     /// Every reader that looks for what happened takes [`Self::read_for_session`].
     pub fn read_chat(&mut self, session: &Session) -> PmConversationSnapshot {
-        self.chat_page(session, MAX_MESSAGES, None).latest
+        self.page_of(session, MAX_MESSAGES, None, Shows::Chat)
+            .latest
     }
 
     /// The same for a page of Home, which a phone gets too.
@@ -568,19 +588,20 @@ impl PmConversationReader {
         session: &Session,
         before: Option<&str>,
     ) -> HomeConversationPage {
-        as_the_person_wrote(self.chat_page(session, 50, before))
+        as_the_person_wrote(self.page_of(session, 50, before, Shows::Chat))
     }
 
-    fn chat_page(
+    fn page_of(
         &mut self,
         session: &Session,
         limit: usize,
         before: Option<&str>,
+        shows: Shows,
     ) -> HomeConversationPage {
         let read = self.read_page(session, 1, None);
         // A read that failed leaves nothing behind.
         match &self.cached {
-            Some(cached) => cached.page(limit, before, true),
+            Some(cached) => cached.page(limit, before, shows),
             None => read,
         }
     }
@@ -657,7 +678,7 @@ impl PmConversationReader {
         };
         if let Some(cached) = &self.cached {
             if cached.key == key && cached.path == path && cached.stamp == stamp {
-                return cached.page(limit, before, false);
+                return cached.page(limit, before, Shows::Answers);
             }
             // A shorter file, replacement, or same-length rewrite is a new
             // source generation. Only growth of the same file is an append.
@@ -713,7 +734,7 @@ impl PmConversationReader {
                 {
                     self.processed_bytes += bytes;
                 }
-                cached.page(limit, before, false)
+                cached.page(limit, before, Shows::Answers)
             }
             Err(detail) => {
                 self.cached = None;

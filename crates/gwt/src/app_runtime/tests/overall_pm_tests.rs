@@ -1372,6 +1372,14 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
         assert!(runtime.pm_start_waits(&repo).is_none());
     }
 
+    // The same where it is closed before gwt looked for room.
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted.clone());
+    runtime.rebuild_window_lookup();
+    runtime.restore_open_project_windows("tab-1");
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+    runtime.close_window_events(window);
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+
     // And once more, and it stays.
     runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
     runtime.rebuild_window_lookup();
@@ -1399,11 +1407,19 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     assert!(!starts(&mut runtime));
     assert_eq!(registered(), Some(session.id.clone()));
     assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    // The person reads why, and a start by hand does not give it up either.
+    let told = || gwt::pm_registry::load_pm_prefs(&prefs).unwrap().start_block;
+    assert!(told().unwrap().reason.contains("still running"));
+    let refused = runtime.restart_pm(&context, false).err().unwrap();
+    assert!(refused.contains("still running"), "{refused}");
+    assert_eq!(registered(), Some(session.id.clone()));
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
     runtime.retry_transient_pm_launch_failures();
     assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
     runtime.pending_startup_pm_tabs.clear();
     fs::remove_file(&sidecar).unwrap();
     assert!(starts(&mut runtime));
+    assert!(told().is_none());
     assert_eq!(
         registered(),
         None,

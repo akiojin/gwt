@@ -320,7 +320,7 @@ pub fn read_page(
             break;
         }
     }
-    let mut page = PmConversationReader::default().read_home_page(&source, before);
+    let mut page = PmConversationReader::default().read_for_handover(&source, before);
     let messages = if before.is_some() {
         &mut page.older_messages
     } else {
@@ -492,7 +492,7 @@ impl Handover {
                 }
             }
         }
-        let page = PmConversationReader::default().read_home_page(before, None);
+        let page = PmConversationReader::default().read_for_handover(before, None);
         let messages = page.latest.messages;
         let first = messages.len().saturating_sub(LAST_MESSAGES);
         handover.has_older = page.has_older || first > 0;

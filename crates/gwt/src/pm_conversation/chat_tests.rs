@@ -300,10 +300,8 @@ fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
         assert!(chat.pm_says().is_empty());
         assert_eq!(chat.reader.read_answer_of_the_turn(&chat.session), None);
         // Who takes the work over is told why the one before ended.
-        if is_claude {
-            let page = chat.reader.read_home_page(&chat.session, None);
-            assert_eq!(page.latest.messages.last().unwrap().text, limit);
-        }
+        let handed_over = chat.reader.read_for_handover(&chat.session, None);
+        assert_eq!(handed_over.latest.messages.last().unwrap().text, limit);
         // gwt gives no notice of a limit that is over when the tool names it.
         chat.write(&[Failed(over)]);
         chat.write(&OTHERS.map(Failed));

@@ -3800,6 +3800,12 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
     let state = runtime.project_state(&context).unwrap();
     assert_eq!(state.pm_to_bring_back, None);
 
+    let busy = "Machine Agent census is uncertain; wait for its next observation";
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", busy));
+    let state = runtime.project_state_mut(&context).unwrap();
+    assert_eq!(state.pm_to_bring_back.take().as_deref(), Some("pm-1"));
+    runtime.pending_pm_launch_retry_tabs.clear();
+
     // A start by hand takes the place of the one that waits.
     assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
     assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
