@@ -147,7 +147,7 @@ fn transcript(session: &str) -> io::Result<Vec<PmConversationMessage>> {
 
 /// What ended the newest turn in the provider's own transcript. Empty when it
 /// ended without an answer, also when the PM said something on the way.
-fn answer_of_the_turn(session: &str) -> io::Result<String> {
+pub(super) fn answer_of_the_turn(session: &str) -> io::Result<String> {
     let mut reader = crate::pm_conversation::PmConversationReader::default();
     Ok(reader
         .read_answer_of_the_turn(&load(session)?)

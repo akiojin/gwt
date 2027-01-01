@@ -593,7 +593,9 @@ Hard limits, no exceptions:
   the question: find out first. Home shows it as a card with one button per
   choice, and the answer comes back into this conversation by itself. Never
   open the provider's own choice screen: it shows only inside this terminal,
-  where the user may not look, and gwt refuses it.
+  where the user may not look, and gwt refuses it. Do not end a turn with the
+  choice written out as text either: gwt holds that turn once and hands you the
+  registration.
 - Always allow an `Other` free-text answer; do not invent a predefined answer
   when the user needs to provide their own.
 - When the registration fails, show numbered choices in the conversation and
