@@ -10544,22 +10544,8 @@ impl AppRuntime {
             events.extend(self.close_window_after_scheduler_finalize_events(&close.window_id));
         }
         if let Some(drain) = status.update_drain.as_mut() {
-            // Keep worker-read durable blockers; only panes are GUI-owned and
-            // may have changed (including the idle closes just applied).
-            drain.blocking.retain(|blocker| {
-                !matches!(blocker, gwt::update_drain::UpdateBlocker::ActivePane { .. })
-            });
-            let (panes, _) = self.capture_update_quiescence_inputs();
-            let mut pane_blockers = gwt::update_drain::update_quiescence(
-                &gwt::update_drain::UpdateQuiescenceSnapshot {
-                    panes,
-                    ..Default::default()
-                },
-            )
-            .err()
-            .unwrap_or_default();
-            pane_blockers.append(&mut drain.blocking);
-            drain.blocking = pane_blockers;
+            // The panes may have changed, by the idle closes just applied too.
+            self.enrich_update_drain_blockers(drain);
         }
         self.replace_knowledge_terminal_queue(&project_root, &status.terminal_queue);
         self.replace_knowledge_monitor_snapshot(&project_root, &monitor.inbox);
