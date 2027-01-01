@@ -6646,6 +6646,7 @@ mod tests {
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
+            quiet_executions: Default::default(),
             update_hours: Default::default(),
             automatic_update_watch: Default::default(),
             project_marks: Default::default(),
