@@ -630,6 +630,32 @@ pub(crate) enum UpdateAutoApplyRelease {
     PreviousFailure,
 }
 
+/// One agent's hold on the execution of its worktree, as the event loop saw it.
+struct HeldExecution {
+    worktree: PathBuf,
+    session_id: String,
+    quiet_secs: u64,
+    /// It waits for the person's answer.
+    asks: bool,
+    child_pid: Option<u32>,
+}
+
+impl HeldExecution {
+    fn holds_update(&self, sessions_dir: &Path, now: gwt_core::timestamp::UtcTimestamp) -> bool {
+        // A turn between two looks is known from its hooks only.
+        let quiet_secs = gwt::idle_seats::secs_since_work(&self.session_id, sessions_dir, now)
+            .map_or(self.quiet_secs, |secs| secs.min(self.quiet_secs));
+        gwt::update_drain::execution_holds_update(quiet_secs, || {
+            self.child_pid.is_some_and(|pid| {
+                // At a limit it waits for no answer.
+                let asks = self.asks
+                    && !gwt::persistence::waits_at_a_limit(&self.worktree, &self.session_id);
+                asks || gwt::idle_seats::left_work_going(&self.session_id, pid, sessions_dir)
+            })
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct UpdateDrainObservation {
     context: ProjectContext,
@@ -2860,6 +2886,7 @@ pub struct AppRuntime {
     /// When a scan last looked for seats without work.
     pub(crate) idle_seats_checked_at: Option<Instant>,
     pub(crate) update_drain_scan_in_flight: bool,
+    pub(crate) quiet_executions: gwt::update_drain::QuietExecutions,
     pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
     pub(crate) automatic_update_watch: gwt::update_settings::AutomaticUpdateWatch,
     pub(crate) project_marks: std::cell::OnceCell<side_list::ProjectMarks>,
@@ -6050,6 +6077,7 @@ impl AppRuntime {
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
+            quiet_executions: Default::default(),
             update_hours: Default::default(),
             automatic_update_watch: Default::default(),
             project_marks: Default::default(),
@@ -10521,22 +10549,8 @@ impl AppRuntime {
             events.extend(self.close_window_after_scheduler_finalize_events(&close.window_id));
         }
         if let Some(drain) = status.update_drain.as_mut() {
-            // Keep worker-read durable blockers; only panes are GUI-owned and
-            // may have changed (including the idle closes just applied).
-            drain.blocking.retain(|blocker| {
-                !matches!(blocker, gwt::update_drain::UpdateBlocker::ActivePane { .. })
-            });
-            let (panes, _) = self.capture_update_quiescence_inputs();
-            let mut pane_blockers = gwt::update_drain::update_quiescence(
-                &gwt::update_drain::UpdateQuiescenceSnapshot {
-                    panes,
-                    ..Default::default()
-                },
-            )
-            .err()
-            .unwrap_or_default();
-            pane_blockers.append(&mut drain.blocking);
-            drain.blocking = pane_blockers;
+            // The panes may have changed, by the idle closes just applied too.
+            self.enrich_update_drain_blockers(drain);
         }
         self.replace_knowledge_terminal_queue(&project_root, &status.terminal_queue);
         self.replace_knowledge_monitor_snapshot(&project_root, &monitor.inbox);
@@ -11159,6 +11173,8 @@ impl AppRuntime {
     ) {
         if let Some(drain) = status.update_drain.as_mut() {
             drain.blocking = self.update_drain_blockers(monitor);
+            // The last look knows which executions hold the update.
+            self.enrich_update_drain_blockers(drain);
         }
     }
 
@@ -11278,6 +11294,57 @@ impl AppRuntime {
             title: window.and_then(|window| window.purpose_title.clone()),
             elsewhere: false,
         }
+    }
+
+    /// Look which agents work, for [`Self::held_executions`].
+    fn observe_quiet_executions(&mut self, now: gwt_core::timestamp::UtcTimestamp) {
+        let mut worktrees = std::collections::BTreeMap::new();
+        for session in self.active_agent_sessions.values() {
+            let id = &session.window_id;
+            // What a window says stands still while its project is not connected.
+            let connected = self
+                .window_lookup
+                .get(id)
+                .and_then(|address| self.project_context(&address.tab_id))
+                .and_then(|context| self.project_state(&context))
+                .and_then(|state| state.project_owner_health.as_ref())
+                .is_none_or(|health| {
+                    health.state == gwt::protocol::ProjectOwnerHealthState::Healthy
+                });
+            let works = self.window_has_a_process(id)
+                && matches!(
+                    self.window_status(id),
+                    Some(WindowProcessStatus::Running | WindowProcessStatus::Starting)
+                );
+            let busy = works
+                || !connected
+                || self.window_launch_is_in_flight(id)
+                || self.restore_launch_windows.contains_key(id);
+            *worktrees
+                .entry(session.worktree_path.clone())
+                .or_insert(false) |= busy;
+        }
+        self.quiet_executions
+            .observe(now.timestamp().max(0) as u64, &worktrees);
+    }
+
+    fn held_executions(&self) -> Vec<HeldExecution> {
+        self.active_agent_sessions
+            .values()
+            .map(|session| {
+                let id = &session.window_id;
+                HeldExecution {
+                    worktree: session.worktree_path.clone(),
+                    session_id: session.session_id.clone(),
+                    quiet_secs: self.quiet_executions.quiet_secs(&session.worktree_path),
+                    asks: self.window_status(id) == Some(WindowProcessStatus::Waiting),
+                    child_pid: self
+                        .window_has_a_process(id)
+                        .then(|| self.runtimes.get(id)?.child_pid)
+                        .flatten(),
+                }
+            })
+            .collect()
     }
 
     fn pending_acquire_claims(monitor: &gwt::SchedulerState) -> Vec<u64> {
@@ -11659,6 +11726,7 @@ impl AppRuntime {
         &mut self,
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> Vec<OutboundEvent> {
+        self.observe_quiet_executions(now);
         if self.update_drain_scan_in_flight {
             return Vec::new();
         }
@@ -11674,6 +11742,7 @@ impl AppRuntime {
             Vec::new()
         };
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
+        let held = self.held_executions();
         let sessions_dir = self.sessions_dir.clone();
         let restoring_session_ids = self.restoring_session_ids();
         // Only a raised drain reads the host's executions and leases; one of
@@ -11717,14 +11786,21 @@ impl AppRuntime {
                 // They are the same for every project of this tick.
                 let host_read = drain_shown || drains.iter().any(|(_, drain)| drain.is_some());
                 let host = if host_read {
-                    Self::read_update_quiescence_snapshot(
+                    let mut host = Self::read_update_quiescence_snapshot(
                         panes,
                         worktrees,
                         &gwt::SchedulerState::with_prefs(
                             gwt::SchedulerConfig::default(),
                             Default::default(),
                         ),
-                    )
+                    );
+                    host.active_executions.retain(|worktree| {
+                        held.iter().any(|execution| {
+                            execution.worktree == worktree.path
+                                && execution.holds_update(&sessions_dir, now)
+                        })
+                    });
+                    host
                 } else {
                     gwt::update_drain::UpdateQuiescenceSnapshot {
                         panes,
