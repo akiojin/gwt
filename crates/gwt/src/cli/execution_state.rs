@@ -15671,7 +15671,7 @@ fn autonomous_verification_block_refusal(
          (launch_route: autonomous), so a missing user or visual verification \
          is not a blocker: nobody is watching by design. Record \
          `{label} n/a (autonomous)` in the PR body. Run the required automated \
-         verification, including headed E2E for UI changes, hand off a Ready PR \
+         verification, including measured headless browser E2E for UI changes, hand off a Ready PR \
          for CI auto-merge, and settle this execution normally. If \
          something else is genuinely blocking you, describe that blocker and \
          record `{label} n/a (autonomous)` (or `{label} deferred`) as a separate \

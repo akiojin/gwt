@@ -66,7 +66,7 @@ fn windows_shared_slot_check_runs_both_themes_side_by_side() {
     for argument in [
         "issue-queue-launch-live.spec.ts",
         "--grep 'Issue #7451 shared HOME returns one machine slot'",
-        "--project=chromium-dark --project=chromium-light --workers=2 --retries=0 --headed --trace=on",
+        "--project=chromium-dark --project=chromium-light --workers=2 --retries=0 --trace=on",
         "headed_e2e_reporter.cjs",
         "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: \"passed\"",
     ] {
@@ -76,8 +76,10 @@ fn windows_shared_slot_check_runs_both_themes_side_by_side() {
         .as_str()
         .unwrap();
     assert!(cold.contains(
-        "--project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on"
+        "--project=chromium-dark --project=chromium-light --workers=1 --retries=0 --trace=on"
     ));
+    // Issue #9937: the report counts measured headless Chromium only.
+    assert!(!run.contains("--headed") && !cold.contains("--headed"));
 }
 
 #[test]

@@ -6,7 +6,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 const Reporter = require("./headed_e2e_reporter.cjs");
 
-function trace(colorScheme, { headless = false, browserName = "chromium", launch = true, version = 7 } = {}) {
+function trace(colorScheme, { headless = true, browserName = "chromium", launch = true, version = 7 } = {}) {
   return [
     { type: "context-options", origin: "testRunner", version },
     ...(launch ? [
@@ -17,7 +17,7 @@ function trace(colorScheme, { headless = false, browserName = "chromium", launch
   ];
 }
 
-async function capture(results, status = "passed", runnerError = false, outputDir, runtime = [], acceptHeadless = false) {
+async function capture(results, status = "passed", runnerError = false, outputDir, runtime = []) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "gwt-headed-test-"));
   const report = path.join(temporary, "report.json");
   const previous = process.env.GWT_HEADED_E2E_REPORT;
@@ -26,8 +26,6 @@ async function capture(results, status = "passed", runnerError = false, outputDi
   process.env.GWT_HEADED_E2E_REPORT = report;
   try {
     const reporter = new Reporter();
-    assert.equal(reporter.acceptHeadless, false, "the repository copy has no marker");
-    reporter.acceptHeadless = acceptHeadless;
     reporter.traceEvents = async result => {
       if (result.trace instanceof Error) throw result.trace;
       return result.trace;
@@ -35,15 +33,18 @@ async function capture(results, status = "passed", runnerError = false, outputDi
     reporter.runtimeContexts = () => runtime;
     reporter.onBegin({ projects: [{ outputDir }] });
     for (const [colorScheme, resultStatus, events = trace(colorScheme), workerIndex = 0, attachments = []] of results) {
-      const currentTest = { id: colorScheme, parent: { project: () => ({ use: { headless: false, browserName: "chromium", colorScheme } }) } };
+      const currentTest = { id: colorScheme, parent: { project: () => ({ use: { headless: true, browserName: "chromium", colorScheme } }) } };
       const result = { status: resultStatus, workerIndex, trace: events, attachments };
       reporter.onTestEnd(currentTest, result);
     }
     if (runnerError) reporter.onError(new Error("runner failed"));
-    await reporter.onEnd({ status });
+    const ended = await reporter.onEnd({ status });
     assert.equal(process.env.NODE_OPTIONS, previousNodeOptions);
     assert.equal(process.env.GWT_HEADED_E2E_MODULE_ROOT, previousModuleRoot);
-    return JSON.parse(fs.readFileSync(report, "utf8"));
+    const written = JSON.parse(fs.readFileSync(report, "utf8"));
+    // Playwright takes the reporter's verdict as the verdict of the run.
+    assert.deepEqual(ended, written.status === status ? undefined : { status: written.status });
+    return written;
   } finally {
     if (previous === undefined) delete process.env.GWT_HEADED_E2E_REPORT;
     else process.env.GWT_HEADED_E2E_REPORT = previous;
@@ -53,7 +54,7 @@ async function capture(results, status = "passed", runnerError = false, outputDi
   }
 }
 
-test("records actual headed Chromium passes in both themes", async () => {
+test("records actual headless Chromium passes in both themes", async () => {
   assert.deepEqual(await capture([["dark", "passed"], ["light", "passed"]]), {
     chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed",
   });
@@ -107,26 +108,48 @@ test("all skipped and browser-unused tests do not supply evidence", async () => 
   assert.equal(evidence.chromium_dark_passed + evidence.chromium_light_passed, 0);
 });
 
-test("runtime headless and browser overrides take precedence over project settings", async () => {
+test("a browser that opened a window fails the run, whatever the project settings say", async () => {
   const evidence = await capture([
-    ["dark", "passed", trace("dark", { headless: true })],
+    ["dark", "passed", trace("dark", { headless: false })],
     ["light", "passed", trace("light", { browserName: "firefox" })],
   ]);
   assert.equal(evidence.chromium_dark_passed + evidence.chromium_light_passed, 0);
+  assert.deepEqual([evidence.headed_launches, evidence.failed, evidence.status], [1, 1, "failed"]);
+  assert.match(evidence.diagnostics.join("\n"), /opened a window/);
 });
 
-test("a local run accepts headless Chromium passes in both themes", async () => {
-  const results = [["dark", "passed", trace("dark", { headless: true })], ["light", "passed", trace("light", { headless: true })]];
-  const local = await capture(results, "passed", false, undefined, [], true);
+test("measured headless Chromium passes count, and nothing else does", async () => {
+  const results = [["dark", "passed", trace("dark")], ["light", "passed", trace("light")]];
+  const local = await capture(results);
   assert.deepEqual([local.chromium_dark_passed, local.chromium_light_passed, local.failed], [1, 1, 0]);
+  assert.equal(local.headed_launches, undefined, "a run without a window keeps the report as it was");
   const measured = await capture([["dark", "passed", []]], "passed", false, undefined,
-    [{ browserName: "chromium", headless: true, colorScheme: "dark" }], true);
+    [{ browserName: "chromium", headless: true, colorScheme: "dark" }]);
   assert.equal(measured.chromium_dark_passed, 1);
-  const firefox = await capture([["dark", "passed", trace("dark", { headless: true, browserName: "firefox" })]],
-    "passed", false, undefined, [], true);
+  const firefox = await capture([["dark", "passed", trace("dark", { browserName: "firefox" })]]);
   assert.equal(firefox.chromium_dark_passed, 0, "only Chromium is evidence");
-  const failed = await capture([["dark", "failed", trace("dark", { headless: true })]], "failed", false, undefined, [], true);
+  const failed = await capture([["dark", "failed", trace("dark")]], "failed");
   assert.deepEqual([failed.chromium_dark_passed, failed.failed], [0, 1]);
+});
+
+test("a mode that nobody measured is not counted and is not called headed", async () => {
+  const unknown = await capture([["dark", "passed", []]], "passed", false, undefined,
+    [{ browserName: "chromium", colorScheme: "dark" }]);
+  assert.deepEqual([unknown.chromium_dark_passed, unknown.failed, unknown.status], [0, 0, "passed"]);
+  assert.equal(unknown.headed_launches, undefined);
+  assert.match(unknown.diagnostics.join("\n"), /no headless Chromium proof/);
+});
+
+test("one window among headless runs fails the run and keeps the honest counts", async () => {
+  const evidence = await capture([
+    ["dark", "passed", trace("dark")],
+    ["light", "passed", trace("light")],
+    ["dark", "passed", trace("dark", { headless: false }), 1],
+  ]);
+  assert.deepEqual([evidence.chromium_dark_passed, evidence.chromium_light_passed], [1, 1]);
+  assert.deepEqual([evidence.headed_launches, evidence.failed, evidence.status], [1, 1, "failed"]);
+  const already = await capture([["dark", "failed", trace("dark", { headless: false })]], "failed");
+  assert.deepEqual([already.headed_launches, already.failed], [1, 1], "a failed test is one failure");
 });
 
 test("runtime theme override and browser reuse are measured", async () => {
@@ -143,7 +166,7 @@ test("compatible trace structures do not depend on a version allowlist", async (
   assert.equal(evidence.chromium_dark_passed, 1);
 });
 
-test("v8 launch titles preserve runtime headed proof", async () => {
+test("v8 launch titles preserve runtime headless proof", async () => {
   const events = trace("dark", { version: 8 }).map(event => event.type === "before"
     ? { ...event, apiName: undefined, class: "Test", method: "pw:api", title: "Launch browser" }
     : event);
@@ -151,33 +174,34 @@ test("v8 launch titles preserve runtime headed proof", async () => {
   assert.equal(evidence.chromium_dark_passed, 1);
 });
 
-test("real v8 fixtures count both headed themes", async () => {
+test("real v8 fixtures of headed runs are refused in both themes", async () => {
   const results = ["dark", "light"].map(theme => [theme, "passed", fs.readFileSync(
     path.join(__dirname, "fixtures", `playwright-v8-${theme}.trace`), "utf8"
   ).trim().split("\n").map(JSON.parse)]);
   const evidence = await capture(results);
-  assert.equal(evidence.chromium_dark_passed, 1);
-  assert.equal(evidence.chromium_light_passed, 1);
+  assert.equal(evidence.chromium_dark_passed + evidence.chromium_light_passed, 0);
+  assert.deepEqual([evidence.headed_launches, evidence.failed, evidence.status], [2, 2, "failed"]);
 });
 
 test("v10 fixtures fall back to measured worker contexts, never project settings", async () => {
   const results = ["dark", "light"].map(theme => [theme, "passed", fs.readFileSync(
     path.join(__dirname, "fixtures", `playwright-v10-${theme}.trace`), "utf8"
   ).trim().split("\n").map(JSON.parse)]);
-  const contexts = [{ browserName: "chromium", headless: false, colorScheme: "light" }];
+  const contexts = [{ browserName: "chromium", headless: true, colorScheme: "light" }];
   const evidence = await capture(results, "passed", false, undefined, contexts);
   assert.equal(evidence.chromium_dark_passed, 0, "runtime theme takes precedence");
   assert.equal(evidence.chromium_light_passed, 2);
   assert.match(evidence.diagnostics.join("\n"), /worker.*fallback/);
-  const headless = await capture(results, "passed", false, undefined, [{ ...contexts[0], headless: true }]);
-  assert.equal(headless.chromium_dark_passed + headless.chromium_light_passed, 0);
+  const headed = await capture(results, "passed", false, undefined, [{ ...contexts[0], headless: false }]);
+  assert.equal(headed.chromium_dark_passed + headed.chromium_light_passed, 0);
+  assert.deepEqual([headed.headed_launches, headed.failed, headed.status], [2, 2, "failed"]);
   const missing = await capture(results);
   assert.equal(missing.chromium_dark_passed + missing.chromium_light_passed, 0);
-  assert.match(missing.diagnostics.join("\n"), /headed.*proof/);
+  assert.match(missing.diagnostics.join("\n"), /headless.*proof/);
 });
 
 test("unreadable and unsupported traces use actual worker proof with a diagnostic", async () => {
-  const runtime = [{ browserName: "chromium", headless: false, colorScheme: "dark" }];
+  const runtime = [{ browserName: "chromium", headless: true, colorScheme: "dark" }];
   const evidence = await capture([["dark", "passed", []]], "passed", false, undefined, runtime);
   assert.equal(evidence.chromium_dark_passed, 1);
   assert.match(evidence.diagnostics.join("\n"), /fallback/);
@@ -208,13 +232,24 @@ test("unrelated Node helpers do not resolve Playwright or write worker proof", (
   }
 });
 
-test("worker measurement binds successful real pages to test, retry, and worker", async () => {
+test("worker measurement asks the running browser, and binds pages to test, retry, and worker", async () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "gwt-headed-worker-"));
   try {
     const reportPath = path.join(temporary, "report.json");
-    const context = { _options: { colorScheme: "dark" }, newPage: async () => "page" };
-    const browser = { _options: { headless: false }, newContext: async () => context };
-    const chromium = { launch: async () => browser, launchPersistentContext: async () => context };
+    const agents = { headless: "Mozilla/5.0 HeadlessChrome/159.0.0.0 Safari/537.36", window: "Mozilla/5.0 Chrome/159.0.0.0 Safari/537.36" };
+    const detached = [];
+    // What the options ask for is the opposite of what each browser says it is.
+    const browser = (answer, asked) => {
+      const context = { _options: { colorScheme: "dark" }, newPage: async () => "page" };
+      return { _options: { headless: asked }, newContext: async () => context, newBrowserCDPSession: async () => {
+        if (!answer) throw new Error("not Chromium");
+        return { send: async method => ({ userAgent: method === "Browser.getVersion" && agents[answer] }), detach: async () => detached.push(answer) };
+      } };
+    };
+    const launches = [browser("headless", false), browser("window", true), browser(undefined, true)];
+    const persistent = { _options: { colorScheme: "light" }, newPage: async () => "page", browser: () => null,
+      newCDPSession: async () => ({ send: async () => ({ userAgent: agents.headless }), detach: async () => detached.push("page") }) };
+    const chromium = { launch: async () => launches.shift(), launchPersistentContext: async () => persistent };
     const info = { testId: "actual-test", retry: 1 };
     const load = name => name === "playwright-core" ? { chromium }
       : name === "playwright/test" ? { test: { info: () => info } } : require(name);
@@ -224,15 +259,22 @@ test("worker measurement binds successful real pages to test, retry, and worker"
         TEST_WORKER_INDEX: "3", GWT_HEADED_E2E_REPORT: reportPath, GWT_HEADED_E2E_MODULE_ROOT: temporary,
       } },
     });
-    const launched = await chromium.launch();
-    const created = await launched.newContext();
-    assert.equal(await created.newPage(), "page");
+    for (let launch = 0; launch < 3; ++launch) {
+      const created = await (await chromium.launch()).newContext();
+      assert.equal(await created.newPage(), "page");
+    }
+    assert.equal(await (await chromium.launchPersistentContext()).newPage(), "page");
     const reporter = new Reporter();
     reporter.reportPath = reportPath;
     const result = { workerIndex: 3, retry: 1 };
-    assert.deepEqual(reporter.runtimeContexts("actual-test", result), [{
-      testId: "actual-test", retry: 1, browserName: "chromium", headless: false, colorScheme: "dark",
-    }]);
+    const measured = { testId: "actual-test", retry: 1, browserName: "chromium" };
+    assert.deepEqual(reporter.runtimeContexts("actual-test", result), [
+      { ...measured, headless: true, colorScheme: "dark" },
+      { ...measured, headless: false, colorScheme: "dark" },
+      { ...measured, colorScheme: "dark" },
+      { ...measured, headless: true, colorScheme: "light" },
+    ]);
+    assert.deepEqual(detached, ["headless", "window", "page"], "every question closes its own session");
     assert.deepEqual(reporter.runtimeContexts("other-test", result), []);
     assert.deepEqual(reporter.runtimeContexts("actual-test", { ...result, retry: 0 }), []);
     assert.deepEqual(reporter.runtimeContexts("actual-test", { ...result, workerIndex: 4 }), []);

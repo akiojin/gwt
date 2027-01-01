@@ -13,8 +13,8 @@ The contract is the same regardless of the specific runner:
    runner starts.
 2. The runner receives the application's base URL / executable path
    through an environment variable agreed with the test harness.
-3. The runner runs **headless by default** (CI conditions). Headed mode
-   is opt-in via the `--headed` flag passed to `gwt-verify`.
+3. A browser runner runs **headless only**, in CI and on a workstation.
+   A request for a window is refused before a browser starts.
 4. Snapshot or screenshot diffs are FAIL signals; the skill never
    regenerates baselines silently.
 
@@ -76,12 +76,12 @@ For other UI runner pairings the same pattern applies:
 | WinAppDriver (.NET / WPF / WinForms) | `WINAPPDRIVER_TARGET_APP` | Launch the app exe; WinAppDriver attaches by path |
 | Unity Editor headed (PlayMode) | `UNITY_PROJECT_PATH` | Unity Editor launched with `-projectPath` and `-runTests -testPlatform PlayMode` |
 
-## Headless vs Headed
+## Headless only
 
 | Invocation | Behavior |
 |---|---|
-| Default (no `--headed`) | Run headless. For protected gwt PRs, the separate WebView CI job runs headed. |
-| `--headed` (passed to `gwt-verify`) | Run headed. The runner must surface the application URL / window so the user can also inspect the running app. Used only when the caller passed `--headed` to `gwt-verify`. |
+| Every browser run | Run headless, in CI and on a workstation, including live-backend suites and measurements. Headless means the real browser launch mode; a virtual display (Xvfb) or a window moved off screen does not count. For protected gwt PRs, the separate WebView CI job also runs headless, in containers that have no display. |
+| A request for a window (`--headed`, `--debug`, `--ui`, `--ui-host`, `--ui-port`, `PWDEBUG`, `GWT_HEADED_E2E`, `P01_HEADED`) | Refused before a browser starts, by name. The `--headed` flag of `gwt-verify` is retired and there is no opt-in to a headed run. In the gwt repo the Playwright boundary (`crates/gwt/playwright/browser-guard.cjs`, applied by `playwright.config.ts`) refuses it, and `verify.run` refuses a command nominated in `headed_e2e_commands` that carries one. |
 | Update-baseline invocation (e.g. `playwright test --update-snapshots`, `cypress test --update`) | **Not** part of `gwt-verify`. The caller must run baseline updates explicitly as a separate manual step, with intent, and commit the new baselines for PR review. |
 
 ## Snapshot / Diff Policy
@@ -113,7 +113,7 @@ matrix; narrow only when the operator asks explicitly.
 |---|---|---|
 | `Error: connect ECONNREFUSED 127.0.0.1:<port>` | Application server not yet ready | Re-check the HTTP 200 wait step before invoking the runner. |
 | `Snapshot doesn't match` | Real UI regression OR legitimate redesign | Treat as FAIL; do not auto-regenerate snapshots. Triage in `gwt-discussion` or escalate to the user. |
-| Headed mode shows no window | Running inside a headless host (CI, container) | Detect missing display and downgrade to `Overall: FAIL` with `Headed verification: refused (no display)`. Do not silently fall back to headless. |
+| `Playwright runs headless only` naming `--headed`, `PWDEBUG` or another window request | The command or its environment asks for a browser window | Remove the named request and rerun. Do not work around the refusal: there is no headed mode, and a virtual display does not count as headless. |
 | `browserType.launch: Executable doesn't exist` | Browser not installed for current runner version | Trigger the tooling-bootstrap path (e.g. `pnpm exec playwright install --with-deps chromium`). |
 | WinAppDriver: `Cannot find a matching application` | The target binary is stale or in a different location | Rebuild and update `WINAPPDRIVER_TARGET_APP` before retrying. |
 | Unity PlayMode test: editor freezes | Scene or test code has a synchronous wait | Treat as FAIL; the operator must triage in the Editor, not the skill. |

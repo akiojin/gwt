@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 
+import guard from "../../playwright/browser-guard.cjs";
+
+const { headlessOnly, measuredHeadless, refuseWindow, windowRequests } = guard;
 const options = fileURLToPath(new URL("../../playwright/launch-options.cjs", import.meta.url));
 
 // A stand-in that deliberately survives loss of its parent, unlike a healthy
@@ -49,19 +52,106 @@ test("abrupt worker exit reaps only its own browser", async t => {
   }
 });
 
-test("local Playwright runners and suites leave headed mode to the caller", () => {
+// Issue #9937 AC-1: every tracked file that can start Playwright, by any
+// route: CI steps, shell and PowerShell runners, Node launchers, configs,
+// specs and the measurements under docs/perf. Recorded results are not code.
+test("no tracked workflow, runner, launcher, config or spec can ask for a browser window", () => {
   const root = resolve(realpathSync(new URL("../../", import.meta.url)), "../..");
-  const paths = execFileSync("git", ["ls-files", "-z", "--", "crates/gwt/playwright", "scripts"],
-    { cwd: root, encoding: "utf8" }).split("\0");
-  const forced = [];
+  const paths = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 }).split("\0");
+  // The boundary names the switches that it refuses, and its spec asks for
+  // each to see it refused; the reporter and its worker probe record the mode
+  // that they measured and start nothing.
+  const reads = new Set(["crates/gwt/playwright/browser-guard.cjs",
+    "crates/gwt/playwright/tests/headless-only.spec.ts",
+    "crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs",
+    "crates/gwt/src/cli/verification_record/headed_e2e_runtime.cjs"]);
+  const asks = [
+    [/(?:^|[\s"'`=(\[,])--(?:headed|debug|ui|ui-host|ui-port)(?![\w-])/m, "a command-line switch that opens a window"],
+    [/\b(?:PWDEBUG|P01_HEADED|GWT_HEADED_E2E)(?![\w])/, "a variable that opens a window"],
+    [/\bheadless\s*:(?!\s*true\b)/, "a headless option that is not the literal true"],
+    [/\buse\??\.headless\b/, "the configured mode read in place of the measured one"],
+  ];
+  const starts = /\b(?:chromium|firefox|webkit|browserType)\s*\.\s*(?:launch|launchServer|launchPersistentContext)\(/;
+  const found = [], launches = [];
   for (const path of paths) {
-    if (!/\.(?:[cm]?js|ts|ps1|sh|py)$/.test(path) || path.includes(".test.")) continue;
-    const source = readFileSync(`${root}/${path}`, "utf8");
-    const code = source.split("\n").filter(line => !/^\s*(?:#|\/\/|\*)/.test(line)).join("\n");
-    if (/\bheadless\s*:\s*false\b|(?:\.push\(|^|\s)["']?--headed\b/m.test(code)
-        || (path.endsWith(".spec.ts") && /\bheadless\s*:/.test(code))) {
-      forced.push(path);
+    if (!/\.(?:[cm]?js|ts|ps1|sh|py|ya?ml)$/.test(path) || /\.test\.|^\.gwt\/|\/vendor\//.test(path) || reads.has(path)) continue;
+    const code = readFileSync(`${root}/${path}`, "utf8").split("\n").filter(line => !/^\s*(?:#|\/\/|\*|\/\*)/.test(line));
+    for (const [pattern, what] of asks) if (pattern.test(code.join("\n"))) found.push(`${path}: ${what}`);
+    for (const line of code) {
+      if (!starts.test(line)) continue;
+      launches.push(path);
+      if (!/\bheadless:\s*true\b/.test(line)) found.push(`${path}: a browser start without headless: true`);
     }
   }
-  assert.deepEqual(forced, []);
+  assert.deepEqual(found, []);
+  // Direct launches, a browser server and the measurements: a new one is named here.
+  assert.deepEqual([...new Set(launches)].sort(), [
+    "crates/gwt/playwright/tests/_helpers/native-chromium.ts",
+    "docs/perf/issue-8105/p01-startup.mjs",
+    "scripts/diagnostics/measure-input-4172.cjs",
+    "scripts/measure-startup.mjs",
+  ]);
+  // The six CI steps that start Playwright.
+  const workflow = readFileSync(`${root}/.github/workflows/test.yml`, "utf8");
+  assert.equal(workflow.match(/scripts\/run-(?:live-)?visual-tests\.(?:sh|mjs)/g).length, 6);
+});
+
+test("a request for a window is refused by name before a browser starts", () => {
+  const unrelated = ["node", "cli.js", "test", "--trace=on", "--reporter=list,/tmp/reporter.cjs", "--workers=1",
+    "--grep", "--headed is only a word here", "--project=chromium-dark", "--ui-mode", "--debugger", "--headless"];
+  assert.deepEqual(windowRequests(unrelated, { PWDEBUG: "0", GWT_HEADED_E2E: "false", P01_HEADED: "", GWT_HEADED_E2E_REPORT: "/tmp/r.json" }), []);
+  assert.doesNotThrow(() => refuseWindow(unrelated, {}));
+  for (const [argv, env, name] of [
+    [["--headed"], {}, "--headed"], [["--debug"], {}, "--debug"], [["--debug=cli"], {}, "--debug"],
+    [["--ui"], {}, "--ui"], [["--ui-host=127.0.0.1"], {}, "--ui-host"], [["--ui-port", "0"], {}, "--ui-port"],
+    [[], { PWDEBUG: "1" }, "PWDEBUG"], [[], { PWDEBUG: "console" }, "PWDEBUG"],
+    [[], { GWT_HEADED_E2E: "1" }, "GWT_HEADED_E2E"], [[], { GWT_HEADED_E2E: "true" }, "GWT_HEADED_E2E"],
+    [[], { P01_HEADED: "1" }, "P01_HEADED"],
+  ]) {
+    assert.deepEqual(windowRequests([...unrelated, ...argv], env), [name]);
+    assert.throws(() => refuseWindow(argv, env), error => error.message.includes(name) && /headless only/.test(error.message));
+  }
+});
+
+test("every way to start a browser is headless, whatever the caller or the project asks for", async () => {
+  const started = [];
+  const type = { _playwright: {},
+    launch: async options => started.push(["launch", options]),
+    launchServer: async options => started.push(["launchServer", options]),
+    launchPersistentContext: async (directory, options) => started.push(["launchPersistentContext", directory, options]) };
+  const env = {};
+  assert.equal(headlessOnly(type, { argv: [], env }), type);
+  headlessOnly(type, { argv: [], env });
+  await type.launch();
+  await type.launch({ channel: "chromium", args: ["--kept"] });
+  await type.launchServer({ args: ["--remote-debugging-port=0"] });
+  await type.launchPersistentContext("/profile", { colorScheme: "dark" });
+  assert.deepEqual(started, [
+    ["launch", { headless: true }],
+    ["launch", { channel: "chromium", args: ["--kept"], headless: true }],
+    ["launchServer", { args: ["--remote-debugging-port=0"], headless: true }],
+    ["launchPersistentContext", "/profile", { colorScheme: "dark", headless: true }],
+  ]);
+  started.length = 0;
+  await assert.rejects(type.launch({ headless: false }), /headless only/);
+  await assert.rejects(type.launchServer({ headless: false }), /headless only/);
+  await assert.rejects(type.launchPersistentContext("/profile", { headless: false }), /headless only/);
+  // test.use({ headless: false }) and --headed reach a launch as the project's default.
+  type._playwright._defaultLaunchOptions = { headless: false };
+  await assert.rejects(type.launch(), /headless only/);
+  type._playwright._defaultLaunchOptions = undefined;
+  // PWDEBUG opens a window after the options were read, so it is refused when set later too.
+  env.PWDEBUG = "1";
+  await assert.rejects(type.launch({ headless: true }), /PWDEBUG/);
+  assert.deepEqual(started, [], "nothing started");
+});
+
+test("the mode of a browser is what the running browser says", async () => {
+  const detached = [];
+  const browser = userAgent => ({ newBrowserCDPSession: async () => ({
+    send: async method => ({ userAgent: method === "Browser.getVersion" ? userAgent : "" }), detach: async () => detached.push(userAgent) }) });
+  assert.equal(await measuredHeadless(browser("Mozilla/5.0 HeadlessChrome/159.0.0.0 Safari/537.36")), true);
+  assert.equal(await measuredHeadless(browser("Mozilla/5.0 Chrome/159.0.0.0 Safari/537.36")), false);
+  assert.equal(detached.length, 2);
+  assert.equal(await measuredHeadless({ newBrowserCDPSession: async () => { throw new Error("not Chromium"); } }), undefined);
 });

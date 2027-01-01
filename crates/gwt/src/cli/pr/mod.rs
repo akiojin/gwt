@@ -438,14 +438,14 @@ fn delegate_ci_headed<E: CliEnv>(
             String::from_utf8_lossy(&contents).contains("id: headed-webview-evidence")
         })
     {
-        return Err("CI headed delivery requires the published gwt WebView workflow on develop. Use explicit local headed verification when the workflow is unavailable or changed.".into());
+        return Err("CI evidence delivery requires the published gwt WebView workflow on develop. Use local measured verification (verify.run with headed_e2e_commands) when the workflow is unavailable or changed.".into());
     }
     let policy = env.required_status_checks(base).map_err(|error| {
-        format!("Cannot read develop protection for CI headed delivery: {error}")
+        format!("Cannot read develop protection for CI evidence delivery: {error}")
     })?;
     if !protected_webview_check(&policy) {
         return Err(format!(
-            "CI headed delivery requires the GitHub Actions check `{WEBVIEW_CHECK}` on develop."
+            "CI evidence delivery requires the GitHub Actions check `{WEBVIEW_CHECK}` on develop."
         ));
     }
     Ok(())
@@ -508,13 +508,13 @@ fn ready_verification_with_ci(
         return Ok(None);
     }
     let recovery = if ui_surface {
-        "PR handoff refused: UI changes require `Agent Visual Check: pass` and fresh measured headed Chromium E2E in dark and light themes. Register the complete matrix with verify.plan, then run verify.run with headed_e2e_commands naming the exact Playwright command in commands. Missing, skipped, headless or failing execution cannot authorize Ready."
+        "PR handoff refused: UI changes require `Agent Visual Check: pass` and fresh measured headless Chromium E2E in dark and light themes. Register the complete matrix with verify.plan, then run verify.run with headed_e2e_commands naming the exact Playwright command in commands. Missing, skipped, unmeasured, windowed or failing execution cannot authorize Ready."
     } else {
         "PR handoff refused: autonomous Ready requires fresh passing verification. Register the complete matrix with verify.plan, then execute it with verify.run."
     };
     let visual_required_locally = ui_surface && !ci_headed_delegated;
     if ci_headed_delegated && visual_result.as_deref() != Some(CI_HEADED_REVIEW_PENDING) {
-        return Err("CI headed delivery requires `Agent Visual Check: pending (CI headed)` before the PR's evidence is generated.".into());
+        return Err("CI evidence delivery requires `Agent Visual Check: pending (CI headed)` before the PR's evidence is generated.".into());
     }
     if visual_required_locally && visual_result.as_deref() != Some("pass") {
         return Err(recovery.to_string());
@@ -748,7 +748,7 @@ pub(super) fn run_with_data<E: CliEnv>(
                     PrCommand::Create { base, .. } | PrCommand::CreateBody { base, .. } => {
                         delegate_ci_headed(env, &worktree, base)
                     }
-                    _ => Err("CI headed delegation applies to new Ready PRs. Existing Drafts require explicit local headed verification.".into()),
+                    _ => Err("CI evidence delegation applies to new Ready PRs. Existing Drafts require local measured verification (verify.run with headed_e2e_commands).".into()),
                 };
                 if let Err(refusal) = policy {
                     out.push_str(&format!("PR handoff refused: {refusal}\n"));
@@ -6409,9 +6409,9 @@ fn main() -> ExitCode {
         let code = run(&mut env, PrCommand::Ready { number: 7 }, &mut out).unwrap();
         assert_eq!(
             code, 2,
-            "a prose pass cannot stand in for a headed run: {out}"
+            "a prose pass cannot stand in for a measured run: {out}"
         );
-        assert!(out.contains("headed"), "{out}");
+        assert!(out.contains("measured headless Chromium E2E"), "{out}");
         assert!(
             out.contains("verify.run"),
             "the refusal must name recovery: {out}"
@@ -6463,6 +6463,7 @@ fn main() -> ExitCode {
                 chromium_light_passed: light,
                 failed,
                 status: "passed".to_string(),
+                headed_launches: 0,
                 artifacts: Vec::new(),
             });
             verification::save(repo.path(), &record).unwrap();
@@ -6654,9 +6655,9 @@ fn main() -> ExitCode {
         let code = run(&mut manual_env, PrCommand::Ready { number: 7 }, &mut out).unwrap();
         assert_eq!(
             code, 2,
-            "a real UI change still needs headed evidence: {out}"
+            "a real UI change still needs measured evidence: {out}"
         );
-        assert!(out.contains("headed"), "{out}");
+        assert!(out.contains("measured headless Chromium E2E"), "{out}");
         assert!(manual_env.pr_ready_call_log.is_empty());
     }
 
@@ -6741,7 +6742,7 @@ fn main() -> ExitCode {
         )
         .unwrap();
         assert_eq!(code, 0, "a script-only change has no UI surface: {out}");
-        assert!(!out.contains("headed Chromium E2E"), "{out}");
+        assert!(!out.contains("headless Chromium E2E"), "{out}");
     }
 
     #[test]
@@ -6997,6 +6998,7 @@ fn main() -> ExitCode {
             chromium_light_passed: 1,
             failed: 0,
             status: "passed".into(),
+            headed_launches: 0,
             artifacts: Vec::new(),
         });
         verification::save(repo.path(), &record).unwrap();
@@ -7043,7 +7045,7 @@ fn main() -> ExitCode {
             "{out}"
         );
         assert!(
-            out.contains("headed"),
+            out.contains("measured headless Chromium E2E"),
             "human confirmation cannot replace measured evidence: {out}"
         );
         assert_eq!(env.pr_ready_call_log, vec![7; 4]);

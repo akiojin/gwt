@@ -2398,10 +2398,13 @@ mod tests {
                     || content.contains("does not invoke Playwright"),
                 "{relative} must state that non-browser surfaces do not invoke Playwright"
             );
-            // FR-125: Headed/Headless contract.
+            // FR-125, Issue #9937: browser runs are headless only.
             assert!(
-                content.contains("headless") && content.contains("--headed"),
-                "{relative} must document the default-headless + opt-in --headed contract"
+                content.contains("headless only")
+                    && content.contains("`--headed`")
+                    && content.contains("refused before a browser starts")
+                    && !content.contains("opt-in via the `--headed` flag"),
+                "{relative} must document the headless-only contract: a window request such as --headed is refused"
             );
             // FR-126: Tooling bootstrap with failed: tooling-missing.
             assert!(
@@ -2656,7 +2659,7 @@ mod tests {
 
     /// Issue #4001 AC-A1/AC-A3/AC-A4 and AC-2: an autonomous (Issues)
     /// launch must never wait for a human to look at a screen, and the agent's
-    /// own headed browser-check must be recorded as its own evidence line
+    /// own measured browser-check must be recorded as its own evidence line
     /// instead of being laundered into the user's verification result. Manual
     /// launches require the handoff only on explicit owner request.
     #[test]

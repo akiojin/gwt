@@ -68,8 +68,8 @@
 
 2. Hold a browser session through automated suites:
    - A `--no-tray` instance shuts down after a 5s reconnect grace once its
-     last browser WebSocket closes. A headed run closes every page between
-     Playwright projects (for example dark then light), so the second theme
+     last browser WebSocket closes. A Playwright run closes every page between
+     projects (for example dark then light), so the second theme
      can time out in `beforeEach` and then hit `ERR_CONNECTION_REFUSED`.
    - Before running automated browser tests in the owner shell, start one
      read-only Hub WebSocket keeper and keep it open until the whole suite
@@ -115,14 +115,18 @@
    that GUI presence could not be confirmed.
 
    With `GWT_PLAYWRIGHT_BASE_URL` and `GWT_PLAYWRIGHT_CHECK_HOME` pointing to
-   the isolated instance, run this check in headed Chromium. It creates its
+   the isolated instance, run this check in headless Chromium. It creates its
    own linked worktree and verifies the same owner and real Shell PTY after
    the 15-second attach grace.
 
    ```bash
    bash scripts/run-visual-tests.sh terminal-grid-responsiveness-live.spec.ts \
-     --grep 'Issue #8043' --workers=1 --headed
+     --grep 'Issue #8043' --workers=1
    ```
+
+   Playwright runs headless only. A request for a window (`--headed`,
+   `--debug`, `--ui`, `PWDEBUG`, `GWT_HEADED_E2E`) is refused before a browser
+   starts.
 
 4. To look at the screen yourself and act on it step by step, use the browser
    tools of the pinned Playwright from the terminal. They need no plugin and no

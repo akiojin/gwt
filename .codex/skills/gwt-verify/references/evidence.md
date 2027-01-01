@@ -62,7 +62,7 @@ Observed: <user response slot>
 User Verification Result: pending | confirmed | rejected(<reason>) | skipped(<reason>) | n/a | n/a (autonomous) | deferred (autonomous execution)
 Agent Visual Check: pass | fail(<reason>) | n/a (no UI surface)
 
-Headed verification: <yes|no>
+Browser mode: headless | n/a (no browser run)
 Tooling installed during run: <list, or "none">
 
 Overall: PASS|FAIL
@@ -77,13 +77,13 @@ Rules:
   owner request. An actual `rejected(<reason>)` remains a known blocker.
   Autonomous launches record `n/a (autonomous)`; the legacy deferred value
   remains compatible under the same fresh automated evidence requirements.
-- For local headed UI verification, `Overall: PASS` additionally requires
+- For local UI verification, `Overall: PASS` additionally requires
   `Agent Visual Check: pass`. In `autonomous` mode that line carries the GUI
   quality bar on its own, so a missing or failing Agent Visual Check is
   `Overall: FAIL` even when the launch waives the human handoff. An autonomous
-  UI Ready handoff also requires measured passing headed Chromium results for
-  dark and light themes. Record them in the fresh `verify.run` record for
-  local headed verification. For [protected gwt PRs](agent-visual.md), a
+  UI Ready handoff also requires passing Chromium results, measured headless,
+  for dark and light themes. Record them in the fresh `verify.run` record for
+  local verification. For [protected gwt PRs](agent-visual.md), a
   matching CI artifact and exact-attempt PR comment are the visual evidence.
   For that route, the passing local matrix may report pre-PR `Overall: PASS`
   with `Agent Visual Check: pending (CI headed)`. Delivery requires the exact
@@ -116,4 +116,4 @@ project-specific specialization, see [references/surface-taxonomy.md](surface-ta
 The `User Check` column applies only after the owner explicitly requests a
 human check in an `interactive` launch. Otherwise it is optional in every row.
 In `autonomous` mode every row is `waived(autonomous launch)`; UI work always
-requires the independent Agent Visual Check and measured headed evidence.
+requires the independent Agent Visual Check and measured headless browser evidence.

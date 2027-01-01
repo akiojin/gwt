@@ -5186,6 +5186,25 @@ where
             .to_string()
             .into());
     }
+    // Issue #9937: browser evidence is headless only. A nominated command
+    // that asks for a window is refused by name before anything starts.
+    for command in options.headed_e2e_commands {
+        let (assignments, args) = take_env_assignments(split_command_line(command)?)?;
+        let variable = |name: &str| {
+            assignments
+                .iter()
+                .rev()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .or_else(|| gwt_core::env::var(name).ok())
+        };
+        if let Some(switch) = headed_e2e::window_request(&args, variable) {
+            return Err(format!(
+                "verify.run refused `{command}`: {switch} asks Playwright for a browser window, and browser evidence is headless only. Remove {switch} and rerun the full matrix."
+            )
+            .into());
+        }
+    }
     let (effective_commands, restoration_start, restoration_by_command) =
         matrix_with_gwtd_restoration(worktree, commands)?;
     let commands = effective_commands.as_slice();
@@ -5700,6 +5719,7 @@ where
                     "missing"
                 }
                 .to_string(),
+                headed_launches: 0,
                 artifacts: Vec::new(),
             })
         });
@@ -5783,7 +5803,7 @@ where
             if visual_passed {
                 "pass"
             } else {
-                "fail(headed Chromium dark/light execution evidence missing or failing)"
+                "fail(measured headless Chromium dark/light execution evidence missing or failing)"
             }
         ));
     }
@@ -10157,6 +10177,60 @@ pub(crate) mod tests {
             EvidenceStatus::Failing,
             "adjudication must not waive missing browser evidence"
         );
+    }
+
+    /// Issue #9937 AC-2: a nominated browser command that asks for a window
+    /// is refused by name before any command of the matrix starts.
+    #[test]
+    #[cfg(unix)]
+    fn a_nominated_command_that_asks_for_a_window_is_refused_before_anything_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("started");
+        let touch = format!("touch {}", marker.display());
+        let run = |commands: &[String], nominated: &[String]| {
+            run_verification_inner(
+                dir.path(),
+                "sess-window",
+                commands,
+                None,
+                &[],
+                RunOptions {
+                    user_verification_result: None,
+                    headed_e2e_commands: nominated,
+                    ..RunOptions::default()
+                },
+                || {},
+            )
+        };
+        for (command, switch) in [
+            (format!("{touch} --headed"), "--headed"),
+            (format!("{touch} --debug"), "--debug"),
+            (format!("{touch} --ui"), "--ui"),
+            (format!("PWDEBUG=1 {touch}"), "PWDEBUG"),
+            (format!("GWT_HEADED_E2E=1 {touch}"), "GWT_HEADED_E2E"),
+        ] {
+            let commands = vec![touch.clone(), command];
+            let error = run(&commands, &commands[1..]).unwrap_err().to_string();
+            assert!(
+                error.contains(switch) && error.contains("headless only"),
+                "{error}"
+            );
+            assert!(!marker.exists(), "no command may start: {error}");
+            assert!(load(dir.path()).unwrap().is_none(), "no record is written");
+        }
+        // The variable of the Session counts as the one of the command does.
+        {
+            let commands = vec![touch.clone()];
+            let _session = ScopedEnvOverride::set("GWT_HEADED_E2E", "1");
+            let error = run(&commands, &commands).unwrap_err().to_string();
+            assert!(error.contains("GWT_HEADED_E2E"), "{error}");
+            assert!(!marker.exists());
+        }
+        // A command that is not nominated is not a browser run of gwtd's.
+        let commands = vec![format!("{touch} --debug")];
+        let (record, transcript) = run(&commands, &[]).unwrap();
+        assert_eq!(record.commands[0].exit_code, 0, "{transcript}");
+        assert!(marker.exists());
     }
 
     #[test]

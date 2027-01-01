@@ -2,7 +2,7 @@
 
 Only canonical `verify.run` acquires the host-wide lease, in-process for
 each Heavy command. Initial `cargo build -p gwt --bin gwtd`, ordinary `cargo test`,
-`cargo clippy`, `cargo build`, coverage, direct headed browser checks, and
+`cargo clippy`, `cargo build`, coverage, direct browser checks, and
 pre-push checks do not require a verification lease. Run the RED / GREEN /
 refactor commands directly.
 
@@ -35,9 +35,9 @@ Failed, killed, crashed, unreadable or mismatched records start a fresh run;
 registered plan/context mismatches still require `verify.plan`.
 Resume references the immutable predecessor by record id/content hash, keeps
 the original start timestamp (`started_at`), and copies measured per-command
-headed/nextest/admission evidence. Run outstanding Light commands first,
+browser/nextest/admission evidence. Run outstanding Light commands first,
 preserve Heavy commands' original relative order, and keep artifact restoration last.
-The full registered matrix and required headed Chromium evidence in dark/light
+The full registered matrix and required measured headless Chromium evidence in dark/light
 must pass before `Overall: PASS` or Ready; retained results alone are incomplete.
 
 Heavy Cargo admission uses a bounded host slot pool (#5082), with CPU/memory

@@ -38,16 +38,24 @@ cargo build -p gwt --bin gwt --bin gwtd
 node scripts/run-live-visual-tests.mjs chrome.spec.ts   # or all of them
 ```
 
-Local embedded and live tests default to headless. Suites and verification
-wrappers inherit the runner’s display mode. The native-hide cases in
-`pm-terminal-rendering.spec.ts` and the native attention branch of
-`kanban.spec.ts` need a real foreground and background Chromium. They run in
-WebView CI on Xvfb and skip in the local headless run.
+Every Playwright run is headless: in CI and on a workstation, embedded and
+live-backend suites and measurements alike. Headless means the real browser
+launch mode; a virtual display (Xvfb) or a window moved off screen does not
+count. A request for a window is refused before a browser starts, by name:
+the switches `--headed`, `--debug`, `--ui`, `--ui-host`, `--ui-port` and the
+variables `PWDEBUG`, `GWT_HEADED_E2E`, `P01_HEADED`. `browser-guard.cjs`,
+applied by `playwright.config.ts`, refuses them, and `verify.run` refuses a
+command nominated in `headed_e2e_commands` that carries one. The native-hide
+cases in `pm-terminal-rendering.spec.ts` and the native attention branch of
+`kanban.spec.ts` need a page in the background. They run headless in the full
+Chromium build and are not skipped.
 Live-backend diagnostics still require the environment described by their
-individual specs. Use `--headed` to select a local headed run explicitly.
+individual specs.
 
-The required WebView CI job retains the measured reporter JSON, screenshots
-and traces as `webview-headed-<run-id>-<attempt>`. The artifact belongs to the
+The required WebView CI job runs in containers that have no display. It
+retains the measured reporter JSON, screenshots
+and traces as `webview-headed-<run-id>-<attempt>` (the name is kept for
+installed gwt versions and stored records). The artifact belongs to the
 PR's Test workflow run and is the input for the agent's visual review. CI
 retains PNGs for the full suite and action/console traces for failures and
 the terminal-rendering suite's passing cases, including native hide/show.
@@ -80,12 +88,12 @@ WebView E2E job.
 
 ## SPEC #7007 v3 regression (T-036)
 
-The v3 regression is the set of specs below, each run headed in both themes
+The v3 regression is the set of specs below, each run headless in both themes
 with zero console and page errors. Build the checkout binaries first
 (`cargo build -p gwt --bin gwt --bin gwtd`).
 
 ```bash
-GWT_PLAYWRIGHT_TASK_EXPERIENCE=1 bash scripts/run-visual-tests.sh --headed --workers=1 \
+GWT_PLAYWRIGHT_TASK_EXPERIENCE=1 bash scripts/run-visual-tests.sh --workers=1 \
   crates/gwt/playwright/tests/v3-regression.spec.ts \
   crates/gwt/playwright/tests/task-experience.spec.ts \
   crates/gwt/playwright/tests/terminal-requirements.spec.ts \
@@ -119,7 +127,7 @@ does not occur. Live specs need a running gwt (`GWT_PLAYWRIGHT_BASE_URL`).
 (`tests/kanban.spec.ts`): the spec serves the embedded frontend assets
 through Playwright `page.route()` and replaces `WebSocket` with a
 deterministic backend that emits canned `workspace_state` and
-`project_index_status` events. **No live gwt process / xvfb / WebKit
+`project_index_status` events. **No live gwt process / WebKit
 required**, so the suite runs reliably under the existing frontend WebView E2E
 job without any extra orchestration.
 

@@ -3,7 +3,7 @@
 Only canonical `verify.run` acquires the host-wide lease, in-process for
 each Heavy command and releases it immediately afterward. Light commands
 do not hold the lease, even within a mixed matrix. Initial `cargo build -p gwt --bin gwtd`, ordinary `cargo test`,
-`cargo clippy`, `cargo build`, coverage, direct headed Playwright, and
+`cargo clippy`, `cargo build`, coverage, direct Playwright runs, and
 pre-push checks do not require a verification lease. Run them directly;
 they do not replace the canonical evidence required for completion.
 
@@ -48,10 +48,10 @@ Failed, killed, crashed, unreadable or mismatched records start a fresh run;
 registered plan/context mismatches still require `verify.plan`.
 Resume references the immutable predecessor by record id/content hash, keeps
 the original start timestamp (`started_at`), and copies measured per-command
-headed/nextest/admission evidence. Run outstanding Light commands first,
+browser/nextest/admission evidence. Run outstanding Light commands first,
 preserve Heavy commands' original relative order, and keep artifact restoration last.
 The full registered local matrix must pass. A protected gwt PR may collect its
-required headed Chromium evidence in CI, as described in [Agent Visual Check](agent-visual.md).
+required measured headless Chromium evidence in CI, as described in [Agent Visual Check](agent-visual.md).
 In that mode the Ready PR starts CI and the required WebView check stays pending
 until both themes pass and the agent reviews the matching run's images.
 

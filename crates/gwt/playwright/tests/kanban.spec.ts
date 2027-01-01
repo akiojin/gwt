@@ -602,9 +602,9 @@ test.describe("Issue Bridge load recovery", () => {
           if (onMessage) socket.removeEventListener("message", onMessage);
         }
       };
-      // Headed runs also measure native page attention. Headless runs still
-      // cover the CSS-hidden surface using the same backend fixture.
-      for (const nativeHidden of testInfo.project.use.headless === false ? [false, true] : [false]) {
+      // The CSS-hidden surface, then native page attention in a headless
+      // Chromium of its own, using the same backend fixture.
+      for (const nativeHidden of [false, true]) {
         const local = nativeHidden
           ? await withNativeHiddenPage(playwright.chromium, testInfo, async nativePage => {
             await installIssueBridgeBackend(nativePage, { includeRelatedWork: true, theme });

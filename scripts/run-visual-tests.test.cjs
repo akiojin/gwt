@@ -114,7 +114,7 @@ printf '%s\\n' "$PWD" "$output" > "$GWT_RUNNER_TEST_LOG"
 exit "$GWT_RUNNER_TEST_EXIT"
 `, { mode: 0o755 });
       const log = path.join(fixture, "run.log");
-      const result = spawnSync(bash, [shellPath(path.join(fixture, "scripts/run-visual-tests.sh")), "--headed", "--trace=on"], {
+      const result = spawnSync(bash, [shellPath(path.join(fixture, "scripts/run-visual-tests.sh")), "--trace=on", "--reporter=list,/evidence/reporter.cjs", "--grep", "two words"], {
         encoding: "utf8",
         env: {
           ...process.env,
@@ -136,7 +136,8 @@ exit "$GWT_RUNNER_TEST_EXIT"
       assert.equal(fs.readFileSync(path.join(nativePath(output), "screenshot.png"), "utf8"), "PNG attachment");
       assert.equal(fs.readFileSync(path.join(nativePath(output), "trace.zip"), "utf8"), "trace attachment");
       assert.match(path.relative(path.join(fixture, "crates/gwt/playwright/test-results"), nativePath(output)), /^run\.[\w]+$/);
-      assert.ok(args.includes("--headed") && args.includes("--trace=on"), "verification arguments remain forwarded");
+      assert.deepEqual(args.slice(-4), ["--trace=on", "--reporter=list,/evidence/reporter.cjs", "--grep", "two words"],
+        "verification arguments remain forwarded, unchanged and in order");
     } finally {
       fs.rmSync(fixture, { recursive: true, force: true });
     }

@@ -1,16 +1,17 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+// Issue #9937: Playwright runs headless only. A passing test counts when its
+// Chromium was measured headless; one that opened a window fails the run. The
+// names keep "headed" for the records and commands that already use them.
 // Trace API parameters include test.use overrides that project.use omits.
 module.exports = class HeadedE2eReporter {
   constructor() {
     this.reportPath = process.env.GWT_HEADED_E2E_REPORT;
     this.result = { chromium_dark_passed: 0, chromium_light_passed: 0, failed: 0, status: "interrupted" };
     this.tests = [];
-    this.workerHeaded = new Map();
-    // gwtd writes this marker beside its own copy for local runs, which stay
-    // headless. Without it (CI) only a browser that opened a window counts.
-    this.acceptHeadless = fs.existsSync(path.join(__dirname, "accept-headless"));
+    // Per worker: true headless, false a window, undefined not known.
+    this.workerHeadless = new Map();
     this.attachmentIndex = 0;
   }
 
@@ -85,25 +86,28 @@ module.exports = class HeadedE2eReporter {
     }
   }
 
+  // The themes this test proved in a headless Chromium, and whether its
+  // browser opened a window.
   traceThemes(result, events) {
     const headers = events.filter(event => event.type === "context-options");
     // Decode the fields we use, rather than pinning a trace version number.
     if (!headers.length) {
-      this.workerHeaded.delete(result.workerIndex);
-      return new Set();
+      this.workerHeadless.delete(result.workerIndex);
+      return { themes: new Set(), window: false };
     }
     const launches = events.filter(event => event.type === "before" &&
       (["browserType.launch", "browserType.launchPersistentContext", "browserType.connect", "browserType.connectOverCDP"].includes(event.apiName) ||
         (event.class === "Test" && event.method === "pw:api" && event.title === "Launch browser")));
     if (launches.length) {
       const completed = new Set(events.filter(event => event.type === "after" && !event.error).map(event => event.callId));
-      this.workerHeaded.set(result.workerIndex, launches.every(event =>
-        completed.has(event.callId) &&
-          (this.acceptHeadless || event.params?.headless === "false" || event.params?.headless === false)));
+      const asked = launches.map(event => String(event.params?.headless));
+      this.workerHeadless.set(result.workerIndex, asked.includes("false") ? false
+        : launches.every((event, index) => completed.has(event.callId) && asked[index] === "true") ? true : undefined);
     }
-    if (result.status !== "passed" || this.workerHeaded.get(result.workerIndex) !== true) return new Set();
-    return new Set(headers.filter(header => header.origin === "library" &&
-      header.browserName === "chromium").map(header => header.options?.colorScheme));
+    const headless = this.workerHeadless.get(result.workerIndex);
+    if (result.status !== "passed" || headless !== true) return { themes: new Set(), window: headless === false };
+    return { themes: new Set(headers.filter(header => header.origin === "library" &&
+      header.browserName === "chromium").map(header => header.options?.colorScheme)), window: false };
   }
 
   runtimeContexts(testId, result) {
@@ -116,16 +120,16 @@ module.exports = class HeadedE2eReporter {
   diagnostic(reason) {
     if ((this.result.diagnostics ??= []).includes(reason)) return;
     this.result.diagnostics.push(reason);
-    console.error(`gwt headed evidence: ${reason}`);
+    console.error(`gwt browser evidence: ${reason}`);
   }
 
   async onEnd(result) {
     for (const { testId, result: test } of this.tests) {
-      let themes = new Set();
+      let themes = new Set(), window = false;
       try {
-        themes = this.traceThemes(test, await this.traceEvents(test));
+        ({ themes, window } = this.traceThemes(test, await this.traceEvents(test)));
       } catch (error) {
-        this.workerHeaded.delete(test.workerIndex);
+        this.workerHeadless.delete(test.workerIndex);
         this.diagnostic(`trace unavailable (${error.code || error.name}); trying worker measurement fallback`);
       }
       let contexts = [];
@@ -135,13 +139,19 @@ module.exports = class HeadedE2eReporter {
         this.diagnostic(`worker measurement unreadable (${error.code || error.name})`);
       }
       if (contexts.length) {
-        if (!themes.size) this.diagnostic("trace has no headed launch proof; using measured worker context fallback");
-        themes = new Set(contexts.filter(context => context.browserName === "chromium" &&
-          (this.acceptHeadless || context.headless === false)).map(context => context.colorScheme));
-      } else if (!themes.size && test.status === "passed") {
-        this.diagnostic("no headed Chromium proof in trace or worker measurement; test not counted");
+        if (!themes.size && !window) this.diagnostic("trace has no headless launch proof; using measured worker context fallback");
+        const chromium = contexts.filter(context => context.browserName === "chromium");
+        window ||= chromium.some(context => context.headless === false);
+        themes = new Set(chromium.filter(context => context.headless === true).map(context => context.colorScheme));
+      }
+      if (window) {
+        this.result.headed_launches = (this.result.headed_launches ?? 0) + 1;
+        if (test.status === "passed") this.result.failed += 1;
+        this.diagnostic("a browser opened a window; Playwright runs headless only, so the run fails");
+        continue;
       }
       if (test.status !== "passed") continue;
+      if (!themes.size) this.diagnostic("no headless Chromium proof in trace or worker measurement; test not counted");
       if (themes.has("dark")) this.result.chromium_dark_passed += 1;
       if (themes.has("light")) this.result.chromium_light_passed += 1;
     }
@@ -149,7 +159,9 @@ module.exports = class HeadedE2eReporter {
     else process.env.NODE_OPTIONS = this.nodeOptions;
     if (this.moduleRoot === undefined) delete process.env.GWT_HEADED_E2E_MODULE_ROOT;
     else process.env.GWT_HEADED_E2E_MODULE_ROOT = this.moduleRoot;
-    this.result.status = result.status;
+    this.result.status = this.result.headed_launches && result.status === "passed" ? "failed" : result.status;
     fs.writeFileSync(this.reportPath, JSON.stringify(this.result));
+    // Playwright takes this as the verdict of the run, so the command fails too.
+    return this.result.status === result.status ? undefined : { status: this.result.status };
   }
 };

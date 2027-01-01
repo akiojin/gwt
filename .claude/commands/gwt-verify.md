@@ -17,10 +17,11 @@ dedicated execution path.
 ## Usage
 
 ```text
-/gwt:gwt-verify [--mode full|pre-pr] [--headed]
+/gwt:gwt-verify [--mode full|pre-pr]
 ```
 
-If `--mode` is omitted, defaults to `full`.
+If `--mode` is omitted, defaults to `full`. Browser runs are headless only;
+the former `--headed` flag is retired and a request for a window is refused.
 
 ## Steps
 
@@ -43,7 +44,7 @@ If `--mode` is omitted, defaults to `full`.
 ```
 
 ```text
-/gwt:gwt-verify --mode pre-pr --headed
+/gwt:gwt-verify --mode pre-pr
 ```
 
 ## Chain Suggestion
