@@ -1008,7 +1008,7 @@ fn write_issue_cache_refresh_meta_at(
     write_atomic(&issue_cache_refresh_meta_path(cache_root), &bytes).map_err(|err| err.to_string())
 }
 
-fn issue_cache_refresh_is_stale(cache_root: &Path, ttl: Duration) -> bool {
+pub(crate) fn issue_cache_refresh_is_stale(cache_root: &Path, ttl: Duration) -> bool {
     issue_cache_refresh_status(cache_root, ttl, gwt_core::timestamp::UtcTimestamp::now()).stale
 }
 
