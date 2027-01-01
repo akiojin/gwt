@@ -1371,7 +1371,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         socketReceiveDispatcher?.dispose?.();
         socketReceiveDispatcherGeneration += 1;
         const ownGeneration = socketReceiveDispatcherGeneration;
-        schedulerModel.update(model => ({ ...model, standings: null }));
+        schedulerModel.update(model => ({ ...model, standings: null, standingsGap: false }));
         socketReceiveDispatcher = createSocketReceiveDispatcher({
           receive: (event) => {
             if (ownGeneration !== socketReceiveDispatcherGeneration) {
@@ -3917,6 +3917,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         formatTime: formatObservedTime,
         formatResume: formatClockTime,
       });
+      schedulerModel.subscribe(model => model.standingsGap, gap => {
+        if (gap && socketProjectKey) connectSocket(true);
+      });
       schedulerModel.subscribe(model => model.status, status =>
         updateCtaController.handleSchedulerStatus(status));
       windowCatalogModel.subscribe(model => model.catalog, () =>
@@ -5271,7 +5274,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             scheduleSchedulerProjectionRefresh();
             break;
           case "task_standings":
-            if (!applyTaskStandings(event) && socketProjectKey) connectSocket(true);
+            applyTaskStandings(event);
             break;
           case "issue_monitor_launch_failed":
             scheduleSchedulerProjectionRefresh();

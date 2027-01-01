@@ -992,7 +992,7 @@ export function createKnowledgeKanbanSurface({
           maxActive: count(status.max_active_agents ?? 1) };
       }
 
-      const schedulerModel = createUiStateStore({ standings: null, inboxByIssue: {}, inboxObserved: false, statusObserved: false, counts: schedulerCounts(),
+      const schedulerModel = createUiStateStore({ standings: null, standingsGap: false, inboxByIssue: {}, inboxObserved: false, statusObserved: false, counts: schedulerCounts(),
         humanAttention: { count: null, summary: "", byIssue: {} },
         steeringAttention: { count: null, summary: "", byIssue: {} },
         reviewAttention: { count: null, summary: "", byIssue: {} },
@@ -1283,11 +1283,12 @@ export function createKnowledgeKanbanSurface({
       }
 
       function applyTaskStandings(event) {
-        const before = schedulerModel.read().standings;
-        const standings = withStandings(before, event);
-        if (!standings) return false;
-        if (standings !== before) schedulerModel.update(model => ({ ...model, standings }));
-        return true;
+        schedulerModel.update(model => {
+          if (model.standingsGap) return model;
+          const standings = withStandings(model.standings, event);
+          if (!standings) return { ...model, standingsGap: true };
+          return standings === model.standings ? model : { ...model, standings };
+        });
       }
 
       function applySchedulerInbox(items) {
