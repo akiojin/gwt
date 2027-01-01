@@ -124,16 +124,22 @@ fn hidden_characters_refusal(
 ) -> std::io::Result<Option<String>> {
     use crate::cli::pr::{head_check, hidden_characters};
     // Keep the worktree context when there is one. A workspace home can only
-    // stand in for its bare repository when that repository is unambiguous.
+    // stand in for its bare repository when that repository is unambiguous and
+    // the folder has no `.git` of its own, not even a broken one or a dead link.
     let git_root = if gwt_core::repo_hash::resolve_git_dir(repo_path).is_some() {
         repo_path.to_path_buf()
     } else {
-        let common_dir = gwt_core::repo_hash::repository_common_dir(repo_path).ok_or_else(|| {
-            std::io::Error::other(format!(
-                "cannot resolve a unique Git repository for the PR comparison at {}",
-                repo_path.display()
-            ))
-        })?;
+        let has_no_git = std::fs::symlink_metadata(repo_path.join(".git"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        let common_dir = has_no_git
+            .then(|| gwt_core::repo_hash::repository_common_dir(repo_path))
+            .flatten()
+            .ok_or_else(|| {
+                std::io::Error::other(format!(
+                    "cannot resolve a unique Git repository for the PR comparison at {}",
+                    repo_path.display()
+                ))
+            })?;
         gwt_core::paths::normalize_windows_child_process_path(&common_dir)
     };
     let key = format!("{}@{base_branch}@{head}", git_root.display());
@@ -12485,6 +12491,24 @@ exit 0
         for path in [&layout, &checkout] {
             let refusal = read(path, "develop", &hidden).unwrap().unwrap();
             assert!(refusal.contains("review.txt"), "{refusal}");
+        }
+
+        // A folder with a broken `.git` of its own is not the workspace home of
+        // the repository below it.
+        std::fs::write(layout.join(".git"), "not a gitdir file").unwrap();
+        assert!(
+            read(&layout, "develop", &clean).is_err(),
+            "a broken .git must not send the comparison to another repository"
+        );
+        std::fs::remove_file(layout.join(".git")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(temp.path().join("gone"), layout.join(".git")).unwrap();
+            assert!(
+                read(&layout, "develop", &clean).is_err(),
+                "a dangling .git link must not send the comparison to another repository"
+            );
+            std::fs::remove_file(layout.join(".git")).unwrap();
         }
 
         git(
