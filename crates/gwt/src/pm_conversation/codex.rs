@@ -45,6 +45,25 @@ pub(super) fn goes_on(value: &Value) -> bool {
     payload["phase"] == "commentary" || payload["channel"] == "commentary"
 }
 
+/// What Codex says of a turn that an error ended. No answer comes then, and it
+/// stands only in the record that ends the turn.
+pub(super) fn failure(value: &Value) -> Option<PmConversationMessage> {
+    let payload = &value["payload"];
+    if value["type"] != "event_msg" || payload["type"] != "task_complete" {
+        return None;
+    }
+    let why = payload["error"]["message"].as_str()?.trim();
+    let turn = payload["turn_id"].as_str().or(value["timestamp"].as_str());
+    (!why.is_empty()).then(|| PmConversationMessage {
+        id: format!("failed-{}", turn.unwrap_or_default()),
+        role: PmConversationRole::Assistant,
+        text: format!("Error: {why}"),
+        timestamp: value["timestamp"].as_str().map(str::to_owned),
+        source_key: None,
+        author: None,
+    })
+}
+
 pub(super) fn message(value: &Value) -> Result<Option<PmConversationMessage>, &'static str> {
     let payload = &value["payload"];
     if value["type"] != "response_item" || payload["type"] != "message" {

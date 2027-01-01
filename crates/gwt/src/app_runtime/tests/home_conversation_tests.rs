@@ -877,6 +877,25 @@ impl Talk {
         }
     }
 
+    /// Its tool gives the turn up, and no answer comes.
+    fn fails(&mut self, why: &str) {
+        let text = format!("Error: {why}");
+        if self.is_claude() {
+            let id = format!("record-{}", self.written);
+            self.write(
+                serde_json::json!({"type": "assistant", "uuid": id, "sessionId": "talk",
+                "cwd": self.session.worktree_path, "isApiErrorMessage": true,
+                "message": {"role": "assistant", "stop_reason": "stop_sequence",
+                    "content": [{"type": "text", "text": text}]}}),
+            );
+        } else {
+            self.write(serde_json::json!({"type": "event_msg", "payload": {
+                "type": "task_complete", "turn_id": format!("turn-{}", self.written),
+                "last_agent_message": null,
+                "error": {"message": why, "codex_error_info": "other"}}}));
+        }
+    }
+
     /// A round that gwt wakes the PM for.
     fn round(&mut self) {
         use gwt::pm_registry::*;
@@ -1028,7 +1047,11 @@ fn every_chat_shows_the_answers_of_a_pm_and_not_its_work() {
         talk.round();
         talk.works(WORKING, NOTED);
         talk.answers(CHOICES);
-        expected.extend([WARNING, CHOICES]);
+        talk.round();
+        talk.works(WORKING, NOTED);
+        talk.fails("stream disconnected before completion");
+        let lost = "Error: stream disconnected before completion";
+        expected.extend([WARNING, CHOICES, lost]);
         assert_eq!(talk.shown(), expected);
 
         // The choice also waits as a card. Its answer stands in the phone's
@@ -1071,13 +1094,13 @@ fn every_chat_shows_the_answers_of_a_pm_and_not_its_work() {
         let is_answer = |message: &serde_json::Value| message["about"] == "Which one?";
         assert_eq!(messages.iter().filter(|said| is_answer(said)).count(), 1);
         let place = messages.iter().position(is_answer).unwrap();
-        assert_eq!(messages[place - 1]["text"], CHOICES);
+        assert_eq!(messages[place - 1]["text"], lost);
         assert_eq!(messages[place]["text"], "Wait for the fix");
         assert_eq!(messages.last().unwrap()["text"], "I wait for the fix.");
 
         // Whoever looks for what happened still finds the work.
         let all = gwt::pm_conversation::read_for_session(&talk.session).messages;
         let worked = all.iter().filter(|message| message.text == WORKING);
-        assert_eq!(worked.count(), 12);
+        assert_eq!(worked.count(), 13);
     }
 }

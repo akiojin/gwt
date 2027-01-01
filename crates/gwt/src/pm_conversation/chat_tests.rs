@@ -21,6 +21,8 @@ enum Record<'a> {
     Ends(&'a str),
     /// The tool itself says that it failed.
     Failed(&'a str),
+    /// Words without a mark of the tool.
+    Unmarked(&'a str),
     /// The person broke the turn off.
     BrokenOff,
 }
@@ -52,6 +54,7 @@ fn claude(at: usize, record: Record) -> Value {
             failed["isApiErrorMessage"] = json!(true);
             failed
         }
+        Unmarked(text) => said("assistant", text, json!({})),
         BrokenOff => said("user", "[Request interrupted by user]", json!({})),
     }
 }
@@ -66,7 +69,11 @@ fn codex(at: usize, record: Record) -> Value {
         Round => said("user", "input_text", &round(), None),
         Meanwhile(text) => said("assistant", "output_text", text, Some("commentary")),
         Ends(text) => said("assistant", "output_text", text, Some("final_answer")),
-        Failed(text) => said("assistant", "output_text", text, None),
+        // Codex 0.167 to 0.173 write it at the end of the turn, and nowhere else.
+        Failed(text) => json!({"type": "event_msg", "payload": {"type": "task_complete",
+            "turn_id": at.to_string(), "last_agent_message": null,
+            "error": {"message": text.trim_start_matches("Error: "), "codex_error_info": "other"}}}),
+        Unmarked(text) => said("assistant", "output_text", text, None),
         BrokenOff => json!({"type": "event_msg",
             "payload": {"type": "turn_aborted", "reason": "interrupted"}}),
     }
@@ -166,7 +173,7 @@ fn the_chat_shows_answers_and_not_what_the_pm_says_while_it_works() {
             Ends("配布に失敗しました。確認します。"),
         ]);
         chat.write(&[Round, Meanwhile("問いを用意します。"), Ends(CHOICES)]);
-        chat.write(&[Round, Failed("API Error: 500")]);
+        chat.write(&[Round, Unmarked("I look again."), Failed("Error: 500")]);
         assert_eq!(
             chat.pm_says(),
             [
@@ -174,7 +181,8 @@ fn the_chat_shows_answers_and_not_what_the_pm_says_while_it_works() {
                 "確認します",
                 "配布に失敗しました。確認します。",
                 CHOICES,
-                "API Error: 500",
+                "I look again.",
+                "Error: 500",
             ],
             "{:?}",
             chat.session.agent_id
@@ -213,6 +221,31 @@ fn a_turn_without_a_last_answer_shows_nothing_of_it() {
         chat.write(&[Round, Meanwhile("配布を見ます。"), Ends(WARNING)]);
         chat.write(&[Round, SILENT]);
         assert_eq!(chat.pm_says(), [WARNING]);
+    });
+}
+
+#[test]
+fn a_turn_that_failed_without_an_answer_is_no_quiet_round() {
+    const LOST: &str = "Error: stream disconnected before completion";
+    const WARNING: &str = "The release failed.";
+    with_each_tool(|chat| {
+        let quiet = [Round, Meanwhile("I look at the release."), SILENT];
+        chat.write(&quiet);
+        assert!(chat.pm_says().is_empty());
+        chat.write(&[Round, Meanwhile("I look at the release."), Failed(LOST)]);
+        assert_eq!(chat.pm_says(), [LOST], "{:?}", chat.session.agent_id);
+        chat.write(&quiet);
+        assert_eq!(chat.pm_says(), [LOST]);
+        // It fails before it says a word, and once more in the same way.
+        chat.write(&[Person("Is it out?"), Failed(LOST)]);
+        // Who looks whether an agent still owes an answer finds that it does.
+        if chat.session.agent_id == AgentId::Codex {
+            let all = chat.reader.read_for_session(&chat.session).messages;
+            assert_eq!(all.last().unwrap().text, "Is it out?");
+        }
+        chat.write(&[Round, Meanwhile("Once more."), Ends(WARNING)]);
+        chat.write(&quiet);
+        assert_eq!(chat.pm_says(), [LOST, LOST, WARNING]);
     });
 }
 

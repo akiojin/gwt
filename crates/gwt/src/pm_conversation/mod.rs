@@ -363,6 +363,9 @@ struct Heard {
     /// tool's own record tells them apart, never the words themselves
     /// (pm-conversation-home FR-073).
     meanwhile: HashSet<usize>,
+    /// Where the failures are that Codex tells of apart from its messages. The
+    /// chat shows them. To every other reader the turn still has no answer.
+    failures: HashSet<usize>,
 }
 
 /// Shown with a conversation that has a record gwt could not read, so that
@@ -383,7 +386,10 @@ impl CachedConversation {
         let messages: Vec<_> = all
             .iter()
             .enumerate()
-            .filter(|(at, _)| !chat || !self.heard.meanwhile.contains(at))
+            .filter(|(at, _)| {
+                let heard = &self.heard;
+                !(if chat { &heard.meanwhile } else { &heard.failures }).contains(at)
+            })
             .map(|(_, message)| message)
             .collect();
         let copied = |part: &[&PmConversationMessage]| part.iter().copied().cloned().collect();
@@ -906,7 +912,12 @@ fn scan_records(
                 (recorded::message(&value, &key.id)?, false)
             }
         };
-        let Some(mut message) = message else {
+        let failure = match key.agent {
+            AgentId::Codex => codex::failure(&value),
+            _ => None,
+        };
+        let failed = failure.is_some();
+        let Some(mut message) = message.or(failure) else {
             continue;
         };
         if message.role == PmConversationRole::User && internal_prompt(&message.text) {
@@ -927,6 +938,9 @@ fn scan_records(
             heard.meanwhile.insert(index);
         } else {
             heard.meanwhile.remove(&index);
+        }
+        if failed {
+            heard.failures.insert(index);
         }
         if index < snapshot.messages.len() {
             snapshot.messages[index] = message;
