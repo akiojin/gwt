@@ -782,6 +782,102 @@ fn a_pr_recorded_by_a_finished_host_keeps_the_work_running_here() {
     assert_eq!(store.item("work-shared").completed_at, Some(at(4)));
 }
 
+/// Issue #9838 (AC-1, AC-2) where a history is cut. A running Work takes in
+/// the PR record of a finished host that is newer than its cut: it gets the PR
+/// and stays running, and keeps the PR after the record itself is cut. A record
+/// the cut already covers closes nothing either. The incremental engine leaves
+/// such a record out whole, as it does any late event (Issue #4508), so its PR
+/// is not named; the complete engine reads the containers of its sources again.
+/// Which of the two a cut Work should do is not decided here.
+#[test]
+fn a_cut_work_keeps_running_and_keeps_the_pr_of_the_record_it_took_in() {
+    let total = MAX_INLINE_WORK_EVENTS as i64 + 5;
+    let pr_record = |id: &str, second: i64, number: u64| {
+        let mut pr = event(id, WorkEventKind::Pr, SHARED, second);
+        pr.status_category = Some(WorkspaceStatusCategory::Done);
+        pr.execution_container = Some(WorkspaceExecutionContainerRef {
+            branch: Some("work/shared".into()),
+            worktree_path: None,
+            pr_number: Some(number),
+            pr_url: Some(format!("https://example.test/pull/{number}")),
+            pr_state: Some("OPEN".into()),
+        });
+        pr
+    };
+    let beat = |second: i64| {
+        let id = format!("beat-{second}");
+        let mut beat = event(&id, WorkEventKind::Update, SHARED, second);
+        beat.status_category = Some(WorkspaceStatusCategory::Active);
+        beat
+    };
+    let pr_of = |work: &WorkItem, number: u64| {
+        work.execution_containers
+            .iter()
+            .find(|container| container.pr_number == Some(number))
+            .and_then(|container| container.pr_state.clone())
+    };
+    let runs = |work: &WorkItem, when: &str| {
+        assert_eq!(
+            work.status_category,
+            WorkspaceStatusCategory::Active,
+            "{when}"
+        );
+        assert_eq!(work.completed_at, None, "{when}");
+        assert!(!work.is_terminal(), "{when}");
+    };
+    for engine in ["incremental", "complete"] {
+        let mut store = Store::new();
+        store.close(&event("other", WorkEventKind::Done, "work-other", 1));
+        let take_in = |store: &Store| match engine {
+            "incremental" => drop(store.pass()),
+            _ => store.pass_of(engine),
+        };
+        let mut mine = vec![event("start", WorkEventKind::Start, SHARED, 1)];
+        mine.extend((2..=total).map(beat));
+        store.worktree("mine", "work/shared", &mine.iter().collect::<Vec<_>>());
+        take_in(&store);
+        let cut = store.item(SHARED);
+        let through = cut.events_compacted_through().expect("the history is cut");
+        runs(&cut, &format!("{engine}: before any PR record"));
+
+        // Older than the cut: the rule of before leaves it out.
+        let covered = pr_record("pr-covered", 3, 8851);
+        assert!(covered.updated_at <= through);
+        store.origin("work/shared", &[&covered]);
+        take_in(&store);
+        let work = store.item(SHARED);
+        runs(&work, &format!("{engine}: a record the cut covers"));
+        if engine == "incremental" {
+            assert_eq!(work, cut, "the rule of before leaves the record out");
+        }
+
+        // Newer than the cut: taken in.
+        let taken = pr_record("pr-taken", total + 100, 8852);
+        assert!(taken.updated_at > through);
+        store.origin("work/shared", &[&covered, &taken]);
+        take_in(&store);
+        let work = store.item(SHARED);
+        runs(&work, &format!("{engine}: a record newer than the cut"));
+        assert_eq!(pr_of(&work, 8852).as_deref(), Some("OPEN"), "{engine}");
+        assert_eq!(
+            work.events.iter().find(|event| event.id == "pr-taken"),
+            Some(&taken),
+            "{engine}: the record stays as it was written"
+        );
+
+        // The Work goes on until the record itself is cut.
+        mine.extend((total + 200..total + 200 + total).map(beat));
+        store.worktree("mine", "work/shared", &mine.iter().collect::<Vec<_>>());
+        for pass in 0..2 {
+            take_in(&store);
+            let work = store.item(SHARED);
+            runs(&work, &format!("{engine}: after the record is cut, {pass}"));
+            assert!(work.events.iter().all(|event| event.id != "pr-taken"));
+            assert_eq!(pr_of(&work, 8852).as_deref(), Some("OPEN"), "{engine}");
+        }
+    }
+}
+
 /// Issue #9838: Works that the rules of before closed by a PR record stand as
 /// what happened here says, and so does a cut one whose own close is known.
 #[test]
