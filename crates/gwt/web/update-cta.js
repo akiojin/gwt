@@ -210,6 +210,8 @@ export function createUpdateCtaController({
   // The restart that was confirmed on this page, until the new gwt answers. It
   // outlives its dialog, which can be closed.
   let restarting = null;
+  // The version that answered last.
+  let lastRunning = null;
   let modalReturnFocus = null;
   const checkHost = document.getElementById("update-check");
   const detail = document.getElementById("update-check-detail");
@@ -992,9 +994,14 @@ export function createUpdateCtaController({
   // gwt's own settings say whether it failed, waits for Windows or is still
   // staged, and gwt offers the update again where it can be tried again.
   function gwtAnswered(running) {
-    if (!running || !restarting?.lost) return;
-    restarting.lost = false;
-    if (running === restarting.version) restarting = null;
+    if (!running) return;
+    const before = lastRunning;
+    lastRunning = running;
+    // A phone, another page or gwt itself can have begun the restart.
+    const updated = before !== null && before !== running && running === (pendingVersion || latestVersion);
+    if (!updated && !restarting?.lost) return;
+    if (restarting) restarting.lost = false;
+    if (updated || running === restarting.version) restarting = null;
     // The old gwt also answers when only the connection was short of a moment.
     else if (restarting.answered) return;
     else restarting.answered = true;
