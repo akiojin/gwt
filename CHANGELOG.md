@@ -1,6 +1,590 @@
 # Changelog
 
 All notable changes to this project will be documented in this file.
+## [9.188.0] - 2027-01-01
+
+### Bug Fixes
+
+- **ci:** 正式版の準備で、候補版を確かめ直す段にも鍵を渡す
+- **logs:** 長い 1 行を切るのは NUL で区切った一覧だけにする
+- **work-history:** 同じ名前で別の出来事が増えたら、前の突き合わせを使わない
+- **gui:** 始める、止めるの保存が間に合わない時に、内部の言葉でなく、もう一度試すことを伝える
+- **worktrees:** Windows でも、作業フォルダーが別の物に替わったら見張り直す
+- **mobile:** Keep the newest list of phone keys on the disk
+- Keep the corner cards behind an open dialog
+- **gui:** プロジェクトを開いている間のページを、開いていないと出さない
+- **gui:** ほかのページで開けなかった物の理由を、待っているページに出さない
+- **hooks:** 「しないで」と並べた文を頼みと読まず、読むだけの担当が終われるようにする
+- **hooks:** 「しないで」の文が、同じ文の後ろの頼みまで消さないようにする
+- Say why no tool can start the work when nothing can
+- Keep another work's words out of "Now", and say nothing when a stopping terminal is not resized
+- **pm:** 監査役の Codex から、読む、つなぐ、始める道具を全部外す
+- **pm:** 監査役がふだんのアカウントの置き場を見て、始まらない訳を言う
+- **gui:** 案内から開いた仕様の画面は、スマホの幅でも一覧から始める
+- **gui:** 仕様から戻った後の「戻る」でも Tasks の中で開き、長い題名を左にそろえる
+- **gui:** つながっていない間に開いた課題の仕様の決まりを、つながった後に読む
+- **usage:** 通貨の桁を、見る道具によらず同じにする
+- **usage:** 同じアカウントに重ねて聞かず、proxy の設定を Codex に渡す
+- **launch:** 高速の設定のファイルを、読む途中で空にしない
+- **launch:** 中身が同じ設定のファイルは、書き直さない
+- **themes:** 同じ番に gwt の知らせが加わっても、頼みをテーマに残す
+- **themes:** 見つからない発言をいつまでも探さず、テーマは頼んだ発言の横に出す
+- A number that answers a choice is no text that waits to be sent
+- Read every refusal of Claude Code that names its limit
+- Keep a question that the one before happens to end with
+- Keep what gwt knows and was told while an account is at its limit
+- Keep words to the PM also before the agent of its next session is known
+- The last question is not given twice after gwt opens a conversation again
+- Keep a question typed in the turn of a wake, and drop one that was cut off
+- Tell a question that waits behind a turn without the hook of a prompt
+- **pm:** A wake that the PM never read does not keep the later ones back
+- **accounts:** Grok Build のサインイン切れを見分けて、切り替え先から外す
+- **launch:** Keep the folders gwt trusts to its own place
+- **launch:** Keep the settings of Claude Code whole while others read them
+- **accounts:** Say it of one model, not these models
+- **accounts:** Start with the plans until the person orders the accounts
+- **accounts:** Keep one order before the person orders the accounts
+- **hook:** Drop what is kept of a turn of Antigravity CLI with its Session
+- **launch:** Keep the folders gwt trusts to its own place
+- **team:** 別の人の PM との相談の見せ方を 1 か所で決める
+- **team:** 共有を切っている間に押した「Ask」は、戻した後に送る
+- **team:** 押した後に送れなかった事を、「Team」の記録に残す
+- **sharing:** 2 台で同時に押してもつながり、決めた置き場は変えない
+- **sharing:** 2 台の GitHub のアカウントを見比べる一言を、画面に足す
+- **sharing:** 頼みごとの文を、どのフォルダーから送っても同じ形にする
+- **team:** PM の監査の資料でも、認める前の相談の文を出さない
+- **gui:** 始まったばかりのプロジェクトの監督を、応答しないと出さない
+- **gui:** 移った後に、前のプロジェクトの更新の秒読みを残さず、gwt が新しくなったら読み込み直す
+- **gui:** 開いていないプロジェクトの画面からは、行き先をそのまま読み込む
+- **gui:** 切り替えのたびに「Opening this project…」をちらつかせない
+- **pm:** PMの会話に同じ文を何度も入れず、縮んだ後も決まった事を渡す
+- **pm:** 短くした見回りの文に、状況とPRを読む事と担当を動かす事を足す
+- **pm:** 会話の始めに渡す文を1万字に収め、一番新しい言葉が切れないようにする
+- **pm:** 会話の始めの文を、どの始まりでも1万字に収め、Codex にも全部渡す
+- **gui:** Show the new number at once after another tab
+- Name whether an answer began to reach the agent
+- Show several answers in the order of their questions
+- Answer a question only when it is the one the person saw
+- **pm:** 監査の鍵を、閉じる前に外す
+- **gui:** ルールを外す操作の名前を画面の約束に合わせる
+- **pm:** ルールを変えるカードに、gwt が止めなくなる操作を出す
+- **scheduler:** 前の版が頼んだ保存より、人の停止を優先する
+- **gwt:** 質問の画面で断った文の後ろの人のキーを捨てず、知らせを書いている間に送った文を待たせる
+- **gwt:** 待っている文の入れ物の型を合わせる
+- **gwt:** 待たせた文は、書く直前に画面と時刻を見直す
+- **scheduler:** 始まったばかりの課題を、定期の片付けが閉じないようにする
+- **scheduler:** 守るのを、プロセスがまだ1度も立っていない起動だけにする
+- **scheduler:** プロセスが立った後に終わった物は、今までどおり片付ける
+- **scheduler:** The second save of a transaction waits for the first one's copy
+- **scheduler:** サインインが戻った直後にもう一度切れた担当も続くようにする
+- **specs:** 失う物と読めない物を、黙って通さずに知らせる
+- **gui:** 明るい画面で、テーマの切り替えの選んだ字を読めるようにする
+- **gui:** 続けた2度目の押しを、次の質問やルールに届かせない
+- **gui:** スマホの幅で、選ぶ並びのボタンの高さを元に戻す
+- **gui:** スマホのページが、動きを減らす設定でもゆっくり明るさを変えるようにする
+- **agents:** アカウントの順番の理由を、前の版でも読める形で残す
+- **monitor:** 始めたばかりのツールと止まっている PM が、くじを動かさないようにする
+- **monitor:** くじの説明を、ふつうの言葉にする
+- **monitor:** 前から使っていた API キーを、更新だけで新しい作業に使わない
+- **gui:** 前からの API キーの説明を、課題の作業の話だと分かる文にする
+- **scheduler:** 古い記録の短い名前でほかの課題の物になっている窓の報告を受け取らない
+- **specs:** 仕様が JSON に移った時の名指しと番号を、前と同じ物として比べる
+- **specs:** 番号が2つある決まりを、文で見分けて直せるようにする
+- **specs:** まだ Git に入れていない仕様も比べ、--base に比べる先が無ければ止める
+- **specs:** 仕様を合わせる時、廃止と取り込み済みの番号と紐づけを落とさない
+- **gui:** 明るい配色の切り替えの字を、読める濃さにする
+- **gui:** 通知の2度押しで次の通知を消さず、続けて押しても行が止まるまでの時間を延ばさない
+- **gui:** 押した事の結果を、並びが待っている間も、その場で出す
+- **specs:** 同じ見出しが2つある仕様は、合わせずに断る
+- **specs:** 1つの仕様を断っても、残りを合わせた結果を知らせる
+- **terminal:** Gwt が押す Enter を、打った文が入力欄にある時だけにする
+- **terminal:** 合わせた時に残った印を消す
+- **terminal:** 選択を形によらず見分け、ふつうの文と、断った文の後の送りを止めない
+- **terminal:** 断った文は、gwt の文だけが入力欄にある時に限って消す
+- **terminal:** 人の書きかけがある時は、消さず、送らず、待つ
+- **terminal:** 矢印で呼び出した前の文にも、gwt の文を続けない
+- **terminal:** 入力欄の中の改行と、選択画面を動かす矢印を取り違えない
+- **terminal:** スマホからの矢印も、選択画面の中では文の呼び出しと数えない
+- **mobile:** Keep the computer's screens to their own frame and project
+- **terminal:** 画面を読む側が、文を書く側の鍵を待たないようにする
+- **autonomous:** 置き換えた文が変わらないようにし、名前は新しいファイルだけ見る
+- **pm:** 承認したルールを、承認した文のまま監査に見せる
+- **brand:** Give macOS outlines in place of strokes
+- **brand:** Leave no empty path in the outlines
+- **accounts:** 上限の間に聞いた事を、gwt が打ち直す文で忘れないようにする
+- **accounts:** 質問に場所を譲った見回りをもう一度送り、Enter だけでは見回りを質問と数えない
+- **gui:** 送っている間のボタンの字と、狭い幅の「終わっていない訳」を読めるようにする
+- **gui:** 塗ったボタンの色を、どの画面でも一度に替える
+- **gui:** 取り込みを待つ時間と直す回数の変更が gwt に届くようにする
+- **terminal:** 送ってすぐ止めた文を、gwt の次の知らせと一緒に送らない
+- **terminal:** 戻った文が後から出た時も Enter を押さず、ツールの提案では待たない
+- **boost:** 余りを多めに見せず、読めない記録を消さない
+- **tools:** Keep a working copy until another one runs, and leave Qwen Code out
+- **tools:** Do not offer an earlier Grok Build
+- **tools:** Run the Windows install scripts, and follow Codex to OpenAI's server
+- **tools:** Keep every copy that was there when an official install fails
+- **tools:** Let installers find PowerShell's own commands
+- **tools:** Know where Antigravity CLI is on Windows
+- **tools:** Know where Muse Code is on Windows
+- **tools:** Never install over a script of the person's own
+- **launch:** Say why work of a retired tool cannot go on
+- **scheduler:** Start nothing by itself on a tool gwt no longer works with
+- **scheduler:** Say what to choose again, and name no retired tool at a start by hand
+- **gui:** 版の固定と公式の入れ方の操作を、スマートフォンの画面の表に入れる
+- **terminal:** 上限の選択画面へ送った文を、断らずに次のアカウントへ渡す
+- **startup:** 更新が終わって版を読むだけの間は、担当の開始を断らない
+- **boost:** 契約のほかで仕事をする形と、入れ替わったサインインを通さない
+- **accounts:** Claude Code が答えない時も、やり直したサインインで課題を戻す
+- **accounts:** 前のサインインの答えで、キーの確認を飛ばさない
+- **accounts:** サインインのファイルが書き替わった直後も、次の契約へ移る
+- **accounts:** 続けて聞いた2つと、質問の隣の見回りを、上限で忘れないようにする
+- **accounts:** 答えている途中の質問も、上限で忘れないようにする
+- **gui:** 似た仕事の「Open」がつぶれず、名前が短い1文で読めるようにする
+- **gui:** ページを開いた時、前から待っている担当の知らせを1枚にまとめる
+- **gui:** 長い名前を短くする時に、絵文字を途中で切らない
+- **gui:** 通知の画面を開いたら、まとめた札を閉じる
+- **mobile:** The screen that is chosen first opens, not Tasks
+- **mobile:** The agent history says nothing of other projects
+- **pm:** 見回りが届かない記録は、書きかけがわけになる時と、そうでなくなる時だけ書き直す
+- **pm:** 送った後の文を、送っていない文として見出しに出さない
+- **mobile:** Only what the phone shows of the project's settings may be asked
+- **terminal:** 打った文を Backspace で全部消した後は、送っていない文があると数えない
+- **terminal:** 画面で「書きかけが消えた」と分かった時に、見回りを決める側へも知らせる
+- **terminal:** 空の入力欄で多めに押した Backspace も、書きかけと数えない
+- Count a person's signs as words below a status line too
+- Go on after a person deleted what gwt had typed
+- **boost:** カードで見せた物だけを始め、使用量が読めるまで「はい」を待つ
+- **tools:** 失敗した自動の更新を毎回やり直さず、訳を画面に残す
+- **tools:** 人がする事の無い更新の失敗は、残さず、出さない
+- **scheduler:** 続けるために戻しただけの課題では、合格済みのレビューをやり直さない
+- **scheduler:** PM が戻した課題は、いつもレビューし直す
+- **scheduler:** 差し戻しや失敗の後は、サインインが戻っただけでもレビューし直す
+- **gui:** 一覧の説明の字の大きさを戻し、cache を戻すだけにできる検査を1つに絞る
+- **team:** 直接の相談を止めた後も、終わり方が2人の間でずれないようにする
+- **team:** 直接の相談の細かい所を、自動の見直しに合わせて直す
+- **team:** 直接の相談の紹介の受け取りと送り方を、もう少し厳しくそろえる
+- **autonomous:** 答えの項目の名前に隠れた文字も、印に替えて AI に渡す
+- **autonomous:** 印に替えた項目の名前の付け方を、見直しに合わせる
+- **scheduler:** サインインが切れた後に同じ担当が続く時も、担当の印を残す
+- **accounts:** 選んだ移り先を、先に上限が来ても忘れない
+- **pm:** Wake the project's PM for a change that passed its review
+- **gui:** A busy page no longer cuts the end off a conversion
+- **gui:** 変換の後のキーで、変換した文を2回送らない
+- **gui:** キーの処理の終わりを、キーの出来事そのもので見分ける
+- **gui:** Xterm が後から送る分を、送り終えた所までで止める
+- **gui:** アカウントを足す時、サインインの端末へすぐ打てるようにする
+- Keep a question that a limit cut off before Enter
+- **accounts:** Keep every question of a replay that got nowhere
+- **terminal:** Send a wake that was left in the input line
+- **terminal:** Send only a wake whose very end is all that shows
+- **mobile:** Keep converted input working when a field is emptied mid-conversion
+- **mobile:** End a conversion only in the field that changes
+- **gui:** 変換の最後の字と同じ字を続けて打っても、1字ずつ送る
+- **gui:** 変換のすぐ後の Space と大文字を、2回送らない
+- **pm:** Try an account again whose limit has no known end
+- **pm:** Keep the moment before a limit's time quiet
+- Name one-off work after what the person asked for
+- Leave the closing dot out of the name
+- **gui:** Keep the name of one-off work fit to be shown
+- **skills:** Do not lengthen what every agent reads first
+- **pm:** Let Codex know the Project Manager's own folder before it starts
+- **pm:** Ask the person only what still needs an answer
+- **gui:** 止めたタスクと何日も前の失敗を、今のエラーと数えない
+- **gui:** 今の PM のエラーを、前の PM の記録として飛ばさない
+- **runtime:** Gwt が入れ替わる間に終わったターンを、次の gwt に伝える
+- **runtime:** Windows には席ホストが無いので、記録を移す関数を使わないと書く
+- **agent:** Start Claude Code in the PM folder and changed layouts without asking again
+- **agent:** Look only at the tools that ask about a folder
+- **agent:** 前の版が残した「まだ受けていない」印で、PM の部屋を聞き直さない
+- **agent:** 残った錠で開始が止まらず、書いている間の変更を消さないようにする
+- **gui:** 閉じる直前の1秒に来た知らせと既読を、残す
+- **gui:** 書けなかった知らせを、gwt が終わる時にもう一度書く
+- **mobile:** The phone comes back quietly, and shows what is at work
+- **mobile:** 答えの時刻を会話のほかの行と同じ形で送り、離れた端末の試験を許可した端末で行う
+- **mobile:** 指のスクロールをPCのホイールと同じ扱いにし、戻った直後の入力と終わったPMの書きかけを失わない
+- **mobile:** 確かめている間の入力を持ち、終わったプログラムへの文を欄に残し、指を離した後はページを送らない
+- **mobile:** 確かめている間に終わったプログラムや離れた画面への文も失わず、答えの遅いブラウザーを答えと取り違えない
+- **mobile:** 確かめの初めの値を待ち、戻す文を書いた順に並べる
+- **gui:** 端末を開いた直後に打った字を、捨てずに送る
+- **gui:** 開いてから2秒より前の字は、端末へ送らない
+- **gui:** 押したまま移ってきたキーのくり返しは、打った字に数えない
+- **gui:** 開いた直後の字は、全部送るか全部捨てるかにする
+- **gui:** 開いた直後の字を、終わった担当の会話には1つの文で渡す
+- **pm:** Wake the project's PM for what gwt asks it to decide
+- **pm:** Tell the PM of a request once, whatever id its error text carries
+- **pm:** 出入りする頼みを 4 時間ごとに新しいと数えず、次のコミットの頼みは新しいと数える
+- **gui:** 信頼の問いの言葉と余白を整える
+- **project:** 答えをリポジトリごとに分け、「今はしない」が前の答えを必ず消すようにする
+- **project:** 信頼の答えを、答えたリポジトリそのものに結び付ける
+- **project:** 遅れて届いた答えの扱いを、場所ごとに分ける
+- **gui:** どの画面も、動いている物、返事を待つ物、3 日以内に終わった物だけを自分から見せる
+- **gui:** 開き直しても今日の失敗を古い物にせず、待っている問いはしまわない
+- **gui:** Tasks の一覧でも、前に終わった課題をボタンの後ろにしまう
+- **gui:** 「Active」で検索しても、しまった課題が見つかる
+- **mobile:** 画面を閉じても送り途中の知らせを失わず、届かなかった文のファイルを残さない
+- **terminal:** Keep a draft that outlives Ctrl+C out of the next message
+- **terminal:** 入力欄の見えないツールでは、消すキーを押した時に書きかけを消えたと数える
+- **terminal:** Ctrl+C の後に戻った書きかけを、ツールの提案と取り違えない
+- **pty:** 入力欄が一度空に見えた後に戻る言葉も書きかけとして数える
+- **pty:** 空の入力欄での Ctrl+U で PM を待たせない
+- **pty:** 何も描かれないキーの後の Ctrl+U でも PM を待たせない
+- **pm:** 上限と分かっているアカウントで PM を始めない
+- **pm:** 開き直した時も、上限のアカウントで PM を戻さない
+- **pm:** 別の道で始まった PM に、上限の待ちを残さない
+- **pm:** 断られた後は、その前に読んだ使用量を信じない
+- **gui:** しまった物の数と画面のずれを直す
+- **gui:** 会話の記録が読めない時は、前に休んだ時のまま扱う
+- **pm:** ツールに残っていない会話で、PM を始め直し続けない
+- **pm:** 長く動いた PM の後は、連続クラッシュを引き継がない
+- **pm:** 何も変わらない間は、全体の PM がオフでも見回りの間を空ける
+- **pm:** 変わらない間の見回りを 1 ターンで終える
+- **pm:** 貼り付けの包みの中でも、間を空けた見回りを1ターンで終える
+- **pm:** 文が届かないツールと、人の言葉が続く知らせで、見回りの印を正しく扱う
+- **search:** 組み立て中の検索でも、置き場を1度だけ開く
+- **core:** 端末が足りない時の知らせは、アカウントではなく端末のことを言う
+- **gui:** A message to the PM is never typed twice and never lost
+- **monitor:** 始められないタスクを解き、ほかのタスクを待たせないようにする
+- **monitor:** 止まっている課題も順に読み、再開の時刻の前に読んでおく
+- **gui:** Send over plain http, and let go of an old phone view
+- **gui:** Links, tables and only live terminals on the phone
+- **gui:** A long used project no longer freezes the phone
+- **gui:** The phone waits for the PM's own terminal and for nothing that ended
+- **terminal:** 上下に線のある Codex でも、短い文に Enter を押す
+- **terminal:** Codex の質問に書き添える欄では Enter を押さず、別の印の入力欄も見分ける
+- **gui:** A long message to the PM shows as it was written, and is marked as read
+- **terminal:** 入力欄に残った文の後ろに打たず、スマホから消して送れるようにする
+- **terminal:** 残った文の見分けを、見直しの指摘に合わせて固める
+- **terminal:** 前の発言の行を入力欄と読み違えない
+- **scheduler:** 移したプロジェクトや片付け中の窓の記録が残っていても、タスクが始まるようにする
+- **scheduler:** 上限のアカウントから替わる起動を、その担当自身の実行で断らない
+- **capacity:** Linux でスレッドを別の GWT と数えず、担当をすぐ始める
+- **terminal:** 描き途中の画面を読んでも gwt が終わらないようにする
+- **mobile:** 取り消せない答えの確かめを、自分の言葉の答えと見落とした操作にも広げる
+- **mobile:** 接続が切れたら確かめの窓も閉じ、画面の試験で正しい質問を押す
+- **update:** 知らせた後で自動更新をオンにしても、その版を取得する
+- **deps:** Ammonia を 4.2.9 に上げる（RUSTSEC-2026-0756）
+- **deps:** Ammonia を 4.2.9 に上げる
+- **update:** 手の空いた担当に、更新をいつまでも待たせない
+- **update:** 更新が済んだ後、ほかのページに「Restart now」を残さない
+
+### Documentation
+
+- **skill:** プラグイン無しで、担当が画面を開いて操作し確かめる道を書く
+- **models:** Say that the order of the model table counts
+- **specs:** テーマのボタンの名前を今の言葉「Show it」に合わせる
+- **usage:** Claude のアカウントを、gwt が中継する案の到達点から外す
+- **core:** Claude のアカウントに中継と要求ごとの選択を使わない事を、実行環境の仕様にも書く
+- **specs:** What is kept over a limit and a move
+- **spec:** 短い見回りの文に書く事のうち、PMを待つ課題の扱いを正しく書く
+- Say that only a person answers an agent's question
+- **scheduler:** 無くなった決まりの一言を消す
+- **scheduler:** A save counts once the record itself is saved
+- **spec:** 作業を始めるツールをくじで選ぶ形に変える
+- **gui:** ツールの選び方の説明を、くじに合わせる
+- **specs:** くじの参照先を変えた仕様の改訂を上げる
+- **specs:** 知らせが出るツールを替えた画面の仕様の版を上げる
+- **specs:** Scheduler の仕様の合わせ残しを直す
+- **specs:** 同じ見出しが2つある仕様を断る事を、仕様に足す
+- **specs:** メニューバーのエラーの丸が、右の余白へ出る幅を決める
+- **specs:** Tools-and-accounts の版を、先に入った変更の次にする
+- **web:** Name the retirement specs without their path
+- **specs:** Date the Qwen Code decision in Japan time
+- **specs:** Leave a version of the account pool for #9742
+- **specs:** アカウントの置き場の仕様の版を、develop の次の番号にそろえる
+- **usage:** 仕様の版を develop に合わせる（v22）
+- How to connect a phone, step by step
+- End every line of a phone, and where its list opens
+- **specs:** Give the title of one-off work its own numbers
+- **spec:** 開発版に合わせ、信頼の引き継ぎを v14 の行に分ける
+- **spec:** 開いた直後の字を、終わった担当の会話へ渡す形も書く
+- **gui:** 信頼の答えは人だけがする値だと書く
+- **specs:** Say when a draft is gone after Ctrl+C
+- **gui:** 流さない訳を、試験が落ちた所のとおりに書く
+- **gui:** 停止済み単独作業の左欄表示を定める
+
+### Features
+
+- **agents:** モデルの段を4つの機関の順位と席数で決め、GLM-5.4 を Level 1 に足す
+- **models:** Give Gemini Helium the seat of Gemini 4 Hydrogen
+- **pm:** PM の働きを、記録から数える評価を足す
+- **pm:** PM と別のツールが、1日1回と正式リリースの前に、PM の記録を読んで指摘する
+- **gui:** PM の評価と監査の結果を、設定の PM の所で見られるようにする
+- **gui:** テーマ、タスク、仕様を画面で見分けられるようにする
+- **gui:** タスクの詳細に、担当する仕様の決まりを出す
+- **usage:** Codex の残りを、手元の記録が古い時は Codex 自身に聞く
+- **accounts:** 登録したほかの会社のキーも、初めから自動で使う
+- **scheduler:** Claude と Codex が全部上限の間だけ、GLM と Grok に Level 2 を任せる
+- **accounts:** Let the switch and the order alone decide about other keys
+- **scheduler:** Treat GLM and Grok like every other tool
+- **accounts:** Treat the makers' API keys like every other account
+- **accounts:** Sign in to Google for Antigravity CLI from the accounts
+- **scheduler:** Grok Build が枠を使い切った時も、次のツールへ移る
+- **scheduler:** Give Antigravity CLI work like every other tool
+- **team:** 別の人の PM と、相手ごとに 1 回認めてから話せるようにする
+- **decisions:** おすすめの無い札でも、答えると何が起きるかを選択肢の前に出す
+- **sharing:** 自分のパソコンの PM どうしが聞き合えるようにする
+- **sharing:** 更新が要るパソコンを「My computers」と PM に示す
+- **team:** 作業の重なりを PM が見つけ、初めての相手には文を見せてから送る
+- **sharing:** 自分のパソコンを 1 回の操作でつなげるようにする
+- **sharing:** 頼みごとの文を、PM どうしの会話と同じ決まりで送る
+- **gui:** プロジェクトを替える時に、左の案内を残して中身だけを入れ替える
+- **gui:** ホームとプロジェクトの間も、読み込み直さずに移る
+- **gui:** Show a changed state with short, light motion
+- Count an agent's question as waiting, and answer it in its conversation
+- **pm:** AIに任せる範囲をルールで決められるようにする
+- **gui:** 新しい記録で始めた後も、前のルールが効いていない事を見せる
+- **specs:** JSON の仕様を、画面、担当の命令、検査、検索で読めるようにする
+- **specs:** Markdown の仕様を JSON に移す命令を足し、3つの読み方のずれを直す
+- **gui:** Move the chosen mark and answered rows on every screen
+- **gui:** ツールごとの結果と、くじの当たりやすさを出す
+- **scheduler:** 新しい作業のツールをくじで選び、結果で当たりやすさを変える
+- **specs:** 仕様を決まりごとに読み書きし、合わせる命令を足す
+- **gui:** 並びの中を押している間は順を替えず、滑っている行にも押した事が届く
+- **autonomous:** 見えない文字を隠した変更は、利用者が認めるまで取り込まない
+- **mobile:** Show the computer's own Tasks screen on a phone
+- **pm:** PM が自分で作った決まりと、頼まれていない変更を見つける
+- **brand:** Draw every icon from one flat picture of a branch
+- **brand:** Keep the clear and tinted icon bright, and the margin at every size
+- **boost:** ブーストの計算と記録、終わりの決まりを足す
+- **gui:** Custom Agents と Agent Backends を Tools and accounts へ移す
+- **tools:** Choose the automatic update for each tool
+- **tools:** Go back to an earlier version of a tool and stay on it
+- **tools:** Install each tool only its maker's own way
+- **tools:** Work with the eight all-in-one tools only
+- **tools:** Stop working with Qwen Code
+- **tools:** Stop working with ZCode
+- **agent:** 人が見ていない担当は、ツールが自分で書きためた覚え書きなしで始める
+- **boost:** ブーストに使ってよいアカウントを決める
+- **accounts:** Claude のアカウントを消す画面で、Anthropic の側の終わらせ方を案内する
+- **mobile:** Read specs, branches and the agent history on a phone
+- **pm:** 見回りが届かないわけが端末の書きかけの時、PM の見出しで知らせる
+- **mobile:** Send photos and files from a phone to an agent
+- **mobile:** The project's settings and rules on the phone
+- **boost:** ブーストを聞くカードと、本人の答えで始める部分を足す
+- **boost:** 終わりと、本人の答えを、開いている間に見る
+- **team:** 2人のPMがパソコンからパソコンへ直接相談できるようにする
+- **project:** 初めてのプロジェクトを開く時に、ファイルを信頼するかを1回だけ聞く
+- **mobile:** Gwt takes a phone's files for the PM (work in progress)
+- **mobile:** スマートフォンの写真とファイルを PM への文に付けて送れるようにする
+- **gui:** Claude Code の「確認なしで動かす」注意を、gwt の画面でアカウントごとに1回だけ聞く
+- **gui:** 閉じたプロジェクトを、記録を消さずに一覧から外せるようにする
+- **core:** プロジェクトの場所を ~/ の書き方でも覚え、置き場が移った時に追う
+- **mobile:** 送った文がどうなったかを見せ、同時に動かす数をスマートフォンでも変えられるようにする
+- **mobile:** Phone connections stay on through updates and restarts
+- **mobile:** PC の質問を全部スマートフォンから答えられるようにする
+
+### Miscellaneous Tasks
+
+- **claude:** このリポジトリで使っていないプラグイン 11 個をオフにする
+- Try the icon on a Mac (taken out again before the pull request)
+- Last look at the icon on a Mac
+- Take the icon trial out
+- Try the DMG steps on a Mac (taken out again before the merge)
+- Let the DMG trial start
+- List what the signature covers
+- Take the DMG trial out
+
+### Performance
+
+- **work-history:** 取り込みのたびに数 MB を読み書きする所を 2 つ減らす
+- **work-history:** 変わったフォルダーの記録だけを突き合わせ直す
+- **startup:** 更新するツールが無い起動で、PM と担当を待たせない
+- **gui:** Let a change move only after a calm time
+- **workspace:** どの作業フォルダーにも関係しない変化の知らせは、受け取った所で捨てる
+- **workspace:** 作業フォルダーが分け合う Git の設定は、1 回の組み立てで 1 回だけ読む
+- **terminal:** ツールの提案は、出力のたびには読まない
+- **startup:** 起動で、更新しているツールのPMと担当だけを待たせる
+- **gui:** 動いているタスクの印を、1 秒に 10 回だけ動かす
+- **gui:** 担当が始まった時、各画面はその端末の画面だけを取り直す
+- **accounts:** 信頼した場所を探す時、同じ場所になり得る物だけをディスクで見る
+- **gwt:** Spare the intake the worktrees of finished work
+- **gwt:** Of finished work only the event stores reach the reader
+- **gwt:** 終わった作業だけのために、作業フォルダーや一時ファイルの置き場を見張らない
+- **index:** 索引に入らない課題の変更では何も作り直さない
+- **index:** 1回の更新で記録の置き場を1度だけ開き、片付けをためない
+- **search:** 1回の検索で記録の置き場を1度だけ開いて確かめる
+- **core:** 担当が働く間の負荷を減らす
+
+### Refactor
+
+- **scheduler:** 会話が埋まっても担当を新しい会話へ替えない
+- **specs:** 仕様のファイルの命令を spec_code の下に置き、置き場を確かめる
+- **tools:** Drop the parts of the screens that only ZCode used
+- **accounts:** Claude Code のサインインを、公式の命令で確かめて消す
+- **accounts:** 消し方の変更を外し、サインインの確かめ方だけにする
+- **tools:** 対応をやめたツールの、もう開かない画面を片付ける
+- **pm:** Name the type of the bridged queues
+- **pm:** 待ちを使うかどうかを if で書く
+- **gui:** Claude Code の注意の問いも、ほかの知らせと同じ受け皿を通して画面へ渡す
+
+### Styling
+
+- **mobile:** Format
+- **gwt:** Borrow the one folder a test expects
+
+### Testing
+
+- **worktrees:** 見張りを始める前に、替わりのフォルダーを用意する
+- **worktrees:** 足した試験に自分用の gwt の置き場を持たせ、Windows では同じ作られた時刻にそろえる
+- **handover:** 最後のやり取りが、終わりまで届く事を見る
+- **pm:** 監査の道筋を、偽のツールで端から端まで流す
+- **gui:** 画面の答えの試験の見本に、足りない値を入れる
+- **gui:** テーマ、タスク、仕様の区別を仕様と試験に書く
+- **gui:** 印のある所と、Issue が自分で書いた見出しを正しく指す
+- **usage:** 待たない事の試験を、短い待ち時間に頼らない形にする
+- **ci:** Catch a check that only a push or a path filter starts
+- End everything right after a limit
+- No hour of the day in the words of a limit
+- The people of the walks go on after a stop like real ones
+- The agent of the walks goes on when a note is not taken
+- Words to a PM that waits for the first account with room are kept
+- **gwt:** Keep the tests of one process out of each other's way
+- Let the tests pass on Windows that only wrote a path its own way
+- **git:** Keep every test's branch verdicts in memory until it reads them
+- **ci:** Name the Windows tests that stand before a candidate
+- **gwt:** 使用量を聞く Codex を担当の起動と数えず、短い時間に頼らない形にする
+- **accounts:** Wait for what the screen of an API key says now
+- **work-history:** 置き場のフォルダーが変わった時の答えを、どの OS でも確かめる
+- **team:** 試験の助けを cli.rs の外へ移す
+- **sharing:** 頼みごとの文の試験を、引数と順番に合わせる
+- **sharing:** 送る側の組み合わせの書き方を、検査に合わせる
+- **gui:** 埋め込みの画面の試験を、プロジェクトごとの時計に合わせる
+- **gui:** 入れ替えの部品の目印を、新しい名前に合わせる
+- **gui:** プロジェクトを替えるブラウザの試験を、その場で替わる形に合わせる
+- **gui:** ホームとプロジェクトの行き来を、ブラウザの試験で見る
+- **board:** PMへの答えを data から読む
+- **scheduler:** 落ちた gwt と、終わったプロセスの形を足す
+- **gui:** 回る印の角度の試験が、時刻がちょうど割り切れた時に落ちないようにする
+- **monitor:** 始められない時の試験が、自分の置き場だけを使うようにする
+- **monitor:** 戻された作業の試験を、10 件以上の基準に合わせる
+- **accounts:** 書き方の検査に合わせる
+- **rehearsal:** 通しの試験を、くじとアカウントの交代の決まりに合わせる
+- **scheduler:** サインインの求めを端末の画面にも出してから試す
+- **rehearsal:** 書きかけの記録の行を読まない
+- **gui:** 動きを減らす設定の試験の説明を、今の決まりに合わせる
+- **rehearsal:** 代役の選択画面も、本物と同じく貼り付けを捨てる
+- **rehearsal:** 代役が貼り付けを捨てるのは、選択画面が開いてから 2 秒の間だけにする
+- Say why the new terminal tests wait on the clock
+- **mobile:** Wait for the frame instead of a fixed time
+- **mobile:** Satisfy clippy
+- Wait for the reader of the screen with the shared guard
+- **gui:** 通知の行が動き終わってから、ボタンの高さを確かめる
+- **gui:** The settings screen's browser test expects what gwt reads
+- **settings:** Open the computer's settings before measuring them
+- **tools:** A tool that is there twice is left to the person at the start of gwt
+- **tools:** Name the right requirement
+- **scheduler:** Look at every tool the draw can give
+- **tools:** 入れ方の試験を、機械にある物と process の環境の決まりに合わせる
+- **tools:** 環境の鍵を、前の試験が落ちていても取れる形にする
+- **tools:** Unix だけの試験を Windows で組み立てない
+- **mobile:** The phone in a test sends nothing before its channel is open
+- **agent:** 始める所そのもので、覚え書きなしになる事を確かめる
+- Read the end of the wait from the words that wait
+- 時間を測らず、全部のファイルを読む検査を一覧に足す
+- **accounts:** 使わない mut を外す
+- **gui:** Two browser tests no longer race the page behind them
+- **gui:** 端末の書きかけを待つ PM の見出しを、画面の試験に足す
+- **pm:** Give the title tests the reason instead of a yes or no
+- **pm:** 見出しのわけが、書きかけの始まりと終わりに付いて行く事を見る
+- **mobile:** The test of a phone's file keeps gwt's home to itself
+- **tools:** ツールの入れ方の試験で、Windows では Windows の命令を確かめる
+- **gui:** The hidden-page check waits until the new screen has the keyboard
+- **scheduler:** 記録の新しい2つの欄を、ほかの試験にも足す
+- **team:** 直接の相談の2つの書き方を、リポジトリの決まりに合わせる
+- **gui:** 知らせの行が動き終わってから、ボタンの高さを測る
+- **gwt:** Record the request for one terminal's screen in the ledger
+- **rehearsal:** Let the stand-in show and keep all that is typed
+- Name the chosen account in every request
+- **rehearsal:** 止まった通しに、gwt が終わった時の台帳を残す
+- **pm:** Build the record of a passed review as it is saved
+- **gui:** 変換の試験は、端末の大きさが決まってから打つ
+- The limit opens between the words and Enter
+- Say why the hang guard reads the clock
+- **rehearsal:** Let the stand-in show and keep all that is typed
+- **rehearsal:** 代役は、始める時に渡された文を、先に打たれた文より前に読む
+- **pm:** Give the menu of a limit its moment
+- Set the environment as the hook reads it
+- **rehearsal:** 代役の GitHub を読む通信が切れた時は、もう1回だけ読む
+- Use the address that the hook takes
+- **rehearsal:** Codex が PM の部屋で聞かない事を、通しの14番で確かめる
+- **rehearsal:** Codex へ移る途中の PM が、頼みを断らずに預かる事を見る
+- 閉じる時間を見る訳を、決まりの形で書く
+- **mobile:** The quiet return, the finger and the PM that waits, with the specification
+- **rehearsal:** 代役は最初の問いを本物と同じに出し、答える人がいない所で通しを止める
+- **rehearsal:** 取り込みで落とした通しの4番の手順を戻す
+- **gui:** 部品の組み直しの試験が、新しい recent.js も写すようにする
+- **mobile:** PM の欄に付けたファイルが、スマートフォンの幅に収まることを確かめる
+- **pm:** 一時フォルダーを使う試験に、その中の gwt の置き場を持たせる
+- **gwt:** 見張りを広げない3つの条件を、それぞれ試験で守る
+- **pm:** プロジェクトの名前を文字にして渡す
+- **gui:** しまったお知らせのボタンも、通しの試験で高さと件数を見る
+- **gwt:** 前の版から上げた PC で、何も聞かれずに仕事が終わる事を通しで確かめる
+- **gwt:** 開き直した後は、新しい gwt の知らせだけで確かめる
+- **gwt:** 更新の通しで、見直しが始まる前に更新が来るだけの間を取る
+- **gui:** 設定の画面の試験で、同じ変更を2回保存しない
+- **gui:** 端末の試験で、本物のシェルが落ち着いてから作った出力を流す
+- **pm:** 会話の消えた PM の通しの試験を足す
+- **ci:** 足した通しの試験の数を合わせる
+- **gwt:** Codex が見直す時の、gwt の見直し用のフォルダーも数える
+- **pm:** 見回りの間隔の欄を試験に足す
+- **gwt:** 通しの試験を、同時に 8 本までにする
+- **index:** 壊れた置き場をふつうの更新が先に見つけても、修復できる事を見る
+- **rehearsal:** 会話を探す時に、横の一時の錠を読まない
+- Claude Code の注意をもう受けた人として、本物の gwt の試験を始める
+- 足りなかった試験を足し、日本時間のPCで落ちる試験2本を直す
+- **daemon:** 結果を見る試験を、起動時の期限の長さに頼らせない
+- **daemon:** 別に起動する gwtd の試験も、起動時の期限の長さに頼らせない
+- **core:** Windows で、場所の区切りが「/」でもフォルダーをつなげるようにする
+- **gwt:** 時計が同じ時刻を返しても、待っていた言葉の試験が落ちないようにする
+- **gwt:** 要らない待ちを外す
+- **config:** 置き換えの途中のファイルを、試験の置き場の外と見誤らないようにする
+- **config:** 置き換えられた古いファイルの待ち場所を答えとして受け取らない
+- **terminal:** そろえる時の試験が使う物を読み込む
+- **scheduler:** 移す前の別の実行に結び付いた担当の見本を、実際の記録の形に直す
+- **mobile:** A PM's report with a heading and a table, and the thirteenth walk
+- **rehearsal:** 待ちが終わったら時計も止め、通しの試験をすぐ終わらせる
+- **rehearsal:** 自分で更新する場面を、GitHub の検査でも PC と同じに動かす
+- **mobile:** 続けて押した扱いの間を待ってから、次のボタンを押す
+- **mobile:** 質問が入れ替わった直後の押しは効かないので、少し待ってから押す
+- **gwt:** 通しの場面の片付けが、ほかの場面の時計を止めないようにする
+- **gwt:** 消した知らせが遅れて届いても、見張りの試験が落ちないようにする
+- **mobile:** 通しの試験のスマホ役が、前の接続を片付けてから「済んだ」と言う
+
+### WIP
+
+- Draw every icon from one source (placeholder A1)
+
+### Ci
+
+- Run only the checks that can stop a change
+- Run the Windows tests of starting, updating and replacing files before a candidate
+- Say in the spec which Windows tests stand before a candidate
+- **release:** Build the formal release as its candidate was built
+- 実行しない検査の、名前だけの job を消す
+- Stop the release candidate when Lint fails
+- 直した仕様を取り込み先と比べ、番号の消失や版の上げ忘れで止める
+- 仕様の検査が、版の行のぶつかりの印も止め、直し方を正しく伝える
+- 画面を変える PR で、明るい配色の字の読みやすさも測る
+- Windows のテストを動かすスクリプトのテストを、PR でも流す
+- **tools:** Cache the Linux packages and key the runs by pull request
+- 飛ばしていた画面の試験を、本物の gwt で候補版の前に流す
+- 1回でも落ちた3件を外し、つながりの決まりに合わせる
+- 外した3件の訳を、起きた形で書く
+- 外した1件の訳を、専用の用意が要る物へ直す
+- 飛ばす画面の試験の決まりを仕様に書き、権限を読むだけにする
+- 5回のうち落ちた事のある3件を、必須の一覧から訳を付けて外す
+
+### Revert
+
+- 途中で止めた、担当の引き継ぎの試験を外す
+
+### Wip
+
+- **runtime:** 担当を引き継ぐ間に終わったターンの試験（途中）
+- A save whose copy could not follow is still a save
+- Account switch fixes to split
+- Test and spec corrections
+
 ## [9.187.0] - 2026-12-29
 
 ### Bug Fixes
