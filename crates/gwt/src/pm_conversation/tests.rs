@@ -34,6 +34,7 @@ fn claude_going_on_after_a_limit_is_no_message_of_the_user() {
     assert!(!internal_prompt("Your claude.ai usage limit has reset."));
 }
 
+/// pm-conversation-home FR-075, AC-079.
 /// Claude Code (seen on 2.1.358) writes its refusal as an answer. Home shows the
 /// limit by itself, and what it does not show there stays in the chat.
 #[test]
@@ -47,6 +48,7 @@ fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
     };
     let limit = "You've hit your 5-hour limit · resets 3:05pm (UTC)";
     let dated = "You've hit your weekly limit · resets Dec 31 at 6am (UTC)";
+    let passed = "You've hit your session limit · resets 11am (UTC)";
     let key = "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.";
     let busy = "API Error: Server is temporarily limiting requests (not your usage limit)";
     let result = parse(
@@ -55,6 +57,8 @@ fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
             claude_message("asked", "user", json!("How is it going?")),
             refused("limit", "rate_limit", limit),
             refused("dated", "rate_limit", dated),
+            // The clock it names can have passed, or be one of another zone.
+            refused("passed", "rate_limit", passed),
             refused("busy", "rate_limit", busy),
             refused("key", "invalid_request", key),
             refused("sign-in", "authentication_failed", "Please run /login"),
@@ -64,6 +68,37 @@ fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
     assert_eq!(result.availability, PmConversationAvailability::Ready);
     let shown: Vec<_> = result.messages.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(shown, ["asked", "busy", "key", "sign-in", "quoted"]);
+}
+
+/// pm-conversation-home FR-075, AC-079. Codex writes its refusal into the record
+/// that ends the turn, where the chat reads the failures of Codex.
+#[test]
+fn a_refusal_of_codex_at_a_usage_limit_is_no_message_of_the_pm() {
+    let ended = |id: &str, why: &str| {
+        json!({"type":"event_msg","timestamp":"2026-12-30T12:00:00Z","payload":{"type":"task_complete",
+            "turn_id":id,"last_agent_message":null,"error":{"message":why,"codex_error_info":"other"}}})
+    };
+    let limit = "You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.";
+    let dated = "You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Dec 31st, 2026 6:00 AM.";
+    let passed = "You've hit your usage limit. Upgrade to Pro or try again at 11:00 AM.";
+    let busy = "Selected model is at capacity. Please try a different model.";
+    let quoted = json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"quoted",
+        "phase":"final_answer","content":[{"type":"output_text","text":limit}]}});
+    let result = parse(
+        AgentId::Codex,
+        &[
+            codex_meta(),
+            ended("limit", limit),
+            ended("dated", dated),
+            ended("passed", passed),
+            ended("busy", busy),
+            ended("sign-in", "Please log out and sign in again."),
+            quoted,
+        ],
+    );
+    assert_eq!(result.availability, PmConversationAvailability::Ready);
+    let shown: Vec<_> = result.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(shown, ["failed-busy", "failed-sign-in", "quoted"]);
 }
 
 #[test]

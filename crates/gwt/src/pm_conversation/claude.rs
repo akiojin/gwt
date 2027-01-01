@@ -1,6 +1,5 @@
 use super::{same_path, PmConversationMessage, PmConversationRole};
-use gwt_core::timestamp::UtcTimestamp;
-use gwt_core::usage::{detect_provider_limit_notice, TurnFailure, UsageProvider};
+use gwt_core::usage::{provider_that_refuses_at_a_limit, TurnFailure, UsageProvider};
 use serde_json::Value;
 use std::path::Path;
 
@@ -51,7 +50,7 @@ pub(super) fn message(
     if text.trim().is_empty() {
         return Ok(None);
     }
-    if value["isApiErrorMessage"].as_bool() == Some(true) && tells_a_limit(value, &text) {
+    if is_failure(value) && tells_a_limit(value, &text) {
         return Ok(None);
     }
     let uuid = value["uuid"]
@@ -96,17 +95,14 @@ pub(super) fn is_failure(value: &Value) -> bool {
 
 /// Claude Code writes its refusal at a usage limit as an answer. The PM did not
 /// say it, and gwt shows the limit and its end by itself. Only what gwt reads as
-/// a limit counts: the reason of any other refusal stands nowhere else.
+/// a limit counts: the reason of any other refusal stands nowhere else
+/// (pm-conversation-home FR-075).
 fn tells_a_limit(value: &Value, text: &str) -> bool {
     let cause = value["error"].as_str().unwrap_or_default();
-    let said_at = value["timestamp"].as_str();
-    let said_at = said_at.and_then(UtcTimestamp::parse_rfc3339);
     TurnFailure::new(cause, Some(text))
         .plan_limit
-        .and_then(|words| {
-            detect_provider_limit_notice(&words, said_at.unwrap_or_else(UtcTimestamp::now))
-        })
-        .is_some_and(|notice| notice.provider == Some(UsageProvider::ClaudeCode))
+        .and_then(|words| provider_that_refuses_at_a_limit(&words))
+        == Some(UsageProvider::ClaudeCode)
 }
 
 fn verify_identity(value: &Value, id: &str, cwd: &Path) -> Result<(), &'static str> {

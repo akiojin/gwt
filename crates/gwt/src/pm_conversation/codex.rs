@@ -1,4 +1,5 @@
 use super::{same_path, PmConversationMessage, PmConversationRole};
+use gwt_core::usage::{provider_that_refuses_at_a_limit, UsageProvider};
 use serde_json::Value;
 use std::path::Path;
 
@@ -53,13 +54,19 @@ pub(super) fn goes_on(value: &Value) -> bool {
 }
 
 /// What Codex says of a turn that an error ended. No answer comes then, and it
-/// stands only in the record that ends the turn.
+/// stands only in the record that ends the turn. Its refusal at a usage limit
+/// is left out: gwt shows the limit and its end by itself (FR-075).
 pub(super) fn failure(value: &Value) -> Option<PmConversationMessage> {
     let payload = &value["payload"];
     if value["type"] != "event_msg" || payload["type"] != "task_complete" {
         return None;
     }
     let why = payload["error"]["message"].as_str()?.trim();
+    // The screen shows it behind this sign, and gwt reads it there.
+    let shown = format!("■ {why}");
+    if provider_that_refuses_at_a_limit(&shown) == Some(UsageProvider::Codex) {
+        return None;
+    }
     let turn = payload["turn_id"].as_str().or(value["timestamp"].as_str());
     (!why.is_empty()).then(|| PmConversationMessage {
         id: format!("failed-{}", turn.unwrap_or_default()),
