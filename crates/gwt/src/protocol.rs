@@ -1070,6 +1070,9 @@ pub enum FrontendEvent {
         request_id: u64,
         decision_id: String,
         answer: String,
+        /// The person was asked once more, see [`BackendEvent::DecisionResult`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sure: bool,
     },
     /// "Decide later": keep the decision waiting at the tail of the queue.
     DeferDecision {
@@ -4554,6 +4557,10 @@ pub enum BackendEvent {
         action: String,
         ok: bool,
         error: Option<String>,
+        /// What to ask the person once more, on a phone alone. Nothing was
+        /// recorded; the same answer with `sure` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sure: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
     },
@@ -7321,6 +7328,7 @@ mod tests {
             action: "defer".into(),
             ok: true,
             error: None,
+            sure: None,
             decisions: Some(queue),
         };
         let value = serde_json::to_value(&result).unwrap();

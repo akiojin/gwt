@@ -2,12 +2,14 @@
 // and GitHub are stand-ins: no account, no key and no network is used.
 //
 //   cargo build -p gwt --bin gwt --bin gwtd
+//   cargo build -p gwt --example rehearsal_phone
 //   node --test crates/gwt/tests/rehearsal/flows.test.mjs
 //
 // GWT_REHEARSAL_BIN names the folder of another build.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { layOlderHome } from "./older-home.mjs";
@@ -59,8 +61,9 @@ async function walk({ older, ...options }, body) {
     writeFileSync(rig.at("messages.jsonl"), rig.messages.map(said => JSON.stringify(said)).join("\n"));
     throw error;
   } finally { await rig.close(); }
-  // A daemon may still write its last lines.
-  rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+  // A daemon may still write its last lines. The other walks go on meanwhile,
+  // and some of them go by the clock.
+  await rm(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
 }
 
 // Who waited for whom when it stopped. The log can be read where the kept home
@@ -510,7 +513,8 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
         // A gwt that remembers nothing of the limits may ask each account once.
         const again = killed === "powerCut" ? 1 : 0;
         await sleep(Math.max(0, soon.until - Date.now() - 2000));
-        assert.equal(second.first(isAgent).length, first + again);
+        // By the time of each start: a busy machine may look a little late.
+        assert.equal(second.first(isAgent).filter(row => Date.parse(row.at) < soon.until).length, first + again);
         first += again;
       });
       const starts = second.starts(isAgent).length;
@@ -696,6 +700,54 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       const view = await rig.phones({ action: "status" });
       assert.deepEqual([view.enabled, view.resuming], [false, null]);
     });
+  }));
+
+  // mobile-remote-access FR-065. The PC's screen and its PM take no part in the
+  // answer: only what the person presses on the phone lets gwt act.
+  test("the person is away and lets gwt download its update from the phone", () => walk({ pace: 12, updates: true, phone: true }, async (rig, step) => {
+    const answers = () => rig.lines("typed.jsonl").filter(row => isPm(row.cwd) && /^Answer to /.test(row.text));
+    const runs = () => rig.lines("update-downloads.jsonl");
+    let phone, version, question;
+    await step("the phone shows the project, and nothing waits", async () => {
+      phone = await rig.connectPhone();
+      await rig.until("the project on the phone", () => phone.now);
+      assert.deepEqual(phone.now.questions, []);
+    });
+    await step("the phone asks the PM for the new version, and gets the question with all it means", async () => {
+      version = rig.updates.offer();
+      const found = await rig.ask({ kind: "check_for_updates" }, "update_check_result");
+      if (!found.result) await rig.until("the update is found", () => rig.messages.findLast(row => row.kind === "update_check_result" && row.result));
+      await phone.ask({ ask: "tell", text: `Please get gwt ${version}.` });
+      question = await rig.until("the question on the phone", () => phone.now.questions[0], 120_000);
+      const words = JSON.stringify(question);
+      assert.ok(words.includes(version) && words.includes("You asked for the newest version."), words);
+      assert.deepEqual([question.sure, question.exact, question.on_computer], [undefined, true, false], "a download can be thrown away, so one press is enough");
+      // gwt shows the question before the call that made it has come back.
+      await rig.until("the PM's call is over", () => runs().length, 30_000);
+      assert.deepEqual([runs().map(row => row.performed), rig.updates.fetched()], [[false], 0], "nothing has happened before the answer");
+    });
+    await step("one press on the phone lets gwt download it, once", async () => {
+      await phone.ask({ ask: "choose", question: question.id, option: 0 });
+      await assert.rejects(phone.ask({ ask: "choose", question: question.id, option: 0 }), /no longer waits/);
+      await rig.until("the download", () => rig.updates.fetched(), 120_000);
+      await rig.until("the PM's second call", () => runs().length > 1);
+      await rig.until("nothing waits on the phone", () => phone.now.questions.length === 0);
+      await sleep(3_000);
+      assert.deepEqual([answers().length, runs().map(row => row.performed), rig.updates.fetched()], [1, [false, true], 1]);
+    });
+  }));
+
+  // installer-and-update FR-125. gwt says once that there is a new version.
+  test("a new version is known, then automatic updates are switched on, and gwt updates by itself", () => walk({ pace: 12, updates: true }, async (rig, step) => {
+    await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere(async () => {
+      // Time for a download that nobody switched on.
+      await sleep(3_000);
+      assert.equal(rig.latest("update_ready"), undefined);
+      // As the PM saves it, from a process of its own.
+      const file = rig.at(".gwt/config.toml"), before = existsSync(file) ? readFileSync(file, "utf8") : "";
+      assert.doesNotMatch(before, /^auto_apply_updates *= *true/m);
+      writeFileSync(file, `auto_apply_updates = true\n${before.replace(/^auto_apply_updates.*\n/m, "")}`);
+    }));
   }));
 
   // Nobody but this knows what gwt meets on a PC that has used it: records of

@@ -113,7 +113,7 @@ export function Rules({ state, scope, items, error, phone, actions, openOther })
   return <div data-rules={scope}>
     <h3 className="settings-card-title">Rules</h3>
     <MovingRows steady order={items.map(({ item }) => item.id + item.rule).join()} items=".rule-group > h4, [data-rule-id], .rule-add" className="settings-card">
-      <Help>{project ? "What AI may do in this project." : "What AI may do in every project."} The PM and the agents follow it from their next step on. {phone ? "Tell the PM a rule, and you approve it on the computer." : "Tell the PM a rule, and it asks you here in gwt to approve it."}
+      <Help>{project ? "What AI may do in this project." : "What AI may do in every project."} The PM and the agents follow it from their next step on. {phone ? "Tell the PM a rule, and it asks you under Needs you to approve it." : "Tell the PM a rule, and it asks you here in gwt to approve it."}
         {phone ? " Those for every project are on the computer, where you also change a rule or take it out." : project ? <> {others ? `${others} more for every project ${others === 1 ? "is" : "are"} in ` : "Those for every project are in "}
           <button type="button" className="text-button" onClick={openOther}>gwt settings</button>.</> : null}</Help>
       {unread.map(list => <Unread key={list.scope} list={list} busy={Boolean(state.pending)} phone={phone} actions={actions} />)}
