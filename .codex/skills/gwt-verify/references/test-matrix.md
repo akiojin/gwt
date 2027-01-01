@@ -98,7 +98,7 @@ non-user-facing(internal refactor, no rendered behavior change)` and skips
 |---|---|
 | `full` | Run the full matched list per surface, including `pnpm test:visual` headless when the Browser column is non-empty. User Verification is optional unless the owner explicitly requests it. |
 | `pre-pr` | Use the approved CI-backed subset described in `contract-modes.md`, or fall back to `full`. Retain acceptance tests and checks absent from required CI, including release-flow tests for release-system changes and visual checks for UI changes. User Verification is optional unless the owner explicitly requests it. |
-| `--headed` | When a matched command would invoke Playwright, run it with `pnpm test:visual --headed` so Chromium starts headed. Default is headless to match CI. |
+| `--headed` (retired) | Playwright runs headless only. `pnpm test:visual --headed` is refused before a browser starts, as is any other request for a window. |
 
 ### Non-Goals (gwt repo)
 

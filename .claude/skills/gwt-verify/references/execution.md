@@ -10,7 +10,7 @@ isolated temporary directories. `verify.lease.status` lists capacity,
 running/available slots, every holder's ETA, and the shared FIFO queue.
 
 ```text
-agent → /gwt:gwt-verify [--mode full|pre-pr] [--headed] [--skip-user-check]
+agent → /gwt:gwt-verify [--mode full|pre-pr] [--skip-user-check]
   ↓
 gwt-verify
   1. Establish baseline:
