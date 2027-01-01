@@ -557,18 +557,17 @@ impl AppRuntime {
         })
     }
 
-    /// The tasks whose agent ended with an error and that the queue does not
-    /// have, so that only the Issue tells whether they are over.
-    pub(super) fn failures_out_of_the_queue(&self, tab: &ProjectTabRuntime) -> HashSet<u64> {
+    /// Only the Issue can say whether a task outside the queue is finished.
+    pub(super) fn tasks_out_of_the_queue(&self, tab: &ProjectTabRuntime) -> HashSet<u64> {
         let windows = &tab.workspace.persisted().windows;
-        let failed = |window: &gwt::PersistedWindowState| {
-            let id = combined_window_id(&tab.id, &window.id);
-            if self.window_status(&id).unwrap_or(window.status) != WindowProcessStatus::Error {
-                return None;
-            }
-            self.side_task_number(tab, &id, window)
-        };
-        let mut numbers: HashSet<_> = windows.iter().filter_map(failed).collect();
+        let mut numbers: HashSet<_> = windows
+            .iter()
+            .filter(|window| crate::runtime_support::window_is_agent_pane(window))
+            .filter_map(|window| {
+                let id = combined_window_id(&tab.id, &window.id);
+                self.side_task_number(tab, &id, window)
+            })
+            .collect();
         if let Some(state) = self.project_state_for_tab(&tab.id) {
             for item in state
                 .scheduler_inbox_cache
@@ -812,8 +811,11 @@ impl AppRuntime {
                 });
             }
             // What the queue or a decision knows of a task without an agent.
-            let noted = notes.into_iter().flat_map(|notes| &notes.decisions);
-            for number in issues.keys().chain(noted) {
+            let decisions = notes.into_iter().flat_map(|notes| &notes.decisions);
+            let blocked = notes.into_iter().flat_map(|notes| &notes.blocked)
+                .filter(|(_, post)| is_recent(Some(post.at_ms), now_ms))
+                .map(|(number, _)| number);
+            for number in issues.keys().chain(decisions).chain(blocked) {
                 works_on.entry(*number).or_default();
             }
             let told = self.sent_standings.get(key).map(|sent| &sent.tasks);

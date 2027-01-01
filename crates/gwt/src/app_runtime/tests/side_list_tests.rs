@@ -1379,6 +1379,38 @@ fn the_screens_and_the_status_say_the_same_of_every_task() {
 }
 
 #[test]
+fn tasks_outside_the_inbox_include_a_closed_record_and_a_recent_blocked_post() {
+    use gwt::task_state::{BlockedPost, TaskNotes, TaskState};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let context = runtime.project_context("a").unwrap();
+    let mut window = sample_window("past", WindowPreset::Agent, WindowProcessStatus::Stopped);
+    window.linked_issue_number = Some(41);
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    persisted.windows = vec![window];
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    runtime.rebuild_window_lookup();
+    let asked = runtime.tasks_out_of_the_queue(&runtime.tabs[0]);
+    let notes = TaskNotes {
+        closed: asked.into_iter().filter(|number| *number == 41).collect(),
+        blocked: [(42, BlockedPost {
+            stuck: gwt_core::stuck_reason::StuckReason::from_blocked_body("Cause: no access"),
+            at_ms: u64::try_from(gwt_core::timestamp::UtcTimestamp::now().timestamp_millis()).unwrap(),
+        })].into(),
+        ..Default::default()
+    };
+    let all = [(context.project_root.clone(), notes)].into();
+    let events = runtime.waiting_decisions_counted(1, Default::default(), all);
+    let tasks = events.iter().find_map(|event| match &event.event {
+        BackendEvent::TaskStandings { tasks, .. } if tasks.contains_key(&41) => Some(tasks),
+        _ => None,
+    }).unwrap();
+    assert_eq!(tasks.get(&41).map(|t| t.state), Some(TaskState::Finished));
+    assert_eq!(tasks.get(&42).map(|t| t.state), Some(TaskState::Stuck));
+}
+
+#[test]
 fn a_paused_task_links_to_the_current_agent_in_either_window_order() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());

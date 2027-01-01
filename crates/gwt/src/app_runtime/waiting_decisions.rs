@@ -39,7 +39,7 @@ impl AppRuntime {
             let (checks, asking, left) = roots.entry(tab.project_root.clone()).or_default();
             *checks = self.own_checks_of(&tab.project_root).len();
             asking.extend(self.asking_agents_of(tab));
-            left.extend(self.failures_out_of_the_queue(tab));
+            left.extend(self.tasks_out_of_the_queue(tab));
         }
         self.waiting_decisions.asked += 1;
         let scan = self.waiting_decisions.asked;
