@@ -17,7 +17,7 @@ const HIDDEN: &str = "It merges the hidden characters too. They can hold orders 
 const MERGES: &str = "It can merge the pull request at once, and gwt cannot undo a merge.";
 const SHOWN: &str =
     "The other computer then sees the addresses of this one, and gwt cannot take that back.";
-const SPENDS: &str = "It uses up your plan's limit sooner.";
+const SPENDS: &str = "It can use up your plan's limit sooner.";
 const UNKNOWN: &str = "gwt may not be able to take this back.";
 
 /// What to say about a card that lets gwt do one of these. They are the
@@ -183,5 +183,19 @@ mod tests {
             }
         }
         assert_eq!(of_operation("something.new"), Some(UNKNOWN));
+        // What their names do not say: a comment, a merge, a run that may
+        // publish, a container made again, the addresses of this computer.
+        for (operation, why) in [
+            ("issue.close", PUBLIC),
+            ("issue.settle", PUBLIC),
+            ("pr.close", PUBLIC),
+            ("pr.auto_merge.enable", MERGES),
+            ("actions.rerun", PUBLISHES),
+            ("container.change", DELETES),
+            ("project.container_use.set", DELETES),
+            ("pm.direct_talk.computer", SHOWN),
+        ] {
+            assert_eq!(of_operation(operation), Some(why), "{operation}");
+        }
     }
 }

@@ -668,9 +668,10 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await page.evaluate(view => (window as any).project.receive(view), { ...VIEW, questions: ACTS });
   await expect(page.getByText("gwt 9.190.0")).toBeVisible();
   await shoot("acts");
-  await page.getByText("Details").first().click();
+  const risky = page.locator("article", { hasText: "theme #12" });
+  await risky.getByText("Details").click();
   await shoot("acts-details");
-  await page.getByRole("button", { name: /^Approve/ }).last().click();
+  await risky.getByRole("button", { name: /^Approve/ }).click();
   const twice = page.getByRole("group", { name: "Are you sure?" });
   await expect(twice).toContainText("gwt cannot bring that back");
   await shoot("acts-sure");
@@ -680,7 +681,7 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   const choices = () => page.evaluate(() => (window as unknown as { asked: object[] }).asked.slice(1));
   expect(await choices()).toEqual([]);
   await page.waitForTimeout(600);
-  await page.getByRole("button", { name: /^Approve/ }).last().click();
+  await risky.getByRole("button", { name: /^Approve/ }).click();
   await page.waitForTimeout(600);
   await twice.getByRole("button", { name: "Approve" }).click();
   await expect.poll(choices).toEqual([{ ask: "choose", question: "theme", option: 0, sure: true }]);

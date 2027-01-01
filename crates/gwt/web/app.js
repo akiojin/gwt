@@ -275,7 +275,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // screen by adding its row to /app-chrome.js and its handler here.
       const confirmSheet = createConfirmSheet({ document });
       const askTwiceModel = createUiStateStore(null);
-      const askedTwice = createAskedTwice({ asks: askTwiceModel, send, ask: confirmSheet.ask, tell: event => receive(event) });
+      const askedTwice = createAskedTwice({ asks: askTwiceModel, send, sheet: confirmSheet, tell: event => receive(event) });
       const footerInfo = createFooterInfo({ document,
         onVersion: () => releaseNotesWindow.open(versionState.latest || versionState.current || null) });
       const appChrome = pageChrome.show({

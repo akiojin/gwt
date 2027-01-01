@@ -261,7 +261,7 @@ pub enum MobileRefusal {
     #[error("This question no longer waits for an answer.")]
     Gone,
     /// What to ask the person once more.
-    #[error("Nothing was sent yet. {0}")]
+    #[error("Nothing was sent yet. {0} Press its button to do it.")]
     NotSure(&'static str),
     #[error("Write something first.")]
     Empty,
@@ -665,6 +665,13 @@ fn opening(item: &DecisionItem) -> String {
     name
 }
 
+/// Words only: a key press goes to a terminal, as its own command.
+fn words_of(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
 /// Check an answer from one of the computer's own screens on the phone, which
 /// name a question by its record. `None` is "decide later", and `sure` says
 /// that the person was asked once more.
@@ -680,7 +687,7 @@ pub fn answer_to(
         .ok_or(MobileRefusal::Gone)?;
     let question = opening(item);
     match text {
-        Some(text) => match option_of(item, &text) {
+        Some(text) => match option_of(item, words_of(&text).trim()) {
             Some(option) => MobileAsk::Choose {
                 question,
                 option,
@@ -712,17 +719,10 @@ impl MobileAsk {
             let question = item.id.clone();
             Ok(MobileDeed::Answer { question, text })
         };
-        // Words only: a key press goes to a terminal, as its own command.
-        let written = |text: String| {
-            let words: String = text
-                .chars()
-                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-                .collect();
-            match words.trim() {
-                "" => Err(MobileRefusal::Empty),
-                words if words.chars().count() > SENT_CHARS => Err(MobileRefusal::TooLong),
-                words => Ok(words.to_owned()),
-            }
+        let written = |text: String| match words_of(&text).trim() {
+            "" => Err(MobileRefusal::Empty),
+            words if words.chars().count() > SENT_CHARS => Err(MobileRefusal::TooLong),
+            words => Ok(words.to_owned()),
         };
         Ok(match self {
             Self::Tell { text, files, name } => MobileDeed::Tell {
@@ -1031,6 +1031,10 @@ mod tests {
                 let on_screen = answer_to("ask", Some(word.into()), false, &waiting);
                 assert_eq!(on_screen == refused, public, "{word}");
             }
+            let agreed = answer_to("ask", Some("は\u{7}い".into()), true, &waiting);
+            if waiting[0].target.starts_with(FEEDBACK_TARGET_PREFIX) {
+                assert_eq!(answer_to("ask", Some(yes.into()), true, &waiting), agreed);
+            }
             let on_screen = |sure| answer_to("ask", Some(yes.into()), sure, &waiting);
             assert_eq!(on_screen(false), refused);
             for given in [choose(0, true), on_screen(true)] {
@@ -1039,6 +1043,23 @@ mod tests {
                 assert_eq!(given, Ok(MobileDeed::Answer { question, text }));
             }
             assert!(choose(1, false).is_ok(), "a no changes nothing");
+        }
+    }
+
+    /// FR-059: more at once is one press, as in the settings on the phone. With
+    /// anything beside it, the card is asked twice.
+    #[test]
+    fn only_a_card_for_tasks_at_once_alone_needs_one_press() {
+        let twice = |params| before_the_yes(&approval("settings.machine.set", params)).is_some();
+        assert!(!twice(json!({"worker_count": 5})));
+        assert!(!twice(json!({"lower_when_busy": true, "worker_count": 32})));
+        for params in [
+            json!({"speed": "fast"}),
+            json!({"worker_count": 5, "speed": "fast"}),
+            json!({"worker_count": 5, "terminal_shell": "/bin/sh"}),
+            json!({"worker_count": 33}),
+        ] {
+            assert!(twice(params.clone()), "{params}");
         }
     }
 
