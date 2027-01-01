@@ -5292,7 +5292,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "window_state":
             terminalStatusModel.update(() => ({
-              kind: event.kind, id: event.window_id, status: event.state,
+              kind: event.kind, id: event.window_id, status: event.state, detail: event.detail,
             }));
             break;
           case "project_index_status":
