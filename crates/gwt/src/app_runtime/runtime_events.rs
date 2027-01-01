@@ -26,6 +26,12 @@ pub(super) fn terminal_preview_text(contents: &str) -> String {
 
 pub(super) const RUNTIME_OUTPUT_BATCH_INTERVAL: Duration = Duration::from_millis(150);
 
+/// The same for a pane of a project's owner, which has nothing to relay: only
+/// the short tail of its screen follows. The screens draw the output itself, so
+/// a tail with every output woke the GUI and every page twice for each redraw
+/// of an agent's status line (Issue #8121).
+pub(super) const OWNER_PREVIEW_INTERVAL: Duration = Duration::from_secs(3);
+
 pub(crate) struct PendingRuntimeOutput {
     authoritative_owner: bool,
     incarnation: Option<u64>,
@@ -412,13 +418,19 @@ impl AppRuntime {
         let mut flush = false;
         if publish_to_daemon {
             let incarnation = self.runtimes.get(&id).map(|runtime| runtime.incarnation);
+            let deadline = Instant::now()
+                + if authoritative_owner {
+                    OWNER_PREVIEW_INTERVAL
+                } else {
+                    RUNTIME_OUTPUT_BATCH_INTERVAL
+                };
             let pending = self
                 .pending_runtime_outputs
                 .entry(id.clone())
                 .or_insert_with(|| PendingRuntimeOutput {
                     authoritative_owner,
                     incarnation,
-                    deadline: Instant::now() + RUNTIME_OUTPUT_BATCH_INTERVAL,
+                    deadline,
                     data: Vec::new(),
                     screen: None,
                 });
@@ -428,7 +440,7 @@ impl AppRuntime {
                 *pending = PendingRuntimeOutput {
                     authoritative_owner,
                     incarnation,
-                    deadline: Instant::now() + RUNTIME_OUTPUT_BATCH_INTERVAL,
+                    deadline,
                     data: Vec::new(),
                     screen: None,
                 };

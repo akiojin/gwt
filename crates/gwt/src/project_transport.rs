@@ -1900,6 +1900,11 @@ impl ClientHub {
     }
 
     pub fn dispatch(&self, events: Vec<OutboundEvent>) {
+        // The event loop asks several times for each thing that happens, mostly
+        // with nothing to send (Issue #8121).
+        if events.is_empty() {
+            return;
+        }
         // Snapshot queue handles under a short-lived lock so serialization
         // and per-client enqueue work happen outside the registry mutex. This
         // keeps register/unregister responsive even when the broadcast batch

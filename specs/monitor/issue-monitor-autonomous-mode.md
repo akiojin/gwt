@@ -3,7 +3,7 @@ id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
 version: 40
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -423,7 +423,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-160: 自律実行の完了判定では、同一 head の check rollup に同じ workflow・job の開始時刻が新しい実行がある場合、古い CANCELLED は失敗件数から除外する。置換を確認できない取消および最新結果は判定対象とする。受け入れは実装 owner #7310 に記録する。（元は ID なし、転記時に付番。原典「Issue #7310 — 完了判定での置換済み CI 取消」）
 - FR-161: FR-015 / FR-032 の補足。独立レビューが構造化 FAIL を返した場合、レビュー窓が閉じた後も、Monitor status は対象 SHA と失敗した各基準の ID およびレビュー根拠を表示する。新しい SHA の status に以前の判定を表示しない。（元は ID なし、転記時に付番。原典「Issue #7325 — 独立レビュー FAIL の根拠」）
 - FR-162: FR-5616-01 の補足。追跡済みの起動予約がなくても、対応する Session の生存が確認できる間は、マージの完了判定で有効な待機宣言を解除しない。待機を status に投影し続け、Stop は従来どおり待機主体と期限を検証する。Session 終了後は既存の完了処理が待機を解除する。（元は ID なし、転記時に付番。原典「Issue #7343 — マージ後も生存中の Session の待機」）
-- FR-163: US-3620-A の補足。CPU 制約は P コア数から GUI CPU を差し引いて求める。GUI CPU の観測値が上がった場合は、1 回の測定更新でその差の一部（6 分の 1）だけを反映し、持続した負荷は約 2 分で収束させる。観測値が下がった場合は直ちに反映する。GUI プロセスの同一性が変わった場合や前回の測定が失効している場合は、平滑化せずに新しい測定値を使う。これにより一度の負荷スパイクで新規起動枠が 0 まで落ちて分単位で戻る揺れを防ぐ。観測不能を小さい容量として扱わない既存の扱い（直前に受理した上限の維持）は変えない。受け入れは実装 owner #7922 に記録する。（元は ID なし、転記時に付番。原典「Issue #7922 — GUI CPU の一時的な急上昇で容量が揺れない」）
+- FR-163: US-3620-A の補足。CPU 制約は P コア数から GUI CPU を差し引いて求める。GUI CPU の観測値が上がった場合は、1 回の測定更新でその差の一部（6 分の 1）だけを反映し、持続した負荷は約 2 分で収束させる。観測値が下がった場合は直ちに反映する。GUI プロセスの同一性が変わった場合や前回の測定が失効している場合は、平滑化せずに新しい測定値を使う。数えるのは GWT のプロセスだけで、Linux が並べて見せるスレッドは数えない。これにより一度の負荷スパイクで新規起動枠が 0 まで落ちて分単位で戻る揺れを防ぐ。観測不能を小さい容量として扱わない既存の扱い（直前に受理した上限の維持）は変えない。受け入れは実装 owner #7922 に記録する。（元は ID なし、転記時に付番。原典「Issue #7922 — GUI CPU の一時的な急上昇で容量が揺れない」）
 - FR-164: An unattended saved Session marked as an independent review must enter the existing locked physical-spawn machine fence during automatic restore. A fresh observed Auto limit holds the restore when the live process count is full or cannot be established. The hold starts no child and keeps the exact saved review Session, conversation and existing stopped window eligible for a later automatic restore without changing the implementation binding. After capacity becomes available, a new restore request for the same source may proceed. Manual restart, answered handoff, pre-claim scheduling and release/main/other-host criteria are outside this slice.（元は ID なし、転記時に付番。原典「T-188c — Automatic independent review restore admission」）（2026-12-28 のオーナー決定で一部置き換え：動いている作業の全部が独立レビューを待って止まっている時は、レビューを 1 つだけ、CPU から求めた数を超えて始める。正本は specs/core/work-slots.md の FR-014）
 - FR-165: #8640 による FR-015・FR-020・FR-024・FR-161 の補足。独立レビューは受け入れ条件の外でも失敗経路を探し、根拠を伴う指摘を文字列の配列 findings に返す。指摘なしは空配列とし、旧 v1 の欄省略も空配列として読む。指摘が残る判定は overall や外部検証の扱いによらず通さない。条件ごとの失敗と指摘一覧を対象 SHA に束縛して保存・表示する。
 - FR-166: #8640 の指摘だけが残り必須チェックが成功した場合、監視側は本人性と生存を確認した実装席に指摘を未信頼の資料として返す。修正後の新しい HEAD を別セッションで再レビューする。通常の条件不合格・CI 失敗・実装席不在では自動で実装を再起動しない。モデル数・ベンダー数は追加条件としない。Deliver の自動修正は同じ PR の間、再起動・HEAD 更新をまたいで deliver_fix_loop_cap 回まで（既定 5、0 なら自動修正なし）。さらに修正が必要なら PM 判断待ちとし、再レビューの起動失敗とは別に数える。
@@ -766,3 +766,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v29 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 32 件に、置き換えの印を付けた（AC-006、AC-007、AC-008、AC-009、AC-010、AC-015、AC-018、AC-020、AC-022、AC-026、AC-030、AC-031、AC-032、AC-033、AC-034、AC-035、AC-037、AC-039、AC-040、AC-048、AC-078、AC-091、AC-095、AC-096、AC-097、AC-098、AC-100、AC-101、AC-137、AC-155、AC-159、AC-168）。元の文面は変えていない。
 - v30 r1（2026-12-27、#3561）意味変更。答えを待つ間の表示を実装し、答えが届かない時は 10 秒でもう一度押せるようにした（FR-064、AC-079、AC-081、AC-121、AC-123）。始められない時は、Home の一覧にも今の状態を返す（FR-066）。
 - v40 r1（2026-12-28、Windows の実機で見つけた事）意味変更。始める途中の担当を人が止めた時に、失敗として知らせず、窓を閉じるようにした（FR-178、AC-193）。
+- v40 r2（2026-12-31、#8121）：明確化。FR-163 の「GUI プロセス」に Linux のスレッドを含めない事を書いた。スレッドが増えるたびに測り始めへ戻り、担当が数分始まらなかった。
