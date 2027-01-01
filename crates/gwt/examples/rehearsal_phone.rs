@@ -115,8 +115,16 @@ async fn main() {
                 if !ask["pair"].is_null() {
                     let pc = Pc::at(home.clone().into(), endpoint.clone(), unix_now);
                     phone = Some(pair(&github, &pc, &ask["pair"]).await);
-                    // The gwt of this home takes the list of phones over.
+                    // The gwt of this home takes the list of phones over, once
+                    // the last work of this one has let go of it.
                     pc.end();
+                    let list = std::path::Path::new(&home).join(".gwt/mobile/host/registry.lock");
+                    let list = std::fs::File::open(list).unwrap();
+                    until("the end of this PC's own connection", || {
+                        fs2::FileExt::try_lock_exclusive(&list).ok()
+                    })
+                    .await;
+                    drop(list);
                     say(&json!({"paired": true}));
                 } else if !ask["dial"].is_null() {
                     let phone = phone.as_ref().expect("a phone that was let in");
