@@ -48,7 +48,8 @@ pub struct PmLookView {
     pub color: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawing: Option<String>,
-    /// The address of the picture; on a phone, the picture itself in Base64.
+    /// The address of the picture; on a phone, the picture itself in Base64,
+    /// or empty if it cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
 }
@@ -79,7 +80,7 @@ pub fn called(look: &PmLook, project: &str) -> String {
 pub fn phone_view(directory: &Path, look: &PmLook) -> PmLookView {
     PmLookView {
         picture: match &look.icon {
-            PmIcon::Picture { file } => small(directory, file),
+            PmIcon::Picture { file } => Some(small(directory, file).unwrap_or_default()),
             _ => None,
         },
         ..view(look)
@@ -226,6 +227,13 @@ mod tests {
         let sent = phone_view(folder.path(), &look).picture.unwrap();
         let sent = image::load_from_memory(&STANDARD.decode(sent).unwrap()).unwrap();
         assert_eq!((sent.width(), sent.height()), (64, 64));
+        // One whose file is gone is still a choice: the phone shows the letter.
+        let gone = PmLook {
+            name: String::new(),
+            icon: PmIcon::Picture { file: "gone.png".into() },
+        };
+        assert_eq!(phone_view(folder.path(), &gone).picture.as_deref(), Some(""));
+        assert_eq!(phone_view(folder.path(), &PmLook::default()).picture, None);
     }
 
     #[test]

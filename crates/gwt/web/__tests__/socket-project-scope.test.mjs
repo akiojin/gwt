@@ -39,7 +39,7 @@ function fixture({ routeProjectKey = null } = {}) {
     open() { this.readyState = 1; this.handlers.open(); }
   }
   const context = vm.createContext({
-    URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, projectChat: null, pmLookSettings: { connectionLost() {} }, hubReconnectTimer: null, pendingHubMessages: [],
+    URL, WebSocket: Socket, socket: null, socketProjectKey: null, hubSocket: null, projectChat: null, pmLookLost: 0, pmLookSettings: { connectionLost() { context.pmLookLost += 1; } }, hubReconnectTimer: null, pendingHubMessages: [],
     pendingMessages: [], reconnectTimer: null, socketReceiveDispatcherGeneration: 0, socketInputHandoff: null,
     startupAutoResumeReadySent: false, startupFrames: [], startupTimers: [], earlyReadySocket: null,
     performance: { now: () => 0 },
@@ -1232,6 +1232,22 @@ test("a terminal that shows another session asks for its own screen only", async
   await Promise.resolve();
   assert.equal(project.sent.length, 1);
   assert.ok(!(context.pendingMessages ?? []).some(entry => entry.message?.kind === "load_terminal_snapshots"));
+});
+
+// settings-and-profiles FR-048: the change goes out on the project's connection.
+test("a change of the PM's look is given up when the connection that carried it closes", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectHubSocket();
+  context.connectSocket();
+  const [hub, project] = [sockets[0], sockets.at(-1)];
+  assert.notEqual(hub, project);
+  hub.open(); project.open();
+  assert.equal(context.send({ kind: "set_pm_look", name: "Test Pilot" }), "sent");
+  assert.equal(project.sent.at(-1).kind, "set_pm_look");
+  hub.close();
+  assert.equal(context.pmLookLost, 0, "the answer can still come");
+  project.close();
+  assert.equal(context.pmLookLost, 1);
 });
 
 test("only a connection asks for everything", () => {

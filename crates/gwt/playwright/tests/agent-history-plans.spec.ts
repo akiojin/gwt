@@ -93,10 +93,13 @@ test.describe("Agent history", () => {
     await page.evaluate(() => window.__emit({ kind: "side_list", full: true, removed: [], projects: [], tasks: [], pm: null, pm_look: { name: "Test Pilot", drawing: "fox" } }));
     await expect(told(page, "pm-1").first()).toHaveText("🦊Test Pilot (Alpha PM)");
     await expect(surface(page).locator(".gwt-home__face")).toHaveCount(1);
+    const size = () => surface(page).locator(".gwt-home__face").evaluate(face => [face.offsetWidth, face.offsetHeight]);
+    expect(await size()).toEqual([22, 22]);
     await page.screenshot({ path: info.outputPath("history-pm-chosen.png") });
     await page.evaluate(() => window.__emit({ kind: "side_list", full: true, removed: [], projects: [], tasks: [], pm: null, pm_look: { name: "" } }));
     await expect(told(page, "pm-1").first()).toHaveText("Project Manager");
     await expect(surface(page).locator('.gwt-home__face .site-person[data-trade="foreman"]')).toBeVisible();
+    expect(await size(), "the row keeps its height").toEqual([22, 22]);
     await row(page, "s0").locator('[data-action="details"]').click();
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });

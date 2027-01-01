@@ -116,7 +116,7 @@ export function PmLook({ side, store, actions, colors, drawings }) {
       </SettingsRow>
       {open ? <div className="settings-mark-form pm-look__open">
         <Choices label="The first letter">
-          {[0, ...colors].map(color => face(color, color ? `Letter on color ${color}` : "Letter without a color",
+          {[0, ...colors].map(color => face(color, color ? `Letter on color ${color}` : look.name ? "Letter without a color" : "The foreman",
             pmFace({ name: look.name, color }), letter && (look.color ?? 0) === color, () => actions.setLetter(color)))}
         </Choices>
         <Choices label="A drawing of gwt">

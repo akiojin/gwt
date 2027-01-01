@@ -9288,4 +9288,4 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 /* The face of the PM is a window on the building site (site.css), until a
    person chooses one (work-slots FR-002). Both are as large. */
 .gwt-home__msg > .gwt-home__face, .gwt-home__head > .gwt-home__face { width: 40px; height: 40px; font-size: var(--type-md); }
-.gwt-home__face.gwt-home__face[data-pm-foreman] { width: 40px; height: 40px; border: 0; border-radius: 0; background: none; }
+.gwt-home__face[data-pm-foreman] { width: 40px; height: 40px; border: 0; border-radius: 0; background: none; }

@@ -23,13 +23,26 @@ test("a name stands with its role, and without one the role stands alone", () =>
 test("the face is a picture, a drawing or the first letter, and never empty", () => {
   // Nothing was chosen: the foreman of the building site (task-site).
   assert.deepEqual(pmFace(null), { glyph: "P", foreman: true });
-  assert.deepEqual(pmFace({ name: "" }, "alpha"), { glyph: "A", foreman: true });
-  assert.deepEqual(pmFace({ name: "", color: 2 }, "alpha"), { glyph: "A", color: 2 });
+  assert.deepEqual(pmFace({ name: "" }), { glyph: "P", foreman: true });
+  // One face for this computer: the letter is never that of a project.
+  assert.deepEqual(pmFace({ name: "", color: 2 }, "alpha"), { glyph: "P", color: 2 });
   assert.deepEqual(pmFace({ name: "テスト", color: 3 }), { glyph: "テ", color: 3 });
   assert.deepEqual(pmFace({ name: "Test Pilot", color: 9 }), { glyph: "T" });
   assert.deepEqual(pmFace({ name: "Test Pilot", drawing: "owl", color: 3 }), { glyph: "🦉", drawing: "owl" });
   assert.deepEqual(pmFace({ name: "Test Pilot", drawing: "unicorn" }), { glyph: "T" });
   assert.deepEqual(pmFace({ name: "Test Pilot", picture: "/project-pictures/a.png" }), { imageUrl: "/project-pictures/a.png", glyph: "T" });
+  // A picture that a phone could not be given: chosen, but not to be drawn.
+  assert.deepEqual(pmFace({ name: "", picture: "" }), { glyph: "P" });
+});
+
+test("without a name the choice without a color is the foreman, and says so", async () => {
+  const f = settings();
+  await f.button("Change");
+  assert.ok(f.host.querySelector('.pm-look__choice[title="The foreman"] [data-pm-foreman]'));
+  assert.equal(f.host.querySelector('[title="Letter without a color"]'), null);
+  const named = settings({ look: { name: "Test Pilot" } });
+  await named.button("Change");
+  assert.equal(named.host.querySelector('.pm-look__choice[title="Letter without a color"]').textContent, "T");
 });
 
 function settings({ look = { name: "" }, went = "sent", ...more } = {}) {

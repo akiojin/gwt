@@ -29,13 +29,14 @@ export function pmText(look, project = "") {
 }
 
 // The face: `imageUrl`, or the `glyph` to draw, on `color` where one was
-// chosen. Without a name the letter is that of `project`. As long as nothing
-// was chosen it is the `foreman` of the building site (task-site FR-004).
-export function pmFace(look, project = "") {
+// chosen. It is the same on every page and phone, so without a name the letter
+// is that of the role. An empty picture is one that cannot be shown. As long as
+// nothing was chosen it is the `foreman` of the building site (task-site FR-004).
+export function pmFace(look) {
   const drawing = PM_DRAWINGS.find(({ id }) => id === look?.drawing);
-  const glyph = drawing?.glyph ?? Array.from(look?.name || project || PM_ROLE)[0].toUpperCase();
+  const glyph = drawing?.glyph ?? Array.from(look?.name || PM_ROLE)[0].toUpperCase();
   if (look?.picture) return { imageUrl: look.picture, glyph };
   if (drawing) return { glyph, drawing: drawing.id };
   if (PM_COLORS.includes(look?.color)) return { glyph, color: look.color };
-  return look?.name ? { glyph } : { glyph, foreman: true };
+  return look?.name || look?.picture === "" ? { glyph } : { glyph, foreman: true };
 }

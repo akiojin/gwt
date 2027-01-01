@@ -825,7 +825,7 @@ function projectView(state, route) {
     settled: state.settled.filter(entry => entry.id.startsWith(`${key}:`)),
   }, { decisions: false, project: key, message: route.message, inProject: true });
   const { name, role } = pmWho(state.pm, project.title);
-  return { ...view, pm: { name, role: role || PM_ROLE, tag: role, face: pmFace(state.pm, project.title) },
+  return { ...view, pm: { name, role: role || PM_ROLE, tag: role, face: pmFace(state.pm) },
     terminal: { windowId: project.windowId }, present: presentView(project.pmPresent) };
 }
 

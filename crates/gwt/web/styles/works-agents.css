@@ -58,8 +58,7 @@
 .agents-surface button.agent-history__issue { padding: 0; border: 0; background: transparent; color: var(--color-link); font: inherit; text-align: start; }
 .agents-surface button.agent-history__issue:hover { text-decoration: underline; }
 .agent-history__pm { display: inline-flex; align-items: center; gap: var(--space-2); }
-.agent-history__pm .gwt-home__face { width: 22px; height: 22px; font-size: var(--type-xs); }
-.agent-history__pm .gwt-home__face[data-pm-foreman] { width: 20px; height: 20px; }
+.agent-history__pm .gwt-home__face.gwt-home__face { width: 22px; height: 22px; font-size: var(--type-xs); }
 .agent-history__pm .site-window { --dot: 1px; }
 .agent-history__tool,
 .agent-history__period { grid-column: 1; min-width: 0; color: var(--color-text-muted); font-size: var(--type-xs); overflow-wrap: anywhere; }

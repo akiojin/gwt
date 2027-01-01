@@ -1555,6 +1555,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         closeProjectController.connectionLost();
         projectViewReadiness.connectionLost();
         projectExecutionPolicy.connectionLost();
+        pmLookSettings.connectionLost();
         githubApps.connectionLost();
         githubSignIn.connectionLost();
         socketReceiveDispatcherGeneration += 1;
@@ -1649,7 +1650,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           hubConnectionLost();
           updateCtaController.connectionLost();
             projectChat?.connectionLost();
-          pmLookSettings.connectionLost();
           if (socket === connection) handleSocketClose();
           if (hubReconnectTimer) clearTimeout(hubReconnectTimer);
           hubReconnectTimer = null;

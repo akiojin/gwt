@@ -222,13 +222,13 @@ function pmText(look, project = "") {
   const { name, role } = pmWho(look, project);
   return role ? `${name} (${role})` : name;
 }
-function pmFace(look, project = "") {
+function pmFace(look) {
   const drawing = PM_DRAWINGS.find(({ id }) => id === look?.drawing);
-  const glyph = drawing?.glyph ?? Array.from(look?.name || project || PM_ROLE)[0].toUpperCase();
+  const glyph = drawing?.glyph ?? Array.from(look?.name || PM_ROLE)[0].toUpperCase();
   if (look?.picture) return { imageUrl: look.picture, glyph };
   if (drawing) return { glyph, drawing: drawing.id };
   if (PM_COLORS.includes(look?.color)) return { glyph, color: look.color };
-  return look?.name ? { glyph } : { glyph, foreman: true };
+  return look?.name || look?.picture === "" ? { glyph } : { glyph, foreman: true };
 }
 });
 
@@ -13067,7 +13067,7 @@ function PmLook({ side, store, actions, colors, drawings }) {
       open ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-mark-form pm-look__open", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choices, { label: "The first letter", children: [0, ...colors].map((color) => face(
           color,
-          color ? `Letter on color ${color}` : "Letter without a color",
+          color ? `Letter on color ${color}` : look.name ? "Letter without a color" : "The foreman",
           (0, import_pm_look.pmFace)({ name: look.name, color }),
           letter && (look.color ?? 0) === color,
           () => actions.setLetter(color)
