@@ -1185,6 +1185,27 @@ fn made_up_secrets() -> Vec<(&'static str, String, &'static str)> {
             r"C:\Users\someone\.codex\auth.json".into(),
             "someone",
         ),
+        // A space in the name of a folder.
+        about(
+            "Mac with a space",
+            "/Users/made up-name/.codex/auth.json".into(),
+            "up-name",
+        ),
+        about(
+            "Linux with a space, in quotes",
+            "'/home/made up-name/.codex/auth.json' denied".into(),
+            "up-name",
+        ),
+        about(
+            "Windows with a space",
+            r"C:\Users\made up-name\.codex\auth.json is in use".into(),
+            "up-name",
+        ),
+        about(
+            "Japanese with a space",
+            "/Users/山田 太郎/設定.json を開けません".into(),
+            "太郎",
+        ),
         // The name in an address, with a password and without one.
         about(
             "name and password",
@@ -1290,7 +1311,7 @@ fn a_notice_that_the_pm_waits_tells_no_secret_and_no_place_of_a_person() {
                 for (at, shown) in shown {
                     let why = "Provider API error (codex) HTTP 500: 500 stream disconnected: ";
                     assert!(shown.starts_with(why), "{shown}");
-                    if shown.contains(&hidden[..4]) {
+                    if shown.contains(hidden.get(..4).unwrap_or(hidden)) {
                         let long = filler.len();
                         (leaks.borrow_mut()).push(format!("{agent:?}: {at}: {name} {long}"));
                     }

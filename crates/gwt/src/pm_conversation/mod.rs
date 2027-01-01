@@ -112,6 +112,7 @@ fn serialize_messages<S: serde::Serializer>(
 pub(crate) mod broken_off;
 mod claude;
 mod codex;
+mod failure_text;
 pub(crate) mod recorded;
 mod session;
 pub use session::{
@@ -964,7 +965,8 @@ pub fn masked_failure(text: &str) -> String {
         regex::Regex::new(r#"(://)[^\s/"'<>]+@"#).expect("the user of an address")
     });
     let text = user.replace_all(text, "${1}[REDACTED]@");
-    gwt_core::feedback::mask_shared_text(&text, Path::new(""))
+    let text = failure_text::without_folders(&text);
+    failure_text::readable(&gwt_core::feedback::mask_shared_text(&text, Path::new("")))
 }
 
 /// A message without the marks that Claude Code puts round a pasted one, and
