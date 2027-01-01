@@ -1356,23 +1356,28 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     );
     assert!(!starts(&mut runtime));
     assert_eq!(runtime.pm_start_waits(&repo).is_some(), auto_start);
+    // It was open once more when gwt closed, and the person closes it. Room
+    // does not bring it back then, whatever the setting says.
+    runtime.restore_open_project_windows("tab-1");
+    assert_eq!(restored(&mut runtime), (false, true));
+    assert!(!starts(&mut runtime));
+    assert!(runtime.pm_start_waits(&repo).is_some());
+    runtime.close_window_events(window);
+    assert!(runtime.pm_start_waits(&repo).is_none());
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
     if !auto_start {
-        // It was open once more when gwt closed, and the person closes it.
-        runtime.restore_open_project_windows("tab-1");
-        assert_eq!(restored(&mut runtime), (false, true));
-        assert!(!starts(&mut runtime));
-        assert!(runtime.pm_start_waits(&repo).is_some());
-        runtime.close_window_events(window);
         assert!(!starts(&mut runtime));
         assert!(runtime.pm_start_waits(&repo).is_none());
-
-        // And once more, and it stays.
-        runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
-        runtime.rebuild_window_lookup();
-        runtime.restore_open_project_windows("tab-1");
-        assert_eq!(restored(&mut runtime), (false, true));
-        assert!(!starts(&mut runtime));
     }
+
+    // And once more, and it stays.
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    runtime.rebuild_window_lookup();
+    runtime.restore_open_project_windows("tab-1");
+    assert_eq!(restored(&mut runtime), (false, true));
+    assert!(!starts(&mut runtime));
 
     // Asked again, it waits on, until another account has room.
     runtime.retry_transient_pm_launch_failures();
@@ -1382,6 +1387,22 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     runtime.retry_transient_pm_launch_failures();
     assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
     runtime.pending_startup_pm_tabs.clear();
+
+    // The tool of the one before outlived gwt: its conversation is not given up
+    // for a place that is still taken, and gwt looks again.
+    let mut left = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running);
+    left.child_pid = Some(std::process::id());
+    left.child_started_at = gwt::process::host_process_start_time(std::process::id());
+    let sidecar =
+        gwt_agent::runtime_state_path_for_pid(&runtime.sessions_dir, 4_000_000_000, &session.id);
+    left.save(&sidecar).unwrap();
+    assert!(!starts(&mut runtime));
+    assert_eq!(registered(), Some(session.id.clone()));
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    runtime.retry_transient_pm_launch_failures();
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+    runtime.pending_startup_pm_tabs.clear();
+    fs::remove_file(&sidecar).unwrap();
     assert!(starts(&mut runtime));
     assert_eq!(
         registered(),

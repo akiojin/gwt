@@ -976,6 +976,31 @@ impl AppRuntime {
         use pm_registry::ProjectManagerStart;
         match self.pm_start_now(project_root, prefs) {
             ProjectManagerStart::Now => None,
+            // Its conversation is given up before its successor starts, and that
+            // one is refused while the tool still runs.
+            ProjectManagerStart::Elsewhere
+                if prefs.registration.as_ref().is_some_and(|registration| {
+                    gwt::agent_registry::pm_conversation_is_running(
+                        &self.sessions_dir,
+                        &registration.session_id,
+                    )
+                }) =>
+            {
+                let context = self.project_context(tab_id)?;
+                tracing::info!(
+                    project_root = %project_root.display(),
+                    "the tool of the last Project Manager still runs; looking again later"
+                );
+                self.look_again_for_the_pm_place(&context, prefs);
+                if let Some(deadline) = self
+                    .project_state_for_root_mut(project_root)
+                    .and_then(|state| state.startup_pm_wait_until.as_mut())
+                {
+                    *deadline = Instant::now();
+                }
+                self.queue_gui_slice_continue();
+                Some(Vec::new())
+            }
             ProjectManagerStart::Elsewhere => {
                 // The window it had before gwt closed goes with the move.
                 let left = self.pm_window_left_open(tab_id, prefs);
@@ -1074,29 +1099,46 @@ impl AppRuntime {
         prefs.settings.auto_start || self.project_state_for_root(root).is_some_and(comes_back)
     }
 
-    /// The person closed the window of a PM that waits to come back.
+    /// The place of this PM is still taken. It can also be another gwt that keeps
+    /// it, so look less and less often. Whoever asked for this PM, it comes back
+    /// once the place is free.
+    fn look_again_for_the_pm_place(
+        &mut self,
+        context: &super::ProjectContext,
+        prefs: &pm_registry::PmPrefs,
+    ) {
+        let registration = prefs.registration.as_ref();
+        if let Some(state) = self.project_state_mut(context) {
+            state.pm_place_looks.admit(Instant::now());
+            state.pm_to_bring_back =
+                registration.map(|registration| registration.session_id.clone());
+        }
+        self.retry_pm_later(&context.tab_id);
+    }
+
+    /// The person closed the window of a PM that waits to come back. Whatever the
+    /// setting says, it stays away until somebody or the next start of gwt asks
+    /// for it.
     pub(super) fn keep_closed_pm_away(&mut self, context: &super::ProjectContext, id: &str) {
         let session = id
             .strip_prefix(&format!("{}::", context.tab_id))
             .and_then(|window| self.tab(&context.tab_id)?.workspace.window(window))
             .and_then(|window| window.session_id.clone());
-        if let Some(state) = self
-            .project_state_mut(context)
-            .filter(|state| session.is_some() && state.pm_to_bring_back == session)
-        {
-            state.pm_to_bring_back = None;
-            state.pm_start_waits_until = None;
-        }
-        // The same for one whose place is still taken. gwt closes a failed
-        // window itself only after it has taken it off this list.
         let registered = self.pm_session_for_root(&context.project_root).cloned();
         let was_the_pm = session.is_some() && session == registered;
-        let given_up = self
-            .project_state_mut(context)
-            .filter(|state| state.pm_place_looks.count > 0)
-            .filter(|state| was_the_pm || state.failed_pm_windows.contains(id));
+        // It waits for room, or for a place that is still taken. gwt closes a
+        // failed window itself only after it has taken it off this list.
+        let given_up = self.project_state_mut(context).filter(|state| {
+            let waits_for_room = state.pm_start_waits_until.is_some();
+            let comes_back = session.is_some() && state.pm_to_bring_back == session;
+            comes_back
+                || was_the_pm && waits_for_room
+                || state.pm_place_looks.count > 0
+                    && (was_the_pm || state.failed_pm_windows.contains(id))
+        });
         if let Some(state) = given_up {
             state.pm_place_looks = Default::default();
+            state.pm_start_waits_until = None;
             state.pm_to_bring_back = None;
             self.pending_pm_launch_retry_tabs
                 .retain(|tab| *tab != context.tab_id);
@@ -1185,17 +1227,9 @@ impl AppRuntime {
                 .push(context.tab_id.to_string());
         }
         if pm_place_may_be_taken(detail) {
-            // It can also be another gwt that keeps it, so look less and less
-            // often. Whoever asked for this PM, it comes back once there is room.
             let prefs = pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
-            let registration = pm_registry::load_pm_prefs(&prefs)
-                .ok()
-                .and_then(|prefs| prefs.registration);
-            if let Some(state) = self.project_state_mut(context) {
-                state.pm_place_looks.admit(Instant::now());
-                state.pm_to_bring_back = registration.map(|registration| registration.session_id);
-            }
-            self.retry_pm_later(&context.tab_id);
+            let prefs = pm_registry::load_pm_prefs(&prefs).unwrap_or_default();
+            self.look_again_for_the_pm_place(context, &prefs);
         }
         if let Some(tool) = Self::missing_tool(detail) {
             self.hold_pm_until_its_tool_is_installed(context, window_id, tool);

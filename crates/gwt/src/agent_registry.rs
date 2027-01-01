@@ -2863,7 +2863,7 @@ fn pm_reserving_host_is_alive(assignment: &crate::agent_names::AgentMemberAssign
 /// Whether the agent process of a conversation runs under any gwt process.
 /// It is read from what each launch recorded, so it does not need a readable
 /// Session file.
-fn pm_conversation_is_running(sessions: &Path, session_id: &str) -> bool {
+pub fn pm_conversation_is_running(sessions: &Path, session_id: &str) -> bool {
     if gwt_agent::validate_session_id_path_component(session_id).is_err() {
         return false;
     }
