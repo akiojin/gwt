@@ -3911,6 +3911,199 @@ mod tests {
         assert!(resumed.contains("Passed on."), "{resumed}");
     }
 
+    /// pm-conversation-home FR-073: a tool that hands the hook no answer has
+    /// it read from its record. Home then gets what ended the turn, and neither
+    /// a word said on the way nor the answer of the turn before. Every word is
+    /// made up.
+    #[test]
+    fn home_gets_no_word_a_pm_said_on_the_way_when_the_hook_hands_no_answer() {
+        use crate::overall_pm::{self, record::Author};
+        use crate::pm_registry::{
+            PM_CYCLE_REPORTING_CLAUSE, PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
+            PM_STILL_WAKE_INSTRUCTION,
+        };
+        use gwt_agent::AgentId;
+        use std::io::Write;
+        const SILENT: &str = gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
+        /// How the tool marks what the PM says.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Mark {
+            OnTheWay,
+            Ends,
+            None,
+            Failure,
+        }
+        use Mark::*;
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let round = format!("{PM_STILL_WAKE_INSTRUCTION} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} {PM_CYCLE_REPORTING_CLAUSE}");
+        for agent in [AgentId::ClaudeCode, AgentId::Codex] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            // SPEC #4740: what arrives is under test, not how long the record may take.
+            let _record_time = ScopedEnvOverride::set("GWT_TEST_BUDGET_PM_TURN_RECORD_MS", "30000");
+            let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+            let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+            let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+            let tools = home.path().join("tools");
+            let _claude = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &tools);
+            let _codex = ScopedEnvOverride::set("CODEX_HOME", &tools);
+            let overall = overall_pm::prepare_home().unwrap();
+            let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&overall);
+            std::fs::create_dir_all(&worktree).unwrap();
+            register_pm(&worktree, "overall-pm");
+            let mut session = gwt_agent::Session::new(&worktree, "pm", agent.clone());
+            session.id = "overall-pm".into();
+            session.agent_session_id = Some("conversation".into());
+            session
+                .save(&gwt_core::paths::gwt_sessions_dir())
+                .unwrap();
+            let cwd = worktree.display().to_string();
+            let claude = agent == AgentId::ClaudeCode;
+            let file = tools.join(if claude {
+                "projects/project/conversation.jsonl"
+            } else {
+                "sessions/2026/12/31/rollout-2026-12-31T00-00-00-conversation.jsonl"
+            });
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let meta = serde_json::json!({"type": "session_meta",
+                "payload": {"id": "conversation", "cwd": cwd}});
+            std::fs::write(&file, if claude { String::new() } else { format!("{meta}\n") })
+                .unwrap();
+            let written = std::cell::Cell::new(0);
+            let write = |role: &str, text: &str, mark: Mark| {
+                written.set(written.get() + 1);
+                let at = written.get();
+                let line = if claude {
+                    let mut message = serde_json::json!({"role": role,
+                        "content": [{"type": "text", "text": text}]});
+                    match mark {
+                        OnTheWay | Failure => message["stop_reason"] = "tool_use".into(),
+                        Ends => message["stop_reason"] = "end_turn".into(),
+                        None => {}
+                    }
+                    let mut line = serde_json::json!({"type": role, "uuid": format!("m{at}"),
+                        "sessionId": "conversation", "cwd": cwd, "message": message});
+                    if mark == Failure {
+                        line["isApiErrorMessage"] = true.into();
+                    }
+                    line
+                } else if mark == Failure {
+                    serde_json::json!({"type": "event_msg", "payload": {"type": "task_complete",
+                        "turn_id": at.to_string(), "last_agent_message": null,
+                        "error": {"message": text}}})
+                } else {
+                    let kind = if role == "user" { "input_text" } else { "output_text" };
+                    let mut payload = serde_json::json!({"type": "message", "role": role,
+                        "id": format!("m{at}"), "content": [{"type": kind, "text": text}]});
+                    match mark {
+                        OnTheWay => payload["phase"] = "commentary".into(),
+                        Ends => payload["phase"] = "final_answer".into(),
+                        None | Failure => {}
+                    }
+                    serde_json::json!({"type": "response_item", "payload": payload})
+                };
+                let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+                writeln!(out, "{line}").unwrap();
+            };
+            let on_home = || -> Vec<String> {
+                let conversation = overall_pm::record::conversation().unwrap();
+                (conversation.messages.iter())
+                    .filter(|message| message.author == Author::Pm)
+                    .map(|message| message.text.clone())
+                    .collect()
+            };
+            overall_pm::set_enabled(true).unwrap();
+            let seen = std::cell::Cell::new(0);
+            // What a turn adds to Home, with what the hook was handed at its end.
+            let ends = |handed: Value| -> Vec<String> {
+                {
+                    let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "overall-pm");
+                    let _clock =
+                        gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
+                    handle_with_input("Stop", &handed.to_string(), &worktree, Some("overall-pm"))
+                        .unwrap();
+                }
+                let all = on_home();
+                let added = all[seen.get()..].to_vec();
+                seen.set(all.len());
+                added
+            };
+            let nothing = || serde_json::json!({});
+            let null = || serde_json::json!({"last_assistant_message": null});
+            let none: [&str; 0] = [];
+            let tool = format!("{agent:?}");
+
+            // An answer ends the turn: it is read from the record.
+            write("user", "Is it out?", None);
+            write("assistant", "I look at the release.", OnTheWay);
+            write("assistant", "It is out.", Ends);
+            assert_eq!(ends(nothing()), ["It is out."], "{tool}");
+            // Only words on the way: neither they nor the answer before reach Home.
+            write("user", "And the next one?", None);
+            write("assistant", "I look at the next one.", OnTheWay);
+            assert_eq!(ends(nothing()), none, "{tool}");
+            write("user", "And the one after it?", None);
+            write("assistant", "I look at that one.", OnTheWay);
+            assert_eq!(ends(null()), none, "{tool}");
+            // A round without news. gwt woke the PM, and nobody sees that prompt.
+            write("user", "Is it still out?", None);
+            write("assistant", "Yes, it is.", Ends);
+            assert_eq!(ends(nothing()), ["Yes, it is."], "{tool}");
+            write("user", &round, None);
+            write("assistant", "I compare the records.", OnTheWay);
+            write("assistant", SILENT, Ends);
+            assert_eq!(ends(nothing()), none, "{tool}");
+            write("user", &round, None);
+            write("assistant", "I compare the records.", OnTheWay);
+            write("assistant", SILENT, Ends);
+            assert_eq!(ends(serde_json::json!({"last_assistant_message": SILENT})), none);
+            write("user", &round, None);
+            write("assistant", "I compare the records.", OnTheWay);
+            assert_eq!(ends(null()), none, "{tool}");
+
+            // What the hook hands over stays the answer, whatever the record says.
+            write("user", "What now?", None);
+            write("assistant", "I look at it.", OnTheWay);
+            assert_eq!(
+                ends(serde_json::json!({"last_assistant_message": "Handed over."})),
+                ["Handed over."]
+            );
+            // A question with choices, and the same words as on the way, when they end the turn.
+            let choices = "Which one?\n1. Wait (Recommended)\n2. Ship it";
+            write("user", "Go on.", None);
+            write("assistant", "I look at the release.", OnTheWay);
+            write("assistant", choices, Ends);
+            assert_eq!(ends(nothing()), [choices], "{tool}");
+            write("user", "Go on.", None);
+            write("assistant", "I look at the release.", Ends);
+            assert_eq!(ends(nothing()), ["I look at the release."], "{tool}");
+            // A warning that ends the turn.
+            write("user", "Go on.", None);
+            write("assistant", "The release failed.", Ends);
+            assert_eq!(ends(nothing()), ["The release failed."], "{tool}");
+            // An older record has no mark: its words are an answer, as before.
+            write("user", "Go on.", None);
+            write("assistant", "Done, without a mark.", None);
+            assert_eq!(ends(nothing()), ["Done, without a mark."], "{tool}");
+            // What the tool itself says of a failure. Claude Code writes it as a
+            // message, and it goes to Home as before. Codex writes it only at the
+            // end of the turn, and Home got nothing of it before either.
+            write("user", "Go on.", None);
+            write("assistant", "I look at it.", OnTheWay);
+            write("assistant", "API Error: 529 Overloaded", Failure);
+            let failed = ends(nothing());
+            if claude {
+                assert_eq!(failed, ["API Error: 529 Overloaded"]);
+            } else {
+                assert_eq!(failed, none);
+            }
+            overall_pm::set_enabled(false).unwrap();
+        }
+    }
+
     #[test]
     fn peer_messages_reach_only_registered_pm_prompts_without_consumption() {
         use gwt_core::{

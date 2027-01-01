@@ -367,6 +367,9 @@ struct Heard {
     /// Where the failures are that Codex tells of apart from its messages. The
     /// chat shows them. To every other reader the turn still has no answer.
     failures: HashSet<usize>,
+    /// Where the newest turn begins: behind the last words of a person or of
+    /// gwt, also of those that no reader is shown.
+    turn: usize,
 }
 
 /// Shown with a conversation that has a record gwt could not read, so that
@@ -520,6 +523,23 @@ impl PmConversationReader {
         before: Option<&str>,
     ) -> HomeConversationPage {
         as_the_person_wrote(self.read_page(session, 50, before))
+    }
+
+    /// What ended the newest turn of a PM: its last words after those of a
+    /// person or of gwt. None when it said nothing, or only something on the
+    /// way (FR-073). The same marks tell that as in the chat.
+    pub fn read_answer_of_the_turn(&mut self, session: &Session) -> Option<String> {
+        self.read_page(session, 1, None);
+        let cached = self.cached.as_ref().filter(|cached| cached.identity_seen)?;
+        let heard = &cached.heard;
+        let messages = cached.snapshot.messages.iter().enumerate();
+        (messages.skip(heard.turn).rev())
+            .find(|(at, message)| {
+                message.role == PmConversationRole::Assistant
+                    && !heard.meanwhile.contains(at)
+                    && !heard.failures.contains(at)
+            })
+            .map(|(_, message)| message.text.clone())
     }
 
     /// What the chat of a PM shows: no words it says while it works (FR-073).
@@ -934,6 +954,7 @@ fn scan_records(
             message.text = masked_failure(&message.text);
         }
         if message.role == PmConversationRole::User && internal_prompt(&message.text) {
+            heard.turn = snapshot.messages.len();
             continue;
         }
         if message.role == PmConversationRole::Assistant
@@ -954,6 +975,9 @@ fn scan_records(
         }
         if failed {
             heard.failures.insert(index);
+        }
+        if message.role == PmConversationRole::User {
+            heard.turn = heard.turn.max(index + 1);
         }
         if index < snapshot.messages.len() {
             snapshot.messages[index] = message;
