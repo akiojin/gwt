@@ -4046,6 +4046,10 @@ pub struct SchedulerWindowObservation {
     /// Issue #4905: lets the daemon read delivery health while the GUI stalls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// What the agent does for its task (work-item-model-unification FR-018).
+    /// Missing from an older observer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_agent: Option<crate::task_state::TaskAgent<'static>>,
 }
 
 /// Issue #4084: the complete set of agent windows on one project tab at
@@ -4441,7 +4445,7 @@ pub struct SchedulerClearedRetryHold {
 /// SPEC-3431 FR-033: marks an inbox error as a deliberate stop rather than a
 /// failure, so FR-031 diagnostics can tell "the PM stopped this" apart from
 /// "this ran out of retries".
-const STOP_ONLY_REASON_PREFIX: &str = "stopped: ";
+pub(crate) const STOP_ONLY_REASON_PREFIX: &str = "stopped: ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerLaunchRequest {
@@ -5113,6 +5117,10 @@ pub struct SchedulerAgentStatus {
     /// only a live monitor could have written.
     #[serde(default)]
     pub source: SchedulerStatusSource,
+    /// The agents of each task, as their windows were seen last
+    /// (work-item-model-unification FR-018). Missing while nobody sees them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_agents: Option<BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>>>,
     pub queue: Vec<u64>,
     /// Issue #8526: queued Issues that wait for the PM's assignment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -18959,6 +18967,22 @@ impl SchedulerState {
         gwt_core::repo_hash::with_repo_identity_memo(|_| self.agent_status_projection_at(now))
     }
 
+    /// The agents that a window was seen of, by the Issue they work on. `None`
+    /// while no window was seen lately, or an older gwt saw them.
+    fn task_agents_at(
+        &self,
+        now: &str,
+    ) -> Option<BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>>> {
+        let mut agents = BTreeMap::<_, Vec<_>>::new();
+        for window in &self.fresh_window_snapshot(now)?.windows {
+            if let Some(issue) = window.issue_number {
+                let agent = window.task_agent.clone()?;
+                agents.entry(issue).or_default().push(agent);
+            }
+        }
+        Some(agents)
+    }
+
     /// Open Issues that wait for something they lack. A theme only groups
     /// Issues, so it is never one that gets ready.
     fn not_ready_count(&self) -> usize {
@@ -18988,6 +19012,7 @@ impl SchedulerState {
             // Issue #4413: this is the live driver talking about itself. Only
             // a reader that failed to reach one may downgrade the provenance.
             source: SchedulerStatusSource::Daemon,
+            task_agents: self.task_agents_at(now),
             queue: self.queued_issue_numbers(),
             active_launches: self.active_issue_numbers(),
             occupied_slot_count: Some(self.occupied_slot_count()),
@@ -30872,6 +30897,7 @@ impl SchedulerState {
                 snapshot.observed_at.clear();
                 for window in &mut snapshot.windows {
                     window.last_output_at = None;
+                    window.task_agent = None;
                 }
                 snapshot
                     .windows
@@ -35210,6 +35236,7 @@ mod tests {
                 unconfirmed_departures: Vec::new(),
                 source: SchedulerStatusSource::Daemon,
                 active_launches_incomplete: false,
+                task_agents: Default::default(),
                 queue: Vec::new(),
                 active_launches: Vec::new(),
                 occupied_slot_count: Some(0),
@@ -36875,6 +36902,7 @@ mod tests {
             hold_reason: None,
             last_output_at: None,
             session_id: None,
+            task_agent: None,
         }
     }
 
@@ -50861,6 +50889,7 @@ mod tests {
                     hold_reason: None,
                     last_output_at: None,
                     session_id: None,
+                    task_agent: None,
                 }],
             });
             scan_queued_candidates(&mut monitor, &[issue(42)], now);
@@ -50912,6 +50941,7 @@ mod tests {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             })
             .collect(),
         });
@@ -56936,6 +56966,7 @@ mod tests {
                 hold_reason: hold_reason.map(str::to_string),
                 last_output_at: last_output_at.map(str::to_string),
                 session_id: None,
+                task_agent: None,
             }],
         }
     }
@@ -66188,6 +66219,7 @@ mod tests {
             hold_reason: None,
             last_output_at: None,
             session_id: None,
+            task_agent: None,
         }
     }
 
@@ -66648,6 +66680,7 @@ mod tests {
                     ),
                     last_output_at: None,
                     session_id: None,
+                    task_agent: None,
                 },
                 idle_observation("tab-1::healthy-42", Some(42), WindowState::Running, false),
             ],

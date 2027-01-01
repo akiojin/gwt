@@ -778,6 +778,8 @@ fn the_tray_counts_the_tasks_that_the_navigation_counts() {
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let mut runtime = aggregate_test_runtime(temp.path());
     let b = runtime.project_context("b").unwrap().project_key;
+    insert_test_pane_runtime(&mut runtime, "b::agent");
+    runtime.runtimes.get_mut("b::agent").unwrap().status = WindowProcessStatus::Running;
     let tray = |runtime: &mut AppRuntime| {
         runtime.side_list_change();
         let tray = runtime.tray_snapshot_after_aggregate_refresh();
@@ -786,6 +788,7 @@ fn the_tray_counts_the_tasks_that_the_navigation_counts() {
         (entry.running_count, entry.error_count, tray.has_error())
     };
     assert_eq!(tray(&mut runtime), (1, 0, false));
+    runtime.runtimes.remove("b::agent");
     runtime
         .window_pty_statuses
         .insert("b::agent".into(), WindowProcessStatus::Error);
