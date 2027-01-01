@@ -22,6 +22,7 @@ const AGAIN_MS = 60_000;
 const WHY = {
   computer: `Do this on ${THERE}.`,
   later: `This is not on the phone yet. Do it on ${THERE}.`,
+  sure: "Nothing was done. Choose it once more, and say yes when you are asked.",
 };
 /// What a computer could not send, by the kind of its event.
 const LONG = {

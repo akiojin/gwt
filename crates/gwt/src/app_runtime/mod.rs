@@ -10302,7 +10302,10 @@ impl AppRuntime {
         now: String,
         source: Result<ScheduledSchedulerScanOutcome, String>,
         cache: &launch::LaunchWizardMemoryCache,
-        quiescence: (Vec<gwt::update_drain::PaneObservation>, Vec<PathBuf>),
+        quiescence: (
+            Vec<gwt::update_drain::PaneObservation>,
+            Vec<gwt::update_drain::WorktreeObservation>,
+        ),
         pending_stop: Option<(u64, u64)>,
     ) -> PreparedScheduledSchedulerScan {
         // Stamp before reading: a concurrent control change during preparation
@@ -11198,7 +11201,10 @@ impl AppRuntime {
     /// Capture GUI-owned observations without reading durable execution or host state.
     pub(super) fn capture_update_quiescence_inputs(
         &self,
-    ) -> (Vec<gwt::update_drain::PaneObservation>, Vec<PathBuf>) {
+    ) -> (
+        Vec<gwt::update_drain::PaneObservation>,
+        Vec<gwt::update_drain::WorktreeObservation>,
+    ) {
         let mut window_ids: Vec<&String> = self.window_lookup.keys().collect();
         window_ids.sort();
         let mut panes: Vec<gwt::update_drain::PaneObservation> = window_ids
@@ -11232,6 +11238,7 @@ impl AppRuntime {
                         self.window_status(window_id).unwrap_or(window.status)
                     },
                     resident_pm,
+                    work: self.work_in_window(window_id),
                 })
             })
             .collect();
@@ -11241,14 +11248,34 @@ impl AppRuntime {
                 label: "Agent maintenance process".into(),
                 state: WindowProcessStatus::Running,
                 resident_pm: false,
+                work: Default::default(),
             });
         }
         let worktrees = self
             .active_agent_sessions
             .values()
-            .map(|session| session.worktree_path.clone())
+            .map(|session| gwt::update_drain::WorktreeObservation {
+                path: session.worktree_path.clone(),
+                work: self.work_in_window(&session.window_id),
+            })
             .collect();
         (panes, worktrees)
+    }
+
+    /// What the screens call the work of a window while an update waits for it.
+    pub(super) fn work_in_window(&self, window_id: &str) -> gwt::update_drain::BlockedWork {
+        let window = self.window_lookup.get(window_id).and_then(|address| {
+            let tab = self.tab(&address.tab_id)?;
+            tab.workspace.window(&address.raw_id)
+        });
+        gwt::update_drain::BlockedWork {
+            project_key: self
+                .project_key_for_window(window_id)
+                .map(ToString::to_string),
+            issue_number: window.and_then(|window| window.linked_issue_number),
+            title: window.and_then(|window| window.purpose_title.clone()),
+            elsewhere: false,
+        }
     }
 
     fn pending_acquire_claims(monitor: &gwt::SchedulerState) -> Vec<u64> {
@@ -11267,23 +11294,21 @@ impl AppRuntime {
     /// Complete the captured snapshot on a worker when preparing a launch result.
     pub(super) fn read_update_quiescence_snapshot(
         panes: Vec<gwt::update_drain::PaneObservation>,
-        worktrees: Vec<PathBuf>,
+        worktrees: Vec<gwt::update_drain::WorktreeObservation>,
         monitor: &gwt::SchedulerState,
     ) -> gwt::update_drain::UpdateQuiescenceSnapshot {
         let pending_acquire_claims = Self::pending_acquire_claims(monitor);
-        let mut active_executions: Vec<String> = worktrees
+        let mut active_executions: Vec<_> = worktrees
             .into_iter()
-            .filter(|worktree| {
-                matches!(
-                    gwt::cli::execution_state::load(worktree),
-                    Ok(Some(record))
-                        if record.status == gwt::cli::execution_state::ExecutionControlStatus::Active
-                )
+            .filter_map(|mut worktree| {
+                let record = gwt::cli::execution_state::load(&worktree.path).ok()??;
+                let active = gwt::cli::execution_state::ExecutionControlStatus::Active;
+                (worktree.work.issue_number).get_or_insert(record.owner_number);
+                (record.status == active).then_some(worktree)
             })
-            .map(|worktree| worktree.to_string_lossy().to_string())
             .collect();
-        active_executions.sort();
-        active_executions.dedup();
+        active_executions.sort_by(|left, right| left.path.cmp(&right.path));
+        active_executions.dedup_by(|left, right| left.path == right.path);
         let held_verification_leases =
             gwt_core::index_coordinator::IndexCoordinator::open_default_verification()
                 .ok()
@@ -11678,9 +11703,10 @@ impl AppRuntime {
                 // the same exact holder/runtime revalidation on this worker,
                 // retaining admitted restores until their launch completes.
                 if drains.iter().any(|(_, drain)| drain.is_some()) {
+                    let folders: Vec<_> = worktrees.iter().map(|it| it.path.clone()).collect();
                     startup::reap_defunct_active_generations(
                         &sessions_dir,
-                        &worktrees,
+                        &folders,
                         &[],
                         &restoring_session_ids,
                         startup::GenerationReaperFailureLog::Debug,

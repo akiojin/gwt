@@ -194,6 +194,10 @@ export function createSideList({ currentKey: firstKey = null } = {}) {
       const { tasks, more, old } = store.read();
       return [...tasks, ...more, ...old].find(task => task.windowId === windowId) ?? null;
     },
+    taskOf(projectKey, issue) {
+      const { tasks, more, old } = store.read();
+      return [...tasks, ...more, ...old].find(task => task.projectKey === projectKey && task.issue === issue) ?? null;
+    },
     // Another project has taken over the page: only the marks of what is in view
     // move, and the rows stay as they are.
     setCurrent(projectKey) {

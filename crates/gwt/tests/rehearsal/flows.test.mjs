@@ -737,6 +737,44 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
     });
   }));
 
+  // mobile-remote-access FR-071.
+  test("the person is away and updates gwt from the phone's own screens, and the phone comes back", () => walk({ pace: 12, updates: true, phone: true }, async (rig, step) => {
+    let phone, version;
+    const hears = (kind, which = () => true) => rig.until(`${kind} on the phone`, () => phone.screen.find(row => row.kind === kind && which(row)), 120_000);
+    await step("the phone opens the computer's screens", async () => {
+      phone = await rig.connectPhone();
+      await phone.openScreens();
+      await hears("update_settings").catch(() => phone.askScreen({ kind: "get_update_settings" }));
+    });
+    await step("it looks for the new version and has gwt download it, and no folder reaches the phone", async () => {
+      version = rig.updates.offer();
+      phone.askScreen({ kind: "check_for_updates" });
+      await hears("update_check_result", row => row.result?.latest === version);
+      phone.askScreen({ kind: "apply_update_start" });
+      assert.deepEqual(await hears("update_ready"), { kind: "update_ready", version, asset_path: "" });
+      assert.equal(rig.updates.fetched(), 1);
+      phone.askScreen({ kind: "get_update_restart_impact", request_id: "phone" });
+      await hears("update_restart_impact", row => row.request_id === "phone");
+      assert.ok(!JSON.stringify(phone.screen).includes(rig.home), "where gwt keeps things stays on the computer");
+    });
+    await step("a restart that nobody confirmed does not happen", async () => {
+      phone.askScreen({ kind: "apply_update_restart_now" });
+      const refused = await rig.until("the refusal", () => phone.screen.find(row => row.type === "screen_refused"));
+      assert.deepEqual([refused.kind, refused.why], ["apply_update_restart_now", "sure"]);
+      await sleep(3_000);
+      assert.equal(rig.gwt.code, undefined);
+    });
+    await step("confirmed, gwt updates, and the phone is back without the computer", async () => {
+      await rig.replaced(() => phone.askScreen({ kind: "apply_update_restart_now", sure: true }));
+      phone = await rig.phoneAgain();
+      await rig.until("the project on the phone", () => phone.now, 60_000);
+      await phone.openScreens();
+      phone.askScreen({ kind: "get_update_settings" });
+      const { status } = await hears("update_settings");
+      assert.equal(status.last_apply_result?.to_version ?? status.history?.[0]?.to_version, version);
+    });
+  }));
+
   // installer-and-update FR-125. gwt says once that there is a new version.
   test("a new version is known, then automatic updates are switched on, and gwt updates by itself", () => walk({ pace: 12, updates: true }, async (rig, step) => {
     await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere(async () => {

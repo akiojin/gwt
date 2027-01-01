@@ -3695,6 +3695,7 @@ fn app_runtime_update_drain_blocking_lists_running_agent_panes_and_pending_claim
                 window_id: "tab-1::agent-1".to_string(),
                 label: "Repo: Sample".to_string(),
                 state: WindowProcessStatus::Starting,
+                work: runtime.work_in_window("tab-1::agent-1"),
             },
             gwt::update_drain::UpdateBlocker::PendingAcquireClaim { issue_number: 42 },
         ]
@@ -3936,6 +3937,7 @@ fn app_runtime_manual_update_click_with_running_agent_enters_drain_instead_of_ap
             window_id: "tab-1::agent-1".to_string(),
             label: "Repo: Sample".to_string(),
             state: WindowProcessStatus::Starting,
+            work: runtime.work_in_window("tab-1::agent-1"),
         }],
         "the status names what the click is waiting for"
     );
