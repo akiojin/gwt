@@ -359,10 +359,15 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   earlier = earlier.filter(({ id }) => !sessions.some(session => session.id === id));
   const history = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number && record.role !== "review"))
     .map(record => ({ at: Date.parse(record.started_at) || 0, name: toolOf(record.provider, false, toolName).name })).sort((left, right) => right.at - left.at);
-  const item = inbox?.[number], refused = open.filter(entry => entry.launch?.failure)
+  const item = inbox?.[number];
+  const finished = !loneWindow && (["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number));
+  const standing = loneWindow ? null : standingOf(number, finished);
+  // Keep failed launches in history without offering a retry during a live wait.
+  const showFailure = !standing?.paused;
+  const refused = showFailure && open.filter(entry => entry.launch?.failure)
     // The try that failed last: panes stand in the order they were opened.
     .reduce((last, entry) => (last && last.startedAt > entry.startedAt ? last : entry), null);
-  const failed = FAILED.has(item?.state) && item.issue?.state !== "closed";
+  const failed = showFailure && FAILED.has(item?.state) && item.issue?.state !== "closed";
   const failure = failed || refused ? {
     stopped: item?.state === "agent_failed",
     reason: text(item?.error_message) || text(refused?.launch.failure) || "gwt recorded no reason.",
@@ -376,7 +381,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const atWork = sessions.some(session => session.running), recorded = stopOf(status, number);
   const again = recorded?.state === "stopped" && open.some(item => item.running && item.startedAt > recorded.at);
   const stop = again ? null : recorded, unclosed = item?.issue?.state !== "closed";
-  const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped"
+  const held = showFailure && !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped"
     ? { ...heldOf(status, number, item, sessions.length > 0), ...triesOf(automatic, history), ...aroundOf(number, sessions, works, inbox, status) } : null;
   // Nobody works on it yet, and this is what it waits for.
   const queue = status?.terminal_queue || [], position = queue.findIndex(entry => entry.number === number) + 1;
@@ -386,9 +391,8 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   if (place && !waits.length) waits = position === 1 ? NEXT : IN_LINE;
   const busy = sessions.some(session => BUSY.has(session.state));
   if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: busy || failure ? null : agentStuck(sessions, works), together: [], theme: null, question: null, notes: [] };
-  const finished = ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number);
   // A stop, a failure and a task that was given up say so themselves.
-  const standing = standingOf(number, finished), stuck = standing.group !== "stopped" || standing.halted || standing.paused || failure || held || stop ? null : stuckView(standing);
+  const stuck = standing.group !== "stopped" || standing.halted || standing.paused || failure || held || stop ? null : stuckView(standing);
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck, together: unclosed ? sharedAgentOf(number, inbox) : [],
     theme: themeOf(number) ?? null, finished, over: finished && !busy, finishedAt: finished ? clockTime(finishedTaskOf(number)?.landed_at) : "", result: finished && !busy ? resultOf(number, sessions, works, item, finishedTaskOf(number)) : null, position, place, ownChecks: item?.own_checks > 0, stop, standing,
     question: null, notes: [] };

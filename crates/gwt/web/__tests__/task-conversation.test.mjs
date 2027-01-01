@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { mountIsland } from "../react/islands.js";
+import { taskOf } from "../task-sessions.js";
+import { standingView } from "../task-standing.js";
 import { createTaskConversation } from "../task-conversation.js";
 import { capturePresses } from "./fixtures/pointer.mjs";
 
@@ -429,7 +431,7 @@ test("a stuck task says what it waits for under the conversation, unless a quest
   assert.equal(page.container.textContent.includes("No agent has worked"), false);
   assert.deepEqual(said({ stuck: { kind: null, label: "", reason: "Written before kinds." } }), ["StuckWritten before kinds."]);
   assert.deepEqual(said(), []);
-  assert.deepEqual(said({ stuck, question: { id: "d1", question: "Keep them?", options: ["Yes", "No"], busy: false } }), []);
+  assert.deepEqual(said({ stuck, question: { id: "d1", question: "Keep them?", options: ["Yes", "No"], balance: [], facts: [], busy: false } }), []);
   page.close();
 });
 
@@ -807,4 +809,29 @@ test("a running agent's terminal takes a paste, and says how text is selected in
   page.history("a", [], { running: false, output: "b2s=" });
   assert.deepEqual(page.text(".task-talk__tools > *"), ["Copy"], "nothing can be pasted into what an ended agent left");
   page.close();
+});
+
+test("a live wait keeps a previous failure in history without offering a retry", t => {
+  const windows = ["error", "waiting"].map((status, i) => ({
+    id: `w${i}`, session_id: `s${i}`, linked_issue_number: 7, agent_id: "codex", status,
+  }));
+  const launches = [{ window_id: "w0", failure: "Old failure", stage: "worktree" }];
+  const history = [{ issue_number: 7, session_id: "s0", provider: "codex", started_at: at(1) }];
+  const sources = {
+    projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches } }] } },
+    activity: { agents: [] }, roster: { members: [{ history }] }, inbox: {}, telemetry: {},
+    standingOf: () => standingView({ state: "stuck", pause: "waits", next: "gwt", reason: "Usage limit reached." }),
+  };
+  const page = screen(taskOf(7, sources), { onRetry: () => assert.fail("no retry during a wait") });
+  t.after(page.close);
+  for (const state of ["launched", "agent_failed"]) {
+    sources.inbox[7] = { state, issue: { state: "open" }, error_message: "Old failure" };
+    const current = taskOf(7, sources);
+    page.model.show(current);
+    assert.deepEqual(current.earlier.map(session => session.id), ["s0"]);
+    assert.deepEqual(page.text("[data-task-failure], [data-action=retry]"), []);
+    page.model.actions.retry();
+  }
+  const failed = taskOf(7, { ...sources, standingOf: () => standingView({ state: "error", reason: "Old failure" }) });
+  assert.equal(failed.failure.reason, "Old failure");
 });
