@@ -655,7 +655,8 @@ def render_release_pr_body(
                 "",
                 "Breaking markers (`type!:` / `BREAKING CHANGE:`) were found in this range but are "
                 "not applied to the version (Issue #4373): a major release requires an explicit "
-                "`bump=major` from the person triggering Prepare Release.",
+                "`bump=major` from the person triggering Prepare Release, or the owner's "
+                "version in `.github/next-release-version`.",
                 "",
                 *(f"- {line.strip()}" for line in breaking_commits if line.strip()),
                 "",
