@@ -1,4 +1,9 @@
-import { defineConfig, devices } from "@playwright/test";
+import { chromium, defineConfig, devices } from "@playwright/test";
+import { headlessOnly, refuseWindow } from "../../crates/gwt/playwright/browser-guard.cjs";
+
+// Issue #9937: this check opens no browser window either.
+refuseWindow(process.argv, process.env);
+headlessOnly(chromium);
 
 export default defineConfig({
   testDir: ".",

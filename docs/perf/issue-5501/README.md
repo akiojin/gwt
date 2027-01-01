@@ -68,7 +68,7 @@ pinned Playwright 1.49.1 の Windows dependencies をインストールして実
 helper は隔離 daemon / GUI を所有し、失敗時も両方を停止する。
 
 ```powershell
-pwsh -NoProfile -File scripts/diagnostics/issue-5501-browser-check.ps1 -Label after --headed
+pwsh -NoProfile -File scripts/diagnostics/issue-5501-browser-check.ps1 -Label after
 ```
 
 before は backlog が後続 theme に残るため、各 theme を独立起動して採取する。

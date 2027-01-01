@@ -481,7 +481,7 @@ jobs:
         run: |
           dbus-run-session -- xvfb-run -a bash scripts/run-visual-tests.sh issue-queue-launch-live.spec.ts \
             --grep 'T94418 operator hold survives ordinary exit until explicit requeue$' \
-            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on \
+            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --trace=on \
             --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
           node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
         timeout-minutes: 10
@@ -496,7 +496,7 @@ jobs:
         run: |
           dbus-run-session -- xvfb-run -a bash scripts/run-visual-tests.sh route-inventory-live.spec.ts \
             --grep 'in-budget inventory routes stay inside their #3700 budgets$' \
-            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on \
+            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --trace=on \
             --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
           node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
         timeout-minutes: 10
@@ -602,8 +602,15 @@ jobs:
       - name: Install Chromium
         run: bash scripts/install-playwright-browsers.sh all
         timeout-minutes: 18
+      # Issue #9937: the display is for gwt's own GTK loop. The browser is
+      # headless, and the reporter measures that it is.
       - name: Run the browser tests that need the real gwt
-        run: dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs --shard=${{ matrix.half }}/2 -- --headed
+        env:
+          GWT_HEADED_E2E_REPORT: ${{ runner.temp }}/linux-live-gwt-${{ matrix.half }}.json
+        run: |
+          dbus-run-session -- xvfb-run -a node scripts/run-live-visual-tests.mjs --shard=${{ matrix.half }}/2 -- \
+            --reporter="$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
+          node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); assert.equal(report.status, "passed"); assert.equal(report.failed, 0); assert.equal(report.headed_launches ?? 0, 0); assert.ok(report.chromium_dark_passed > 0);' "$GWT_HEADED_E2E_REPORT"
         timeout-minutes: 30
       - name: Retain what failed
         if: ${{ failure() }}
@@ -1581,7 +1588,7 @@ jobs:
         run: |
           bash scripts/run-visual-tests.sh exact-relaunch-live.spec.ts \
             --grep 'Works shows the real PM and four implementation children after reload' \
-            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --headed --trace=on \
+            --project=chromium-dark --project=chromium-light --workers=1 --retries=0 --trace=on \
             --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
           node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
         timeout-minutes: 20
@@ -1599,7 +1606,7 @@ jobs:
         run: |
           bash scripts/run-visual-tests.sh issue-queue-launch-live.spec.ts \
             --grep 'Issue #7451 shared HOME returns one machine slot' \
-            --project=chromium-dark --project=chromium-light --workers=2 --retries=0 --headed --trace=on \
+            --project=chromium-dark --project=chromium-light --workers=2 --retries=0 --trace=on \
             --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
           node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
         timeout-minutes: 30
@@ -1664,7 +1671,8 @@ jobs:
       # Embedded-frontend specs stub WebSocket + serve crates/gwt/web via
       # page.route, so they run without a live gwt. live-gwt specs self-skip
       # when GWT_PLAYWRIGHT_BASE_URL is unset.
-      - name: Measure headed WebView E2E
+      # The id and the artifact keep their names for the gwt that is installed.
+      - name: Measure headless WebView E2E
         id: headed-webview-evidence
         # FR-026: the suite reads only frontend files, so a develop pull
         # request that changes none of them has nothing to measure here.
@@ -1675,10 +1683,11 @@ jobs:
           contains(github.event.pull_request.body, 'Headed Evidence: CI') }}
         # Keep Git/Rust-based regressions on the hosted runner. Only browser
         # specs need this image's baked-in browsers and OS dependencies.
-        # One browser worker owns its display so a second Chromium window
-        # cannot interrupt native focus or commit a pending IME composition.
-        # Each run has its own container with its own Xvfb, so the two
-        # single-worker runs overlap without sharing a display (Issue #5170).
+        # Issue #9937: every browser is headless. The containers have no
+        # display, so a browser that asked for a window could not start, and
+        # the reporter counts only Chromium that it measured headless.
+        # Each run has its own container and one worker, so the two runs
+        # overlap without sharing a browser (Issue #5170).
         # A develop pull request runs every case once in the dark theme, in two
         # halves, and beside them the one spec that measures the colours of
         # every screen in the light theme: words too faint in light alone were
@@ -1710,8 +1719,8 @@ jobs:
                 --env GWT_CI_HEADED_EVIDENCE=1 \
                 --env GWT_HEADED_E2E_REPORT="/workspace/$evidence/report-$name.json" \
                 "$image" \
-                xvfb-run -a bash scripts/run-visual-tests.sh ${spec:+"$spec"} \
-                  --project="chromium-$theme" --shard="$shard" --workers=1 --retries=0 --headed \
+                bash scripts/run-visual-tests.sh ${spec:+"$spec"} \
+                  --project="chromium-$theme" --shard="$shard" --workers=1 --retries=0 \
                   --output="/workspace/$evidence/browser/$name" \
                   --reporter=line,/workspace/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs,/workspace/crates/gwt/playwright/skips-reporter.cjs \
                 2>&1 | sed -u "s/^/[$name] /"
@@ -1721,9 +1730,9 @@ jobs:
           failed=0
           for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
           # The review reads one report: add the measured per-run reports.
-          node -e 'const fs = require("node:fs"); const [dir, ...names] = process.argv.slice(1); const total = { chromium_dark_passed: 0, chromium_light_passed: 0, failed: 0, status: "passed" }; for (const name of names) { const r = JSON.parse(fs.readFileSync(`${dir}/report-${name}.json`, "utf8")); for (const key of ["chromium_dark_passed", "chromium_light_passed", "failed"]) total[key] += r[key]; if (r.status !== "passed") total.status = r.status; for (const key of ["artifacts", "diagnostics"]) if (r[key]) (total[key] ??= []).push(...r[key]); } fs.writeFileSync(`${dir}/report.json`, JSON.stringify(total));' "$GITHUB_WORKSPACE/$evidence" "${names[@]}"
+          node -e 'const fs = require("node:fs"); const [dir, ...names] = process.argv.slice(1); const total = { chromium_dark_passed: 0, chromium_light_passed: 0, failed: 0, status: "passed" }; for (const name of names) { const r = JSON.parse(fs.readFileSync(`${dir}/report-${name}.json`, "utf8")); for (const key of ["chromium_dark_passed", "chromium_light_passed", "failed"]) total[key] += r[key]; if (r.headed_launches) total.headed_launches = (total.headed_launches ?? 0) + r.headed_launches; if (r.status !== "passed") total.status = r.status; for (const key of ["artifacts", "diagnostics"]) if (r[key]) (total[key] ??= []).push(...r[key]); } fs.writeFileSync(`${dir}/report.json`, JSON.stringify(total));' "$GITHUB_WORKSPACE/$evidence" "${names[@]}"
           test "$failed" -eq 0
-          node -e 'const a = require("node:assert/strict"); const [file, ...names] = process.argv.slice(1); const r = require(file); a.equal(r.status, "passed"); a.equal(r.failed, 0); for (const name of names) a.ok(r[`chromium_${name.split("-")[0]}_passed`] > 0);' "$GITHUB_WORKSPACE/$evidence/report.json" "${names[@]}"
+          node -e 'const a = require("node:assert/strict"); const [file, ...names] = process.argv.slice(1); const r = require(file); a.equal(r.status, "passed"); a.equal(r.failed, 0); a.equal(r.headed_launches ?? 0, 0); for (const name of names) a.ok(r[`chromium_${name.split("-")[0]}_passed`] > 0);' "$GITHUB_WORKSPACE/$evidence/report.json" "${names[@]}"
           # The colours leave no images to review, only their verdict above.
           for name in "${names[@]}"; do
             [[ "$name" != *-colors ]] || continue
@@ -1789,14 +1798,17 @@ jobs:
         run: |
           grep -Fxq 'Headed Evidence: CI' <<<"${PR_BODY//$'\r'/}" || exit 0
           test -n "$EVIDENCE_ATTEMPT" || { echo "::error::The browser run left no evidence to review."; exit 1; }
-          expected="Agent Visual Check: pass (headed CI $GITHUB_RUN_ID/$EVIDENCE_ATTEMPT, $PR_HEAD)"
+          # Issue #9937: the run is headless and is named so. The line that an
+          # earlier gwt taught still counts for the same run and head.
+          expected="Agent Visual Check: pass (headless CI $GITHUB_RUN_ID/$EVIDENCE_ATTEMPT, $PR_HEAD)"
+          earlier="Agent Visual Check: pass (headed CI $GITHUB_RUN_ID/$EVIDENCE_ATTEMPT, $PR_HEAD)"
           echo "Review the WebView evidence artifact, then record: $expected"
           # One read a minute: the token's hourly budget is shared by every
           # waiting pull request.
           for check in {1..60}; do
             if gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate --slurp \
-              | jq -e --arg author "$PR_AUTHOR" --arg expected "$expected" \
-                'any(.[][]; .user.login == $author and (.body | split("\n") | map(rtrimstr("\r")) | index($expected) != null))' >/dev/null; then
+              | jq -e --arg author "$PR_AUTHOR" --arg expected "$expected" --arg earlier "$earlier" \
+                'any(.[][]; .user.login == $author and (.body | split("\n") | map(rtrimstr("\r")) | (index($expected) != null or index($earlier) != null)))' >/dev/null; then
               exit 0
             fi
             sleep 60
