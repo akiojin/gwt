@@ -811,6 +811,24 @@ test("a running agent's terminal takes a paste, and says how text is selected in
   page.close();
 });
 
+test("a waiting task never replaces a masked provider failure with raw window output", () => {
+  const window = { id: "w1", session_id: "s1", linked_issue_number: 7, agent_id: "codex", status: "waiting" };
+  const catalog = { appState: { tabs: [{ project_key: "p", workspace: { windows: [window] } }] }, waitingDetails: {} };
+  for (const header of ["Provider API error", "Turn stopped"]) {
+    catalog.waitingDetails.w1 = header + ": user@example.invalid";
+    const sources = { projectKey: "p", catalog, activity: {}, inbox: {} };
+    assert.equal(taskOf(7, sources).sessions[0].reason, header);
+    for (const state of [{ state: "needs_you" }, { state: "stuck", pause: "waits" }]) {
+      const reason = header + ": [masked]";
+      const task = taskOf(7, { ...sources, standingOf: () => standingView({ ...state, reason }) });
+      assert.equal(task.sessions[0].reason, reason);
+    }
+    const halted = { ...catalog, runtimeStates: { w1: "error" }, haltDetails: catalog.waitingDetails };
+    const reason = header + ": [masked]";
+    assert.equal(taskOf(7, { ...sources, catalog: halted, standingOf: () => standingView({ state: "error", reason }) }).sessions[0].reason, reason);
+  }
+});
+
 test("a live wait keeps a previous failure in history without offering a retry", t => {
   const windows = ["error", "waiting"].map((status, i) => ({
     id: `w${i}`, session_id: `s${i}`, linked_issue_number: 7, agent_id: "codex", status,

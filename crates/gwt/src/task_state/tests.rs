@@ -93,6 +93,19 @@ fn agent(status: WindowProcessStatus, live: bool) -> TaskAgent<'static> {
     TaskAgent::new(status, live, true, None)
 }
 
+#[test]
+fn provider_failures_stay_masked_even_during_an_automatic_retry() {
+    let detail = format!("Provider API error (claude) HTTP 500: 500 stream disconnected: user@example.invalid — the turn ended and the pane is waiting for input; it resumes when told to continue. {}", crate::pm_hold::GOES_ON_BY_ITSELF);
+    let shown = crate::pm_hold::shown(&detail);
+    for status in [WindowProcessStatus::Waiting, WindowProcessStatus::Error] {
+        let agent = TaskAgent::new(status, true, true, Some(&detail));
+        assert!(!agent.asks);
+        assert!(!serde_json::to_string(&agent).unwrap().contains("user@example.invalid"));
+        let facts = TaskFacts { agents: &[agent], ..Default::default() };
+        assert_eq!(TaskStanding::of(&facts).reason.as_deref(), Some(shown.as_str()));
+    }
+}
+
 fn agents_of(beside: &str) -> Vec<TaskAgent<'static>> {
     use WindowProcessStatus as Status;
     match beside {

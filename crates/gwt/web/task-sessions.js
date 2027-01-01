@@ -333,13 +333,17 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review", check = checkOf(agent?.verification);
     // One that ended, or waits for its limit, does nothing now.
-    const waiting = catalog.waitingDetails?.[window.id] || waitReason;
+    // Only gwt masks tool failures. Until its reason arrives, show just the heading.
+    const detail = status === "waiting" ? catalog.waitingDetails?.[window.id] : catalog.haltDetails?.[window.id];
+    const heading = text(detail).match(/^(?:Provider API error|Turn stopped)/)?.[0];
+    const waiting = heading ? waitReason || heading : detail || waitReason;
+    const halted = heading ? (standing?.group === "error" && standing.reason) || heading : detail;
     const limited = status === "waiting" && Boolean(waitInWords(waiting));
     return [{ launch, running, startedAt: Number(window.runtime_started_at_ms) || 0, session: sessionId && {
       id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review, toolName), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
       reason: (!running && notResumed(left.get(sessionId))) || (status === "waiting" ? inWords(waiting)
         // One that ended does not go on when its limit resets.
-        : waitInWords(catalog.haltDetails?.[window.id]) ? "" : text(catalog.haltDetails?.[window.id])),
+        : waitInWords(halted) ? "" : text(halted)),
       // gwt says until when, so the tool's own words for it add nothing.
       limitTold: limited && /usage limit reached \u2014 resumes after /.test(waiting),
       unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,

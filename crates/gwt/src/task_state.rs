@@ -197,10 +197,10 @@ impl<'a> TaskAgent<'a> {
             .then(|| crate::pm_hold::asked_of_the_person(detail))
             .flatten();
         let asks = asked.is_some();
-        // In words for the person, where it is them who have to do something.
+        // Mask tool failures before shortening them, even when gwt retries on its own.
         let detail = match asked {
-            Some(words) => words.map(Cow::Owned),
-            None => detail.filter(|_| tells).map(Cow::Borrowed),
+            Some(words) => words,
+            None => detail.filter(|_| tells).map(|text| crate::pm_hold::shown(text.trim())),
         };
         let detail = detail
             .filter(|detail| !detail.trim().is_empty())
@@ -210,7 +210,7 @@ impl<'a> TaskAgent<'a> {
                     None if detail.trim().len() < detail.len() => {
                         Cow::Owned(detail.trim().to_owned())
                     }
-                    None => detail,
+                    None => Cow::Owned(detail),
                 },
             );
         Self {
