@@ -9125,13 +9125,16 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 :root[data-theme] .workspace-tools :is(.app-head__item, .side-row)[aria-current="page"] { box-shadow: none; border-color: transparent; background: var(--color-surface-elevated); }
 
 :root[data-theme] { accent-color: var(--color-button-bg); }
-/* A box to tick is square, and what is chosen is a dot or a check of dots.
+/* A box to tick is square. Where only one of several can be chosen the box is
+   round, in steps of a dot, so that the two are told apart before a choice.
    `:where` lets every place keep its own size. */
-:where(:root[data-theme]) :where(input[type="radio"], input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)) { appearance: none; display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; margin: 0; border: 2px solid var(--color-border-strong); border-radius: 0; background: var(--px-field); contain: layout; }
-:where(:root[data-theme]) :where(input[type="radio"], input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)):checked { border-color: var(--color-button-bg); }
-:where(:root[data-theme]) :where(input[type="radio"]):checked::before { content: ""; width: 8px; height: 8px; background: var(--color-button-bg); }
+:where(:root[data-theme]) :where(input[type="radio"], input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)) { appearance: none; display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; margin: 0; border: 0; border-radius: 0; contain: layout; --line: var(--color-border-strong); }
+:where(:root[data-theme]) :where(input[type="radio"], input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)):checked { --line: var(--color-accent); }
+:where(:root[data-theme]) :where(input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)) { border: 2px solid var(--line); background: var(--px-field); }
 :where(:root[data-theme]) :where(input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)):checked { background: var(--color-button-bg); }
 :where(:root[data-theme]) :where(input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)):checked::before { content: ""; width: 10px; height: 8px; background: var(--color-button-fg); clip-path: polygon(8px 0, 10px 0, 10px 4px, 8px 4px, 8px 6px, 6px 6px, 6px 8px, 4px 8px, 4px 6px, 2px 6px, 2px 4px, 0 4px, 0 2px, 2px 2px, 4px 2px, 4px 4px, 6px 4px, 6px 2px, 8px 2px); }
+:where(:root[data-theme]) :where(input[type="radio"]) { --in: linear-gradient(var(--px-field) 0 0) 50% 50%; --out: linear-gradient(var(--line) 0 0) 50% 50%; background: var(--in) / 8px 12px no-repeat, var(--in) / 12px 8px no-repeat, var(--out) / 8px 16px no-repeat, var(--out) / 12px 12px no-repeat, var(--out) / 16px 8px no-repeat; }
+:where(:root[data-theme]) :where(input[type="radio"]):checked::before { content: ""; width: 6px; height: 6px; background: var(--color-accent); }
 :where(:root[data-theme]) :where(input[type="radio"], input[type="checkbox"]):disabled { opacity: 0.55; }
 :root[data-theme] :is(.modal-shell select, .gwt-home__project) { appearance: none; border-radius: 0; padding: 0 26px 0 var(--space-2); border: 2px solid var(--color-border-strong); background: linear-gradient(currentColor 0 0) calc(100% - 10px) 45% / 10px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 12px) calc(45% + 2px) / 6px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 14px) calc(45% + 4px) / 2px 2px no-repeat, var(--px-field); color: var(--color-text); }
 
@@ -9174,7 +9177,8 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 /* The system's own colours: one plain line, and nothing painted behind the words. */
 @media (forced-colors: active) {
   :root[data-theme] :is(.task-section, .task-run, .gwt-home__words, .gwt-home__box, .task-talk__words, .task-talk__composer, .knowledge-search, .op-theme-toggle, .wizard-button, .plank, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on], .cells, .gwt-account__list, .task-chip[aria-pressed="true"]) { border: 2px solid CanvasText !important; background: Canvas !important; }
-  .cells i[data-full], :root[data-theme] :is(input[type="radio"], input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)):checked::before { background: Highlight; forced-color-adjust: none; }
+  .cells i[data-full] { background: Highlight; forced-color-adjust: none; }
+  :root[data-theme] :is(input[type="radio"], input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)) { appearance: auto; }
   :root[data-theme] .app-foot { border-top: 2px solid CanvasText; }
 }
 
