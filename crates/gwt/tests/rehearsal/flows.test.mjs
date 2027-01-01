@@ -698,6 +698,19 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
     });
   }));
 
+  // installer-and-update FR-125. gwt says once that there is a new version.
+  test("a new version is known, then automatic updates are switched on, and gwt updates by itself", () => walk({ pace: 12, updates: true }, async (rig, step) => {
+    await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere(async () => {
+      // Time for a download that nobody switched on.
+      await sleep(3_000);
+      assert.equal(rig.latest("update_ready"), undefined);
+      // As the PM saves it, from a process of its own.
+      const file = rig.at(".gwt/config.toml"), before = existsSync(file) ? readFileSync(file, "utf8") : "";
+      assert.doesNotMatch(before, /^auto_apply_updates *= *true/m);
+      writeFileSync(file, `auto_apply_updates = true\n${before.replace(/^auto_apply_updates.*\n/m, "")}`);
+    }));
+  }));
+
   // Nobody but this knows what gwt meets on a PC that has used it: records of
   // the version before, and tools that were answered there. Whatever is asked
   // here, by a tool or by gwt, is asked on each of those PCs after the update.
