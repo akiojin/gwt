@@ -7,14 +7,17 @@ use super::{
 };
 use gwt::{
     mobile_project::{
-        answer_to, MobileAsk, MobileAskRequest, MobileDeed, MobileProjectRequest,
-        MobileProjectView, MobileRefusal,
+        answer_to, waiting_now, MobileAsk, MobileAskRequest, MobileDeed, MobileProjectRequest,
+        MobileProjectRow, MobileProjectView, MobileRefusal,
     },
     mobile_screen::{MobileScreenRequest, ScreenUpload, UploadStep},
     overall_pm::delivery::FromPhone,
     protocol::{BackendEvent, FrontendEvent},
 };
 use gwt_core::repo_hash::ProjectKey;
+
+/// The longest name of a project a phone gets.
+const PROJECT_NAME_CHARS: usize = 128;
 
 /// An answer to a question on one of this computer's screens on a phone. It is
 /// held to what the phone's own page may answer.
@@ -163,6 +166,33 @@ impl AppRuntime {
                         }
                     },
                 );
+                Vec::new()
+            }
+            MobileProjectRequest::Projects { reply } => {
+                let listed = self.phone_projects();
+                let open: Vec<_> = self
+                    .listed_tabs()
+                    .filter_map(|tab| {
+                        let key = self.project_key_for_tab(&tab.id)?.to_string();
+                        let row = listed.get(&key).cloned().unwrap_or_default();
+                        Some((key, tab.title.clone(), tab.project_root.clone(), row))
+                    })
+                    .collect();
+                // A read that cannot start leaves the phone what it has.
+                let _ = self.blocking_tasks.try_spawn_reading(move || {
+                    let rows = open
+                        .into_iter()
+                        .map(|(key, name, root, row)| MobileProjectRow {
+                            key,
+                            name: name.chars().take(PROJECT_NAME_CHARS).collect(),
+                            mark: row.mark,
+                            running: row.running,
+                            tasks: row.tasks,
+                            waiting: gwt::pm_current::load_decisions(&root)
+                                .map(|queue| waiting_now(&queue.items)),
+                        });
+                    let _ = reply.try_send(rows.collect());
+                });
                 Vec::new()
             }
             MobileProjectRequest::Resize {

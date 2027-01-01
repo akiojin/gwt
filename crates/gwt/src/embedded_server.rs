@@ -6490,6 +6490,7 @@ mod tests {
                     device_id: device_id.to_string(),
                     name: "Phone".into(),
                     project: "project".into(),
+                    all_projects: false,
                     added_at: Some(50),
                     expires_at: 100,
                     revoked: true,

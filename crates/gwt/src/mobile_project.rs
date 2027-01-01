@@ -60,6 +60,38 @@ pub struct MobileProjectView {
     pub talk_problem: Option<String>,
 }
 
+/// The projects of this computer as the phone lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename = "projects")]
+pub struct MobileProjects {
+    /// Without it the phone is allowed one project, and hears of no other.
+    pub all: bool,
+    pub projects: Vec<MobileProjectRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MobileProjectRow {
+    pub key: String,
+    pub name: String,
+    /// The letters a person chose for it. The phone makes its own without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// Its tasks at work.
+    pub running: usize,
+    /// Its tasks at work and of the last days, as the navigation of the
+    /// computer lists them.
+    pub tasks: Vec<MobileTask>,
+    /// How many questions wait for the person. `None`: they could not be read.
+    pub waiting: Option<usize>,
+}
+
+/// How many of these questions wait for the person now.
+pub fn waiting_now(items: &[DecisionItem]) -> usize {
+    (items.iter().map(question))
+        .filter(|question| !question.later)
+        .count()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MobilePmAsks {
     /// The terminal to open.
@@ -192,6 +224,17 @@ pub struct MobileTask {
     pub window: Option<String>,
 }
 
+impl From<&SideTaskView> for MobileTask {
+    fn from(task: &SideTaskView) -> Self {
+        Self {
+            issue: task.issue_number,
+            title: task.title.clone(),
+            state: task.state,
+            window: task.window_id.clone(),
+        }
+    }
+}
+
 /// A file on its way to an agent, by the name gwt gave it when all of it had
 /// arrived.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -278,6 +321,11 @@ pub enum MobileProjectRequest {
         reply: mpsc::Sender<MobileProjectView>,
     },
     Ask(Box<MobileAskRequest>),
+    /// The projects that are open on this computer now, for a phone that the
+    /// person allowed all of them.
+    Projects {
+        reply: mpsc::Sender<Vec<MobileProjectRow>>,
+    },
     /// What a page of the computer's own screens asks from the phone.
     Screen(Box<MobileScreenRequest>),
     /// A file for one of those pages.
@@ -626,12 +674,7 @@ impl MobileProjectView {
             tasks: tasks
                 .iter()
                 .filter(|task| task.project_key == project.as_str())
-                .map(|task| MobileTask {
-                    issue: task.issue_number,
-                    title: task.title.clone(),
-                    state: task.state,
-                    window: task.window_id.clone(),
-                })
+                .map(MobileTask::from)
                 .collect(),
             pm_window: view.pm_window_id.clone(),
             pm_asks: match (&view.pm_hold, &view.pm_window_id) {

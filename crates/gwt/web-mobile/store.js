@@ -14,9 +14,14 @@ const ENTRY = "computer:";
 /// iOS can leave this unanswered for as long as the page is open.
 const ANSWER_MS = 4_000;
 
-/// What the person allowed: one project of one computer. A computer is known by
-/// its key.
+/// What the person allowed: one project of one computer, or that computer with
+/// all its projects (`all`), by the code of this one. A computer is known by its
+/// key.
 export const placeOf = ({ hostId, hostFingerprint, project }) => JSON.stringify([hostId, hostFingerprint, project]);
+/// The project of it that is in use now.
+export const projectOf = ({ project, projectNow }) => projectNow ?? project;
+/// What is kept for that project: a message that is being written, pictures.
+export const spotOf = (computer, project = projectOf(computer)) => placeOf({ ...computer, project });
 const entryOf = computer => ENTRY + placeOf(computer);
 
 function open() {

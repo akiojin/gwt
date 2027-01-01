@@ -78,6 +78,17 @@ impl AppRuntime {
                 ));
             });
         };
+        let (tasks, proxy) = (self.blocking_tasks.clone(), self.proxy.clone());
+        let widen = move |phone: consent::Widen| {
+            let proxy = proxy.clone();
+            tasks.spawn(move || {
+                let answer = consent::ask_to_widen(&phone);
+                proxy.send(crate::UserEvent::MobileAllProjectsAnswer(
+                    phone.device_id,
+                    answer,
+                ));
+            });
+        };
         let home = gwt_config::home::user_home().ok_or("The home folder is unknown.")?;
         let context = PanelContext {
             launcher,
@@ -85,6 +96,7 @@ impl AppRuntime {
             app: configured_app(gwt_core::env::var(APP_VARIABLE).ok().as_deref()),
             setup: &setup,
             window: &window,
+            widen: &widen,
         };
         self.mobile_host.panel(action, &context)
     }
@@ -107,6 +119,15 @@ impl AppRuntime {
     pub(crate) fn mobile_phone_answer(&mut self, request_id: &str, answer: Result<bool, String>) {
         self.mobile_host
             .answer_phone(request_id, answer, unix_now());
+    }
+
+    pub(crate) fn mobile_all_projects_answer(
+        &mut self,
+        device_id: &str,
+        answer: Result<bool, String>,
+    ) {
+        self.mobile_host
+            .answer_widening(device_id, answer, unix_now());
     }
 
     /// Reply with the Project's tab and queue a snapshot of each of its panes

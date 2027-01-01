@@ -108,6 +108,20 @@ input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); b
 .session-title { flex: 1; min-width: 0; font-size: 15px; }
 .session-title, .session-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-title small { display: block; color: var(--color-text-muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
+/* Over the screen below it, and as high as it may be. */
+.session-title .switch { display: flex; gap: var(--space-2); align-items: center; width: 100%; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.session-title .switch > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.session-title .switch i { flex: none; color: var(--color-text-muted); font-style: normal; }
+.projects { display: flex; flex: 1; flex-direction: column; gap: var(--space-3); overflow-y: auto; min-height: 0; padding: var(--space-4) var(--space-5); }
+.projects:not([hidden]) ~ :is(.pane, .tabs) { display: none; }
+.projects h2 { font-size: 21px; line-height: 1.35; }
+.projects ul { flex: none; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); list-style: none; }
+.projects li + li { border-top: 1px solid var(--color-border); }
+.projects li button { display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 60px; padding: var(--space-3) var(--space-4); border: 0; background: none; font-weight: 400; text-align: left; }
+.projects li b { overflow-wrap: anywhere; color: var(--color-text-strong); font-size: 17px; line-height: 1.35; }
+.projects li small { color: var(--color-text-muted); font-size: 13px; }
+.projects li .waits-here { color: var(--color-state-needs-input); font-weight: 600; }
+.projects li [aria-current] b::after { margin-left: var(--space-2); color: var(--color-state-active); content: "✓"; }
 .project:not([data-screen="terminal"]) .session-head select { display: none; }
 .session-head select { max-width: 50%; min-height: 44px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font-size: 16px; }
 /* xterm names its own box "terminal", so this one has another name. */

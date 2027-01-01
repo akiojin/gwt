@@ -61,7 +61,8 @@ export function createPhoneConnection({ window, project }) {
   function look() {
     window.clearTimeout(timer);
     if (!shown || !(moving() || (model.read().view?.enabled && !window.document.hidden))) return;
-    const soon = moving() || model.read().view.link.looking_again;
+    const { link, widening } = model.read().view;
+    const soon = moving() || link.looking_again || widening?.asking;
     timer = window.setTimeout(() => act({ action: "status" }), soon ? WAITING_MS : ON_MS);
   }
 
@@ -72,13 +73,14 @@ export function createPhoneConnection({ window, project }) {
     turnOff: () => act({ action: "disable" }),
     pair(createRepository = false) {
       const key = project();
-      if (!key) return update({ error: "Open a project first. A phone is allowed for one project." });
+      if (!key) return update({ error: "Open a project first. The phone starts with it, and sees the others too." });
       return act({ action: "pair", project: key, create_repository: createRepository });
     },
     cancelPairing: () => act({ action: "cancel_pairing" }),
     approve: requestId => act({ action: "approve", request_id: requestId }),
     refuse: requestId => act({ action: "refuse", request_id: requestId }),
     endAccess: deviceId => act({ action: "revoke", device_id: deviceId }),
+    allowAllProjects: deviceId => act({ action: "allow_all_projects", device_id: deviceId }),
     removeKeys: () => act({ action: "remove_keys" }),
     lookAgain: () => act({ action: "look_again" }),
     keysChecked: () => act({ action: "keys_checked" }),

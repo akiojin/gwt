@@ -908,6 +908,15 @@ fn a_restart_does_not_make_what_failed_today_old() {
     let counts = runtime.side_list_counts();
     let key = runtime.project_key_for_tab("a").unwrap().to_string();
     assert_eq!(counts[&key], (0, 1), "the tray counts it too");
+    let listed = runtime.phone_projects();
+    let tasks: Vec<_> = (listed[&key].tasks.iter())
+        .map(|task| (task.issue, task.state))
+        .collect();
+    assert_eq!(
+        (listed[&key].running, tasks),
+        (0, vec![(Some(41), gwt::SideTaskState::Error)]),
+        "and a phone lists the new one alone"
+    );
 
     assert_eq!(change(&mut runtime), None);
     assert!(read(&mut runtime).is_none(), "each record is read once");

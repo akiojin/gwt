@@ -19,6 +19,8 @@ const SILENCE_MS = 5_000;
 /// How long a computer has to answer a phone that is looked at again.
 const THERE_MS = 1_500;
 const LEFT_MS = 100;
+/// How long the computer has to go on with another project.
+const CHOICE_MS = 10_000;
 /// How long the PC lets a phone in; it ends the access itself.
 const DEVICE_MS = 90 * 24 * 60 * 60 * 1_000;
 const MAX_FRAME = 16 * 1024;
@@ -458,7 +460,7 @@ export async function connect(computer, options = {}) {
       ? { deviceId, expiresAt: computer.expiresAt }
       : await pair({ peer, frames, send, computer, known, onStage });
     // Once now, and again every few minutes for as long as the PC asks.
-    const prove = async challenge => {
+    const prove = async (challenge, project) => {
       expectFields(challenge.signing_payload, [
         "gwt-mobile-auth-v2",
         "pc-host",
@@ -482,9 +484,9 @@ export async function connect(computer, options = {}) {
         signature: await signWith(key.privateKey, bytesOf(challenge.signing_payload)),
       });
     };
-    await prove(await frames.next("auth_challenge", REPLY_MS));
+    await prove(await frames.next("auth_challenge", REPLY_MS), project);
     signal?.removeEventListener("abort", abort);
-    return { ...device, connection: new Connection(peer, channel, frames, prove) };
+    return { ...device, connection: new Connection(peer, channel, frames, prove, project) };
   } catch (error) {
     // Closing says that the person gave up, which withdraws their question on
     // the PC. A connection that broke has nothing left to close.
@@ -598,11 +600,15 @@ async function pair({ peer, frames, send, computer, known, onStage }) {
 
 /// An authenticated connection. Set `onEvent` and `onEnd`, then call `start`.
 export class Connection {
-  constructor(peer, channel, frames, prove) {
+  constructor(peer, channel, frames, prove, project) {
     this.peer = peer;
     this.channel = channel;
     this.frames = frames;
     this.prove = prove;
+    /// The one that everything on it is about now.
+    this.project = project;
+    /// Another one that it goes on with, once the computer agreed.
+    this.choice = null;
     this.sequence = 0n;
     this.partial = null;
     /// When anything came last.
@@ -668,8 +674,42 @@ export class Connection {
     } catch {
       return this.close();
     }
-    if (event?.type === "auth_challenge") this.prove(event).catch(() => this.close());
+    if (event?.type === "auth_challenge") this.prove(event, this.projectOf(event)).catch(() => this.close());
+    else if (event?.kind === "project_choice") this.chosen(event);
     else if (event) this.onEvent(event);
+  }
+
+  /// This phone signs for the project in use, or for the one it just chose.
+  projectOf({ signing_payload: payload }) {
+    const { choice } = this;
+    return choice && typeof payload === "string" && payload.includes(`,${JSON.stringify(choice.project)},`) ? choice.project : this.project;
+  }
+
+  /// Go on with another project of this computer. Resolves once the computer
+  /// did: what comes afterwards is about that one. Nothing is sent meanwhile,
+  /// as it could reach the wrong one. Rejects as `closed` when that project is
+  /// not open there, and as `one_project` when this phone may not.
+  choose(project) {
+    if (this.ended || this.choice) return Promise.reject(new LinkFailure("computer"));
+    this.start();
+    const settled = new Promise((resolve, reject) => {
+      // Whether it did is not known then, so nothing more may be sent.
+      const late = setTimeout(() => this.close(), CHOICE_MS);
+      this.choice = { project, resolve, reject, late };
+    });
+    this.write({ type: "project_choose", project });
+    return settled;
+  }
+
+  chosen({ project, refused }) {
+    const { choice } = this;
+    if (choice?.project !== project) return;
+    this.choice = null;
+    clearTimeout(choice.late);
+    if (refused) return choice.reject(new LinkFailure(refused === "one_project" ? refused : "closed"));
+    this.project = project;
+    this.sequence = 0n;
+    choice.resolve();
   }
 
   /// Chunks of one snapshot arrive in order and are never mixed.
@@ -723,12 +763,19 @@ export class Connection {
   }
 
   send(frame) {
+    if (!this.choice) this.write(frame);
+  }
+
+  write(frame) {
     if (this.channel.readyState === "open") this.channel.send(JSON.stringify(frame));
   }
 
   close() {
     if (this.ended) return;
     this.ended = true;
+    clearTimeout(this.choice?.late);
+    this.choice?.reject(new LinkFailure("computer"));
+    this.choice = null;
     this.peer.close();
     this.onEnd();
   }

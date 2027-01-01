@@ -4,7 +4,7 @@
 
 import { LinkFailure, connect, createDeviceKey, readPairingCode, returning } from "./link.js";
 import {
-  addComputer, endComputer, endedOf, forgetAsked, forgetComputer, loadAsked, loadComputers, noteComputer, placeOf, saveAsked, useComputer,
+  addComputer, endComputer, endedOf, forgetAsked, forgetComputer, loadAsked, loadComputers, noteComputer, placeOf, projectOf, saveAsked, spotOf, useComputer,
 } from "./store.js";
 import { readPicture, scan } from "./camera.js";
 import { endConversion } from "./conversion.js";
@@ -270,10 +270,16 @@ function leave(link) {
 function end(link) {
   const { connection } = link;
   if (!connection) return;
+  letGo(link, () => connection.close());
+}
+
+/// The connection is not this link's any more, and may go on with another.
+function letGo(link, close = () => {}) {
+  const { connection } = link;
   learnt(link, false);
   link.connection = null;
   connection.onEnd = connection.onEvent = connection.onAway = () => {};
-  connection.close();
+  close();
   link.asks.end();
   link.uploads.ended(link.sends);
   link.screens?.ended();
@@ -334,6 +340,19 @@ const nameOf = computer => computer?.label || computer?.hostName || There;
 const fullNameOf = computer => [nameOf(computer), computer.projectName && `(${computer.projectName})`].filter(Boolean).join(" ");
 const isOver = ({ ended, expiresAt }) => Boolean(ended) || Date.now() >= expiresAt * 1000;
 
+/// The computers as the person sees them. One that lets this phone into all its
+/// projects is one line, and what it was allowed before, project by project, or
+/// with an earlier code, is out of sight as long as that holds.
+function listed() {
+  const whole = new Map();
+  for (const computer of computers ?? []) {
+    if (!computer.all || isOver(computer)) continue;
+    const key = spotOf(computer, "");
+    if (!whole.has(key) || whole.get(key).expiresAt < computer.expiresAt) whole.set(key, computer);
+  }
+  return (computers ?? []).filter(computer => [undefined, computer].includes(whole.get(spotOf(computer, ""))));
+}
+
 /// What this page knows of it now.
 const nowOf = computer => computers?.find(other => samePlace(other, computer)) ?? computer;
 
@@ -382,7 +401,8 @@ async function begin() {
   if (asked) return comeBack(asked);
   if (!computers.length) return isApple() && !isInstalled() ? askToInstall() : askToScan();
   const place = inUse();
-  const chosen = computers.length === 1 ? computers[0] : computers.find(computer => placeOf(computer) === place);
+  const known = listed();
+  const chosen = known.length === 1 ? known[0] : known.find(computer => placeOf(computer) === place);
   if (!chosen) return showComputers();
   use(chosen);
   resume();
@@ -410,7 +430,7 @@ function stateOf(computer) {
   const { lastUsedAt, os } = computer;
   const link = together.get(placeOf(computer));
   if (link) {
-    const state = link.connection && !link.told ? [(link.project.view && needYou(link.project.waiting)) || "Connected", !link.project.view && "Checking…"] : [isUpdating(link) ? "gwt is updating…" : link.told ? "Reconnecting…" : link.away ? "Connected" : "Connecting…"];
+    const state = link.connection && !link.told ? [(link.project.view && needYou(link.project.waiting + othersOf(link).reduce((sum, { waiting }) => sum + waiting, 0))) || "Connected", !link.project.view && "Checking…"] : [isUpdating(link) ? "gwt is updating…" : link.told ? "Reconnecting…" : link.away ? "Connected" : "Connecting…"];
     return ["", [SYSTEMS[os], ...state].filter(Boolean).join(" · ")];
   }
   const trouble = troubles.get(placeOf(computer));
@@ -421,17 +441,52 @@ function stateOf(computer) {
   return ["", [SYSTEMS[os], computers.some(({ quiet }) => quiet) && "Not checked", when].filter(Boolean).join(" · ")];
 }
 
+/// The other projects of its computer in which something waits for the person.
+const othersOf = ({ rows, active }) => (rows ?? []).filter(({ key, waiting }) => key !== active && waiting > 0);
+
+/// Let a connection go on with the project that was in use here last. One that is
+/// not open on the computer any more gives way to the one it is at.
+async function arrive(computer, connection) {
+  const wanted = projectOf(nowOf(computer));
+  if (connection.project === wanted) return;
+  try {
+    await connection.choose(wanted);
+  } catch (error) {
+    if (connection.ended) throw error;
+    turnTo(computer, connection.project);
+  }
+}
+
+/// This project of the computer is in use from now on.
+function turnTo(computer, project, projectName) {
+  const now = nowOf(computer);
+  const visited = [...new Set([...(now.visited ?? []), project])].filter(key => key !== now.project);
+  const news = { projectNow: project === now.project ? undefined : project, projectName, visited };
+  const next = keep({ ...now, ...news });
+  noteComputer(next, news).catch(() => {});
+  return next;
+}
+
 /// The computers behind the list, connected without their terminals.
 const together = new Together({
-  connect,
+  connect: async (computer, options) => {
+    const result = await connect(computer, options);
+    await arrive(computer, result.connection);
+    return result;
+  },
   link: linkTo,
-  start: (link, connection) => follow(link, connection, true),
+  start: (link, connection) => {
+    if (link.active === connection.project) return follow(link, connection, true);
+    const next = Object.assign(linkTo(nowOf(link.computer)), { connectedAt: link.connectedAt, ready: null });
+    together.links.set(link.place, next);
+    follow(next, connection, true);
+  },
   end,
   failed: (link, error) => takeNote(link.computer, error),
   changed: showStates,
   // GitHub shuts out who asks again and again with a key it does not take, so
   // that one waits for the person.
-  computers: () => (computers ?? []).filter(computer => computer.quiet && !isOver(computer) && troubles.get(placeOf(computer))?.kind !== "key"),
+  computers: () => listed().filter(computer => computer.quiet && !isOver(computer) && troubles.get(placeOf(computer))?.kind !== "key"),
   // Another window in front is no reason to begin anew at a computer.
   restMs: atDesk ? 10 * 60_000 : undefined,
 });
@@ -486,7 +541,8 @@ let drawn = new Map();
 /// One that gets higher or lower, for whatever reason, moves the ones below.
 const heights = globalThis.ResizeObserver && new ResizeObserver(moved);
 
-function choose(computer) {
+function choose(computer, project) {
+  if (project) turnTo(computer, project.key, project.name);
   use(nowOf(computer));
   resume();
 }
@@ -494,7 +550,7 @@ function choose(computer) {
 function drawComputers() {
   drawn = new Map();
   const boxes = [];
-  const rows = sortedOf(computers).map(computer => {
+  const rows = sortedOf(listed()).map(computer => {
     const name = nameOf(computer);
     const state = element("small", { className: "now" });
     const open = element(
@@ -538,7 +594,7 @@ function boxOf(computer) {
   const about = [computer.projectName, hasTwin(computer) && addedAt(computer)].filter(Boolean).join(" · ");
   const open = element("button", { type: "button", className: "from" }, element("b", {}, nameOf(computer)), ...(about ? [element("span", {}, about)] : []));
   open.onclick = () => {
-    wordsFor(kept, place).tab = "questions";
+    wordsFor(kept, spotOf(nowOf(computer))).tab = "questions";
     choose(computer);
   };
   const old = element("p", { className: "note", role: "status" }, OLD_WORDS);
@@ -564,7 +620,7 @@ function showStates() {
       box.querySelector(".list")?.remove();
       if (project) box.append(project.questions);
     }
-    const waits = Boolean(project?.waiting || project?.view?.problem);
+    const waits = Boolean(project?.waiting || project?.view?.problem || (link && othersOf(link).length));
     if (box.hidden === waits) {
       // One that begins to wait comes after those the person already reads.
       if (waits) box.parentNode.append(box);
@@ -572,6 +628,7 @@ function showStates() {
       moved();
     }
     box.classList.toggle("away", Boolean(link?.told));
+    drawOthers(computer, link, box);
     const old = box.querySelector(".note");
     if (old.hidden === Boolean(link?.told)) {
       old.hidden = !link?.told;
@@ -580,6 +637,25 @@ function showStates() {
     any ||= waits;
   }
   root.querySelector(".waits").hidden = !any;
+}
+
+/// The questions of its other projects are one press away. They are drawn anew
+/// only when they changed, as one may be under the finger.
+function drawOthers(computer, link, box) {
+  const others = link ? othersOf(link) : [];
+  const words = JSON.stringify(others);
+  if (box.dataset.others === words) return;
+  box.dataset.others = words;
+  for (const line of box.querySelectorAll(".other")) line.remove();
+  box.append(...others.map(row => {
+    const open = element("button", { type: "button", className: "from other" }, element("b", {}, row.name), element("span", {}, needYou(row.waiting)));
+    open.onclick = () => {
+      wordsFor(kept, spotOf(computer, row.key)).tab = "questions";
+      choose(computer, row);
+    };
+    return open;
+  }));
+  moved();
 }
 
 function editComputer(computer) {
@@ -624,17 +700,23 @@ function askToRemove(computer) {
     ],
     actions: [
       ["Remove", async () => {
+        // With all its projects it is one line, and nothing of it stays.
+        const gone = computer.all ? computers.filter(other => sameComputer(other, computer)) : [computer];
         try {
-          await forgetComputer(computer);
+          for (const each of gone) await forgetComputer(each);
         } catch {
           return signal.aborted ? undefined : explain(new LinkFailure("page"));
         }
-        together.drop(placeOf(computer));
-        forgetFiles(placeOf(computer));
-        forgetPictures(placeOf(computer));
-        computers = computers.filter(other => !samePlace(other, computer));
-        kept.delete(placeOf(computer));
-        troubles.delete(placeOf(computer));
+        for (const each of gone) {
+          together.drop(placeOf(each));
+          forgetFiles(placeOf(each));
+          troubles.delete(placeOf(each));
+          for (const project of [each.project, ...(each.visited ?? [])]) {
+            forgetPictures(spotOf(each, project));
+            kept.delete(spotOf(each, project));
+          }
+        }
+        computers = computers.filter(other => !gone.some(each => samePlace(other, each)));
         // The storage can be slow, and the person somewhere else by now.
         if (signal.aborted) return;
         if (computers.length) showComputers();
@@ -982,11 +1064,40 @@ async function resume(pause = 0) {
   explain(failure);
 }
 
+let Terminal = null;
+
+/// Show another project of this computer, over the same connection. The one in
+/// front stays until the computer agreed.
+async function goTo(link, { key, name: projectName }) {
+  const { connection, project } = link;
+  if (link !== shown || !connection || refuses(link)) return;
+  if (key === link.active) return project.closeProjects();
+  project.goingTo(key);
+  try {
+    await connection.choose(key);
+  } catch (error) {
+    // One that broke is made anew by itself, and is at the same project then.
+    return project.goingTo(null, error.kind === "closed" ? `${projectName} is not open on ${THERE} now.` : "");
+  }
+  // Nothing may come between: what arrives next is of the other project.
+  if (link !== shown || link.connection !== connection) return connection.close();
+  letGo(link);
+  present(linkTo(turnTo(link.computer, key, projectName)), connection, Terminal);
+}
+
+/// The projects of this computer, as far as this phone may open them.
+function projects(link, { all, projects: rows }) {
+  link.rows = (all === true && Array.isArray(rows) ? rows : []).filter(({ key, name }) => typeof key === "string" && typeof name === "string");
+  link.project.lists(all === true, link.rows, link.active);
+  if ((all === true) !== Boolean(link.computer.all)) remember(link, { all: all === true || undefined });
+  showStates();
+}
+
 /// Show the project of an open connection. What fails here is this page's own
 /// fault: connecting again would not help, and nothing is wrong with the pairing.
-async function enter(computer, connection, control, link = shown ?? linkTo(computer)) {
+async function enter(computer, connection, control, link = shown ?? undefined) {
   const close = () => {
-    if (link.connection === connection) return end(link);
+    if (link?.connection === connection) return end(link);
     connection.onEnd = () => {};
     connection.close();
   };
@@ -994,7 +1105,15 @@ async function enter(computer, connection, control, link = shown ?? linkTo(compu
     const { TerminalScreen } = await import("./terminal.js");
     // The person may have chosen another computer meanwhile.
     if (control.signal.aborted) return close();
-    if (connection.ended) return resume(losses.pauseAfter(link.place, 0));
+    if (!connection.ended && connection.project !== projectOf(nowOf(computer))) {
+      if (link?.connection === connection) letGo(link);
+      // One that ends meanwhile is made anew below.
+      await arrive(computer, connection).catch(() => {});
+      if (control.signal.aborted) return close();
+    }
+    if (connection.ended) return resume(losses.pauseAfter(placeOf(computer), 0));
+    if (link?.place !== placeOf(computer) || link.active !== connection.project) link = linkTo(nowOf(computer));
+    Terminal = TerminalScreen;
     // One computer is in front now.
     together.close();
     present(link, connection, TerminalScreen);
@@ -1044,8 +1163,9 @@ function present(link, connection, TerminalScreen) {
 /// from, or nowhere.
 function linkTo(computer) {
   const place = placeOf(computer);
-  const words = wordsFor(kept, place);
-  const link = { computer, place, words, connection: null, asks: null, uploads: (words.uploads ??= new Uploads()), view: null, away: false, since: 0 };
+  const spot = spotOf(computer);
+  const words = wordsFor(kept, spot);
+  const link = { computer, place, active: projectOf(computer), words, connection: null, asks: null, uploads: (words.uploads ??= new Uploads()), view: null, away: false, since: 0 };
   link.notice = element("p", { className: "notice", role: "status", hidden: true },
     element("i", { ariaHidden: "true" }), OLD_WORDS);
   link.project = new ProjectScreen(element, {
@@ -1074,11 +1194,12 @@ function linkTo(computer) {
     openScreen: screen => showScreens(link, screen),
     leaveTasks: () => link.screens?.away(),
     leave: showComputers,
-    pictures: (words.pictures ??= new Pictures(place)),
+    openProject: row => goTo(link, row),
+    pictures: (words.pictures ??= new Pictures(spot)),
     kept: words,
     atDesk,
   });
-  guard(link.project.node, () => refuses(link), ".tabs, .back, .latest");
+  guard(link.project.node, () => refuses(link), ".tabs, .back, .latest, .switch");
   link.project.node.append(link.notice);
   name(link);
   return link;
@@ -1090,7 +1211,7 @@ function showScreens(link, screen) {
   if (!link.pcScreens || link !== shown) return;
   link.screens ??= new ScreenFrame(element, link.project.screens, {
     place: link.place,
-    project: link.computer.project,
+    project: link.active,
     screens: link.pcScreens.map(({ id }) => id),
     uploads: link.uploads,
     openTerminal: window => {
@@ -1199,6 +1320,7 @@ function follow(link, connection, quiet = false) {
       return arrived(event);
     }
     if (event.kind === "mobile_ask_result") return link.asks.receive(event);
+    if (event.kind === "projects") return projects(link, event);
     const { computer } = link;
     if (event.kind === "computer") {
       const hostName = typeof event.name === "string" && event.name.slice(0, 64);
@@ -1250,6 +1372,7 @@ function follow(link, connection, quiet = false) {
     connection.send({ type: "terminals", on: false });
   }
   connection.send({ type: "project_open" });
+  connection.send({ type: "projects_open" });
   drop();
 }
 
@@ -1406,7 +1529,7 @@ if (window.top === window.self) {
     if (together.links.size) return lookAround();
     // The storage may not answer after the phone changed networks.
     if (remembered) resume();
-    else if (!computers || computers.length === 1) begin();
+    else if (!computers || listed().length === 1) begin();
     else if (root.querySelector(".computers")) lookAround();
   });
   newest = renew();

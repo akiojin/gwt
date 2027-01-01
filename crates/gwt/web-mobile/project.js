@@ -5,7 +5,7 @@
 
 import { createComposerFiles, withoutFiles } from "./composer-files.js";
 import { endConversion } from "./conversion.js";
-import { THERE } from "./device.js";
+import { HERE, THERE } from "./device.js";
 import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } from "./markdown-tree.js";
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
@@ -152,12 +152,13 @@ export const justMoved = () => performance.now() - movedAt < MOVED_MS;
 export class ProjectScreen {
   /// `ask` sends one ask and settles once the PC answered: with nothing, or
   /// with an error whose `refused` says that the PC did not do it. `leave` goes
-  /// back to the person's computers. `openTasks` hears whether the Tasks were
+  /// back to the person's computers, and `openProject` to another project of this
+  /// one. `openTasks` hears whether the Tasks were
   /// open already: then the person goes back to their list. `upload` takes a
   /// file to the computer, for a message to the PM. `typeInto` presses keys in one
   /// of the computer's terminals.
-  constructor(element, { ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, typeInto, leaveTasks, leave, pictures = new Pictures(""), atDesk = false, kept = keptWords(), now = () => new Date(), soon = act => setTimeout(act, 500) }) {
-    Object.assign(this, { element, ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, typeInto, leaveTasks, leave, pictures, atDesk, kept, now, soon });
+  constructor(element, { ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, openProject, typeInto, leaveTasks, leave, pictures = new Pictures(""), atDesk = false, kept = keptWords(), now = () => new Date(), soon = act => setTimeout(act, 500) }) {
+    Object.assign(this, { element, ask, upload, screenIs, openTerminal, openTasks, openTask, openScreen, openProject, typeInto, leaveTasks, leave, pictures, atDesk, kept, now, soon });
     pictures.changed = () => this.view && this.drawTalk();
     this.view = null;
     this.windows = [];
@@ -287,14 +288,85 @@ export class ProjectScreen {
     this.back.onclick = () => this.leave?.();
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.head = element("header", { className: "session-head" }, this.back, this.title);
+    this.projects = element("section", { className: "projects", ariaLabel: "Projects on this computer", hidden: true });
     this.nav = element("nav", { className: "tabs", ariaLabel: "Screens", hidden: true }, ...this.tabs.map(({ tab }) => tab));
-    this.node = element("div", { className: "project" }, this.head, ...Object.values(this.panes), this.nav);
+    this.node = element("div", { className: "project" }, this.head, this.projects, ...Object.values(this.panes), this.nav);
     this.note("message", this.kept.notes.get("message"));
     this.drawFiles();
   }
 
   named(computer, project) {
-    this.title.replaceChildren(computer, ...(project ? [this.element("small", {}, project)] : []));
+    const { element } = this;
+    const words = [computer, ...(project ? [element("small", {}, project)] : [])];
+    this.names = { computer, project };
+    if (!this.listed) return this.title.replaceChildren(...words);
+    // The same button all along, as the focus is on it when the list closes.
+    if (!this.switch) {
+      this.switch = element("button", { type: "button", className: "switch quiet" });
+      this.switch.onclick = () => (this.projects.hidden ? this.openProjects() : this.closeProjects());
+    }
+    const { all, rows, now } = this.listed;
+    const others = rows.filter(({ key, waiting }) => key !== now && waiting > 0).reduce((sum, { waiting }) => sum + waiting, 0);
+    this.switch.replaceChildren(
+      element("span", {}, ...words),
+      ...(others ? [element("span", { className: "count", ariaLabel: `${others} in other projects need you` }, others > 99 ? "99+" : String(others))] : []),
+      element("i", { ariaHidden: "true" }, "▾"),
+    );
+    this.switch.setAttribute("aria-expanded", String(!this.projects.hidden));
+    this.switch.title = all ? "Show another project" : "Why only this project";
+    if (this.switch.parentNode !== this.title) this.title.replaceChildren(this.switch);
+  }
+
+  /// The projects that are open on this computer. Without `all` this phone was
+  /// allowed only this one.
+  lists(all, rows, now) {
+    const same = JSON.stringify([all, rows, now]);
+    if (same === this.listedAs) return;
+    this.listedAs = same;
+    this.listed = { all, rows, now };
+    this.named(this.names?.computer ?? "gwt", this.names?.project);
+    if (!this.projects.hidden) this.drawProjects();
+  }
+
+  openProjects() {
+    this.refusal = "";
+    this.projects.hidden = false;
+    this.drawProjects();
+    this.named(this.names.computer, this.names.project);
+  }
+
+  closeProjects() {
+    this.projects.hidden = true;
+    this.named(this.names.computer, this.names.project);
+  }
+
+  /// The one on its way, or why it did not work.
+  goingTo(key, refusal = "") {
+    Object.assign(this, { going: key, refusal });
+    this.drawProjects();
+  }
+
+  drawProjects() {
+    const { element, going, refusal, listed: { all, rows, now } } = this;
+    if (!all) {
+      return this.projects.replaceChildren(
+        element("h2", {}, "Only this project"),
+        element("p", {}, `This ${HERE} was allowed for one project of ${THERE}. To open the others here too, open Settings in gwt on that computer, find Phone connection and choose Allow all projects. You need no new code.`),
+      );
+    }
+    const list = rows.map(row => {
+      const { key, name, waiting } = row;
+      const words = key === going ? "Opening…" : key === now ? "Open here now" : waiting === null ? "Questions could not be read" : waiting > 0 ? `${waiting > 99 ? "99+" : waiting} ${waiting === 1 ? "needs" : "need"} you` : "Nothing needs you";
+      const open = element("button", { type: "button", disabled: Boolean(going) }, element("b", {}, name), element("small", { className: waiting > 0 ? "waits-here" : "" }, words));
+      if (key === now) open.setAttribute("aria-current", "true");
+      open.onclick = () => this.openProject?.(row);
+      return element("li", {}, open);
+    });
+    this.projects.replaceChildren(
+      element("h2", {}, "Projects on this computer"),
+      ...(refusal ? [element("p", { className: "note bad", role: "alert" }, refusal)] : []),
+      element("ul", {}, ...list),
+    );
   }
 
   /// The person's own choice, which outlives the connection.

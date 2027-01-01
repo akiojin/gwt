@@ -13105,7 +13105,7 @@ function Pairing({ pairing, page, qr, held, now, actions }) {
           " ",
           pairing.check_code.slice(3)
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "The phone will see this project’s terminals and can type into them." }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "The phone will see every project on this computer, also one you add later, and can type into their terminals." }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-actions", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => actions.refuse(pairing.request_id), children: "Decline" }),
           !pairing.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.approve(pairing.request_id), children: "Allow" })
@@ -13194,10 +13194,10 @@ function Keys({ allowed, link, actions }) {
     }
   );
 }
-function Phone({ device, presence, shared, now, actions }) {
+function Phone({ device, presence, shared, enabled, widening, now, actions }) {
   const added = device.added_at ? moment(device.added_at, now) : "";
   const which = shared && added ? `the ${device.name} you added ${day(device.added_at) === day(now) ? "at" : "on"} ${added}` : "";
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+  const access = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
     Guarded,
     {
       name: which || device.name,
@@ -13212,8 +13212,21 @@ function Phone({ device, presence, shared, now, actions }) {
       onConfirm: () => actions.endAccess(device.device_id)
     }
   );
+  if (device.all_projects) return access;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    access,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OneProject, { name: which || device.name, device, enabled, widening, actions })
+  ] });
 }
-function Phones({ devices, presence, link, enabled = false, now, actions }) {
+function OneProject({ name, device, enabled, widening, actions }) {
+  const own = widening?.device_id === device.device_id ? widening : null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "One project only", help: enabled ? "This phone was allowed for one project. You can allow it every project on this computer. It needs no new code." : "This phone was allowed for one project. Turn this on to allow it every project.", children: enabled && !widening?.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => actions.allowAllProjects(device.device_id), "aria-label": `Allow all projects: ${name}`, children: "Allow all projects" }) }),
+    own?.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-left", role: "status", children: "gwt opened one more window on this computer, in front of the others. Press Allow all projects in it. If you do not see it, look on your other screens or press gwt in the taskbar." }),
+    own?.problem && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: own.problem })
+  ] });
+}
+function Phones({ devices, presence, link, enabled = false, widening, now, actions }) {
   const allowed = devices.filter((device) => !device.revoked).sort((one, other) => (other.added_at || 0) - (one.added_at || 0));
   const named = (name) => allowed.filter((device) => device.name === name).length;
   const twice = allowed.some((device) => named(device.name) > 1);
@@ -13223,8 +13236,8 @@ function Phones({ devices, presence, link, enabled = false, now, actions }) {
       allowed.length,
       ")"
     ] }),
-    twice && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "A phone is here once for each time you added it, also for another project. You can end the access of a line that you no longer use." }),
-    allowed.map((device) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { device, presence: presence?.[device.device_id], shared: named(device.name) > 1, now, actions }, device.device_id)),
+    twice && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "A phone is here once for each time you added it. You can end the access of a line that you no longer use." }),
+    allowed.map((device) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { device, presence: presence?.[device.device_id], shared: named(device.name) > 1, enabled, widening, now, actions }, device.device_id)),
     allowed.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Withdrawals, { link, enabled, now }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Keys, { allowed: allowed.length, link, actions }),
@@ -13279,9 +13292,9 @@ function Connections({ view, qr, now, actions }) {
   const held = waitOver(link.pairing_wait_until, now);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     link.github_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(GithubProblem, { link, now, actions }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Add a phone", help: idle && held ? `GitHub asked gwt to wait. You can show a code at ${held}.` : "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.", children: idle && !held && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Show QR code" }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Add a phone", help: idle && held ? `GitHub asked gwt to wait. You can show a code at ${held}.` : "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone, for all projects.", children: idle && !held && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Show QR code" }) }),
     !idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "phone-pairing", role: "group", "aria-label": "Add a phone", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pairing, { pairing, page: view.page, qr, held, now, actions }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link, enabled: true, now, actions }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link, enabled: true, widening: view.widening, now, actions }),
     link.last_failure && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
       "Last connection that did not work: ",
       link.last_failure,

@@ -16,17 +16,7 @@ import {
   sdpFingerprint,
   toBase64Url,
 } from "../link.js";
-
-const ORIGIN = "https://phone.example";
-const HOST_ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
-const PROJECT = "0123456789abcdef";
-const P256 = { name: "ECDSA", namedCurve: "P-256" };
-const SIGN = { name: "ECDSA", hash: "SHA-256" };
-const HOST_PRINT = "AB".repeat(32);
-const OWN_PRINT = "CD".repeat(32);
-const sdpWith = print => `v=0\r\na=fingerprint:sha-256 ${print.match(/../g).join(":")}\r\n`;
-const hex = async data =>
-  Buffer.from(await crypto.subtle.digest("SHA-256", typeof data === "string" ? Buffer.from(data) : data)).toString("hex");
+import { HOST_ID, HOST_PRINT, ORIGIN, OWN_PRINT, P256, PROJECT, SIGN, computer, hex, sdpWith } from "./a-computer.mjs";
 
 function pairingCode(change = {}) {
   const fields = {
@@ -87,109 +77,6 @@ test("tells the kinds of address a side offered, never an address", () => {
   assert.equal(addressKinds(line("ab-cd.local")), "no address");
 });
 
-/// A computer that answers through the mailbox and then over the channel.
-async function computer(change = {}) {
-  const host = await crypto.subtle.generateKey(P256, true, ["sign", "verify"]);
-  const hostKey = new Uint8Array(await crypto.subtle.exportKey("raw", host.publicKey));
-  const key = await createDeviceKey();
-  const seen = { offers: [], calls: [], frames: [], stages: [] };
-  let comment = "{}";
-  let peer;
-  const answerSdp = sdpWith(HOST_PRINT);
-  const answer = async offer => {
-    const signed = JSON.stringify([
-      "gwt-mobile-answer-v1", HOST_ID, ORIGIN, 3, offer.connection_id, await hex(offer.sdp), await hex(answerSdp),
-    ]);
-    const sig = toBase64Url(await crypto.subtle.sign(SIGN, host.privateKey, Buffer.from(signed)));
-    const body = { v: 1, type: "answer", connection_id: offer.connection_id, host_key: toBase64Url(hostKey), sdp: answerSdp, sig };
-    comment = JSON.stringify({ ...body, ...change.answer });
-  };
-  const endedWord = async (words = ["gwt-mobile-ended-v1", HOST_ID, ORIGIN, 3], by = host) => {
-    const sig = toBase64Url(await crypto.subtle.sign(SIGN, by.privateKey, Buffer.from(JSON.stringify(words))));
-    return JSON.stringify({ v: 1, type: "ended", host_key: toBase64Url(hostKey), sig });
-  };
-  const fetch = async (url, init) => {
-    seen.calls.push([init.method, url, init.headers.authorization]);
-    if (change.status) return new Response("{}", { status: change.status });
-    if (init.method === "PATCH") {
-      const offer = JSON.parse(JSON.parse(init.body).body);
-      seen.offers.push(offer);
-      await answer(offer);
-      if (change.word) comment = await change.word(endedWord, comment);
-      return new Response("{}");
-    }
-    return new Response(JSON.stringify({ body: comment }), { headers: { etag: `"${seen.offers.length}"` } });
-  };
-  class PeerConnection extends EventTarget {
-    constructor() {
-      super();
-      peer = this;
-      this.iceGatheringState = "complete";
-      this.connectionState = "new";
-      this.localDescription = { sdp: sdpWith(OWN_PRINT) };
-    }
-    createDataChannel() {
-      this.channel = {
-        readyState: "connecting",
-        send: text => {
-          const frame = JSON.parse(text);
-          seen.frames.push(frame);
-          if (frame.type === "pair_request") this.askThePerson(frame);
-        },
-        close: () => this.close(),
-      };
-      return this.channel;
-    }
-    async createOffer() {}
-    async setLocalDescription() {}
-    async setRemoteDescription() {
-      setTimeout(async () => {
-        this.channel.readyState = "open";
-        this.channel.onopen?.();
-        if (change.pairing) return;
-        const payload = JSON.stringify([
-          "gwt-mobile-auth-v2", "pc-host", "mobile-client", { host_id: HOST_ID, coordinator_origin: ORIGIN },
-          "epoch", "device-1", await hex(key.publicKey), change.project ?? PROJECT, seen.offers.at(-1).connection_id,
-          (change.hostPrint ?? HOST_PRINT).toLowerCase(), OWN_PRINT.toLowerCase(), "ef".repeat(32), "challenge-1", 100, 160,
-        ]);
-        this.channel.onmessage({ data: JSON.stringify({ type: "auth_challenge", challenge_id: "challenge-1", signing_payload: payload }) });
-        this.challenge = payload;
-      });
-    }
-    async askThePerson({ name, project }) {
-      const payload = JSON.stringify([
-        "gwt-mobile-pair-v1", "pc-host", "mobile-client", { host_id: HOST_ID, coordinator_origin: ORIGIN },
-        "epoch", await hex(key.publicKey), name, project, seen.offers.at(-1).connection_id,
-        HOST_PRINT.toLowerCase(), OWN_PRINT.toLowerCase(), "ef".repeat(32), "request-1", 100, Math.floor(Date.now() / 1_000) + 300,
-      ]);
-      this.channel.onmessage({ data: JSON.stringify({ type: "pair_challenge", request_id: "request-1", signing_payload: payload }) });
-    }
-    becomes(state) {
-      this.connectionState = state;
-      this.dispatchEvent(new Event("connectionstatechange"));
-    }
-    close() {
-      this.closed = true;
-      this.connectionState = "closed";
-      this.channel.onclose?.();
-    }
-  }
-  const stored = {
-    mailbox: { repository: "owner/gwt-mobile-link", issue: 3, comment: 9, token: "ghu_example" },
-    hostFingerprint: change.pinned ?? (await hex(hostKey)),
-    hostId: HOST_ID,
-    project: PROJECT,
-    key,
-    ...(change.pairing ? { secret: new Uint8Array(32), name: "Phone" } : { deviceId: "device-1", expiresAt: 5_000 }),
-  };
-  const onStage = (stage, ...told) => {
-    seen.stages.push(stage);
-    if (stage === "approve") change.pairing(peer, ...told);
-  };
-  const start = () => connect(stored, { fetch, PeerConnection, origin: ORIGIN, stun: [], onStage });
-  return { start, seen, key, stored, peer: () => peer, leave: async word => (comment = await word(endedWord, comment)) };
-}
-
 test("reconnects with its key, only to GitHub's API, and signs for this connection", async () => {
   const { start, seen, key, peer } = await computer();
   const { connection } = await start();
@@ -237,6 +124,51 @@ test("a connection that breaks before the person's answer leaves the question op
   // The computer closes only after a refusal or at the end of the time.
   const refused = await computer({ pairing: peer => peer.close() });
   await assert.rejects(refused.start(), failsAs("declined"));
+});
+
+// mobile-remote-access AC-082
+test("goes on with another project on the same connection, and signs for that one only", async () => {
+  const OTHER = "fedcba9876543210";
+  const { start, seen, peer } = await computer();
+  const { connection } = await start();
+  const events = [];
+  connection.onEvent = event => events.push(event.kind);
+  connection.start();
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  const proofs = () => seen.frames.filter(({ type }) => type === "auth_proof").map(({ challenge_id: id }) => id);
+
+  connection.input("pane", "first");
+  const went = connection.choose(OTHER);
+  assert.deepEqual(seen.frames.at(-1), { type: "project_choose", project: OTHER });
+  // It could reach the wrong project, so nothing is sent until it is settled.
+  connection.input("pane", "lost");
+  connection.send({ type: "project_ask", id: 1 });
+  assert.equal(seen.frames.at(-1).type, "project_choose");
+  await assert.rejects(connection.choose(PROJECT), failsAs("computer"));
+  await peer().asksForProof(PROJECT, "renewal");
+  await peer().asksForProof(OTHER, "choice");
+  await settle();
+  assert.deepEqual(proofs(), ["challenge-1", "renewal", "choice"]);
+  peer().says({ kind: "project_choice", project: PROJECT, refused: null });
+  assert.equal(connection.project, PROJECT, "an answer about something else");
+  peer().says({ kind: "project_choice", project: OTHER, refused: null });
+  await went;
+  assert.equal(connection.project, OTHER);
+  connection.input("pane", "anew");
+  assert.equal(seen.frames.at(-1).sequence, "0", "its key presses are counted anew");
+  assert.deepEqual(events, [], "the page hears nothing of it");
+
+  for (const [refused, kind] of [["closed", "closed"], ["one_project", "one_project"]]) {
+    const refusal = assert.rejects(connection.choose(PROJECT), failsAs(kind));
+    peer().says({ kind: "project_choice", project: PROJECT, refused });
+    await refusal;
+    assert.equal(connection.project, OTHER);
+  }
+  // It signs for no project that the person did not choose.
+  await peer().asksForProof(PROJECT, "forged");
+  await settle();
+  assert.ok(!proofs().includes("forged"));
+  assert.equal(connection.ended, true);
 });
 
 test("trusts no answer but the paired computer's", async () => {

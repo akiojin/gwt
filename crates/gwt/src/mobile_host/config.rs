@@ -167,6 +167,7 @@ impl MobileHostConfig {
             stopped: None,
             resuming: None,
             unsaved_choice: None,
+            widening: None,
         };
         Ok((host, self.credential))
     }

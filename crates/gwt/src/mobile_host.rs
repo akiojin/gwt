@@ -45,6 +45,9 @@ pub struct DeviceSummary {
     pub device_id: String,
     pub name: String,
     pub project: String,
+    /// It may open every project of this computer, and not only `project`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_projects: bool,
     /// When it was allowed. Two phones can have one name. An earlier gwt says
     /// nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,11 +64,22 @@ fn summaries(authority: &MobileAuthorization) -> Vec<DeviceSummary> {
             device_id: device.id().to_owned(),
             name: device.name().to_owned(),
             project: device.project().to_owned(),
+            all_projects: device.has_all_projects(),
             added_at: Some(device.issued_at()),
             expires_at: device.expires_at(),
             revoked: device.is_revoked(),
         })
         .collect()
+}
+
+/// The PC's own window for a phone that may get every project.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Widening {
+    pub device_id: String,
+    /// It is open.
+    pub asking: bool,
+    /// Why it gave no answer, or why the answer could not be kept, in words.
+    pub problem: Option<String>,
 }
 
 /// One PC runtime's shared authority. Starts disabled and deliberately cannot
@@ -89,6 +103,7 @@ pub struct MobileHost {
     resuming: Option<Resuming>,
     /// Why gwt could not save whether they are on after a restart.
     unsaved_choice: Option<String>,
+    widening: Option<Widening>,
 }
 
 /// Phone connections were on when gwt ended, and are not on again yet.
@@ -509,6 +524,74 @@ impl MobileHost {
                 Ok((device.id().to_owned(), device.expires_at()))
             })
             .ok_or(link::LinkError::NoWaitingPhone)?
+    }
+
+    /// Trusted PC only: open this PC's own window for a phone that is allowed
+    /// one project, and that may get them all. `None` while one is open.
+    fn ask_to_widen(&mut self, device_id: Uuid) -> Result<Option<consent::Widen>, String> {
+        if self.link.is_none() {
+            return Err(link::LinkError::NotEnabled.to_string());
+        }
+        if self.widening.as_ref().is_some_and(|one| one.asking) {
+            return Ok(None);
+        }
+        let device_id = device_id.to_string();
+        let devices = self.device_summaries().map_err(|error| error.to_string())?;
+        let device = devices
+            .into_iter()
+            .find(|one| one.device_id == device_id && !one.revoked)
+            .ok_or("Unknown phone.")?;
+        if device.all_projects {
+            return Ok(None);
+        }
+        self.widening = Some(Widening {
+            device_id: device_id.clone(),
+            asking: true,
+            problem: None,
+        });
+        Ok(Some(consent::Widen {
+            device_id,
+            name: device.name,
+        }))
+    }
+
+    /// The person's answer in that window. Without one nothing changes, and
+    /// the view says why.
+    pub fn answer_widening(&mut self, device_id: &str, answer: Result<bool, String>, now: u64) {
+        let Some(asked) = self.widening.take_if(|one| one.device_id == device_id) else {
+            return;
+        };
+        let problem = match answer {
+            Ok(true) => match self.allow_all_projects(device_id, now) {
+                Ok(()) => return,
+                Err(error) => error.to_string(),
+            },
+            Ok(false) => return,
+            Err(problem) => problem,
+        };
+        self.widening = Some(Widening {
+            asking: false,
+            problem: Some(problem),
+            ..asked
+        });
+    }
+
+    fn allow_all_projects(&self, device_id: &str, now: u64) -> Result<(), DeviceUpdateError> {
+        let store = self
+            .device_store
+            .as_ref()
+            .ok_or(AuthorizationError::Unavailable)?;
+        let directory = store
+            .checked_path()
+            .map_err(|error| DeviceUpdateError::Storage(std::io::Error::other(error)))?;
+        self.authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable)?
+            .allow_all_projects_and_save(device_id, now, &directory.join("devices.json"))
+    }
+
+    pub fn widening(&self) -> Option<&Widening> {
+        self.widening.as_ref()
     }
 
     pub fn refuse_phone(&self, request_id: &str) -> Result<(), link::LinkError> {

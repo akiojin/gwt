@@ -3,7 +3,7 @@
 [日本語](phone-connection.ja.md)
 
 Your phone connects directly to gwt on your computer, also from outside your
-home. You run no server. You set a phone up once for each computer and project;
+home. You run no server. You set a phone up once for each computer;
 after that you only open gwt on the phone.
 
 This is still being tested: it has not been verified on physical phones yet.
@@ -61,8 +61,7 @@ settings.
 
 On the computer:
 
-1. Open the project you want on the phone. A phone is allowed for one project at a
-   time, so a code cannot be shown on Home.
+1. Open a project. The phone starts with it, and a code cannot be shown on Home.
 2. Open **gwt settings** in the list on the left, then **Phone & system**. **Phone
    connection** is on that page.
 3. Press **Turn on**.
@@ -99,9 +98,21 @@ after the computer restarts, it turns on again by itself as soon as gwt is open,
 the same phones and the same fixed port. While gwt updates, the phone says so and connects again by itself. While gwt is closed, no phone connects. A phone
 you lose can therefore connect until you end its access, see **Stop using it**.
 
-## Add another computer or project
+## Go to another project
 
-1. On the other computer, or in the other project, follow the steps above until the QR
+From v10.0.0 on the computer, one permission covers every project that is open there,
+also one you add later. Tap the name at the top of the phone's screen and choose the
+project. The number beside it is how many questions wait in the other projects.
+
+A phone that you allowed with an earlier gwt stays at its one project until you say so:
+on the computer, under **Phone connection**, press **Allow all projects** beside the
+phone, and again in the window that gwt opens. You need no new code.
+
+With an earlier gwt on the computer, add each project with a code of its own, as below.
+
+## Add another computer
+
+1. On the other computer, follow the steps above until the QR
    code shows.
 2. On the phone, tap **‹ Computers** at the top left to open the list **Your computers**, then tap
    **Add a computer**.
@@ -148,7 +159,7 @@ change a router.
 
 - **One phone:** under **Allowed phones** on the computer, press **End access**. The
   phone is cut off at once. Each line there stands for one time you allowed a phone: one
-  that you added for two projects, or that scanned a new code, has several lines with the
+  that scanned a new code has several lines with the
   same name. Each line says when you added it and when it was last connected, and the
   one in use says **Connected now**. To stop the phone, end all of them, on every
   computer it was added to.

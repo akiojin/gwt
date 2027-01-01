@@ -2922,6 +2922,8 @@ enum UserEvent {
     MobileProject(gwt::mobile_project::MobileProjectRequest),
     /// The person answered this PC's own window for one waiting phone.
     MobilePhoneAnswer(String, Result<bool, String>),
+    /// The same for a phone that may get every project, by its device.
+    MobileAllProjectsAnswer(String, Result<bool, String>),
     /// Turn phone connections on again that were on when gwt ended.
     MobileResume {
         is_start: bool,
@@ -13269,6 +13271,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobilePhoneAnswer(request_id, answer)) => {
                 app.mobile_phone_answer(&request_id, answer);
+            }
+            Event::UserEvent(UserEvent::MobileAllProjectsAnswer(device_id, answer)) => {
+                app.mobile_all_projects_answer(&device_id, answer);
             }
             Event::UserEvent(UserEvent::MobileResync(request)) => {
                 let events = app.mobile_resync_events(&request);

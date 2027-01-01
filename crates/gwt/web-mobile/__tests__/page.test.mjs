@@ -1,13 +1,18 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
 import { parseHTML } from "linkedom";
 import { createDeviceKey, fromBase64, toBase64Url } from "../link.js";
 import { placeOf } from "../store.js";
+import { PROJECT, computer as aComputer } from "./a-computer.mjs";
+import { builtPage } from "./built-page.mjs";
 import { phoneStorage } from "./phone-storage.mjs";
 
 const settle = (ms = 40) => new Promise(resolve => setTimeout(resolve, ms));
 const LATER = Math.floor(Date.now() / 1_000) + 1_000_000;
 let pages = 0;
+const { built, file } = await builtPage();
+after(() => rm(built, { recursive: true }));
 
 const computer = (hostId, project = "gwt", change = {}) => ({
   hostId, project, projectName: project, hostName: hostId, deviceId: `device of ${hostId}`, expiresAt: LATER, hostFingerprint: `print of ${hostId}`,
@@ -21,7 +26,7 @@ const entry = (...of) => {
 
 /// The page on a phone that knows these computers. `github` answers for one of
 /// them by its token; without it, it never does.
-async function phone(entries, github = () => new Promise(() => {})) {
+async function phone(entries, github = () => new Promise(() => {}), pc = null) {
   const { document } = parseHTML('<!doctype html><html><body><div id="page"></div></body></html>');
   const storage = phoneStorage(entries);
   const session = new Map();
@@ -39,22 +44,27 @@ async function phone(entries, github = () => new Promise(() => {})) {
   Object.assign(globalThis, {
     document,
     window: { top: null, self: null },
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
     location: { origin: "https://phone.example", pathname: "/" },
     visualViewport: null,
     scrollTo() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     indexedDB: storage.indexedDB,
     sessionStorage: { getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value), removeItem: key => session.delete(key) },
-    RTCPeerConnection: PeerConnection,
-    fetch: async (url, init) => {
+    RTCPeerConnection: pc?.PeerConnection ?? PeerConnection,
+    fetch: pc?.fetch ?? (async (url, init) => {
       const token = init.headers.authorization.replace("Bearer ", "");
       calls.push({ token, body: init.body && JSON.parse(JSON.parse(init.body).body) });
       return github(token, init);
-    },
+    }),
   });
   const page = document.getElementById("page");
   const open = async () => {
-    await import(`../page.js?${pages++}`);
+    await import(`${file("page.js")}?${pages++}`);
     await settle();
   };
   const press = async label => {
@@ -294,4 +304,118 @@ test("the computer lists a browser by its name and system", async () => {
   assert.equal(browserName(chrome), "Chrome");
   assert.equal(browserName(`${chrome} Edg/143.0.0.0`), "Edge");
   assert.equal(browserName("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15"), "Safari");
+});
+
+/// A computer with a gwt that lets this phone into all its projects, or only
+/// into the one of its code.
+async function open(projects, { all = true, closed = [] } = {}) {
+  const at = { project: PROJECT };
+  const list = pc => pc.tells({ kind: "projects", all, projects: all ? projects : [] });
+  const pc = await aComputer({
+    hears(peer, frame) {
+      if (frame.type === "project_open") {
+        peer.says({ kind: "computer", name: "Studio", os: "macos", quiet: true, screens: [], pm_files: true, pm_once: true });
+        peer.tells({ kind: "mobile_project", pm: { state: "ready" }, messages: [{ id: "1", pm: true, text: `Talk of ${at.project}`, tree: [], at: null, waits: false }], questions: [], problem: null, tasks: [], pm_window: null, pm_asks: null, working: false, run: "run" });
+      }
+      if (frame.type === "projects_open") list(peer);
+      if (frame.type === "project_choose") {
+        at.chosen = frame.project;
+        if (closed.includes(frame.project)) peer.says({ kind: "project_choice", project: frame.project, refused: "closed" });
+        else peer.asksForProof(frame.project, `for ${frame.project}`);
+      }
+      if (frame.type === "auth_proof" && frame.challenge_id === `for ${at.chosen}`) {
+        at.project = at.chosen;
+        peer.says({ kind: "project_choice", project: at.project, refused: null });
+      }
+    },
+  });
+  return { pc, at };
+}
+const SECOND = "fedcba9876543210";
+const PROJECTS = [
+  { key: PROJECT, name: "Kitchen garden", waiting: 0 },
+  { key: SECOND, name: "Greenhouse", waiting: 2 },
+];
+const until = async (what, met) => {
+  for (let wait = 0; wait < 100 && !met(); wait++) await settle();
+  assert.ok(met(), `${what}: ${document.getElementById("page").textContent}`);
+};
+
+// mobile-remote-access AC-082
+test("one computer shows all its projects, and the page goes from one to the other", async t => {
+  const { pc, at } = await open(PROJECTS);
+  const stored = { ...pc.stored, hostName: "Studio", expiresAt: LATER, quiet: true };
+  const { page, storage, press } = await phone([[`computer:${placeOf(stored)}`, stored]], undefined, pc);
+  const talk = () => page.querySelector(".talk")?.textContent ?? "";
+  const toggle = () => page.querySelector(".switch");
+  await until("the page shows the project", () => talk().includes(PROJECT) && toggle());
+  t.after(() => pc.peer().close());
+  assert.equal(toggle().querySelector(".count").textContent, "2", "something waits in another project");
+
+  toggle().onclick();
+  const rows = () => [...page.querySelectorAll(".projects li button")];
+  assert.deepEqual(rows().map(row => [...row.children].map(part => part.textContent)), [["Kitchen garden", "Open here now"], ["Greenhouse", "2 need you"]]);
+  page.querySelector(".typing textarea").value = "for the garden";
+  page.querySelector(".typing textarea").oninput();
+  rows()[1].onclick();
+  assert.match(rows()[1].textContent, /Opening/);
+  await until("the other project came", () => talk().includes(SECOND));
+  assert.equal(at.project, SECOND);
+  assert.equal(pc.seen.offers.length, 1, "over the same connection");
+  assert.equal(page.querySelector(".typing textarea").value, "", "what was typed stays with its project");
+  assert.equal(page.querySelector(".projects").hidden, true);
+
+  // The list of computers has one line for it, and the project in use.
+  await press("Your computers");
+  await settle();
+  assert.equal(page.querySelectorAll(".computers li").length, 1);
+  const kept = () => storage.kept.get(`computer:${placeOf(stored)}`);
+  await until("the phone keeps it", () => kept().projectNow === SECOND && kept().all === true);
+  assert.deepEqual(kept().visited, [SECOND]);
+  assert.equal(kept().project, PROJECT, "its key is for the code's own project");
+});
+
+test("a project that is not open on the computer changes nothing here", async t => {
+  const { pc, at } = await open(PROJECTS, { closed: [SECOND] });
+  const stored = { ...pc.stored, hostName: "Studio", expiresAt: LATER, projectNow: SECOND };
+  const { page } = await phone([[`computer:${placeOf(stored)}`, stored]], undefined, pc);
+  t.after(() => pc.peer().close());
+  // It was in use last, and the page goes to the one that is there.
+  await until("the page shows a project", () => page.querySelector(".switch") && page.querySelector(".talk").textContent.includes(PROJECT));
+  page.querySelector(".switch").onclick();
+  const row = () => [...page.querySelectorAll(".projects li button")][1];
+  row().onclick();
+  await until("it says why", () => /Greenhouse is not open on/.test(page.querySelector(".projects").textContent));
+  assert.equal(row().disabled, false);
+  assert.equal(at.project, PROJECT);
+});
+
+// mobile-remote-access AC-083
+test("a phone that was allowed one project says how to get the others", async t => {
+  const { pc } = await open(PROJECTS, { all: false });
+  const stored = { ...pc.stored, hostName: "Studio", expiresAt: LATER };
+  const { page } = await phone([[`computer:${placeOf(stored)}`, stored]], undefined, pc);
+  t.after(() => pc.peer().close());
+  await until("the page shows the project", () => page.querySelector(".switch"));
+  page.querySelector(".switch").onclick();
+  const words = page.querySelector(".projects").textContent;
+  assert.match(words, /choose Allow all projects/);
+  assert.doesNotMatch(words, /Greenhouse|Kitchen/);
+});
+
+test("a computer with all its projects is one line, whatever was allowed there before", async () => {
+  const whole = { all: true, hostName: "Studio" };
+  const { page, press, rows, storage } = await phone([
+    entry("Studio", "garden", { hostName: "Studio" }),
+    entry("Studio", "greenhouse", { ...whole, expiresAt: LATER + 1 }),
+    entry("Studio", "shed", whole),
+    entry("Attic", "garden"),
+    entry("Attic", "shed"),
+  ]);
+  assert.deepEqual(rows().map(([name, project]) => [name, project]), [["Attic", "garden"], ["Attic", "shed"], ["Studio", "greenhouse"]]);
+  await press("Edit Studio (greenhouse)");
+  await press("Remove from this phone");
+  await press("Remove");
+  assert.equal(rows().length, 2, page.textContent);
+  assert.ok(![...storage.kept.keys()].some(key => key.includes("Studio")), "nothing of it stays");
 });
