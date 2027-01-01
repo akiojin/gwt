@@ -171,13 +171,51 @@ class SyncRelationTests(unittest.TestCase):
         runs = [dict(run, id=1), dict(run, id=2, pull_requests=[{"number": 7}]),
                 dict(run, id=3, pull_requests=[{"number": 8}]),
                 dict(run, id=4, head_repository={"id": 11}),
-                dict(run, id=5, created_at="2026-10-05T16:00:00Z")]
+                dict(run, id=5, created_at="2026-10-05T16:00:00Z"),
+                # GitHub links every earlier run of a reused branch to the PR
+                # that is open on it now (PR #9802: 6 of 6, 2027-01-01).
+                dict(run, id=6, created_at="2026-10-05T16:00:00Z",
+                     pull_requests=[{"number": 7}])]
         scope = getattr(ci_sync_relation, "runs_for_pr", None)
         self.assertIsNotNone(scope, "branch names alone must not attribute another PR's runs")
         selected, counts = scope(runs, pr)
         self.assertEqual([item["id"] for item in selected], [1, 2])
         self.assertEqual(counts, {"explicit_pr_association": 1,
-                                  "inferred_head_repo_branch_lifetime": 1, "excluded": 3})
+                                  "inferred_head_repo_branch_lifetime": 1, "excluded": 4})
+
+    def test_the_gate_compares_active_runs_and_leaves_the_audit_to_its_command(self):
+        # pr-ci-throughput AC-039: 31 cancelled runs of an earlier PR held the
+        # gate for 269 s (job 164752536526) for counts no later step reads.
+        self.commit("feature.txt", "actual push\n")
+        head = self.git("rev-parse", "HEAD")
+        pr = {"number": 7, "created_at": "2026-10-05T17:00:00Z", "closed_at": None,
+              "head": {"ref": "feature", "sha": head, "repo": {"id": 10}},
+              "base": {"sha": self.original}}
+        run = {"head_branch": "feature", "head_repository": {"id": 10}, "pull_requests": [],
+               "head_sha": self.before, "updated_at": "2026-10-05T17:09:00Z"}
+        runs = [dict(run, id=1, status="completed", conclusion="cancelled",
+                     created_at="2026-10-05T17:01:00Z"),
+                dict(run, id=2, status="in_progress", conclusion=None,
+                     created_at="2026-10-05T17:02:00Z"),
+                dict(run, id=3, status="in_progress", conclusion=None, head_sha=head,
+                     created_at="2026-10-05T17:03:00Z")]
+        event_file, runs_file = self.repo / "event.json", self.repo / "runs.json"
+        event_file.write_text(json.dumps(
+            {"action": "synchronize", "before": self.before, "pull_request": pr}))
+        runs_file.write_text(json.dumps([{"workflow_runs": runs}]))
+        output = self.repo / "output.txt"
+        env = dict(os.environ, GITHUB_RUN_ID="3", GITHUB_OUTPUT=str(output))
+        env.pop("GITHUB_STEP_SUMMARY", None)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--event-file", str(event_file),
+             "--runs-file", str(runs_file), "--repo", str(self.repo)],
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual([row["run_id"] for row in report["active_run_comparisons"]], [2])
+        self.assertEqual(output.read_text(), "base_only=false\ncancel_running=true\n")
+        self.assertNotIn("cancellations", report)
 
     def test_same_second_run_order_does_not_cancel_for_a_newer_base_sync(self):
         self.synchronize()
