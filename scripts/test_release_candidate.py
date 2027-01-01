@@ -47,6 +47,17 @@ class PlanNextTests(unittest.TestCase):
         plan = rc.plan_next(CARGO, runner(tags, ["fix: bug", "feat: thing"], {"v9.186.1-rc.2": ["a.rs"]}))
         self.assertEqual(plan["version"], "9.187.0-rc.1")
 
+    def test_the_decided_version_numbers_its_candidates_from_the_first_one(self):
+        run = runner([], ["fix: bug"], {"v9.186.0": ["a.rs"]})
+        self.assertEqual(rc.plan_next(CARGO, run, "10.0.0")["tag"], "v10.0.0-rc.1")
+        run = runner(["v10.0.0-rc.1"], ["feat: thing"], {"v10.0.0-rc.1": ["a.rs"]})
+        self.assertEqual(rc.plan_next(CARGO, run, "10.0.0")["tag"], "v10.0.0-rc.2")
+
+    def test_the_decided_version_has_no_effect_once_it_is_out(self):
+        run = runner([], ["fix: bug"], {"v10.0.0": ["a.rs"]}, formal="v10.0.0")
+        cargo = CARGO.replace("9.186.0", "10.0.0")
+        self.assertEqual(rc.plan_next(cargo, run, "10.0.0")["tag"], "v10.0.1-rc.1")
+
     def test_a_push_that_changes_only_specs_publishes_nothing(self):
         plan = rc.plan_next(CARGO, runner(["v9.186.1-rc.1"], ["docs(specs): x"], {"v9.186.1-rc.1": ["specs/a/b.md"]}))
         self.assertIn("nothing to distribute", plan["skip"])

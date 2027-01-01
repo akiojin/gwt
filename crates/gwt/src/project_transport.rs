@@ -5841,6 +5841,7 @@ mod tests {
         let status = |state| BackendEvent::WindowState {
             window_id: "pane-a".into(),
             state,
+            detail: None,
         };
         queue.enqueue(&prepare_outbound(&status(
             crate::WindowProcessStatus::Starting,
@@ -5891,6 +5892,7 @@ mod tests {
             queue.enqueue(&prepare_outbound(&BackendEvent::WindowState {
                 window_id: pane.into(),
                 state,
+                detail: None,
             }));
         }
 
@@ -6014,6 +6016,7 @@ mod tests {
             BackendEvent::WindowState {
                 window_id: "pane".into(),
                 state: crate::WindowProcessStatus::Stopped,
+                detail: None,
             },
             BackendEvent::SchedulerInbox { items: Vec::new() },
             BackendEvent::BoardEntries {

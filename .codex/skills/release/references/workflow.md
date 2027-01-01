@@ -16,7 +16,8 @@ set-version`, `cargo update -w`, git-cliff), the `chore(release): vX.Y.Z`
 commit, a create-only `release/vX.Y.Z` ref at that commit, and its Release PR to `main`. Inputs: `bump`
 = `auto` (default; a breaking marker caps at minor and is only listed in the
 Release PR body, Issue #4373) / `patch` / `minor` / `major`. A major release
-happens only when the user chooses `major` explicitly. Approval happens by
+happens only when the user chooses `major` explicitly, or when the owner
+decided the version in `.github/next-release-version`. Approval happens by
 reviewing and merging the generated Release PR.
 Never create or advance the snapshot branch locally. The workflow owns its materialization.
 
@@ -42,7 +43,7 @@ develop (version and changelog) → release/vX.Y.Z (frozen) → main (PR)
 1. Use Prepare Release from the current worktree; do not switch branches.
 2. Read remote `main`, `develop`, and tags without pulling develop into the current worktree. CI performs the checkout and source mutations.
 3. Identify the latest `v*` tag and confirm there are unreleased commits.
-4. Classify the next version from commits after the latest tag: `feat` or a breaking marker -> minor, `fix` -> patch, otherwise patch. Never derive major from commits; major only when the user explicitly instructs it (Issue #4373). List breaking-marker commits for the user. Do not use `git-cliff --bumped-version`.
+4. Classify the next version from commits after the latest tag: `feat` or a breaking marker -> minor, `fix` -> patch, otherwise patch. Never derive major from commits; major only when the user explicitly instructs it (Issue #4373). When `.github/next-release-version` holds a higher version, that one is the next version. List breaking-marker commits for the user. Do not use `git-cliff --bumped-version`.
 5. Present the computed version, changelog preview, and commit list to the user, then wait for explicit approval.
 5a. **Optional release-completion goal.** When the user explicitly requests a goal, arm it after approval; delivery monitoring still continues through publication without one. Codex: call `create_goal` with the completion condition. Claude Code: inject `/goal <condition>` into your own pane via JSON operation `pane.send` (it cannot self-invoke `/goal`). Condition = "release.yml all jobs success AND GitHub Release v{VERSION} published (draft=false) with all platform assets; rerun transient build failures, report non-transient failures, cap at 60 min / 30 turns." If the goal cannot be armed, print the `/goal` line for the user and continue — step 11 monitoring still runs.
 6. Let Prepare Release update `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md`.
