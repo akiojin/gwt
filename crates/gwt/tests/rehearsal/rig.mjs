@@ -112,8 +112,12 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   // The stand-in agents and the daemons of this home, and nothing else.
   // A daemon names no home on its command line, only in its surroundings.
   const own = pid => { try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`REHEARSAL_HOME=${home}`); } catch { return false; } };
-  const mine = () => execFileSync("ps", ["-ww", "-eo", "pid=,ppid=,args="], { encoding: "utf8" }).split("\n").map(row => row.trim()).filter(Boolean)
-    .map(row => /^(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter(Boolean).map(([, pid, parent, row]) => ({ pid: Number(pid), parent: Number(parent), row })).filter(({ pid, row }) => pid !== process.pid && (row.includes(home) || own(pid)));
+  // A Mac has no /proc, and there only ps shows them. Without this a daemon
+  // lives on when the machine goes down, and nothing has to start again.
+  const ownOnMac = () => process.platform !== "darwin" ? [] : execFileSync("ps", ["-E", "-ww", "-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 2 ** 27 }).split("\n")
+    .filter(row => row.split(" ").includes(`REHEARSAL_HOME=${home}`)).map(row => Number.parseInt(row, 10));
+  const mine = (daemons = new Set(ownOnMac())) => execFileSync("ps", ["-ww", "-eo", "pid=,ppid=,args="], { encoding: "utf8" }).split("\n").map(row => row.trim()).filter(Boolean)
+    .map(row => /^(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter(Boolean).map(([, pid, parent, row]) => ({ pid: Number(pid), parent: Number(parent), row })).filter(({ pid, row }) => pid !== process.pid && (row.includes(home) || daemons.has(pid) || own(pid)));
 
   const ends = async () => { rig.startedAgain = true; rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; };
   // What gwt had written down by now. The next gwt writes over it, and only this
