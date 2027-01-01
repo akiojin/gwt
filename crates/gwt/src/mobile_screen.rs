@@ -8,7 +8,7 @@
 //! request or event does not build until someone decided about it.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::Write as _,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -16,7 +16,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use flate2::{write::GzEncoder, Compression};
-use gwt_core::{repo_hash::ProjectKey, user_rule::RuleKind};
+use gwt_core::{repo_hash::ProjectKey, update::pending_version_is_newer, user_rule::RuleKind};
 use serde::Serialize;
 use serde_json::value::{to_raw_value, RawValue};
 use sha2::{Digest, Sha256};
@@ -32,6 +32,7 @@ use crate::{
     repository_screen::RepositoryRequest,
     scheduler::AgentScheduleAction,
     standing_instructions::{StandingRequest, StandingScope},
+    update_drain::{BlockedWork, UpdateBlocker},
 };
 
 /// One of the computer's screens that a phone shows.
@@ -46,7 +47,7 @@ pub struct PhoneScreen {
 
 /// The computer says which there are, so that the phone's page need not change
 /// with them. What they ask and show is decided below.
-pub const SCREENS: [PhoneScreen; 7] = [
+pub const SCREENS: [PhoneScreen; 8] = [
     PhoneScreen {
         id: "issues",
         name: None,
@@ -75,6 +76,10 @@ pub const SCREENS: [PhoneScreen; 7] = [
         id: "settings",
         name: Some("Project settings"),
     },
+    PhoneScreen {
+        id: "updates",
+        name: Some("gwt updates"),
+    },
 ];
 
 /// What a phone may do with one request of a page.
@@ -87,8 +92,11 @@ pub enum Reach {
     /// Answers a waiting question of the phone's own project, unless gwt would
     /// act or publish by it: see [`crate::mobile_project::answer_to`].
     Question,
+    /// Stops what runs, or may not be taken back: only with `"sure": true`,
+    /// which the page sends once the person said yes a second time.
+    Sure,
     /// Stays on the computer for good: who may connect, sign-ins, folders,
-    /// updates, and what an agent or the owner of a terminal asks.
+    /// and what an agent or the owner of a terminal asks.
     Computer,
     /// No phone has it so far.
     Later,
@@ -102,6 +110,7 @@ impl Reach {
     fn refusal(self) -> Option<&'static str> {
         match self {
             Self::Read | Self::Act | Self::Question | Self::Quiet => None,
+            Self::Sure => Some("sure"),
             Self::Computer => Some("computer"),
             Self::Later => Some("later"),
         }
@@ -130,6 +139,13 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::LoadStartNote { .. } | F::LoadMergedChecks { .. } | F::GetRepositoryLabels { .. }
         | F::ListScheduler | F::GetProjectBaseBranch
         | F::ProjectMemory { change: None, .. } => Reach::Read,
+        F::GetUpdateSettings | F::GetUpdateRestartImpact { .. } | F::OpenReleaseNotes { .. } => Reach::Read,
+        F::CheckForUpdates | F::ApplyUpdateStart | F::CancelUpdateDownload { .. } | F::ApplyUpdateLater
+        | F::ApplyUpdateWhenIdle | F::CancelUpdateAutoApply | F::SetAutoApplyUpdates { .. }
+        | F::SetUpdateHours { .. } => Reach::Act,
+        // An older gwt may not read what this one saved.
+        F::ApplyUpdateToVersion { version } if pending_version_is_newer(version, env!("CARGO_PKG_VERSION")) => Reach::Act,
+        F::ApplyUpdateToVersion { .. } | F::ApplyUpdateRestartNow => Reach::Sure,
         F::StandingInstructions { request, .. } => standing(request),
         // How much runs at once, and nothing else of the whole computer.
         F::GetMachineSettings => Reach::Read,
@@ -159,12 +175,12 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::InspectProject { .. } | F::PutUnderGit { .. } | F::StartGithubSignIn { .. }
         | F::StartToolSignIn { .. } | F::AddPoolAccount { .. } | F::SignInPoolAccount { .. }
         | F::SaveCopilotAccount { .. } | F::SaveApiKeyAccount { .. } | F::PoolAccountLoginInput { .. }
-        | F::ClosePoolAccountLogin { .. } | F::CheckForUpdates | F::ApplyUpdate | F::ApplyUpdateStart
-        | F::CancelUpdateDownload { .. } | F::ApplyUpdateLater | F::ApplyUpdateRestartNow
-        | F::ApplyUpdateWhenIdle | F::CancelUpdateAutoApply | F::OpenUpdateLog { .. }
+        // The screens ask for the steps of an update one by one, and show
+        // gwt's own log in the page.
+        | F::ClosePoolAccountLogin { .. } | F::ApplyUpdate | F::OpenUpdateLog { .. }
         | F::OpenServerUrl { .. } | F::StartMigration { .. } | F::SkipMigration { .. }
         | F::QuitMigration { .. } | F::BoardProviderSignIn { .. } | F::BoardProviderSignOut { .. }
-        | F::LookAtProjectsFolder { .. } | F::UpdateAutostart { .. } | F::ApplyUpdateToVersion { .. } => Reach::Computer,
+        | F::LookAtProjectsFolder { .. } | F::UpdateAutostart { .. } => Reach::Computer,
         F::UpdateNotificationSettings { .. } | F::MarkNotices { .. } | F::SetClaudeAccountUsageEnabled { .. }
         | F::OpenPmAgent { .. } | F::SetPmAutoStart { .. } | F::SetPmPaused { .. }
         | F::SetPmLoopInterval { .. } | F::SetPmLaunchProfile { .. } | F::RestartPmAgent { .. }
@@ -188,7 +204,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::OpenLaunchWizard { .. } | F::OpenActiveWorkLaunchWizard { .. } | F::LaunchWizardAction { .. }
         | F::SetSchedulerEnabled { .. } | F::UpdateUserHooks { .. }
         | F::BugReport { .. } | F::DeveloperMode { .. } | F::OwnMachines { .. }
-        | F::SetAutoApplyUpdates { .. } | F::SetUpdateHours { .. } | F::SetProjectMark { .. }
+        | F::SetProjectMark { .. }
         | F::ModelServer { .. } | F::MovePoolAccount { .. }
         | F::UsePoolAccount { .. } | F::SetAccountOrder { .. } | F::SetAccountUsed { .. }
         | F::RenamePoolAccount { .. } | F::DeletePoolAccount { .. } | F::ResumeNextPoolAccount { .. }
@@ -205,7 +221,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::UpdateAgentBackend { .. } | F::DeleteAgentBackend { .. } | F::TestAgentBackendConnection { .. }
         | F::UpdateBoardProviderConfig { .. } | F::UpdateBoardOauthPort { .. }
         | F::UpdateBoardDiscussions { .. } | F::UpdateProjectBoardConfig { .. }
-        | F::UpdateSystemSettings { .. } | F::OpenReleaseNotes { .. }
+        | F::UpdateSystemSettings { .. }
         | F::CloseWork { .. } => Reach::Later,
         F::RefreshOrphanDaemons | F::ProjectClientAttention { .. } | F::NativeNotificationPermission { .. }
         | F::GetNotificationSettings | F::RetryWorkspaceStateLoad | F::ProjectAggregateAck { .. }
@@ -220,10 +236,10 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::LoadBoardHistory { .. } | F::LoadProfile { .. } | F::LoadLogs { .. }
         | F::LoadCommandOutput { .. } | F::ReportKnowledgeError { .. } | F::SearchProjectIndex { .. }
         | F::RequestWorkAdvisory { .. } | F::SyncBranchCleanup { .. } | F::RefreshIndexStatus { .. }
-        | F::ListResumableAgents { .. } | F::GetUpdateSettings | F::GetHookDoctor { .. } | F::Team { .. }
+        | F::ListResumableAgents { .. } | F::GetHookDoctor { .. } | F::Team { .. }
         | F::ListProjectPictures | F::GetSchedulerProfiles
         | F::GetFirstRunSetup { .. } | F::GetSetupChecks | F::GithubApps { .. } | F::GetExecutionEnvironments
-        | F::GetProjectEnvironmentSet | F::OpenScheduler | F::GetUpdateRestartImpact { .. }
+        | F::GetProjectEnvironmentSet | F::OpenScheduler
         | F::ListAgentVersions { .. } | F::ListCustomAgents | F::ListSupportedAgents | F::ListCustomAgentPresets
         | F::ListAgentBackends { .. } | F::GetSystemSettings | F::GetBoardAuthStatus
         | F::GetProjectBoardConfig { .. } | F::GetAutostartStatus
@@ -329,6 +345,49 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         })),
         B::MachineSettings { worker_count, lower_when_busy, error, .. } =>
             ForPhone::Own(Box::new(tasks_at_once(*worker_count, *lower_when_busy, error.as_deref()))),
+        B::SchedulerStatus { status } => {
+            let mut status = status.clone();
+            if let Some(drain) = &mut status.update_drain {
+                drain.blocking = waits_for(&drain.blocking, project);
+            }
+            ForPhone::Own(Box::new(B::SchedulerStatus { status }))
+        }
+        B::UpdateSettings { project_root, status } => {
+            let mut status = status.clone();
+            if let Some(drain) = &mut status.update_drain {
+                drain.blocking = waits_for(&drain.blocking, project);
+            }
+            for result in status.last_apply_result.iter_mut().chain(&mut status.history) {
+                result.target_exe = None;
+            }
+            ForPhone::Own(Box::new(B::UpdateSettings { project_root: project_root.clone(), status }))
+        }
+        B::UpdateRestartImpact { request_id, blocking, continuing_agents, error, .. } => {
+            let blocking = waits_for(blocking, project);
+            let own: BTreeSet<_> = blocking.iter().filter_map(UpdateBlocker::task).collect();
+            ForPhone::Own(Box::new(B::UpdateRestartImpact {
+                request_id: request_id.clone(),
+                blocking,
+                issue_numbers: own.into_iter().collect(),
+                continuing_agents: *continuing_agents,
+                error: error.clone(),
+            }))
+        }
+        B::UpdateReady { version, .. } => ForPhone::Own(Box::new(B::UpdateReady {
+            version: version.clone(),
+            asset_path: String::new(),
+        })),
+        B::UpdateApplyError { message, stage, reason, .. } => ForPhone::Own(Box::new(B::UpdateApplyError {
+            message: message.clone(),
+            stage: stage.clone(),
+            reason: reason.clone(),
+            log_path: None,
+        })),
+        B::UpdateState(_) | B::UpdateCheckResult { .. } | B::UpdateProgress { .. } | B::UpdateDownloadStatus { .. }
+        | B::UpdateAutoApply { .. } | B::UpdateApplyPendingPersisted { .. }
+        | B::ReleaseNotesPayload { .. } | B::ReleaseNotesError { .. } => ForPhone::AsIs,
+        // It answers a change that was not saved, and can name what stands there.
+        B::SystemSettingsError { .. } => ForPhone::Own(Box::new(B::SystemSettingsError { message: UNREADABLE_SETTINGS.into() })),
         // The text of every Issue is for the scheduler; no page shows it.
         B::SchedulerInbox { items } => {
             let mut items = items.clone();
@@ -351,7 +410,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         B::WorkspaceStateNotice { .. } | B::ProjectExecutionStatus { .. } | B::ProjectOwnerHealth { .. }
         | B::ProjectAgentAggregate { .. } | B::LocalAgentActivity { .. } | B::ActiveWorkProjection { .. }
         | B::ActiveWorkProjectionPatch { .. } | B::TerminalStatus { .. } | B::PaneSendResult { .. }
-        | B::WindowCommandError { .. } | B::PmStatus { .. } | B::SchedulerStatus { .. } | B::Themes { .. }
+        | B::WindowCommandError { .. } | B::PmStatus { .. } | B::Themes { .. }
         | B::TaskAdded { .. } | B::FinishedWork { .. } | B::ThemeError { .. } | B::RepositoryLabels { .. }
         | B::SchedulerQueueResult { .. } | B::SchedulerLaunchFailed { .. }
         | B::SchedulerToast { .. } | B::WindowState { .. } | B::RemoteStartWorkBranches { .. }
@@ -421,23 +480,77 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::CloneProjectError { .. } | B::LaunchWizardState { .. } | B::WorkspaceResumableAgents { .. }
         | B::WorkspaceResumeAgentError { .. } | B::WorkspaceResumeAgentStarted { .. }
         | B::ContinueWorkOutcome { .. } | B::ProjectIndexStatus { .. } | B::RuntimeHookEvent { .. }
-        | B::UpdateState(_) | B::UpdateCheckResult { .. } | B::UpdateProgress { .. } | B::UpdateReady { .. }
-        | B::UpdateDownloadStatus { .. } | B::UpdateAutoApply { .. } | B::UpdateApplyPendingPersisted { .. }
-        | B::UpdateApplyError { .. } | B::CustomAgentList { .. } | B::SupportedAgentList { .. }
+        | B::CustomAgentList { .. } | B::SupportedAgentList { .. }
         | B::SupportedAgentMaintenance { .. } | B::AgentVersions { .. } | B::CustomAgentPresetList { .. } | B::CustomAgentSaved { .. }
         | B::CustomAgentDeleted { .. } | B::BackendConnectionResult { .. } | B::CustomAgentError { .. }
         | B::AgentBackendList { .. } | B::AgentBackendSaved { .. } | B::AgentBackendDeleted { .. }
         | B::AgentBackendError { .. } | B::MigrationDetected { .. } | B::MigrationProgress { .. }
-        | B::MigrationDone { .. } | B::MigrationError { .. } | B::UpdateSettings { .. } | B::HookDoctor { .. }
+        | B::MigrationDone { .. } | B::MigrationError { .. } | B::HookDoctor { .. }
         | B::BugReport { .. } | B::DeveloperMode { .. } | B::Team { .. } | B::OwnMachines { .. }
-        | B::UpdateRestartImpact { .. } | B::SystemSettings { .. }
+        | B::SystemSettings { .. }
         | B::ProjectsFolderLook { .. } | B::BypassNotice { .. }
         | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
-        | B::SystemSettingsUpdated { .. } | B::SystemSettingsError { .. } | B::AutostartStatus { .. }
-        | B::AutostartError { .. } | B::UiTraceSaved { .. } | B::UiTraceError { .. }
-        | B::ReleaseNotesPayload { .. } | B::ReleaseNotesError { .. } => ForPhone::Held,
+        | B::SystemSettingsUpdated { .. } | B::AutostartStatus { .. }
+        | B::AutostartError { .. } | B::UiTraceSaved { .. } | B::UiTraceError { .. } => ForPhone::Held,
     }
 }
+
+/// Whether what goes to every page goes to a phone too. An update is about the
+/// whole computer, and the phone that asked for it follows it.
+pub(crate) fn for_every_phone(event: &BackendEvent) -> bool {
+    use BackendEvent as B;
+    matches!(
+        event,
+        B::UpdateState(_)
+            | B::UpdateCheckResult { .. }
+            | B::UpdateProgress { .. }
+            | B::UpdateReady { .. }
+            | B::UpdateDownloadStatus { .. }
+            | B::UpdateAutoApply { .. }
+            | B::UpdateApplyPendingPersisted { .. }
+            | B::UpdateApplyError { .. }
+    )
+}
+
+/// What an update waits for, as a phone of `project` hears it: all of it, and
+/// of the other projects only that there is something.
+fn waits_for(blocking: &[UpdateBlocker], project: &ProjectKey) -> Vec<UpdateBlocker> {
+    let known = |work: &BlockedWork| match work.project_key.as_deref() {
+        Some(key) if key != project.as_str() => BlockedWork {
+            elsewhere: true,
+            ..Default::default()
+        },
+        _ => work.clone(),
+    };
+    let shown = blocking.iter().enumerate().map(|(index, blocker)| {
+        let mut blocker = blocker.clone();
+        match &mut blocker {
+            UpdateBlocker::ActivePane {
+                window_id,
+                label,
+                work,
+                ..
+            } => {
+                *work = known(work);
+                if work.elsewhere {
+                    *window_id = format!("elsewhere-{index}");
+                    label.clear();
+                }
+            }
+            UpdateBlocker::ActiveExecution { worktree, work } => {
+                *work = known(work);
+                worktree.clear();
+            }
+            UpdateBlocker::PendingAcquireClaim { .. }
+            | UpdateBlocker::HeldVerificationLease { .. } => {}
+        }
+        blocker
+    });
+    shown.collect()
+}
+
+const UNREADABLE_SETTINGS: &str =
+    "gwt cannot read or save its settings. Look at them on the computer";
 
 /// Of the settings of the whole computer a phone gets how much runs at once.
 /// The rest is as on a computer where nobody chose anything.
@@ -455,7 +568,7 @@ fn tasks_at_once(
         only_tasks_at_once: true,
         error: error.map(|error| match error == about_the_number {
             true => about_the_number.clone(),
-            false => "gwt cannot read or save its settings. Look at them on the computer".into(),
+            false => UNREADABLE_SETTINGS.into(),
         }),
         settings_directory: String::new(),
         projects_folder: None,
@@ -781,14 +894,22 @@ impl ScreenLane {
         let reach = reach(&event);
         if let Some(why) = reach.refusal() {
             #[derive(serde::Deserialize)]
-            struct Kind {
+            struct Beside {
                 kind: String,
+                #[serde(default)]
+                sure: serde_json::Value,
             }
-            if let Ok(Kind { kind }) = serde_json::from_str(&asked) {
+            let Beside { kind, sure } = serde_json::from_str(&asked).ok()?;
+            if reach != Reach::Sure || sure != true {
                 self.refuse(&kind, why);
+                return None;
             }
         }
-        matches!(reach, Reach::Read | Reach::Act | Reach::Question).then_some((client_id, event))
+        let goes = matches!(
+            reach,
+            Reach::Read | Reach::Act | Reach::Question | Reach::Sure
+        );
+        goes.then_some((client_id, event))
     }
 
     /// A file is about to come, for one of these pages or for the project's
@@ -1062,7 +1183,6 @@ mod tests {
                 json!({"kind": "add_pool_account", "tool": "claude"}),
                 Reach::Computer,
             ),
-            (json!({"kind": "apply_update_restart_now"}), Reach::Computer),
             (
                 json!({"kind": "set_project_autonomy", "running": true}),
                 Reach::Act,
@@ -1384,6 +1504,157 @@ mod tests {
         let (events, _) = arrives(&mut lane);
         assert_eq!(events[0]["items"][0]["issue"]["title"], "One");
         assert!(!events[0].to_string().contains("the whole text"));
+    }
+
+    /// mobile-remote-access FR-071.
+    #[test]
+    fn a_phone_updates_gwt_as_the_computer_does() {
+        for (event, expected) in [
+            (json!({"kind": "get_update_settings"}), Reach::Read),
+            (
+                json!({"kind": "get_update_restart_impact", "request_id": "a"}),
+                Reach::Read,
+            ),
+            (
+                json!({"kind": "open_release_notes", "id": "a", "focus_version": null}),
+                Reach::Read,
+            ),
+            (json!({"kind": "check_for_updates"}), Reach::Act),
+            (json!({"kind": "apply_update_start"}), Reach::Act),
+            (json!({"kind": "cancel_update_download"}), Reach::Act),
+            (json!({"kind": "apply_update_later"}), Reach::Act),
+            (json!({"kind": "apply_update_when_idle"}), Reach::Act),
+            (json!({"kind": "cancel_update_auto_apply"}), Reach::Act),
+            (
+                json!({"kind": "set_auto_apply_updates", "enabled": true}),
+                Reach::Act,
+            ),
+            // It stops what runs.
+            (json!({"kind": "apply_update_restart_now"}), Reach::Sure),
+            // An older one may not read what this one saved.
+            (
+                json!({"kind": "apply_update_to_version", "version": "1.0.0"}),
+                Reach::Sure,
+            ),
+            (
+                json!({"kind": "apply_update_to_version", "version": "999.0.0"}),
+                Reach::Act,
+            ),
+            (json!({"kind": "apply_update"}), Reach::Computer),
+            (json!({"kind": "open_update_log"}), Reach::Computer),
+            (
+                json!({"kind": "set_update_hours", "hours": "night"}),
+                Reach::Act,
+            ),
+        ] {
+            assert_eq!(asks(event.clone()), expected, "{event}");
+        }
+    }
+
+    #[test]
+    fn a_restart_from_a_phone_needs_a_second_yes() {
+        let (_, _, mut lane) = phone_and_hub();
+        for (ask, goes) in [
+            (json!({"kind": "apply_update_restart_now"}), false),
+            (
+                json!({"kind": "apply_update_restart_now", "sure": false}),
+                false,
+            ),
+            (
+                json!({"kind": "apply_update_restart_now", "sure": "true"}),
+                false,
+            ),
+            (
+                json!({"kind": "apply_update_restart_now", "sure": true}),
+                true,
+            ),
+        ] {
+            assert_eq!(lane.admit(&ask.to_string(), false).is_some(), goes, "{ask}");
+            let refused = json!({"type": "screen_refused", "kind": "apply_update_restart_now", "why": "sure"});
+            let told = if goes { Vec::new() } else { vec![refused] };
+            assert_eq!(arrives(&mut lane), (Vec::new(), told), "{ask}");
+        }
+    }
+
+    #[test]
+    fn a_phone_hears_of_an_update_and_of_nothing_else_for_every_page() {
+        use crate::project_transport::OutboundEvent;
+        let (hub, _, mut lane) = phone_and_hub();
+        hub.dispatch(vec![
+            OutboundEvent::broadcast(BackendEvent::UpdateReady {
+                version: "9.9.9".into(),
+                asset_path: "/Users/someone/.gwt/updates/gwt".into(),
+            }),
+            OutboundEvent::broadcast(BackendEvent::UpdateApplyError {
+                message: None,
+                stage: Some("Download asset".into()),
+                reason: Some("No network".into()),
+                log_path: Some("/Users/someone/.gwt/logs/update.log".into()),
+            }),
+            OutboundEvent::broadcast(BackendEvent::AutostartError {
+                message: "a".into(),
+            }),
+        ]);
+        let (events, _) = arrives(&mut lane);
+        let kinds: Vec<_> = events.iter().map(|event| event["kind"].clone()).collect();
+        assert_eq!(kinds, ["update_ready", "update_apply_error"]);
+        assert_eq!(events[1]["reason"], "No network");
+        assert!(!format!("{events:?}").contains("someone"), "{events:?}");
+    }
+
+    #[test]
+    fn what_an_update_waits_for_names_the_tasks_of_the_phones_own_project() {
+        use crate::update_drain::{BlockedWork, UpdateBlocker};
+        let of = |project: &str, issue_number, title: &str| BlockedWork {
+            project_key: Some(project.into()),
+            issue_number: Some(issue_number),
+            title: Some(title.into()),
+            elsewhere: false,
+        };
+        let (own, other) = ("0123456789abcdef", "fedcba9876543210");
+        let blocking = vec![
+            UpdateBlocker::ActivePane {
+                window_id: "tab-1::agent-1".into(),
+                label: "gwt: Mine".into(),
+                state: crate::persistence::WindowState::Running,
+                work: of(own, 7, "Mine"),
+            },
+            UpdateBlocker::ActivePane {
+                window_id: "tab-2::agent-1".into(),
+                label: "Secret: Theirs".into(),
+                state: crate::persistence::WindowState::Running,
+                work: of(other, 8, "Theirs"),
+            },
+            UpdateBlocker::ActiveExecution {
+                worktree: "/Users/someone/gwt/work/issue-9".into(),
+                work: of(own, 9, "Mine too"),
+            },
+            UpdateBlocker::ActiveExecution {
+                worktree: "/Users/someone/secret/work/issue-10".into(),
+                work: of(other, 10, "Theirs too"),
+            },
+        ];
+        let event = BackendEvent::UpdateRestartImpact {
+            request_id: "a".into(),
+            blocking,
+            issue_numbers: vec![7, 8, 9, 10],
+            continuing_agents: 1,
+            error: None,
+        };
+        let project = ProjectKey::parse(own).unwrap();
+        let ForPhone::Own(event) = for_phone(&event, &project) else {
+            panic!("it comes in a copy");
+        };
+        let sent = serde_json::to_value(&event).unwrap();
+        assert_eq!(sent["blocking"].as_array().unwrap().len(), 4, "all count");
+        assert_eq!(sent["issue_numbers"], json!([7, 9]));
+        assert_eq!(sent["blocking"][2]["title"], "Mine too");
+        assert_eq!(sent["blocking"][1]["elsewhere"], true);
+        assert_eq!(sent["blocking"][0].get("elsewhere"), None);
+        let text = sent.to_string();
+        for hidden in ["Theirs", "Secret", "someone", other, "tab-2"] {
+            assert!(!text.contains(hidden), "{hidden}: {text}");
+        }
     }
 
     fn task(comments: &[usize]) -> KnowledgeDetailView {

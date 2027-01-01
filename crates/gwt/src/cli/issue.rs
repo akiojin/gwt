@@ -13698,6 +13698,7 @@ esac
                 window_id: "other::agent-14".into(),
                 label: "llmlb: SPEC #821 T012c".into(),
                 state: crate::persistence::WindowState::Running,
+                work: Default::default(),
             }])
             .unwrap();
         gwt_core::update::log_update_event(

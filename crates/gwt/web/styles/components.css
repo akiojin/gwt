@@ -313,6 +313,34 @@ body {
   line-height: 1.5;
 }
 
+.update-modal__waiting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--type-base);
+}
+
+.update-modal__waiting li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.update-modal__waiting span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.update-modal__waiting small {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
 .update-modal__steps {
   display: flex;
   flex-wrap: wrap;

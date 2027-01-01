@@ -109,8 +109,12 @@ export function createUpdateCtaController({
   showNotice = true,
   // Shows gwt's own log. Without one, the file opens where gwt runs.
   showLog = null,
-  // The task in one window of any open project, as the navigation lists it.
+  // The task in one window of any open project, or the one with this number, as
+  // the navigation lists it.
   findTask = () => null,
+  ownProject = () => null,
+  // The page is on a phone: gwt's computer is somewhere else.
+  phone = false,
   // Opens what an update waits for.
   openTask = () => {},
   // Injectable clock for the drain and auto-apply countdown.
@@ -241,7 +245,7 @@ export function createUpdateCtaController({
       history: settings?.history || [],
       impact,
       waiting: phase === "draining" ? waitingForText() : "",
-      waitingFor: phase === "draining" ? drainBlockers.map(waitingRow).filter(Boolean) : [],
+      waitingFor: phase === "draining" ? waitingRows() : [],
       remainingSeconds: null,
       cancelling: false,
       ...patch,
@@ -475,13 +479,15 @@ export function createUpdateCtaController({
   // Issue #4376 AC-5: one `update_drain.blocking[]` entry as the user reads
   // it — the agent's work name and state, or the Issue a claim is pending for.
   function describeBlocker(blocker) {
+    if (blocker?.elsewhere) return ELSEWHERE;
+    const name = taskName(blocker);
     switch (blocker?.kind) {
       case "active_pane":
-        return `${blocker.label} (${blocker.state})`;
+        return `${name || blocker.label} (${blocker.state})`;
       case "pending_acquire_claim":
         return `task #${blocker.issue_number}, which is about to start`;
       case "active_execution":
-        return `a change being made in ${blocker.worktree}`;
+        return name || "a change being made";
       case "held_verification_lease":
         return "a check of finished work";
       default:
@@ -489,22 +495,40 @@ export function createUpdateCtaController({
     }
   }
 
+  const ELSEWHERE = "work in another project";
+  const taskName = blocker => blocker?.issue_number && blocker.kind !== "pending_acquire_claim"
+    ? [`#${blocker.issue_number}`, blocker.title].filter(Boolean).join(" ") : "";
+
+  // An agent that runs and the change it makes are one task, not two.
+  function onceEach(blocking) {
+    const running = new Set(blocking.filter(({ kind, issue_number: issue }) => kind === "active_pane" && issue)
+      .map(({ project_key: project, issue_number: issue }) => `${project}:${issue}`));
+    return blocking.filter(({ kind, project_key: project, issue_number: issue }) =>
+      kind !== "active_execution" || !running.has(`${project}:${issue}`));
+  }
+
   // One row of what the drain waits for. Only a task that has a place to open
   // can be pressed.
   function waitingRow(blocker) {
     const label = describeBlocker(blocker);
     if (!label) return null;
+    const { issue_number: issue = null, project_key: projectKey = null } = blocker;
+    const own = issue && projectKey && projectKey === ownProject() ? { issue, projectKey } : null;
     if (blocker.kind === "pending_acquire_claim") {
       return { key: `claim:${blocker.issue_number}`, title: `Task #${blocker.issue_number}`, state: "Starting", task: { issue: blocker.issue_number } };
     }
-    if (blocker.kind !== "active_pane") return { key: `${blocker.kind}:${label}`, title: label, state: "", task: null };
-    const task = findTask(blocker.window_id);
+    if (blocker.kind === "held_verification_lease") return { key: `${blocker.kind}:${blocker.lease_id}`, title: label, state: "", task: null };
+    const task = blocker.elsewhere ? null : findTask(blocker.window_id ?? null, projectKey, issue);
     return {
-      key: blocker.window_id, project: task?.project || "", title: task?.title || blocker.label,
-      state: blocker.state === "starting" ? "Starting" : "Running",
-      task: task ? { windowId: task.windowId, issue: task.issue, projectKey: task.projectKey, url: task.url } : null,
+      key: blocker.window_id ?? `${blocker.kind}:${projectKey}:${issue}:${blocker.worktree}`,
+      project: task?.project || "", title: task?.title || taskName(blocker) || (blocker.elsewhere ? "Work in another project" : blocker.label || "A change being made"),
+      // Its agent is done or gone, and the task is not.
+      state: blocker.kind === "active_execution" ? "Not finished" : blocker.state === "starting" ? "Starting" : "Running",
+      task: task ? { windowId: task.windowId, issue: task.issue, projectKey: task.projectKey, url: task.url } : own,
     };
   }
+
+  const waitingRows = () => drainBlockers.map(waitingRow).filter(Boolean);
 
   function waitingForText() {
     const names = drainBlockers.map(describeBlocker).filter(Boolean);
@@ -517,7 +541,7 @@ export function createUpdateCtaController({
     removeLegacyUpdateSurfaces(document);
     pendingVersion = version;
     lastDrain = drain;
-    drainBlockers = Array.isArray(drain.blocking) ? drain.blocking : [];
+    drainBlockers = onceEach(Array.isArray(drain.blocking) ? drain.blocking : []);
     const blocking = drainBlockers.length;
     const minutes = drainMinutes(drain.since);
     const entering = status !== "draining";
@@ -546,7 +570,14 @@ export function createUpdateCtaController({
         // moment the download is persisted, while the ready modal is still
         // inviting "Restart now". Unattended, that modal must give way to
         // the draining CTA — the only automatic route to a restart is the
-        // drain tick. A download still in flight keeps its modal.
+        // drain tick. A download still in flight keeps its modal, and so does
+        // a person who opened it during the wait: it shows what is left now.
+        if (modalView?.anyway) {
+          lastDrain = drain;
+          drainBlockers = onceEach(Array.isArray(drain.blocking) ? drain.blocking : []);
+          paintModal({ ...modalView, waitingFor: waitingRows() });
+          return;
+        }
         if (drain.reason !== "auto" || modalView?.state !== "ready") return;
         closeModal();
       }
@@ -797,7 +828,7 @@ export function createUpdateCtaController({
     restartPreview = null;
     if (modalView?.state === "ready" && modalView.version === version && modalView.anyway === anyway) return;
     paintModal({
-      state: "ready", version, anyway, waiting: anyway ? waitingForText() : "",
+      state: "ready", version, anyway, waitingFor: anyway ? waitingRows() : [],
       openReleaseNotes: openReleaseNotes && onOpenReleaseNotes, onStopWaiting, onLater: onApplyLater, onRestart: onApplyRestartNow,
     });
   }
@@ -820,7 +851,7 @@ export function createUpdateCtaController({
   function renderModalFailed({ stage, reason, log_path, message }) {
     restartPreview = null;
     paintModal({
-      state: "failed", stage, reason: reason || message, logPath: log_path,
+      state: "failed", phone, stage, reason: reason || message, logPath: log_path,
       onOpenLog: () => { if (showLog) onCloseFailed(); openUpdateLog(log_path); },
       onRetry: onRetryFailed, onClose: onCloseFailed,
     });
@@ -924,7 +955,7 @@ export function createUpdateCtaController({
     const { version, impact, submitted } = restartPreview;
     paintModal({
       state: submitted ? "restarting" : impact ? "restart-confirm" : "restart-preview",
-      version, impact, lost: Boolean(restarting?.lost), onCancelRestart,
+      version, impact, phone, lost: Boolean(restarting?.lost), onCancelRestart,
       onWait: () => submitRestart("apply_update_when_idle"),
       onConfirm: () => submitRestart("apply_update_restart_now"),
     });
@@ -942,7 +973,8 @@ export function createUpdateCtaController({
     }
     restarting = { version, lost: false, answered: false };
     renderRestartConfirmation();
-    send({ kind });
+    // A phone's gwt takes it only with the word that the person was asked.
+    send({ kind, sure: true });
   }
 
   // gwt closes to restart, and this page waits for the new one. An answer that

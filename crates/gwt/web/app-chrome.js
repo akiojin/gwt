@@ -352,6 +352,7 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
     },
     // The task that a window works on, in any open project, or null.
     taskInWindow: windowId => sideList.taskInWindow(windowId),
+    taskOf: (projectKey, issue) => sideList.taskOf(projectKey, issue),
     setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),
     // The waiting decisions by project key, and those of this page's project.
     setWaiting: counts => {

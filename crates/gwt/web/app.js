@@ -1123,7 +1123,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
         onStagedChange: () => releaseNotesWindow.refreshStaged(),
         showLog: () => openMachineLog(),
-        findTask: windowId => appChrome.taskInWindow(windowId),
+        findTask: (windowId, projectKey, issue) => appChrome.taskInWindow(windowId)
+          ?? (issue ? appChrome.taskOf(projectKey, issue) : null),
+        ownProject: () => routeProjectKey,
+        // On a phone the corner belongs to the conversation; what an update
+        // says stands under More.
+        showNotice: !window.gwtPhone,
+        phone: Boolean(window.gwtPhone),
         openTask: task => openWaitingTask(task),
       });
 
@@ -1134,6 +1140,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         overviewModel: updateCtaController.overviewModel,
         overviewActions: updateCtaController.overviewActions,
         getVersions: () => versionState,
+        phone: Boolean(window.gwtPhone),
         beginUpdateDownloading: (version) =>
           updateCtaController.beginDownloadingFor(version),
       });

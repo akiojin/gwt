@@ -225,7 +225,7 @@ function Notices({ overview, currentVersion, actions }) {
         <Notice icon="alert" tone="error">
           <span role="alert" data-updates-error>{COPY.failedAt(error.stage, error.reason)}</span>
           <span data-updates-still-runs>{COPY.stillRuns(currentVersion)}</span>
-          <button type="button" className="gwt-updates__button" data-updates-open-log onClick={actions.openLog}>{COPY.openLog}</button>
+          {actions.openLog ? <button type="button" className="gwt-updates__button" data-updates-open-log onClick={actions.openLog}>{COPY.openLog}</button> : null}
         </Notice>
       ) : null}
       {readyReason ? <Notice icon="alert"><span>{readyReason}</span></Notice> : null}
@@ -466,7 +466,7 @@ export function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt,
           apply={version => {
             setDowngrade(null);
             if (overview.autoUpdate) actions.setAutoUpdate(false);
-            actions.apply(version);
+            actions.apply(version, { sure: true });
           }} />,
         root.current.ownerDocument.body,
       ) : null}

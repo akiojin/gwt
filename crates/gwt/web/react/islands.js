@@ -1778,6 +1778,7 @@ function reasoningSliderModel(options, selectedValue) {
 define("src/components/update-impact.js", (module, require) => {
 var update_impact_exports = {};
 __export(update_impact_exports, {
+  elsewhereNow: () => elsewhereNow,
   interruption: () => interruption,
   runningNow: () => runningNow
 });
@@ -1794,6 +1795,10 @@ const KINDS = [
 ];
 function runningNow(impact) {
   return KINDS.map(([kind, one, many = `${one}s`]) => [countOf(impact, kind), one, many]).filter(([count]) => count).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
+}
+function elsewhereNow(impact) {
+  const count = impact?.blocking.filter((item) => item.elsewhere && item.kind === "active_pane").length ?? 0;
+  return count ? `${count} of the agents ${count === 1 ? "works" : "work"} in other projects.` : "";
 }
 function interruption(impact) {
   const agents = countOf(impact, "active_pane");
@@ -16476,7 +16481,7 @@ function Notices({ overview, currentVersion, actions }) {
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Notice, { icon: "alert", tone: "error", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "alert", "data-updates-error": true, children: COPY.failedAt(error.stage, error.reason) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-updates-still-runs": true, children: COPY.stillRuns(currentVersion) }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-updates__button", "data-updates-open-log": true, onClick: actions.openLog, children: COPY.openLog })
+      actions.openLog ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-updates__button", "data-updates-open-log": true, onClick: actions.openLog, children: COPY.openLog }) : null
     ] }) : null,
     readyReason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "alert", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: readyReason }) }) : null,
     noAsset && phase === "idle" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Notice, { icon: "alert", children: [
@@ -16717,7 +16722,7 @@ function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt, histor
           apply: (version) => {
             setDowngrade(null);
             if (overview.autoUpdate) actions.setAutoUpdate(false);
-            actions.apply(version);
+            actions.apply(version, { sure: true });
           }
         }
       ),
@@ -21929,17 +21934,18 @@ function restartEffect(impact) {
   const kept = continuing === agents ? "The agents keep working while gwt restarts, and their windows come back." : `${continuing} of ${agents} agents keep working while gwt restarts. Restart now stops the others.`;
   return `${kept}${others ? " Tasks about to start and checks are interrupted, and begin again." : ""} ${wait}`;
 }
-function RestartImpact({ impact }) {
+function RestartImpact({ impact, phone }) {
   if (!impact) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", role: "status", children: "Checking which agents and tasks would be interrupted…" });
-  const interrupted = (0, import_update_impact.runningNow)(impact);
+  const interrupted = (0, import_update_impact.runningNow)(impact), elsewhere = (0, import_update_impact.elsewhereNow)(impact);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: interrupted.length ? `Now: ${interrupted.join(", ")}.` : "Nothing is running." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: interrupted.length ? `Now: ${interrupted.join(", ")}.${elsewhere && ` ${elsewhere}`}` : "Nothing is running." }),
     impact.issue_numbers.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "update-modal__hint", children: [
       "Tasks: ",
       impact.issue_numbers.map((number) => `#${number}`).join(", "),
       "."
     ] }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: restartEffect(impact) })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: restartEffect(impact) }),
+    phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: "This page connects again by itself when gwt is back. If gwt does not come back, someone has to open it on the computer." }) : null
   ] });
 }
 function UpdateModal(props) {
@@ -21973,7 +21979,14 @@ function UpdateModal(props) {
         version,
         " is ready to install."
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: anyway ? `gwt starts no new tasks and updates by itself once the running ones finish. ${props.waiting} Apply now anyway restarts gwt at once. Stop waiting lets tasks start again and keeps the update for later.` : "Restart now to launch the new version." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: anyway ? "gwt starts no new tasks and updates by itself once the running ones finish. Apply now anyway restarts gwt at once. Stop waiting lets tasks start again and keeps the update for later." : "Restart now to launch the new version." }),
+      anyway ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "update-modal__hint", children: props.waitingFor.length ? "Waiting for:" : "Waiting until nothing is running." }),
+        props.waitingFor.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "update-modal__waiting", children: props.waitingFor.map(({ key, project, title: title2, state: state2 }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: [project, title2].filter(Boolean).join(": ") }),
+          state2 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: state2 }) : null
+        ] }, key)) }) : null
+      ] }) : null,
       props.openReleaseNotes && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "button",
         {
@@ -21996,11 +22009,13 @@ function UpdateModal(props) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { "data-update-modal-stage": "true", children: props.stage || "Unknown stage" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "Reason" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { "data-update-modal-reason": "true", children: props.reason || "Unknown reason" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "Log" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { "data-update-modal-log": "true", children: props.logPath || "" })
+      props.phone ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "Log" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { "data-update-modal-log": "true", children: props.logPath || "" })
+      ] })
     ] });
     actions = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "open-log", onClick: props.onOpenLog, children: "Open log" }),
+      props.phone ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "open-log", onClick: props.onOpenLog, children: "Open log" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "retry", onClick: props.onRetry, children: "Retry" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "close", onClick: props.onClose, children: "Close" })
     ] });
@@ -22020,7 +22035,7 @@ function UpdateModal(props) {
         version,
         " is ready to install."
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RestartImpact, { impact })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RestartImpact, { impact, phone: props.phone })
     ] });
     actions = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Action, { name: "cancel-restart", onClick: onCancelRestart, children: "Cancel" }),
@@ -22042,7 +22057,7 @@ function UpdateModal(props) {
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "div",
         {
-          className: "update-modal__panel modal-shell",
+          className: "update-modal__panel modal-shell is-sheet",
           "data-state": confirming ? void 0 : state,
           role: "dialog",
           "aria-modal": "true",

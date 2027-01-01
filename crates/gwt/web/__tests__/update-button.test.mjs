@@ -888,7 +888,59 @@ test("issue #5646: Restart now previews typed impact and requires an explicit co
   const confirm = modal.querySelector("[data-update-modal-confirm-restart]");
   confirm.click();
   confirm.click();
-  assert.equal(fixture.sent.filter((event) => event.kind === "apply_update_restart_now").length, 1);
+  assert.deepEqual(fixture.sent.filter((event) => event.kind === "apply_update_restart_now"), [{ kind: "apply_update_restart_now", sure: true }]);
+});
+
+// mobile-remote-access FR-071. On a phone the buttons lay under the folders of
+// six worktrees.
+test("what an update waits for is a list of tasks, and the buttons stay in view", () => {
+  const fixture = createFixture();
+  const controller = createUpdateCtaController({ ...fixture.options, ownProject: () => "own" });
+  const folder = issue => `/Users/someone/Workspace/gwt/work/issue-${issue}`;
+  controller.handleSchedulerStatus({ update_drain: { version: "9.99.0", since: "2026-09-15T00:00:00Z", reason: "auto", blocking: [
+    { kind: "active_pane", window_id: "w1", label: "gwt: Draw a phone", state: "running", project_key: "own", issue_number: 7, title: "Draw a phone" },
+    { kind: "active_execution", worktree: folder(7), project_key: "own", issue_number: 7, title: "Draw a phone" },
+    { kind: "active_execution", worktree: folder(8128), project_key: "own", issue_number: 8128, title: "Start by itself" },
+    { kind: "active_execution", worktree: folder(9), project_key: "own", issue_number: 9 },
+    { kind: "active_execution", worktree: "" },
+    { kind: "active_pane", window_id: "elsewhere-4", label: "", state: "running", elsewhere: true },
+  ] } });
+  const cta = fixture.document.getElementById("update-cta");
+  assert.match(cta.title, /Waiting for: #7 Draw a phone \(running\), #8128 Start by itself, #9, a change being made, work in another project\./);
+  const rows = controller.overviewModel.read().waitingFor;
+  assert.deepEqual(rows.map(row => row.task), [{ issue: 7, projectKey: "own" }, { issue: 8128, projectKey: "own" }, { issue: 9, projectKey: "own" }, null, null]);
+  cta.click();
+  const modal = fixture.document.getElementById("update-modal");
+  assert.deepEqual([...modal.querySelectorAll(".update-modal__waiting li")].map(row => [...row.children].map(part => part.textContent)), [
+    ["#7 Draw a phone", "Running"], ["#8128 Start by itself", "Not finished"], ["#9", "Not finished"],
+    ["A change being made", "Not finished"], ["Work in another project", "Running"],
+  ]);
+  assert.doesNotMatch(modal.textContent + cta.title, /someone/);
+  // The title and the buttons of a sheet do not scroll away with the list.
+  assert.ok(modal.querySelector(".modal-shell.is-sheet > .modal-footer [data-update-modal-restart-now]"));
+  // An open dialog follows what is left.
+  controller.handleSchedulerStatus({ update_drain: { version: "9.99.0", since: "2026-09-15T00:00:00Z", reason: "auto", blocking: [{ kind: "active_execution", worktree: "", issue_number: 9 }] } });
+  assert.deepEqual([...fixture.document.querySelectorAll(".update-modal__waiting li > span")].map(row => row.textContent), ["#9"]);
+});
+
+test("a phone hears what else a restart stops, and that gwt may not come back by itself", () => {
+  const fixture = createFixture();
+  const controller = createUpdateCtaController({ ...fixture.options, phone: true });
+  controller.showReadyPending("9.99.0");
+  fixture.document.getElementById("update-cta").click();
+  fixture.document.querySelector("[data-update-modal-restart-now]").click();
+  const agent = { kind: "active_pane", window_id: "w1", label: "", state: "running" };
+  controller.handleUpdateRestartImpact({ request_id: fixture.sent.at(-1).request_id, blocking: [agent, { ...agent, elsewhere: true }], issue_numbers: [7] });
+  const { textContent } = fixture.document.getElementById("update-modal");
+  assert.match(textContent, /Now: 2 agents\. 1 of the agents works in other projects\./);
+  assert.match(textContent, /someone has to open it on the computer/);
+  // gwt's own log is on the computer.
+  fixture.document.querySelector("[data-update-modal-cancel-restart]").click();
+  controller.handleUpdateApplyError({ stage: "Restart now", reason: "No room" });
+  const failed = fixture.document.getElementById("update-modal");
+  assert.equal(failed.dataset.state, "failed");
+  assert.equal(failed.querySelector("[data-update-modal-open-log]"), null);
+  assert.match(failed.textContent, /No room/);
 });
 
 const updateSteps = (document) => [...document.querySelectorAll(".update-modal__steps li")].map((step) => step.dataset.state);
@@ -1588,7 +1640,8 @@ test("issue #4376: the draining CTA names its blockers and the modal offers Stop
   const modal = fixture.document.getElementById("update-modal");
   assert.equal(modal.dataset.state, "ready");
   assert.equal(modal.dataset.variant, "anyway");
-  assert.match(modal.textContent, /Waiting for: work\/issue-4376 \(running\), task #42, which is about to start/);
+  assert.deepEqual([...modal.querySelectorAll(".update-modal__waiting li")].map(row => [...row.children].map(part => part.textContent)),
+    [["work/issue-4376", "Running"], ["Task #42", "Starting"]]);
   assert.equal(modal.querySelector("[data-update-modal-later]"), null, "Later is not offered while draining");
   const stopWaiting = modal.querySelector("[data-update-modal-stop-waiting]");
   assert.equal(stopWaiting.textContent, "Stop waiting");
