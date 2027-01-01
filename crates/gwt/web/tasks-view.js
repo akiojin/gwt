@@ -49,7 +49,7 @@ function taskRow(task, { theme = "", selectable = false, checked = false }) {
     number: task.number, title: task.title, group: task.group, mark: task.idle ? "idle" : group.mark, help: task.halted ? STOPPED.help : group.help,
     state: task.idle ? "Idle" : task.halted ? STOPPED.label : task.group === "queued" && task.position ? `Queued · ${task.position}` : group.label,
     who: task.who, notes: theme ? [{ key: "theme", text: theme }, ...task.notes] : task.notes, reason: task.reason, failed: task.group === "error",
-    pills: task.pills, selectable, checked,
+    pills: task.pills, selectable, checked, worker: task.worker ?? null,
   };
 }
 

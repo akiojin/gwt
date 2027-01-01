@@ -12,6 +12,7 @@ import { createIssueTalk } from "./issue-talk.js";
 import { howItRuns, stopOf } from "./task-sessions.js";
 import { waitInWords } from "./time-format.js";
 import { TASK_GROUPS, isLooseAgent, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView, askedView } from "./tasks-view.js";
+import { recordOf, workerOf } from "./site-work.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -894,6 +895,8 @@ export function createKnowledgeKanbanSurface({
   // The model that an agent's window was measured to run on, its account, and
   // why gwt started it on that one.
   agentModel = () => null,
+  showsWorkers = () => true,
+  commitsOf = () => null,
   agentAccount = () => null,
   agentAccountChoice = () => null,
   toolName = id => id,
@@ -3616,6 +3619,14 @@ export function createKnowledgeKanbanSurface({
 
       const onReview = (entry, target) => Boolean((agentActivityModel?.read().byIssue[entry.number] || []).find(agent => agent.window_id === target.id)?.review_dispatch);
 
+      // Who has the work of the task now (task-site).
+      function workerFor(entry, agents, state) {
+        const target = agents.find(agent => !onReview(entry, agent)) ?? agents[0];
+        if (!target) return null;
+        const { status, inboxByIssue } = schedulerModel.read();
+        return workerOf(state, { record: recordOf(status, inboxByIssue[entry.number], entry.number), reviewing: onReview(entry, target), commits: commitsOf(target.id) });
+      }
+
       // One task of the list, from its Issue, its Work and the agents on it.
       function issueTask(entry, windows) {
         const local = issueHasLocalAgent(entry);
@@ -3644,7 +3655,7 @@ export function createKnowledgeKanbanSurface({
         const idle = group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting", "waiting"].includes(status));
         return {
           number: entry.number, title: entry.title || `Issue #${entry.number}`, group, position: entry.queue_position ?? null,
-          halted, paused, idle, past: (idle || ["stopped", "error"].includes(group)) && Boolean(taskAsked.past?.(entry.number)),
+          halted, paused, idle, worker: showsWorkers() && workerFor(entry, agents, { needs: "waiting", active: idle ? "idle" : "running", error: "error" }[group]), past: (idle || ["stopped", "error"].includes(group)) && Boolean(taskAsked.past?.(entry.number)),
           // How it goes back into the queue, when a person can put it there.
           putBack: ["requeue-issue", "queue-push"].find(action => issueRowActionAvailable(action, { entry, work })) ?? null,
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),
@@ -3713,7 +3724,7 @@ export function createKnowledgeKanbanSurface({
           left: windowCatalogModel?.read().catalog.appState.tabs.flatMap(tab => tab.workspace?.not_resumed || []),
           busy: isKnowledgeRelatedResumePending, shown: state.tasksShown.left });
         const asked = split || state.viewMode === "results" ? null : askedView({ ...requests(), filter: state.issueListFilter, query: state.query, folded: state.taskFolds.asked, shown: state.tasksShown.asked });
-        return { ...list, loose, asked, notResumed: left, empty: loose.agents.length || loose.past || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
+        return { ...list, town: showsWorkers() && !state.query.trim() && state.viewMode !== "results" ? taskAsked.town?.() ?? null : null, loose, asked, notResumed: left, empty: loose.agents.length || loose.past || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           // A task keeps its place in line while its agent works, asks or waits for its limit; it no longer waits to start.
           run: issueRunView(queue.filter(number => !tasks.some(task => task.number === number && task.group !== "queued")).length, tasks.filter(task => task.group === "active" && !task.idle).length),

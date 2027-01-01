@@ -4,6 +4,7 @@ import { MovingRows } from "../components/MovingRows.jsx";
 import { Cells, PixelText } from "../components/Pixel.jsx";
 import { RollingNumber } from "../components/RollingNumber.jsx";
 import { ThemeKind } from "../components/ThemeKind.jsx";
+import { Town, Worker } from "../components/Site.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { usePressHold } from "../hosts/usePressHold.js";
@@ -141,8 +142,8 @@ const Row = memo(function Row({ row, current, actions }) {
         <label className="task-pick"><input type="checkbox" data-action="queue-select" checked={row.checked} onChange={() => actions.pick(row.number)}
           aria-label={`Select task #${row.number}`} /></label>
       ) : null}
-      <button type="button" className="knowledge-row-select" title={row.help} aria-current={current ? "true" : undefined} onClick={() => actions.open(row.number)}>
-        <TaskMark state={row.mark} />
+      <button type="button" className="knowledge-row-select" data-worker={row.worker ? "" : undefined} title={row.help} aria-current={current ? "true" : undefined} onClick={() => actions.open(row.number)}>
+        {row.worker ? <Worker {...row.worker} /> : <TaskMark state={row.mark} />}
         <span className="task-row__text">
           <span className="task-row__title">
             <span className="knowledge-row-number">{`#${row.number}`}</span>
@@ -157,7 +158,7 @@ const Row = memo(function Row({ row, current, actions }) {
             </small>
           ) : null}
         </span>
-        <span className="task-row__state">{row.state}</span>
+        <span className="task-row__state" data-mark={row.mark}>{row.worker ? <TaskMark state={row.mark} still /> : null}{row.state}</span>
       </button>
     </div>
   );
@@ -343,6 +344,7 @@ function List({ view: now, selected, actions }) {
   return (
     <>
       <RunBar run={view.run} autonomy={view.autonomy} actions={actions} />
+      {view.town ? <Town town={view.town} /> : null}
       <div className="task-bar">
         <SearchBox query={view.query} onQuery={actions.search} inputRef={inputRef} />
         <div className="task-filters" role="group" aria-label={COPY.filters} ref={filters}>

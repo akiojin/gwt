@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { AttachButton, ComposerFiles } from "../components/ComposerFiles.jsx";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
+import { PmFigure, Town } from "../components/Site.jsx";
 import { Pictures } from "../components/Pictures.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
@@ -103,15 +104,35 @@ function Time({ iso }) {
   return <time dateTime={iso} title={localTimeLabel(iso) ?? undefined}>{label}</time>;
 }
 
-function PmFace({ avatar }) {
+function PmFace({ avatar, stance, told }) {
   return (
     <span className="gwt-home__face" aria-hidden="true">
-      {avatar.imageUrl ? <img className="agent-avatar-image" src={avatar.imageUrl} alt="" /> : avatar.glyph}
+      {avatar.imageUrl ? <img className="agent-avatar-image" src={avatar.imageUrl} alt="" /> : <PmFigure stance={stance} told={told} />}
     </span>
   );
 }
 
 const Lines = ({ lines, onTask }) => lines.map((line, index) => <p key={index}><TaskWords text={line} onTask={onTask} taskLabel={COPY.openTask} /></p>);
+
+const selectParty = side => side.party;
+
+// The PM nods once when one of its questions is answered.
+function useNod(waiting) {
+  const before = useRef(waiting), [nod, setNod] = useState();
+  useEffect(() => {
+    if (waiting < before.current) setNod("nod");
+    before.current = waiting;
+    const over = setTimeout(() => setNod(undefined), 700);
+    return () => clearTimeout(over);
+  }, [waiting]);
+  return nod;
+}
+
+// The town: who is at work in all projects, and what was finished last.
+function Party({ side }) {
+  const party = useStoreSelector(side, selectParty);
+  return party ? <Town town={party} /> : null;
+}
 
 // What the PM is on, as one line under its name; the rest opens below it.
 function PmPresent({ present: { items: [first, ...others], next, ask, stale, updatedAt } }) {
@@ -168,11 +189,11 @@ function Mark({ is }) {
 // One message, in the shape a task's conversation has: who speaks and when stand
 // above, the balloon holds the words alone, and someone who goes on speaking is
 // not named again. What can be done with it shows when it is pointed at.
-function Message({ side = "pm", avatar, name, about = null, at = null, tools = null, quote = null, words = null, files = null, mark = null, continued = false, highlighted = false, place, children, ...box }) {
+function Message({ side = "pm", avatar, name, about = null, at = null, tools = null, quote = null, words = null, files = null, mark = null, continued = false, highlighted = false, stance, told, place, children, ...box }) {
   return (
     <article className={`gwt-home__msg gwt-home__msg--${side}${highlighted ? " is-highlighted" : ""}`} data-continued={continued ? "" : undefined}
       aria-label={continued ? name : undefined} tabIndex={-1} ref={place} {...box}>
-      {side === "pm" ? <PmFace avatar={avatar} /> : null}
+      {side === "pm" ? <PmFace avatar={avatar} stance={stance} told={told} /> : null}
       <div className="gwt-home__said">
         <p className="gwt-home__meta">
           {continued ? null : <><span className="gwt-home__meta-name">{name}</span>{about}<Time iso={at} /></>}
@@ -325,7 +346,7 @@ function Question({ topic, view, highlighted, place, actions, onReply }) {
   }
   const lines = topic.lines.includes(topic.subject) ? topic.lines : [topic.subject, ...topic.lines];
   return (
-    <Message {...box} avatar={view.pm.avatar} name={speaker(view, topic)} highlighted={highlighted} place={place}
+    <Message {...box} stance="question" avatar={view.pm.avatar} name={speaker(view, topic)} highlighted={highlighted} place={place}
       about={<>
         {view.overall && !topic.pm ? <span>{topic.project}</span> : null}
         <TaskLink topic={topic} actions={actions} />
@@ -367,6 +388,8 @@ function NothingNew({ topic, view, highlighted, place, actions, onReply }) {
 function Said({ topic, view, continued, highlighted, place, actions, onReply, onJump, onEdit }) {
   const [asking, setAsking] = useState(false);
   const { route } = topic, fromPm = topic.kind === "pm-message";
+  // What it said before the page was opened is not pointed at again.
+  const [isNew] = useState(() => Math.abs(Date.now() - Date.parse(topic.createdAt)) < 5000);
   // Only the PM's words name a task, and only where its project is known.
   const onTask = fromPm && topic.projectKey ? number => actions.openTask(topic.projectKey, number) : undefined;
   const cancel = () => { setAsking(false); actions.cancelMessage(route.messageId); };
@@ -374,7 +397,7 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
     : <>{view.inProject || !topic.project || fromPm && !view.overall ? null : <span>{fromPm ? topic.project : COPY.to(topic.project)}</span>}{fromPm ? <TaskLink topic={topic} actions={actions} /> : null}</>;
   return (
     <Message side={fromPm || topic.author ? "pm" : "me"} avatar={topic.author?.avatar ?? view.pm.avatar} name={topic.author?.name ?? (fromPm ? speaker(view, topic) : COPY.you)}
-      about={about} at={topic.createdAt} continued={continued} highlighted={highlighted} place={place} data-home-sent={topic.name || topic.status ? topic.id : undefined} mark={topic.mark} files={<Attachments attachments={topic.attachments} />}
+      about={about} at={topic.createdAt} continued={continued} highlighted={highlighted} place={place} told={fromPm && isNew ? "instruct" : undefined} data-home-sent={topic.name || topic.status ? topic.id : undefined} mark={topic.mark} files={<Attachments attachments={topic.attachments} />}
       tools={fromPm ? <ReplyButton id={topic.id} label={COPY.replyMessage} onReply={onReply} />
         : route?.cancellable && !asking ? <button type="button" className="text-button" data-home-cancel disabled={view.busy}
           onClick={() => (route.passedTo.length ? setAsking(true) : cancel())}>{COPY.cancelMessage}</button> : null}
@@ -420,7 +443,7 @@ function Ended({ topic, named, busy, highlighted, place, actions }) {
 }
 
 // `drafts` keeps what was typed while a project's page shows its other tab.
-export function HomeConversation({ store, actions, drafts }) {
+export function HomeConversation({ store, actions, drafts, side = null }) {
   const view = useStoreSelector(store, selectView);
   const kept = drafts?.current;
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
@@ -580,12 +603,13 @@ export function HomeConversation({ store, actions, drafts }) {
     if (sendsOnEnter(event)) submit(event);
   };
 
+  const nod = useNod(view.waiting);
   const press = useSteadyPress(topics.map(topic => topic.kind === "decision" ? topic.id : "").join(""));
 
   return (
     <section className="gwt-home" data-home aria-label={COPY.conversation} {...drop}>
       <header className="gwt-home__head">
-        <PmFace avatar={view.pm.avatar} />
+        <PmFace avatar={view.pm.avatar} told={nod} />
         <div className="gwt-home__who">
           <h1 className="gwt-home__name">{view.pm.name}</h1>
           <p className="gwt-home__sub">
@@ -609,6 +633,7 @@ export function HomeConversation({ store, actions, drafts }) {
         {view.terminal ? <button type="button" className="text-button gwt-home__terminal" data-home-terminal disabled={!view.terminal.windowId}
           title={view.terminal.windowId ? undefined : COPY.noTerminal} onClick={actions.openTerminal}>{COPY.terminal}</button> : null}
       </header>
+      {side ? <Party side={side} /> : null}
       {view.present ? <PmPresent present={view.present} /> : null}
 
       <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline} onClickCapture={press}>
@@ -641,7 +666,7 @@ export function HomeConversation({ store, actions, drafts }) {
             <Time iso={topic.createdAt} /> <b>{topic.text}</b>{topic.why ? <span className="chat-notice__why">{topic.why}</span> : null}
           </p>
         ) : topic.kind === "reply-waiting" ? (
-          <Message key={topic.id} role="status" aria-label={topic.waits ? COPY.replyWaitsFor : COPY.replyWaiting} avatar={view.pm.avatar} name={view.pm.name} continued data-home-replying=""
+          <Message key={topic.id} role="status" aria-label={topic.waits ? COPY.replyWaitsFor : COPY.replyWaiting} avatar={view.pm.avatar} name={view.pm.name} stance="watch" continued data-home-replying=""
             words={<span className="gwt-home__thinking"><span className="gwt-home__dots" aria-hidden="true"><i /><i /><i /></span>{topic.waits ? <small>{COPY.replyWaitsFor}</small> : null}</span>} />
         ) : topic.kind === "decision" ? (
           <Question key={topic.id} topic={topic} view={view} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} onReply={reply} />

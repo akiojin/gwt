@@ -959,7 +959,7 @@ li[data-state="current"] > .update-modal__step-mark {
 .task-mark[data-state="running"] { color: var(--color-state-active); }
 
 /* Only a running task's mark turns, whole and slowly. useTurningMark.js sets
-   data-turning while the mark is in sight and gives it the angle of the clock.
+   data-turning while the mark is in sight, and all marks go together.
    Ten steps a second: a smooth turn has the computer draw the window at every
    frame of the screen, for as long as anything runs. */
 .task-mark svg[data-turning="true"] {
