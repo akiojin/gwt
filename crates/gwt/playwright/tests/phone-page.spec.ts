@@ -162,13 +162,15 @@ async function serveKnown(page: Page, atDesk = false) {
     const nothing = async () => {};
     export const [loadAsked, forgetAsked, saveAsked, addComputer, useComputer, forgetComputer, endComputer, noteComputer] = Array(8).fill(nothing);
     export const placeOf = ({ hostId, project }) => JSON.stringify([hostId, project]);
+    export const projectOf = ({ project, projectNow }) => projectNow ?? project;
+    export const spotOf = (computer, project = projectOf(computer)) => placeOf({ ...computer, project });
     export const endedOf = computer => ({ ...computer, ended: true });
     export const loadComputers = async () => [{ hostId: "computer", project: "example", expiresAt: 4e9 }];
   `)));
   await page.route(`${ORIGIN}/link.js`, async route => {
     const real = await readFile(path.join(CRATE, "web-mobile/link.js"), "utf8");
     return route.fulfill(script(`${real.replace("export async function connect(", "async function unused(")}
-      export async function connect() {
+      export async function connect({ project }) {
         const frames = [
           { kind: "workspace_state", workspace: { tabs: [{ title: "example", workspace: { windows: [
             { id: "w1", title: "Shell", preset: "shell", z_index: 1 },
@@ -192,7 +194,7 @@ async function serveKnown(page: Page, atDesk = false) {
           phone.receive = frame => follower.frame(JSON.stringify(frame));
           frames.filter(({ kind }) => kind !== phone.without).forEach(phone.receive);
         };
-        return { connection: new Connection(peer, channel, { follow }, async () => {}) };
+        return { connection: new Connection(peer, channel, { follow }, async () => {}, project) };
       }`));
   });
 }
@@ -590,6 +592,8 @@ test("Try again needs no word from the phone's storage", async ({ page }) => {
       const nothing = async () => {};
       export const [forgetAsked, saveAsked, addComputer, useComputer, forgetComputer, endComputer, noteComputer] = Array(7).fill(nothing);
       export const placeOf = ({ hostId, project }) => JSON.stringify([hostId, project]);
+      export const projectOf = ({ project, projectNow }) => projectNow ?? project;
+      export const spotOf = (computer, project = projectOf(computer)) => placeOf({ ...computer, project });
     export const endedOf = computer => ({ ...computer, ended: true });
       let asked = 0;
       const once = value => (asked++ < 2 ? Promise.resolve(value) : new Promise(() => {}));
@@ -729,7 +733,7 @@ test("a phone chooses between several computers, and nothing of one shows in ano
             { type: "pane_grid", id: "w1", cols: 60, rows: 24 },
             { kind: "terminal_snapshot", id: "w1", data_base64: btoa("screen of " + deviceId) },
           ];
-          return { connection: new Connection(peer, channel, { follow: follower => frames.forEach(frame => follower.frame(JSON.stringify(frame))) }, async () => {}) };
+          return { connection: new Connection(peer, channel, { follow: follower => frames.forEach(frame => follower.frame(JSON.stringify(frame))) }, async () => {}, project) };
         }`,
     });
   });
@@ -844,7 +848,7 @@ test("what waits on every computer is answered in the list, each at its own", as
       body: `${real.replace("export async function connect(", "async function unused(")}
         const VIEW = ${JSON.stringify(VIEW)};
         window.hosts = {};
-        export async function connect({ hostId, deviceId }) {
+        export async function connect({ hostId, project, deviceId }) {
           if (hostId === "windows" || window.dead === hostId) throw new LinkFailure("computer");
           let follower;
           const host = (window.hosts[hostId] = {
@@ -873,7 +877,7 @@ test("what waits on every computer is answered in the list, each at its own", as
             answer[frame.type]?.(frame);
           } };
           const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() { host.open = false; } });
-          const connection = new Connection(peer, channel, { follow: of => { follower = of; } }, async () => {});
+          const connection = new Connection(peer, channel, { follow: of => { follower = of; } }, async () => {}, project);
           return { connection };
         }`,
     });
@@ -905,7 +909,7 @@ test("what waits on every computer is answered in the list, each at its own", as
   await expect(rows.filter({ hasText: "Mac · 2 need you" })).toHaveCount(2);
   await expect(rows.filter({ hasText: "Windows" })).toContainText("Did not answer");
   await expect(rows.filter({ hasText: "Office" })).toContainText("Not checked");
-  expect(await at("6th", "host.sent"), "no terminal is asked for").toEqual([{ type: "terminals", on: false }, { type: "project_open" }]);
+  expect(await at("6th", "host.sent"), "no terminal is asked for").toEqual([{ type: "terminals", on: false }, { type: "project_open" }, { type: "projects_open" }]);
   await expect(page.getByText("What should the empty list say?"), "what was put off does not call").toHaveCount(0);
   await shoot("needs-you");
 
