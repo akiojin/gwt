@@ -32,7 +32,12 @@ for (const theme of ["dark", "light"]) {
       localStorage.setItem("gwt:ui:theme", value);
       // What the page of the phone gives the PC's pages.
       (window as any).gwtPhone = Object.freeze({ mayShow: () => true, onOpen: () => {}, openTerminal: () => {} });
-      document.documentElement.dataset.phone = "";
+      // There is no root element yet.
+      new MutationObserver((_changes, observer) => {
+        if (!document.documentElement) return;
+        document.documentElement.dataset.phone = "";
+        observer.disconnect();
+      }).observe(document, { childList: true });
     }, theme);
     await installEmbeddedRoutes(page);
     const sent: Message[] = [];
@@ -52,6 +57,7 @@ for (const theme of ["dark", "light"]) {
     });
     await page.goto(APP_URL);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.locator("html")).toHaveAttribute("data-phone", "");
     await expect.poll(() => sent.some(message => message.kind === "frontend_ready")).toBe(true);
 
     const shoot = async (name: string) => {
