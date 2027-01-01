@@ -194,13 +194,15 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
       return impact;
     },
     // An update is found while nobody is there: every page is closed, and only
-    // gwt itself can go on. Answers once the next gwt is up.
-    async updateWithNobodyThere() {
+    // gwt itself can go on. Answers once the next gwt is up. `known` runs before
+    // that, once gwt has said that there is a new version.
+    async updateWithNobodyThere(known) {
       rig.startedAgain = true;
       const version = updates.offer();
       // gwt looks for one as it starts, and then not for minutes.
       rig.quit(); await rig.until("gwt has ended", () => rig.gwt.code !== undefined, 60_000);
       await rig.start();
+      if (known) { await rig.until("gwt says that there is a new version", () => rig.latest("update_state")?.latest === version); await known(); }
       rmSync(at("url"), { force: true });
       rig.socket.close(); for (const page of Object.values(rig.pages)) page.close();
       await inTime(rig.gwt.over, 240_000, "gwt did not update by itself");
