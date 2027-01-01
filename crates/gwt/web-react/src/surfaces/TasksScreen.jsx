@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
 import { MovingRows } from "../components/MovingRows.jsx";
-import { Cells, PixelText } from "../components/Pixel.jsx";
+import { Cells, PixelIcon, PixelText } from "../components/Pixel.jsx";
 import { RollingNumber } from "../components/RollingNumber.jsx";
 import { ThemeKind } from "../components/ThemeKind.jsx";
 import { Town, Worker } from "../components/Site.jsx";
@@ -55,9 +55,7 @@ const COPY = {
   hidePast: "Hide the older ones",
 };
 
-const Chevron = ({ open }) => (
-  <svg className="task-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} /></svg>
-);
+const Chevron = ({ open }) => <PixelIcon name={open ? "down" : "right"} className="task-chevron" />;
 
 function RunBar({ run, autonomy, actions }) {
   const project = useProjectRun(autonomy);
