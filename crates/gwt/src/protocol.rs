@@ -1665,6 +1665,15 @@ pub enum FrontendEvent {
         #[serde(default)]
         branch: Option<String>,
     },
+    /// Where the current project is kept. `look` also says what would go to
+    /// GitHub, and `send` makes a private repository and sends what was seen.
+    /// Answered by [`BackendEvent::ProjectOnGithub`].
+    ProjectOnGithub {
+        #[serde(default)]
+        look: bool,
+        #[serde(default)]
+        send: Option<crate::first_record::SendProject>,
+    },
     /// The pictures in this project's repository that look like its icon.
     /// Answered by [`BackendEvent::ProjectPictures`].
     ListProjectPictures,
@@ -4325,6 +4334,23 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         tasks_running: Option<bool>,
         /// Why a change was refused; the rest is what holds.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The repository's address, unset while the project is only on this
+    /// computer.
+    ProjectOnGithub {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
+        /// The repository was made, and the project did not get there yet.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unsent: bool,
+        /// It is on its way there. Every page of the project hears the end.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        sending: bool,
+        /// The answer to a look.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        record: Option<crate::first_record::ProjectRecord>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -7062,6 +7088,7 @@ impl BackendEvent {
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",
             BackendEvent::ProjectBaseBranch { .. } => "project_base_branch",
+            BackendEvent::ProjectOnGithub { .. } => "project_on_github",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",

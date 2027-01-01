@@ -183,6 +183,7 @@ export function createSettingsSurface({
   const projectPicturesModel = createUiStateStore({ pictures: null, error: "" });
   // The branch this project's work starts from, as the backend last said.
   const projectBaseModel = createUiStateStore({ root: "", pending: false, error: "" });
+  const projectGithubModel = createUiStateStore({ root: "", address: "", record: null, pending: "", error: "" });
   const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, draft: null, loaded: false, drains: {} }, { scheduleFrame });
   const updateCheckModel = createUiStateStore({ label: "" });
   const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
@@ -191,7 +192,7 @@ export function createSettingsSurface({
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
     update: globalUpdateModel, updateCheck: updateCheckModel,
     environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel, pmStatus: pmStatusModel,
-    projectMark: projectMarkModel, projectPictures: projectPicturesModel, projectBase: projectBaseModel, side: sideStore,
+    projectMark: projectMarkModel, projectPictures: projectPicturesModel, projectBase: projectBaseModel, projectGithub: projectGithubModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
   const windows = new Map();
@@ -368,6 +369,21 @@ export function createSettingsSurface({
     projectBaseModel.update(({ root }) => ({ root, branch, automatic, branches, error, pending: false }));
   }
 
+  // Where the project is kept. `ask` looks at what would go to GitHub, or
+  // sends what was looked at.
+  function askProjectOnGithub(root, ask = {}) {
+    const pending = ask.send ? "send" : ask.look ? "look" : "read";
+    projectGithubModel.update(state => ({ address: "", record: null, ...(state.root === root ? state : {}), root, pending, error: "" }));
+    if (projectSend(root)({ kind: "project_on_github", ...ask }) === "unavailable") applyProjectOnGithub({ ...projectGithubModel.read(), error: "gwt is not connected." });
+  }
+  function applyProjectOnGithub({ address = "", unsent = false, sending = false, record, error = "" }) {
+    projectGithubModel.update(state => {
+      const there = Boolean(address) && !unsent;
+      return { ...state, address, unsent, record: there ? null : record || state.record, error, known: true, pending: sending ? "send" : "",
+        sent: there && (state.pending === "send" || state.sent) };
+    });
+  }
+
   function listProjectPictures(root) {
     projectPicturesModel.update(() => ({ pictures: null, error: "" }));
     if (projectSend(root)({ kind: "list_project_pictures" }) === "unavailable") applyProjectPictures({ error: "gwt is not connected." });
@@ -490,6 +506,9 @@ export function createSettingsSurface({
       }
       const base = projectBaseModel.read();
       if (base.pending) requestBaseBranch(base.root);
+      // What was sent is there or not: gwt says which, and never sends twice.
+      const place = projectGithubModel.read();
+      if (place.pending) askProjectOnGithub(place.root, place.pending === "look" ? { look: true } : {});
     }
     // One that waited for the connection goes out now; one that was on its way
     // is never answered.
@@ -580,6 +599,8 @@ export function createSettingsSurface({
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
       chooseBaseBranch: branch => requestBaseBranch(project.root, branch),
+      lookAtProjectRecord: () => askProjectOnGithub(project.root, { look: true }),
+      putProjectOnGithub: send => askProjectOnGithub(project.root, { send }),
       cleanMark,
       setProjectMark: chosen => setProjectMark(project.root, chosen),
       listPictures: () => listProjectPictures(project.root),
@@ -596,6 +617,7 @@ export function createSettingsSurface({
       if (!phone) {
         send({ kind: "get_project_environment_set" });
         projectHooks?.check();
+        askProjectOnGithub(project.root);
       }
       requestBaseBranch(project.root);
       projectMemory?.check();
@@ -691,6 +713,7 @@ export function createSettingsSurface({
     applyProjectMark,
     applyProjectPictures,
     applyProjectBaseBranch,
+    applyProjectOnGithub,
     applySetupChecks,
     applyAutostartStatus,
     applyAutostartError,

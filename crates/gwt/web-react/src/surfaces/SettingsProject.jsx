@@ -99,7 +99,49 @@ function Mark({ side, store, pictures, actions }) {
 }
 
 // Where this project is. New projects have their own setting, for every project.
-const Place = ({ project, actions }) => <div data-settings-place="">
+const LEFT_OUT = { secret: "It may hold a password or a key", unreadable: "It could not be read" };
+const repositoryName = root => root.split(/[\\/]/).filter(Boolean).at(-1)?.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+/, "") || "";
+
+// What would go to GitHub. Only the record that shows here is sent.
+function ProjectRecord({ record, root, named, busy, sending, onSend }) {
+  const [name, setName] = useState(null);
+  const asked = name ?? repositoryName(root), { doubtful = [], more_doubtful: more = 0, refused } = record;
+  if (refused) return <Help className="settings-help settings-row-attention" data-project-github-refused="">{refused}</Help>;
+  return <form className="settings-inline-form" onSubmit={event => { event.preventDefault(); if (!busy) onSend({ name: asked.trim(), commit: record.commit, branch: record.branch }); }}>
+    <Help>{`${record.files === 1 ? "1 file goes" : `${record.files} files go`} there from the branch ${record.branch}, with everything recorded in Git before. Changes that are not committed, and other branches, stay here.`}</Help>
+    {doubtful.length ? <>
+      <Help className="settings-help settings-row-attention">Look at these first. What was sent once stays in the history, also when the file is removed later.</Help>
+      <ul className="settings-help" data-project-github-doubtful="">
+        {doubtful.map(file => <li key={file.path}><code>{file.path}</code>{` · ${LEFT_OUT[file.why] || file.why}`}</li>)}
+        {more ? <li>{more === 1 ? "1 more file" : `${more} more files`}</li> : null}
+      </ul>
+    </> : <Help>No file looks like a password or a key. Earlier versions of the files were not read, and gwt cannot find every secret.</Help>}
+    {named ? null : <label className="settings-inline-field">Name on GitHub
+      <input type="text" className="settings-input" required maxLength="100" value={asked} disabled={busy} onChange={event => setName(event.target.value)} /></label>}
+    <SettingsButton type="submit" disabled={busy || !(named || asked.trim())}>{sending ? "Sending…" : `${named ? "Send" : "Create and send"}${doubtful.length ? " them too" : ""}`}</SettingsButton>
+  </form>;
+}
+
+// workspace-initialization FR-074: what goes there shows before anything does.
+function OnGithub({ store, project, actions }) {
+  const { root, known, address, unsent, record, pending, error, sent } = useStoreSelector(store, selectState);
+  if (root !== project.root || !known) return null;
+  const place = <code className="settings-value">{(address || "").replace(/^https:\/\/github\.com\/|\.git$/g, "")}</code>;
+  if (address && !unsent) return <SettingsRow title="GitHub" help={sent ? "The project is there now. Close it and open it again, and its tasks can start." : "The repository of this project."} data-project-github="there">{place}</SettingsRow>;
+  const busy = Boolean(pending), looking = pending === "look";
+  return <SettingsRow title="GitHub" data-project-github={unsent ? "unsent" : "here"}
+    help={unsent ? "The repository is made, but the project did not get there yet." : "This project is only on this computer. Tasks need GitHub. gwt can make a private repository that only you can see, and everything gwt remembers of the project stays."}
+    details={<>
+      {unsent ? place : null}
+      {record ? <ProjectRecord record={record} root={root} named={unsent} busy={busy} sending={pending === "send"} onSend={actions.putProjectOnGithub} /> : null}
+      <Help className="settings-help settings-row-attention" role="status" hidden={!error}>{error}</Help>
+    </>}>
+    <SettingsButton data-project-github-look="" onClick={actions.lookAtProjectRecord} disabled={busy}>
+      {looking ? "Looking…" : pending === "send" ? "Sending…" : record ? "Look again" : unsent ? "Send it…" : "Put on GitHub…"}</SettingsButton>
+  </SettingsRow>;
+}
+
+const Place = ({ project, github, actions }) => <div data-settings-place="">
   <h3 className="settings-card-title">Place</h3>
   <div className="settings-card">
     <SettingsRow title="Folder of this project" details={<>
@@ -108,6 +150,7 @@ const Place = ({ project, actions }) => <div data-settings-place="">
     </>}>
       <SettingsCopy text={project.root} onCopy={actions.copyText} aria-label="Copy the folder of this project" />
     </SettingsRow>
+    <OnGithub store={github} project={project} actions={actions} />
   </div>
 </div>;
 
@@ -230,7 +273,7 @@ export function SettingsProject({ windowId, active, project, phone, reportsNote,
       <div className="settings-card"><TasksAtOnce stores={stores} project={project} save={actions.saveMachine} /></div>
     </> : null}
     {project.root && !phone ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
-    {project.root && !phone ? <Place project={project} actions={actions} /> : null}
+    {project.root && !phone ? <Place project={project} github={stores.projectGithub} actions={actions} /> : null}
     <HowWorkRuns active={active} project={project} phone={phone} base={stores.projectBase} state={state} pmPaused={paused} pmStatus={stores.pmStatus} reportsNote={reportsNote} actions={actions} mounts={mounts} />
     {/* What the PM of this project always follows. */}
     <MountPoint mount={mounts.standingHere} active={active && Boolean(project.root)} />

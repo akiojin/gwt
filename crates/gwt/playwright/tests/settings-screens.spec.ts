@@ -203,6 +203,10 @@ test.describe("Machine settings", () => {
         ] }),
         get_project_base_branch: () => ({ kind: "project_base_branch", branch: baseBranch ?? "develop", automatic: "develop",
           branches: ["develop", "main", "release/next"] }),
+        project_on_github: ({ look, send }) => ({ kind: "project_on_github",
+          ...(send ? { address: `https://github.com/person/${send.name}.git` } : {}),
+          ...(look ? { record: { commit: "a".repeat(40), branch: "main", files: 128, more_doubtful: 0,
+            doubtful: [{ path: "config/production.env", why: "secret" }, { path: "keys/id_rsa", why: "secret" }] } } : {}) }),
         set_project_base_branch: ({ branch }) => {
           baseBranch = branch;
           return { kind: "project_base_branch", branch: branch ?? "develop", automatic: "develop", branches: ["develop", "main", "release/next"] };
@@ -502,6 +506,26 @@ test.describe("Machine settings", () => {
   });
 
   // issue-monitor-autonomous-mode FR-177.
+  test("a project that is only on this computer goes to GitHub after a look", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const place = page.locator("[data-project-github]");
+    await expect(place).toContainText("only on this computer");
+    await place.getByRole("button", { name: "Put on GitHub…", exact: true }).click();
+    await expect(place).toContainText("keys/id_rsa");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await place.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-on-github-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-on-github-${width}`, { path: shot, contentType: "image/png" });
+    }
+    await place.getByRole("textbox").fill("notes");
+    await place.getByRole("button", { name: "Create and send them too", exact: true }).click();
+    await expect(place).toContainText("person/notes");
+    expect((await sent(page, "project_on_github")).at(-1).send).toEqual({ name: "notes", commit: "a".repeat(40), branch: "main" });
+  });
+
   test("how long gwt waits for a merge and how often it corrects are chosen for the project", async ({ page }, info) => {
     await openSettingsTab(page.locator(".settings-root"), "issues");
     const status = (merge_wait_minutes: number, fix_rounds: number) => page.evaluate(limits => (window as any).__settingsEmit({

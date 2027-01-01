@@ -831,6 +831,31 @@ fn release_policy_checkout_bootstrap_uses_the_existing_host_proof_with_inspectio
     );
 }
 
+/// project-data-directory FR-034: the origin tells which repository on GitHub
+/// a project is, also when it keeps the key from before it had one.
+#[test]
+fn the_repository_on_github_is_known_by_the_origin() {
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        assert!(gwt_core::process::hidden_command("git")
+            .args(args)
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success());
+    };
+    let origin = "https://github.com/person/memo";
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", origin]);
+    let own = gwt_core::repo_hash::compute_repo_hash("its own");
+    let kept = gwt_core::repo_hash::kept_key(&own, origin);
+    git(&["config", gwt_core::repo_hash::KEPT_KEY_SETTING, &kept]);
+    assert_eq!(gwt_core::paths::project_scope_hash(repo.path()), own);
+    let env = |name: &str| DefaultCliEnv::new("person", name, repo.path().to_path_buf());
+    assert!(env("memo").github_repository().is_ok());
+    assert!(env("other").github_repository().is_err());
+}
+
 #[test]
 fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
     use axum::http::{HeaderMap, Method, StatusCode, Uri};

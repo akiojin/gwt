@@ -107,6 +107,24 @@ fn pm() -> pm_request_tasks::Actor {
     }
 }
 
+/// project-data-directory FR-034: one computer can keep the project at a key
+/// from before it had an address, and the others do not know that key.
+#[test]
+fn the_project_has_one_name_for_all_computers() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let name = project_key(&project);
+    let own = gwt_core::repo_hash::compute_repo_hash("its own");
+    let kept = gwt_core::repo_hash::kept_key(&own, "https://example.com/me/app.git");
+    assert!(fixture_git_command(&project)
+        .args(["config", gwt_core::repo_hash::KEPT_KEY_SETTING, &kept])
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(gwt_core::paths::project_scope_hash(&project), own);
+    assert_eq!(project_key(&project), name);
+}
+
 fn draft(id: &str) -> TaskDraft {
     TaskDraft {
         id: id.into(),

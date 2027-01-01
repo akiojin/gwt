@@ -18538,16 +18538,68 @@ function Mark({ side, store, pictures, actions }) {
     ] }) })
   ] });
 }
-const Place = ({ project, actions }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-settings-place": "", children: [
+const LEFT_OUT = { secret: "It may hold a password or a key", unreadable: "It could not be read" };
+const repositoryName = (root) => root.split(/[\\/]/).filter(Boolean).at(-1)?.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+/, "") || "";
+function ProjectRecord({ record, root, named, busy, sending, onSend }) {
+  const [name, setName] = (0, import_react.useState)(null);
+  const asked = name ?? repositoryName(root), { doubtful = [], more_doubtful: more = 0, refused } = record;
+  if (refused) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { className: "settings-help settings-row-attention", "data-project-github-refused": "", children: refused });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "settings-inline-form", onSubmit: (event) => {
+    event.preventDefault();
+    if (!busy) onSend({ name: asked.trim(), commit: record.commit, branch: record.branch });
+  }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `${record.files === 1 ? "1 file goes" : `${record.files} files go`} there from the branch ${record.branch}, with everything recorded in Git before. Changes that are not committed, and other branches, stay here.` }),
+    doubtful.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { className: "settings-help settings-row-attention", children: "Look at these first. What was sent once stays in the history, also when the file is removed later." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "settings-help", "data-project-github-doubtful": "", children: [
+        doubtful.map((file) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: file.path }),
+          ` · ${LEFT_OUT[file.why] || file.why}`
+        ] }, file.path)),
+        more ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: more === 1 ? "1 more file" : `${more} more files` }) : null
+      ] })
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "No file looks like a password or a key. Earlier versions of the files were not read, and gwt cannot find every secret." }),
+    named ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-inline-field", children: [
+      "Name on GitHub",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "text", className: "settings-input", required: true, maxLength: "100", value: asked, disabled: busy, onChange: (event) => setName(event.target.value) })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { type: "submit", disabled: busy || !(named || asked.trim()), children: sending ? "Sending…" : `${named ? "Send" : "Create and send"}${doubtful.length ? " them too" : ""}` })
+  ] });
+}
+function OnGithub({ store, project, actions }) {
+  const { root, known, address, unsent, record, pending, error, sent } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  if (root !== project.root || !known) return null;
+  const place = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "settings-value", children: (address || "").replace(/^https:\/\/github\.com\/|\.git$/g, "") });
+  if (address && !unsent) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "GitHub", help: sent ? "The project is there now. Close it and open it again, and its tasks can start." : "The repository of this project.", "data-project-github": "there", children: place });
+  const busy = Boolean(pending), looking = pending === "look";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_SettingsRow.SettingsRow,
+    {
+      title: "GitHub",
+      "data-project-github": unsent ? "unsent" : "here",
+      help: unsent ? "The repository is made, but the project did not get there yet." : "This project is only on this computer. Tasks need GitHub. gwt can make a private repository that only you can see, and everything gwt remembers of the project stays.",
+      details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        unsent ? place : null,
+        record ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectRecord, { record, root, named: unsent, busy, sending: pending === "send", onSend: actions.putProjectOnGithub }) : null,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { className: "settings-help settings-row-attention", role: "status", hidden: !error, children: error })
+      ] }),
+      children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-project-github-look": "", onClick: actions.lookAtProjectRecord, disabled: busy, children: looking ? "Looking…" : pending === "send" ? "Sending…" : record ? "Look again" : unsent ? "Send it…" : "Put on GitHub…" })
+    }
+  );
+}
+const Place = ({ project, github, actions }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-settings-place": "", children: [
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Place" }),
-  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-card", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Folder of this project", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "settings-value", children: project.root }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
-      "Where new projects go is chosen in ",
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsLink, { section: "general", actions, children: "gwt settings" }),
-      "."
-    ] })
-  ] }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsCopy, { text: project.root, onCopy: actions.copyText, "aria-label": "Copy the folder of this project" }) }) })
+  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Folder of this project", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "settings-value", children: project.root }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
+        "Where new projects go is chosen in ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsLink, { section: "general", actions, children: "gwt settings" }),
+        "."
+      ] })
+    ] }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsCopy, { text: project.root, onCopy: actions.copyText, "aria-label": "Copy the folder of this project" }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OnGithub, { store: github, project, actions })
+  ] })
 ] });
 function ProjectManager({ store, actions }) {
   const { kind, text } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
@@ -18712,7 +18764,7 @@ function SettingsProject({ windowId, active, project, phone, reportsNote, stores
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-card", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsMachine.TasksAtOnce, { stores, project, save: actions.saveMachine }) })
     ] }) : null,
     project.root && !phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mark, { side: stores.side, store: stores.projectMark, pictures: stores.projectPictures, actions }) : null,
-    project.root && !phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { project, actions }) : null,
+    project.root && !phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { project, github: stores.projectGithub, actions }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowWorkRuns, { active, project, phone, base: stores.projectBase, state, pmPaused: paused, pmStatus: stores.pmStatus, reportsNote, actions, mounts }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.standingHere, active: active && Boolean(project.root) }),
     phone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.memory }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [

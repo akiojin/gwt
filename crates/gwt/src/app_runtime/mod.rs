@@ -14615,6 +14615,9 @@ impl AppRuntime {
             FrontendEvent::SetProjectBaseBranch { branch } => {
                 self.project_base_branch_events(context, client_id, Some(branch))
             }
+            FrontendEvent::ProjectOnGithub { look, send } => {
+                self.project_on_github_events(context, client_id, look, send)
+            }
             FrontendEvent::GetRepositoryLabels { refresh } => {
                 self.repository_labels_events(context, &client_id, refresh)
             }

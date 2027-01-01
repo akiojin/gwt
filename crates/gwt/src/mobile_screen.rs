@@ -136,6 +136,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         F::UpdateMachineSettings { change } if change.only_tasks_at_once() => Reach::Act,
         F::UpdateMachineSettings { .. } => Reach::Computer,
         F::SetSchedulerAutonomousMode { enabled: true } => Reach::Computer,
+        F::ProjectOnGithub { .. } => Reach::Computer,
         // This Start would also let the agents work without asking.
         F::SetProjectAutonomy { automatic: true, .. } => Reach::Computer,
         F::StopWindow { .. } | F::AddTask { .. } | F::PaneSendInput { .. } | F::AnswerAgentQuestion { .. }
@@ -432,7 +433,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::BugReport { .. } | B::DeveloperMode { .. } | B::Team { .. } | B::OwnMachines { .. }
         | B::UpdateRestartImpact { .. } | B::SystemSettings { .. }
         | B::ProjectsFolderLook { .. } | B::BypassNotice { .. }
-        | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
+        | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::ProjectOnGithub { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
         | B::SystemSettingsUpdated { .. } | B::SystemSettingsError { .. } | B::AutostartStatus { .. }
         | B::AutostartError { .. } | B::UiTraceSaved { .. } | B::UiTraceError { .. }
         | B::ReleaseNotesPayload { .. } | B::ReleaseNotesError { .. } => ForPhone::Held,

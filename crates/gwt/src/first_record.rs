@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::setup_checks::Probe;
 
@@ -128,7 +128,323 @@ pub fn start(folder: &Path, github: Option<&str>, probe: &Probe) -> Result<(), S
     ) {
         record(folder, probe)?;
     }
-    github.map_or(Ok(()), |name| put_on_github(folder, name, probe))
+    github.map_or(Ok(()), |name| {
+        put_on_github(folder, name, "HEAD", &|_| Ok(()), probe)
+    })
+}
+
+/// What goes to GitHub when a project that is only on this computer is put
+/// there: its main line of work, with everything it ever recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ProjectRecord {
+    /// The record that was looked at. Only this one is sent.
+    pub commit: String,
+    pub branch: String,
+    pub files: usize,
+    /// What the person looks at first: names or texts that look like a password
+    /// or a key, also names of files removed since.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub doubtful: Vec<LeftOut>,
+    /// Such files that `doubtful` does not name.
+    pub more_doubtful: usize,
+    /// Why GitHub would not take it. Then nothing is made there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+/// The name of the repository to make, and the record to send there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendProject {
+    pub name: String,
+    pub commit: String,
+    pub branch: String,
+}
+
+/// The repository of an open project: its folder, or the bare one in it.
+fn repository_of(project: &Path) -> Result<PathBuf, String> {
+    if gwt_core::repo_hash::resolve_git_dir(project).is_some() {
+        return Ok(project.to_path_buf());
+    }
+    // The one that names the project, if there is another beside it.
+    if let Some(gwt_core::repo_hash::RepoIdentity {
+        source: gwt_core::repo_hash::RepoIdentitySource::NestedBareRepository(bare),
+        ..
+    }) = gwt_core::repo_hash::detect_repo_identity(project)
+    {
+        return Ok(bare);
+    }
+    gwt_core::repo_hash::repository_common_dir(project)
+        .ok_or_else(|| "The Git records of this project could not be found.".to_owned())
+}
+
+/// The address of the project's repository, or `None` while it is only here.
+pub fn address(project: &Path) -> Option<String> {
+    gwt_core::repo_hash::repository_local_origin(&repository_of(project).ok()?)
+}
+
+/// Set from before a project gets its address until its records are there.
+const UNSENT_SETTING: &str = "gwt.githubUnsent";
+
+/// The project has its place on GitHub, and its records did not get there yet.
+/// An address that a person set since then is theirs to look after.
+pub fn is_unsent(project: &Path) -> bool {
+    let unsent = repository_of(project).ok().and_then(|repository| {
+        gwt_core::repo_hash::repository_setting(&repository, "githubUnsent")
+    });
+    address(project).is_some() && unsent == address(project)
+}
+
+/// Look at what [`put_project_on_github`] would send. Nothing is changed.
+pub fn look_at_project(project: &Path, probe: &Probe) -> Result<ProjectRecord, String> {
+    let from = repository_of(project)?;
+    let branch = run(
+        probe,
+        "git",
+        &["-C", text(&from)?, "symbolic-ref", "-q", "HEAD"],
+    )
+    .map_err(|error| {
+        // Git says nothing when that is the answer.
+        if error.is_empty() {
+            "This project is not on a branch now. Check out its main branch first.".to_owned()
+        } else {
+            error
+        }
+    })?
+    .trim()
+    .trim_start_matches("refs/heads/")
+    .to_owned();
+    run(
+        probe,
+        "git",
+        &["-C", text(&from)?, "rev-parse", "--verify", "-q", "HEAD"],
+    )
+    .map_err(|_| {
+        format!("Nothing is recorded on the branch {branch} yet. Check out the project's main branch first.")
+    })?;
+    let scratch =
+        tempfile::tempdir().map_err(|error| format!("The project could not be read: {error}"))?;
+    let copy = scratch.path().join("copy");
+    let to = text(&copy)?;
+    // As GitHub would get it, whatever the folders of the project hold now.
+    run(
+        probe,
+        "git",
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "filter.lfs.smudge=",
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.required=false",
+            "clone",
+            "-q",
+            // Only what goes, so that its size is known.
+            "--no-local",
+            "--no-tags",
+            "--single-branch",
+            text(&from)?,
+            to,
+        ],
+    )?;
+    let ask = |args: &[&str]| -> Result<String, String> {
+        // The first record too, whatever the person's Git shows of it.
+        let mut line = vec!["-C", to, "-c", "log.showRoot=true"];
+        line.extend_from_slice(args);
+        run(probe, "git", &line)
+    };
+    let list = |args: &[&str]| -> Result<std::collections::BTreeSet<String>, String> {
+        Ok(ask(args)?
+            .split('\0')
+            .map(|path| path.trim_start_matches('\n'))
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect())
+    };
+    let files = list(&["ls-files", "-z"])?;
+    let ever = list(&["log", "-m", "--format=", "--name-only", "-z", "HEAD"])?;
+    let doubt = |path: &String, why| LeftOut {
+        path: path.clone(),
+        why,
+    };
+    let mut doubtful: Vec<LeftOut> = files
+        .iter()
+        // A repository inside this one is a mark for it, not its files.
+        .filter(|path| !copy.join(path).is_dir())
+        .filter_map(|path| {
+            reason_to_leave_out(&copy, path)
+                // GitHub takes these; `refused` tells the ones it does not.
+                .filter(|why| *why != LeftOutReason::Large)
+                .map(|why| doubt(path, why))
+        })
+        .collect();
+    doubtful.extend(
+        ever.difference(&files)
+            .filter(|path| name_tells_a_secret(&path.to_lowercase()))
+            .map(|path| doubt(path, LeftOutReason::Secret)),
+    );
+    let more_doubtful = doubtful.len().saturating_sub(NAMED_LIMIT);
+    doubtful.truncate(NAMED_LIMIT);
+    let large = ask(&[
+        "rev-list",
+        "--objects",
+        "--filter=blob:limit=104857601",
+        "--filter-print-omitted",
+        "HEAD",
+    ])?
+    .lines()
+    .filter_map(|line| line.strip_prefix('~').map(str::to_owned))
+    .next();
+    let refused = if ask(&["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
+        Some("Only the newest part of this project's history is on this computer, and GitHub does not take a part. Get the rest first, or start its records anew.".to_owned())
+    } else if let Some(object) = large {
+        let named = ask(&[
+            "log",
+            "-m",
+            "--format=",
+            "--name-only",
+            "-z",
+            &format!("--find-object={object}"),
+            "HEAD",
+        ])?;
+        let name = named
+            .split('\0')
+            .map(|path| path.trim_start_matches('\n'))
+            .find(|path| !path.is_empty());
+        Some(format!(
+            "{} is over 100 MB, or was once, and GitHub takes no such file. Take it out of the project's history first.",
+            name.unwrap_or("A file")
+        ))
+    } else if !ask(&[
+        "log",
+        "-m",
+        "-Sfilter=lfs",
+        "--format=%H",
+        "HEAD",
+        "--",
+        ":(glob)**/.gitattributes",
+    ])?
+    .trim()
+    .is_empty()
+    {
+        Some("This project keeps files with Git LFS, or did once, and gwt cannot send those. Put it on GitHub with Git LFS yourself.".to_owned())
+    } else {
+        // In units of 1,024 bytes. GitHub takes no more in one push.
+        let size: u64 = ask(&["count-objects", "-v"])?
+            .lines()
+            .filter_map(|line| line.strip_prefix("size-pack: ")?.trim().parse::<u64>().ok())
+            .sum();
+        (size > 2_000_000).then(|| {
+            "The project's history is over 2 GB, and GitHub takes no more at once. Send it in parts yourself.".to_owned()
+        })
+    };
+    Ok(ProjectRecord {
+        commit: ask(&["rev-parse", "HEAD"])?.trim().to_owned(),
+        branch,
+        files: files.len(),
+        doubtful,
+        more_doubtful,
+        refused,
+    })
+}
+
+/// The projects on their way to GitHub.
+static SENDING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn sending() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    SENDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub fn is_being_sent(project: &Path) -> bool {
+    sending().iter().any(|sent| sent == project)
+}
+
+/// Make a private repository `name` for a project that is only on this
+/// computer, and send the record that [`look_at_project`] showed there. The
+/// project keeps its key, so everything gwt remembers of it stays where it is.
+/// Asking again after a failure goes on from what is done.
+pub fn put_project_on_github(
+    project: &Path,
+    send: &SendProject,
+    probe: &Probe,
+) -> Result<(), String> {
+    let (name, commit, branch) = (send.name.trim(), send.commit.as_str(), send.branch.as_str());
+    struct Sent<'a>(&'a Path);
+    impl Drop for Sent<'_> {
+        fn drop(&mut self) {
+            sending().retain(|sent| sent != self.0);
+        }
+    }
+    // Another try goes to the repository that was made before.
+    if address(project).is_none() && !repository_name_is_valid(name) {
+        return Err("Use letters, digits, hyphens, underscores and dots in the name.".into());
+    }
+    if commit.len() < 40 || !commit.chars().all(|letter| letter.is_ascii_hexdigit()) {
+        return Err("Look at what goes to GitHub first.".into());
+    }
+    // One at a time: a second press, or another page, would make a second
+    // repository.
+    {
+        let mut sending = sending();
+        if sending.iter().any(|sent| sent == project) {
+            return Err("This project is on its way to GitHub already.".into());
+        }
+        sending.push(project.to_path_buf());
+    }
+    let _sent = Sent(project);
+    if address(project).is_some() && !is_unsent(project) {
+        return Err("This project already has a repository.".into());
+    }
+    let repository = repository_of(project)?;
+    let here = text(&repository)?;
+    run(
+        probe,
+        "git",
+        &["-C", here, "check-ref-format", "--branch", branch],
+    )
+    .map_err(|_| "Look at what goes to GitHub first.".to_owned())?;
+    let key = gwt_core::paths::project_scope_hash(project);
+    let set = |arguments: &[&str]| {
+        change_config(probe, &[&["-C", here, "config"], arguments].concat()).map_err(|error| {
+            format!("The repository is on GitHub, but the project could not be prepared for it: {error}")
+        })
+    };
+    put_on_github(
+        &repository,
+        name,
+        &format!("{commit}:refs/heads/{branch}"),
+        &|origin| {
+            // From the moment there is an address, both would count.
+            set(&[
+                gwt_core::repo_hash::KEPT_KEY_SETTING,
+                &gwt_core::repo_hash::kept_key(&key, origin),
+            ])?;
+            set(&[UNSENT_SETTING, origin])
+        },
+        probe,
+    )?;
+    set(&[&format!("branch.{branch}.remote"), "origin"])?;
+    set(&[
+        &format!("branch.{branch}.merge"),
+        &format!("refs/heads/{branch}"),
+    ])?;
+    set(&["--unset", UNSENT_SETTING])
+}
+
+/// Git gives up at once while something else writes the same configuration.
+fn change_config(probe: &Probe, line: &[&str]) -> Result<(), String> {
+    let mut tries = 0;
+    loop {
+        match run(probe, "git", line) {
+            Ok(_) => return Ok(()),
+            Err(error) if tries == 10 || !error.contains("lock") => return Err(error),
+            Err(_) => tries += 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 fn repository_name_is_valid(name: &str) -> bool {
@@ -449,7 +765,15 @@ fn record(folder: &Path, probe: &Probe) -> Result<(), String> {
     fs::rename(&git_dir, folder.join(".git")).map_err(problem)
 }
 
-fn put_on_github(folder: &Path, name: &str, probe: &Probe) -> Result<(), String> {
+/// `before_address` runs once the repository is made, with its address, before
+/// the folder gets that.
+fn put_on_github(
+    folder: &Path,
+    name: &str,
+    what: &str,
+    before_address: &dyn Fn(&str) -> Result<(), String>,
+    probe: &Probe,
+) -> Result<(), String> {
     let here = text(folder)?;
     let private = |answer: &str| {
         let about: serde_json::Value = serde_json::from_str(answer)
@@ -510,11 +834,14 @@ fn put_on_github(folder: &Path, name: &str, probe: &Probe) -> Result<(), String>
         })?;
         let repository = private(&answer)?;
         let address = format!("https://github.com/{repository}.git");
-        run(
+        before_address(&address)?;
+        change_config(
             probe,
-            "git",
             &["-C", here, "remote", "add", "origin", &address],
-        )?;
+        )
+        .map_err(|error| {
+            format!("The repository is on GitHub at {address}, but this folder could not be tied to it: {error}")
+        })?;
     }
     run(
         probe,
@@ -529,9 +856,12 @@ fn put_on_github(folder: &Path, name: &str, probe: &Probe) -> Result<(), String>
             "push",
             "-q",
             "--no-verify",
+            // Whatever the person's Git does by itself: only this goes.
+            "--no-follow-tags",
+            "--recurse-submodules=no",
             "-u",
             "origin",
-            "HEAD",
+            what,
         ],
     )
     .map(|_| ())
