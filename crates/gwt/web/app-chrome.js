@@ -346,8 +346,9 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
       of: number => sideList.stateOf(currentKey, number),
       past: number => sideList.isPast(currentKey, number),
       pastAgent: sideList.isPastAgent,
+      town: () => sideList.store.read().town,
       subscribe: change => sideList.store.subscribeFrame(({ loaded, tasks, more, old }) => JSON.stringify([loaded, ...[...tasks, ...more, ...old]
-        .filter(task => task.projectKey === currentKey).map(task => [task.issue, task.windowId, task.stateLabel, task.old])]), change),
+        .filter(task => task.projectKey === currentKey).map(task => [task.issue, task.windowId, task.stateLabel, task.old, task.worker, task.house])]), change),
     },
     // The task that a window works on, in any open project, or null.
     taskInWindow: windowId => sideList.taskInWindow(windowId),
@@ -416,6 +417,7 @@ export function createAppChrome({ document, handlers: ownHandlers = {}, currentK
         of: number => sideList.stateOf(nextKey, number),
         past: number => sideList.isPast(nextKey, number),
         pastAgent: sideList.isPastAgent,
+        town: () => sideList.store.read().town,
         subscribe: until(change => {
           const stop = chrome.taskAsked.subscribe(change);
           signal.addEventListener("abort", stop);

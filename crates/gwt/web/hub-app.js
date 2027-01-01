@@ -189,7 +189,7 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
   });
 
   const home = createHomeConversation({
-    document: doc, window: win, send, notices,
+    document: doc, window: win, send, notices, side,
     onPmChange: setPm,
     onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); render(); setWaiting(Object.fromEntries(notes.map(note => [note.key, note.waiting]))); },
     onAddProject: openFrom,

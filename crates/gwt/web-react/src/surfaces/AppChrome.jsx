@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { PixelText } from "../components/Pixel.jsx";
 import { MovingRows } from "../components/MovingRows.jsx";
 import { ProjectIcon } from "../components/ProjectIcon.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -242,8 +243,7 @@ export function AppHeaderNav({ store, side, onChoose, onFollow, hosts: { head, m
 function SideHead({ model }) {
   return (
     <>
-      <span className="app-side__logo" aria-hidden="true">g</span>
-      <span className="app-head__brand">{model.brand}</span>
+      <span className="app-head__brand"><PixelText>{model.brand}</PixelText></span>
       {model.device ? <span className="app-head__device" title="This computer">{model.device}</span> : null}
     </>
   );

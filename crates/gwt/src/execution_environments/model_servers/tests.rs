@@ -121,6 +121,7 @@ fn new<'a>(address: &'a str, key: Option<&'a str>) -> NewModelServer<'a> {
         name: "",
         key,
         model: Some("small"),
+        phone: None,
     }
 }
 
@@ -214,6 +215,7 @@ fn a_chosen_model_stays_when_the_server_drops_it() {
     let (address, behaviour) = server(open_server());
     let unchosen = NewModelServer {
         model: None,
+        phone: None,
         ..new(&address, None)
     };
     let added = add(&keys, &unchosen).expect("add");
@@ -387,6 +389,7 @@ fn a_key_of_another_company_is_added_without_an_address() {
         name: "",
         key,
         model: Some("glm-5.4"),
+        phone: None,
     };
     for (key, expected) in [
         (None, EndpointProblem::KeyNeeded),
@@ -460,6 +463,7 @@ fn a_key_takes_work_once_the_person_added_it_or_turned_it_on() {
         name: "",
         key: Some("sk-another-company"),
         model: Some("glm-5.3"),
+        phone: None,
     };
     let added = add(&keys, &new).expect("add");
     MODELS_URL.set(None);

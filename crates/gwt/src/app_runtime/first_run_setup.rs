@@ -354,12 +354,14 @@ fn asks_trust(
             !prefs.exists() && !store.is_some_and(|store| store.join("workspace.json").exists())
         }
         // The one that opens, also when a folder inside it was chosen.
-        ProjectSource::Folder(folder) => crate::resolve_project_target(folder).is_ok_and(|target| {
-            let root = target.project_root;
-            !gwt::scheduler_prefs_path_for_repo_path(&root).exists()
-                && !gwt::workspace_state_path(&root).exists()
-                && gwt::project_trust::asks(&root, home)
-        }),
+        ProjectSource::Folder(folder) => {
+            crate::resolve_project_target(folder).is_ok_and(|target| {
+                let root = target.project_root;
+                !gwt::scheduler_prefs_path_for_repo_path(&root).exists()
+                    && !gwt::workspace_state_path(&root).exists()
+                    && gwt::project_trust::asks(&root, home)
+            })
+        }
     }
 }
 

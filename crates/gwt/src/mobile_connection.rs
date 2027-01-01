@@ -2258,17 +2258,27 @@ mod tests {
 
         // Kept nowhere, it does not count.
         let nowhere = folder.path().join("missing/devices.json");
-        assert!(auth.allow_all_projects_and_save(&id, NOW, &nowhere).is_err());
+        assert!(auth
+            .allow_all_projects_and_save(&id, NOW, &nowhere)
+            .is_err());
         assert!(!allowed(&auth, &other_project()));
         auth.allow_all_projects_and_save(&id, NOW, &path).unwrap();
         assert!(allowed(&auth, &other_project()));
         // An earlier gwt reads this list, as it has no field that it lacks.
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("all_projects"));
-        assert!(allowed(&MobileAuthorization::load(&path).unwrap(), &other_project()));
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("all_projects"));
+        assert!(allowed(
+            &MobileAuthorization::load(&path).unwrap(),
+            &other_project()
+        ));
 
         // Without the other list, or with a broken one, a phone has its own.
         std::fs::write(beside(&path), "{").unwrap();
-        assert!(!allowed(&MobileAuthorization::load(&path).unwrap(), &other_project()));
+        assert!(!allowed(
+            &MobileAuthorization::load(&path).unwrap(),
+            &other_project()
+        ));
         std::fs::remove_file(beside(&path)).unwrap();
         let mut narrow = MobileAuthorization::load(&path).unwrap();
         assert!(allowed(&narrow, &project()) && !allowed(&narrow, &other_project()));

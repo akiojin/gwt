@@ -645,6 +645,18 @@ class FileIndexV2CooperativeYieldTests(unittest.TestCase):
 
     def test_v2_build_budget_yields_and_resumes_from_the_cas(self):
         with mock.patch.dict(os.environ, {"GWT_INDEX_REFRESH_YIELD_AT_MS": "1"}):
+            # A cold model would not load in time: gwt would kill the refresh,
+            # and every later one at the same place. This one ends by itself.
+            waiting = self._run_v2()
+            self.assertTrue(waiting.get("yielded"), waiting)
+            self.assertTrue(waiting.get("budget_exhausted"), waiting)
+            self.assertEqual(waiting.get("computed_embeddings"), 0, waiting)
+            # The next one loads the model and nothing else.
+            loaded = self._run_v2()
+            self.assertTrue(loaded.get("yielded"), loaded)
+            self.assertTrue(loaded.get("budget_exhausted"), loaded)
+            self.assertEqual(loaded.get("requested_embeddings"), 0, loaded)
+            # From then on, every refresh gets further.
             yielded = self._run_v2()
         self.assertTrue(yielded.get("yielded"), yielded)
         self.assertTrue(yielded.get("budget_exhausted"), yielded)
@@ -655,6 +667,23 @@ class FileIndexV2CooperativeYieldTests(unittest.TestCase):
         self.assertFalse(resumed.get("yielded"), resumed)
         self.assertEqual(resumed.get("computed_embeddings"), TOTAL_DOCS - CHECKPOINT_BATCH)
         self.assertTrue(self._worktree_head().exists())
+
+    def test_v2_build_with_little_time_left_loads_the_model_in_a_refresh_of_its_own(self):
+        def refresh(seconds):
+            end = str(int((time.time() + seconds) * 1000))
+            with mock.patch.dict(os.environ, {"GWT_INDEX_REFRESH_YIELD_AT_MS": end}):
+                return self._run_v2()
+
+        waiting = refresh(runner.MODEL_LOAD_ROOM_SECONDS - 5)
+        self.assertTrue(waiting.get("budget_exhausted"), waiting)
+        self.assertEqual(waiting.get("computed_embeddings"), 0, waiting)
+        loaded = refresh(600)
+        self.assertTrue(loaded.get("yielded"), loaded)
+        self.assertTrue(loaded.get("budget_exhausted"), "a fresh turn follows, not the rest of this one")
+        # The same process, so the model is there, and little time is enough.
+        built = refresh(runner.MODEL_LOAD_ROOM_SECONDS - 5)
+        self.assertEqual(built.get("worker_pid"), waiting.get("worker_pid"))
+        self.assertGreater(built.get("computed_embeddings"), 0, built)
 
     def test_v2_build_yields_between_base_and_overlay_and_resumes(self):
         # Commit one checkpoint as the Base; leave the rest as Overlay input.

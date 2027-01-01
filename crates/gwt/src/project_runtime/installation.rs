@@ -2425,6 +2425,13 @@ pub const SCHEDULER_SPAWN_ADMISSION_STALE: &str =
 /// 21 seconds between retries allow at most three preparations in any minute.
 pub const MONITOR_STALE_RETRY_SECS: u64 = 21;
 
+/// A review refused for one of these never started, and the same review can
+/// start a little later, so it goes back to the Scheduler (#9836).
+pub fn review_start_waits(detail: &str) -> bool {
+    detail == SCHEDULER_SPAWN_ADMISSION_STALE
+        || crate::machine_agent_admission::is_capacity_hold(detail)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SchedulerAdmissionFileVersion {
     Metadata(Option<(std::time::SystemTime, u64)>),

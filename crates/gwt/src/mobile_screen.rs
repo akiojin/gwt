@@ -16,7 +16,9 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use flate2::{write::GzEncoder, Compression};
-use gwt_core::{repo_hash::ProjectKey, update::pending_version_is_newer, user_rule::RuleKind};
+use gwt_core::{
+    repo_hash::ProjectKey, update::pending_version_is_newer, usage::UsageState, user_rule::RuleKind,
+};
 use serde::Serialize;
 use serde_json::value::{to_raw_value, RawValue};
 use sha2::{Digest, Sha256};
@@ -24,11 +26,15 @@ use tokio::sync::mpsc;
 
 use crate::{
     agent_names::AgentRosterAction,
+    execution_environments::keeps_one_account,
     knowledge_bridge::{knowledge_detail_section, KnowledgeDetailView},
     mobile_project::{MobileAccess, MobileProjectRequest},
     preset::WindowPreset,
     project_transport::{ClientHub, ClientQueue, DrainStep},
-    protocol::{BackendEvent, FrontendEvent},
+    protocol::{
+        BackendEvent, ExecutionEnvironmentsView, FrontendEvent, ModelServerAction,
+        PoolAccountDeletionImpact,
+    },
     repository_screen::RepositoryRequest,
     scheduler::AgentScheduleAction,
     standing_instructions::{StandingRequest, StandingScope},
@@ -47,7 +53,7 @@ pub struct PhoneScreen {
 
 /// The computer says which there are, so that the phone's page need not change
 /// with them. What they ask and show is decided below.
-pub const SCREENS: [PhoneScreen; 8] = [
+pub const SCREENS: [PhoneScreen; 9] = [
     PhoneScreen {
         id: "issues",
         name: None,
@@ -75,6 +81,10 @@ pub const SCREENS: [PhoneScreen; 8] = [
     PhoneScreen {
         id: "settings",
         name: Some("Project settings"),
+    },
+    PhoneScreen {
+        id: "environments",
+        name: Some("Tools and accounts"),
     },
     PhoneScreen {
         id: "updates",
@@ -147,6 +157,20 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         F::ApplyUpdateToVersion { version } if pending_version_is_newer(version, env!("CARGO_PKG_VERSION")) => Reach::Act,
         F::ApplyUpdateToVersion { .. } | F::ApplyUpdateRestartNow => Reach::Sure,
         F::StandingInstructions { request, .. } => standing(request),
+        // The accounts of the whole computer, as on the computer itself
+        // (FR-073).
+        F::GetExecutionEnvironments | F::RefreshUsage => Reach::Read,
+        // It signs out the account that is here, for good.
+        F::SignInPoolAccount { account_id } if keeps_one_account(account_id) => Reach::Sure,
+        F::DeletePoolAccount { .. } | F::DeleteExecutionEnvironment { .. }
+        | F::ModelServer { action: ModelServerAction::Delete { .. } } => Reach::Sure,
+        F::AddPoolAccount { .. } | F::SignInPoolAccount { .. } | F::SaveCopilotAccount { .. }
+        | F::SaveApiKeyAccount { .. } | F::PoolAccountLoginInput { .. } | F::ClosePoolAccountLogin { .. }
+        | F::ModelServer { .. } | F::MovePoolAccount { .. } | F::UsePoolAccount { .. }
+        | F::SetAccountOrder { .. } | F::SetAccountUsed { .. } | F::RenamePoolAccount { .. }
+        | F::ResumeNextPoolAccount { .. } | F::SetPmExecutionEnvironments { .. }
+        | F::SetClaudeAccountUsageEnabled { .. }
+        | F::UpdateExecutionEnvironment { runtime: None, .. } => Reach::Act,
         // How much runs at once, and nothing else of the whole computer.
         F::GetMachineSettings => Reach::Read,
         F::UpdateMachineSettings { change } if change.only_tasks_at_once() => Reach::Act,
@@ -173,15 +197,14 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::HomeReopenDecision { .. } | F::PmPaneSendInput { .. } | F::AgentSchedulerScanNow { .. }
         | F::SaveFirstRunSetup { .. } | F::StartFirstRunSetup { .. } | F::SaveGitIdentity { .. }
         | F::InspectProject { .. } | F::PutUnderGit { .. } | F::StartGithubSignIn { .. }
-        | F::StartToolSignIn { .. } | F::AddPoolAccount { .. } | F::SignInPoolAccount { .. }
-        | F::SaveCopilotAccount { .. } | F::SaveApiKeyAccount { .. } | F::PoolAccountLoginInput { .. }
+        | F::StartToolSignIn { .. }
         // The screens ask for the steps of an update one by one, and show
         // gwt's own log in the page.
-        | F::ClosePoolAccountLogin { .. } | F::ApplyUpdate | F::OpenUpdateLog { .. }
+        | F::ApplyUpdate | F::OpenUpdateLog { .. }
         | F::OpenServerUrl { .. } | F::StartMigration { .. } | F::SkipMigration { .. }
         | F::QuitMigration { .. } | F::BoardProviderSignIn { .. } | F::BoardProviderSignOut { .. }
         | F::LookAtProjectsFolder { .. } | F::UpdateAutostart { .. } => Reach::Computer,
-        F::UpdateNotificationSettings { .. } | F::MarkNotices { .. } | F::SetClaudeAccountUsageEnabled { .. }
+        F::UpdateNotificationSettings { .. } | F::MarkNotices { .. }
         | F::OpenPmAgent { .. } | F::SetPmAutoStart { .. } | F::SetPmPaused { .. }
         | F::SetPmLoopInterval { .. } | F::SetPmLaunchProfile { .. } | F::RestartPmAgent { .. }
         | F::RepairPmRegistration { .. } | F::PlaceAgentWindowInKanban { .. } | F::MoveAgentKanbanCard { .. }
@@ -205,13 +228,11 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SetSchedulerEnabled { .. } | F::UpdateUserHooks { .. }
         | F::BugReport { .. } | F::DeveloperMode { .. } | F::OwnMachines { .. }
         | F::SetProjectMark { .. }
-        | F::ModelServer { .. } | F::MovePoolAccount { .. }
-        | F::UsePoolAccount { .. } | F::SetAccountOrder { .. } | F::SetAccountUsed { .. }
-        | F::RenamePoolAccount { .. } | F::DeletePoolAccount { .. } | F::ResumeNextPoolAccount { .. }
         | F::SetProjectEnvironmentSet { .. } | F::AddExecutionEnvironment { .. }
-        | F::UpdateExecutionEnvironment { .. } | F::DeleteExecutionEnvironment { .. }
+        // How a tool runs says also whether it asks before it acts.
+        | F::UpdateExecutionEnvironment { .. }
         | F::SetProjectAccounts { .. } | F::SetProjectRunsOn { .. } | F::SetProjectEnvironmentDocker { .. }
-        | F::SetPmExecutionEnvironments { .. } | F::SetAgentExecutionEnvironments { .. }
+        | F::SetAgentExecutionEnvironments { .. }
         | F::SchedulerProfilesSet { .. } | F::SetSchedulerMaxActiveAgents { .. }
         | F::SchedulerQueueAdopt { .. }
         | F::SchedulerConfigureIssue { .. } | F::SchedulerConfigureProfile | F::MaintainSupportedAgent { .. }
@@ -225,7 +246,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::CloseWork { .. } => Reach::Later,
         F::RefreshOrphanDaemons | F::ProjectClientAttention { .. } | F::NativeNotificationPermission { .. }
         | F::GetNotificationSettings | F::RetryWorkspaceStateLoad | F::ProjectAggregateAck { .. }
-        | F::RefreshUsage | F::AgentSwitch { .. }
+        | F::AgentSwitch { .. }
         | F::StartupAutoResumeReady { .. } | F::StartupFirstFrame { .. } | F::StartupTerminalReady { .. }
         | F::GetPmRepair { .. } | F::ProjectViewReady { .. } | F::FocusWindow { .. } | F::CycleFocus { .. }
         | F::ActivateWindowTab { .. } | F::UpdateTerminalGrid { .. } | F::UseTerminalHere { .. }
@@ -238,7 +259,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::RequestWorkAdvisory { .. } | F::SyncBranchCleanup { .. } | F::RefreshIndexStatus { .. }
         | F::ListResumableAgents { .. } | F::GetHookDoctor { .. } | F::Team { .. }
         | F::ListProjectPictures | F::GetSchedulerProfiles
-        | F::GetFirstRunSetup { .. } | F::GetSetupChecks | F::GithubApps { .. } | F::GetExecutionEnvironments
+        | F::GetFirstRunSetup { .. } | F::GetSetupChecks | F::GithubApps { .. }
         | F::GetProjectEnvironmentSet | F::OpenScheduler
         | F::ListAgentVersions { .. } | F::ListCustomAgents | F::ListSupportedAgents | F::ListCustomAgentPresets
         | F::ListAgentBackends { .. } | F::GetSystemSettings | F::GetBoardAuthStatus
@@ -386,6 +407,36 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         B::UpdateState(_) | B::UpdateCheckResult { .. } | B::UpdateProgress { .. } | B::UpdateDownloadStatus { .. }
         | B::UpdateAutoApply { .. } | B::UpdateApplyPendingPersisted { .. }
         | B::ReleaseNotesPayload { .. } | B::ReleaseNotesError { .. } => ForPhone::AsIs,
+        B::ExecutionEnvironments { view } => ForPhone::Own(Box::new(B::ExecutionEnvironments {
+            view: Box::new(accounts(view, project)),
+        })),
+        B::ExecutionEnvironmentError { message, .. } => ForPhone::Own(Box::new(B::ExecutionEnvironmentError {
+            message: without_paths(message),
+            project_root: None,
+        })),
+        B::ModelServerLook { address, company, look, error } => ForPhone::Own(Box::new(B::ModelServerLook {
+            address: address.clone(),
+            company: company.clone(),
+            look: look.clone(),
+            error: error.as_deref().map(without_paths),
+        })),
+        // They go to the page that asked for the sign-in, and to no other.
+        B::PoolAccountLoginStarted { .. } | B::PoolAccountLoginOutput { .. } | B::PoolAccountLoginFinished { .. } => ForPhone::AsIs,
+        // What is left of each account. What a session used names its project.
+        B::ProviderUsage { accounts, consumption, providers, .. } => {
+            let mut accounts = accounts.clone();
+            for account in &mut accounts {
+                if let UsageState::Unavailable { reason } | UsageState::Unknown { reason } = &mut account.state {
+                    *reason = without_paths(reason);
+                }
+            }
+            ForPhone::Own(Box::new(B::ProviderUsage {
+                accounts,
+                sessions: Vec::new(),
+                consumption: consumption.clone(),
+                providers: providers.clone(),
+            }))
+        }
         // It answers a change that was not saved, and can name what stands there.
         B::SystemSettingsError { .. } => ForPhone::Own(Box::new(B::SystemSettingsError { message: UNREADABLE_SETTINGS.into() })),
         // The text of every Issue is for the scheduler; no page shows it.
@@ -450,7 +501,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::OrphanDaemonResult { .. } | B::ProjectStartRefused { .. } | B::SideList { .. }
         | B::NoticeList { .. } | B::ProjectNotFound { .. } | B::WindowList { .. } | B::FleetPaneList { .. }
         | B::AgentSwitch { .. } | B::AgentSwitchError { .. }
-        | B::ProviderUsage { .. } | B::LandedMetric { .. } | B::RuntimeHealth { .. }
+        | B::LandedMetric { .. } | B::RuntimeHealth { .. }
         | B::TerminalOutput { .. } | B::TerminalPreview { .. } | B::TerminalSnapshot { .. }
         | B::TerminalPhoneGrid { .. } | B::PmConversation { .. } | B::PmReports { .. }
         | B::HomeConversation { .. } | B::HomeMessageResult { .. } | B::Today { .. } | B::PmOverview { .. }
@@ -463,9 +514,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::Containers { .. } | B::FirstRunSetup { .. }
         | B::ProjectInspected { .. } | B::ProjectInspectionStep { .. } | B::ProjectFolders { .. }
         | B::SetupChecks { .. } | B::GithubApps { .. } | B::FirstRunSetupError { .. }
-        | B::ExecutionEnvironments { .. } | B::PoolAccountLoginStarted { .. }
-        | B::PoolAccountLoginOutput { .. } | B::PoolAccountLoginFinished { .. } | B::ModelServerLook { .. }
-        | B::ExecutionEnvironmentError { .. } | B::SchedulerProfilesWriteFailed { .. }
+        | B::SchedulerProfilesWriteFailed { .. }
         | B::AttachmentProgress { .. } | B::BranchEntries { .. } | B::BoardEntries { .. }
         | B::BoardDiscussionState { .. } | B::BoardHistoryPage { .. } | B::ProfileSnapshot { .. }
         | B::ProjectEnvironmentSet { .. } | B::LogEntries { .. } | B::LogStreamGap {} | B::LogEntryAppended { .. }
@@ -509,7 +558,99 @@ pub(crate) fn for_every_phone(event: &BackendEvent) -> bool {
             | B::UpdateAutoApply { .. }
             | B::UpdateApplyPendingPersisted { .. }
             | B::UpdateApplyError { .. }
+            | B::ProviderUsage { .. }
     )
+}
+
+/// How a phone hears of a project that is not its own.
+const ANOTHER_PROJECT: &str = "Another project";
+
+/// The accounts of this computer as a phone of `project` sees them (FR-073):
+/// all of them and what can be added, no folder, and of other projects only
+/// that they use an account.
+fn accounts(view: &ExecutionEnvironmentsView, project: &ProjectKey) -> ExecutionEnvironmentsView {
+    let mut view = view.clone();
+    let own = |key: &str| key == project.as_str();
+    view.active_sessions
+        .retain(|session| session.project_key.as_deref().is_some_and(own));
+    let known: BTreeSet<_> = (view.active_sessions.iter())
+        .map(|session| session.title.clone())
+        .collect();
+    let of_this_project = |impact: &mut PoolAccountDeletionImpact| {
+        for title in &mut impact.sessions {
+            if !known.contains(title) {
+                *title = "A task of another project".into();
+            }
+        }
+    };
+    let root = view
+        .project
+        .as_ref()
+        .map(|project| project.project_root.clone());
+    for (index, row) in view.project_accounts.iter_mut().enumerate() {
+        if !own(&row.project_key) {
+            row.project_key = format!("elsewhere-{index}");
+            row.title = ANOTHER_PROJECT.into();
+        }
+    }
+    for account in &mut view.accounts {
+        account.delete_impact.iter_mut().for_each(of_this_project);
+    }
+    for environment in &mut view.environments {
+        environment
+            .delete_impact
+            .iter_mut()
+            .for_each(of_this_project);
+        for used in &mut environment.projects {
+            if Some(&used.project_root) != root.as_ref() {
+                used.title = ANOTHER_PROJECT.into();
+            }
+            used.project_root.clear();
+        }
+        if let Some(settings) = &mut environment.tool_settings {
+            settings.path = None;
+        }
+        if let Some(problem) = &mut environment.settings_problem {
+            problem.path.clear();
+            problem.reason = without_paths(&problem.reason);
+        }
+    }
+    if let Some(project) = &mut view.project {
+        project.project_root.clear();
+    }
+    view.agent_priorities.clear();
+    view
+}
+
+/// What gwt says, without the folders of this computer in it: a folder names
+/// the person who uses it.
+fn without_paths(text: &str) -> String {
+    let is_path = |word: &str| {
+        let opens = |part: char| !part.is_alphanumeric() && !"/~\\".contains(part);
+        let word = word.trim_start_matches(opens);
+        let drive = word.as_bytes().get(1..3);
+        word.starts_with(['/', '~'])
+            || word.starts_with("\\\\")
+            || drive.is_some_and(|drive| drive == b":\\" || drive == b":/")
+    };
+    if !text.split_whitespace().any(is_path) {
+        return text.to_owned();
+    }
+    // A folder can have a space in it, so what follows one on its line may be
+    // the rest of it.
+    let lines = text.lines().map(|line| {
+        let before: Vec<_> = line
+            .split_whitespace()
+            .take_while(|word| !is_path(word))
+            .collect();
+        if before.len() == line.split_whitespace().count() {
+            return line.to_owned();
+        }
+        format!("{} … (the rest is on the computer)", before.join(" "))
+            .trim_start()
+            .to_owned()
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// What an update waits for, as a phone of `project` hears it: all of it, and
@@ -1180,10 +1321,6 @@ mod tests {
                 Reach::Computer,
             ),
             (
-                json!({"kind": "add_pool_account", "tool": "claude"}),
-                Reach::Computer,
-            ),
-            (
                 json!({"kind": "set_project_autonomy", "running": true}),
                 Reach::Act,
             ),
@@ -1201,6 +1338,171 @@ mod tests {
         ] {
             assert_eq!(asks(event.clone()), expected, "{event}");
         }
+    }
+
+    /// mobile-remote-access AC-084.
+    #[test]
+    fn a_phone_works_with_the_accounts_as_the_computer_does() {
+        for (event, expected) in [
+            (json!({"kind": "get_execution_environments"}), Reach::Read),
+            (
+                json!({"kind": "add_pool_account", "tool": "claude"}),
+                Reach::Act,
+            ),
+            (
+                json!({"kind": "sign_in_pool_account", "account_id": "codex-2"}),
+                Reach::Act,
+            ),
+            // It signs out the one that is here.
+            (
+                json!({"kind": "sign_in_pool_account", "account_id": "agy"}),
+                Reach::Sure,
+            ),
+            (
+                json!({"kind": "pool_account_login_input", "login_id": "a", "data": "x"}),
+                Reach::Act,
+            ),
+            (
+                json!({"kind": "close_pool_account_login", "login_id": "a"}),
+                Reach::Act,
+            ),
+            (
+                json!({"kind": "save_copilot_account", "login": "a", "token": "b"}),
+                Reach::Act,
+            ),
+            (
+                json!({"kind": "save_api_key_account", "tool": "claude", "key": "b"}),
+                Reach::Act,
+            ),
+            (
+                json!({"kind": "model_server", "action": {"kind": "look", "company": "zai"}}),
+                Reach::Act,
+            ),
+            (
+                json!({"kind": "set_account_used", "account_id": "a", "on": false}),
+                Reach::Act,
+            ),
+            (
+                json!({"kind": "delete_pool_account", "account_id": "a"}),
+                Reach::Sure,
+            ),
+            (
+                json!({"kind": "model_server", "action": {"kind": "delete", "id": "a"}}),
+                Reach::Sure,
+            ),
+            // A tool's own sign-in belongs to the first start of gwt.
+            (
+                json!({"kind": "start_tool_sign_in", "tool": "claude"}),
+                Reach::Computer,
+            ),
+        ] {
+            assert_eq!(asks(event.clone()), expected, "{event}");
+        }
+    }
+
+    /// mobile-remote-access AC-085.
+    #[test]
+    fn a_phone_sees_the_accounts_without_folders_and_other_projects() {
+        use crate::execution_environments::{
+            EnvironmentKind, RuntimeOptions, ToolSettings, ToolSettingsProblem,
+        };
+        use crate::protocol::{
+            ExecutionEnvironmentProjectView, ExecutionEnvironmentView, PoolAccountSessionView,
+            PoolExecutionAccountView, ProjectAccountsView,
+        };
+        let own = "0123456789abcdef";
+        let session = |key: &str, title: &str| PoolAccountSessionView {
+            id: key.into(),
+            title: title.into(),
+            is_pm: false,
+            execution_account: PoolExecutionAccountView {
+                account_id: "opencode".into(),
+            },
+            account_switches: Vec::new(),
+            other_account_ids: Vec::new(),
+            issue_number: None,
+            project_key: Some(key.into()),
+        };
+        let uses = |key: &str, title: &str| ProjectAccountsView {
+            project_key: key.into(),
+            title: title.into(),
+            same: true,
+            accounts: Vec::new(),
+            takes_later: true,
+            sign_ins_only: false,
+        };
+        let view = ExecutionEnvironmentsView {
+            active_sessions: vec![
+                session(own, "Claude Code · #7 · mine"),
+                session("fedcba9876543210", "Claude Code · #9 · hidden-work"),
+            ],
+            project_accounts: vec![uses(own, "mine"), uses("fedcba9876543210", "hidden-work")],
+            environments: vec![ExecutionEnvironmentView {
+                id: "opencode".into(),
+                name: "OpenCode".into(),
+                kind: EnvironmentKind::Via,
+                account_id: "opencode".into(),
+                account_name: "OpenCode".into(),
+                via_tool: "opencode".into(),
+                via_tool_name: "OpenCode".into(),
+                runtime: RuntimeOptions::default(),
+                tool_installed: true,
+                delete_blocked_reason: None,
+                runtime_read_only_reason: None,
+                tool_settings: Some(ToolSettings {
+                    path: Some("/Users/somebody/.config/opencode.json".into()),
+                    values: Vec::new(),
+                }),
+                settings_problem: Some(ToolSettingsProblem {
+                    path: "/Users/somebody/.config/opencode.json".into(),
+                    line: Some(3),
+                    reason: "A comma is missing.".into(),
+                }),
+                projects: vec![ExecutionEnvironmentProjectView {
+                    project_root: "/Users/somebody/hidden-work".into(),
+                    title: "hidden-work".into(),
+                    priority: 1,
+                }],
+                delete_impact: Some(PoolAccountDeletionImpact {
+                    sessions: vec![
+                        "Claude Code · #7 · mine".into(),
+                        "Claude Code · #9 · hidden-work".into(),
+                    ],
+                    ..Default::default()
+                }),
+            }],
+            ..Default::default()
+        };
+        let project = ProjectKey::parse(own).unwrap();
+        let shown = |event: BackendEvent| match for_phone(&event, &project) {
+            ForPhone::Own(event) => serde_json::to_string(&event).unwrap(),
+            _ => panic!("it comes in a copy"),
+        };
+        let sent = shown(BackendEvent::ExecutionEnvironments {
+            view: Box::new(view),
+        });
+        for hidden in ["hidden-work", "somebody", "fedcba9876543210"] {
+            assert!(!sent.contains(hidden), "{hidden}: {sent}");
+        }
+        for told in [
+            "#7",
+            "Another project",
+            "A task of another project",
+            "comma",
+        ] {
+            assert!(sent.contains(told), "{told}: {sent}");
+        }
+        let sent = shown(BackendEvent::ExecutionEnvironmentError {
+            message: "Could not write /Users/somebody/Library/Application Support/x".into(),
+            project_root: Some("/Users/somebody/hidden-work".into()),
+        });
+        assert!(sent.contains("Could not write …"), "{sent}");
+        assert!(
+            !sent.contains("somebody") && !sent.contains("Support"),
+            "{sent}"
+        );
+        let plain = "This key is already added as Claude API. See https://claude.ai/settings";
+        assert_eq!(without_paths(plain), plain);
     }
 
     #[test]

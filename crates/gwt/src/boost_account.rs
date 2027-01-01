@@ -212,6 +212,7 @@ mod tests {
                 origin: None,
                 sign_in_identity: None,
                 api_key_end: None,
+                added_on_phone: None,
             }
         };
         let claude = serde_json::json!({"claudeAiOauth": {"accessToken": "sample"}});

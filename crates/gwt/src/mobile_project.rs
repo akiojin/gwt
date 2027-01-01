@@ -844,6 +844,10 @@ mod tests {
             recent: true,
             started_at_ms: None,
             window_id: None,
+            agent_id: None,
+            labels: Vec::new(),
+            commits: None,
+            record: None,
         }
     }
 

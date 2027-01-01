@@ -977,3 +977,194 @@ fn the_pages_and_gwt_agree_on_what_is_recent() {
     assert_eq!(super::super::side_list::RECENT_MS, 3 * 24 * 60 * 60 * 1000);
     assert!(page.contains("export const RECENT_MS = 3 * 24 * 60 * 60 * 1000;"));
 }
+
+/// task-site FR-021: the picture of a task shows its record, and a look at the
+/// gate that finds nothing new sends nothing.
+#[test]
+fn a_task_at_work_brings_what_its_picture_shows() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let context = runtime.project_context("a").unwrap();
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    let mut reviewer = sample_window(
+        "reviewer",
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    reviewer.linked_issue_number = Some(42);
+    reviewer.session_id = Some("reads".into());
+    persisted.windows[0].linked_issue_number = Some(42);
+    persisted.windows[0].session_id = Some("writes".into());
+    // An earlier try, whose branch still holds commits.
+    let mut earlier = persisted.windows[0].clone();
+    (earlier.id, earlier.session_id) = ("earlier".into(), Some("gave up".into()));
+    earlier.status = WindowProcessStatus::Stopped;
+    persisted.windows.push(earlier);
+    persisted.windows.insert(0, reviewer);
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    runtime
+        .scheduler_review_dispatch_windows
+        .insert("a::reviewer".into());
+    let task = |runtime: &mut AppRuntime| {
+        runtime.sent_side_list = None;
+        change(runtime).unwrap()["tasks"][0].clone()
+    };
+    let bare = task(&mut runtime);
+    for field in ["labels", "commits", "record"] {
+        assert!(bare.get(field).is_none(), "{field} is not known yet");
+    }
+
+    let inbox = [42, 43].map(|number| pm_wake_inbox_item(number, gwt::MonitorInboxState::Launched));
+    runtime.replace_knowledge_monitor_snapshot(&context.project_root, &inbox);
+    starts_tasks(&runtime, true, &[]);
+    let record = |scans: u32| {
+        serde_json::from_value(serde_json::json!({
+            "issue_number": 42, "phase": "reviewing", "attempts": 1, "needs_human": false,
+            "conditions": {"met": 2, "total": 5}, "sent_back": 1,
+            "gate_hold": {"reason": "checks failed", "since": "2026-12-31T00:00:00Z",
+                "scans": scans, "failed_checks": {"Test": "https://example.com/1"}},
+            "review_failure": {"reviewed_sha": "abc", "criteria": [], "findings": ["no test"]},
+        }))
+        .unwrap()
+    };
+    let found = |runtime: &AppRuntime, scans| {
+        let state = runtime.project_state(&context).unwrap();
+        let mut status = state.scheduler_status_cache.borrow_mut();
+        status.as_mut().unwrap().autonomous_issues = vec![record(scans)];
+    };
+    found(&runtime, 1);
+    let roster = |commits: &[(&str, u32)]| {
+        let facts = |ahead| serde_json::json!({"branch": null, "ahead_of_base": ahead, "model": null, "provider": "codex", "last_action": null, "elapsed_seconds": null, "warning_count": null});
+        let by_session: serde_json::Map<_, _> = (commits.iter())
+            .map(|(session, ahead)| (session.to_string(), facts(ahead)))
+            .collect();
+        let roster = serde_json::from_value(serde_json::json!({
+            "project_key": context.project_key.as_str(), "revision": 1, "members": [], "capacity": 1,
+            "past_contributors": [], "past_complete": true, "by_session": by_session,
+        }));
+        OutboundEvent::reply(
+            "page",
+            BackendEvent::AgentRoster {
+                roster: roster.unwrap(),
+                request_id: None,
+            },
+        )
+    };
+    runtime.note_agent_roster_response(
+        &context,
+        &[roster(&[("writes", 0), ("reads", 9), ("gave up", 4)])],
+    );
+
+    let known = task(&mut runtime);
+    assert_eq!(known["labels"], serde_json::json!(["auto-merge"]));
+    assert_eq!(
+        known["commits"], 0,
+        "those of the agent at work, and a reviewer has none"
+    );
+    assert_eq!(
+        known["record"],
+        serde_json::json!({
+            "phase": "reviewing",
+            "conditions": {"met": 2, "total": 5},
+            "gate_hold": {"reason": "checks failed", "failed_checks": {"Test": true}},
+            "review_failure": {"reviewed_sha": "abc"},
+        })
+    );
+    found(&runtime, 2);
+    assert_eq!(change(&mut runtime), None, "the gate was only read again");
+
+    runtime.note_agent_roster_response(&context, &[roster(&[("writes", 3)])]);
+    assert_eq!(change(&mut runtime).unwrap()["tasks"][0]["commits"], 3);
+    // The change is in, and the scheduler has no more on record of the task.
+    let state = runtime.project_state(&context).unwrap();
+    (state.scheduler_status_cache.borrow_mut().as_mut().unwrap()).autonomous_issues = vec![];
+    let inbox = [42, 43].map(|number| pm_wake_inbox_item(number, gwt::MonitorInboxState::Merged));
+    runtime.replace_knowledge_monitor_snapshot(&context.project_root, &inbox);
+    assert_eq!(
+        task(&mut runtime)["record"],
+        serde_json::json!({"phase": "delivering"})
+    );
+    runtime.forget_commits(&context.project_root);
+    assert!(change(&mut runtime).unwrap()["tasks"][0]
+        .get("commits")
+        .is_none());
+}
+
+/// task-site FR-020: the town comes from the list of finished tasks, off the
+/// event loop, and only when that list changed.
+#[test]
+fn what_a_project_built_is_sent_once_when_it_changes() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let (proxy, recorded) = AppEventProxy::stub();
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    (runtime.proxy, runtime.blocking_tasks) = (proxy, spawner);
+    let root = runtime.tabs[0].project_root.clone();
+    let records =
+        gwt::scheduler_prefs_path_for_repo_path(&root).with_file_name("work-results.jsonl");
+    std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+    let landed = |number: u64, day: u32| {
+        [("started", ""), ("landed", "")].map(|(event, _)| {
+            serde_json::json!({"issue_number": number, "at": format!("2026-01-{day:02}T00:00:00Z"), "event": event, "tool": "codex"}).to_string()
+        }).join("\n") + "\n"
+    };
+    std::fs::write(&records, landed(5, 1)).unwrap();
+    assert!(change(&mut runtime).unwrap()["projects"][0]
+        .get("town")
+        .is_none());
+
+    let scan = |runtime: &mut AppRuntime| {
+        runtime.scan_waiting_decisions();
+        for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+            task();
+        }
+        let events = std::mem::take(&mut *recorded.lock().unwrap());
+        let towns = events.into_iter().find_map(|event| match event {
+            UserEvent::TownsRead(towns) => Some(towns),
+            _ => None,
+        })?;
+        let sent = runtime.towns_read(towns);
+        Some(serde_json::to_value(&sent[0].event).unwrap())
+    };
+    let first = scan(&mut runtime).unwrap();
+    assert_eq!(first["full"], false);
+    assert_eq!(first["tasks"], serde_json::json!([]));
+    assert_eq!(
+        first["projects"][0]["town"],
+        serde_json::json!({"total": 1, "today": 0, "latest": [
+            {"issue_number": 5, "title": "", "landed_at": "2026-01-01T00:00:00Z"}]})
+    );
+    assert_eq!(scan(&mut runtime), None, "nothing was finished since");
+    assert_eq!(change(&mut runtime), None);
+
+    std::fs::write(&records, landed(5, 1) + &landed(6, 2)).unwrap();
+    let next = scan(&mut runtime).unwrap();
+    assert_eq!(next["projects"][0]["town"]["total"], 2);
+    assert_eq!(next["projects"][0]["town"]["latest"][0]["issue_number"], 6);
+}
+
+/// task-site FR-022: between the state and its reason, a page showed an agent
+/// at its limit as one that waits for the person, or nothing at all.
+#[test]
+fn a_state_and_its_reason_reach_a_page_together() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let reason = "Codex usage limit reached — resumes after 2026-08-22T03:46:00Z";
+    let events = runtime.apply_owner_status_projection(
+        "a::agent",
+        WindowProcessStatus::Waiting,
+        Some(reason.into()),
+    );
+    let told: Vec<_> = (events.iter())
+        .map(|event| serde_json::to_value(&event.event).unwrap())
+        .filter(|event| event.get("window_id").or(event.get("id")) == Some(&"a::agent".into()))
+        .collect();
+    assert_eq!(told.len(), 2);
+    assert!(
+        told.iter().all(|event| event["detail"] == reason),
+        "{told:?}"
+    );
+}

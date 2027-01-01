@@ -180,15 +180,17 @@ impl AppRuntime {
                     .collect();
                 // A read that cannot start leaves the phone what it has.
                 let _ = self.blocking_tasks.try_spawn_reading(move || {
-                    let rows = open.into_iter().map(|(key, name, root, row)| MobileProjectRow {
-                        key,
-                        name: name.chars().take(PROJECT_NAME_CHARS).collect(),
-                        mark: row.mark,
-                        running: row.running,
-                        tasks: row.tasks,
-                        waiting: gwt::pm_current::load_decisions(&root)
-                            .map(|queue| waiting_now(&queue.items)),
-                    });
+                    let rows = open
+                        .into_iter()
+                        .map(|(key, name, root, row)| MobileProjectRow {
+                            key,
+                            name: name.chars().take(PROJECT_NAME_CHARS).collect(),
+                            mark: row.mark,
+                            running: row.running,
+                            tasks: row.tasks,
+                            waiting: gwt::pm_current::load_decisions(&root)
+                                .map(|queue| waiting_now(&queue.items)),
+                        });
                     let _ = reply.try_send(rows.collect());
                 });
                 Vec::new()
@@ -249,7 +251,10 @@ impl AppRuntime {
 
     /// What a page of this computer's screens asked from a phone, as the
     /// request of a page of that project. `None` once the access ended.
-    pub(crate) fn mobile_screen_event(&self, request: MobileScreenRequest) -> Option<UserEvent> {
+    pub(crate) fn mobile_screen_event(
+        &mut self,
+        request: MobileScreenRequest,
+    ) -> Option<UserEvent> {
         let MobileScreenRequest {
             access,
             client_id,
@@ -259,6 +264,16 @@ impl AppRuntime {
         if !access.is_open(&authority, now()) {
             return None;
         }
+        let device_id = access.device_id();
+        let name = authority
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .devices()
+            .iter()
+            .find(|device| device.id() == device_id)
+            .map(|device| device.name().to_owned())?;
+        let page = super::execution_environments::PhonePage { device_id, name };
+        self.phone_pages.asked(&client_id, page);
         let still_allowed = {
             let access = access.clone();
             move || access.is_open(&authority, now())
