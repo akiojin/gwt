@@ -294,6 +294,7 @@ fn handle_poll_outcome(
             };
             let (should_publish, next) = state.on_success_available(&latest);
             let decision = if !should_publish {
+                let _ = update_proxy.send_event(UserEvent::UpdateFoundAgain);
                 "duplicate"
             } else if pending_manifest_covers(&latest) {
                 "already_staged"
@@ -1153,9 +1154,14 @@ mod poll_state_tests {
             super::handle_poll_outcome(&mut poll, available, &proxy),
             FIVE_MIN
         );
-        assert_eq!(
-            events.lock().unwrap().len(),
-            1,
+        assert!(
+            matches!(
+                events.lock().unwrap()[..],
+                [
+                    crate::UserEvent::UpdateAvailable(_),
+                    crate::UserEvent::UpdateFoundAgain
+                ]
+            ),
             "discovery remains deduplicated"
         );
         assert_eq!(
