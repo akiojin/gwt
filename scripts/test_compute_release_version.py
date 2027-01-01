@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import compute_release_version as crv
 
@@ -122,6 +125,28 @@ class ResolveVersionTests(unittest.TestCase):
         version = crv.resolve_version("v9.54.0", ["fix: x"], "fix: x\n", "major")
         self.assertEqual(version, "10.0.0")
 
+    def test_the_decided_version_raises_auto_and_never_lowers_it(self):
+        def auto(declared):
+            return crv.resolve_version("v9.188.0", ["feat: x"], "feat: x", "auto", declared)
+
+        self.assertEqual(auto("10.0.0"), "10.0.0")
+        self.assertEqual(auto("9.188.5"), "9.189.0")
+        self.assertEqual(auto(None), "9.189.0")
+        self.assertEqual(crv.resolve_version("v9.188.0", ["feat: x"], "feat: x", "patch", "10.0.0"), "9.188.1")
+
+    def test_a_decided_version_that_is_none_stops_the_release(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "next-release-version"
+            self.assertIsNone(crv.read_declared_version(path))
+            path.write_text("10.0.0\n", encoding="utf-8")
+            self.assertEqual(crv.read_declared_version(path), "10.0.0")
+            path.write_text("v10\n", encoding="utf-8")
+            with self.assertRaisesRegex(crv.ReleaseVersionError, "one X.Y.Z version"):
+                crv.read_declared_version(path)
+
+    def test_the_version_decided_now_can_be_read(self):
+        crv.read_declared_version()
+
     def test_explicit_override_beats_classification(self):
         # Only fixes present, but operator forces minor.
         self.assertEqual(crv.resolve_version("v9.54.0", ["fix: x"], "fix: x\n", "minor"), "9.55.0")
@@ -135,6 +160,12 @@ class ResolveVersionTests(unittest.TestCase):
 
 
 class GitWiringTests(unittest.TestCase):
+    def setUp(self):
+        # What the owner decided for the release in progress is not in these.
+        patched = mock.patch.object(crv, "read_declared_version", return_value=None)
+        self.declared = patched.start()
+        self.addCleanup(patched.stop)
+
     def test_latest_version_tag_picks_first_semver(self):
         calls: list[list[str]] = []
 
@@ -164,6 +195,8 @@ class GitWiringTests(unittest.TestCase):
             return "feat: new thing\nfix: a bug\n"
 
         self.assertEqual(crv.compute("auto", runner=runner), "9.55.0")
+        self.declared.return_value = "10.0.0"
+        self.assertEqual(crv.compute("auto", runner=runner), "10.0.0")
 
     def test_compute_zero_commits_raises(self):
         def runner(cmd):
