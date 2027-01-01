@@ -3678,6 +3678,8 @@ export function createKnowledgeKanbanSurface({
           note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held, tasksOn: autonomy?.monitor_enabled === true }),
           waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind, { enabled: status.enabled }) : null,
           githubStop: githubStop()?.title ?? "",
+          // More places than a glance can count stay a number.
+          places: counts.maxActive && counts.maxActive <= 12 ? { used: Math.min(counts.active, counts.maxActive), all: counts.maxActive } : null,
           limit: counts.maxActive ? `Tasks at once: ${counts.maxActive}` : "Settings",
           limitTitle: [status.launch_profile_source === "saved" ? `Agent settings Saved: ${status.launch_profile_summary}` : "Tasks start with your accounts, in the order of Tools and accounts.",
             schedulerEffectiveLaunchText(status.effective_launch_profile)].filter(Boolean).join("\n"),

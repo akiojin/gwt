@@ -120,7 +120,7 @@ test.describe("mobile project chrome", () => {
     await expect(notice).toHaveCount(0);
     await page.setViewportSize({ width: 1360, height: 900 });
     await expect(page.locator(".project-bar")).toHaveCSS("height", "52px");
-    await expect(page.locator(".op-theme-toggle")).toHaveCSS("height", "22px");
+    await expect(page.locator(".op-theme-toggle")).toHaveCSS("height", "24px");
     // The three themes fit the narrower navigation as well.
     await page.setViewportSize({ width: 900, height: 900 });
     const side = (await page.locator(".workspace-tools").boundingBox())!, light = (await page.locator('[data-theme-value="light"]').boundingBox())!;
