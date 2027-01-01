@@ -43,7 +43,12 @@ fn broken_off_at(agent: &AgentId, records: &str) -> Option<Option<UtcTimestamp>>
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if let Some(broken_off) = broke_off(agent, &record) {
+        let broken_off = match agent {
+            AgentId::ClaudeCode => claude(&record),
+            AgentId::Codex => codex(&record),
+            _ => return None,
+        };
+        if let Some(broken_off) = broken_off {
             let at = record["timestamp"].as_str();
             return broken_off.then(|| at.and_then(UtcTimestamp::parse_rfc3339));
         }
@@ -51,16 +56,7 @@ fn broken_off_at(agent: &AgentId, records: &str) -> Option<Option<UtcTimestamp>>
     None
 }
 
-/// Whether a person broke the turn off with this record. `None`: the record is
-/// no part of a turn.
-pub(super) fn broke_off(agent: &AgentId, record: &Value) -> Option<bool> {
-    match agent {
-        AgentId::ClaudeCode => claude(record),
-        AgentId::Codex => codex(record),
-        _ => None,
-    }
-}
-
+/// `None`: the record is no part of a turn.
 fn claude(record: &Value) -> Option<bool> {
     match record["type"].as_str()? {
         "assistant" => Some(false),

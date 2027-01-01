@@ -1,7 +1,7 @@
 //! Read-only, text-only projection of a PM's native conversation.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -114,7 +114,6 @@ mod claude;
 mod codex;
 pub(crate) mod recorded;
 mod session;
-mod speech;
 pub use session::{
     SessionAsking, SessionQuestion, SessionQuestionOption, SessionStep, SessionStepKind,
     SessionStepName, SessionStepState, SessionWork, SessionWorkPage,
@@ -360,7 +359,10 @@ struct CachedConversation {
 struct Heard {
     /// Where each message is.
     indices: HashMap<String, usize>,
-    speech: speech::Speech,
+    /// Where the words are that a PM said while it worked. The mark in the
+    /// tool's own record tells them apart, never the words themselves
+    /// (pm-conversation-home FR-073).
+    meanwhile: HashSet<usize>,
 }
 
 /// Shown with a conversation that has a record gwt could not read, so that
@@ -381,7 +383,7 @@ impl CachedConversation {
         let messages: Vec<_> = all
             .iter()
             .enumerate()
-            .filter(|(at, _)| !chat || self.heard.speech.is_shown(*at))
+            .filter(|(at, _)| !chat || !self.heard.meanwhile.contains(at))
             .map(|(_, message)| message)
             .collect();
         let copied = |part: &[&PmConversationMessage]| part.iter().copied().cloned().collect();
@@ -880,11 +882,6 @@ fn scan_records(
             );
             continue;
         }
-        // pm-conversation-home FR-073, AC-077: see `speech`.
-        let broken_off = broken_off::broke_off(&key.agent, &value) == Some(true);
-        if broken_off {
-            heard.speech.broken_off();
-        }
         let (message, meanwhile) = match key.agent {
             AgentId::ClaudeCode => {
                 let message = claude::message(&value, &key.id, &key.cwd)?;
@@ -918,7 +915,6 @@ fn scan_records(
         if message.role == PmConversationRole::Assistant
             && message.text.trim() == REPORTS_ONLY_RESPONSE
         {
-            heard.speech.ended_silent();
             continue;
         }
         if message.role == PmConversationRole::User {
@@ -927,12 +923,10 @@ fn scan_records(
         }
         let index = heard.indices.get(&message.id).copied();
         let index = index.unwrap_or(snapshot.messages.len());
-        match message.role {
-            // The mark of a broken turn has a person's name on it.
-            PmConversationRole::User if broken_off => {}
-            PmConversationRole::User => heard.speech.person_spoke(),
-            PmConversationRole::Assistant if meanwhile => heard.speech.said_meanwhile(index),
-            PmConversationRole::Assistant => heard.speech.said(index),
+        if meanwhile && message.role == PmConversationRole::Assistant {
+            heard.meanwhile.insert(index);
+        } else {
+            heard.meanwhile.remove(&index);
         }
         if index < snapshot.messages.len() {
             snapshot.messages[index] = message;

@@ -199,25 +199,20 @@ fn eight_rounds_without_news_add_nothing() {
 }
 
 #[test]
-fn an_answer_given_while_working_is_not_lost() {
+fn a_turn_without_a_last_answer_shows_nothing_of_it() {
+    const WARNING: &str = "配布に失敗しました。やり直しますか？";
     with_each_tool(|chat| {
-        chat.write(&[Round, Meanwhile("見回ります。"), Person("止まっている？")]);
-        chat.write(&[Meanwhile("はい、止まっています。")]);
-        assert!(chat.pm_says().is_empty());
+        chat.write(&[Person("止まっている？"), Meanwhile("止まっています。")]);
         chat.write(&[SILENT]);
-        assert_eq!(chat.pm_says(), ["はい、止まっています。"]);
-        // The question has its answer: the next round shows nothing again.
-        chat.write(&[Round, Meanwhile("もう一度見ます。"), SILENT]);
-        assert_eq!(chat.pm_says(), ["はい、止まっています。"]);
-    });
-}
-
-#[test]
-fn a_turn_that_the_person_broke_off_shows_nothing_later() {
-    with_each_tool(|chat| {
         chat.write(&[Person("調べて"), Meanwhile("調べます。"), BrokenOff]);
         chat.write(&[Round, Meanwhile("見回ります。"), SILENT]);
         assert!(chat.pm_says().is_empty());
+        // It stays in the record of the work, and a real answer is not lost.
+        let all = chat.reader.read_for_session(&chat.session).messages;
+        assert!(all.iter().any(|message| message.text == "止まっています。"));
+        chat.write(&[Round, Meanwhile("配布を見ます。"), Ends(WARNING)]);
+        chat.write(&[Round, SILENT]);
+        assert_eq!(chat.pm_says(), [WARNING]);
     });
 }
 
