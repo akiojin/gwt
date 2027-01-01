@@ -83,9 +83,9 @@ supersedes_issues:
 - **FR-010**: 窓を求める指定は、黙って無視せず、ブラウザを起動する前に、指定の名前を付けて断る。対象は `--headed`、`--debug`、`--ui`、`--ui-host`、`--ui-port`、`PWDEBUG`、`GWT_HEADED_E2E`、`P01_HEADED`。断る所は、共有の起動境界（`crates/gwt/playwright/browser-guard.cjs`。Playwright の設定ファイルと、直接起動する計測が必ず通す）と、`verify.run` が `headed_e2e_commands` に指名されたコマンドを受ける所の2つ（`P01_HEADED` は起動境界だけが見る）。起動境界は、`launch`、`launchServer`、`launchPersistentContext` のどれにも headless を明示して渡し、Playwright が足す `--headless` を外す指定（`ignoreDefaultArgs`）も断る。関係のない引数は、変えずにそのまま渡す。失敗した実行の HTML レポートは、自動で開かない（#9937）。
 - **FR-011**: 証跡は、動いているブラウザ本体に聞いた起動モードで判定する（`Browser.getVersion` の user agent。ページ側の上書きの影響を受けない）。プロジェクトの設定に書かれた値は証拠にしない。ブラウザに聞けなかった時だけ、トレースに残った起動の引数を使う（古い Playwright の形。skills/managed-hooks-v2 FR-314）。`PWDEBUG` が立っている間は、その引数も証拠にしない。headless と分かった Chromium で通った試験だけを、dark と light に分けて数える。窓を開いたと測れた試験は `headed_launches` に数え、その実行を不合格にする。測れなかった試験は数えず、headed とも記録しない。報告の無い実行、失敗、中断は合格にしない（#9937）。
 - **FR-012**: ページの前面と背面の切り替えを確かめる試験は、省かない。タブと窓を実際に持つフルの Chromium を headless で起動し、同じ目的を確かめる（#9937）。
-- **FR-015**: `verify.run` の拒否（FR-010）と、headless だけを数えて窓を不合格にする判定（FR-011）は、gwt のリポジトリで動く時だけ効く。ほかのプロジェクトの試験の起動モードは、そのプロジェクトが決める。そこでは gwtd はコマンドを断らず、レポーターは従来どおり、どちらのモードでも通った Chromium を数える。gwtd が `--headed` を足すことは、どのプロジェクトでも無い（`GWT_HEADED_E2E` は廃止）（#9937）。
 - **FR-013**: 既にある検証記録は読めるままにし、`headed_launches` の無い記録の合否を変えない。`headed_e2e_commands`、`GWT_HEADED_E2E_REPORT`、`Headed Evidence: CI`、CI のステップの ID、成果物の名前は、導入済みの gwt と記録のために変えない。CI の確認の行は `Agent Visual Check: pass (headless CI <run>/<attempt>, <head>)` とし、以前の `headed CI` の行も、同じ実行と同じ先頭に対して受け付ける（#9937）。
 - **FR-014**: 実際の gwt を使う試験のランナー（`scripts/run-live-visual-tests.mjs`）は、`verify.run` が足す引数を、`--` の有無によらず Playwright へ渡す。求められたレポーターは、ランナー自身の JSON の報告に足し、置き換えない。求められた配色ごとに、別の gwt で実行し、証跡を足し合わせる。報告の無い実行があれば、ランナーは失敗する（#9937、#9895 の報告）。
+- **FR-015**: `verify.run` の拒否（FR-010）と、headless だけを数えて窓を不合格にする判定（FR-011）は、gwt のリポジトリで動く時だけ効く。ほかのプロジェクトの試験の起動モードは、そのプロジェクトが決める。そこでは gwtd はコマンドを断らず、レポーターは従来どおり、どちらのモードでも通った Chromium を数える。gwtd が `--headed` を足すことは、どのプロジェクトでも無い（`GWT_HEADED_E2E` は廃止）（#9937）。
 
 ## 受け入れ基準
 

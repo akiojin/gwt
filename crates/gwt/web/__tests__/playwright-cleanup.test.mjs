@@ -159,6 +159,13 @@ test("every way to start a browser is headless, whatever the caller or the proje
   await assert.rejects(type.launchServer({ ignoreDefaultArgs: ["--mute-audio", "--headless"] }), /headless only/);
   await type.launch({ ignoreDefaultArgs: ["--disable-renderer-backgrounding"] });
   assert.deepEqual(started.splice(0), [["launch", { ignoreDefaultArgs: ["--disable-renderer-backgrounding"], headless: true }]]);
+  // test.use({ launchOptions }) reaches a launch as the project's default too.
+  type._playwright._defaultLaunchOptions = { ignoreDefaultArgs: ["--headless"] };
+  await assert.rejects(type.launch(), /headless only/);
+  type._playwright._defaultLaunchOptions = { ignoreDefaultArgs: ["--disable-renderer-backgrounding"] };
+  await type.launch();
+  assert.deepEqual(started.splice(0), [["launch", { headless: true }]]);
+  type._playwright._defaultLaunchOptions = undefined;
   // PWDEBUG opens a window after the options were read, so it is refused when set later too.
   env.PWDEBUG = "1";
   await assert.rejects(type.launch({ headless: true }), /PWDEBUG/);

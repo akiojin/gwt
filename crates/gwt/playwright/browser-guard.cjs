@@ -80,7 +80,7 @@ function headlessOnly(browserType, { argv = process.argv, env = process.env } = 
     if (typeof start !== "function" || start.headlessOnly) continue;
     browserType[method] = async function (...args) {
       refuseWindow(argv, env);
-      const without = args[at]?.ignoreDefaultArgs;
+      const without = args[at]?.ignoreDefaultArgs ?? this._playwright?._defaultLaunchOptions?.ignoreDefaultArgs;
       if (args[at]?.headless === false || this._playwright?._defaultLaunchOptions?.headless === false) {
         throw new Error(`Playwright runs headless only (Issue #9937). ${method} was asked for headless: false.`);
       }
