@@ -340,6 +340,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
       standsIn: running && !launch ? standInOf(telemetry?.by_window?.[window.id]) : null,
       unwatched: running && !launch ? unwatchedOf(sessionId, works) : null,
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
+      review, commits: telemetry?.by_window?.[window.id]?.ahead_of_base ?? null,
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId, check: check.fact }),
       open: openOf(sessionId, works, review ? null : automatic, check.open), progress: [...WAITS_FOR_CHECK.has(agent?.verification?.state) ? [["Checks", check.open]] : [], ...(running && !limited ? progressOf(sessionId, works) : [])],
     } }];

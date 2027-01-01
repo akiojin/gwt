@@ -1428,6 +1428,155 @@ function SignInTerminal({ id, onMount }) {
 }
 });
 
+define("src/components/Site.jsx", (module, require) => {
+var Site_exports = {};
+__export(Site_exports, {
+  PmFigure: () => PmFigure,
+  Site: () => Site,
+  Town: () => Town,
+  Worker: () => Worker
+});
+module.exports = __toCommonJS(Site_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+var import_useInSight = require("src/hosts/useInSight.js");
+var import_TaskMark = require("src/components/TaskMark.jsx");
+const Person = ({ trade, does = "wait", ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told });
+const doingOf = ({ trade, busy }) => busy ? trade === "carrier" ? "walk" : "work" : "wait";
+function Worker({ trade, busy, whole = false }) {
+  const ref = (0, import_useInSight.useInSight)();
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-window", "data-whole": whole || void 0, "aria-hidden": "true", ref, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade, does: doingOf({ trade, busy }) }) });
+}
+function PmFigure({ stance = "still", told }) {
+  const ref = (0, import_useInSight.useInSight)();
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-window", "aria-hidden": "true", ref, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "foreman", does: stance === "still" ? "wait" : "work", "data-told": told ? "waves" : void 0 }, `${stance} ${told ?? ""}`) });
+}
+const CELL = 96, at = (row, stage) => ({ "--row": row, "--stage": stage });
+const HOUSE = { lines: { 2: [62, 44, 33], 3: [66, 53, 42], 4: [53, 31, 18] }, scaffold: { 2: [59, 58], 3: [59, 58], 4: [59, 58] } };
+const PLANS = [
+  HOUSE,
+  HOUSE,
+  HOUSE,
+  // The walls of the shop came with another roof than the finished shop, so its
+  // walls are those of the next stage, under the open roof.
+  { lines: { 2: [74, 60, 48], 3: [74, 66, 60], 4: [44, 36, 28] }, scaffold: { 2: [60, 57], 3: [60, 57], 4: [62, 62] }, walls: { stage: 4, base: 2, line: 51 } },
+  { lines: { 2: [72, 54, 38], 3: [68, 52, 38], 4: [60, 50, 38] }, scaffold: { 2: [60, 57], 4: [61, 54] } },
+  { lines: { 2: [66, 48, 28], 3: [66, 48, 28], 4: [66, 48, 28] }, scaffold: { 2: [56, 52], 4: [56, 52] } },
+  { lines: { 2: [74, 47, 36], 3: [66, 47, 36], 4: [54, 44, 36] }, scaffold: { 2: [60, 59], 4: [63, 60] } },
+  { lines: { 2: [74, 60, 43], 3: [70, 60, 43], 4: [66, 52, 42] }, scaffold: { 2: [58, 61], 4: [60, 55] } }
+];
+function Built({ house: { row, height, lit } }) {
+  const stage = Math.min(5, Math.floor(height)), { lines, walls } = PLANS[row], line = lines[stage + 1]?.[(height - stage) * 4 - 1];
+  const part = (shown, from) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { className: "house", style: { ...at(row, shown), ...from && { clipPath: `inset(${from / CELL * 100}% 0 0 0)` } } });
+  if (walls && stage === 3) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    part(walls.base),
+    part(walls.stage, line ?? walls.line)
+  ] });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    part(stage === 5 && !lit ? 6 : stage),
+    line ? part(walls && stage === 2 ? walls.stage : stage + 1, line) : null
+  ] });
+}
+const TOLD = {
+  commit: { carries: true },
+  met: { mark: "check", dust: true },
+  finish: { dust: true, joy: true },
+  blocked: { mark: "cross", shakes: true },
+  sent_back: { mark: "cross", waves: true },
+  swap: { arrives: true },
+  returned: { arrives: true }
+};
+function Site({ site }) {
+  const { state, trade, crew, house, height, from, turn } = site, now = `${site.key} ${turn}`, ref = (0, import_useInSight.useInSight)(now);
+  const [before] = (0, import_react.useState)(now), event = before === now ? null : site.event, told = TOLD[event] ?? {};
+  const rises = from && height > from.height && ["met", "finish", "commit"].includes(event);
+  const running = ["running", "starting"].includes(state), scaffold = height >= 2 && height < 5 ? PLANS[house.row].scaffold[Math.floor(height)] : null;
+  const deed = (name) => told.joy ? "joy" : name === "foreman" && told.waves ? "waves" : from && !from.crew.includes(name) || told.arrives && name === trade ? "arrives" : void 0;
+  const does = (name) => state === "limited" ? "rest" : state === "error" ? "trouble" : running || name === trade ? "work" : "wait";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "site", "data-state": state, "data-event": event ?? void 0, "data-asks": state === "waiting" || void 0, "data-size": site.size, "aria-label": "How the task stands", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "site__ground", "aria-hidden": "true", ref, children: [
+      site.beside ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site__beside", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house: site.beside }) }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "site__core", "data-scaffold": scaffold ? "" : void 0, "data-low": height < 2 || void 0, "data-done": height === 5 || void 0, style: scaffold ? { "--sx": scaffold[0], "--sy": scaffold[1] } : void 0, children: [
+        running && height > 0 && trade !== "repairer" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", ...told.carries ? { "data-told": "carries" } : { "data-walks": "" } }) : null,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "site__building", "data-told": told.shakes ? "shakes" : void 0, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-told": rises ? "rises" : void 0, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house }) }),
+          rises ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-told": "goes", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house: from.house }) }) : null
+        ] }),
+        crew.filter((name) => name !== "carrier").map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: name, does: does(name), "data-slow": name !== trade || void 0, "data-paces": running && ["architect", "inspector"].includes(name) || void 0, "data-leads": running && name === "foreman" || void 0, "data-told": deed(name) }, name)),
+        state === "waiting" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-bit": "question" }) : null,
+        state === "error" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-bit": "rubble" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-bit": "barrier" })
+        ] }) : null,
+        told.dust ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-told": "dust", "data-side": "left" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-told": "dust", "data-side": "right" })
+        ] }) : null,
+        told.mark ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-told": told.mark }) : null
+      ] }),
+      state === "limited" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "site__night", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-bit": "moon" }) }) : null
+    ] }, now),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "site__words", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: site.says }),
+      site.conditions ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        site.conditions.met,
+        " of ",
+        site.conditions.total,
+        " conditions met"
+      ] }) : null,
+      site.sentBack ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        "Sent back ",
+        site.sentBack === 1 ? "once" : `${site.sentBack} times`
+      ] }) : null
+    ] })
+  ] });
+}
+function Town({ town: { count, members, built, total, today, size, url } }) {
+  const ref = (0, import_useInSight.useInSight)(), heading = (0, import_react.useId)();
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "town", "data-size": size, "aria-labelledby": heading, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { id: heading, children: [
+      count ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        "At work now",
+        count > members.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+          members.length,
+          " of ",
+          count
+        ] }) : null
+      ] }) : "Nobody is at work",
+      total ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "town__total", children: [
+        url ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", { href: url, children: [
+          total.toLocaleString("en"),
+          " built"
+        ] }) : `${total.toLocaleString("en")} built`,
+        today ? `, ${today} today` : ""
+      ] }) : null
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "town__street", ref, children: [
+      members.some(({ state }) => state === "running") ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", "aria-hidden": "true" }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: members.map(({ id, url: to, issue, name, tool, worker, house, state, stateLabel, project }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { "data-state": state, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", { href: to, title: `${issue == null ? "" : `#${issue} `}${name} · ${project}`, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "town__plot", "aria-hidden": "true", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house }),
+          worker ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: worker.trade, does: doingOf(worker) }) : null
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "town__words", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("b", { children: [
+            issue == null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `#${issue}` }),
+            " ",
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "town__title", children: name })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "town__state", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state }),
+            stateLabel,
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: tool })
+          ] })
+        ] })
+      ] }) }, id)) }),
+      built.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "town__built", "aria-label": "Finished last", children: built.map(({ id, title, url: to, house }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: to, title, "aria-label": title, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "town__plot", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house }) }) }) }, id)) }) : null
+    ] })
+  ] });
+}
+});
+
 define("src/components/StateIcon.jsx", (module, require) => {
 var StateIcon_exports = {};
 __export(StateIcon_exports, {
@@ -2795,11 +2944,11 @@ module.exports = __toCommonJS(scroll_exports);
 function scrollToEnd(element) {
   if (element) element.scrollTop = element.scrollHeight;
 }
-function followEnd(element, following) {
+function followEnd(element, following, show = scrollToEnd) {
   const Observer = element?.ownerDocument?.defaultView?.ResizeObserver;
   if (!Observer) return void 0;
   const observer = new Observer(() => {
-    if (following()) scrollToEnd(element);
+    if (following()) show(element);
   });
   observer.observe(element);
   for (const child of element.children) observer.observe(child);
@@ -3184,6 +3333,42 @@ function useHoverDetail() {
 }
 });
 
+define("src/hosts/useInSight.js", (module, require) => {
+var useInSight_exports = {};
+__export(useInSight_exports, {
+  useInSight: () => useInSight
+});
+module.exports = __toCommonJS(useInSight_exports);
+var import_react = require("react");
+var import_useTurningMark = require("src/hosts/useTurningMark.js");
+let observer = null;
+function useInSight(which = "") {
+  const ref = (0, import_react.useRef)(null);
+  (0, import_react.useEffect)(() => {
+    const element = ref.current;
+    if (!element) return void 0;
+    (0, import_useTurningMark.watchWindow)(element.ownerDocument);
+    if (typeof IntersectionObserver !== "function") return void 0;
+    observer ??= new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        target.toggleAttribute("data-out-of-sight", !isIntersecting);
+        if (isIntersecting) (0, import_useTurningMark.onOneBeat)(target);
+        else for (const told of target.querySelectorAll("[data-told]")) {
+          if (told.matches('.site-bit, [data-told="goes"]')) told.dataset.told = "over";
+          else told.removeAttribute("data-told");
+        }
+      }
+    });
+    observer.observe(element);
+    return () => observer.unobserve(element);
+  }, [which]);
+  (0, import_react.useEffect)(() => {
+    if (ref.current) (0, import_useTurningMark.onOneBeat)(ref.current);
+  });
+  return ref;
+}
+});
+
 define("src/hosts/useMenu.js", (module, require) => {
 var useMenu_exports = {};
 __export(useMenu_exports, {
@@ -3446,21 +3631,24 @@ function useSteadyPress(order) {
 define("src/hosts/useTurningMark.js", (module, require) => {
 var useTurningMark_exports = {};
 __export(useTurningMark_exports, {
-  useTurningMark: () => useTurningMark
+  onOneBeat: () => onOneBeat,
+  useTurningMark: () => useTurningMark,
+  watchWindow: () => watchWindow
 });
 module.exports = __toCommonJS(useTurningMark_exports);
 var import_react = require("react");
-const TURN_MS = 3200;
-const inSight = /* @__PURE__ */ new Set();
 let observer = null;
 let watchedDocument = null;
+function onOneBeat(element) {
+  for (const motion of element.getAnimations?.({ subtree: true }) ?? []) {
+    if (motion.playState !== "paused" && motion.effect?.getTiming().iterations === Infinity) motion.startTime = 0;
+  }
+}
 function turn(element, on) {
   if (on) {
-    inSight.add(element);
-    element.style.animationDelay = `${-(Date.now() % TURN_MS)}ms`;
     element.dataset.turning = "true";
+    onOneBeat(element);
   } else {
-    inSight.delete(element);
     delete element.dataset.turning;
   }
 }
@@ -3469,7 +3657,7 @@ function watchWindow(document) {
   watchedDocument = document;
   document.addEventListener("visibilitychange", () => {
     document.documentElement.toggleAttribute("data-page-hidden", document.hidden);
-    if (!document.hidden) for (const element of inSight) turn(element, true);
+    if (!document.hidden) onOneBeat(document.documentElement);
   });
 }
 function useTurningMark(turning) {
@@ -7677,6 +7865,7 @@ var import_react = require("react");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_ComposerFiles = require("src/components/ComposerFiles.jsx");
 var import_DecisionOptions = require("src/components/DecisionOptions.jsx");
+var import_Site = require("src/components/Site.jsx");
 var import_Pictures = require("src/components/Pictures.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
@@ -7763,10 +7952,25 @@ function Time({ iso }) {
   if (!label) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: iso, title: (0, import_time_labels.localTimeLabel)(iso) ?? void 0, children: label });
 }
-function PmFace({ avatar }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__face", "aria-hidden": "true", children: avatar.imageUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { className: "agent-avatar-image", src: avatar.imageUrl, alt: "" }) : avatar.glyph });
+function PmFace({ avatar, stance, told }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__face", "aria-hidden": "true", children: avatar.imageUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { className: "agent-avatar-image", src: avatar.imageUrl, alt: "" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Site.PmFigure, { stance, told }) });
 }
 const Lines = ({ lines, onTask }) => lines.map((line, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.TaskWords, { text: line, onTask, taskLabel: COPY.openTask }) }, index));
+const selectParty = (side) => side.party;
+function useNod(waiting) {
+  const before = (0, import_react.useRef)(waiting), [nod, setNod] = (0, import_react.useState)();
+  (0, import_react.useEffect)(() => {
+    if (waiting < before.current) setNod("nod");
+    before.current = waiting;
+    const over = setTimeout(() => setNod(void 0), 700);
+    return () => clearTimeout(over);
+  }, [waiting]);
+  return nod;
+}
+function Party({ side }) {
+  const party = (0, import_useStoreSelector.useStoreSelector)(side, selectParty);
+  return party ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Site.Town, { town: party }) : null;
+}
 function PmPresent({ present: { items: [first, ...others], next, ask, stale, updatedAt } }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "pm-present", "data-pm-present": "", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("summary", { children: [
@@ -7846,7 +8050,7 @@ const MARKS = { sending: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 5v3.2l2 1.3", arr
 function Mark({ is }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__mark", "data-home-mark": is, title: COPY.marks[is], role: MARKS[is] ? "img" : void 0, "aria-label": MARKS[is] ? COPY.marks[is] : void 0, children: MARKS[is] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: MARKS[is] }) }) : COPY.marks[is] });
 }
-function Message({ side = "pm", avatar, name, about = null, at = null, tools = null, quote = null, words = null, files = null, mark = null, continued = false, highlighted = false, place, children, ...box }) {
+function Message({ side = "pm", avatar, name, about = null, at = null, tools = null, quote = null, words = null, files = null, mark = null, continued = false, highlighted = false, stance, told, place, children, ...box }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     "article",
     {
@@ -7857,7 +8061,7 @@ function Message({ side = "pm", avatar, name, about = null, at = null, tools = n
       ref: place,
       ...box,
       children: [
-        side === "pm" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar }) : null,
+        side === "pm" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar, stance, told }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__said", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-home__meta", children: [
             continued ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -8017,6 +8221,7 @@ function Question({ topic, view, highlighted, place, actions, onReply }) {
     Message,
     {
       ...box,
+      stance: "question",
       avatar: view.pm.avatar,
       name: speaker(view, topic),
       highlighted,
@@ -8062,6 +8267,7 @@ function NothingNew({ topic, view, highlighted, place, actions, onReply }) {
 function Said({ topic, view, continued, highlighted, place, actions, onReply, onJump, onEdit }) {
   const [asking, setAsking] = (0, import_react.useState)(false);
   const { route } = topic, fromPm = topic.kind === "pm-message";
+  const [isNew] = (0, import_react.useState)(() => Math.abs(Date.now() - Date.parse(topic.createdAt)) < 5e3);
   const onTask = fromPm && topic.projectKey ? (number) => actions.openTask(topic.projectKey, number) : void 0;
   const cancel = () => {
     setAsking(false);
@@ -8082,6 +8288,7 @@ function Said({ topic, view, continued, highlighted, place, actions, onReply, on
       continued,
       highlighted,
       place,
+      told: fromPm && isNew ? "instruct" : void 0,
       "data-home-sent": topic.name || topic.status ? topic.id : void 0,
       mark: topic.mark,
       files: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attachments, { attachments: topic.attachments }),
@@ -8161,7 +8368,7 @@ function Ended({ topic, named, busy, highlighted, place, actions }) {
     ) : null
   ] });
 }
-function HomeConversation({ store, actions, drafts }) {
+function HomeConversation({ store, actions, drafts, side = null }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const kept = drafts?.current;
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
@@ -8298,10 +8505,11 @@ function HomeConversation({ store, actions, drafts }) {
   const onDraftKeyDown = (event) => {
     if ((0, import_keys.sendsOnEnter)(event)) submit(event);
   };
+  const nod = useNod(view.waiting);
   const press = (0, import_useSteadyPress.useSteadyPress)(topics.map((topic) => topic.kind === "decision" ? topic.id : "").join(""));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-home", "data-home": true, "aria-label": COPY.conversation, ...drop, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "gwt-home__head", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar: view.pm.avatar }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar: view.pm.avatar, told: nod }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__who", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { className: "gwt-home__name", children: view.pm.name }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-home__sub", children: [
@@ -8336,6 +8544,7 @@ function HomeConversation({ store, actions, drafts }) {
         }
       ) : null
     ] }),
+    side ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Party, { side }) : null,
     view.present ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmPresent, { present: view.present }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__timeline", role: "log", "aria-label": COPY.conversation, ref: logRef, tabIndex: 0, onScroll: scrollTimeline, onClickCapture: press, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Message, { "data-home-greeting": true, avatar: view.pm.avatar, name: view.pm.name, words: view.loaded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.greeting }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Loading, { label: view.greeting }), children: [
@@ -8363,6 +8572,7 @@ function HomeConversation({ store, actions, drafts }) {
           "aria-label": topic.waits ? COPY.replyWaitsFor : COPY.replyWaiting,
           avatar: view.pm.avatar,
           name: view.pm.name,
+          stance: "watch",
           continued: true,
           "data-home-replying": "",
           words: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-home__thinking", children: [
@@ -8529,13 +8739,13 @@ function Waiting({ projects }) {
     ] }, project.key)) })
   ] });
 }
-function HomeScreen({ store, actions }) {
+function HomeScreen({ store, actions, side }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const drafts = (0, import_react.useRef)(null);
   if (view.decisionsOnly) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_NeedsYou.NeedsYou, { view, actions });
-  const chat = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_HomeConversation.HomeConversation, { store, actions, drafts });
+  const chat = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_HomeConversation.HomeConversation, { store, actions, drafts, side });
   if (view.inProject) return chat;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "home-screen", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "home-screen", "data-needs": view.waitingIn.length ? "" : void 0, children: [
     chat,
     view.waitingIn.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Waiting, { projects: view.waitingIn }) : null
   ] });
@@ -19432,6 +19642,7 @@ var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
 var import_TerminalKeys = require("src/components/TerminalKeys.jsx");
 var import_TerminalHost = require("src/hosts/TerminalHost.jsx");
 var import_scroll = require("src/hosts/scroll.js");
+var import_Site = require("src/components/Site.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_SessionFacts = require("src/components/SessionFacts.jsx");
 var import_ComposerFiles = require("src/components/ComposerFiles.jsx");
@@ -20034,8 +20245,21 @@ function Decided({ decided, actions }) {
     ] }) : null
   ] });
 }
-function Conversation({ view, actions, askToStop }) {
+function showEnd(list) {
+  (0, import_scroll.scrollToEnd)(list);
+  const asked = list?.querySelector("[data-question], [data-agent-question]");
+  if (asked && asked.getBoundingClientRect().top < list.getBoundingClientRect().top) (0, import_scroll.scrollToTopOf)(list, asked);
+}
+function Conversation({ view, actions, askToStop, reading, onRead }) {
   const list = (0, import_react.useRef)(null);
+  const shown = (0, import_react.useRef)({ at: 0, moved: false, top: 0 });
+  const show = (node) => {
+    showEnd(node);
+    shown.current = { ...shown.current, at: node?.scrollTop ?? 0, moved: false };
+  };
+  const moves = () => {
+    shown.current.moved = true;
+  };
   const following = (0, import_react.useRef)(true);
   const anchor = (0, import_react.useRef)(null);
   const first = view.items[0]?.key, last = view.items.at(-1)?.key;
@@ -20044,9 +20268,12 @@ function Conversation({ view, actions, askToStop }) {
     if (kept && kept.first !== first) {
       anchor.current = null;
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
-    } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
+    } else if (following.current) show(list.current);
   }, [first, last, view.items.length, view.failure, view.waits?.length, view.place?.title, view.stuck?.reason, view.question, view.asking.map(({ id, error }) => `${id}${error}`).join(), view.answered, view.checks?.left, view.typing.length, view.finishedAt, view.result?.text, view.result?.pr?.number, view.decided?.items.length, view.decided?.note]);
-  (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(list.current, () => following.current), [first, last, view.items.length]);
+  (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(list.current, () => following.current, show), [first, last, view.items.length]);
+  (0, import_react.useLayoutEffect)(() => {
+    if (reading && list.current) (0, import_scroll.restoreScrollAnchor)(list.current, list.current, shown.current.top);
+  }, [reading]);
   const press = (0, import_useSteadyPress.useSteadyPress)([view.question?.id, ...view.asking.map(({ id }) => id)].join());
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
@@ -20061,9 +20288,16 @@ function Conversation({ view, actions, askToStop }) {
       tabIndex: 0,
       ref: list,
       onClickCapture: press,
+      onWheel: moves,
+      onTouchMove: moves,
+      onPointerDown: moves,
+      onKeyDown: moves,
       onScroll: (event) => {
-        const box = event.currentTarget;
-        following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16;
+        const box = event.currentTarget, { at, moved } = shown.current, far = Math.abs(box.scrollTop - at);
+        following.current = box.scrollHeight - box.clientHeight - box.scrollTop <= 16 || far < 2;
+        if (!moved || far <= 48 || reading) return;
+        shown.current.top = box.getBoundingClientRect().top;
+        onRead();
       },
       children: [
         view.hasOlder ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "older", disabled: view.loadingOlder, onClick: older, children: view.loadingOlder ? "Reading earlier messages…" : "Show earlier messages" }) : null,
@@ -20167,6 +20401,7 @@ function Terminal({ view, actions, openTerminal }) {
 function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const [facts, setFacts] = (0, import_react.useState)(false);
+  const scene = `${view?.key} ${view?.tab} ${view?.site?.turn}`, [readIn, setReadIn] = (0, import_react.useState)(null);
   const [stopping, setStopping] = (0, import_react.useState)(null);
   const [afterStop, setAfterStop] = (0, import_react.useState)(void 0);
   const root = (0, import_react.useRef)(null);
@@ -20187,9 +20422,12 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
     if (side?.offsetWidth >= side?.parentElement.offsetWidth) setFacts(false);
     actions.openTab(tab);
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", ref: root, ...drop, "data-task": view.key, "data-tab": view.tab, "aria-label": view.title, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", ref: root, ...drop, "data-task": view.key, "data-tab": view.tab, "data-reading": readIn === scene || void 0, "data-asks": Boolean(view.question || view.asking.length) || void 0, "aria-label": view.title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "task-talk__head", children: [
-      onBack ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "back", onClick: onBack, children: "‹ Tasks" }) : null,
+      onBack ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "text-button", "data-action": "back", onClick: onBack, children: [
+        "‹",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: " Tasks" })
+      ] }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h1", { children: [
         view.number && view.title !== `Issue #${view.number}` ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-talk__number", children: [
           "#",
@@ -20219,6 +20457,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
         }
       ) : null
     ] }),
+    view.site && view.tab === "conversation" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Site.Site, { site: view.site }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Glance, { view, actions }),
     view.followUp ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { session: selected }),
     view.stop && (view.stop.line || view.stop.busy || view.stop.error) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StopState, { stop: view.stop, actions }) : null,
@@ -20245,12 +20484,13 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stalled, { notes: view.notes }),
     selected?.reason && !view.asking.some(({ sessionId }) => sessionId === selected.id) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", "data-reason": "", children: selected.reason }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__body", children: [
-      view.tab === "terminal" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { view, actions, openTerminal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Conversation, { view, actions, askToStop: (id, next) => {
+      view.tab === "terminal" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { view, actions, openTerminal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Conversation, { view, actions, reading: readIn === scene, onRead: () => setReadIn(scene), askToStop: (id, next) => {
         actions.select(id);
         setStopping(id);
         setAfterStop(next);
       } }, view.key),
       facts && selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", { className: "task-talk__facts", "aria-label": "Session details", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Glance, { view, actions }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open, openFact: actions.openFact }),
         view.number && view.tokens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskTokens, { tokens: view.tokens }) : null
       ] }) : null
@@ -20274,6 +20514,7 @@ var import_MovingRows = require("src/components/MovingRows.jsx");
 var import_Pixel = require("src/components/Pixel.jsx");
 var import_RollingNumber = require("src/components/RollingNumber.jsx");
 var import_ThemeKind = require("src/components/ThemeKind.jsx");
+var import_Site = require("src/components/Site.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_usePressHold = require("src/hosts/usePressHold.js");
@@ -20460,8 +20701,8 @@ const Row = (0, import_react.memo)(function Row2({ row, current, actions }) {
         "aria-label": `Select task #${row.number}`
       }
     ) }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", title: row.help, "aria-current": current ? "true" : void 0, onClick: () => actions.open(row.number), children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: row.mark }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", "data-worker": row.worker ? "" : void 0, title: row.help, "aria-current": current ? "true" : void 0, onClick: () => actions.open(row.number), children: [
+      row.worker ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Site.Worker, { ...row.worker }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: row.mark }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__title", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-number", children: `#${row.number}` }),
@@ -20474,7 +20715,10 @@ const Row = (0, import_react.memo)(function Row2({ row, current, actions }) {
           row.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-key": "reason", "data-failed": row.failed || void 0, children: row.reason }) : null
         ] }) : null
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: row.state })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__state", "data-mark": row.mark, children: [
+        row.worker ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: row.mark, still: true }) : null,
+        row.state
+      ] })
     ] })
   ] });
 });
@@ -20695,6 +20939,7 @@ function List({ view: now, selected, actions }) {
   };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(RunBar, { run: view.run, autonomy: view.autonomy, actions }),
+    view.town ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Site.Town, { town: view.town }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-bar", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SearchBox, { query: view.query, onQuery: actions.search, inputRef }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-filters", role: "group", "aria-label": COPY.filters, ref: filters, children: view.filters.map((filter) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(

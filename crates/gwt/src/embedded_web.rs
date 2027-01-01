@@ -16,6 +16,7 @@
 //! `include_str!` / `include_bytes!` time instead of 404ing in production.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     hash::{Hash, Hasher},
     sync::{Arc, Mutex, OnceLock},
@@ -30,6 +31,7 @@ const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 const JS_CONTENT_TYPE: &str = "text/javascript; charset=utf-8";
 const CSS_CONTENT_TYPE: &str = "text/css; charset=utf-8";
 const FONT_CONTENT_TYPE: &str = "font/woff2";
+const PNG_CONTENT_TYPE: &str = "image/png";
 const ICON_CONTENT_TYPE: &str = "image/x-icon";
 
 /// First-party sources change on every build; never serve them stale. The
@@ -249,6 +251,7 @@ root_js_modules! {
     "pm-reply.js" => "withReplies",
     "tasks-view.js" => "tasksView",
     "recent.js" => "isPast",
+    "site-work.js" => "siteOf",
     "finished-work.js" => "createFinishedWork",
     // The notices of every project; hub-app.js imports it at top level.
     "all-notices.js" => "createAllNotices",
@@ -356,6 +359,17 @@ pub struct StaticAsset {
     pub body: AssetBody,
 }
 
+macro_rules! site_picture {
+    ($name:literal) => {
+        StaticAsset {
+            route: concat!("/site/", $name, ".png"),
+            content_type: PNG_CONTENT_TYPE,
+            cache_control: Some(MUTABLE_CACHE_CONTROL),
+            body: AssetBody::Bytes(include_bytes!(concat!("../web/site/", $name, ".png"))),
+        }
+    };
+}
+
 /// Non-root-module asset manifest: entrypoints, vendor JS/CSS, stylesheets,
 /// and fonts. One entry per served route.
 pub const STATIC_ASSETS: &[StaticAsset] = &[
@@ -443,6 +457,18 @@ pub const STATIC_ASSETS: &[StaticAsset] = &[
         cache_control: Some(MUTABLE_CACHE_CONTROL),
         body: AssetBody::Text(include_str!("../web/styles/task-conversation.css")),
     },
+    StaticAsset {
+        route: "/styles/site.css",
+        content_type: CSS_CONTENT_TYPE,
+        cache_control: Some(MUTABLE_CACHE_CONTROL),
+        body: AssetBody::Text(include_str!("../web/styles/site.css")),
+    },
+    StaticAsset {
+        route: "/styles/site-motions.css",
+        content_type: CSS_CONTENT_TYPE,
+        cache_control: Some(MUTABLE_CACHE_CONTROL),
+        body: AssetBody::Text(include_str!("../web/styles/site-motions.css")),
+    },
     // Issue #2694 Phase D — extracted from the formerly-inline index.html
     // <style> block (~91KB) so initial HTML parse stays fast.
     StaticAsset {
@@ -451,6 +477,12 @@ pub const STATIC_ASSETS: &[StaticAsset] = &[
         cache_control: Some(MUTABLE_CACHE_CONTROL),
         body: AssetBody::Text(include_str!("../web/styles/app.css")),
     },
+    // The pictures of the building site (task-site).
+    site_picture!("backdrop"),
+    site_picture!("backdrop-day"),
+    site_picture!("bits"),
+    site_picture!("buildings"),
+    site_picture!("people"),
     // SPEC-2356 Operator Design System — fonts (binary, immutable).
     StaticAsset {
         route: "/assets/fonts/MonaSans.woff2",
@@ -621,8 +653,27 @@ pub fn project_not_found_response() -> Response {
         .into_response()
 }
 
+/// A style sheet with the pictures of the building site inside it: the frame on
+/// a phone has no network, and takes a picture only from the page itself.
+fn with_pictures(style: &str) -> String {
+    use base64::Engine as _;
+
+    let mut style = style.to_string();
+    for asset in STATIC_ASSETS {
+        let AssetBody::Bytes(bytes) = asset.body else {
+            continue;
+        };
+        if asset.content_type == PNG_CONTENT_TYPE && style.contains(asset.route) {
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            style = style.replace(asset.route, &format!("data:image/png;base64,{data}"));
+        }
+    }
+    style
+}
+
 /// The text files of both tables as one download for a paired phone, packed
-/// once per process. Fonts and pictures stay here: a phone has its own fonts.
+/// once per process, the pictures inside the style sheets that show them. Fonts
+/// stay here: a phone has its own.
 pub fn screen_files() -> std::io::Result<Arc<gwt::mobile_screen::ScreenFiles>> {
     static FILES: OnceLock<Arc<gwt::mobile_screen::ScreenFiles>> = OnceLock::new();
     if let Some(files) = FILES.get() {
@@ -630,12 +681,18 @@ pub fn screen_files() -> std::io::Result<Arc<gwt::mobile_screen::ScreenFiles>> {
     }
     let modules = ROOT_JS_MODULE_ASSETS
         .iter()
-        .map(|asset| (asset.path, asset.source));
+        .map(|asset| (asset.path, Cow::Borrowed(asset.source)));
     let texts = STATIC_ASSETS.iter().filter_map(|asset| match asset.body {
-        AssetBody::Text(text) => Some((asset.route, text)),
+        AssetBody::Text(text) if asset.content_type == CSS_CONTENT_TYPE => {
+            Some((asset.route, Cow::Owned(with_pictures(text))))
+        }
+        AssetBody::Text(text) => Some((asset.route, Cow::Borrowed(text))),
         AssetBody::Bytes(_) => None,
     });
-    let files = Arc::new(gwt::mobile_screen::ScreenFiles::new(modules.chain(texts))?);
+    let files: Vec<_> = modules.chain(texts).collect();
+    let files = Arc::new(gwt::mobile_screen::ScreenFiles::new(
+        files.iter().map(|(path, text)| (*path, text.as_ref())),
+    )?);
     Ok(FILES.get_or_init(|| files).clone())
 }
 

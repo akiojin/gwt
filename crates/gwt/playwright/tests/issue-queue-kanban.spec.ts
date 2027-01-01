@@ -1339,7 +1339,9 @@ test("T-7b.2b.2: Issue catalog bursts render once without delaying local selecti
       }));
       const before = observer.takeRecords().length;
       for (const run of [...frames.values()]) run(performance.now());
-      return { before, after: observer.takeRecords().length, text: state.textContent };
+      // The words alone: the mark beside them comes and goes in the same drawing.
+      const after = observer.takeRecords().filter(record => record.type === "characterData").length;
+      return { before, after, text: state.textContent };
     } finally {
       observer.disconnect();
       window.requestAnimationFrame = originalRaf;

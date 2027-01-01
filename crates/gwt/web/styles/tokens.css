@@ -184,6 +184,13 @@
   --px-tape-dark: #26071b;
   --px-mine: #153430;
   --px-mine-line: #187570;
+  /* The sky behind the building site, and behind a face (task-site NF-006). */
+  --px-portrait: #2b3764;
+  --px-sky-night: #141a2e;
+  --px-dusk: rgb(14 8 28 / .58);
+  --px-night-text: #fcf1d8;
+  --px-night-muted: #cbb899;
+  --px-backdrop: url("/site/backdrop.png");
   --px-tape-row: repeating-linear-gradient(90deg, var(--px-tape) 0 8px, var(--px-tape-dark) 8px 16px);
 }
 
@@ -317,6 +324,13 @@
   --px-tape-dark: #26071b;
   --px-mine: #d6ebe4;
   --px-mine-line: #5a9a90;
+  /* The sky behind the building site, and behind a face (task-site NF-006). */
+  --px-portrait: #b9d3c8;
+  --px-sky-night: #141a2e;
+  --px-dusk: rgb(14 8 28 / .58);
+  --px-night-text: #fcf1d8;
+  --px-night-muted: #cbb899;
+  --px-backdrop: url("/site/backdrop-day.png");
   --px-tape-row: repeating-linear-gradient(90deg, var(--px-tape) 0 8px, var(--px-tape-dark) 8px 16px);
 }
 

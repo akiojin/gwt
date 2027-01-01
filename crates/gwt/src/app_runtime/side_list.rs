@@ -630,6 +630,7 @@ impl AppRuntime {
                     if speaks {
                         task.state = state;
                         task.window_id = Some(id);
+                        task.agent_id = window.agent_id.clone();
                     }
                     task.started_at_ms = task.started_at_ms.max(started);
                     continue;
@@ -660,6 +661,7 @@ impl AppRuntime {
                     recent,
                     started_at_ms: started,
                     window_id: Some(id),
+                    agent_id: window.agent_id.clone(),
                 });
             }
             let ended_lately = |item: &gwt::SchedulerInboxItem| {
@@ -703,6 +705,7 @@ impl AppRuntime {
                     recent: false,
                     started_at_ms: None,
                     window_id: None,
+                    agent_id: None,
                 });
             }
             for (task, own) in list.tasks[first..].iter_mut().zip(&facts) {
@@ -731,6 +734,7 @@ impl AppRuntime {
                     recent: true,
                     started_at_ms: None,
                     window_id: None,
+                    agent_id: None,
                 });
             }
             let next = self.next_in_line(tab, inbox, &list.tasks[first..]);

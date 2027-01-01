@@ -2717,6 +2717,9 @@ pub struct SideTaskView {
     pub started_at_ms: Option<u64>,
     /// The agent window that opens it, while there is one.
     pub window_id: Option<String>,
+    /// The tool of that window, for its figure on Home.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 /// One line of what gwt's own commands printed, or where one starts and ends.
