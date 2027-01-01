@@ -24,9 +24,14 @@ fn begins() -> &'static Regex {
     re(
         &RE,
         concat!(
-            r"(?:^|[^A-Za-z0-9_./~\\-])(?P<path>(?:file://)?(?:",
+            // A reply inside a reply writes the end of a line as `\n`.
+            r"(?:^|[^A-Za-z0-9_./~\\-]|\\[nrt])(?P<path>(?:file://)?(?:",
             r"[A-Za-z]:[\\/]+Users[\\/]+",
-            r"|\\\\[\p{L}\p{N}_.$-]+\\",
+            // The name of another computer, also as a reply inside a reply
+            // writes it: every `\` twice.
+            r"|\\{2,4}[\p{L}\p{N}_.$-]+\\{1,2}",
+            // A Windows disk as WSL and Git Bash name it.
+            r"|/(?:mnt/)?[A-Za-z]/Users/",
             r"|/(?:Users|home|Volumes|private|root|var/folders)/",
             r"|~[\p{L}\p{N}_.-]*[\\/]))",
         ),
@@ -159,8 +164,8 @@ fn hidden(text: &str, before: Option<char>) -> (usize, Vec<&str>) {
 
     let text = &text[..surely_over(text)];
     let mut kept = Vec::new();
-    let mut from = 0;
-    let mut word = text.split_whitespace().next().unwrap_or_default();
+    // A space can stand right after where the folders begin.
+    let (mut from, mut word) = words(text).next().unwrap_or_default();
     loop {
         let end = from + word.len();
         // `)` without its `(` closes what stands before the folder.
@@ -199,7 +204,8 @@ fn hidden(text: &str, before: Option<char>) -> (usize, Vec<&str>) {
             .find_iter(&word[name..])
             .find(|found| !found.as_str().is_ascii());
         if let Some(found) = in_name {
-            return (from + name + found.start(), kept);
+            let end = from + name + found.start();
+            return (text[..end].trim_end().len(), kept);
         }
         let over = [
             reasons().find(rest).map(|found| found.start()),
@@ -401,6 +407,44 @@ mod tests {
                 "500 open '* timed out",
             ),
             (r"500 open C:\Users\Foo Ba", "500 open *"),
+        ]);
+    }
+
+    /// Nothing but a space stands behind where the folders of people begin.
+    /// The word after it can still be a name.
+    #[test]
+    fn a_space_right_after_the_start_of_a_folder_is_no_reason_to_fall() {
+        check(&[
+            ("/Users/ 山田", "*"),
+            (r"C:\Users\ 山田", "*"),
+            ("~/ を開けません", "* を開けません"),
+            ("/home/ が見つかりません", "* が見つかりません"),
+            ("/home/\u{3000}>", "*"),
+            ("write to ~/ · check", "write to *"),
+            ("(/Users/ foo)", "(*)"),
+            ("/Users/ a/x.json", "*"),
+            ("/Users/ ", "* "),
+            ("/Users/", "*"),
+        ]);
+    }
+
+    /// A reply inside a reply writes the end of a line as two signs, and a
+    /// Windows folder is told in more than one way.
+    #[test]
+    fn a_folder_is_found_after_a_written_line_end_and_on_windows_in_every_form() {
+        check(&[
+            (
+                r"failed\n/Users/someone/.codex/auth.json",
+                r"failed\n*",
+            ),
+            (r"failed\r\n\t/home/someone/x.json: denied", r"failed\r\n\t*: denied"),
+            ("/mnt/c/Users/Foo Bar/x.json: denied", "*: denied"),
+            ("/c/Users/someone/x.json: denied", "*: denied"),
+            (
+                r#"{"path":"\\\\fileserver\\home\\Foo Bar\\x"}"#,
+                r#"{"path":"*"}"#,
+            ),
+            (r"\\fileserver\home\Foo Bar\x.json: denied", "*: denied"),
         ]);
     }
 
