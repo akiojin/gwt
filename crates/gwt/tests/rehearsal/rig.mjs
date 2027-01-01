@@ -274,9 +274,10 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     // gwt disappears, as when the machine kills it. The agents' fate is gwt's.
     async kill() { await ends(); keepRecords("killed"); },
     // The machine goes down: nothing of gwt or of the tools lives on.
-    async powerCut() { await ends(); const servers = owned.map(row => row.child.pid); for (const { pid } of mine()) if (!servers.includes(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ }
-      // After a real one nothing of before is left.
-      await rig.until("every process is gone", () => mine().every(({ pid }) => servers.includes(pid)), 10_000);
+    async powerCut() { await ends(); const servers = owned.map(row => row.child.pid);
+      // After a real one nothing of before is left, nor what one of them was
+      // just starting.
+      await rig.until("every process is gone", () => { const left = mine().filter(({ pid }) => !servers.includes(pid)); for (const { pid } of left) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ } return !left.length; }, 10_000);
       keepRecords("power-cut"); },
     keepRecords,
     async close() {

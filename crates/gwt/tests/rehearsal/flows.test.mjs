@@ -584,13 +584,26 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
   // has on record. The answer comes after the change, to the one that did not ask.
   test("two tools: Claude Code is at its limit, and Codex takes the work over", () => walk({ pace: 12, codex: () => 'model = "gpt-6-astra"\n', codexWorks: true }, async (rig, step) => {
     const codex = own => rig.lines("codex-starts.jsonl").filter(row => own(row.cwd)), claude = own => rig.lines("claude-starts.jsonl").filter(row => own(row.cwd)).length;
-    // The tool of new work is drawn. Codex is off while the task starts.
-    const uses = on => rig.sendPage({ kind: "set_account_used", account_id: "codex", on });
-    uses(false);
+    // The tool of new work is drawn. Codex is off while the task starts. gwt
+    // refuses to switch off what it has not registered yet.
+    const said = (kind, from = 0) => rig.messages.slice(from).findLast(row => row.kind === kind);
+    const uses = async on => {
+      const from = rig.messages.length;
+      rig.sendPage({ kind: "set_account_used", account_id: "codex", on });
+      await rig.until(`Codex is ${on ? "on" : "off"}`, () => {
+        assert.equal(said("execution_environment_error", from)?.message, undefined);
+        const view = said("execution_environments", from)?.view;
+        return view?.accounts.some(row => row.id === "codex") && view.accounts_off.includes("codex") === !on;
+      });
+    };
+    await step("the person switches Codex off", async () => {
+      await rig.until("Codex is registered", () => { rig.sendPage({ kind: "get_execution_environments" }); return said("execution_environments")?.view.accounts.some(row => row.id === "codex"); }, 60_000, 1000);
+      await uses(false);
+    });
     await step("the PM makes a theme and one task", () => rig.asks());
     const question = await step("the agent starts and asks", () => rig.question());
     assert.deepEqual([claude(isAgent), codex(isAgent).length], [1, 0]);
-    uses(true);
+    await uses(true);
     await step("at the limit the work goes to Codex", async () => {
       rig.weather({ limits: { [FIRST]: limitFor(LONG) } });
       rig.answer(question);
