@@ -86,6 +86,17 @@ pub(crate) fn valid_worker_count(count: usize) -> bool {
 }
 
 impl MachineSettingsChange {
+    /// Whether this is about how much runs at once and nothing else. A phone
+    /// may change that (mobile-remote-access FR-059).
+    pub fn only_tasks_at_once(&self) -> bool {
+        let asked = Self {
+            worker_count: self.worker_count,
+            lower_when_busy: self.lower_when_busy,
+            ..Self::default()
+        };
+        asked != Self::default() && *self == asked
+    }
+
     /// Whether every number is one that can be saved.
     pub fn check_numbers(&self) -> Result<(), MachineSettingsError> {
         if self
@@ -406,6 +417,7 @@ fn snapshot(
     let workers = crate::machine_agent_settings::load().ok().flatten();
     let store = crate::execution_environments::load().unwrap_or_default();
     BackendEvent::MachineSettings {
+        only_tasks_at_once: false,
         worker_count: workers.as_ref().and_then(|policy| policy.worker_count),
         lower_when_busy: workers.is_none_or(|policy| policy.lowers_when_busy()),
         speed: store.speed.unwrap_or(TraitSpeed::Normal),

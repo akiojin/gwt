@@ -104,7 +104,7 @@ impl AppRuntime {
         project_root: &Path,
         cache: &launch::LaunchWizardMemoryCache,
         panes: Vec<gwt::update_drain::PaneObservation>,
-        worktrees: Vec<PathBuf>,
+        worktrees: Vec<gwt::update_drain::WorktreeObservation>,
         read_status: impl FnOnce(
             &Path,
         )

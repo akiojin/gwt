@@ -712,7 +712,7 @@ fn required_linux_live_job_runs_t94418_in_both_themes() {
         "issue-queue-launch-live.spec.ts",
         "--grep 'T94418 operator hold survives ordinary exit until explicit requeue$'",
         "--project=chromium-dark --project=chromium-light",
-        "--workers=1 --retries=0 --headed --trace=on",
+        "--workers=1 --retries=0 --trace=on",
         "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0",
     ] {
         assert!(
@@ -720,6 +720,8 @@ fn required_linux_live_job_runs_t94418_in_both_themes() {
             "missing T94418 requirement {argument}"
         );
     }
+    // Issue #9937: the display is for gwt's own GTK loop; the browser is headless.
+    assert!(!run.contains("--headed"));
     // Issue #7662: a Linux-only failure must leave its trace and backend logs.
     let retain = position("Retain Issues operator hold evidence")
         .expect("T94418 failures must retain trace and backend log evidence");
@@ -777,7 +779,7 @@ fn required_linux_live_job_gates_in_budget_perf_routes_in_both_themes() {
         "--project=chromium-dark --project=chromium-light",
         "--workers=1",
         "--retries=0",
-        "--headed",
+        "--trace=on",
         "chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0",
     ] {
         assert!(
@@ -785,6 +787,7 @@ fn required_linux_live_job_gates_in_budget_perf_routes_in_both_themes() {
             "missing route budget gate requirement {argument}"
         );
     }
+    assert!(!run.contains("--headed"));
     let paths = steps[retain]["with"]["path"].as_str().unwrap();
     assert!(paths.contains("linux-route-budget-headed.json"));
     let spec = read("crates/gwt/playwright/tests/route-inventory-live.spec.ts");
@@ -808,14 +811,19 @@ fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
     let steps = workflow["jobs"][LIVE_JOB]["steps"].as_sequence().unwrap();
     let position = |name: &str| steps.iter().position(|step| step["name"] == name);
     let walk = position("Walk a task from the request to the report").unwrap();
-    assert!(position("Build checkout binaries for the live Issues regression").unwrap() < walk);
+    for build in [
+        "Build checkout binaries for the live Issues regression",
+        "Build the phone that a walk connects to gwt",
+    ] {
+        assert!(position(build).unwrap() < walk, "{build}");
+    }
     let step = &steps[walk];
     assert!(step["if"].is_null() && step["continue-on-error"].is_null());
     assert_eq!(step["timeout-minutes"].as_u64(), Some(12));
     let file = "crates/gwt/tests/rehearsal/flows.test.mjs";
     assert_eq!(step["run"], format!("node --test {file}"));
     let flows = read(file);
-    assert_eq!(flows.matches("  test(\"").count(), 12);
+    assert_eq!(flows.matches("  test(\"").count(), 17);
     assert!(!flows.contains(".skip") && !flows.contains(".only"));
 }
 

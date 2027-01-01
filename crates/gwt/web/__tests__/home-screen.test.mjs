@@ -512,7 +512,7 @@ test("AC-025: a channel tells the overall PM's hand-over from what was written t
 test("AC-025: the names of sent files stay after a reload", async () => {
   const token = "0123456789abcdef0123456789abcdef";
   const files = `Files: ["/w/.gwt/drop-files/${token}-plan.pdf", "C:\\\\w\\\\.gwt\\\\drop-files\\\\${token}-a \\"b\\".png"]`;
-  const names = node => [...node.querySelectorAll(".gwt-home__attachments li")].map(item => item.textContent);
+  const names = node => [...node.querySelectorAll("[data-picture], .gwt-home__attachments li")].map(item => item.dataset.picture ?? item.textContent).sort().reverse();
   const channel = fixture();
   await channel.load([projectView(ALPHA, "Alpha", [], [
     { id: "m1", role: "user", text: `Follow these\n\n${files}`, timestamp: at(4) },
@@ -581,8 +581,9 @@ test("AC-039: at its usage limit a PM says when it answers, and what was sent is
   await home.type("Look at the footer");
   assert.equal(home.$("[data-home-send]").disabled, false);
   await home.submit();
-  home.socket.deliver({ kind: "pane_send_result", ok: true, message_id: "h-1", request_id: home.sent("home_pm_send")[0].request_id });
-  home.read({ projects: [limited([{ id: "h-1", at: at(0), text: "Look at the footer" }])] });
+  const { request_id: request, name } = home.sent("home_pm_send")[0];
+  home.socket.deliver({ kind: "pane_send_result", ok: true, message_id: "h-1", request_id: request });
+  home.read({ projects: [{ ...limited([{ id: "h-1", at: at(0), text: "Look at the footer" }]), names: { "h-1": name } }] });
   await settle();
   const said = home.messages().filter(message => message.textContent.includes("Look at the footer"));
   assert.equal(said.length, 1, "shown once");

@@ -526,7 +526,7 @@ fn unchanged_gates(
     {
         let record = crate::cli::verification_record::load(&target)?.ok_or_else(|| {
             refused(
-                "UI changes require existing exact-head measured headed dark/light E2E evidence",
+                "UI changes require existing exact-head measured dark/light browser E2E evidence",
             )
         })?;
         let session_id = target_session
@@ -538,7 +538,7 @@ fn unchanged_gates(
                 != crate::cli::verification_record::EvidenceStatus::Fresh
         {
             return Err(refused(
-                "UI changes require fresh exact-head measured headed dark/light E2E evidence",
+                "UI changes require fresh exact-head measured dark/light browser E2E evidence",
             ));
         }
         if !request.body.lines().any(|line| {

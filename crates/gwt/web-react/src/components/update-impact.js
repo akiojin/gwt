@@ -19,6 +19,12 @@ export function runningNow(impact) {
     .filter(([count]) => count).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
 }
 
+// How much of it belongs to other projects, for a phone that shows one.
+export function elsewhereNow(impact) {
+  const count = impact?.blocking.filter(item => item.elsewhere && item.kind === "active_pane").length ?? 0;
+  return count ? `${count} of the agents ${count === 1 ? "works" : "work"} in other projects.` : "";
+}
+
 // Agents in a seat host go on while gwt restarts, so they stop nothing.
 export function interruption(impact) {
   const agents = countOf(impact, "active_pane");

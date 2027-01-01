@@ -5,4 +5,4 @@
 {"type":"response_item","payload":{"type":"custom_tool_call","status":"completed","id":"codex-tool_call","name":"fixture_tool","input":"{}","call_id":"fixture-call"}}
 {"type":"response_item","payload":{"type":"custom_tool_call_output","id":"codex-tool_output","output":"\u001b[32m⏺ Bash(fixture)\n⎿ internal tool output\u001b[0m"}}
 {"type":"response_item","payload":{"type":"reasoning","id":"codex-reasoning","summary":[{"type":"summary_text","text":"Private reasoning"}]}}
-{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","status":"completed","id":"codex-answer","content":[{"type":"output_text","text":"Assistant reply"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","status":"completed","id":"codex-answer","content":[{"type":"output_text","text":"Assistant reply"}]}}

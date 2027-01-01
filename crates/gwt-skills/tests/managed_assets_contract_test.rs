@@ -1136,7 +1136,7 @@ fn user_verification_handoff_is_identifiable_and_actionable() {
             skill_path.display()
         );
 
-        // Issue #4001 AC-2: the agent's own headed browser-check is its own
+        // Issue #4001 AC-2: the agent's own measured browser-check is its own
         // evidence line and is never read as the user's result.
         assert_eq!(
             line_starting_with(&skill, "Agent Visual Check:"),

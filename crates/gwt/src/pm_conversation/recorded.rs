@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use gwt_agent::{AgentId, Session};
 use gwt_core::timestamp::UtcTimestamp;
-use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde::{Deserialize, Serialize};
 
 use super::{PmConversationMessage, PmConversationRole};
@@ -139,9 +138,6 @@ pub(super) fn message(
         .map_err(|_| "The conversation store contains an unsupported record.")?;
     if turn.conversation != id {
         return Err("Conversation identity does not match this PM session.");
-    }
-    if turn.role == PmConversationRole::Assistant && turn.text.trim() == REPORTS_ONLY_RESPONSE {
-        return Ok(None);
     }
     Ok(Some(PmConversationMessage {
         id: turn.id,

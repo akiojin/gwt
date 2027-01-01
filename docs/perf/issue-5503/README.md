@@ -36,7 +36,7 @@ coldは毎回transcript cacheを再構成した値で、ledgerはwarmのまま�
 
 - 再現コマンド: `cargo test -p gwt --bin gwt usage_poller::performance_tests:: -- --ignored --nocapture --test-threads=1`。
 - 関連回帰: `cargo test -p gwt-core --lib usage:: -- --test-threads=1`、`cargo test -p gwt --bin gwt usage_poller:: -- --test-threads=1`。
-- UI維持確認: `pwsh -NoProfile -File scripts/verify-issue-5503.ps1 --headed`。このcheckoutのgwt/gwtdとfresh HOMEで既存provider-usageをdark/lightで実行し、console/page errorも検査する。正式結果は同じ配送HEADのverify.run記録とPR本文に記載する。
+- UI維持確認: `pwsh -NoProfile -File scripts/verify-issue-5503.ps1`。このcheckoutのgwt/gwtdとfresh HOMEで既存provider-usageをdark/lightで実行し、console/page errorも検査する。正式結果は同じ配送HEADのverify.run記録とPR本文に記載する。
 - provider JSONLの追記形式を前提とする。同じinode/file identityのまま長くなる上書きは追記と区別しない。切詰め、同サイズ書換（mtime変化）、ファイル置換、欠落は集計を無効化する。部分JSON/UTF-8と改行なしの完全JSONは重複計上しない。
 - event cacheは解析済みtokenイベントのみ保持する。entryは現在のaccount/active sessionと直近のconsumption scanに絞り、transcript本文全体は保持しない。
 - この生成fixtureの比較は実fleet全体のCPU/RSS保証ではない。配布後の8窓・60分計測はIssue #5385のまま残す。workspace coverageはローカル未測定、正式gateは同じPR headの必須CI 90%/80%へ委ねる。

@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-# Issue #6934 AC-5. Build the checkout first; verify.run can forward --headed/reporter arguments.
+# Issue #6934 AC-5. Build the checkout first; verify.run can forward --trace=on and reporter arguments.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateRange(1,3600)][int]$DurationSeconds = 1800,

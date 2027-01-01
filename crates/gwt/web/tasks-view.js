@@ -3,6 +3,7 @@
 // themes. Nothing here reads or draws anything.
 
 import { AGENT_STATES } from "./task-sessions.js";
+import { dateAndClock } from "./time-format.js";
 
 // `rank` puts what needs a person first. A queued task adds its position.
 export const TASK_GROUPS = Object.freeze({
@@ -49,7 +50,7 @@ function taskRow(task, { theme = "", selectable = false, checked = false }) {
     number: task.number, title: task.title, group: task.group, mark: task.idle ? "idle" : group.mark, help: task.halted ? STOPPED.help : group.help,
     state: task.idle ? "Idle" : task.halted ? STOPPED.label : task.group === "queued" && task.position ? `Queued · ${task.position}` : group.label,
     who: task.who, notes: theme ? [{ key: "theme", text: theme }, ...task.notes] : task.notes, reason: task.reason, failed: task.group === "error",
-    pills: task.pills, selectable, checked,
+    pills: task.pills, selectable, checked, worker: task.worker ?? null,
   };
 }
 
@@ -180,23 +181,36 @@ export function runNote({ state, agents = 0, queued = 0, held = "", tasksOn = fa
 
 const ONE_OFF_MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", idle: "idle", ready: "idle" };
 
+// The branch that only a Project Manager works on (pm_registry.rs).
+export const PM_BRANCH = "pm/resident";
+// A conversation with a Project Manager is no task, neither the one of now nor
+// an earlier one, which no record names any more.
+const isPmWindow = data => Boolean(data.is_pm) || [data.title, data.dynamic_title_detail].includes(PM_BRANCH);
+
 // Work that belongs to no issue: agents started by hand, and terminals. They
 // have no other place, so they stand under the whole list (FR-067).
-export const isLooseAgent = (data, issueOf) => ["agent", "claude", "codex"].includes(data.preset) && !data.is_pm && !issueOf(data);
-export function looseWork({ windows, filter = "open", query = "", issueOf, toolOf, isPastAgent = () => false, all = false }) {
-  if (query.trim() || !["open", "active"].includes(filter)) return { agents: [], past: 0, pastShown: all, terminals: [] };
+export const isLooseAgent = (data, issueOf) => ["agent", "claude", "codex"].includes(data.preset) && !isPmWindow(data) && !issueOf(data);
+// `startedOf` says when the conversation of a window began, if that is known.
+export function looseWork({ windows, filter = "open", query = "", issueOf, toolOf, startedOf = () => null, isPastAgent = () => false, all = false }) {
+  const words = query.trim().toLowerCase(), none = { agents: [], stopped: null, terminals: [] };
+  if (!["open", "active"].includes(filter)) return none;
   const titleOf = data => data.purpose_title || data.title || "";
-  const agents = windows.filter(data => isLooseAgent(data, issueOf)).map(data => {
-    const tool = toolOf(data) || "Agent";
-    return { id: data.id, mark: ONE_OFF_MARKS[data.status] ?? "stopped", state: AGENT_STATES[data.status] ?? "Unknown", title: titleOf(data) || tool, meta: [tool, data.branch].filter(Boolean) };
+  const named = windows.filter(data => isLooseAgent(data, issueOf)).map(data => ({ data, tool: toolOf(data) || "Agent" })).map(row => ({ ...row, title: titleOf(row.data) || row.tool }));
+  const agents = named.map(({ data, tool, title }) => {
+    // Rows with the same name are told apart by when each began.
+    const began = title === tool || named.some(other => other.data !== data && other.title === title) ? dateAndClock(startedOf(data)) : "";
+    return { id: data.id, mark: ONE_OFF_MARKS[data.status] ?? "stopped", state: AGENT_STATES[data.status] ?? "Unknown", title,
+      meta: [title === tool && (began || data.branch) ? "" : tool, data.branch, began && `Started ${began}`].filter(Boolean) };
   });
-  // What ended days ago waits until a person asks for it.
-  const past = new Set(agents.filter(({ id, mark }) => ["idle", "stopped", "error"].includes(mark) && isPastAgent(id)));
+  if (words) return { ...none, agents: agents.filter(({ title, meta }) => [title, ...meta].some(text => text.toLowerCase().includes(words))) };
+  // What stopped, or ended days ago, waits behind one line until a person asks for it.
+  const rests = ({ id, mark }) => mark === "stopped" || (["idle", "error"].includes(mark) && isPastAgent(id));
+  const stopped = agents.filter(rests), others = agents.filter(agent => !rests(agent));
+  if (filter === "active") return { ...none, agents: others.filter(agent => agent.mark !== "idle") };
   return {
-    agents: filter === "active" ? agents.filter(agent => !past.has(agent) && !["idle", "stopped"].includes(agent.mark)) : all ? agents : agents.filter(agent => !past.has(agent)),
-    past: filter === "active" ? 0 : past.size, pastShown: all,
-    terminals: filter === "active" ? [] : windows.filter(data => data.preset === "shell")
-      .map(data => ({ id: data.id, title: titleOf(data) || "Terminal", meta: data.branch || "" })),
+    agents: others,
+    stopped: stopped.length ? { label: `${stopped.every(({ mark }) => mark === "stopped") ? "Stopped" : "Not running"}, ${stopped.length}`, open: all, agents: all ? stopped : [] } : null,
+    terminals: windows.filter(data => data.preset === "shell").map(data => ({ id: data.id, title: titleOf(data) || "Terminal", meta: data.branch || "" })),
   };
 }
 
@@ -208,7 +222,7 @@ const RESUMABLE = new Set(["interrupted_repeatedly", "too_old"]);
 export function notResumedView({ left = [], windows, tasks, issueOf, isPastAgent = () => false, busy = () => false, shown = WAITING_SHOWN }) {
   const byNumber = new Map(tasks.map(task => [task.number, task])), rows = new Map();
   for (const { session_id: session, reason, message } of left) {
-    const data = windows.find(item => item.session_id === session && !item.is_pm), number = data && issueOf(data), task = byNumber.get(number);
+    const data = windows.find(item => item.session_id === session && !isPmWindow(item)), number = data && issueOf(data), task = byNumber.get(number);
     if (!data || (number ? !task || GOES_ON.has(task.group) : false)) continue;
     // What stopped days ago is no news. The task stays in the list, and says why.
     if (task ? task.past : isPastAgent(data.id)) continue;

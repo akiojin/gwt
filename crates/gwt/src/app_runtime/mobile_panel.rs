@@ -89,6 +89,21 @@ impl AppRuntime {
         self.mobile_host.panel(action, &context)
     }
 
+    /// Phone connections that were on when gwt ended come back by themselves
+    /// (mobile-remote-access FR-063). True when this has to be called again.
+    pub(crate) fn resume_phone_connection(
+        &mut self,
+        launcher: &MobileSessionLauncher,
+        is_start: bool,
+    ) -> bool {
+        let Some(home) = gwt_config::home::user_home() else {
+            return false;
+        };
+        let app = configured_app(gwt_core::env::var(APP_VARIABLE).ok().as_deref());
+        self.mobile_host
+            .resume(launcher, &home, || app.map(setup), is_start)
+    }
+
     pub(crate) fn mobile_phone_answer(&mut self, request_id: &str, answer: Result<bool, String>) {
         self.mobile_host
             .answer_phone(request_id, answer, unix_now());
@@ -107,15 +122,14 @@ impl AppRuntime {
         let _ = request
             .reply
             .try_send(self.project_tab_view(tab, WorktreeFormProjection::Resolve));
-        if !request.screens {
-            return Vec::new();
-        }
         let panes: Vec<_> = tab
             .workspace
             .persisted()
             .windows
             .iter()
+            .filter(|window| !gwt::mobile_transport::is_over(window.status))
             .map(|window| combined_window_id(&tab.id, &window.id))
+            .filter(|pane| request.screens.has(pane))
             .collect();
         self.client_pane_snapshot_repair_events(&request.client_id, &panes)
     }

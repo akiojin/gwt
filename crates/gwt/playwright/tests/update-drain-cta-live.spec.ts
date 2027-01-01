@@ -327,12 +327,36 @@ test.describe("Update drain CTA", () => {
     await cta.click();
     await expect(modal).toHaveAttribute("data-state", "ready");
     await expect(modal).toHaveAttribute("data-variant", "anyway");
-    await expect(modal).toContainText("Waiting for: llmlb: SPEC #821 T012c (running)");
+    await expect(modal.locator(".update-modal__waiting li")).toContainText(["llmlb: SPEC #821 T012c"]);
     await expect(modal.locator("[data-update-modal-restart-now]")).toHaveText("Apply now anyway");
     await expect(modal.locator("[data-update-modal-later]")).toHaveCount(0);
     const stopWaiting = modal.locator("[data-update-modal-stop-waiting]");
     await expect(stopWaiting).toHaveText("Stop waiting");
     await page.screenshot({ path: testInfo.outputPath("update-drain-other-project.png") });
+
+    // On a phone, however much it waits for: the title and the buttons stay in
+    // view, and only what stands between them moves.
+    await page.setViewportSize({ width: 390, height: 664 });
+    await inject({
+      kind: "issue_monitor_status",
+      status: {
+        enabled: true, autonomous_mode: false, state: "update_drain",
+        update_drain: {
+          version: "9.99.0", since, reason: "auto",
+          blocking: Array.from({ length: 30 }, (_, index) => ({
+            kind: "active_execution", worktree: `/a/long/way/to/the/folder/of/a/task/issue-${index + 1}`, issue_number: index + 1, title: `A task with a name that takes two lines on a phone ${index + 1}`,
+          })),
+        },
+      },
+    });
+    await expect(modal.locator(".update-modal__waiting li")).toHaveCount(30);
+    await expect(modal).not.toContainText("/a/long/way");
+    for (const part of [modal.locator("#update-modal-title"), stopWaiting, modal.locator("[data-update-modal-restart-now]")]) {
+      await expect(part).toBeInViewport({ ratio: 1 });
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.screenshot({ path: testInfo.outputPath("update-drain-phone.png") });
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     await stopWaiting.click();
     await expect(modal).toHaveCount(0);
@@ -413,7 +437,7 @@ test.describe("Update drain CTA", () => {
     await expect(modal).toContainText("Restart gwt and stop active work?");
     await expect(modal).toContainText("Now: 12 agents, 2 tasks about to start, 1 check of finished work");
     for (const number of issueNumbers) await expect(modal).toContainText(`#${number}`);
-    await expect(modal).toContainText("Restart now stops these agents and interrupts pending claims and verification.");
+    await expect(modal).toContainText("Restart now stops them.");
     await expect(wait).toHaveText("Apply after all agents finish");
     await expect(wait).toHaveClass(/update-modal__btn--primary/);
     await expect(wait).toBeFocused();

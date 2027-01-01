@@ -495,8 +495,9 @@ where the keys are: [docs/phone-connection.md](docs/phone-connection.md).
   carries only signed connection requests, never code, conversations or terminal text.
 - Everything else goes directly between them, encrypted (WebRTC). gwt never relays it,
   so some networks cannot connect; the phone then says why.
-- Allowing a phone, sign-ins, updates, gwt's own settings, and questions that let gwt
-  act or publish something stay on the PC.
+- You answer every question of the project on the phone too, also those that let gwt act.
+  Whoever can open an allowed phone can do so. What nobody can take back is asked twice.
+- Allowing a phone, sign-ins and gwt's own settings stay on the PC.
 
 It has **not been verified on physical phones yet**. `--bind` changes the listening
 address; it does not enable these protections. Keep the existing browser server on
@@ -3198,7 +3199,7 @@ A timeout records a failure (exit 124), preserves diagnostic output, and stops
 the command's process tree. Fix the reported command and rerun the full matrix.
 Existing markdownlint and scoped Cargo classification is unchanged. Unknown
 commands, script wrappers, the coverage producer `coverage-summary.mjs`, Cargo
-builds or broad tests, and headed Playwright remain Heavy.
+builds or broad tests, and Playwright runs remain Heavy.
 `actionlint -shellcheck` / `-pyflakes` overrides also remain Heavy because they
 can launch arbitrary wrappers. Bounded commands reclaim descendants on normal
 completion as well as on timeout.
@@ -3206,15 +3207,15 @@ The Node reader also remains Heavy when its effective `NODE_OPTIONS` is nonempty
 because those options can preload arbitrary modules. An explicit `NODE_OPTIONS=`
 disables inherited options and retains Light classification.
 
-Retry with the same full requested matrix and headed E2E nominations. `verify.run`
+Retry with the same full requested matrix and browser E2E nominations. `verify.run`
 automatically resumes only a valid admission-deferred record with identical
 owner, session, execution authority, plan content hash, source fingerprint and
 requested commands. All preceding commands must have passed without a signal.
 Other records, including failed, killed and crashed runs, start fresh; a
 registered plan mismatch still requires `verify.plan`. Resumed evidence refers
 to its immutable predecessor by id/hash and retains its original start time and
-per-command headed E2E, nextest and admission evidence. The full matrix and
-required headed Chromium results in dark/light must pass before Overall PASS
+per-command browser E2E, nextest and admission evidence. The full matrix and
+required measured Chromium results in dark/light must pass before Overall PASS
 or Ready.
 Heavy Cargo commands in independent worktrees and build directories share a
 bounded host pool. Its default capacity is the smallest of one slot per eight
@@ -3290,7 +3291,7 @@ Release confirms that no workload remains before reclaiming the holder. Running
 workloads stay protected; use the caller-owned cancellation above for your own attempt.
 
 Initial `cargo build -p gwt --bin gwtd`, ordinary Cargo builds, TDD tests,
-lint, coverage, direct headed browser checks, and pre-push checks run
+lint, coverage, direct browser checks, and pre-push checks run
 directly without a verification lease. Completion still requires canonical
 verification evidence.
 
@@ -3347,7 +3348,7 @@ a time), and neither lane waits for the other.
 
 ### Performance verification environment
 
-Canonical headed E2E commands also record their measurement environment. For a
+Canonical browser E2E commands also record their measurement environment. For a
 non-browser performance command, add the command-local assignment
 `GWT_VERIFY_PERFORMANCE=1` to its entry in `verify.plan` and `verify.run`.
 If the GUI was started separately, also set `GWT_VERIFY_TARGET_PIDS=1234`

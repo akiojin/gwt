@@ -553,6 +553,7 @@ fn admit_update_download(
     client_id: &str,
 ) -> (bool, Vec<OutboundEvent>) {
     if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID && !app.automatic_updates_enabled() {
+        app.automatic_update_watch.switched_on(false);
         return (false, Vec::new());
     }
     if let Some(waiting) = gwt_core::update::update_awaiting_os_restart() {
@@ -2921,6 +2922,10 @@ enum UserEvent {
     MobileProject(gwt::mobile_project::MobileProjectRequest),
     /// The person answered this PC's own window for one waiting phone.
     MobilePhoneAnswer(String, Result<bool, String>),
+    /// Turn phone connections on again that were on when gwt ended.
+    MobileResume {
+        is_start: bool,
+    },
     MobilePanel(
         gwt::mobile_host::panel::PanelAction,
         tokio::sync::mpsc::Sender<Result<gwt::mobile_host::panel::PanelView, String>>,
@@ -3418,6 +3423,8 @@ enum UserEvent {
     /// When agents at rest worked last: the Session and the time, by their
     /// combined window ids.
     AgentRestsRead(HashMap<String, (String, u64)>),
+    /// What the projects built so far, where that changed.
+    TownsRead(gwt::work_results::town::Towns),
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
@@ -3451,6 +3458,9 @@ enum UserEvent {
         candidates: Vec<String>,
     },
     UpdateAvailable(gwt_core::update::UpdateState),
+    /// The release that was announced is still the newest. It is not announced
+    /// again, but automatic updates may be able to begin only now.
+    UpdateFoundAgain,
     ManualUpdateChecked {
         result: gwt_core::update::UpdateState,
         previous_failure: Option<gwt_core::update::UpdateApplyResult>,
@@ -4147,6 +4157,7 @@ mod tests {
             text: "Approve it".to_string(),
             request_id: 2,
             attachments: Vec::new(),
+            name: None,
         }));
         // Issue #7731: the first-run setup is read and saved from the Hub.
         assert!(hub_frontend_event_allowed(
@@ -6546,6 +6557,7 @@ mod tests {
             project_aggregates: Default::default(),
             sent_side_list: None,
             agent_rests: HashMap::new(),
+            task_sites: Default::default(),
             notices: Default::default(),
             board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
@@ -6626,6 +6638,7 @@ mod tests {
             pending_update_resume_notice: None,
             active_agent_sessions: HashMap::new(),
             pool_account_logins: HashMap::new(),
+            phone_pages: Default::default(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
             decision_answers_held: Default::default(),
@@ -6637,7 +6650,9 @@ mod tests {
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
+            quiet_executions: Default::default(),
             update_hours: Default::default(),
+            automatic_update_watch: Default::default(),
             project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
@@ -7430,8 +7445,6 @@ mod tests {
             fail(&mut runtime, "manual", false).is_empty(),
             "a person decides whether to retry their own download"
         );
-        assert!(fail(&mut runtime, automatic, true).is_empty());
-
         let first = fail(&mut runtime, automatic, false);
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].1.as_secs(), 5 * 60);
@@ -7446,6 +7459,7 @@ mod tests {
         );
         runtime.cancel_update_download(None);
         assert_eq!(restarts(&mut runtime, &second[0].0), 0);
+        assert!(fail(&mut runtime, automatic, true).is_empty());
     }
 
     #[test]
@@ -8398,7 +8412,7 @@ mod tests {
         );
         assert!(matches!(
             error_events[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &claude_one_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -8424,7 +8438,7 @@ mod tests {
         ));
         assert!(matches!(
             close_events[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &claude_two_id && state == WindowProcessStatus::Stopped
         ));
         assert!(matches!(
@@ -9581,7 +9595,7 @@ mod tests {
         assert!(!runtime.window_details.contains_key(&shell_id));
         assert!(matches!(
             status_events[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &shell_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -9615,7 +9629,7 @@ mod tests {
         let raw_missing = runtime.start_window("tab-1", "ghost", WindowPreset::Agent);
         assert!(matches!(
             raw_missing[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &raw_missing_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -9634,7 +9648,7 @@ mod tests {
         let shell_raw_missing = runtime.start_window("tab-1", "ghost", WindowPreset::Shell);
         assert!(matches!(
             shell_raw_missing[0].event,
-            BackendEvent::WindowState { ref window_id, state }
+            BackendEvent::WindowState { ref window_id, state, .. }
                 if window_id == &raw_missing_id && state == WindowProcessStatus::Error
         ));
         assert!(matches!(
@@ -12519,6 +12533,7 @@ fn main() -> std::io::Result<()> {
     )
     .expect("embedded server");
     debug_assert_eq!(server.bound_port(), prepared_port);
+    let _ = proxy.send_event(UserEvent::MobileResume { is_start: true });
     if let gwt::cli::tray::port::StablePortOutcome::Replaced { previous } = stable_port_outcome {
         tracing::warn!(
             saved_port = previous.get(),
@@ -12582,7 +12597,7 @@ fn main() -> std::io::Result<()> {
                 tracing::warn!(%error, "whether agents were registered here is not known yet");
             }
             loop {
-                std::thread::sleep(gwt::agent_capacity::CAPACITY_TICK_INTERVAL);
+                gwt::agent_capacity::wait_for_next_look();
                 // The number of this computer and its places (work-slots FR-007).
                 // While a project cannot be read it is tried again each minute.
                 if settle_at <= std::time::Instant::now() {
@@ -13243,6 +13258,15 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::MobilePanel(action, reply)) => {
                 let _ = reply.try_send(app.mobile_panel(action, &server.mobile_sessions()));
             }
+            Event::UserEvent(UserEvent::MobileResume { is_start }) => {
+                if app.resume_phone_connection(&server.mobile_sessions(), is_start) {
+                    let proxy = proxy.clone();
+                    drop(runtime.handle().spawn(async move {
+                        tokio::time::sleep(gwt::mobile_host::RESUME_WAIT).await;
+                        let _ = proxy.send_event(UserEvent::MobileResume { is_start: false });
+                    }));
+                }
+            }
             Event::UserEvent(UserEvent::MobilePhoneAnswer(request_id, answer)) => {
                 app.mobile_phone_answer(&request_id, answer);
             }
@@ -13378,6 +13402,7 @@ fn main() -> std::io::Result<()> {
                         .project_context_for_root(&project_root)
                         .is_none_or(|context| clients.has_project_browser_clients(&context.project_key));
                     let admission = if unwatched_rosters.hold(&project_root, watched) {
+                        app.forget_commits(&project_root);
                         AgentRosterRefreshAdmission::Covered
                     } else {
                         let seats = app.open_seat_session_ids();
@@ -13996,6 +14021,9 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::AgentRestsRead(since)) => {
                 clients.dispatch(app.agent_rests_read(since));
             }
+            Event::UserEvent(UserEvent::TownsRead(towns)) => {
+                clients.dispatch(app.towns_read(towns));
+            }
             Event::UserEvent(UserEvent::ProjectObservationInvalidationCompleted(completed)) => {
                 app.project_observation_invalidation_completed(*completed);
             }
@@ -14057,6 +14085,13 @@ fn main() -> std::io::Result<()> {
                 if update_apply_admission.accepts_discovery() =>
             {
                 clients.dispatch(record_update_available(app, state));
+            }
+            Event::UserEvent(UserEvent::UpdateFoundAgain)
+                if update_apply_admission.accepts_discovery() =>
+            {
+                clients.dispatch(app.automatic_updates_switched_on_events(
+                    gwt_core::timestamp::UtcTimestamp::now(),
+                ));
             }
             Event::UserEvent(UserEvent::ApplyUpdate { state, client_id }) => {
                 if !update_apply_admission.begin_resolution() {
@@ -14196,6 +14231,7 @@ fn main() -> std::io::Result<()> {
                     "pending_applying",
                     "graceful apply commit started",
                 );
+                clients.set_updating(true);
                 let marker = gwt_core::update::UpdateResumeMarker {
                     from_version: env!("CARGO_PKG_VERSION").to_string(),
                     to_version: manifest.version.clone(),
@@ -14251,6 +14287,7 @@ fn main() -> std::io::Result<()> {
                     Err(message) => {
                         update_apply_admission.failed();
                         app.agent_maintenance.app_update_committing = false;
+                        clients.set_updating(false);
                         app.daemon_supervisor.set_update_in_progress(false);
                         board_daemon_subscribers.sync(app, proxy.clone());
                         app.record_update_apply_observation(

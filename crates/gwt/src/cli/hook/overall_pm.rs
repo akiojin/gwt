@@ -97,6 +97,9 @@ pub(super) fn handle_stop(input: &str, worktree: &Path, session: Option<&str>) {
         let input: Value = serde_json::from_str(input).unwrap_or_default();
         let answer = match input.get("last_assistant_message").and_then(Value::as_str) {
             Some(answer) => answer.to_owned(),
+            // Home shows what ended the turn, and no word said on the way
+            // (pm-conversation-home FR-073).
+            None if role == Role::Overall => answer_of_the_turn(&session)?,
             None => last_answer(&session)?,
         };
         conversation::end_turn(&role, &session, &answer, |text, handed| {
@@ -130,13 +133,25 @@ fn is_in_conversation(session: &str, text: &str, handed: UtcTimestamp) -> bool {
     })
 }
 
-fn transcript(session: &str) -> io::Result<Vec<PmConversationMessage>> {
+fn load(session: &str) -> io::Result<gwt_agent::Session> {
     gwt_agent::validate_session_id_path_component(session).map_err(io::Error::other)?;
-    let session = gwt_agent::Session::load_and_migrate(
+    gwt_agent::Session::load_and_migrate(
         &gwt_core::paths::gwt_sessions_dir().join(format!("{session}.toml")),
     )
-    .map_err(io::Error::other)?;
-    Ok(crate::pm_conversation::read_for_session(&session).messages)
+    .map_err(io::Error::other)
+}
+
+fn transcript(session: &str) -> io::Result<Vec<PmConversationMessage>> {
+    Ok(crate::pm_conversation::read_for_session(&load(session)?).messages)
+}
+
+/// What ended the newest turn in the provider's own transcript. Empty when it
+/// ended without an answer, also when the PM said something on the way.
+fn answer_of_the_turn(session: &str) -> io::Result<String> {
+    let mut reader = crate::pm_conversation::PmConversationReader::default();
+    Ok(reader
+        .read_answer_of_the_turn(&load(session)?)
+        .unwrap_or_default())
 }
 
 /// The newest answer in the provider's own transcript, for providers that do

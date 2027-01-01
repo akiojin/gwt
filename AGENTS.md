@@ -92,7 +92,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - 完了前にセルフチェックする: 対象 SPEC が最新か / 全テスト通過・lint と型チェック成功か / 未実装・TODO が残っていないか / コミット＆プッシュ済みか / diff は最小で余計なファイルやデバッグ残骸が無いか。
 - カバレッジの gate は 2 本: `gwt-core` と `gwt` は行カバレッジ 90% 以上（`node scripts/check-coverage-threshold.mjs target/coverage-summary.json 90 --scope "crates/(gwt-core|gwt)/"`）、残りの domain crates は 80% 以上（`--scope-exclude`）。PR の着地には必須チェック `coverage / Rust Coverage` の成功が必要で、ローカルで workspace 全体 90% を証明する義務はない。**未測定・集計失敗は「未測定（理由）」「集計失敗（理由）」と報告し、「未達」と報告しない。** 報告には対象 SHA・スコープ・除外の有無・covered / total lines・割合・適用閾値を併記する。除外対象の一覧と workflow の仕組みは docs/agent-operations.md を参照。
 - 体感経路の所要時間や外部 API 消費量を減らす改善は、`docs/perf/README.md` の完了条件（改善前後の実測値・バジェット達成・回帰テスト）を満たすまで完了としない。
-- **GUI / フロントエンドに影響する変更では、必ず Headed ブラウザ（実 Chromium）による E2E テストを実施する。** Operator Design System（`crates/gwt/web/styles/tokens.css`）を使い、新規 UI CSS に raw hex / rgb / rgba を直書きしない。Modal 等は共有 primitive と WAI-ARIA dialog 契約を使う。UI のユーザー向け表示は英語のみとする。
+- **GUI / フロントエンドに影響する変更では、必ず実 Chromium の headless 実行による E2E テストを実施する。** Operator Design System（`crates/gwt/web/styles/tokens.css`）を使い、新規 UI CSS に raw hex / rgb / rgba を直書きしない。Modal 等は共有 primitive と WAI-ARIA dialog 契約を使う。UI のユーザー向け表示は英語のみとする。
 
 ## Ready PR Gate
 
@@ -101,14 +101,14 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 - 起動経路は実行記録から判定する: `execution.status` の `launch_route` が `autonomous` なら自動実行として扱う。`GWT_AUTONOMOUS_EXECUTION` の未設定は manual の証拠にならない。
 - 自動実行では、Ready PR Gate を満たしたら Ready PR の作成から CI 自動マージまで完結させる。ユーザーへ視覚確認を依頼せず、`User Verification Result: n/a (autonomous)` と、独立した `Agent Visual Check` の結果を記録する。agent 自身の確認を人間の `confirmed` と偽らない。視覚確認の不在を理由に `execution.blocked` を打たない（`execution.blocked` は terminal であり、一時的な検証待ちに使わない）。
 - 旧 `deferred (autonomous execution)` は移行互換として扱う。`pr.list` の `deferred_user_verification` は新旧の自動実行値では `false`、manual / 一般の deferred では `true`。
-- headed E2E は `verify.run` の `params.headed_e2e_commands` に Playwright コマンドを完全一致で指定して実行する（窓を開く場合のみ `GWT_HEADED_E2E=1`）。
+- ブラウザ E2E は `verify.run` の `params.headed_e2e_commands` に Playwright コマンドを完全一致で指定する。headless のみで、窓の指定（`--headed` 等）は起動前に断る。
 - PR の着地には必須 CI の全成功が必要。
 
 ## コミット規約
 
 - 全コミットを Conventional Commits 形式で書き、変更内容と種別（`feat` / `fix` / `docs:` 等）を 1 対 1 で一致させる。
 - コミット前に `bunx commitlint --from HEAD~1 --to HEAD` を実行し、エラーがあれば push しない。subject は 100 文字以内。
-- `type!:` と `BREAKING CHANGE:` footer はバージョンを決めない。メジャー昇格はユーザーが Prepare Release で `bump=major` を明示した場合のみ。
+- `type!:` と `BREAKING CHANGE:` footer はバージョンを決めない。メジャー昇格はユーザーが Prepare Release で `bump=major` を明示した場合か、オーナーが決めた版番号を `.github/next-release-version` に書いた場合のみ。
 - 1 コミットで複数タスクを抱き合わせない。変更点は日本語でコミットログに書く。
 - develop への直接 push は許可するが、`origin/develop` を取り込んだ上で fast-forward を維持し、履歴を壊さない。
 

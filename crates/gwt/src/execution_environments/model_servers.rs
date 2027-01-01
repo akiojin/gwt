@@ -70,6 +70,8 @@ pub struct ModelServer {
     /// on, or read its models. What its company refused before is over then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_on_phone: Option<super::AddedOnPhone>,
 }
 
 impl ModelServer {
@@ -251,6 +253,8 @@ pub struct NewModelServer<'a> {
     /// Not needed by a server that asks for none.
     pub key: Option<&'a str>,
     pub model: Option<&'a str>,
+    /// The phone it is added from, if so.
+    pub phone: Option<&'a str>,
 }
 
 /// What a server or a company offers.
@@ -344,6 +348,7 @@ pub fn add(keys: &dyn SecretStore, new: &NewModelServer<'_>) -> Result<ModelServ
         models: None,
         formats: Vec::new(),
         changed_at: Some(now()),
+        added_on_phone: new.phone.map(super::AddedOnPhone::now),
     };
     server.name = given(Some(new.name)).map_or_else(|| server.own_name(), str::to_owned);
     take(&mut server, look);

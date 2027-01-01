@@ -483,7 +483,7 @@ defaultArgs = ["$providerToml", "$receiptsToml"]
         GWT_HEADED_E2E_REPORT=$savedEnvironment['GWT_HEADED_E2E_REPORT'];
         GWT_PLAYWRIGHT_NODE_MODULES="$deps/node_modules";NODE_PATH="$deps/node_modules";
         NODE_OPTIONS="--require $($deps.Replace('\','/'))/resolve-playwright.cjs"}
-    # verify.run appends --headed and its evidence reporter through this array.
+    # verify.run appends --trace=on and its evidence reporter through this array.
     & node "$deps/node_modules/@playwright/test/cli.js" test --config crates/gwt/playwright/playwright.config.ts --output $artifacts --workers=1 idle-cpu-live.spec.ts @PlaywrightArguments
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed with exit $LASTEXITCODE" }
     Write-Output "Idle CPU evidence: $artifacts"

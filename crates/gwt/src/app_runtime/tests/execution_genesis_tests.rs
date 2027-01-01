@@ -363,7 +363,7 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let held_id = owner.pane_id("held-review");
     let mut owner_events = owner.subscribe();
-    let mut assert_held = |held: serde_json::Value| {
+    let mut assert_held = |held: serde_json::Value, reason: &str| {
         while let Ok(event) = owner_events.try_recv() {
             assert!(
                 !matches!(
@@ -377,11 +377,8 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
         }
         let detail = held["monitor_failure_closed"]["detail"]
             .as_str()
-            .expect("a full machine must close the exact unspawned review");
-        assert!(
-            detail.starts_with("Machine Agent Auto capacity hold:"),
-            "{detail}"
-        );
+            .unwrap_or_else(|| panic!("the owner must close the unspawned review: {held}"));
+        assert!(detail.starts_with(reason), "{detail}");
     };
     let review_session = || {
         gwt_agent::session_ledger::load_sessions(&sessions)
@@ -391,13 +388,48 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     };
     let folders = || git_stdout(&project, &["worktree", "list", "--porcelain"]);
     let folders_before = folders();
+    let full = "Machine Agent Auto capacity hold:";
     // It was full before: neither the folder nor the Session is made.
     write_machine_budget(1);
-    assert_held(launch_review(held_id.clone(), "review-capacity-hold").unwrap());
+    assert_held(
+        launch_review(held_id.clone(), "review-capacity-hold").unwrap(),
+        full,
+    );
+    assert!(review_session().is_none());
+    assert_eq!(folders(), folders_before);
+    write_machine_budget(2);
+    // #9836: a record that the start rests on changes all the while, so the
+    // start is refused. Again nothing is made.
+    let policy = gwt::machine_agent_settings::path();
+    let begun = std::sync::Barrier::new(2);
+    let refused = std::thread::scope(|scope| {
+        // Dropped also when the launch panics, which ends the changes.
+        let (launching, launched) = std::sync::mpsc::channel::<()>();
+        let (policy, begun) = (&policy, &begun);
+        scope.spawn(move || {
+            let file = fs::File::options().write(true).open(policy).unwrap();
+            let start = std::time::SystemTime::now();
+            begun.wait();
+            for change in 1.. {
+                if launched.try_recv() == Err(std::sync::mpsc::TryRecvError::Disconnected) {
+                    break;
+                }
+                file.set_modified(start + Duration::from_millis(change))
+                    .unwrap();
+            }
+        });
+        begun.wait();
+        let refused = launch_review(held_id.clone(), "review-records-changed");
+        drop(launching);
+        refused
+    });
+    assert_held(
+        refused.unwrap(),
+        gwt::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE,
+    );
     assert!(review_session().is_none());
     assert_eq!(folders(), folders_before);
     // It became full while the folder was made: the check at the start holds.
-    write_machine_budget(2);
     let held = owner_fixture_block_on(async {
         let checkpoint = owner
             .pause_next_agent_launch_at(
@@ -416,7 +448,7 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
         checkpoint.release();
         launch.await.unwrap().unwrap()
     });
-    assert_held(held);
+    assert_held(held, full);
     let stopped_review =
         review_session().expect("the unspawned review Session remains available for audit");
     assert_eq!(stopped_review.status, gwt_agent::AgentStatus::Stopped);

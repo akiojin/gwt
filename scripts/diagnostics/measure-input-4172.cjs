@@ -82,6 +82,7 @@ async function measureEcho(id, marker) {
 
 (async () => {
   try {
+    require('../../crates/gwt/playwright/browser-guard.cjs').headlessOnly(chromium);
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     await context.addInitScript(() => { window.__gwtPlaywrightTestBridge = true; });

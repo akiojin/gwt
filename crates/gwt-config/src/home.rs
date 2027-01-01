@@ -252,6 +252,51 @@ fn is_isolated_under(path: &Path, temporary: &Path) -> bool {
             .is_some_and(|parent| parent.starts_with(temporary))
 }
 
+/// Where `path` really is, or `None` where nothing is.
+///
+/// While another thread replaces a file, Windows refuses a look at it, or tells
+/// of the place where the old one waits for its end. Neither is the answer
+/// before it has stayed for a while.
+fn real_place(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    let look = || match std::fs::symlink_metadata(path) {
+        Ok(_) => path.canonicalize().and_then(|place| {
+            if is_place_of_replaced_files(&place) {
+                return Err(std::io::Error::other("the file is just replaced"));
+            }
+            Ok(Some(place))
+        }),
+        // Below a regular file nothing can be created, so keep
+        // the lexical remainder like a missing path.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    };
+    let mut place = look();
+    let again = if cfg!(windows) { 25 } else { 0 };
+    for _ in 0..again {
+        if place.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        place = look();
+    }
+    place
+}
+
+/// NTFS keeps a replaced file that is still open in `$Extend\$Deleted`.
+fn is_place_of_replaced_files(place: &Path) -> bool {
+    cfg!(windows)
+        && place
+            .components()
+            .any(|part| part.as_os_str() == "$Deleted")
+}
+
 /// Resolve existing ancestors too, since the final file may not exist yet.
 fn resolved_path(path: &Path) -> Option<PathBuf> {
     // Windows absolute() normalizes `..` before we could inspect it below.
@@ -271,16 +316,8 @@ fn resolved_path(path: &Path) -> Option<PathBuf> {
             Component::ParentDir => return None,
             component => {
                 resolved.push(component.as_os_str());
-                match std::fs::symlink_metadata(&resolved) {
-                    Ok(_) => resolved = resolved.canonicalize().ok()?,
-                    // Below a regular file nothing can be created, so keep
-                    // the lexical remainder like a missing path.
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                        ) => {}
-                    Err(_) => return None,
+                if let Some(place) = real_place(&resolved).ok()? {
+                    resolved = place;
                 }
             }
         }
@@ -326,6 +363,32 @@ mod tests {
             }),
             Some(PathBuf::from("userprofile-env"))
         );
+    }
+
+    /// gwt writes a file next to its place and moves it there, and another
+    /// thread can ask for the same file at that moment.
+    #[test]
+    fn a_file_that_is_just_replaced_is_still_in_the_test_storage() {
+        let temporary = tempfile::tempdir().unwrap();
+        let config = temporary.path().join("config.toml");
+        std::fs::write(&config, "0").unwrap();
+        let (asking, asked) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let asked = asked;
+                let next = temporary.path().join("next.toml");
+                while asked.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                    std::fs::write(&next, "1").unwrap();
+                    // Windows can refuse the move too while the other looks.
+                    let _ = std::fs::rename(&next, &config);
+                }
+            });
+            let asking = asking;
+            for _ in 0..500 {
+                assert!(is_isolated(&config));
+            }
+            drop(asking);
+        });
     }
 
     #[cfg(unix)]

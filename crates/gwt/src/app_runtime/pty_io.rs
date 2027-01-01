@@ -430,6 +430,9 @@ impl AppRuntime {
         let pending = std::mem::take(&mut runtime.pending_input_commands);
         let mut events = Vec::new();
         if let Some((client_id, request_id)) = in_flight_reply {
+            if let Some(request) = request_id {
+                self.with_pm_words(|words| words.lose_track(&client_id, request));
+            }
             events.extend(self.remote_command_refusal(
                 id,
                 &super::RemoteRuntimeCommandKind::Input {
@@ -494,6 +497,11 @@ impl AppRuntime {
             request_id,
         } = kind
         {
+            if let Some(request) = *request_id {
+                self.with_pm_words(|words| {
+                    words.refused(client_id, request, &error);
+                });
+            }
             return vec![OutboundEvent::reply(
                 client_id.clone(),
                 BackendEvent::PaneSendResult {
@@ -882,6 +890,24 @@ impl AppRuntime {
                 } else {
                     Vec::new()
                 };
+                // Only these say that no Enter was pressed for it. After any other
+                // the PM may still read it.
+                if let super::RemoteRuntimeCommandKind::Input {
+                    reply_client: Some(client_id),
+                    request_id: Some(request),
+                } = &kind
+                {
+                    use gwt::project_runtime::events::{QUESTION_CAME_UP, QUESTION_ON_SCREEN};
+                    use gwt_terminal::submit::{ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT};
+                    let is_held_back = [QUESTION_ON_SCREEN, QUESTION_CAME_UP]
+                        .contains(&error.as_str())
+                        || [ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT]
+                            .iter()
+                            .any(|why| error.contains(why));
+                    if !is_held_back {
+                        self.with_pm_words(|words| words.lose_track(client_id, *request));
+                    }
+                }
                 let mut events = self.remote_command_refusal(&id, &kind, error);
                 if input_command_id.is_some() {
                     events.extend(self.discard_pending_remote_input(
@@ -917,16 +943,26 @@ impl AppRuntime {
             super::RemoteRuntimeCommandKind::Input {
                 reply_client: Some(client_id),
                 request_id,
-            } => vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::PaneSendResult {
-                    ok: true,
-                    window_id: Some(id.clone()),
-                    error: None,
-                    request_id,
-                    message_id: None,
-                },
-            )],
+            } => {
+                let mut message_id = None;
+                if let Some(request) = request_id {
+                    self.with_pm_words(|words| {
+                        if let Some(id) = words.arrived(&client_id, request) {
+                            message_id = Some(id);
+                        }
+                    });
+                }
+                vec![OutboundEvent::reply(
+                    client_id,
+                    BackendEvent::PaneSendResult {
+                        ok: true,
+                        window_id: Some(id.clone()),
+                        error: None,
+                        request_id,
+                        message_id,
+                    },
+                )]
+            }
             kind @ (super::RemoteRuntimeCommandKind::Stop
             | super::RemoteRuntimeCommandKind::ReleaseSeat) => {
                 if matches!(kind, super::RemoteRuntimeCommandKind::ReleaseSeat) {

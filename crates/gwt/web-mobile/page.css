@@ -103,7 +103,8 @@ input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); b
 .camera video { width: 100%; max-height: 65dvh; aspect-ratio: 3 / 4; border-radius: var(--radius-lg); background: var(--color-canvas-dark); object-fit: cover; }
 
 .session-head { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-1) var(--space-3) var(--space-1) 0; }
-.session-head .back { flex: none; width: 48px; padding: 0; font-size: 28px; font-weight: 400; line-height: 1; }
+.session-head .back { display: flex; flex: none; gap: var(--space-1); align-items: center; padding: 0 var(--space-2) 0 var(--space-3); font-size: 15px; font-weight: 400; }
+.session-head .back i { font-size: 28px; font-style: normal; line-height: 1; }
 .session-title { flex: 1; min-width: 0; font-size: 15px; }
 .session-title, .session-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-title small { display: block; color: var(--color-text-muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
@@ -127,8 +128,9 @@ input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); b
 .away :is(.pane, .list) button:not(.quiet) { border-color: var(--color-border); background: var(--color-surface-elevated); }
 @media (prefers-reduced-motion: reduce) { .notice i { border-color: var(--color-state-active); animation: glow var(--motion-pulse) ease-in-out infinite; } }
 .session-foot { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3) var(--space-3); }
-.keys { display: flex; gap: var(--space-2); overflow-x: auto; }
-.keys button { flex: none; min-width: 48px; min-height: 44px; padding: 0 var(--space-3); font-size: 14px; }
+/* All of them are seen at once, also on the smallest phone: none is cut at the edge. */
+.keys { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.keys button { flex: 1 1 auto; min-width: 44px; min-height: 44px; padding: 0 2px; font-size: 14px; white-space: nowrap; }
 .typing { display: flex; gap: var(--space-2); }
 .typing button { flex: none; }
 

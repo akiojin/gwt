@@ -326,6 +326,23 @@ pub(crate) fn failed_review_details(raw: &str) -> (Vec<FailedReviewCriterion>, V
     (criteria, verdict.findings)
 }
 
+/// Which of the `required` criteria the reviewer says are met, also in a review
+/// that did not pass. `None` when the verdict cannot be read.
+pub(crate) fn confirmed_criteria(raw: &str, required: &[String]) -> Option<Vec<String>> {
+    let verdict = serde_json::from_str::<IndependentReviewVerdict>(raw.trim()).ok()?;
+    if verdict.schema != REVIEW_VERDICT_SCHEMA {
+        return None;
+    }
+    // One that it names twice counts only if it is met both times.
+    let met = |id: &&String| {
+        let mut said = (verdict.criteria.iter())
+            .filter(|criterion| criterion.id == **id)
+            .peekable();
+        said.peek().is_some() && said.all(|one| one.verdict == CriterionOutcome::Pass)
+    };
+    Some(required.iter().filter(met).cloned().collect())
+}
+
 /// Whether the reviewer itself says that the work is right. For the results of
 /// the tools alone: the gate reads the verdict with the criteria it requires.
 pub(crate) fn says_pass(raw: &str) -> bool {

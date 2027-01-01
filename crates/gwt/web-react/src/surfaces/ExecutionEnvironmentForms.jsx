@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { localTimeLabel } from "./time-labels.js";
 
 // Issue #7741 (SPEC #7007 items 77-82): adding an execution environment and
 // what can be changed on one. Every choice comes from the backend; one that
@@ -19,6 +20,12 @@ export function LaterProjects({ projects }) {
       <p>What a project uses is set in its settings.</p>
     </div>
   );
+}
+
+// From which paired phone an account was added (mobile-remote-access FR-073).
+export function AddedOnPhone({ added }) {
+  if (!added) return null;
+  return <p className="exec-env__hint" data-added-on-phone>Added from the phone “{added.phone}” on <time dateTime={added.at}>{localTimeLabel(added.at)}</time>.</p>;
 }
 
 // `automatic` is what stands there until the person gives a name.

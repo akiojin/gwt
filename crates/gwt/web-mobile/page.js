@@ -10,6 +10,7 @@ import { readPicture, scan } from "./camera.js";
 import { endConversion } from "./conversion.js";
 import { HERE, THERE, There, atDesk, deviceName, forgetsSoon, isApple, isInstalled } from "./device.js";
 import { Asks, ProjectScreen, moved, timeLabel, wordsFor } from "./project.js";
+import { Pictures, forgetPictures } from "./pictures.js";
 import { ScreenFrame, forgetFiles } from "./screen-frame.js";
 import { Losses, Together } from "./together.js";
 import { Uploads } from "./uploads.js";
@@ -22,6 +23,20 @@ const RETRY_MS = [2_000, 5_000];
 const HOLD_MS = 15_000;
 /// Most connections are back before this, and nothing is said of them.
 const GRACE_MS = 3_000;
+/// An update of gwt ends the connection. This long the last screens stay and
+/// the page goes on trying, before that counts as a fault.
+const UPDATE_MS = 10 * 60_000;
+const AGAIN_MS = 5_000;
+/// A computer that did not answer is asked again by itself, this often.
+const ANEW_MS = 60_000;
+const ANEW_TIMES = 15;
+const OLD_WORDS = "Reconnecting. This may be old.";
+const UPDATE_WORDS = "gwt is updating on the computer. This page connects again by itself.";
+/// How often a connection is looked after, from when on it is quiet, and how
+/// long the computer may take to answer then.
+const LOOK_MS = 2_000;
+const QUIET_MS = 3_000;
+const LATE_MS = 2_500;
 
 let attempt = null;
 // The connection of the computer that is shown.
@@ -145,6 +160,47 @@ async function ask(link, connection) {
   connection.close();
 }
 
+/// A connection can be dead for a long time before the browser says so, as when
+/// a phone goes from Wi-Fi to mobile data. Whoever looks at the page is told
+/// within seconds, and it connects anew.
+async function lookAfter() {
+  if (!session || session.isAsked || document.visibilityState !== "visible") return;
+  const now = session;
+  const { connection } = now;
+  const isQuiet = () => performance.now() - connection.heardAt >= QUIET_MS;
+  if (!isQuiet() || now.link.asked) return;
+  now.isAsked = true;
+  let isAway = false;
+  try {
+    if (await connection.isThere(LATE_MS)) return;
+    // A slow network gets one more chance, and the person knows meanwhile.
+    if (session !== now || document.visibilityState !== "visible" || !isQuiet()) return;
+    isAway = true;
+    connection.onAway(true);
+    tell(now.link, true);
+    if ((await connection.isThere(LATE_MS)) || !isQuiet()) return;
+    if (session === now && document.visibilityState === "visible") connection.close();
+  } catch {
+    // One whose state the browser does not tell ends by itself.
+  } finally {
+    now.isAsked = false;
+    if (isAway && !connection.ended) connection.onAway(connection.peer.connectionState === "disconnected");
+  }
+}
+setInterval(lookAfter, LOOK_MS).unref?.();
+
+/// Let the computer send what is in the terminal on the screen, and nothing of
+/// the others: with many of them a slow network never gets through it all.
+function watch(link) {
+  const { connection, project, view } = link;
+  // One that is only asked what waits on the person sends no terminal at all.
+  if (!connection || link.isQuiet) return;
+  const window = view && project.node.dataset.screen === "terminal" ? view.shown : null;
+  if (link.watched === window) return;
+  link.watched = window;
+  connection.watch(window);
+}
+
 /// It is known now whether the computer is there, and what was typed meanwhile
 /// goes to it or stays here.
 function learnt(link, isThere) {
@@ -247,13 +303,21 @@ function tell(link, isAway) {
   if (link.told === isAway) return;
   link.told = isAway;
   link.project.node.classList.toggle("away", isAway);
-  link.notice.hidden = !isAway;
+  showNotice(link);
+}
+
+function showNotice(link) {
+  link.notice.hidden = !link.told && !isUpdating(link);
+  link.notice.lastChild.textContent = isUpdating(link) ? UPDATE_WORDS : OLD_WORDS;
   showStates();
 }
 
+/// The computer said that it ends this connection for an update.
+const isUpdating = link => Boolean(link?.updatingAt) && Date.now() - link.updatingAt < UPDATE_MS;
+
 /// How long the last screens may still stay, from when nothing arrived any
 /// more. That is before the connection ended.
-const heldFor = (link = shown) => (link ? HOLD_MS - (Date.now() - link.since) : 0);
+const heldFor = (link = shown) => (link ? (isUpdating(link) ? UPDATE_MS : HOLD_MS) - (Date.now() - link.since) : 0);
 
 function askToInstall() {
   screen({
@@ -346,7 +410,7 @@ function stateOf(computer) {
   const { lastUsedAt, os } = computer;
   const link = together.get(placeOf(computer));
   if (link) {
-    const state = link.connection && !link.told ? [(link.project.view && needYou(link.project.waiting)) || "Connected", !link.project.view && "Checking…"] : [link.told ? "Reconnecting…" : link.away ? "Connected" : "Connecting…"];
+    const state = link.connection && !link.told ? [(link.project.view && needYou(link.project.waiting)) || "Connected", !link.project.view && "Checking…"] : [isUpdating(link) ? "gwt is updating…" : link.told ? "Reconnecting…" : link.away ? "Connected" : "Connecting…"];
     return ["", [SYSTEMS[os], ...state].filter(Boolean).join(" · ")];
   }
   const trouble = troubles.get(placeOf(computer));
@@ -477,7 +541,7 @@ function boxOf(computer) {
     wordsFor(kept, place).tab = "questions";
     choose(computer);
   };
-  const old = element("p", { className: "note", role: "status" }, "Reconnecting. This may be old.");
+  const old = element("p", { className: "note", role: "status" }, OLD_WORDS);
   const box = element("section", { hidden: true, ariaLabel: fullNameOf(computer) }, open, old);
   guard(box, () => !together.get(place) || refuses(together.get(place)), ".from");
   heights?.observe(box);
@@ -567,6 +631,7 @@ function askToRemove(computer) {
         }
         together.drop(placeOf(computer));
         forgetFiles(placeOf(computer));
+        forgetPictures(placeOf(computer));
         computers = computers.filter(other => !samePlace(other, computer));
         kept.delete(placeOf(computer));
         troubles.delete(placeOf(computer));
@@ -890,7 +955,9 @@ async function resume(pause = 0) {
   if (control.signal.aborted) return;
   let failure;
   let ready = early?.ready;
-  for (const wait of [pause, ...RETRY_MS]) {
+  const waits = [pause, ...RETRY_MS];
+  while (waits.length || isUpdating(shown)) {
+    const wait = waits.length ? waits.shift() : AGAIN_MS;
     try {
       if (wait) await new Promise(resolve => setTimeout(resolve, wait));
       control.signal.throwIfAborted();
@@ -908,7 +975,8 @@ async function resume(pause = 0) {
       if (control.signal.aborted) return;
       failure = error;
       // Trying again cannot change these.
-      if (["ended", "key", "computer", "invalid"].includes(error.kind)) break;
+      if (["ended", "key", "invalid"].includes(error.kind)) break;
+      if (error.kind === "computer" && !isUpdating(shown)) break;
     }
   }
   explain(failure);
@@ -955,6 +1023,7 @@ function present(link, connection, TerminalScreen) {
     };
     link.view.isUnsure = () => Boolean(link.asked);
     link.view.pmOf = () => project.pmWindows();
+    link.view.onShow = () => watch(link);
     project.head.append(link.view.choose);
     shown = link;
     if (project.view) project.open(words.tab);
@@ -962,7 +1031,11 @@ function present(link, connection, TerminalScreen) {
   session = { connection, link };
   attempt = null;
   remember(link, { lastUsedAt: Date.now() });
-  if (link.connection === connection) connection.send({ type: "terminals", on: true });
+  if (link.connection === connection) {
+    link.isQuiet = false;
+    watch(link);
+    connection.send({ type: "terminals", on: true });
+  }
   else follow(link, connection);
 }
 
@@ -974,7 +1047,7 @@ function linkTo(computer) {
   const words = wordsFor(kept, place);
   const link = { computer, place, words, connection: null, asks: null, uploads: (words.uploads ??= new Uploads()), view: null, away: false, since: 0 };
   link.notice = element("p", { className: "notice", role: "status", hidden: true },
-    element("i", { ariaHidden: "true" }), "Reconnecting. This may be old.");
+    element("i", { ariaHidden: "true" }), OLD_WORDS);
   link.project = new ProjectScreen(element, {
     ask: ask => link.asks.ask(ask),
     upload: (file, signal) => link.uploads.forMessage(file, signal),
@@ -984,14 +1057,24 @@ function linkTo(computer) {
         link.view.resize();
         return link.view.focus();
       }
-      link.view.pick(window);
+      if (!link.view.pick(window)) return;
       link.view.use();
       link.view.focus();
+    },
+    typeInto: (window, keys) => link.connection?.input(window, keys),
+    openTask: issue => {
+      if (!link.pcScreens) return;
+      link.project.show("tasks");
+      link.screens?.openTask(issue);
+    },
+    screenIs: () => {
+      watch(link);
     },
     openTasks: again => showScreens(link, again || link.project.others.has(link.shows) ? "issues" : null),
     openScreen: screen => showScreens(link, screen),
     leaveTasks: () => link.screens?.away(),
     leave: showComputers,
+    pictures: (words.pictures ??= new Pictures(place)),
     kept: words,
     atDesk,
   });
@@ -1012,8 +1095,7 @@ function showScreens(link, screen) {
     uploads: link.uploads,
     openTerminal: window => {
       link.project.show("terminal");
-      link.view?.pick(window);
-      link.view?.use();
+      if (link.view?.pick(window)) link.view.use();
     },
     openQuestions: () => link.project.show("questions"),
     started: () => link.project.showScreens(),
@@ -1062,10 +1144,20 @@ function follow(link, connection, quiet = false) {
   const { project } = link;
   link.connection = connection;
   link.connectedAt = Date.now();
+  if (link.asks) project.follows(false);
+  link.asks?.end();
+  project.follows(true);
   link.asks = new Asks(frame => connection.send(frame));
   link.sends = frame => connection.send(frame);
   link.uploads.follows(link.sends);
   link.view?.follows(connection);
+  // The update is over, and what it kept gets the time of any other loss.
+  if (link.updatingAt) {
+    link.updatingAt = 0;
+    link.since = Date.now();
+    showNotice(link);
+  }
+  anew = 0;
   // What is seen is old until all of it came again.
   const came = new Set();
   let old = link.away;
@@ -1073,7 +1165,8 @@ function follow(link, connection, quiet = false) {
   const judge = () => {
     if (link.connection !== connection) return;
     const { view } = link;
-    if ((!view || (came.has("workspace") && (!view.shown || came.has(view.shown)))) && (!project.view || came.has("project"))) old = false;
+    // Of a terminal that is not on the screen, or that ended, nothing comes.
+    if ((!view || (came.has("workspace") && (!view.isAwaited(link.watched) || came.has(link.watched)))) && (!project.view || came.has("project"))) old = false;
     away(silent || old, link);
     showStates();
   };
@@ -1094,6 +1187,10 @@ function follow(link, connection, quiet = false) {
     judge();
   };
   connection.onEvent = event => {
+    if (event.type === "updating") {
+      link.updatingAt = event.on === true ? Date.now() : 0;
+      return showNotice(link);
+    }
     if (event.type === "screen_upload" || event.type === "screen_uploaded") return link.uploads.receive(event);
     if (event.type?.startsWith("screen_")) return link.screens?.receive(event);
     if (event.kind === "mobile_project") {
@@ -1109,7 +1206,8 @@ function follow(link, connection, quiet = false) {
       // An earlier gwt, also one that was put back, cannot be asked for less.
       const quiet = event.quiet === true || undefined;
       link.pcScreens = Array.isArray(event.screens) ? event.screens.filter(({ id, name }) => typeof id === "string" && ["string", "undefined"].includes(typeof name)) : null;
-      project.offer(link.pcScreens?.filter(({ name }) => name) ?? [], event.pm_files === true);
+      project.offer(link.pcScreens?.filter(({ name }) => name) ?? [], event.pm_files === true, event.pm_once === true);
+      project.numbers(Boolean(link.pcScreens));
       link.uploads.takes(event.pm_files === true);
       if (!project.panes.tasks.hidden) showScreens(link, null);
       if (hostName && (hostName !== computer.hostName || os !== computer.os || quiet !== computer.quiet)) remember(link, { hostName, os, quiet });
@@ -1132,6 +1230,7 @@ function follow(link, connection, quiet = false) {
     link.connection = null;
     away(true, link);
     learnt(link, false);
+    project.follows(false);
     link.asks.end();
     link.uploads.ended(link.sends);
     link.screens?.ended();
@@ -1142,6 +1241,10 @@ function follow(link, connection, quiet = false) {
     if (document.visibilityState === "visible") resume(link.connectedAt < lookedAt ? 0 : losses.pauseAfter(link.place, Date.now() - link.connectedAt));
   };
   connection.start();
+  // Before the project is opened, which would bring all of them.
+  link.watched = undefined;
+  link.isQuiet = quiet;
+  watch(link);
   if (quiet) {
     project.briefly(true);
     connection.send({ type: "terminals", on: false });
@@ -1162,7 +1265,7 @@ const FAILURES = {
   },
   computer: {
     title: name => `${name} did not answer`,
-    text: `GitHub is reachable, but gwt on ${THERE} did not reply.`,
+    text: `GitHub is reachable, but gwt on ${THERE} did not reply. This page asks again every minute.`,
     checks: [
       ["done", `This ${HERE}`, "Online"],
       ["failed", There, "No answer"],
@@ -1259,6 +1362,20 @@ function explain(error, pairing = false) {
   });
   // Looking at the phone again is a try of its own, unless a code is needed.
   if (!rescan && !pairing) attempt = null;
+  if (error?.kind === "computer" && computer && !pairing) askAnew(computer);
+}
+
+/// Nobody has to press "Try again" for a computer that sleeps, starts or
+/// updates. With every try GitHub is asked, so this ends after a while.
+let anew = 0;
+let asksAnew;
+function askAnew(computer) {
+  clearTimeout(asksAnew);
+  if ((anew += 1) > ANEW_TIMES) return;
+  asksAnew = setTimeout(() => {
+    if (attempt || session || !remembered || !samePlace(remembered, computer) || document.visibilityState !== "visible") return;
+    resume();
+  }, ANEW_MS);
 }
 
 const theme = matchMedia("(prefers-color-scheme: dark)");
@@ -1277,6 +1394,7 @@ if (window.top === window.self) {
       return together.rest();
     }
     lookedAt = Date.now();
+    anew = 0;
     // Its last screens stay as long as after any other loss, from now on.
     if (shown?.away) since(shown);
     if (session) return ask(session.link, session.connection);
