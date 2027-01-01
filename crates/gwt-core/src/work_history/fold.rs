@@ -255,21 +255,23 @@ fn continue_cut_history(
 ) -> WorkItem {
     let mut state = item.clone();
     // Issue #9838: a PR record of another host once closed the Work here. The
-    // replay no longer lets it, and knows whether something else did.
-    if state
+    // close made here takes its place when the replay finds one. Finding none
+    // does not open the Work: the cut may have dropped that close, and the
+    // close log and the close proof can both have lost it since.
+    let closed_by_pr = state
         .current_terminal_event()
-        .is_some_and(|close| close.kind == WorkEventKind::Pr)
+        .is_some_and(|close| close.kind == WorkEventKind::Pr);
+    if let Some(close) = replayed
+        .current_terminal_event()
+        .filter(|_| closed_by_pr)
     {
         state.status_category = replayed.status_category;
         state.completed_at = replayed.completed_at;
         state.discarded = replayed.discarded;
         state.discarded_at = replayed.discarded_at;
-        // The cut may have dropped the close that counts.
-        if let Some(close) = replayed.current_terminal_event() {
-            if !state.events.iter().any(|event| event.id == close.id) {
-                state.events.push(close.clone());
-                state.events.sort_by_key(|event| event.updated_at);
-            }
+        if !state.events.iter().any(|event| event.id == close.id) {
+            state.events.push(close.clone());
+            state.events.sort_by_key(|event| event.updated_at);
         }
     }
     // In the order the replay applied them.

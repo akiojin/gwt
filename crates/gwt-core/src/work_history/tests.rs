@@ -2,8 +2,9 @@ use super::*;
 use crate::{
     work_events_intake::{rebuild_work_events_with_shared_loader, SharedWorkEventsSource},
     workspace_projection::{
-        append_workspace_work_event_to_path, load_workspace_work_items_from_path,
-        save_workspace_work_items_projection_to_path, WorkEvent, WorkEventKind, WorkItem,
+        append_workspace_work_event_to_path, emit_workspace_discard_event_if_absent_paths,
+        emit_workspace_done_event_if_absent_paths, load_workspace_work_items_from_path,
+        record_workspace_work_events_paths, save_workspace_work_items_projection_to_path, WorkEvent, WorkEventKind, WorkItem,
         WorkspaceExecutionContainerRef, WorkspaceStatusCategory, MAX_INLINE_WORK_EVENTS,
     },
 };
@@ -782,13 +783,12 @@ fn a_pr_recorded_by_a_finished_host_keeps_the_work_running_here() {
 }
 
 /// Issue #9838: Works that the rules of before closed by a PR record stand as
-/// what happened here says, also when their oldest events are cut.
+/// what happened here says, and so does a cut one whose own close is known.
 #[test]
 fn new_rules_undo_the_closes_that_came_from_a_pr_record() {
     let cut = MAX_INLINE_WORK_EVENTS as i64 + 5;
     for (later, close) in [
         (1, None),
-        (cut, None),
         (cut, Some(WorkEventKind::Done)),
         (cut, Some(WorkEventKind::Discard)),
     ] {
@@ -846,6 +846,268 @@ fn new_rules_undo_the_closes_that_came_from_a_pr_record() {
             )
         };
         assert_eq!(standing(&now), standing(&right), "{later} later, {close:?}");
+    }
+}
+
+/// How the history of a Work reached its stored length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Growth {
+    /// Its own updates, recorded as they happen.
+    Recorded,
+    /// Updates a pass of this engine folded.
+    TakenIn,
+}
+
+/// What is left of the machine-local close log.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CloseLog {
+    Kept,
+    Gone,
+    /// Only the rows before the close are left.
+    Short,
+}
+
+const SHARED: &str = "work-shared";
+/// The last whole history, the first cut one, and one whose cut dropped the
+/// close made here.
+const TOTALS: [usize; 3] = [
+    MAX_INLINE_WORK_EVENTS,
+    MAX_INLINE_WORK_EVENTS + 1,
+    MAX_INLINE_WORK_EVENTS + 5,
+];
+
+impl Store {
+    fn record(&self, events: &[WorkEvent]) {
+        let shard = self.works.with_file_name("work-events.jsonl");
+        record_workspace_work_events_paths(&self.works, &shard, events.to_vec()).unwrap();
+    }
+
+    /// Everything the host wrote about a Work that the rules of before closed
+    /// by a PR record, in the order it wrote it, until `total` events are
+    /// known. The Work was closed here too, or not.
+    fn closed_by_a_pr_record(
+        close: Option<WorkEventKind>,
+        total: usize,
+        growth: Growth,
+        log: CloseLog,
+    ) -> Self {
+        let beat = |index: usize, second| {
+            let id = format!("beat-{index}");
+            let mut beat = event(&id, WorkEventKind::Update, SHARED, second);
+            beat.status_category = Some(WorkspaceStatusCategory::Active);
+            beat
+        };
+        let mut store = Self::new();
+        let mut mine = vec![event("start", WorkEventKind::Start, SHARED, 1), beat(0, 2)];
+        store.record(&mine);
+        store.close(&event("other", WorkEventKind::Done, "work-other", 3));
+        let before_the_close = fs::read(&store.closes).unwrap();
+        if let Some(kind) = close {
+            let emit = match kind {
+                WorkEventKind::Discard => emit_workspace_discard_event_if_absent_paths,
+                _ => emit_workspace_done_event_if_absent_paths,
+            };
+            assert!(emit(&store.works, &store.closes, SHARED, at(5)).unwrap());
+        }
+
+        // The older PR record of another host arrives, and closed the Work.
+        let mut pr = event("pr", WorkEventKind::Pr, SHARED, 4);
+        pr.status_category = Some(WorkspaceStatusCategory::Done);
+        let mut works = load_workspace_work_items_from_path(&store.works)
+            .unwrap()
+            .unwrap();
+        let item = works
+            .work_items
+            .iter_mut()
+            .find(|item| item.id == SHARED)
+            .unwrap();
+        item.events.push(pr.clone());
+        item.events.sort_by_key(|event| event.updated_at);
+        item.status_category = WorkspaceStatusCategory::Done;
+        item.completed_at = Some(pr.updated_at);
+        (item.discarded, item.discarded_at) = (false, None);
+        let known = item.events.len();
+        save_workspace_work_items_projection_to_path(&store.works, &works).unwrap();
+
+        let later = (known..total)
+            .map(|index| beat(index, 10 + index as i64))
+            .collect::<Vec<_>>();
+        match growth {
+            Growth::Recorded => {
+                // The last one is recorded onto a history read back, and cut,
+                // from the store.
+                let (most, last) = later.split_at(later.len() - 1);
+                store.record(most);
+                store.record(last);
+            }
+            Growth::TakenIn => {
+                // A pass stores what it folded, its oldest events cut already.
+                for event in &later {
+                    works.apply_event(event.clone());
+                }
+                works.compact_inline_events();
+                save_workspace_work_items_projection_to_path(&store.works, &works).unwrap();
+            }
+        }
+        mine.extend(later);
+        store.origin("other", &[&pr]);
+        store.worktree("mine", "work/shared", &mine.iter().collect::<Vec<_>>());
+        match log {
+            CloseLog::Kept => {}
+            CloseLog::Gone => fs::remove_file(&store.closes).unwrap(),
+            CloseLog::Short => fs::write(&store.closes, before_the_close).unwrap(),
+        }
+
+        let item = store.item(SHARED);
+        let cut = item.events_compacted_through().is_some();
+        assert_eq!(cut, total > MAX_INLINE_WORK_EVENTS);
+        let stored = item.current_terminal_event().map(|close| close.kind);
+        assert_eq!(stored, Some(WorkEventKind::Pr));
+        store
+    }
+
+    /// One pass by either engine after an update brought other rules.
+    fn pass_of(&self, engine: &str) {
+        if engine == "incremental" {
+            let mut history = self.discover();
+            history.ledger.fold_version = Some("rules-0".into());
+            history.publish(Some(&self.closes), RULES).unwrap();
+            return;
+        }
+        let sources = self
+            .sources
+            .values()
+            .map(|(place, content)| {
+                let container = WorkspaceExecutionContainerRef {
+                    branch: place.branch.clone(),
+                    worktree_path: place.root.clone(),
+                    pr_number: None,
+                    pr_url: None,
+                    pr_state: None,
+                };
+                SharedWorkEventsSource::new(content.as_str(), Some(container))
+            })
+            .collect();
+        let load = || Ok((sources, ()));
+        rebuild_work_events_with_shared_loader(&self.works, load, Some(&self.closes), true)
+            .unwrap();
+    }
+}
+
+/// Issue #9838: a Work closed by a PR record opens again only when its whole
+/// history is at hand and holds no close made here. Once the oldest events are
+/// cut, a close that nothing names any more may be among them: the Work stays
+/// as it was stored, whichever engine runs.
+fn assert_closes_survive(close: Option<WorkEventKind>) {
+    let mut wrong = Vec::new();
+    for total in TOTALS {
+        for growth in [Growth::Recorded, Growth::TakenIn] {
+            if growth == Growth::TakenIn && total <= MAX_INLINE_WORK_EVENTS {
+                continue; // Nothing is cut: both ways store the same.
+            }
+            for log in [CloseLog::Kept, CloseLog::Gone, CloseLog::Short] {
+                for order in [
+                    ["incremental", "complete", "complete"],
+                    ["complete", "incremental", "complete"],
+                ] {
+                    let store = Store::closed_by_a_pr_record(close, total, growth, log);
+                    let closed = total > MAX_INLINE_WORK_EVENTS || close.is_some();
+                    for (pass, engine) in order.into_iter().enumerate() {
+                        store.pass_of(engine);
+                        if store.item(SHARED).is_terminal() != closed {
+                            wrong.push(format!(
+                                "{total} events, {growth:?}, log {log:?}, pass {pass} of {order:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_work_without_a_close_made_here_opens_only_with_its_whole_history() {
+    assert_closes_survive(None);
+}
+
+#[test]
+fn a_work_done_here_after_a_pr_record_stays_closed() {
+    assert_closes_survive(Some(WorkEventKind::Done));
+}
+
+#[test]
+fn a_work_discarded_here_after_a_pr_record_stays_closed() {
+    assert_closes_survive(Some(WorkEventKind::Discard));
+}
+
+/// Issue #9838: a close made here takes the place of the PR record when it is
+/// known. When it is not, nothing about the stored close changes.
+#[test]
+fn a_cut_work_gets_the_close_made_here_or_keeps_the_stored_one() {
+    let close_of = |item: &WorkItem| {
+        (
+            item.status_category,
+            item.completed_at,
+            item.discarded_at,
+            item.current_terminal_event().cloned(),
+        )
+    };
+    for kind in [WorkEventKind::Done, WorkEventKind::Discard] {
+        for growth in [Growth::Recorded, Growth::TakenIn] {
+            let cut = |log| {
+                Store::closed_by_a_pr_record(Some(kind), MAX_INLINE_WORK_EVENTS + 5, growth, log)
+            };
+            let lost = cut(CloseLog::Gone);
+            let before = close_of(&lost.item(SHARED));
+            lost.pass_of("incremental");
+            assert_eq!(close_of(&lost.item(SHARED)), before, "{kind:?}, {growth:?}");
+
+            let kept = cut(CloseLog::Kept);
+            kept.pass_of("incremental");
+            let item = kept.item(SHARED);
+            let accepted = item.current_terminal_event().unwrap();
+            assert_eq!((accepted.kind, accepted.updated_at), (kind, at(5)));
+            assert_eq!(item.discarded, kind == WorkEventKind::Discard);
+        }
+    }
+}
+
+/// Issue #9838: what was kept closed opens by an explicit Resume. After it,
+/// neither engine nor another PR record of a finished host closes the Work.
+/// Only a Discard that is still known is final, as before.
+#[test]
+fn a_resumed_work_stays_open_whatever_its_history_lost() {
+    for total in TOTALS {
+        for close in [None, Some(WorkEventKind::Done), Some(WorkEventKind::Discard)] {
+            for log in [CloseLog::Kept, CloseLog::Gone] {
+                for engine in ["incremental", "complete"] {
+                    let mut store =
+                        Store::closed_by_a_pr_record(close, total, Growth::Recorded, log);
+                    store.pass_of(engine);
+                    let discarded = store.item(SHARED).discarded;
+                    assert!(!discarded || close == Some(WorkEventKind::Discard));
+                    let mut resume = event("resume", WorkEventKind::Resume, SHARED, 500);
+                    resume.status_category = Some(WorkspaceStatusCategory::Active);
+                    store.record(std::slice::from_ref(&resume));
+                    store.worktree("resumed", "work/resumed", &[&resume]);
+                    let mut pr = event("next-pr", WorkEventKind::Pr, SHARED, 600);
+                    pr.status_category = Some(WorkspaceStatusCategory::Done);
+                    for arrived in [false, true] {
+                        if arrived {
+                            store.origin("finished", &[&pr]);
+                        }
+                        store.pass_of(engine);
+                        assert_eq!(
+                            store.item(SHARED).is_terminal(),
+                            discarded,
+                            "{total} events, {close:?}, log {log:?}, {engine}, arrived: {arrived}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
