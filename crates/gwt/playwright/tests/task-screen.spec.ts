@@ -89,7 +89,11 @@ async function openProject(page: Page, path = "") {
         if (message.kind === "stop_task") (window as any).__taskScreenStop(message.how === "after_save" ? { state: "saving" }
           : { state: "stopped", by: "person", at: new Date().toISOString(), reason: "The other task comes first", saved_commit: "0123456789abcdef" });
         if (message.kind === "defer_decision") (window as any).__taskScreenNotes.question.deferred_seq = 1;
-        if (message.kind === "answer_decision") delete (window as any).__taskScreenNotes.question;
+        if (message.kind === "answer_decision") {
+          delete (window as any).__taskScreenNotes.question;
+          (window as any).__gwtAsked(8231, false);
+        }
+        if (message.kind === "load_task_notes") (window as any).__gwtAsked(message.issue_number, reply?.question);
         if (reply) this.emit({ ...reply, session_id: message.session_id, request_id: message.request_id });
       }
       close() { this.readyState = 3; this.dispatchEvent(new CloseEvent("close")); }
@@ -607,7 +611,6 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       test(`a question stands above the terminal${unreadable ? " of a tool without a conversation, and is answered there" : ", with a way to its answers"}`, async ({ page }, info) => {
         await page.addInitScript(unreadable => {
           (window as any).__taskScreenUnreadable = unreadable;
-          (window as any).__gwtAsked = { 8231: "waiting" };
           (window as any).__taskScreenNotes = { entries: [], question: { id: "d1", issue: 8231, question: "Should a finished command keep its tab?",
             options: ["Keep it until it is closed", "Close it after ten minutes"], recommendation: "Keep it until it is closed" } };
         }, unreadable);
@@ -623,6 +626,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
           expect((await screen.locator(".terminal-root").boundingBox())!.height, "the terminal keeps room to be read").toBeGreaterThan(120);
           await asked.getByRole("button", { name: "Keep it until it is closed" }).click();
           await expect(asked).toHaveCount(0);
+          await expect(mark(page)).toHaveText("Running");
           expect((await sent(page)).filter(message => message.kind === "answer_decision")).toMatchObject([{ decision_id: "d1", answer: "1. Keep it until it is closed" }]);
           await screen.getByRole("button", { name: "Paste", exact: true }).click();
           await expect.poll(async () => (await sent(page)).filter(message => message.kind === "terminal_input").at(-1)?.data).toContain("pnpm test output-tabs");

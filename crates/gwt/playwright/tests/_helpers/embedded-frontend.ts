@@ -207,7 +207,7 @@ const ROOT_MODULES = new Set([
 // These pages have no gwt behind them, and how a task stands is gwt's to say
 // (work-item-model-unification FR-018). The Tasks surface is served with a
 // stand-in that answers from gwt's own table, for what the fixture sends.
-// `window.__gwtAsked` names, by issue number, what only gwt knows of a task.
+// A decision changes what gwt sends even when no window or queue row changed.
 const TASKS_SURFACE = "/knowledge-kanban-surface.js";
 const REAL_TASKS_SURFACE = "/knowledge-kanban-surface.real.js";
 const WAITS = "/usage limit reached|^Resuming with another account$|^Waiting to resume/";
@@ -223,13 +223,20 @@ export * from "${REAL_TASKS_SURFACE}";
 const { withStandings } = standIn(${table});
 export function createKnowledgeKanbanSurface(deps) {
   const { agentActivityModel, windowCatalogModel, getWorkspaceWindows } = deps;
-  return withStandings(real(deps), number => {
+  const questions = new Set();
+  const surface = withStandings(real(deps), number => {
     const ids = (agentActivityModel?.read().byIssue[number] ?? []).map(agent => agent.window_id);
     const { runtimeStates = {}, waitingDetails = {} } = windowCatalogModel?.read().catalog ?? {};
     const windows = getWorkspaceWindows?.() ?? [], detail = ids.map(id => waitingDetails[id]).find(Boolean) ?? null;
-    return { detail, asked: globalThis.__gwtAsked?.[number] ?? (${WAITS}.test(detail ?? "") ? "paused" : null),
+    return { detail, asked: questions.has(number) ? "waiting" : ${WAITS}.test(detail ?? "") ? "paused" : null,
       agents: ids.map(id => runtimeStates[id] ?? windows.find(item => item.id === id)?.status ?? "running") };
-  }, [agentActivityModel, windowCatalogModel].filter(Boolean), () => Object.keys(globalThis.__gwtAsked ?? {}).map(Number));
+  }, [agentActivityModel, windowCatalogModel].filter(Boolean), () => [...questions]);
+  globalThis.__gwtAsked = (number, question) => {
+    if (question) questions.add(number);
+    else questions.delete(number);
+    surface.tellStandings();
+  };
+  return surface;
 }
 `;
 }
