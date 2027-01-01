@@ -675,14 +675,14 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   const twice = page.getByRole("group", { name: "Are you sure?" });
   await expect(twice).toContainText("gwt cannot bring that back");
   await shoot("acts-sure");
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(800);
   await twice.getByRole("button", { name: "Cancel" }).click();
   await expect(twice).toBeHidden();
   const choices = () => page.evaluate(() => (window as unknown as { asked: object[] }).asked.slice(1));
   expect(await choices()).toEqual([]);
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(800);
   await risky.getByRole("button", { name: /^Approve/ }).click();
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(800);
   await twice.getByRole("button", { name: "Approve" }).click();
   await expect.poll(choices).toEqual([{ ask: "choose", question: "theme", option: 0, sure: true }]);
 
