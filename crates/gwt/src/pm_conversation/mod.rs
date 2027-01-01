@@ -698,7 +698,13 @@ pub(crate) fn read_whole_for_session(session: &Session) -> PmConversationSnapsho
     let mut snapshot = reader.read_for_session(session);
     if snapshot.availability == PmConversationAvailability::Ready {
         if let Some(cached) = reader.cached.take() {
-            snapshot.messages = cached.snapshot.messages;
+            // A failure that only the chat tells of is no turn of the record.
+            let failures = cached.heard.failures;
+            let messages = cached.snapshot.messages.into_iter().enumerate();
+            snapshot.messages = messages
+                .filter(|(at, _)| !failures.contains(at))
+                .map(|(_, message)| message)
+                .collect();
         }
     }
     snapshot

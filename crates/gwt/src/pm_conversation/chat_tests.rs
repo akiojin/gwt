@@ -242,6 +242,9 @@ fn a_turn_that_failed_without_an_answer_is_no_quiet_round() {
         if chat.session.agent_id == AgentId::Codex {
             let all = chat.reader.read_for_session(&chat.session).messages;
             assert_eq!(all.last().unwrap().text, "Is it out?");
+            let whole = read_whole_for_session(&chat.session).messages;
+            assert_eq!(whole.last().unwrap().text, "Is it out?");
+            assert!(whole.iter().all(|message| message.text != LOST));
         }
         chat.write(&[Round, Meanwhile("Once more."), Ends(WARNING)]);
         chat.write(&quiet);
