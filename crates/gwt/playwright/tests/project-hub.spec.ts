@@ -20,7 +20,8 @@ test("live Hub recovers an unanswered repository search after reconnect", async 
     WebSocket.prototype.send = function (data) {
       const message = typeof data === 'string' ? JSON.parse(data) : null;
       if (message?.kind === 'github_repository_search') {
-        (window as any).__searchReads.push(message);
+        // An empty search is the page asking for the person's own repositories.
+        if (message.query) (window as any).__searchReads.push(message);
         return; // never send test searches to GitHub
       }
       return send.call(this, data);
@@ -37,9 +38,9 @@ test("live Hub recovers an unanswered repository search after reconnect", async 
   await expect(open.locator('[data-open-submit]')).toBeEnabled();
   await open.locator('[data-open-submit]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__searchReads.length)).toBe(2);
-  await page.evaluate(() => {
+  await page.waitForFunction(() => {
     const socket = (window as any).__gwtPlaywrightSockets.find((candidate: WebSocket) => candidate.readyState === WebSocket.OPEN);
-    socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ kind: 'github_repository_search_results', query: 'fixture', repositories: [] }) }));
+    return socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ kind: 'github_repository_search_results', query: 'fixture', repositories: [] }) }));
   });
   await expect(open.locator('[data-open-results]')).toContainText('No repository matches.');
   await expect(open.locator('[data-open-submit]')).toBeEnabled();

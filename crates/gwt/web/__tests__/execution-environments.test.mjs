@@ -458,7 +458,7 @@ test("a phone signs in with a link, a code and a field, and comes back to the sa
   assert.doesNotMatch(dialog().textContent, /one-time#code/, "what was typed is not shown again");
   tell({ kind: "pool_account_login_finished", login_id: "l" });
   await settle();
-  assert.equal(dialog().querySelector("form"), null);
+  assert.equal(dialog().querySelector("form, a, [data-sign-in-code]"), null, "a sign-in that ended asks for nothing more");
   screen.dispose();
 });
 

@@ -12,6 +12,7 @@ import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { followEnd, restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { MarkdownTree, TaskWords } from "../hosts/MarkdownTree.jsx";
+import { PixelIcon } from "../components/Pixel.jsx";
 
 // Home: the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). The store carries the view the host derived; this surface keeps
@@ -177,11 +178,11 @@ const TaskLink = ({ topic, actions }) => (topic.issue && topic.projectKey
 
 // What became of a message of the person (FR-072). One that was read says so in
 // letters; the signs before that are read out.
-const MARKS = { sending: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 5v3.2l2 1.3", arrived: "m3.5 8.5 3 3 6-7" };
+const MARKS = { sending: "clock", arrived: "check" };
 function Mark({ is }) {
   return (
     <span className="gwt-home__mark" data-home-mark={is} title={COPY.marks[is]} role={MARKS[is] ? "img" : undefined} aria-label={MARKS[is] ? COPY.marks[is] : undefined}>
-      {MARKS[is] ? <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={MARKS[is]} /></svg> : COPY.marks[is]}
+      {MARKS[is] ? <PixelIcon name={MARKS[is]} /> : COPY.marks[is]}
     </span>
   );
 }
@@ -325,9 +326,7 @@ function Attachments({ attachments }) {
 // The first read: the shape of words, and what it is for a screen reader.
 const Loading = ({ label }) => <span className="gwt-home__loading" role="status" aria-label={label}><i /><i /><i /></span>;
 
-const SendArrow = () => (
-  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
-);
+const SendArrow = () => <PixelIcon name="send" />;
 
 // A question that waits, in sentences and not as a form (FR-008): the question
 // itself stands out, and one that was put off is a line that opens again.

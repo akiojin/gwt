@@ -20,6 +20,7 @@ import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
+import { PixelIcon } from "../components/Pixel.jsx";
 
 // One task's screen: the conversation with its agents opens first, what they
 // did is folded into one line between the messages, and the raw terminal is
@@ -130,8 +131,7 @@ function Work({ item, several, actions }) {
 }
 
 // Who speaks is the tool, so the mark only says that it is not a person.
-const ToolMark = () => <span className="task-talk__mark" aria-hidden="true">
-  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m5 7 5 5-5 5M13 17h6" /></svg></span>;
+const ToolMark = () => <span className="task-talk__mark" aria-hidden="true"><PixelIcon name="prompt" /></span>;
 
 // What a person sent: their words, and the files that went with them by name.
 function Said({ attached, children }) {

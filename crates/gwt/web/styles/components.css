@@ -369,7 +369,7 @@ body {
   width: 22px;
   height: 22px;
   border: 1px solid var(--color-border);
-  border-radius: 50%;
+  border-radius: 0;
   font-size: var(--type-xs);
 }
 
@@ -611,7 +611,7 @@ li[data-state="current"] > .update-modal__step-mark {
   inline-size: 8px;
   block-size: 8px;
   border: 1.5px solid currentColor;
-  border-radius: 50%;
+  border-radius: 0;
 }
 
 .op-theme-toggle__indicator[data-effective="dark"] {
@@ -848,22 +848,6 @@ li[data-state="current"] > .update-modal__step-mark {
   display: none;
 }
 
-.app-head__icon {
-  flex: none;
-  width: 19px;
-  height: 19px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.workspace-tools .app-head__icon {
-  width: 16px;
-  height: 16px;
-}
-
 .workspace-tools .app-head__label,
 .side-row__name {
   min-width: 0;
@@ -954,14 +938,6 @@ li[data-state="current"] > .update-modal__step-mark {
 .side-fold {
   min-height: 30px;
   font-size: var(--type-xs);
-}
-
-.side-fold svg {
-  width: 18px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
 }
 
 /* What a task is doing, on every screen (components/TaskMark.jsx): the shape
@@ -1151,7 +1127,6 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 /* A rule about what AI may do: on its card, and by kind in the settings. */
 .rule-mark { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-sm); background: var(--color-neutral-soft); color: var(--color-text-muted); }
-.rule-mark svg { width: 14px; height: 14px; }
 .rule-mark[data-rule="never"] { background: var(--color-danger-soft); color: var(--color-state-blocked); }
 .rule-mark[data-rule="ask_first"] { background: var(--color-warning-soft); color: var(--color-warning); }
 .rule-mark[data-rule="go_ahead"] { background: var(--color-success-soft); color: var(--color-state-success); }
@@ -1360,14 +1335,6 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-views > button { display: inline-flex; align-items: center; gap: var(--space-1); }
 
 .task-chevron {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
   color: var(--color-text-muted);
 }
 
@@ -1496,9 +1463,8 @@ summary:where(:not(.exec-env *, .knowledge-row-menu *))::before {
 details[open] > summary:where(:not(.exec-env *, .knowledge-row-menu *))::before { transform: translateY(-0.15em) rotate(45deg); }
 
 /* A check that draws itself on a button that copies (components/CopyMark.jsx). */
-.copy-mark { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.copy-mark__done { stroke-dasharray: 1; animation: copy-done var(--motion-slow) var(--motion-curve); }
-@keyframes copy-done { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.copy-mark__done { animation: copy-done var(--motion-slow) steps(8); }
+@keyframes copy-done { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
 :is(.wizard-button, .text-button):has(> .copy-mark) { display: inline-flex; align-items: center; gap: var(--space-1); }
 :is(.wizard-button, .text-button)[data-said="copied"] { color: var(--color-state-success); }
 
@@ -1710,14 +1676,6 @@ details[open] > summary:where(:not(.exec-env *, .knowledge-row-menu *))::before 
   background: var(--color-state-needs-input);
 }
 
-.project-screens__tab svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-}
-
 .project-screens__menu {
   position: absolute;
   top: calc(100% + 4px);
@@ -1752,11 +1710,6 @@ details[open] > summary:where(:not(.exec-env *, .knowledge-row-menu *))::before 
   font-size: var(--type-caption);
   text-align: start;
   cursor: pointer;
-}
-
-.project-screens__menu .app-head__icon {
-  width: 16px;
-  height: 16px;
 }
 
 .project-screens__menu button:hover {
@@ -2176,11 +2129,6 @@ body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .g
   border-style: dashed;
 }
 
-.app-head__sharing .app-head__icon {
-  width: 14px;
-  height: 14px;
-}
-
 /* The entries need the width first; the page names its project too. */
 @media (max-width: 1099px) {
   .app-head__project > .app-head__project-state,
@@ -2239,15 +2187,6 @@ body:has(.app-head__page) :is(.gwt-hub__header, .notification-center__header, .g
   .app-head__pm,
   .app-head__sharing {
     min-height: 44px;
-  }
-
-  .project-switch__button svg {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.6;
   }
 
   .project-switch__menu {
@@ -2750,7 +2689,7 @@ button.op-status-strip__cell {
 .op-status-strip__live-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: 0;
   background: var(--color-state-active);
   display: inline-block;
 }
@@ -3468,15 +3407,6 @@ button.op-runtime-health-detail__process {
 .sheet-close:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
 .sheet-close:disabled { opacity: 0.5; cursor: default; }
 
-.sheet-close svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-}
-
 @media (max-width: 860px) {
   .sheet-close { width: 44px; height: 44px; margin: -7px; }
 }
@@ -3669,7 +3599,7 @@ kbd.op-kbd {
 .release-notes-sidebar-current {
   align-self: flex-start;
   border: 1px solid color-mix(in oklab, var(--color-accent) 45%, transparent);
-  border-radius: 999px;
+  border-radius: 0;
   color: var(--color-accent);
   font-size: var(--type-xs);
   font-weight: 600;
@@ -5035,7 +4965,7 @@ button.workspace-board-ref:focus-visible {
     var(--color-accent) 75%,
     transparent 100%
   );
-  border-radius: 2px;
+  border-radius: 0;
   pointer-events: none;
 }
 
@@ -5057,7 +4987,7 @@ button.workspace-board-ref:focus-visible {
   bottom: -1px;
   height: 1px;
   background: color-mix(in oklab, var(--color-accent) 50%, transparent);
-  border-radius: 1px;
+  border-radius: 0;
   pointer-events: none;
 }
 
@@ -5672,7 +5602,7 @@ button.workspace-board-ref:focus-visible {
   /* T-005sf: panel form controls kept their 13-36px desktop size. Every
      Settings checkbox sits inside a label, so the label is its target.
      Caption labels for selects and inputs keep their own height. */
-  :root[data-theme] .settings-root :is(button, select, textarea, input:not([type="checkbox"])):not(.settings-tabs *),
+  :root[data-theme] .settings-root :is(button, select, textarea, input:not([type="checkbox"], [type="radio"])):not(.settings-tabs *),
   :root[data-theme] .settings-root label:has(input[type="checkbox"]) {
     min-height: 44px;
   }
@@ -5869,7 +5799,7 @@ button.workspace-board-ref:focus-visible {
   font-size: var(--type-xs, 0.72rem);
   letter-spacing: 0.06em;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 0;
   background: var(--color-surface);
   color: var(--color-text-muted);
 }
@@ -6066,7 +5996,7 @@ button.workspace-board-ref:focus-visible {
 .op-usage-chart__bar {
   width: 100%;
   min-height: 2px;
-  border-radius: 2px 2px 0 0;
+  border-radius: 0;
   background: var(--color-text-muted);
   opacity: 0.55;
 }
@@ -6119,8 +6049,8 @@ button.workspace-board-ref:focus-visible {
   height: 26px;
   border: 3px solid var(--color-border-strong);
   border-top-color: var(--color-focus-ring);
-  border-radius: 50%;
-  animation: connection-overlay-spin 0.9s linear infinite;
+  border-radius: 0;
+  animation: connection-overlay-spin 0.9s steps(4) infinite;
 }
 
 .connection-overlay__title {
@@ -6509,6 +6439,7 @@ button.workspace-board-ref:focus-visible {
 .exec-env__phone-login form { display: grid; gap: var(--space-2); }
 .exec-env__phone-code { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .exec-env__phone-code strong { font: 600 var(--type-lg) / 1.4 var(--font-mono); user-select: all; }
+.exec-env__phone-end { font-size: var(--type-lg); font-weight: 600; }
 .exec-env__phone-said pre { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--type-xs) / 1.5 var(--font-mono); }
 .exec-env__login-terminal { overflow: auto; padding: var(--space-2); background: var(--color-surface); }
 .project-environments__docker { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2); }
@@ -6519,7 +6450,6 @@ button.workspace-board-ref:focus-visible {
 
 /* A theme says so wherever it is named. */
 .theme-kind { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--color-text-muted); font: 600 var(--type-xs) / 1.5 var(--font-body); }
-.theme-kind svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
 .task-section[data-theme-section] > .task-section__head { background: var(--color-surface-elevated); }
 .task-section__name { display: grid; min-width: 0; padding-block: var(--space-2); }
 .task-section__name > span { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); }

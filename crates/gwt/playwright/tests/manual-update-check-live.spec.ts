@@ -77,8 +77,7 @@ test.describe("Header manual update check", () => {
       result: { state: "failed", message: "GitHub rate limit", retry_at: "2026-11-05T10:00:00Z" },
       previous_failure: null,
     });
-    await expect(status).toContainText("GitHub rate limit");
-    await expect(status).toContainText("Retry after 2026-11-05T10:00:00Z");
+    await expect(status).toHaveText("Check failed");
     await expect(page.locator("#update-check-detail")).toBeVisible();
     await expect(page.locator("#update-check-reason")).toHaveText("Check failed: GitHub rate limit — Retry after 2026-11-05T10:00:00Z");
     await expect(button).toBeEnabled();
