@@ -47,7 +47,7 @@ test.describe("Machine settings", () => {
       const entry = (id: string) => ({ environment_id: id, tool: id, tool_name: tools.find(tool => tool[0] === id)![1],
         name: `${tools.find(tool => tool[0] === id)![1]} 1` });
       const environments = () => ({ kind: "execution_environments", view: {
-        model_choices: {}, active_sessions: [], via_options: [], pool_providers: [],
+        model_choices: {}, active_sessions: [], pool_providers: [],
         accounts: tools.map(([id, name]) => ({ id, tool: id, tool_name: name, name: `${name} 1`, sign_in: "signed_in" })),
         environments: tools.map(([id, name]) => ({ id, name: `${name} 1`, account_id: id, account_name: `${name} 1`,
           kind: "set", via_tool: id, via_tool_name: name, tool_installed: true, runtime: {}, projects: [] })),
@@ -62,7 +62,13 @@ test.describe("Machine settings", () => {
           { id: "q1", issue: 7, from: "mio", to: "octo", to_this_person: true, asked_at: "2026-12-25T01:00:00Z",
             text: "Which port does the relay use, and may the phone page open a second connection while the first one closes?",
             replies: [], agent_replies_left: 6, waits_for_this_side: true, spent: { new: 3400, cached: 212000 } },
-        ], record: [
+          { id: "q2", issue: 9, from: null, to: "sota", to_this_person: false, asked_at: "2026-12-25T01:02:00Z",
+            text: "Does the guide say which port to open?",
+            replies: [{ id: "q2-1", from: "sota", by_person: false, at: "2026-12-25T01:06:00Z", text: "Yes, in the setup guide.\nIt is the one in the example." },
+              { id: "q2-2", from: null, by_person: false, at: "2026-12-25T01:08:00Z", text: "Is it the same on Windows?" }],
+            agent_replies_left: 4, waits_for_this_side: false },
+        ], people: [{ account: "mio", talk: "asked" }, { account: "sota", talk: "not_agreed" }],
+        direct: { people: [], own: [{ id: "c3", name: "a Windows PC", number: "31027 75590 84416 20093", connected: false, unused: false, clocks_differ: false }] }, record: [
           { at: "2026-12-25T01:10:00Z", act: "answered", role: "pm", with: "mio", issue: 7, question: "q1", post: "r1", spent: { new: 3400, cached: 212000 } },
           { at: "2026-12-25T01:00:00Z", act: "offered", role: "pm", by: "mio", with: "octo", issue: 9 },
         ] };
@@ -78,7 +84,10 @@ test.describe("Machine settings", () => {
       const standing = (scope: string, items: any[]) => ({ scope, items });
       const said = (id: string, text: string, more = {}) => ({ id, text, added_at: "2026-12-25T01:00:00Z", in_settings: false, ...more });
       const instructions: any = [
-        standing("every_project", [said("s1", "Report in Japanese.", { in_settings: true })]),
+        standing("every_project", [said("s1", "Report in Japanese.", { in_settings: true }),
+          said("r1", "Anything that costs money, is published or cannot be undone", { rule: "ask_first" }),
+          said("r2", "Close a pull request that somebody else opened", { rule: "never", stops: [{ operation: "pr.close", words: "close a pull request" }] }),
+          said("r3", "Everything else", { rule: "go_ahead", in_settings: true })]),
         standing("overall_pm", [said("s2", "Ask before anything that costs money, and say how much it is and what it is for.")]),
         standing("project", [said("s3", "Start the tasks of the release first.", { issues: [7] })]),
       ];
@@ -119,9 +128,11 @@ test.describe("Machine settings", () => {
             { project_key: "00000000000000dd", name: "Docs", state: "blocked", detail: "the saved conversation cannot be resumed",
               next_step: "Use Restart Project Manager in Settings, under PM, to retry." },
           ] }),
-        standing_instructions: ({ request_id, action, scope, text, id }) => {
+        standing_instructions: ({ request_id, action, scope, text, id, rule }) => {
           const list = instructions.find((one: any) => one.scope === scope);
           if (action === "add") list.items.unshift(said(`s${list.items.length + 10}`, text, { in_settings: true }));
+          if (action === "add_rule") list.items.unshift(said(`r${list.items.length + 10}`, text, { in_settings: true, rule }));
+          if (action === "change_rule") Object.assign(list.items.find((one: any) => one.id === id), { id: `${id}-new`, text, rule, stops: [], in_settings: true });
           if (action === "withdraw") list.items = list.items.filter((one: any) => one.id !== id);
           return { kind: "standing_instructions", request_id, lists: structuredClone(instructions) };
         },
@@ -138,9 +149,22 @@ test.describe("Machine settings", () => {
           if (action === "turn_off") Object.assign(computers, { address: null, computers: [], unreadable: [], waiting: 0, last_success: null });
           return { kind: "own_machines", request_id, ...structuredClone(computers) };
         },
-        team: ({ request_id, action, enabled, stopped, issue, change }) => {
+        team: ({ request_id, action, enabled, stopped, account, computer, issue, change }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
+          if (action === "stop_person") team.people.find((one: any) => one.account === account).talk = stopped ? "stopped" : "agreed";
+          const direct = team.direct.people;
+          const mac = (id: string, number: string) => ({ id, name: "a Mac", number, connected: id === "c1", unused: false, clocks_differ: false });
+          if (action === "talk_directly") {
+            direct.splice(0, 1, { account, wanted: enabled, told: true, computers: enabled ? [mac("c1", "48291 30475 11826 09353")] : [], offered: [mac("c2", "05736 41180 92247 60518")] });
+            team.direct.number = enabled ? "77015 22964 03381 57720" : undefined;
+          }
+          if (action === "agree_to_computer") {
+            const [person] = direct;
+            person.computers.push(person.offered.find((one: any) => one.id === computer));
+            person.offered = [];
+          }
+          if (action === "take_back_computer") team.direct.own = [];
           if (action === "stop_all_questions") team.all_questions_stopped = stopped;
           if (action === "change") {
             people.hand_overs = change.kind !== "hand_over" ? [] : [...people.hand_overs, { issue, title: "Offered here", from: "sota",
@@ -259,7 +283,7 @@ test.describe("Machine settings", () => {
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
         if (tab === "issues") await expect(panel.locator("[data-project-accounts]")).toContainText("Same as this computer · 2 accounts");
         if (tab === "team") await expect(panel.getByText("#7 Keep the relay open while the network changes")).toBeVisible();
-        if (tab === "system") await expect(panel.getByLabel("Repository address")).toBeVisible();
+        if (tab === "system") await expect(panel.getByRole("button", { name: "Connect my computers", exact: true })).toBeVisible();
         if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
           `${tab} keeps the page still at ${width}px`).toBe(true);
@@ -498,8 +522,8 @@ test.describe("Machine settings", () => {
     await wait.selectOption("1440");
     await rounds.fill("2");
     await rounds.press("Enter");
-    expect((await sent(page, "set_issue_monitor_delivery_limits")).map((message: any) => message.change))
-      .toEqual([{ merge_wait_minutes: 1440 }, { fix_rounds: 2 }]);
+    const kind = "set_issue_monitor_delivery_limits";
+    expect(await sent(page, kind)).toEqual([{ kind, merge_wait_minutes: 1440 }, { kind, fix_rounds: 2 }]);
     await status(1440, 2);
     await expect(wait).toHaveValue("1440");
     await expect(rounds).toHaveValue("2");
@@ -596,6 +620,38 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-standing-withdraw.png") });
     await ask.getByRole("button", { name: "Withdraw", exact: true }).click();
     await expect(own).toContainText("None yet");
+  });
+
+  // settings-and-profiles FR-047.
+  test("the rules for what AI may do are added, changed and removed on the PM tab", async ({ page }, info) => {
+    await openSettingsTab(page, "pm");
+    const rules = page.locator('[data-rules="every_project"]');
+    const group = (kind: string) => rules.locator(`[data-rule-group="${kind}"]`);
+    await expect(group("never")).toContainText("gwt stops AI before it can: close a pull request");
+    await expect(rules).not.toContainText("Report in Japanese.");
+    await rules.getByRole("button", { name: "Change: Close a pull request that somebody else opened", exact: true }).click();
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await rules.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `the rules fit at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-pm-rules-${width}.png`) });
+    }
+    const form = rules.locator(".rule-edit");
+    await expect(form.getByRole("checkbox")).toBeChecked();
+    await form.getByRole("button", { name: "Ask first", exact: true }).click();
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(group("never")).toHaveCount(0);
+    await expect(group("ask_first")).toContainText("Close a pull request that somebody else opened");
+    await rules.getByLabel("New rule").fill("Push to main");
+    await rules.locator(".rule-add").getByRole("button", { name: "Never", exact: true }).click();
+    await rules.getByRole("button", { name: "Add rule", exact: true }).click();
+    await expect(group("never")).toContainText("Push to main");
+    await expect(rules.getByLabel("New rule")).toHaveValue("");
+    await rules.getByRole("button", { name: "Remove: Push to main", exact: true }).click();
+    await expect(group("never")).toHaveCount(0);
+
+    await openSettingsTab(page, "issues");
+    await expect(page.locator('[data-rules="project"]')).toContainText("3 more for every project are in gwt settings");
   });
 
   // docker-devcontainer-ui AC-031, AC-032.
@@ -747,6 +803,53 @@ test.describe("Machine settings", () => {
     await info.attach("team-stop-everywhere", { path, contentType: "image/png" });
   });
 
+  // team-work-on-github FR-037 to FR-039 (AC-029).
+  test("another person's PM is let in and stopped with one press each", async ({ page }, info) => {
+    await openSettingsTab(page, "team");
+    const panel = page.locator('[data-settings-panel="team"]');
+    await expect(panel.getByText("mio's PM asks yours something", { exact: true })).toBeVisible();
+    await panel.getByText("What was said", { exact: true }).click();
+    await expect(panel.getByText(/in the setup guide\.\nIt is the one/)).toBeVisible();
+    const talk = panel.getByRole("button", { name: "Let our PMs talk: mio", exact: true });
+    await talk.scrollIntoViewIfNeeded();
+    const path = info.outputPath("team-people.png");
+    await page.screenshot({ path });
+    await info.attach("team-people", { path, contentType: "image/png" });
+    await talk.click();
+    await expect(panel.getByText("mio: the PMs talk", { exact: true })).toBeVisible();
+    await panel.getByRole("button", { name: "Stop: mio", exact: true }).click();
+    await expect(panel.getByText("mio: stopped", { exact: true })).toBeVisible();
+  });
+
+  // direct-pm-talk (AC-012).
+  test("the PMs talk directly after a press for the person and for each new computer", async ({ page }, info) => {
+    await openSettingsTab(page, "team");
+    const panel = page.locator('[data-settings-panel="team"]');
+    await panel.getByRole("button", { name: "Let our PMs talk: mio", exact: true }).click();
+    const picture = async (name: string) => {
+      const path = info.outputPath(`${name}.png`);
+      await page.screenshot({ path });
+      await info.attach(name, { path, contentType: "image/png" });
+    };
+    const start = panel.getByRole("button", { name: "Talk directly: mio", exact: true });
+    await start.scrollIntoViewIfNeeded();
+    await expect(panel.getByText(/sees the addresses of yours/)).toBeVisible();
+    await picture("team-direct-before");
+    await start.click();
+    await expect(panel.getByText("mio: the PMs talk directly", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Their computer is a Mac, number 48291 30475 11826 09353: connected now.", { exact: true })).toBeVisible();
+    await picture("team-direct-new-computer");
+    await panel.getByRole("button", { name: "Talk directly: mio, 05736 41180 92247 60518", exact: true }).click();
+    await expect(panel.getByText(/mio offers a computer/)).toHaveCount(0);
+    await panel.getByRole("button", { name: "Take back: 31027 75590 84416 20093", exact: true }).click();
+    await expect(panel.getByText(/This cannot be undone/)).toBeVisible();
+    await picture("team-direct-take-back");
+    await panel.getByRole("button", { name: "Take it back for good", exact: true }).click();
+    await expect(panel.getByText(/Your other computer/)).toHaveCount(0);
+    await panel.getByRole("button", { name: "End direct talk: mio", exact: true }).click();
+    await expect(panel.getByText("mio: questions go through GitHub", { exact: true })).toBeVisible();
+  });
+
   test("work that is stopped here is offered to a person and taken back", async ({ page }) => {
     await openSettingsTab(page, "team");
     const panel = page.locator('[data-settings-panel="team"]');
@@ -764,6 +867,9 @@ test.describe("Machine settings", () => {
     expect(await sent(page, "own_machines")).toEqual([]);
     await openSettingsTab(page, "system");
     const card = page.locator("[data-settings-own-computers]");
+    await expect(card.getByRole("button", { name: "Connect my computers", exact: true })).toBeEnabled();
+    await expect(card.getByLabel("Repository address")).toBeHidden();
+    await card.getByText("Use another git repository", { exact: true }).click();
     const connect = card.getByRole("button", { name: "Connect", exact: true });
     await expect(connect).toBeDisabled();
     const address = "https://github.com/octo/a-private-repository-for-my-own-computers.git";
@@ -784,7 +890,7 @@ test.describe("Machine settings", () => {
       await info.attach(`settings-own-computers-${width}`, { path: shot, contentType: "image/png" });
     }
     await card.getByRole("button", { name: "Turn off", exact: true }).click();
-    await expect(card.getByLabel("Repository address")).toBeVisible();
+    await expect(card.getByRole("button", { name: "Connect my computers", exact: true })).toBeVisible();
     expect((await sent(page, "own_machines")).map((message: any) => message.action)).toEqual(["status", "connect", "turn_off"]);
   });
 

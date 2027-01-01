@@ -1320,6 +1320,7 @@ mod tests {
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
             gwt::RecentProjectEntry {
                 path: PathBuf::from("/tmp/missing-x"),
@@ -1327,6 +1328,7 @@ mod tests {
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
             gwt::RecentProjectEntry {
                 path: PathBuf::from("/tmp/exists-b"),
@@ -1334,6 +1336,7 @@ mod tests {
                 kind: gwt::ProjectKind::Bare,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
         ];
 
@@ -1360,6 +1363,7 @@ mod tests {
             kind: gwt::ProjectKind::Git,
             project_key: None,
             opened_at: None,
+            off_list: false,
         };
         let kept = [
             work.join("alive"),
@@ -1396,6 +1400,7 @@ mod tests {
             kind: gwt::ProjectKind::Git,
             project_key: None,
             opened_at: None,
+            off_list: false,
         };
         let tab = |id: &str, root: PathBuf| gwt::PersistedSessionTabState {
             id: id.to_string(),
@@ -1472,6 +1477,7 @@ mod tests {
             kind: gwt::ProjectKind::Git,
             project_key: None,
             opened_at: None,
+            off_list: false,
         };
         let tab = |root: &std::path::Path, kind| gwt::PersistedSessionTabState {
             id: "shop".to_string(),
@@ -1518,6 +1524,7 @@ mod tests {
             kind: gwt::ProjectKind::Git,
             project_key: None,
             opened_at: None,
+            off_list: false,
         }];
         let pruned = super::prune_missing_recent_projects_with(entries.clone(), |_| true);
         assert_eq!(pruned.len(), 1);
@@ -1744,6 +1751,7 @@ upstream\tgit@github.com:anthropics/example.git (push)
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
             gwt::RecentProjectEntry {
                 path: tmp.path().join("develop"),
@@ -1751,6 +1759,7 @@ upstream\tgit@github.com:anthropics/example.git (push)
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
             gwt::RecentProjectEntry {
                 path: tmp.path().join("work/20260518"),
@@ -1758,6 +1767,7 @@ upstream\tgit@github.com:anthropics/example.git (push)
                 kind: gwt::ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             },
         ];
 

@@ -1,5 +1,6 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
+import { rowName } from "./plain-text.js";
 import { Sheet } from "./Sheet.jsx";
 
 // Every start a person makes, on one sheet (launch-wizard FR-192). What can be
@@ -23,8 +24,8 @@ function Similar({ advisory, disabled, onOpen }) {
       <p>Similar work is already there. Open it, or go on to start anew.</p>
       <ul tabIndex={0}>{advisory.results.map((result, index) => (
         <li key={index}>
-          <span><b>{result.title}</b><small>{[result.kind, result.subtitle].filter(Boolean).join(" · ")}</small></span>
-          {result.opens ? <button type="button" className="wizard-button is-compact" disabled={disabled} aria-label={`Open ${result.title}`} onClick={() => onOpen(index)}>Open</button> : null}
+          <span><b>{rowName(result.title)}</b><small>{[result.kind, result.subtitle].filter(Boolean).join(" · ")}</small></span>
+          {result.opens ? <button type="button" className="wizard-button is-compact" disabled={disabled} aria-label={`Open ${rowName(result.title)}`} onClick={() => onOpen(index)}>Open</button> : null}
         </li>))}</ul>
     </section>
   );
@@ -58,12 +59,13 @@ function Form({ view, actions }) {
       {agent ? (
         <Field label="Tool" note={view.toolNote}>
           <select className="settings-select" data-start-field="tool" aria-label="Tool" value={form.tool} onChange={event => actions.setTool(event.target.value)}>
-            <option value="">gwt picks (the one with room)</option>
+            <option value="">gwt picks</option>
             {choices.tools.filter(tool => tool.tool).map(tool => (
-              <option key={tool.tool} value={tool.tool} disabled={Boolean(tool.unavailable)}>{tool.unavailable ? `${tool.name} · ${tool.unavailable}` : tool.name}</option>))}
+              <option key={tool.tool} value={tool.tool} disabled={Boolean(tool.unavailable)}>{!tool.unavailable ? tool.name : tool.unavailable.startsWith(tool.name) ? tool.unavailable : `${tool.name} · ${tool.unavailable}`}</option>))}
           </select>
         </Field>
       ) : null}
+      {view.reasons.length ? <ul className="start-reasons" aria-label="Why no tool can start this work">{view.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul> : null}
       <Field label="Branch">
         <select className="settings-select" data-start-field="branch" aria-label="Branch" value={form.branch} onChange={event => actions.setBranch(event.target.value)}>
           <option value="">Make a new one</option>

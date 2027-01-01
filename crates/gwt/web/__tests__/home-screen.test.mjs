@@ -151,11 +151,47 @@ test("a question that waited since before this page is told once it is taken bac
   assert.equal(home.document.querySelector("[data-home-decide]"), null);
 });
 
-test("without the overall PM, Home tells what was taken back today", async () => {
+// project-per-browser-tab FR-052.
+test("without the overall PM, Home tells what was taken back lately, unless it was an old question", async () => {
   const home = fixture();
-  const gone = (id, minutes) => decision(id, `Question ${id}?`, { withdrawal: { gone: "expired", subject: "Friday", reason: "Too late.", withdrawn_at: at(minutes) } });
-  await home.load([{ ...projectView(ALPHA, "Alpha", [], []), withdrawn: [gone("new", 5), gone("old", 3000)] }], null);
+  const gone = (id, minutes, extra) => decision(id, `Question ${id}?`, { created_at: at(minutes + 60), ...extra, withdrawal: { gone: "expired", subject: "Friday", reason: "Too late.", withdrawn_at: at(minutes) } });
+  await home.load([{ ...projectView(ALPHA, "Alpha", [], []), withdrawn: [gone("new", 5), gone("old", 5000), gone("asked-long-ago", 5, { created_at: at(70_000) })] }], null);
   assert.deepEqual([...home.document.querySelectorAll("[data-home-withdrawn]")].map(node => node.dataset.homeWithdrawn), [`${ALPHA}:new`]);
+});
+
+// pm-conversation-home FR-071.
+test("on Home each project tells its own newest beginning, and none from before the messages read", async () => {
+  const home = fixture();
+  const began = (...minutes) => minutes.map(ago => ({ at: at(ago), reason: `${ago} minutes ago` }));
+  const talk = (key, title, messages, minutes, hasOlder = false) => {
+    const project = projectView(key, title, [], messages);
+    return { ...project, conversation: { ...project.conversation, has_older: hasOlder }, new_conversations: began(...minutes) };
+  };
+  const said = { id: "m-1", role: "assistant", text: "I am here", timestamp: at(100) };
+  await home.load([talk(ALPHA, "Alpha", [said], [200, 40, 20], true), talk(BETA, "Beta", [], [50, 30])], null);
+  const lines = [...home.document.querySelectorAll('[data-chat-notice="new-conversation"]')].map(node => node.textContent.match(/\d+ minutes ago/)[0]);
+  assert.deepEqual(lines, ["30 minutes ago", "20 minutes ago"]);
+});
+
+// pm-conversation-home FR-071.
+test("the chat with the overall PM says nothing of an old question that was taken back", async () => {
+  const home = fixture();
+  const gone = (id, asked) => decision(id, `Question ${id}?`, { created_at: at(asked), status: "withdrawn", withdrawal: { gone: "expired", subject: "Friday", reason: "Too late.", withdrawn_at: at(1) } });
+  const told = [gone("new", 60), gone("old", 70_000)].map((item, index) => fromPm(`m-${index}`, 1, item.question, { decision: { project_key: ALPHA, name: "Alpha", decision: item } }));
+  await home.load([projectView(ALPHA, "Alpha")], overall(told));
+  const text = home.$(".gwt-home__timeline").textContent;
+  assert.match(text, /Question new\?/);
+  assert.doesNotMatch(text, /Question old\?/);
+});
+
+// project-per-browser-tab FR-052.
+test("the chat of Home does not bring back what was answered days ago", async () => {
+  const home = fixture();
+  const answered = (id, minutes) => ({ id, issue: null, question: `Question ${id}?`, answer: { text: "1. Yes", by: "user", answered_at: at(minutes) } });
+  await home.load([{ ...projectView(ALPHA, "Alpha"), answered: [answered("new", 5), answered("old", 5000)] }], overall([owner("m-1", 2, "Go on")]));
+  const text = home.$(".gwt-home__timeline").textContent;
+  assert.match(text, /Question new\?/);
+  assert.doesNotMatch(text, /Question old\?/);
 });
 
 test("AC-035: a project whose decisions cannot be read is named in the chat, never counted as none", async () => {
@@ -476,7 +512,7 @@ test("AC-025: a channel tells the overall PM's hand-over from what was written t
 test("AC-025: the names of sent files stay after a reload", async () => {
   const token = "0123456789abcdef0123456789abcdef";
   const files = `Files: ["/w/.gwt/drop-files/${token}-plan.pdf", "C:\\\\w\\\\.gwt\\\\drop-files\\\\${token}-a \\"b\\".png"]`;
-  const names = node => [...node.querySelectorAll(".gwt-home__attachments li")].map(item => item.textContent);
+  const names = node => [...node.querySelectorAll("[data-picture], .gwt-home__attachments li")].map(item => item.dataset.picture ?? item.textContent).sort().reverse();
   const channel = fixture();
   await channel.load([projectView(ALPHA, "Alpha", [], [
     { id: "m1", role: "user", text: `Follow these\n\n${files}`, timestamp: at(4) },
@@ -545,8 +581,9 @@ test("AC-039: at its usage limit a PM says when it answers, and what was sent is
   await home.type("Look at the footer");
   assert.equal(home.$("[data-home-send]").disabled, false);
   await home.submit();
-  home.socket.deliver({ kind: "pane_send_result", ok: true, message_id: "h-1", request_id: home.sent("home_pm_send")[0].request_id });
-  home.read({ projects: [limited([{ id: "h-1", at: at(0), text: "Look at the footer" }])] });
+  const { request_id: request, name } = home.sent("home_pm_send")[0];
+  home.socket.deliver({ kind: "pane_send_result", ok: true, message_id: "h-1", request_id: request });
+  home.read({ projects: [{ ...limited([{ id: "h-1", at: at(0), text: "Look at the footer" }]), names: { "h-1": name } }] });
   await settle();
   const said = home.messages().filter(message => message.textContent.includes("Look at the footer"));
   assert.equal(said.length, 1, "shown once");

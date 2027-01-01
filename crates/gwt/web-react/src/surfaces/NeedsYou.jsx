@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
+import { MovingRows } from "../components/MovingRows.jsx";
+import { RollingNumber } from "../components/RollingNumber.jsx";
+import { RULE_WORDS, RuleMark, RuleStops } from "../components/RuleMark.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { isComposing, sendsOnEnter } from "../hosts/keys.js";
 import { scrollIntoCenter } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
+import { isPast } from "../../../web/recent.js";
 
 // The Needs you tab of a project, and the same list for every project at
 // `/?view=decisions` (pm-conversation-home FR-032 to FR-034). Every question is
@@ -31,7 +35,10 @@ const COPY = {
   unrecorded: count => `${count} not written down yet`,
   unrecordedHint: "The PM or the agent writes an answer into the task's Issue or the spec, so that later work finds it.",
   takenBack: "Taken back by the PM",
+  showTakenBack: "Show these questions",
+  hideTakenBack: "Hide these questions",
   deferred: "Decide later",
+  old: days => `Asked ${days} days ago. It may not matter any more.`,
   own: "Answer in your own words",
   ownLabel: "Your answer",
   send: "Send answer",
@@ -48,6 +55,9 @@ const COPY = {
   where: "Where",
   when: "When",
   decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
+  whereBothFit: "Where both fit",
+  holdsFor: "Holds for",
+  youSaid: "You said",
   openTask: number => `Open task #${number}`,
 };
 
@@ -81,6 +91,27 @@ function Changes({ changes: { list, place }, all }) {
   ));
 }
 
+const RuleLine = ({ rule: { kind, text }, gone = false }) => (
+  <div className="rule-line" data-rule={kind} data-gone={gone || undefined}>
+    <RuleMark kind={kind} />
+    <p><b>{RULE_WORDS[kind].title}</b>{gone ? <s>{text}</s> : <span>{text}</span>}</p>
+  </div>
+);
+
+// The rule as it will be followed, word for word, and what the user said.
+function RuleAsked({ rule: { old, now, ends, stops, freed, beside, holdsFor, said } }) {
+  return (
+    <div className="rule-asked" data-rule-asked={now.kind}>
+      {old ? <RuleLine rule={old} gone /> : null}
+      <RuleLine rule={now} gone={ends} />
+      {ends ? null : <p className="rule-asked__says">{RULE_WORDS[now.kind].says}</p>}
+      <RuleStops words={stops} />
+      <RuleStops words={freed} freed />
+      <Facts facts={[...(beside ? [{ label: COPY.whereBothFit, value: beside }] : []), { label: COPY.holdsFor, value: holdsFor }, { label: COPY.youSaid, value: said }]} />
+    </div>
+  );
+}
+
 // The line a card or a closed row starts with. It opens the task while there is one.
 function Head({ row, mark, note, actions }) {
   const inside = <>
@@ -108,6 +139,8 @@ export function Answer({ card, busy, onAsk, actions }) {
   return (
     <div className="need-card__body">
       {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
+      {card.askedDaysAgo ? <p className="need-card__lead" data-need-old>{COPY.old(card.askedDaysAgo)}</p> : null}
+      {card.rule ? <RuleAsked rule={card.rule} /> : null}
       {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
       {card.changes?.times > 1 ? <p className="need-card__lead">{COPY.times(card.changes.times)}</p> : null}
       {card.changes ? <Changes changes={card.changes} all={open} /> : null}
@@ -172,17 +205,32 @@ function Answered({ row, busy, actions }) {
   );
 }
 
-// The queue keeps every answer; the page shows the newest, and finds the rest.
+// The queue keeps every answer; the page shows those of the last days, and the
+// rest once a person asks or searches (project-per-browser-tab FR-052).
 function EarlierAnswers({ rows, find, busy, actions }) {
   const [words, setWords] = useState(find.words);
+  const [all, setAll] = useState(false);
   const searching = words.trim() !== "";
+  const shown = all || searching ? rows : rows.filter(row => row.record?.waits || !isPast(row.at));
+  const more = () => { if (shown.length === rows.length) actions.moreAnswers(); setAll(true); };
   return (
     <Section id="answered" title={COPY.answered} count={find.unrecorded ? COPY.unrecorded(find.unrecorded) : searching ? COPY.found(find.count) : find.count}>
       {searching || find.count > FIND_FROM ? <input type="search" className="settings-input need-find" aria-label={COPY.find} placeholder={COPY.findHint} value={words}
         onInput={event => { setWords(event.currentTarget.value); actions.findAnswers(event.currentTarget.value); }} /> : null}
-      <div className="need-rows">{rows.map(row => <Answered key={row.id} row={row} busy={busy} actions={actions} />)}</div>
+      {shown.length ? <div className="need-rows">{shown.map(row => <Answered key={row.id} row={row} busy={busy} actions={actions} />)}</div> : null}
       {searching && !rows.length ? <p className="gwt-home__note" role="status">{COPY.notFound}</p> : null}
-      {find.count > rows.length && rows.length ? <button type="button" className="text-button" data-need-more onClick={actions.moreAnswers}>{COPY.more}</button> : null}
+      {find.count > shown.length && rows.length ? <button type="button" className="text-button" data-need-more onClick={more}>{COPY.more}</button> : null}
+    </Section>
+  );
+}
+
+// What the PM took back needs nothing, so it opens when a person looks for it.
+function TakenBackList({ rows, busy, actions }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Section id="taken-back" title={COPY.takenBack} count={rows.length}>
+      <button type="button" className="text-button" data-need-show-taken-back aria-expanded={open} onClick={() => setOpen(!open)}>{open ? COPY.hideTakenBack : COPY.showTakenBack}</button>
+      {open ? <div className="need-rows">{rows.map(row => <TakenBack key={row.id} row={row} busy={busy} actions={actions} />)}</div> : null}
     </Section>
   );
 }
@@ -211,17 +259,21 @@ function TakenBack({ row, busy, actions }) {
 
 const Section = ({ id, title, count, children }) => (
   <section className="need-section" data-needs={id} aria-label={title}>
-    <h2>{title}<span>{count}</span></h2>
+    <h2>{title}<span>{typeof count === "number" ? <RollingNumber value={count} /> : count}</span></h2>
     {children}
   </section>
 );
+
+// What stands under the one that was answered takes its place.
+const ORDER = ["waiting", "asking", "checks", "changed", "answered", "takenBack"];
+const ROWS = ".needs-you > .need-cards > .need-card, .need-section, .task-empty";
 
 export function NeedsYou({ view, actions }) {
   const { needs, busy, inProject } = view;
   const cards = list => list.map(card => <Card key={card.id} card={card} busy={busy} inProject={inProject} asked={card.id === view.openDecision} actions={actions} />);
   const Title = inProject ? "h2" : "h1";
   return (
-    <section className="needs-you" data-home aria-label={COPY.title}>
+    <MovingRows steady as="section" order={ORDER.map(part => needs[part].map(row => row.id).join()).join("|")} scene={needs.find.words} items={ROWS} className="needs-you" data-home aria-label={COPY.title}>
       <header className="needs-you__head">
         {inProject ? null : <a className="text-button" href="/">{COPY.back}</a>}
         <Title className={inProject ? "task-mark__label" : undefined}>{COPY.title}</Title>
@@ -243,9 +295,7 @@ export function NeedsYou({ view, actions }) {
       </Section> : null}
       {needs.changed.length ? <Section id="changed" title={COPY.changed} count={COPY.toCheck(needs.changed.length)}><div className="need-cards">{cards(needs.changed)}</div></Section> : null}
       {needs.answered.length || needs.find.words ? <EarlierAnswers rows={needs.answered} find={needs.find} busy={busy} actions={actions} /> : null}
-      {needs.takenBack.length ? <Section id="taken-back" title={COPY.takenBack} count={needs.takenBack.length}>
-        <div className="need-rows">{needs.takenBack.map(row => <TakenBack key={row.id} row={row} busy={busy} actions={actions} />)}</div>
-      </Section> : null}
-    </section>
+      {needs.takenBack.length ? <TakenBackList rows={needs.takenBack} busy={busy} actions={actions} /> : null}
+    </MovingRows>
   );
 }

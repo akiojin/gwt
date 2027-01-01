@@ -17,6 +17,8 @@ export function createConfirmSheet({ document }) {
   placeIslandContainer(element, document.body);
   mountIsland("confirm-sheet", element, { store: model, onAnswer: settle });
   return {
+    // The question does not hold any more: a no, without a press.
+    dismiss: () => { if (answer) settle(false); },
     ask: (text, { title, action, danger = true } = {}) => {
       if (answer) settle(false);
       return new Promise(resolve => {

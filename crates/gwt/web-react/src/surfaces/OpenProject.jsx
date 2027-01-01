@@ -3,6 +3,7 @@ import { AccountChoice } from "../components/AccountChoice.jsx";
 import { SettingsSelect } from "../components/SettingsControls.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 // Opening a project for the first time. The host (crates/gwt/web/open-project.js)
@@ -10,6 +11,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 const selectModel = state => state;
 
 function Pick({ view, actions, titleRef }) {
+  const sources = useSlidingMark('[aria-pressed="true"]');
   const label = { github: view.query, folder: view.path, url: view.url }[view.source];
   const placeholder = { github: view.queryHint, folder: view.pathPlaceholder, url: view.urlPlaceholder }[view.source];
   const submit = view.source === "github" ? (view.busy ? view.searchingLabel : view.search) : view.go;
@@ -17,7 +19,7 @@ function Pick({ view, actions, titleRef }) {
     <>
       <h2 tabIndex={-1} ref={titleRef}>{view.title}</h2>
       <p className="gwt-initial__lead">{view.lead}</p>
-      <div className="gwt-open__sources" role="group" aria-label={view.title}>
+      <div className="settings-segment gwt-open__sources" role="group" aria-label={view.title} ref={sources}>
         {view.tabs.map(tab => (
           <button key={tab.id} type="button" data-open-source={tab.id} aria-pressed={tab.id === view.source} onClick={() => actions.source(tab.id)}>{tab.label}</button>
         ))}
@@ -90,6 +92,25 @@ function Keep({ view, actions, disabled }) {
   );
 }
 
+// The one question about the files of a new project. Nothing is chosen before
+// the person does.
+function Trust({ view, actions, disabled }) {
+  return (
+    <div className="account-choice gwt-open__trust" data-open-trust={view.value}>
+      <h3 id="gwt-open-trust">{view.label}</h3>
+      <p className="gwt-initial__lead" id="gwt-open-trust-text">{view.text}</p>
+      <div className="account-choice__modes" role="radiogroup" aria-labelledby="gwt-open-trust" aria-describedby="gwt-open-trust-text" aria-required="true">
+        {view.ways.map(way => (
+          <label key={way.id} className="account-choice__mode">
+            <input type="radio" name="gwt-open-trust" value={way.id} checked={way.id === view.value} disabled={disabled} onChange={() => actions.trust(way.id)} />
+            <span><b>{way.title}</b> <span>{way.text}</span></span>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Confirm({ view, actions, titleRef }) {
   return (
     <>
@@ -113,6 +134,7 @@ function Confirm({ view, actions, titleRef }) {
           ))}
         </ul>
       ) : null}
+      {view.trust ? <Trust view={view.trust} actions={actions} disabled={view.opening} /> : null}
       {view.facts.length ? (
         <details className="gwt-open__facts" key={view.factsTitle} open={view.factsOpen || undefined}>
           <summary>{view.factsTitle}</summary>

@@ -23,10 +23,10 @@ use base64::{engine::general_purpose, Engine as _};
 use time::Duration;
 
 use crate::timestamp::UtcTimestamp;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::incremental::{sort_newest_first, ListedFile};
+use super::incremental::{sort_newest_first, ListedFile, Listing};
 use super::state::{apply_staleness, DEFAULT_STALE_AFTER_SECS};
 use super::types::{
     CodexCredits, ProviderUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind,
@@ -69,12 +69,15 @@ fn parse_credits(value: &Value) -> Option<CodexCredits> {
         .get("balance")
         .and_then(|value| value.as_f64().or_else(|| value.as_str()?.parse().ok()))
         .filter(|balance| balance.is_finite() && *balance >= 0.0);
+    let has_credits = object.get("has_credits").and_then(Value::as_bool)?;
+    let unlimited = object.get("unlimited").and_then(Value::as_bool);
+    // Not said is not off.
+    if !has_credits && unlimited.is_none() {
+        return None;
+    }
     Some(CodexCredits {
-        has_credits: object.get("has_credits").and_then(Value::as_bool)?,
-        unlimited: object
-            .get("unlimited")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        has_credits,
+        unlimited: unlimited.unwrap_or(false),
         balance,
     })
 }
@@ -160,6 +163,34 @@ pub(super) fn parse_rate_limits_at(
         credits: rate_limits.get("credits").and_then(parse_credits),
         limit_reached,
     })
+}
+
+/// The account limits in Codex's answer to `account/rateLimits/read`. It says
+/// the same as a rollout's `rate_limits`, with other names.
+pub fn parse_answered_limits(answer: &Value) -> Option<CodexAccount> {
+    let limits = answer.get("rateLimits")?;
+    let window = |key: &str| {
+        let window = limits.get(key).filter(|window| window.is_object())?;
+        Some(json!({
+            "used_percent": window["usedPercent"],
+            "window_minutes": window["windowDurationMins"],
+            "resets_at": window["resetsAt"],
+        }))
+    };
+    parse_rate_limits_at(
+        &json!({
+            "primary": window("primary"),
+            "secondary": window("secondary"),
+            "plan_type": limits["planType"],
+            "rate_limit_reached_type": limits["rateLimitReachedType"],
+            "credits": {
+                "has_credits": limits["credits"]["hasCredits"],
+                "unlimited": limits["credits"]["unlimited"],
+                "balance": limits["credits"]["balance"],
+            },
+        }),
+        None,
+    )
 }
 
 /// Preserve the source event time: rereading a rollout is not a new observation.
@@ -434,20 +465,17 @@ pub fn recent_rollouts(home: &Path, limit: usize) -> Vec<PathBuf> {
 
 /// Every rollout under `<home>/sessions`, newest first.
 pub(super) fn listed_rollouts(home: &Path) -> Vec<ListedFile> {
-    rollouts_listed_by(home, &mut ListedFile::of)
+    Listing::afresh(|list| rollouts_listed_by(home, list))
 }
 
 /// Every rollout as `list` answers for it, newest first.
-pub(super) fn rollouts_listed_by(
-    home: &Path,
-    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
-) -> Vec<ListedFile> {
+pub(super) fn rollouts_listed_by(home: &Path, list: &mut Listing) -> Vec<ListedFile> {
     let mut all = Vec::new();
     visit_rollouts_below(
         &home.join("sessions"),
         &directory_identity,
         &mut Vec::new(),
-        &mut |path, entry| all.extend(list(path, entry)),
+        &mut |path, entry| all.extend(list.file(path, entry)),
     );
     sort_newest_first(&mut all);
     all
@@ -647,6 +675,32 @@ pub fn read_codex_session(home: &Path, session_id: &str) -> Option<SessionUsage>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // FR-057: Codex's own answer reads the same as what its sessions write.
+    #[test]
+    fn an_answer_of_codex_reads_like_a_rollout() {
+        let answer = json!({"ordinaryUsageAllowed":true, "rateLimitsByLimitId":null,
+            "rateLimits":{"limitId":"codex", "planType":"pro", "rateLimitReachedType":null,
+                "primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1798600000},
+                "secondary":{"usedPercent":47,"windowDurationMins":10080,"resetsAt":1798900000},
+                "credits":{"hasCredits":true,"unlimited":false,"balance":"5"}}});
+        let written = json!({"plan_type":"pro", "rate_limit_reached_type":null,
+            "primary":{"used_percent":12,"window_minutes":300,"resets_at":1798600000},
+            "secondary":{"used_percent":47,"window_minutes":10080,"resets_at":1798900000},
+            "credits":{"has_credits":true,"unlimited":false,"balance":"5"}});
+        let read = parse_answered_limits(&answer);
+        assert_eq!(read, parse_rate_limits_at(&written, None));
+        assert_eq!(read.unwrap().windows.len(), 2);
+
+        let full = json!({"rateLimits":{"rateLimitReachedType":"rate_limit_reached",
+            "primary":{"usedPercent":100}, "secondary":null, "credits":null}});
+        let read = parse_answered_limits(&full).unwrap();
+        assert!(read.limit_reached);
+        assert_eq!((read.windows.len(), read.credits), (1, None));
+        for nothing in [json!({}), json!({"rateLimits":{"primary":null}})] {
+            assert_eq!(parse_answered_limits(&nothing), None);
+        }
+    }
 
     #[test]
     fn a_rollout_names_its_conversation() {
@@ -938,12 +992,18 @@ mod tests {
             serde_json::to_value(read_codex_account(home.path(), now())).unwrap()["credits"],
             serde_json::json!({"has_credits":false,"unlimited":false,"balance":0.0})
         );
-        event["payload"]["rate_limits"]["credits"] = serde_json::json!({"balance":200});
-        fs::write(&rollout, event.to_string()).unwrap();
-        assert!(serde_json::to_value(read_codex_account(home.path(), now()))
-            .unwrap()
-            .get("credits")
-            .is_none());
+        // What does not say it all is no answer, least of all that there are none.
+        for unsaid in [
+            serde_json::json!({"balance":200}),
+            serde_json::json!({"has_credits":false}),
+        ] {
+            event["payload"]["rate_limits"]["credits"] = unsaid;
+            fs::write(&rollout, event.to_string()).unwrap();
+            assert!(serde_json::to_value(read_codex_account(home.path(), now()))
+                .unwrap()
+                .get("credits")
+                .is_none());
+        }
         event["payload"]["rate_limits"]["credits"] = Value::Null;
         fs::write(&rollout, event.to_string()).unwrap();
         assert!(serde_json::to_value(read_codex_account(home.path(), now()))

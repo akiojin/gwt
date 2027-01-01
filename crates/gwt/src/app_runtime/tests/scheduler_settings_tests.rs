@@ -7,14 +7,6 @@ fn app_runtime_scheduler_profiles_choices_reuse_wizard_sources_without_rewriting
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
-    let hermes_home = temp.path().join("hermes");
-    fs::create_dir_all(&hermes_home).expect("isolated Hermes home");
-    fs::write(
-        hermes_home.join("config.yaml"),
-        "model:\n  provider: fixture\n  default: fixture-default\nproviders:\n  fixture:\n    models: [fixture-first, fixture-default, fixture-second]\n  other:\n    models: [other-provider-model]\n",
-    )
-    .expect("Hermes model suggestions");
-    let _hermes_home = ScopedEnvOverride::set("HERMES_HOME", &hermes_home);
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
@@ -104,29 +96,9 @@ fn app_runtime_scheduler_profiles_choices_reuse_wizard_sources_without_rewriting
         grok["session_modes"],
         serde_json::json!(["Normal", "Continue"])
     );
-    let opencode = agents
-        .iter()
-        .find(|agent| agent["id"] == "opencode")
-        .unwrap();
-    assert_eq!(
-        opencode["supports_skip_permissions"], true,
-        "the provider supports an environment overlay without a CLI flag"
-    );
-    let openclaw = agents
-        .iter()
-        .find(|agent| agent["id"] == "openclaw")
-        .unwrap();
-    assert_eq!(openclaw["supports_skip_permissions"], false);
-    assert_eq!(openclaw["session_modes"], serde_json::json!(["Normal"]));
-    let hermes = agents.iter().find(|agent| agent["id"] == "hermes").unwrap();
-    assert_eq!(hermes["supports_model_input"], true);
-    assert_eq!(hermes["models"], serde_json::json!([]));
-    assert_eq!(
-        hermes["model_suggestions"],
-        serde_json::json!(["fixture-default", "fixture-first", "fixture-second"]),
-        "Hermes suggestions follow its configured default provider without restricting free-text models"
-    );
-    assert_eq!(codex["model_suggestions"], serde_json::json!([]));
+    for gone in ["opencode", "openclaw", "hermes"] {
+        assert!(!agents.iter().any(|agent| agent["id"] == gone), "{gone}");
+    }
     assert_eq!(
         choices["docker_services"],
         serde_json::json!(["app", "worker"])
@@ -4235,6 +4207,61 @@ fn a_project_start_that_runs_out_of_time_says_what_to_do_and_starts_when_pressed
     let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(start);
     assert_eq!(press(&mut runtime), None);
     assert!(gwt::load_scheduler_prefs(&path).unwrap().enabled);
+}
+
+/// The saves of a start after its launch list, and a stop, say it in plain
+/// words too when their time runs out (first-run-setup FR-041).
+#[test]
+fn a_switch_that_runs_out_of_time_says_what_to_do() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(
+        &path,
+        &gwt::SchedulerPrefs {
+            launch_profiles: vec![codex_scheduler_launch_profile()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    // No daemon is running, so the save is made here, with no time for it.
+    runtime.scheduler_fallback_commit_timeout = std::time::Duration::ZERO;
+    for running in [true, false] {
+        let events = runtime.handle_frontend_event(
+            "client-1".to_string(),
+            FrontendEvent::SetProjectAutonomy {
+                automatic: true,
+                force_stop: None,
+                now: false,
+                project_key: None,
+                running,
+            },
+        );
+        let told: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.event {
+                BackendEvent::SchedulerToast { message, level, .. } if level == "error" => {
+                    Some(message.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!told.is_empty(), "running {running}");
+        assert!(
+            told.iter().all(|message| *message
+                == "This computer was too busy to save the change in time. Try again."),
+            "{told:?}"
+        );
+    }
+    assert!(!gwt::load_scheduler_prefs(&path).unwrap().enabled);
 }
 
 /// Only a save that ran out of time is tried once more.

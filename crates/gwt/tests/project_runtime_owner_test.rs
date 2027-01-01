@@ -155,13 +155,21 @@ impl RealOwnerFixture {
         // Issue #7204 (SPEC #4740): these tests are about the owner runtime,
         // not how fast `gwtd` takes its startup lease. A loaded runner spent
         // the 250 ms prefs budget before the uncontended lease lock was taken,
-        // so pin that budget for the child; load mode stays inherited.
-        command.env(
+        // so pin both budgets for the child; load mode stays inherited.
+        for budget in [
             "GWT_TEST_BUDGET_ISSUE_MONITOR_PREFS_MS",
-            gwt_core::deadline_budget::HANG_GUARD
-                .as_millis()
-                .to_string(),
-        );
+            "GWT_TEST_BUDGET_ISSUE_MONITOR_STARTUP_ATTEMPT_MS",
+        ] {
+            command.env(
+                budget,
+                gwt_core::deadline_budget::HANG_GUARD
+                    .as_millis()
+                    .to_string(),
+            );
+        }
+        // SPEC #4740: how long a start may go on after its GUI quit is what the
+        // Quit tests are about, so they keep the time it has in use.
+        command.env("GWT_TEST_BUDGET_QUIT_DURING_START_MS", "3000");
         let mut child = ChildGuard(command.spawn().unwrap());
         child
         .0

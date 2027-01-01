@@ -7,7 +7,7 @@ use gwt_agent::{
     session::AccountChoice,
     AccountSwitch, AccountSwitchReason, AgentId, ExecutionAccount, LaunchConfig, Session,
 };
-use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::{timestamp::UtcTimestamp, usage::account_limits::AccountLimit};
 
 use crate::{
     account_homes::{self, VerifiedCopilot, COPILOT_TOKEN_ENV},
@@ -92,12 +92,74 @@ struct Credentials {
 /// this pane never inherit these exclusions.
 #[derive(Default)]
 pub(crate) struct PoolSwitchAttempt {
-    held_accounts: HashMap<String, Option<UtcTimestamp>>,
+    held_accounts: HashMap<String, HeldAccount>,
+}
+
+/// An account that refused, until it has room again.
+#[derive(Clone, Copy)]
+struct HeldAccount {
+    refused_at: UtcTimestamp,
+    /// `None`: nothing told gwt when.
+    reset: Option<UtcTimestamp>,
+    /// How often it was tried again without knowing when, and refused.
+    retries: u32,
+}
+
+impl HeldAccount {
+    fn retry_at(&self) -> UtcTimestamp {
+        self.refused_at + crate::scheduler::unknown_reset_retry_after(self.retries)
+    }
+
+    fn is_free(&self, now: UtcTimestamp) -> bool {
+        self.reset.unwrap_or_else(|| self.retry_at()) <= now
+    }
 }
 
 impl PoolSwitchAttempt {
-    pub(crate) fn record_limit(&mut self, account: &str, reset: Option<UtcTimestamp>) {
-        self.held_accounts.insert(account.to_owned(), reset);
+    pub(crate) fn record_limit(
+        &mut self,
+        account: &str,
+        reset: Option<UtcTimestamp>,
+        now: UtcTimestamp,
+    ) {
+        // An account that worked for a while starts over.
+        let retries = self.held_accounts.get(account).map_or(0, |held| {
+            let was_a_retry = held.reset.is_none()
+                && now >= held.retry_at()
+                && now - held.retry_at() < crate::scheduler::unknown_reset_retry_after(0);
+            if was_a_retry {
+                held.retries.saturating_add(1)
+            } else if held.reset.is_none() && now < held.retry_at() {
+                held.retries
+            } else {
+                0
+            }
+        });
+        let held = HeldAccount {
+            refused_at: now,
+            reset,
+            retries,
+        };
+        self.held_accounts.insert(account.to_owned(), held);
+    }
+
+    /// Whether gwt still has to find out when an account has room again.
+    pub(crate) fn lacks_a_reset(&self) -> bool {
+        self.held_accounts.values().any(|held| held.reset.is_none())
+    }
+
+    /// Another agent on the same account may have been told when it has room
+    /// again, before this one was refused or later.
+    pub(crate) fn learn_resets(&mut self, limits: &[AccountLimit]) {
+        for (account, held) in &mut self.held_accounts {
+            if held.reset.is_none() {
+                held.reset = limits
+                    .iter()
+                    .filter(|limit| limit.account_id == *account)
+                    .filter_map(|limit| limit.observation.resets_at)
+                    .find(|reset| *reset > held.refused_at);
+            }
+        }
     }
 
     pub(crate) fn next_account<'a>(
@@ -113,7 +175,7 @@ impl PoolSwitchAttempt {
         pool.into_iter().find(|id| {
             self.held_accounts
                 .get(*id)
-                .is_none_or(|reset| reset.is_some_and(|at| at <= now))
+                .is_none_or(|held| held.is_free(now))
         })
     }
 
@@ -123,7 +185,7 @@ impl PoolSwitchAttempt {
         now: UtcTimestamp,
     ) -> Option<UtcTimestamp> {
         pool.into_iter()
-            .filter_map(|id| self.held_accounts.get(id).copied().flatten())
+            .filter_map(|id| self.held_accounts.get(id)?.reset)
             .filter(|at| *at > now)
             .min()
     }
@@ -191,10 +253,10 @@ fn account_for_launch(
                 }
                 used = store.with_accounts_of(&prefs);
             }
-            if !started_by_hand(config) && used.tool_waits_for_a_yes(tool) {
+            if !started_by_hand(config) && used.tool_waits_for_paid_use(tool) {
                 return Err(format!(
                     "{}.",
-                    execution_environments::paid_use_reason(tool)
+                    execution_environments::waits_for_a_yes_reason(tool)
                 ));
             }
         }
@@ -254,10 +316,12 @@ fn account_for_launch(
                 }
             }
             // A key of this computer's environment is no choice of gwt's user.
-            if !started_by_hand(config) && store.without_accounts_off().tool_waits_for_a_yes(tool) {
+            if !started_by_hand(config)
+                && store.without_accounts_off().tool_waits_for_paid_use(tool)
+            {
                 return Err(format!(
                     "{}.",
-                    execution_environments::paid_use_reason(tool)
+                    execution_environments::waits_for_a_yes_reason(tool)
                 ));
             }
         }
@@ -313,11 +377,16 @@ fn account_for_launch(
     // where a person chose it: in the accounts, or by starting this work by
     // hand with it. Nobody chose what gwt starts by itself, also when it goes
     // on with work that already ran there.
-    let waiting = store.accounts_that_wait_for_a_yes();
     let ran_on = previous.map(|account| account.account_id.as_str());
     let by_hand = started_by_hand(config);
+    // Nor does gwt start one by itself whose notice waits for an answer
+    // (agent-management FR-261). A person answers it in the terminal.
+    if by_hand || !config.skip_permissions {
+        store = store.without_open_notices();
+    }
+    let waiting = store.accounts_that_wait_for_a_yes();
     // Opened again without anybody's press, it stays where it ran.
-    let whole_tool = store.tool_waits_for_a_yes(tool) && !config.automatic_restore;
+    let whole_tool = store.tool_waits_for_paid_use(tool) && !config.automatic_restore;
     let ones_of_tool = |store: &Store| {
         store
             .accounts
@@ -334,10 +403,10 @@ fn account_for_launch(
     if preferred.is_some_and(gone) || (had > 0 && ones_of_tool(&store) == 0) {
         return Err(format!(
             "{}.",
-            execution_environments::paid_use_reason(tool)
+            execution_environments::waits_for_a_yes_reason(tool)
         ));
     }
-    let left_out_paid = ones_of_tool(&store) < had;
+    let left_out = ones_of_tool(&store) < had;
     // A sign-in its maker refused starts nothing while another one is there
     // (scheduler FR-103). Alone it stays, so that the tool says what is wrong.
     let refused: Vec<String> = store
@@ -356,19 +425,35 @@ fn account_for_launch(
             .accounts
             .retain(|account| !refused.contains(&account.id));
     }
-    // New work starts with the first account that has room. An agent's leaves
-    // the Project Manager its share, and the Project Manager itself would go
-    // on from a fuller one right after (Issue #9052).
-    let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
-    let (roomy, room) = crate::usage_reading::account_with_room(
-        &crate::usage_reading::accounts(),
-        &store,
-        tool,
-        config.model.as_deref().unwrap_or_default(),
-        least,
-        UtcTimestamp::now(),
-    );
-    let selected = choose_account(&store, tool, previous, preferred, roomy, |account| {
+    let rows = crate::usage_reading::accounts();
+    let model = config.model.as_deref().unwrap_or_default();
+    let now = UtcTimestamp::now();
+    // Only new work takes a turn, and only where nobody named an account
+    // (launch-resolver FR-031).
+    let takes_turn = !is_project_manager(config)
+        && preferred.is_none()
+        && !switching
+        && config.session_mode == gwt_agent::SessionMode::Normal;
+    let next = if is_project_manager(config) {
+        // It would go on from a fuller one right after (Issue #9052).
+        let kept = |_: &str| crate::environment_choice::PROJECT_MANAGER_SHARE;
+        crate::usage_reading::account_to_start(&rows, &store, tool, model, kept, now)
+    } else {
+        let kept = crate::usage_reading::kept_for_project_managers(tool);
+        let for_work = |last: Option<&str>| {
+            crate::usage_reading::account_for_work(&rows, &store, tool, model, &kept, last, now)
+        };
+        if takes_turn {
+            let pick = |last: Option<&str>| {
+                let next = for_work(last);
+                (next.id.to_owned(), next)
+            };
+            crate::account_turns::take(tool, pick).1
+        } else {
+            for_work(None)
+        }
+    };
+    let selected = choose_account(&store, tool, previous, preferred, next.id, |account| {
         if resume_account.is_some_and(|saved| {
             saved.account_id != account.id || saved.credential_home != account.credential_home
         }) {
@@ -417,10 +502,16 @@ fn account_for_launch(
         }
         account_homes::sign_in_state(tool, home).map(|_| Credentials::default())
     })
-    .map_err(|error| match left_out_paid {
-        // Signing in again is one way on, and allowing the other is one.
-        true => format!("{error} {}.", execution_environments::paid_use_reason(tool)),
-        false => error,
+    .map_err(|error| {
+        // Signing in again is one way on, and allowing the other is one. An
+        // open notice is not what stopped this account: with its words the
+        // failure would pass for a wait.
+        let reason = execution_environments::waits_for_a_yes_reason(tool);
+        if left_out && !crate::bypass_notice::waits_for_the_answer(&reason) {
+            format!("{error} {reason}.")
+        } else {
+            error
+        }
     })?;
     let Some((account, credentials)) = selected else {
         return Ok(None);
@@ -439,7 +530,7 @@ fn account_for_launch(
             AccountChoice::NextUsable
         }
     } else {
-        choice_from_pool(&store, tool, &account.id, roomy, room.map(|room| room.left))
+        choice_from_pool(&store, tool, &account.id, next, takes_turn)
     };
     if let (AgentId::ClaudeCode, Some(home)) = (&config.agent_id, &account.credential_home) {
         account_homes::prepare_claude_home(Path::new(home), cwd).map_err(|error| {
@@ -483,18 +574,21 @@ fn refuse_unread_paid_use(config: &LaunchConfig, tool: &str) -> Result<(), Strin
     }
     Err(format!(
         "{}.",
-        execution_environments::paid_use_reason(tool)
+        execution_environments::waits_for_a_yes_reason(tool)
     ))
 }
 
 /// Whether a person started this work, or the conversation it goes on with,
 /// and chose its tool. The Project Manager is started by gwt.
-fn started_by_hand(config: &LaunchConfig) -> bool {
-    let is_pm = config
+pub(crate) fn started_by_hand(config: &LaunchConfig) -> bool {
+    config.launch_route.is_attended() && !is_project_manager(config)
+}
+
+fn is_project_manager(config: &LaunchConfig) -> bool {
+    config
         .working_dir
         .as_deref()
-        .is_some_and(crate::pm_registry::is_canonical_pm_worktree);
-    config.launch_route.is_attended() && !is_pm
+        .is_some_and(crate::pm_registry::is_canonical_pm_worktree)
 }
 
 /// Connect a launch to the model server it names, or to the one its
@@ -511,16 +605,52 @@ fn model_server_for_launch(
         .and_then(|session| session.execution_account.as_ref())
         .filter(|account| account.is_model_server())
         .map(|account| account.account_id.as_str());
+    // Work that starts by itself with a model of another company takes the key
+    // that company's models need (tools-and-accounts FR-046). A conversation
+    // that goes on, and what a person starts by hand, name theirs.
+    let decided_by_model = config.execution_account_id.is_none()
+        && before.is_none()
+        && config.session_mode == gwt_agent::SessionMode::Normal
+        && !started_by_hand(config);
+    let by_model = decided_by_model.then(|| {
+        execution_environments::companies::key_for_launch(
+            config.agent_id.command(),
+            config.model.as_deref(),
+            project_root,
+        )
+    });
+    let by_model = by_model.flatten();
+    // Its key was turned off or deleted between the choice and the start. An
+    // account of the tool's own maker has no such model; a service that the
+    // person set up by hand can have it.
+    if decided_by_model && by_model.is_none() && !config.env_vars.contains_key("ANTHROPIC_BASE_URL")
+    {
+        if let Some(company) = execution_environments::companies::registered_for(
+            config.agent_id.command(),
+            config.model.as_deref(),
+        ) {
+            return Err(format!(
+                "The model belongs to {}, and no key of {} is in use here.",
+                company.full_name(),
+                company.name()
+            ));
+        }
+    }
     let Some(id) = config
         .execution_account_id
         .as_deref()
         .or(before)
+        .or(by_model.as_deref())
         .filter(|id| id.starts_with(model_servers::ID_PREFIX))
+        .map(str::to_owned)
     else {
         return Ok(None);
     };
+    let id = id.as_str();
     let choice = if before == Some(id) {
         AccountChoice::Conversation
+    } else if by_model.is_some() {
+        AccountChoice::Only
     } else {
         AccountChoice::Asked
     };
@@ -571,23 +701,26 @@ fn execution_account_for_launch(
     })
 }
 
-/// Why `chosen` was taken from the accounts of `tool`, where `roomy` is the one
-/// new work should start with and `left` what it has left.
+/// Why `chosen` was taken from the accounts of `tool`, where `next` is the one
+/// it should start with. New work of agents `takes_turn`; everything else goes
+/// by the order.
 fn choice_from_pool(
     store: &Store,
     tool: &str,
     chosen: &str,
-    roomy: &str,
-    left: Option<f32>,
+    next: crate::usage_reading::AccountToStart<'_>,
+    takes_turn: bool,
 ) -> AccountChoice {
     let accounts = store.accounts.iter().filter(|known| known.tool == tool);
     if accounts.count() == 1 {
         AccountChoice::Only
-    } else if chosen != roomy {
+    } else if chosen != next.id {
         AccountChoice::NextUsable
-    } else if left.is_some_and(|left| left <= crate::environment_choice::PROJECT_MANAGER_SHARE) {
+    } else if !next.open {
         AccountChoice::MostLeft
-    } else if store.accounts_without_extra_charge(tool).first() == Some(&roomy) {
+    } else if takes_turn {
+        AccountChoice::Turn
+    } else if store.accounts_without_extra_charge(tool).first() == Some(&next.id) {
         AccountChoice::First
     } else {
         AccountChoice::Room
@@ -946,21 +1079,99 @@ mod tests {
         sign_in(Path::new(second.credential_home.as_deref().unwrap()));
         assert_eq!(start(None), Ok(Some(second.id.clone())));
         // Its room is that of the account that starts.
-        let (roomy, _) = crate::usage_reading::account_with_room(
-            &[],
-            &store,
-            "codex",
-            "",
-            0.0,
-            UtcTimestamp::now(),
-        );
-        assert_eq!(roomy, second.id);
+        let now = UtcTimestamp::now();
+        let next = crate::usage_reading::account_to_start(&[], &store, "codex", "", |_| 0.0, now);
+        assert_eq!(next.id, second.id);
         assert_eq!(pm().as_deref(), Some(second.id.as_str()));
         assert_eq!(start(Some("codex")), first, "chosen by name");
 
         // Put back by a person: it counts as signed in again.
         crate::sign_in_losses::give_back(&refused, &later.to_rfc3339());
         assert_eq!(start(None), first);
+    }
+
+    /// agent-management FR-261: gwt starts nothing by itself on an account
+    /// whose notice waits for an answer; a person does, and so does what shows
+    /// no notice.
+    #[test]
+    fn a_launch_that_no_person_makes_leaves_out_an_account_with_an_open_notice() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let sign_in = |home: &Path, state: &Path| {
+            let plan = r#"{"claudeAiOauth":{"accessToken":"fixture"}}"#;
+            std::fs::create_dir_all(home).unwrap();
+            std::fs::write(home.join(".credentials.json"), plan).unwrap();
+            std::fs::write(state, r#"{"oauthAccount":{"accountUuid":"fixture"}}"#).unwrap();
+            account_homes::claude_said(home, r#"{"loggedIn":true,"authMethod":"claude.ai"}"#);
+        };
+        let (_, second) = execution_environments::mutate(|store| {
+            store.was_signed_in("claude");
+            store.add_pool_account("claude")
+        })
+        .unwrap();
+        sign_in(
+            &home.path().join(".claude"),
+            &home.path().join(".claude.json"),
+        );
+        let other = Path::new(second.credential_home.as_deref().unwrap());
+        sign_in(other, &other.join(".claude.json"));
+        use gwt_agent::LaunchRoute::{Autonomous, Manual};
+        let start = |route, skips, account: Option<&str>| {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::ClaudeCode)
+                .launch_route(route)
+                .skip_permissions(skips)
+                .build();
+            config.execution_account_id = account.map(str::to_owned);
+            account_for_launch(&mut config, None, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| launch.map(|launch| launch.account.account_id))
+        };
+        for account in [None, Some("claude")] {
+            let refused = start(Autonomous, true, account).unwrap_err();
+            assert!(
+                crate::bypass_notice::waits_for_the_answer(&refused),
+                "{refused}"
+            );
+            assert!(start(Autonomous, false, account).is_ok());
+            assert!(start(Manual, true, account).is_ok());
+        }
+        crate::bypass_notice::answer(&crate::bypass_notice::BypassAnswer {
+            account_id: second.id.clone(),
+            owner: crate::bypass_notice::question().unwrap().owner,
+            accept: true,
+        })
+        .unwrap();
+        assert_eq!(start(Autonomous, true, None), Ok(Some(second.id.clone())));
+        // Its own trouble is said as such, not as a wait for the other's answer.
+        std::fs::remove_file(other.join(".credentials.json")).unwrap();
+        account_homes::claude_said(other, r#"{"loggedIn":false}"#);
+        let failed = start(Autonomous, true, None).unwrap_err();
+        assert!(
+            !crate::bypass_notice::waits_for_the_answer(&failed),
+            "{failed}"
+        );
+        sign_in(other, &other.join(".claude.json"));
+        let waits = || crate::pm_registry::project_manager_waits_for_a_yes(home.path(), "claude");
+        let place = || crate::pm_registry::project_manager_place(home.path(), "claude", None);
+        assert_eq!((waits(), place().account), (None, Some(second.id.clone())));
+        execution_environments::set_account_used(&second.id, false).unwrap();
+        let reason = waits().expect("the only account left waits");
+        assert!(
+            crate::bypass_notice::waits_for_the_answer(&reason),
+            "{reason}"
+        );
+        assert_eq!(place().account, None);
+        // An account that was signed out is no way around the question.
+        execution_environments::mutate(|store| {
+            store.was_signed_in("codex");
+            Ok(())
+        })
+        .unwrap();
+        assert!(waits().is_some());
+        assert_eq!(place().account, None);
+        assert!(!crate::pm_registry::project_manager_has_a_place(
+            home.path(),
+            "claude"
+        ));
     }
 
     /// tools-and-accounts FR-008, AC-008: signing out of the plan is no word
@@ -1126,7 +1337,7 @@ mod tests {
             choose(&[&key]).unwrap();
             assert!(by_hand(Some(&root)).unwrap().is_none());
 
-            // A plan added later comes first.
+            // A plan added later comes first until the person orders them.
             let (_, plan) =
                 execution_environments::mutate(|store| store.add_pool_account(tool)).unwrap();
             let file = Path::new(plan.credential_home.as_deref().unwrap()).join(sign_in);
@@ -1249,6 +1460,20 @@ mod tests {
         turn(false);
         let on_zai = || new(AgentId::ClaudeCode, Some("model-server-zai"));
         assert!(start(&mut on_zai(), None).is_err());
+        // tools-and-accounts FR-046: work chosen before that does not start
+        // with a model that the account of the tool lacks.
+        let by_itself = |model: &str| {
+            let mut config = new(AgentId::ClaudeCode, None);
+            config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+            config.model = Some(model.to_owned());
+            start(&mut config, None)
+        };
+        let refused = by_itself("glm-5.4").err().unwrap();
+        assert!(refused.contains("belongs to Z.ai GLM"), "{refused}");
+        // Nor once the key is deleted. No key of Kimi was ever here.
+        let refused = by_itself("kimi-k3.1-pro").err().unwrap();
+        assert!(refused.contains("no key of Moonshot AI"), "{refused}");
+        assert!(by_itself("opus").unwrap().is_none());
         let mut going_on = crate::session_launch::launch_config_from_persisted_session(&earlier);
         assert!(start(&mut going_on, Some(&earlier)).is_err());
         turn(true);
@@ -1338,14 +1563,72 @@ mod tests {
         let reset_b = now + time::Duration::hours(1);
         let pool = ["a", "b", "c"];
 
-        attempt.record_limit("a", Some(reset_a));
+        attempt.record_limit("a", Some(reset_a), now);
         assert_eq!(attempt.next_account(pool, "a", now), Some("b"));
-        attempt.record_limit("b", Some(reset_b));
+        attempt.record_limit("b", Some(reset_b), now);
         assert_eq!(attempt.next_account(pool, "b", now), Some("c"));
-        attempt.record_limit("c", None);
+        attempt.record_limit("c", None, now);
         assert_eq!(attempt.next_account(pool, "c", now), None);
         assert_eq!(attempt.next_reset(pool, now), Some(reset_b));
         assert_eq!(attempt.next_account(pool, "c", reset_b), Some("b"));
+    }
+
+    /// agent-interruption-lifecycle FR-090: an account whose reset nobody told
+    /// is never given up. It has room when another agent on it was told, and
+    /// otherwise it is tried again after a growing time.
+    #[test]
+    fn an_account_without_a_known_reset_is_tried_again() {
+        let now: UtcTimestamp = "2026-12-30T16:10:06Z".parse().unwrap();
+        let minutes = |minutes| now + time::Duration::minutes(minutes);
+        let next = |attempt: &PoolSwitchAttempt, at| attempt.next_account(["a"], "a", at);
+        let mut attempt = PoolSwitchAttempt::default();
+        attempt.record_limit("a", None, now);
+        assert!(attempt.lacks_a_reset());
+        assert_eq!(attempt.next_reset(["a"], now), None, "it says no time");
+        assert_eq!(next(&attempt, minutes(29)), None);
+        assert_eq!(next(&attempt, minutes(30)), Some("a"));
+        // Refused again: twice the time from then on, at most four hours.
+        attempt.record_limit("a", None, minutes(31));
+        assert_eq!(next(&attempt, minutes(90)), None);
+        assert_eq!(next(&attempt, minutes(91)), Some("a"));
+        // The same refusal told twice is no other try.
+        attempt.record_limit("a", None, minutes(32));
+        assert_eq!(next(&attempt, minutes(92)), Some("a"));
+        let mut at = minutes(92);
+        for _ in 0..9 {
+            attempt.record_limit("a", None, at);
+            at += time::Duration::hours(4);
+            assert_eq!(next(&attempt, at), Some("a"));
+        }
+        // It worked for a day, so it starts over.
+        let later = at + time::Duration::days(1);
+        attempt.record_limit("a", None, later);
+        let first = later + time::Duration::minutes(30);
+        assert_eq!(next(&attempt, first), Some("a"));
+
+        let told = |account: &str, reset| AccountLimit {
+            provider: gwt_core::usage::UsageProvider::ClaudeCode,
+            account_id: account.into(),
+            observation: gwt_core::usage::LimitObservation {
+                detected_at: now,
+                resets_at: Some(reset),
+                series: None,
+            },
+        };
+        let mut attempt = PoolSwitchAttempt::default();
+        attempt.record_limit("a", None, now);
+        // Neither of another account, nor of a limit that was over by then.
+        attempt.learn_resets(&[told("b", minutes(2)), told("a", now)]);
+        assert!(attempt.lacks_a_reset());
+        attempt.learn_resets(&[told("a", minutes(2))]);
+        assert!(!attempt.lacks_a_reset());
+        assert_eq!(attempt.next_reset(["a"], now), Some(minutes(2)));
+        assert_eq!(next(&attempt, minutes(1)), None);
+        assert_eq!(next(&attempt, minutes(2)), Some("a"));
+        // What the refusal itself says stands.
+        attempt.record_limit("a", Some(minutes(9)), minutes(3));
+        attempt.learn_resets(&[told("a", minutes(200))]);
+        assert_eq!(attempt.next_reset(["a"], now), Some(minutes(9)));
     }
 
     #[test]
@@ -1667,28 +1950,33 @@ mod tests {
     #[test]
     fn the_choice_says_what_decided_it() {
         let mut store = Store::default();
-        let choice = |store: &Store, chosen: &str, roomy: &str, left: f32| {
-            choice_from_pool(store, "codex", chosen, roomy, Some(left))
+        let choice = |store: &Store, chosen: &str, next: &str, open: bool, turn: bool| {
+            let next = crate::usage_reading::AccountToStart {
+                id: next,
+                room: None,
+                open,
+                last_resort: false,
+            };
+            choice_from_pool(store, "codex", chosen, next, turn)
         };
         store.register_account("codex");
-        assert_eq!(choice(&store, "codex", "codex", 3.0), AccountChoice::Only);
+        assert_eq!(
+            choice(&store, "codex", "codex", false, true),
+            AccountChoice::Only
+        );
         store.accounts.push(Account {
             id: "codex-2".into(),
             ..store.accounts[0].clone()
         });
-        assert_eq!(choice(&store, "codex", "codex", 80.0), AccountChoice::First);
-        assert_eq!(
-            choice(&store, "codex-2", "codex-2", 80.0),
-            AccountChoice::Room
-        );
-        assert_eq!(
-            choice(&store, "codex-2", "codex-2", 3.0),
-            AccountChoice::MostLeft
-        );
-        assert_eq!(
-            choice(&store, "codex", "codex-2", 80.0),
-            AccountChoice::NextUsable
-        );
+        for (chosen, next, open, turn, said) in [
+            ("codex", "codex", true, false, AccountChoice::First),
+            ("codex-2", "codex-2", true, false, AccountChoice::Room),
+            ("codex-2", "codex-2", true, true, AccountChoice::Turn),
+            ("codex-2", "codex-2", false, true, AccountChoice::MostLeft),
+            ("codex", "codex-2", true, true, AccountChoice::NextUsable),
+        ] {
+            assert_eq!(choice(&store, chosen, next, open, turn), said);
+        }
     }
 
     #[test]

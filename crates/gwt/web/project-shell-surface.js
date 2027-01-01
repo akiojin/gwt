@@ -18,6 +18,7 @@ export function createProjectShellSurface({
   send,
   getAppState,
   getProjectError,
+  isProjectAwaited = () => false,
   activeProjectTab,
   migrationModal,
   migrationDialog,
@@ -25,9 +26,10 @@ export function createProjectShellSurface({
   isModalOpen = () => false,
   onAddProject,
   onLeaveProject,
+  signal,
 }) {
       // The screen without a project, and the one for a folder gwt cannot work in.
-      const entryModel = createUiStateStore({ shown: false, error: "", recent: [], setup: null });
+      const entryModel = createUiStateStore({ shown: false, opening: false, error: "", recent: [], setup: null });
 
       // SPEC-1934 US-6: state for the migration confirmation / progress modal.
       // `tabId` identifies which tab the active migration belongs to so a
@@ -70,12 +72,13 @@ export function createProjectShellSurface({
       // Recent projects are read only while they show.
       function renderProjectPicker(activeTab = activeProjectTab()) {
         const shown = !activeTab, error = getProjectError() || "";
+        const opening = shown && !error && isProjectAwaited();
         const recent = shown ? (getAppState()?.recent_projects || []).slice(0, 12).map(({ title, kind, path }) => ({ title, kind, path })) : null;
         entryModel.update(current => {
           const same = !recent || (recent.length === current.recent.length
             && recent.every((project, index) => Object.keys(project).every(key => project[key] === current.recent[index][key])));
-          if (same && current.shown === shown && current.error === error) return current;
-          return { ...current, shown, error, recent: same ? current.recent : recent };
+          if (same && current.shown === shown && current.opening === opening && current.error === error) return current;
+          return { ...current, shown, opening, error, recent: same ? current.recent : recent };
         });
       }
 
@@ -232,7 +235,7 @@ export function createProjectShellSurface({
           (event) => {
             handleOpenFolderHotkey(event);
           },
-          true,
+          { capture: true, signal },
         );
       }
 

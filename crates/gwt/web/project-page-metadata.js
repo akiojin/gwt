@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { formatClockTime } from "./time-format.js";
+import { isPast } from "./recent.js";
 
 // A route key can also arrive as the title when project metadata is incomplete.
 export function projectDisplayName(project, fallback = "Untitled project") {
@@ -107,8 +108,9 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
 
 // The tasks that wait for the PM's decision (launch-resolver FR-006). gwt never
 // decides for the PM, so while the PM is not running they stay where they are.
+// While the project starts nothing by itself, days-old ones are not told.
 export function decisionWaitsView(waits, pmKind, options) {
-  if (!waits?.count) return null;
+  if (!waits?.count || (options?.enabled === false && isPast(waits.newest || waits.since))) return null;
   const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
   const one = waits.count === 1, at = formatClockTime(waits.since, options);
   const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";
@@ -172,6 +174,8 @@ export function createProjectPageMetadata({
   document: documentRef = globalThis.document,
   window: windowRef = globalThis.window,
   project = true,
+  // Ends when another project takes over the page.
+  signal,
   send = () => {},
   // Puts an icon on the browser tab. The page passes it in: the React bundle
   // is built from this module, so this module cannot import the bundle.
@@ -212,6 +216,8 @@ export function createProjectPageMetadata({
     return JSON.stringify([Boolean(model.read().unread), running, block, error > 0 || Boolean(trouble)]);
   }
   function render(unread = Boolean(model.read().unread)) {
+    // An image that arrives late never draws over the project that came after.
+    if (signal?.aborted) return;
     if (!project) {
       documentRef.title = "gwt — Home";
       try { showIcon("data:,"); } catch { /* optional favicon */ }
@@ -280,20 +286,20 @@ export function createProjectPageMetadata({
     reportAttention();
     acknowledge();
   }
-  documentRef.addEventListener("visibilitychange", attentionChanged);
-  windowRef.addEventListener("focus", attentionChanged);
-  windowRef.addEventListener("blur", reportAttention);
+  documentRef.addEventListener("visibilitychange", attentionChanged, { signal });
+  windowRef.addEventListener("focus", attentionChanged, { signal });
+  windowRef.addEventListener("blur", reportAttention, { signal });
   try {
     if (project && windowRef.navigator?.permissions?.query) {
       windowRef.navigator.permissions.query({ name: "notifications" })
-        .then((status) => status.addEventListener("change", reportAttention))
+        .then((status) => status.addEventListener("change", reportAttention, { signal }))
         .catch(() => {});
     }
   } catch { /* Permission observation is optional and must never prompt. */ }
   if (windowRef.MutationObserver) {
-    new windowRef.MutationObserver(() => render()).observe(documentRef.documentElement, {
-      attributes: true, attributeFilter: ["data-theme"],
-    });
+    const theme = new windowRef.MutationObserver(() => render());
+    theme.observe(documentRef.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    signal?.addEventListener("abort", () => theme.disconnect());
   }
   // The title reads the derived summary; only `unread` comes from the aggregate.
   model.subscribeFrame(shown, () => { drawnUnread = Boolean(model.read().unread); render(); });

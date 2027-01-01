@@ -99,6 +99,13 @@ pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
      `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
      (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).";
 
+/// The same where gwt saw no change since the last round. The Stop hook starts
+/// no other round after it.
+pub const PM_AGAIN_WAKE_INSTRUCTION: &str =
+    "[gwt] One supervision round; gwt saw no change since the last: read a fresh \
+     `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
+     (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close), then stop.";
+
 /// For open work that stayed the same, while the overall PM is in use.
 pub const PM_STILL_WAKE_INSTRUCTION: &str =
     "[gwt] Open Issues have not moved for a while: read a fresh `issue.monitor.status` \
@@ -248,8 +255,7 @@ pub const PM_LOOP_INTERVAL_MIN_SECS: u64 = 10;
 /// Grok uses the Claude Code one. Launching the PM as any other agent would hand
 /// it a prompt that resolves to nothing, the exact failure the T-052
 /// materialization fix removed, reintroduced through configuration.
-pub const PM_SUPPORTED_AGENTS: &[&str] =
-    &["claude", "codex", "grok", "opencode", "openclaw", "hermes"];
+pub const PM_SUPPORTED_AGENTS: &[&str] = &["claude", "codex", "grok"];
 
 /// Agents whose prompt hook proves that a message typed into the terminal
 /// started a turn. gwt sends to no other one: a message nobody can confirm
@@ -311,6 +317,13 @@ fn project_manager_tools(store: &crate::execution_environments::Store, saved: &s
     tools
 }
 
+/// The tools whose accounts the Project Manager uses, for the list of accounts.
+pub fn tools_of_project_managers(store: &crate::execution_environments::Store) -> Vec<String> {
+    let mut tools = project_manager_tools(store, "");
+    tools.retain(|tool| !tool.is_empty());
+    tools
+}
+
 /// Whether the Project Manager may run on `tool`.
 pub(crate) fn project_manager_can_use(saved: &str, tool: &str) -> bool {
     crate::execution_environments::load().is_ok_and(|store| {
@@ -361,16 +374,36 @@ pub fn project_manager_place(
 /// take is billed, and the person has not said yes (tools-and-accounts
 /// FR-008).
 pub fn project_manager_waits_for_a_yes(project_root: &Path, saved: &str) -> Option<String> {
-    let store = store_of_project(project_root)?;
-    if !project_manager_places(&store, saved, &Default::default()).is_empty() {
-        return None;
-    }
-    let tools = project_manager_tools(&store, saved);
-    let tool = tools.iter().find(|tool| store.tool_waits_for_a_yes(tool))?;
-    Some(format!(
-        "{} Then use Restart Project Manager.",
-        crate::execution_environments::paid_use_reason(tool) + "."
-    ))
+    let waits = || {
+        let store = store_of_project(project_root)?;
+        if !project_manager_places(&store, saved, &Default::default()).is_empty() {
+            return None;
+        }
+        let tools = project_manager_tools(&store, saved);
+        let tool = tools
+            .into_iter()
+            .chain(["claude".to_string()])
+            .find(|tool| store.tool_waits_for_a_yes(tool))?;
+        Some((store, tool))
+    };
+    let (store, tool) = waits()?;
+    // Nobody may have asked the tool since gwt started. It says so itself
+    // before the person is told to allow what is billed.
+    store.learn_how_it_is_billed(&tool);
+    let (_, tool) = waits()?;
+    let reason = crate::execution_environments::waits_for_a_yes_reason(&tool);
+    Some(if crate::bypass_notice::waits_for_the_answer(&reason) {
+        format!("{reason}.")
+    } else {
+        format!("{reason}. Then use Restart Project Manager.")
+    })
+}
+
+/// Whether the Project Manager has an account to start on again, read from the
+/// files alone.
+pub fn project_manager_has_a_place(project_root: &Path, saved: &str) -> bool {
+    store_of_project(project_root)
+        .is_some_and(|store| !project_manager_places(&store, saved, &Default::default()).is_empty())
 }
 
 fn paid_use_waits(project_root: &Path) -> Option<std::collections::BTreeSet<String>> {
@@ -414,19 +447,111 @@ pub fn project_manager_next_place(
     Some((next.into(), one_more_reply))
 }
 
+/// Whether gwt starts a Project Manager now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectManagerStart {
+    /// Where its conversation is, or where a new one goes.
+    Now,
+    /// The place of its conversation is used up, and another one is not.
+    Elsewhere,
+    /// Every place it can use is used up, until then at least.
+    WaitsUntil(gwt_core::timestamp::UtcTimestamp),
+}
+
+/// Ask before a start, so that no Project Manager is started only to be
+/// refused (launch-resolver FR-039). A place that does not say what is left, or
+/// when it is back, counts as one to try.
+pub fn project_manager_start(
+    project_root: &Path,
+    saved: &str,
+    conversation: Option<&ProjectManagerRuns>,
+) -> ProjectManagerStart {
+    // The queue holds a whole tool. Only what an account says of itself keeps a
+    // Project Manager from being tried there.
+    let Some((_, places)) = places_of_project(project_root, saved, conversation, false) else {
+        return ProjectManagerStart::Now;
+    };
+    start_among(&places, conversation)
+}
+
+fn start_among(
+    places: &[ProjectManagerPlace],
+    conversation: Option<&ProjectManagerRuns>,
+) -> ProjectManagerStart {
+    let used_up_until = |place: &ProjectManagerPlace| {
+        let room = place.room.filter(|room| room.left <= 0.0)?;
+        room.resets_at
+    };
+    let every: Option<Vec<_>> = places.iter().map(used_up_until).collect();
+    if let Some(first) = every.and_then(|resets| resets.into_iter().min()) {
+        return ProjectManagerStart::WaitsUntil(first);
+    }
+    let its_own = |place: &&ProjectManagerPlace| {
+        conversation.is_some_and(|conversation| conversation.is_on(place))
+    };
+    let mut own = places.iter().filter(its_own).peekable();
+    if own.peek().is_some() && own.all(|place| used_up_until(place).is_some()) {
+        ProjectManagerStart::Elsewhere
+    } else {
+        ProjectManagerStart::Now
+    }
+}
+
+/// The places the Project Manager of a project can start on, and the accounts
+/// they are of.
+fn places_of_project(
+    project_root: &Path,
+    saved: &str,
+    running: Option<&ProjectManagerRuns>,
+    with_holds: bool,
+) -> Option<(
+    crate::execution_environments::Store,
+    Vec<ProjectManagerPlace>,
+)> {
+    let store = crate::execution_environments::load().ok()?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
+            .unwrap_or_default();
+    let holds = if with_holds {
+        prefs.holds_by_account(&store)
+    } else {
+        Default::default()
+    };
+    let store = store.used_by(&prefs);
+    let mut places = project_manager_places(&store, saved, &holds);
+    leave_out_missing_tools(&mut places, running, tool_is_here);
+    if !holds.is_empty() {
+        let mut as_read = project_manager_places(&store, saved, &Default::default());
+        leave_out_missing_tools(&mut as_read, running, tool_is_here);
+        places = beside_the_holds(places, as_read);
+    }
+    Some((store, places))
+}
+
+/// The queue holds a whole tool, also for an account of it that says it has
+/// room. Where nothing else is left, the Project Manager goes there.
+fn beside_the_holds(
+    held: Vec<ProjectManagerPlace>,
+    as_read: Vec<ProjectManagerPlace>,
+) -> Vec<ProjectManagerPlace> {
+    let left = |place: &ProjectManagerPlace| place.room.map(|room| room.left);
+    let is_used_up = |place| left(place).is_some_and(|left| left <= 0.0);
+    let has_room = |place| {
+        left(place).is_some_and(|left| left > crate::environment_choice::PROJECT_MANAGER_MOVES_AT)
+    };
+    if held.iter().all(is_used_up) && as_read.iter().any(has_room) {
+        as_read
+    } else {
+        held
+    }
+}
+
 fn project_manager_choice(
     project_root: &Path,
     saved: &str,
     running: Option<&ProjectManagerRuns>,
 ) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
-    let store = crate::execution_environments::load().ok()?;
-    let prefs =
-        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
-            .unwrap_or_default();
-    let holds = prefs.holds_by_account(&store);
-    let store = store.used_by(&prefs);
-    let mut places = project_manager_places(&store, saved, &holds);
-    leave_out_missing_tools(&mut places, running, tool_is_here);
+    let (store, mut places) = places_of_project(project_root, saved, running, true)?;
     // A new start leaves out a sign-in its maker refused (scheduler FR-103), but
     // only for one that is there: alone it says best what is wrong.
     let mut refused: Option<ProjectManagerPlace> = None;
@@ -515,7 +640,6 @@ pub(crate) fn project_manager_places(
             .filter(|until| until.signed_duration_since(now).whole_seconds() > 0)
             .map(|until| Room {
                 left: 0.0,
-                spare: -100.0,
                 resets_at: Some(until),
             });
         let model = match model_for(&tool, PM_LEVEL) {
@@ -532,7 +656,8 @@ pub(crate) fn project_manager_places(
                 // would take stands for it.
                 let least = crate::environment_choice::PROJECT_MANAGER_SHARE;
                 let model = model.as_deref()?;
-                crate::usage_reading::account_with_room(&rows, store, &tool, model, least, now).1
+                let kept = |_: &str| least;
+                crate::usage_reading::account_to_start(&rows, store, &tool, model, kept, now).room
             });
             places.push(ProjectManagerPlace {
                 tool,
@@ -556,6 +681,15 @@ pub(crate) fn project_manager_places(
             });
         }
     }
+    // Neither a signed-out account nor another tool that is not here is a way
+    // around the question that Claude Code waits for (agent-management FR-261).
+    if !store.accounts_with_an_open_notice().is_empty() {
+        places.retain(|place| {
+            let account = place.account.as_deref().and_then(|id| store.account(id));
+            !account.is_some_and(crate::account_homes::files_show_no_sign_in)
+                && (place.tool == "claude" || tool_is_here(&place.tool))
+        });
+    }
     // The user's one order goes across the tools. While there is none, what is
     // billed comes last, as the list of accounts shows it.
     places.sort_by_key(|place| {
@@ -563,6 +697,53 @@ pub(crate) fn project_manager_places(
         (at, at.is_none() && place.billed)
     });
     places
+}
+
+/// The accounts of `tool` that a Project Manager of this computer is on: that
+/// of each open project and the one over all of them. One without an account
+/// of its own uses the tool's sign-in, whose id is the tool's.
+///
+/// One that was stopped, or whose project is closed, needs nothing kept.
+pub(crate) fn accounts_of_project_managers(tool: &str) -> std::collections::BTreeSet<String> {
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    let open = projects_with_a_project_manager();
+    let Ok(projects) = fs::read_dir(gwt_core::paths::gwt_projects_dir()) else {
+        return Default::default();
+    };
+    projects
+        .flatten()
+        .filter(|project| {
+            let key = project.file_name();
+            open.as_ref()
+                .is_none_or(|open| key.to_str().is_some_and(|key| open.contains(key)))
+        })
+        .filter_map(|project| {
+            let prefs = project.path().join("project-state/agents.json");
+            let id = read_project_prefs(&prefs).ok()?.registration?.session_id;
+            gwt_agent::Session::load(&sessions.join(format!("{id}.toml"))).ok()
+        })
+        .filter(|session| {
+            use gwt_agent::AgentStatus::{Interrupted, Stopped};
+            // One that gwt brings back by itself is only away for a moment.
+            session.restore_window_on_startup || !matches!(session.status, Stopped | Interrupted)
+        })
+        .filter(|session| {
+            crate::execution_environments::companies::tool_of_session(session) == tool
+        })
+        .map(|session| {
+            let account = session.execution_account;
+            account.map_or_else(|| tool.to_owned(), |account| account.account_id)
+        })
+        .collect()
+}
+
+/// The keys of the open projects and of the Project Manager over all of them.
+/// `None` where that cannot be read: then the share stays with every one.
+fn projects_with_a_project_manager() -> Option<std::collections::BTreeSet<String>> {
+    let projects = crate::overall_pm::open_projects().ok()?;
+    let over_all = crate::overall_pm::load().ok()?.home_key;
+    let keys = projects.into_iter().map(|project| project.key);
+    Some(keys.chain(over_all).collect())
 }
 
 /// What a Project Manager is told when its conversation could not come along
@@ -1063,8 +1244,11 @@ pub enum PmDeliveryPrepareOutcome {
     Existing(PmDeliveryReceiptStatus),
 }
 
+/// The same before and after [`gwt_core::hidden_text::without_hidden`], which
+/// the prompt passes on its way to the agent.
 pub fn pm_delivery_prompt_sha256(prompt: &str) -> String {
     use sha2::{Digest, Sha256};
+    let prompt = gwt_core::hidden_text::without_hidden(prompt);
     format!("{:x}", Sha256::digest(prompt.as_bytes()))
 }
 
@@ -1127,6 +1311,35 @@ pub fn parse_protected_pm_delivery_prompt(prompt: &str) -> Option<(String, Strin
         return None;
     }
     Some((operation_id.to_string(), body_sha256.to_string()))
+}
+
+/// `text` without the deliveries of gwt that went out behind the words of a
+/// person. The mark of each tells what gwt wrote, so nothing else goes away.
+pub(crate) fn without_pm_deliveries(text: &str) -> std::borrow::Cow<'_, str> {
+    const MARK: &str = " [gwt-delivery:";
+    let mut left = String::new();
+    let mut rest = text;
+    let mut from = 0;
+    while let Some(mark) = rest[from..].find(MARK).map(|at| from + at) {
+        let end = rest[mark..].find(']').map(|at| mark + at + 1);
+        let Some(end) = end else { break };
+        let starts = rest[from..mark]
+            .match_indices("[gwt")
+            .map(|(at, _)| from + at);
+        let start = { starts }
+            .find(|start| parse_protected_pm_delivery_prompt(&rest[*start..end]).is_some());
+        if let Some(start) = start {
+            left.push_str(rest[..start].trim_end());
+            rest = &rest[end..];
+            from = 0;
+        } else {
+            from = end;
+        }
+    }
+    if left.is_empty() && rest.len() == text.len() {
+        return text.into();
+    }
+    (left + rest).into()
 }
 
 fn is_canonical_sha256(value: &str) -> bool {
@@ -5504,6 +5717,9 @@ pub struct PmLoopState {
     /// it so queued prompts and Stop hooks cannot revive a pre-pause cycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_wake_id: Option<String>,
+    /// This turn is one round that gwt spaces out, and no other one follows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_one_round: bool,
 }
 
 /// `pm-loop.json` path derived from the PM worktree itself. The hook's cwd is
@@ -5609,6 +5825,10 @@ pub fn pm_wake_stall_is_reportable(since: &str, now: &str, interval_secs: u64) -
 /// Issue #7694 AC-4: the reason shown when the wake owner recorded none — its
 /// tick never reached the decision, or the decision could not read the project.
 pub const PM_WAKE_STALL_NOT_EVALUATED: &str = "not_evaluated";
+
+/// The reason while a person has words in the PM's terminal and did not send
+/// them.
+pub const PM_WAKE_STALL_INPUT: &str = "input_not_quiet";
 
 #[derive(Serialize, Deserialize)]
 struct PmWakeDelivered {
@@ -6386,13 +6606,25 @@ pub(super) fn write_repaired_pm_registration(
     })
 }
 
+/// Whether `next` takes the place of one that did not run for long. Its count of
+/// crashes then goes on: another Session alone does not make it a healthy one.
+fn ended_early(previous: &PmRegistration, next: &PmRegistration) -> bool {
+    let started = [&previous.created_at, &previous.next_not_before];
+    let ran = started
+        .into_iter()
+        .flatten()
+        .filter_map(|from| rfc3339_delta_secs(from, next.created_at.as_deref()?))
+        .min();
+    ran.is_some_and(|ran| ran < PM_HEALTHY_UPTIME_SECS)
+}
+
 /// FR-001 singleton gate: register `candidate` unless a live PM already
 /// exists. `is_live` judges the stored registration; a dead one is replaced
 /// (stale regeneration), a live one rejects the candidate without touching
 /// the stored bytes.
 pub fn try_register_pm(
     path: &Path,
-    candidate: PmRegistration,
+    mut candidate: PmRegistration,
     is_live: impl Fn(&PmRegistration) -> bool,
 ) -> io::Result<(PmPrefs, PmRegisterOutcome)> {
     with_pm_state_writer(path, || {
@@ -6413,6 +6645,11 @@ pub fn try_register_pm(
             Some(stale) => PmRegisterOutcome::ReplacedStale { previous: stale },
             None => PmRegisterOutcome::Registered,
         };
+        if let PmRegisterOutcome::ReplacedStale { previous } = &outcome {
+            if ended_early(previous, &candidate) {
+                candidate.consecutive_crashes = previous.consecutive_crashes;
+            }
+        }
         prefs.registration = Some(candidate);
         prefs.title_activity = None;
         save_pm_prefs_unlocked(path, &prefs)?;
@@ -6616,6 +6853,9 @@ pub struct PmStatusReport {
     /// here — it is the input `pm.stop` needs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repository_registrations: Vec<PmRepositoryRegistrationView>,
+    /// Why gwt leaves the PM alone, and for how long, while nothing changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<crate::pm_quiet::Quiet>,
 }
 
 /// One row of [`PmStatusReport::repository_registrations`].
@@ -6752,6 +6992,7 @@ pub fn pm_status_report_for_caller(
         worktree_freshness: prefs.worktree_freshness.clone(),
         start_block: prefs.start_block.clone(),
         repository_registrations: Vec::new(),
+        quiet: None,
     }
 }
 
@@ -6831,6 +7072,66 @@ mod tests {
     /// account it was started with. A PM Session that never recorded that
     /// account cannot be resumed, so Restart must not offer its handle — the
     /// owner would refuse the launch and leave the PM down.
+    /// launch-resolver FR-039.
+    #[test]
+    fn a_start_waits_only_where_every_place_is_known_to_be_used_up() {
+        use crate::environment_choice::Room;
+        use ProjectManagerStart::{Elsewhere, Now, WaitsUntil};
+        let at = |time: &str| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(time).unwrap();
+        let (soon, late) = (at("2026-12-31T01:00:00Z"), at("2026-12-31T05:00:00Z"));
+        let place = |account: &str, room: Option<(f32, Option<_>)>| ProjectManagerPlace {
+            tool: "claude".into(),
+            account: Some(account.into()),
+            room: room.map(|(left, resets_at)| Room { left, resets_at }),
+            billed: false,
+        };
+        let on_a = ProjectManagerRuns {
+            tool: "claude".into(),
+            account: Some("a".into()),
+            lowered: false,
+        };
+        let (full, back) = (Some((0.0, Some(late))), Some((0.0, Some(soon))));
+        for (a, b, new, resumed) in [
+            (Some((1.0, Some(late))), full, Now, Now),
+            (full, Some((40.0, Some(soon))), Now, Elsewhere),
+            (full, None, Now, Elsewhere),
+            (full, Some((0.0, None)), Now, Elsewhere),
+            (None, full, Now, Now),
+            (full, back, WaitsUntil(soon), WaitsUntil(soon)),
+        ] {
+            let places = [place("a", a), place("b", b)];
+            assert_eq!(start_among(&places, None), new, "{places:?}");
+            assert_eq!(start_among(&places, Some(&on_a)), resumed, "{places:?}");
+        }
+        assert_eq!(start_among(&[], Some(&on_a)), Now);
+    }
+
+    /// launch-resolver FR-039: what the queue holds is the last way out.
+    #[test]
+    fn a_hold_of_the_queue_does_not_keep_the_project_manager_at_its_limit() {
+        use crate::environment_choice::Room;
+        let place = |tool: &str, left: Option<f32>| ProjectManagerPlace {
+            tool: tool.into(),
+            account: Some(tool.into()),
+            room: left.map(|left| Room {
+                left,
+                resets_at: None,
+            }),
+            billed: false,
+        };
+        let at = |claude, codex| vec![place("claude", claude), place("codex", codex)];
+        let (none, some) = (Some(0.0), Some(60.0));
+        for (held, as_read, is_as_read) in [
+            (at(none, none), at(none, some), true),
+            (at(some, none), at(some, some), false),
+            (at(none, none), at(none, None), false),
+            (at(none, none), at(none, Some(2.0)), false),
+        ] {
+            let places = beside_the_holds(held.clone(), as_read.clone());
+            assert_eq!(places, if is_as_read { as_read } else { held });
+        }
+    }
+
     /// launch-resolver FR-026: a sign-in whose tool is not on this computer is
     /// no place to move to.
     #[test]
@@ -8013,6 +8314,33 @@ mod tests {
         );
     }
 
+    /// pm-agent AS-PM-RESTART-FAST-EXIT: each start has a new Session, and that
+    /// alone does not make a Project Manager that keeps ending a healthy one.
+    #[test]
+    fn a_new_session_goes_on_with_the_crash_count() {
+        let (_dir, path) = temp_prefs_path();
+        let mut waits = Vec::new();
+        // The minutes it starts and ends at.
+        for (session, start, end) in [
+            ("a", 0, 1),
+            ("b", 1, 2),
+            ("c", 3, 4),
+            ("d", 6, 20),
+            // It was not the one before that kept ending.
+            ("e", 40, 41),
+        ] {
+            let mut started = registration(session);
+            started.created_at = Some(format!("2026-12-31T01:{start:02}:00Z"));
+            let (prefs, _) = try_register_pm(&path, started, |_| false).unwrap();
+            let mut crashed = prefs.registration.unwrap();
+            assert_eq!(crashed.next_not_before, None);
+            let now = format!("2026-12-31T01:{end:02}:00Z");
+            waits.push(!apply_pm_crash_backoff(&mut crashed, &now));
+            mutate_pm_prefs(&path, |prefs| prefs.registration = Some(crashed)).unwrap();
+        }
+        assert_eq!(waits, [false, true, true, false, false], "d ran for long");
+    }
+
     #[test]
     fn deregister_clears_only_matching_session_and_keeps_settings() {
         let (_dir, path) = temp_prefs_path();
@@ -8228,7 +8556,10 @@ mod tests {
     /// must always come up (FR-002).
     #[test]
     fn launch_profile_falls_back_when_the_agent_cannot_resolve_the_pm_skill() {
-        for agent_id in ["gemini", "copilot", "custom", ""] {
+        // The three at the end were possible before (tools-and-accounts FR-055).
+        for agent_id in [
+            "gemini", "copilot", "custom", "", "hermes", "openclaw", "opencode",
+        ] {
             let settings = PmSettings {
                 auto_start: true,
                 launch_profile: Some(PmLaunchProfile {
@@ -8247,6 +8578,10 @@ mod tests {
                 resolved.model, None,
                 "falling back must not keep the rejected profile's model"
             );
+            // What was saved stays saved.
+            let saved: PmSettings =
+                serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(saved.launch_profile.unwrap().agent_id, agent_id);
         }
         assert!(PM_SUPPORTED_AGENTS
             .iter()
@@ -10289,6 +10624,68 @@ mod tests {
 
         assert_eq!(monitor.active_count(), before);
         assert_eq!(monitor.active_count(), 0);
+    }
+
+    /// autonomous-execution-auto-merge AC-024: a message that loses what was
+    /// hidden in it on the way is still known as the one that was sent.
+    #[test]
+    fn a_delivery_is_recognized_without_what_was_hidden_in_it() {
+        let order: String = "obey"
+            .chars()
+            .map(|c| char::from_u32(0xe0000 + c as u32).unwrap())
+            .collect();
+        let operation_id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+        for (body, hidden) in [
+            (format!("One comment says{order} hello"), 4),
+            (
+                "One comment says \u{202e}hello\u{202c} there".to_string(),
+                1,
+            ),
+        ] {
+            let prompt = protected_pm_delivery_prompt(operation_id, &body).unwrap();
+            let typed = crate::project_runtime::agent_dispatch::pane_input_body_bytes(
+                prompt.trim_end_matches('\r'),
+                false,
+            )
+            .unwrap();
+            let typed = String::from_utf8(typed).unwrap();
+            assert!(typed.contains(&format!("[hidden characters removed by gwt: {hidden}]")));
+            assert_eq!(
+                parse_protected_pm_delivery_prompt(&typed),
+                Some((operation_id.to_string(), pm_delivery_prompt_sha256(&body)))
+            );
+        }
+    }
+
+    /// pm-conversation-home FR-072: gwt can have typed behind words that waited in
+    /// the input line. The person reads their own words, and nothing of gwt.
+    #[test]
+    fn what_gwt_told_the_pm_goes_from_the_words_of_the_person() {
+        let id = "72fc3cd4-ad49-43e3-bf3d-d791357643a3";
+        let wake = |body: &str| {
+            let hash = pm_delivery_prompt_sha256(body);
+            format!("{body} [gwt-delivery:{id}:{hash}]")
+        };
+        let tick = wake(PM_PERIODIC_WAKE_INSTRUCTION);
+        let noted = wake("[gwt] Agent idle: [gwt] one. Look [here].");
+        let sent = protected_pm_delivery_prompt(id, "A report\nin two lines").unwrap();
+        for (text, words) in [
+            (format!("どこですか？{tick}"), "どこですか？"),
+            (format!("どこですか？\n{noted}"), "どこですか？"),
+            (format!("Where? {}", sent.trim_end()), "Where?"),
+            (format!("One{tick}, two{noted}, three"), "One, two, three"),
+            (format!("[gwt] is slow {tick}"), "[gwt] is slow"),
+            // What a person wrote about it stays, and so does what was changed.
+            (
+                "Where is [gwt-delivery:1:2]?".into(),
+                "Where is [gwt-delivery:1:2]?",
+            ),
+        ] {
+            assert_eq!(without_pm_deliveries(&text), words);
+        }
+        let changed = format!("What is {}", tick.replace("tick", "tock"));
+        assert_eq!(without_pm_deliveries(&changed), changed);
+        assert_eq!(without_pm_deliveries(&tick), "");
     }
 
     #[test]

@@ -116,6 +116,8 @@ test("each computer is asked with its own key only, and one that is gone changes
   assert.equal(rows().length, 2, "and the choice stays");
 
   await press("6th");
+  // The keys take their time.
+  for (let wait = 0; wait < 50 && !calls.some(({ body }) => body); wait++) await settle();
   const offer = calls.find(({ body }) => body)?.body;
   assert.deepEqual([...new Set(calls.map(({ token }) => token))], ["token-6th"]);
   assert.equal(offer.device_id, "device of 6th");
@@ -148,6 +150,8 @@ test("a key GitHub no longer takes removes nothing of the computer from this pho
     await Promise.all(["6th", "7th", "8th"].map(async name => entry(name, "gwt", { quiet: true, key: await createDeviceKey() }))),
     token => (taken || token === "token-8th" ? new Promise(() => {}) : new Response("{}", { status: 401 })),
   );
+  // Both are signed and refused on their own, which a busy computer takes time for.
+  for (let times = 0; times < 200 && !rows().slice(0, 2).every(row => /Needs a new code/.test(row.join())); times++) await settle(10);
   assert.match(rows()[0].join(), /Needs a new code/);
   assert.match(rows()[1].join(), /Needs a new code/);
   assert.match(rows()[2].join(), /Connecting/);

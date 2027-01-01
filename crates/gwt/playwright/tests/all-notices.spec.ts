@@ -24,6 +24,8 @@ async function open(page: Page, theme: string) {
         details: "scan failed at candidate-load stage: GitHub connection failed", had_details: true, count: 34, times: [26, 23, 20, 17, 14].map(at) }),
       notice("n5", 40, { project_key: gamma, category: "decision", level: "warn", title: "Waiting for input", message: "Start from the tray is waiting for your input.", issue_number: 52, unread: false, resolved: true }),
       notice("n6", 1500, { project_key: null, message: "Host update ready", unread: false }),
+      // FR-048: behind its button, and in no count.
+      notice("n7", 9000, { project_key: null, message: "An older host update is ready" }),
     ];
     const state = window as any;
     state.__marks = [];
@@ -81,6 +83,7 @@ test("AC-042: Home's bell counts every project, and its screen fits each width",
   await bell.click();
   const screen = page.locator("#notification-center");
   await expect(screen.locator(".notification-center__item")).toHaveCount(6);
+  await expect(screen.locator("[data-notices-earlier]")).toHaveText("Show 1 from more than 3 days ago");
   await expect(screen.locator(".notification-center__source")).toHaveText(["notes-sync #19", "task-desk #8262", "shelf-lending #55", "task-desk", "shelf-lending #52", "This computer"]);
   for (const width of [1440, 1024, 390, 360]) {
     await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });

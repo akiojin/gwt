@@ -171,6 +171,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         | UserEvent::MobileResync(_)
         | UserEvent::MobileProject(_)
         | UserEvent::MobilePanel(..)
+        | UserEvent::MobileResume { .. }
         | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
@@ -627,6 +628,32 @@ pub(crate) enum UpdateAutoApplyRelease {
     Superseded,
     RequiresElevation,
     PreviousFailure,
+}
+
+/// One agent's hold on the execution of its worktree, as the event loop saw it.
+struct HeldExecution {
+    worktree: PathBuf,
+    session_id: String,
+    quiet_secs: u64,
+    /// It waits for the person's answer.
+    asks: bool,
+    child_pid: Option<u32>,
+}
+
+impl HeldExecution {
+    fn holds_update(&self, sessions_dir: &Path, now: gwt_core::timestamp::UtcTimestamp) -> bool {
+        // A turn between two looks is known from its hooks only.
+        let quiet_secs = gwt::idle_seats::secs_since_work(&self.session_id, sessions_dir, now)
+            .map_or(self.quiet_secs, |secs| secs.min(self.quiet_secs));
+        gwt::update_drain::execution_holds_update(quiet_secs, || {
+            self.child_pid.is_some_and(|pid| {
+                // At a limit it waits for no answer.
+                let asks = self.asks
+                    && !gwt::persistence::waits_at_a_limit(&self.worktree, &self.session_id);
+                asks || gwt::idle_seats::left_work_going(&self.session_id, pid, sessions_dir)
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1391,6 +1418,24 @@ fn fill_again_when_out_of_time(
         result => result,
     }
 }
+
+/// A switch the person pressed was not saved in time: say what to do, and keep
+/// the internal words for the log (first-run-setup FR-041).
+fn words_for_a_save_out_of_time(
+    error: gwt::runtime_daemon_events::SchedulerControlPublishError,
+) -> gwt::runtime_daemon_events::SchedulerControlPublishError {
+    use gwt::runtime_daemon_events::SchedulerControlPublishError::Rejected;
+    match error {
+        // Only a refusal: an outcome that nobody knows may have been saved.
+        Rejected(inner)
+            if inner.contains(gwt_core::operation_deadline::DEADLINE_EXPIRED_MARKER) =>
+        {
+            tracing::warn!(error = %inner, "an Issues switch was not saved in time");
+            Rejected("This computer was too busy to save the change in time. Try again.".into())
+        }
+        error => error,
+    }
+}
 mod pm_overview;
 mod project_containers;
 mod project_memory;
@@ -1455,12 +1500,13 @@ pub(crate) use launch::AgentLaunchRuntimeContext;
 use launch::{
     codex_hook_discovery_mode_for_launch_config,
     codex_hook_discovery_mode_from_codex_version_output,
-    codex_hook_discovery_mode_from_detected_codex_version, dispatch_agent_launch_success,
-    effective_host_codex_config_path, hand_started_codex_worktree,
-    maybe_register_codex_managed_hook_trust_for_launch,
+    codex_hook_discovery_mode_from_detected_codex_version, codex_knows_start_context_limit,
+    dispatch_agent_launch_success, effective_host_codex_config_path, folder_of_issue_to_trust,
+    hand_started_codex_worktree, maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
-    scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt,
-    validate_scheduler_managed_codex_worktree, HostEnvKeySemantics, SchedulerTrustCandidate,
+    scheduler_trust_candidate_from_feedback, starts_new_branch_of_gwt, tell_tool_what_is_trusted,
+    trust_folder_for_this_start, validate_scheduler_managed_codex_worktree, HostEnvKeySemantics,
+    SchedulerTrustCandidate,
 };
 #[cfg(test)]
 pub(crate) use launch::{continue_work_readiness_decision, ReadinessDeadlineDecision};
@@ -1612,19 +1658,24 @@ pub fn build_frontend_sync_events(
     // reconnect replay delivers lightweight state (wizard, statuses, update)
     // before scrollback payloads, instead of burying it behind them.
     for (id, snapshot, stream_seq) in terminal_snapshots {
-        events.push(
-            OutboundEvent::reply(
-                client_id,
-                BackendEvent::TerminalSnapshot {
-                    id,
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(snapshot),
-                },
-            )
-            .with_terminal_stream_seq(stream_seq),
-        );
+        events.push(terminal_snapshot_reply(client_id, id, snapshot, stream_seq));
     }
 
     events
+}
+
+fn terminal_snapshot_reply(
+    client_id: &str,
+    id: String,
+    snapshot: Vec<u8>,
+    stream_seq: Option<u64>,
+) -> OutboundEvent {
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(snapshot);
+    OutboundEvent::reply(
+        client_id,
+        BackendEvent::TerminalSnapshot { id, data_base64 },
+    )
+    .with_terminal_stream_seq(stream_seq)
 }
 
 #[derive(Debug, Clone)]
@@ -2191,6 +2242,9 @@ pub(crate) struct ProjectRuntimeState {
     /// Restarts after a PM that could not be resumed. The registration, and
     /// the crash count with it, is released on that path (#8121).
     pub(crate) pm_fallback_restarts: pm::PmFallbackRestarts,
+    /// Its PM is not started before then: every account it can use is at its
+    /// usage limit.
+    pub(crate) pm_start_waits_until: Option<gwt_core::timestamp::UtcTimestamp>,
     pub(crate) startup_pm_wait_until: Option<std::time::Instant>,
     seat_wait: seat_wait::SeatWait,
     pub(crate) startup_pm_wait_issues: HashSet<u64>,
@@ -2205,6 +2259,8 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) pm_sessions: HashMap<PathBuf, String>,
     /// One bounded append reader per Project; native file reads stay off tao.
     pub(crate) pm_conversation_reader: Arc<Mutex<gwt::pm_conversation::PmConversationReader>>,
+    /// What the person said to the PM and it has not read yet.
+    pub(crate) pm_words: Arc<Mutex<gwt::pm_words::PmWords>>,
     /// Apart from the PM's, so that reading an old Session does not make the
     /// PM conversation read its whole store again.
     pub(crate) session_history_reader: Arc<Mutex<gwt::pm_conversation::PmConversationReader>>,
@@ -2213,9 +2269,9 @@ pub(crate) struct ProjectRuntimeState {
     /// path has already seen. The first snapshot is a baseline; only signals
     /// beyond it can wake a quiet PM, so one event wakes at most once.
     pub(crate) pm_wake_seen: HashMap<PathBuf, std::collections::BTreeSet<String>>,
-    /// Issues that are over while a question about them still waits, as the
-    /// last scheduled read found them (scheduler FR-024).
-    pub(crate) gone_question_issues: std::collections::BTreeSet<u64>,
+    /// What became of the questions that wait for the user, as the last
+    /// scheduled read found it (scheduler FR-024, decision-queue FR-036).
+    pub(crate) question_premises: gwt::decision_premises::Premises,
     pub(crate) pm_agent_idle_wakes: pm::AgentIdleWakes,
     /// Issue #3702: one coalesced wake waiting for the PM composer to submit
     /// or clear. Keyed by the live PM window id.
@@ -2293,18 +2349,20 @@ pub(crate) fn initial_project_states(
                     failed_pm_windows: Default::default(),
                     saved_pm_session,
                     pm_fallback_restarts: Default::default(),
+                    pm_start_waits_until: None,
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
+                    pm_words: Default::default(),
                     session_history_reader: Arc::new(Mutex::new(
                         gwt::pm_conversation::PmConversationReader::for_sessions(),
                     )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
-                    gone_question_issues: Default::default(),
+                    question_premises: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
                     pending_pm_wakes: Default::default(),
                     signed_out_tasks: Default::default(),
@@ -2607,6 +2665,8 @@ pub struct AppRuntime {
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
     /// The navigation's list as every connected page has it.
     pub(crate) sent_side_list: Option<side_list::SideList>,
+    /// When each agent came to rest, as far as this process saw it.
+    pub(crate) agent_rests: HashMap<String, side_list::AgentRest>,
     /// The notices of every project (notification-toast-center FR-033).
     pub(crate) notices: gwt::notices::NoticeList,
     /// Projects that were asked whether their older Board copy ended.
@@ -2737,6 +2797,8 @@ pub struct AppRuntime {
     pub(crate) pending_pm_launch_retry_tabs: Vec<String>,
     /// Projects whose PM did not start because its tool is not installed.
     pub(crate) pm_tabs_without_a_tool: Vec<String>,
+    /// Projects whose PM waits for the person's answer to Claude Code's notice.
+    pub(crate) pms_without_an_answer: pm::PmsWithoutAnAnswer,
     /// Issue #7702: FrontendReady owner snapshots that did not fit in this
     /// event-loop slice. A fresh budget emits them on `GuiSliceContinue`.
     pub(crate) pending_frontend_ready_snapshots: Vec<gui_slice::PendingFrontendSnapshots>,
@@ -2823,7 +2885,9 @@ pub struct AppRuntime {
     /// When a scan last looked for seats without work.
     pub(crate) idle_seats_checked_at: Option<Instant>,
     pub(crate) update_drain_scan_in_flight: bool,
+    pub(crate) quiet_executions: gwt::update_drain::QuietExecutions,
     pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
+    pub(crate) automatic_update_watch: gwt::update_settings::AutomaticUpdateWatch,
     pub(crate) project_marks: std::cell::OnceCell<side_list::ProjectMarks>,
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
     /// The GitHub limit the pages were last told about.
@@ -4598,17 +4662,18 @@ pub(crate) struct PreparedScheduledSchedulerScan {
     status: Option<gwt::SchedulerStatusView>,
     error: Option<String>,
     pm_tick: gwt::pm_quiet::Tick,
-    gone_question_issues: std::collections::BTreeSet<u64>,
+    question_premises: gwt::decision_premises::Premises,
 }
 
 impl PreparedScheduledSchedulerScan {
     fn with_pm_tick(mut self, inbox: Option<Vec<gwt::SchedulerInboxItem>>) -> Self {
         if let Some(monitor) = &self.monitor {
             let root = &self.project_root;
-            let gone = &self.gone_question_issues;
-            self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, gone, &self.now, || {
-                pm::pm_standing_durable_work(root)
-            });
+            let premises = &self.question_premises;
+            self.pm_tick =
+                gwt::pm_quiet::Tick::read(root, monitor, inbox, premises, &self.now, || {
+                    pm::pm_standing_durable_work(root)
+                });
         }
         self
     }
@@ -5559,18 +5624,20 @@ impl AppRuntime {
                     failed_pm_windows: Default::default(),
                     saved_pm_session,
                     pm_fallback_restarts: Default::default(),
+                    pm_start_waits_until: None,
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
                     startup_pm_wait_issues: Default::default(),
                     pending_pm_closes: Default::default(),
                     pm_sessions: Default::default(),
                     pm_conversation_reader: Default::default(),
+                    pm_words: Default::default(),
                     session_history_reader: Arc::new(Mutex::new(
                         gwt::pm_conversation::PmConversationReader::for_sessions(),
                     )),
                     pm_reports_reader: Default::default(),
                     pm_wake_seen: Default::default(),
-                    gone_question_issues: Default::default(),
+                    question_premises: Default::default(),
                     pm_agent_idle_wakes: Default::default(),
                     pending_pm_wakes: Default::default(),
                     signed_out_tasks: Default::default(),
@@ -5915,6 +5982,7 @@ impl AppRuntime {
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
             sent_side_list: None,
+            agent_rests: HashMap::new(),
             notices: Default::default(),
             board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
@@ -5955,6 +6023,7 @@ impl AppRuntime {
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
             pm_tabs_without_a_tool: Vec::new(),
+            pms_without_an_answer: Default::default(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -6006,7 +6075,9 @@ impl AppRuntime {
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
+            quiet_executions: Default::default(),
             update_hours: Default::default(),
+            automatic_update_watch: Default::default(),
             project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
@@ -6389,6 +6460,12 @@ impl AppRuntime {
     /// (or refused); waiting for their PTYs is unnecessary.
     fn drain_startup_scheduler_launches(&mut self) -> Vec<OutboundEvent> {
         if self.startup_generation_reaper_pending || self.pending_startup_restore_log.is_some() {
+            return Vec::new();
+        }
+        // A new launch may choose a tool that is being updated, and a refusal
+        // would count against its Issue.
+        if self.agent_updates_are_running() && self.deferred_scheduler_launches.is_some() {
+            self.agent_maintenance.deferred_startup_ready = true;
             return Vec::new();
         }
         let mut events = Vec::new();
@@ -9138,6 +9215,7 @@ impl AppRuntime {
             }
             Err(error) => error,
         };
+        let error = words_for_a_save_out_of_time(error);
         let mut events = self.scheduler_control_error_events(
             Some(&context.project_root),
             client,
@@ -9720,6 +9798,7 @@ impl AppRuntime {
     pub(crate) fn scheduler_scheduled_tick_events_at(&mut self, now: &str) -> Vec<OutboundEvent> {
         let mut events = self.agent_switch_tick_events();
         self.retry_transient_pm_launch_failures();
+        events.extend(self.bypass_question_events());
         if !self.scheduler_materializer_ready() {
             return events;
         }
@@ -9810,9 +9889,11 @@ impl AppRuntime {
         }
     }
 
-    /// Give every open project's Board its turn with GitHub Discussions.
+    /// Give every open project's Board its turn with GitHub Discussions, and
+    /// keep the PMs that talk directly connected.
     pub(crate) fn share_boards_of_open_projects(&self) {
         let roots = self.settled_project_roots();
+        gwt::direct_talk::host::serve(&roots);
         if roots.is_empty() {
             return;
         }
@@ -10314,13 +10395,11 @@ impl AppRuntime {
                 }
                 status
             });
-        let gone_question_issues = gwt::decision_premises::gone(
+        let question_premises = gwt::decision_premises::Premises::read(
             &project_root,
             monitor.as_ref().map_or(&[], |monitor| &monitor.inbox),
-        )
-        .into_iter()
-        .map(|question| question.issue)
-        .collect();
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
         PreparedScheduledSchedulerScan {
             project_root,
             prefs_path,
@@ -10332,16 +10411,13 @@ impl AppRuntime {
             status,
             error,
             pm_tick: Default::default(),
-            gone_question_issues,
+            question_premises,
         }
     }
 
-    /// The Issues as the daemon published them last, for a PM that is woken
-    /// only when something changed.
+    /// The Issues as the daemon published them last, to see what changed.
     fn inbox_for_pm_tick(&self, project_root: &Path) -> Option<Vec<gwt::SchedulerInboxItem>> {
-        gwt::overall_pm::enabled()
-            .then(|| self.project_state_for_root(project_root))
-            .flatten()
+        self.project_state_for_root(project_root)
             .and_then(|state| state.scheduler_inbox_cache.borrow().clone())
     }
 
@@ -10360,7 +10436,7 @@ impl AppRuntime {
             status,
             error,
             pm_tick,
-            gone_question_issues,
+            question_premises,
         } = prepared;
         let Some(context) = self
             .project_state_for_root(&project_root)
@@ -10375,7 +10451,7 @@ impl AppRuntime {
             return Vec::new();
         }
         if let Some(state) = self.project_state_mut(&context) {
-            state.gone_question_issues = gone_question_issues;
+            state.question_premises = question_premises;
         }
         if scheduler_prefs_metadata_stamp(&prefs_path) != prefs_stamp {
             return self.scheduler_scheduled_scan_complete_events(
@@ -10468,22 +10544,8 @@ impl AppRuntime {
             events.extend(self.close_window_after_scheduler_finalize_events(&close.window_id));
         }
         if let Some(drain) = status.update_drain.as_mut() {
-            // Keep worker-read durable blockers; only panes are GUI-owned and
-            // may have changed (including the idle closes just applied).
-            drain.blocking.retain(|blocker| {
-                !matches!(blocker, gwt::update_drain::UpdateBlocker::ActivePane { .. })
-            });
-            let (panes, _) = self.capture_update_quiescence_inputs();
-            let mut pane_blockers = gwt::update_drain::update_quiescence(
-                &gwt::update_drain::UpdateQuiescenceSnapshot {
-                    panes,
-                    ..Default::default()
-                },
-            )
-            .err()
-            .unwrap_or_default();
-            pane_blockers.append(&mut drain.blocking);
-            drain.blocking = pane_blockers;
+            // The panes may have changed, by the idle closes just applied too.
+            self.enrich_update_drain_blockers(drain);
         }
         self.replace_knowledge_terminal_queue(&project_root, &status.terminal_queue);
         self.replace_knowledge_monitor_snapshot(&project_root, &monitor.inbox);
@@ -11106,6 +11168,8 @@ impl AppRuntime {
     ) {
         if let Some(drain) = status.update_drain.as_mut() {
             drain.blocking = self.update_drain_blockers(monitor);
+            // The last look knows which executions hold the update.
+            self.enrich_update_drain_blockers(drain);
         }
     }
 
@@ -11201,6 +11265,57 @@ impl AppRuntime {
             .map(|session| session.worktree_path.clone())
             .collect();
         (panes, worktrees)
+    }
+
+    /// Look which agents work, for [`Self::held_executions`].
+    fn observe_quiet_executions(&mut self, now: gwt_core::timestamp::UtcTimestamp) {
+        let mut worktrees = std::collections::BTreeMap::new();
+        for session in self.active_agent_sessions.values() {
+            let id = &session.window_id;
+            // What a window says stands still while its project is not connected.
+            let connected = self
+                .window_lookup
+                .get(id)
+                .and_then(|address| self.project_context(&address.tab_id))
+                .and_then(|context| self.project_state(&context))
+                .and_then(|state| state.project_owner_health.as_ref())
+                .is_none_or(|health| {
+                    health.state == gwt::protocol::ProjectOwnerHealthState::Healthy
+                });
+            let works = self.window_has_a_process(id)
+                && matches!(
+                    self.window_status(id),
+                    Some(WindowProcessStatus::Running | WindowProcessStatus::Starting)
+                );
+            let busy = works
+                || !connected
+                || self.window_launch_is_in_flight(id)
+                || self.restore_launch_windows.contains_key(id);
+            *worktrees
+                .entry(session.worktree_path.clone())
+                .or_insert(false) |= busy;
+        }
+        self.quiet_executions
+            .observe(now.timestamp().max(0) as u64, &worktrees);
+    }
+
+    fn held_executions(&self) -> Vec<HeldExecution> {
+        self.active_agent_sessions
+            .values()
+            .map(|session| {
+                let id = &session.window_id;
+                HeldExecution {
+                    worktree: session.worktree_path.clone(),
+                    session_id: session.session_id.clone(),
+                    quiet_secs: self.quiet_executions.quiet_secs(&session.worktree_path),
+                    asks: self.window_status(id) == Some(WindowProcessStatus::Waiting),
+                    child_pid: self
+                        .window_has_a_process(id)
+                        .then(|| self.runtimes.get(id)?.child_pid)
+                        .flatten(),
+                }
+            })
+            .collect()
     }
 
     fn pending_acquire_claims(monitor: &gwt::SchedulerState) -> Vec<u64> {
@@ -11342,7 +11457,12 @@ impl AppRuntime {
             return self
                 .release_update_auto_apply_events(version, UpdateAutoApplyRelease::Deferred);
         }
-        if automatic && !(self.automatic_updates_enabled() && self.update_hours.is_open(now)) {
+        let enabled = self.automatic_updates_enabled();
+        if automatic && !(enabled && self.update_hours.is_open(now)) {
+            if !enabled {
+                // Switched off while it was downloaded.
+                self.automatic_update_watch.switched_on(false);
+            }
             return Vec::new();
         }
         let mut events = Vec::new();
@@ -11579,6 +11699,7 @@ impl AppRuntime {
         &mut self,
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> Vec<OutboundEvent> {
+        self.observe_quiet_executions(now);
         if self.update_drain_scan_in_flight {
             return Vec::new();
         }
@@ -11587,11 +11708,14 @@ impl AppRuntime {
             return Vec::new();
         }
         let opened = if self.update_hours.just_opened(now) {
-            self.update_hours_opened_events(now)
+            self.take_up_waiting_update_events(now)
+        } else if self.automatic_update_watch.settings_changed() {
+            self.automatic_updates_switched_on_events(now)
         } else {
             Vec::new()
         };
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
+        let held = self.held_executions();
         let sessions_dir = self.sessions_dir.clone();
         let restoring_session_ids = self.restoring_session_ids();
         // Only a raised drain reads the host's executions and leases; one of
@@ -11634,14 +11758,21 @@ impl AppRuntime {
                 // They are the same for every project of this tick.
                 let host_read = drain_shown || drains.iter().any(|(_, drain)| drain.is_some());
                 let host = if host_read {
-                    Self::read_update_quiescence_snapshot(
+                    let mut host = Self::read_update_quiescence_snapshot(
                         panes,
                         worktrees,
                         &gwt::SchedulerState::with_prefs(
                             gwt::SchedulerConfig::default(),
                             Default::default(),
                         ),
-                    )
+                    );
+                    host.active_executions.retain(|worktree| {
+                        held.iter().any(|execution| {
+                            execution.worktree.to_string_lossy() == worktree.as_str()
+                                && execution.holds_update(&sessions_dir, now)
+                        })
+                    });
+                    host
                 } else {
                     gwt::update_drain::UpdateQuiescenceSnapshot {
                         panes,
@@ -11687,16 +11818,31 @@ impl AppRuntime {
         opened
     }
 
-    /// The hours began: take up what waited for them. A release is announced
-    /// once, so one found outside the hours is downloaded from here, and one
-    /// that was downloaded before they ended holds new tasks again. One the
-    /// person called off stays off, and with automatic updates switched off
-    /// nothing begins by itself.
-    fn update_hours_opened_events(
+    /// Take up what waited for automatic updates, if they are on now and were
+    /// not at the last look. Outside the update hours it goes on waiting.
+    pub(crate) fn automatic_updates_switched_on_events(
+        &mut self,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> Vec<OutboundEvent> {
+        let enabled = self.automatic_updates_enabled();
+        if self.automatic_update_watch.switched_on(enabled) && self.update_hours.is_open(now) {
+            self.take_up_waiting_update_events(now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The hours began, or automatic updates were switched on: take up what
+    /// waited for that. A release is announced once, so one found before is
+    /// downloaded from here, and one that was downloaded before holds new tasks
+    /// again. One the person called off stays off, and with automatic updates
+    /// switched off nothing begins by itself.
+    fn take_up_waiting_update_events(
         &mut self,
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> Vec<OutboundEvent> {
         if !self.automatic_updates_enabled() {
+            self.automatic_update_watch.switched_on(false);
             return Vec::new();
         }
         let Some(manifest) = gwt_core::update::load_pending_update_manifest() else {
@@ -11709,6 +11855,7 @@ impl AppRuntime {
         if manifest.origin != gwt_core::update::PendingUpdateOrigin::Automatic
             || manifest.auto_apply_deferred
             || !gwt_core::update::pending_version_is_newer(&manifest.version, &current)
+            || self.automatic_update_watch.is_called_off(&manifest.version)
             || self
                 .project_states
                 .values()
@@ -11720,9 +11867,10 @@ impl AppRuntime {
         self.update_staged_events_at(&manifest.version, refusal, now)
     }
 
-    /// Release the hold of an automatic update whose hours ended. Agents may
-    /// start tasks again, and the update stays staged for the next hours.
-    fn update_hours_ended_events(
+    /// Release the hold of an automatic update whose hours ended, or that was
+    /// switched off. Agents may start tasks again, and the update stays staged
+    /// until the next hours begin or until it is switched on again.
+    pub(super) fn set_automatic_update_aside_events(
         &mut self,
         context: &ProjectContext,
         version: &str,
@@ -11747,10 +11895,12 @@ impl AppRuntime {
         if let Some(state) = self.project_state_mut(context) {
             state.update_auto_apply.allow_again();
         }
-        events.push(update_notice(
-            "info",
-            format!("Update v{version} waits until 23:00, when gwt may update again. New tasks start as usual."),
-        ));
+        if self.automatic_updates_enabled() {
+            events.push(update_notice(
+                "info",
+                format!("Update v{version} waits until 23:00, when gwt may update again. New tasks start as usual."),
+            ));
+        }
         if scheduled {
             events.push(OutboundEvent::broadcast(BackendEvent::UpdateAutoApply {
                 version: version.to_string(),
@@ -11882,25 +12032,16 @@ impl AppRuntime {
                 Vec::new()
             };
         }
-        if automatic && !self.automatic_updates_enabled() {
-            return self
-                .release_update_auto_apply_for_project(
-                    context,
-                    &drain.version,
-                    &prefs.config_token(),
-                )
-                .unwrap_or_else(|error| {
-                    self.scheduler_control_error_events(
-                        Some(&context.project_root),
-                        None,
-                        error,
-                        "update-drain",
-                        None,
-                    )
-                });
-        }
-        if automatic && !self.update_hours.is_open(now) {
-            return self.update_hours_ended_events(context, &drain.version, &prefs.config_token());
+        let enabled = self.automatic_updates_enabled();
+        if automatic && !(enabled && self.update_hours.is_open(now)) {
+            if !enabled {
+                self.automatic_update_watch.switched_on(false);
+            }
+            return self.set_automatic_update_aside_events(
+                context,
+                &drain.version,
+                &prefs.config_token(),
+            );
         }
         let outcome = gwt::update_drain::update_quiescence(&observation.snapshot);
         let wait_reason = match &outcome {
@@ -12124,6 +12265,7 @@ impl AppRuntime {
         }
         let mut events = Vec::new();
         for version in versions {
+            self.automatic_update_watch.call_off(&version);
             events.extend(
                 self.release_update_auto_apply_events(&version, UpdateAutoApplyRelease::Cancelled),
             );
@@ -12579,7 +12721,7 @@ impl AppRuntime {
             | FrontendEvent::RecoverRestoredWindow { id, .. }
             | FrontendEvent::StopWindow { id, .. }
             | FrontendEvent::RestartWindow { id, .. }
-            | FrontendEvent::ResumeNextPoolAccount { id }
+            | FrontendEvent::ResumeNextPoolAccount { id, .. }
             | FrontendEvent::TerminalInput { id, .. }
             | FrontendEvent::LoadPmConversation { id }
             | FrontendEvent::LoadPmReports { id, .. }
@@ -12639,6 +12781,7 @@ impl AppRuntime {
                 .get(board_id)
                 .map(|address| address.tab_id.as_str()),
             FrontendEvent::PaneSendInput { session_id, .. }
+            | FrontendEvent::AnswerAgentQuestion { session_id, .. }
             | FrontendEvent::ResumeWorkspaceAgent { session_id, .. } => self
                 .active_agent_sessions
                 .iter()
@@ -12803,13 +12946,17 @@ impl AppRuntime {
                 text,
                 request_id,
                 attachments,
+                name,
             } => self.home_pm_send_events(
                 client_id,
                 &project_key,
                 &text,
                 request_id,
                 attachments,
-                None,
+                (
+                    name.filter(|name| gwt::pm_words::PmWords::is_name(name)),
+                    None,
+                ),
             ),
             FrontendEvent::HomeAnswerDecision {
                 project_key,
@@ -12906,6 +13053,10 @@ impl AppRuntime {
             FrontendEvent::ReapOrphanDaemon { observation_token } => {
                 self.start_orphan_observation(client_id, Some(observation_token))
             }
+            FrontendEvent::SetClosedProjectListed {
+                project_key,
+                listed,
+            } => self.set_closed_project_listed_events(&project_key, listed),
             FrontendEvent::SaveUiTrace { trace } => {
                 self.save_ui_trace_events(None, client_id, trace)
             }
@@ -12937,6 +13088,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -12945,6 +13097,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -12953,6 +13106,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.open_project_path_with_request_events(
                 gwt::home_path::read(&path),
                 request_id,
@@ -12960,6 +13114,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
@@ -12997,8 +13152,18 @@ impl AppRuntime {
             FrontendEvent::MaintainSupportedAgent { agent_id, action } => {
                 self.maintain_supported_agent_events(client_id, agent_id, action)
             }
-            FrontendEvent::SetAgentAutoUpdate { enabled } => {
-                self.set_agent_auto_update_events(client_id, enabled)
+            FrontendEvent::ListAgentVersions { agent_id } => {
+                self.list_agent_versions(client_id, agent_id);
+                Vec::new()
+            }
+            FrontendEvent::KeepAgentVersion { agent_id, version } => {
+                self.keep_agent_version_events(client_id, agent_id, version)
+            }
+            FrontendEvent::UseOfficialAgent { agent_id } => {
+                self.use_official_agent_events(client_id, agent_id)
+            }
+            FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
+                self.set_agent_auto_update_events(client_id, agent_id, enabled)
             }
             FrontendEvent::ListCustomAgents => vec![OutboundEvent::reply(
                 client_id,
@@ -13094,6 +13259,10 @@ impl AppRuntime {
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)
             }
+            FrontendEvent::PmReview {
+                request_id,
+                request,
+            } => self.pm_review_events(client_id, request_id, request),
             FrontendEvent::StandingInstructions {
                 request_id,
                 request,
@@ -13252,7 +13421,7 @@ impl AppRuntime {
             | FrontendEvent::RecoverRestoredWindow { id, .. }
             | FrontendEvent::StopWindow { id, .. }
             | FrontendEvent::RestartWindow { id, .. }
-            | FrontendEvent::ResumeNextPoolAccount { id }
+            | FrontendEvent::ResumeNextPoolAccount { id, .. }
             | FrontendEvent::TerminalInput { id, .. }
             | FrontendEvent::LoadPmConversation { id }
             | FrontendEvent::LoadPmReports { id, .. }
@@ -13384,7 +13553,9 @@ impl AppRuntime {
             }
         }
         match event {
-            FrontendEvent::RefreshOrphanDaemons | FrontendEvent::ReapOrphanDaemon { .. } => {
+            FrontendEvent::RefreshOrphanDaemons
+            | FrontendEvent::ReapOrphanDaemon { .. }
+            | FrontendEvent::SetClosedProjectListed { .. } => {
                 vec![OutboundEvent::reply(
                     client_id,
                     BackendEvent::OrphanDaemonResult {
@@ -13406,6 +13577,10 @@ impl AppRuntime {
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)
             }
+            FrontendEvent::PmReview {
+                request_id,
+                request,
+            } => self.pm_review_events(client_id, request_id, request),
             FrontendEvent::StartOverallPm {
                 request_id,
                 new_conversation,
@@ -13466,6 +13641,7 @@ impl AppRuntime {
                     action: "home".into(),
                     ok: false,
                     error: Some("Answer this from Home.".into()),
+                    sure: None,
                     decisions: None,
                 },
             )],
@@ -13506,6 +13682,9 @@ impl AppRuntime {
                 let mut events = self.frontend_project_sync_events(&client_id, context);
                 events.extend(self.project_view_challenge_events(context, &client_id));
                 events
+            }
+            FrontendEvent::LoadTerminalSnapshots { ids } => {
+                self.terminal_snapshot_events(&client_id, context, ids)
             }
             FrontendEvent::ProjectViewReady {
                 generation,
@@ -13635,14 +13814,7 @@ impl AppRuntime {
                 self.agent_switch_events(context, &client_id, action)
             }
             FrontendEvent::RefreshUsage => self.request_usage_refresh_events(),
-            FrontendEvent::StartupAutoResumeReady { .. } => {
-                if self.agent_maintenance.busy {
-                    self.agent_maintenance.deferred_startup_ready = true;
-                    Vec::new()
-                } else {
-                    self.startup_auto_resume_ready_events()
-                }
-            }
+            FrontendEvent::StartupAutoResumeReady { .. } => self.startup_auto_resume_ready_events(),
             FrontendEvent::StartupFirstFrame { navigation_ms, .. } => {
                 gwt::perf::startup::first_frame(navigation_ms);
                 gwt::perf::startup::mark(gwt::perf::startup::StartupPhase::ShellInteractive);
@@ -13724,6 +13896,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -13732,6 +13905,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -13740,6 +13914,7 @@ impl AppRuntime {
                 accounts,
                 base_branch,
                 stopped,
+                trusts_files,
             } => self.open_project_path_with_request_events(
                 gwt::home_path::read(&path),
                 request_id,
@@ -13747,6 +13922,7 @@ impl AppRuntime {
                     accounts,
                     base_branch,
                     stopped,
+                    trusts_files,
                 },
             ),
             FrontendEvent::PreviewCloseProject { .. }
@@ -13903,6 +14079,8 @@ impl AppRuntime {
                 request_id,
                 decision_id,
                 answer,
+                // Only a phone is asked once more.
+                sure: _,
             } => self.decision_events(
                 context,
                 client_id,
@@ -13935,7 +14113,10 @@ impl AppRuntime {
                 decision_id,
                 pm_chat::DecisionRequest::Reopen,
             ),
-            FrontendEvent::PaneName { .. } => Vec::new(),
+            // Both are answered on the project's own connection.
+            FrontendEvent::PaneName { .. } | FrontendEvent::AnswerAgentQuestion { .. } => {
+                Vec::new()
+            }
             FrontendEvent::PaneSendInput {
                 session_id,
                 text,
@@ -14358,7 +14539,7 @@ impl AppRuntime {
                     &words,
                     request_id,
                     Vec::new(),
-                    None,
+                    (None, None),
                 ),
                 Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
             },
@@ -14679,7 +14860,7 @@ impl AppRuntime {
             // only ever offered "start an agent", so an operator who
             // wanted the row back in the queue had to edit the state file.
             FrontendEvent::SchedulerRequeue { issue_number } => {
-                let reason = "operator requeue from Issues surface";
+                let reason = gwt::scheduler::PUT_BACK_TO_GO_ON;
                 let publication = self.publish_project_scheduler_control(
                     context,
                     serde_json::json!({
@@ -14745,8 +14926,18 @@ impl AppRuntime {
             FrontendEvent::MaintainSupportedAgent { agent_id, action } => {
                 self.maintain_supported_agent_events(client_id, agent_id, action)
             }
-            FrontendEvent::SetAgentAutoUpdate { enabled } => {
-                self.set_agent_auto_update_events(client_id, enabled)
+            FrontendEvent::ListAgentVersions { agent_id } => {
+                self.list_agent_versions(client_id, agent_id);
+                Vec::new()
+            }
+            FrontendEvent::KeepAgentVersion { agent_id, version } => {
+                self.keep_agent_version_events(client_id, agent_id, version)
+            }
+            FrontendEvent::UseOfficialAgent { agent_id } => {
+                self.use_official_agent_events(client_id, agent_id)
+            }
+            FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
+                self.set_agent_auto_update_events(client_id, agent_id, enabled)
             }
             FrontendEvent::ListCustomAgents => vec![OutboundEvent::reply(
                 client_id,
@@ -14837,9 +15028,11 @@ impl AppRuntime {
             FrontendEvent::ChangeContainer { request_id, change } => {
                 self.container_events(client_id, context, request_id, Some(change))
             }
-            FrontendEvent::LoadSpecs { request_id, spec } => {
-                self.project_spec_events(client_id, context, request_id, spec)
-            }
+            FrontendEvent::LoadSpecs {
+                request_id,
+                spec,
+                issue,
+            } => self.project_spec_events(client_id, context, request_id, spec, issue),
             FrontendEvent::ProjectMemory {
                 request_id,
                 query,
@@ -15101,6 +15294,19 @@ impl AppRuntime {
         events
     }
 
+    /// What the terminals of this project show whose agent never started.
+    pub(crate) fn launch_error_screens(&self, context: &ProjectContext) -> Vec<(String, Vec<u8>)> {
+        let details = self.launch_error_terminal_details.iter();
+        details
+            .filter(|(id, _)| {
+                self.project_key_for_window(id) == Some(&context.project_key)
+                    && !self.runtimes.contains_key(*id)
+                    && self.window_status(id) == Some(WindowProcessStatus::Error)
+            })
+            .map(|(id, detail)| (id.clone(), Self::launch_error_terminal_bytes(detail)))
+            .collect()
+    }
+
     pub(crate) fn frontend_project_sync_events(
         &mut self,
         client_id: &str,
@@ -15156,19 +15362,8 @@ impl AppRuntime {
             .collect::<std::collections::HashSet<_>>();
         // Live projections contain only the visible grid. Request the owner's
         // semantic history instead of replacing xterm's scrollback with it.
-        let mut terminal_snapshots = Vec::new();
-        for (id, detail) in &self.launch_error_terminal_details {
-            if self.project_key_for_window(id) == Some(&context.project_key)
-                && !runtime_snapshot_ids.contains(id)
-                && self.window_status(id) == Some(WindowProcessStatus::Error)
-            {
-                terminal_snapshots.push((
-                    id.clone(),
-                    Self::launch_error_terminal_bytes(detail),
-                    None,
-                ));
-            }
-        }
+        let screens = self.launch_error_screens(context).into_iter();
+        let terminal_snapshots = screens.map(|(id, screen)| (id, screen, None)).collect();
 
         let mut events = build_frontend_sync_events(
             client_id,
@@ -15427,33 +15622,29 @@ impl AppRuntime {
         &self,
     ) -> gwt::cli::tray::menu::TraySnapshot {
         use gwt::cli::tray::menu::{TrayProjectEntry, TraySnapshot};
+        let counts = self.side_list_counts();
         let open = self
             .project_contexts()
             .into_iter()
             .filter_map(|context| {
                 let tab = self.tab(&context.tab_id)?;
-                // The notification pass refreshed this generation earlier in the same
-                // event-loop turn. A different incarnation needs its own counts.
-                let aggregate = self
-                    .project_aggregates
-                    .get(&context.project_key)
-                    .filter(|state| state.generation == context.generation)
-                    .map(|state| state.aggregate.clone())
-                    .unwrap_or_else(|| {
-                        Self::aggregate_counts(&self.project_agent_statuses(&context))
-                    });
+                let (running_count, error_count) = counts
+                    .get(context.project_key.as_str())
+                    .copied()
+                    .unwrap_or_default();
                 Some(TrayProjectEntry {
                     project_key: context.project_key,
                     title: tab.title.clone(),
                     open: true,
-                    running_count: aggregate.running_count,
-                    error_count: aggregate.error_count,
+                    running_count,
+                    error_count,
                 })
             })
             .collect();
         let recent = self
             .recent_projects
             .iter()
+            .filter(|project| !project.off_list)
             .filter_map(|project| {
                 Some(TrayProjectEntry {
                     project_key: self.recent_project_key(&project.path)?.clone(),
@@ -15906,6 +16097,7 @@ impl AppRuntime {
             recent_projects: self
                 .recent_projects
                 .iter()
+                .filter(|project| !project.off_list)
                 .map(|project| gwt::RecentProjectView {
                     path: gwt::home_path::shown(&project.path),
                     title: project.title.clone(),
@@ -18761,11 +18953,12 @@ impl AppRuntime {
         };
         let mut pm_restart_retry = None;
         let mut pm_restore_retry = None;
-        // Without its tool a new PM never ran: its pane holds nothing to keep,
+        // The start of gwt brought the PM back, which no ensure marked as its own.
+        let mut restored_pm = false;
+        // Without its tool, or an answer it waits for, a new PM never ran: its pane holds nothing to keep,
         // and one more would stay after every start of gwt
         // (clean-environment-bootstrap AC-004).
-        let pm_that_never_ran = (pm_failure
-            .is_some_and(|detail| Self::missing_tool(detail).is_some())
+        let pm_that_never_ran = (pm_failure.is_some_and(|detail| Self::a_step_comes_first(detail))
             && restore_feedback.is_none()
             && !pending_pm_restart_resume)
             .then(|| window_id.clone());
@@ -18780,7 +18973,7 @@ impl AppRuntime {
                     .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
             {
                 self.report_pm_launch_failure(&context, &window_id, detail);
-            } else if pending_pm_restart_resume && Self::missing_tool(detail).is_none() {
+            } else if pending_pm_restart_resume && !Self::a_step_comes_first(detail) {
                 if let Some(state) = self.project_state_mut(&context) {
                     state.pending_pm_launches.remove(&window_id);
                 }
@@ -18985,6 +19178,7 @@ impl AppRuntime {
                             let changed = self.pm_session_for_root(&context.project_root)
                                 != Some(&registration.session_id);
                             self.sync_pm_session_cache(&context.project_root, Some(registration));
+                            restored_pm = true;
                             changed
                         }
                         _ => false,
@@ -19282,7 +19476,7 @@ impl AppRuntime {
             ));
         } else if let Some(trigger) = pm_restore_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
-        } else if pm_launch {
+        } else if pm_launch || restored_pm {
             if let Some(window_id) = pm_that_never_ran {
                 wizard_events.extend(self.close_window_events(&window_id));
             }
@@ -19516,6 +19710,7 @@ impl AppRuntime {
                 Some("owner agent identity metadata is incomplete".into()),
             );
         }
+        let had_unsent_input = self.pane_has_unsent_user_input(window_id);
         let activity_changed = snapshot.agent_id.is_some()
             && (self
                 .active_agent_sessions
@@ -19698,6 +19893,9 @@ impl AppRuntime {
         let detail = runtime.detail.clone();
         self.runtimes.insert(window_id.to_string(), runtime);
         let status_events = self.apply_owner_status_projection(window_id, snapshot.status, detail);
+        if had_unsent_input && !self.pane_has_unsent_user_input(window_id) {
+            self.flush_pending_pm_wake(window_id);
+        }
         self.invalidate_project_snapshots(&context.project_root);
         let mut events = vec![self.workspace_state_broadcast(context)];
         if let Some(terminal) = terminal {

@@ -16,18 +16,17 @@ use gwt::account_homes;
 use gwt::execution_environments::{self as environments, model_servers, Store};
 use gwt::protocol::{
     AccountSignInView, ExecutionAccountView, ExecutionEnvironmentProjectView,
-    ExecutionEnvironmentViaOptionView, ExecutionEnvironmentView, ExecutionEnvironmentsView,
-    ModelServerAction, ModelServerLookView, ModelServerToolView, ModelServerView, OtherCompanyView,
-    PmExecutionEnvironmentsView, PoolAccountDeletionImpact, PoolAccountDirection,
-    PoolAccountProviderView, PoolAccountSessionView, PoolExecutionAccountView, ProjectAccountsView,
+    ExecutionEnvironmentView, ExecutionEnvironmentsView, ModelServerAction, ModelServerLookView,
+    ModelServerToolView, ModelServerView, OtherCompanyView, PmExecutionEnvironmentsView,
+    PoolAccountDeletionImpact, PoolAccountDirection, PoolAccountProviderView,
+    PoolAccountSessionView, PoolExecutionAccountView, ProjectAccountsView,
     ProjectExecutionEnvironmentView, ProjectExecutionEnvironmentsView, SecretInput,
 };
 use gwt::{ProjectEnvironmentChoice, ProjectExecutionEnvironment};
 use gwt_agent::model_connection::OtherCompany;
 use gwt_terminal::{pty::SpawnConfig, PtyHandle};
 
-const TOOLS_THAT_READ_THEIR_OWN_SETTINGS: [&str; 3] = ["hermes", "openclaw", "opencode"];
-const POOL_PROVIDER_CHOICES: [&str; 6] = ["claude", "codex", "grok", "gh", "agy", "qwen"];
+const POOL_PROVIDER_CHOICES: [&str; 5] = ["claude", "codex", "grok", "gh", "agy"];
 
 pub(crate) struct PoolAccountLoginTerminal {
     id: String,
@@ -55,14 +54,14 @@ fn service_name(tool: &str) -> String {
 fn tools_without_hooks(store: &Store) -> Vec<String> {
     let tools: std::collections::BTreeSet<&str> = POOL_PROVIDER_CHOICES
         .into_iter()
-        .chain(TOOLS_THAT_READ_THEIR_OWN_SETTINGS)
         .chain(store.environments.iter().map(|item| item.via_tool.as_str()))
         .collect();
     tools
         .into_iter()
         .filter(|tool| {
-            gwt_agent::resolve_agent_id(tool)
-                .is_none_or(|agent| !gwt::managed_assets::has_managed_hooks(&agent))
+            gwt_agent::resolve_agent_id(tool).is_none_or(|agent| {
+                agent.retired_notice().is_none() && !gwt::managed_assets::has_managed_hooks(&agent)
+            })
         })
         .map(str::to_owned)
         .collect()
@@ -99,6 +98,7 @@ pub(crate) fn execution_environments_view(
     let environments = store
         .environments
         .iter()
+        .filter(|environment| !environments::is_retired(&environment.via_tool))
         .map(|environment| {
             let read_only = store.runtime_edit_refusal(&environment.id);
             ExecutionEnvironmentView {
@@ -138,28 +138,6 @@ pub(crate) fn execution_environments_view(
             }
         })
         .collect();
-    let via_options = store
-        .accounts
-        .iter()
-        .flat_map(|account| {
-            TOOLS_THAT_READ_THEIR_OWN_SETTINGS.iter().map(|tool| {
-                let name = tool_name(tool);
-                ExecutionEnvironmentViaOptionView {
-                    account_id: account.id.clone(),
-                    via_tool: tool.to_string(),
-                    blocked_reason: environments::plan_refusal(&account.tool, tool)
-                        .or_else(|| store.via_refusal(&account.id, tool))
-                        .map(|refusal| refusal.0)
-                        .or_else(|| {
-                            (!installed(tool)).then(|| {
-                                format!("{name} is not installed. Install it in Tool management.")
-                            })
-                        }),
-                    via_tool_name: name,
-                }
-            })
-        })
-        .collect();
     let project = lists
         .iter()
         .find(|(project, _)| Some(project.root.as_path()) == current)
@@ -173,6 +151,7 @@ pub(crate) fn execution_environments_view(
                 runs_on: project.prefs.where_tasks_run(store, list),
                 entries: list
                     .iter()
+                    .filter(|entry| !environments::is_retired(&entry.tool))
                     .map(|entry| ProjectExecutionEnvironmentView {
                         environment_id: entry.environment_id.clone(),
                         tool: entry.tool.clone(),
@@ -193,6 +172,7 @@ pub(crate) fn execution_environments_view(
         saved: pm_saved,
         entries: pm_list
             .into_iter()
+            .filter(|environment| !environments::is_retired(&environment.via_tool))
             .map(|environment| ProjectExecutionEnvironmentView {
                 environment_id: environment.id.clone(),
                 tool: environment.via_tool.clone(),
@@ -203,10 +183,34 @@ pub(crate) fn execution_environments_view(
             })
             .collect(),
     };
+    let kept: Vec<_> = store.accounts_of_retired_tools().collect();
+    let shown_account = |id: &String| !kept.contains(&id);
     ExecutionEnvironmentsView {
-        account_order: environments::account_order(store),
-        accounts_off: store.accounts_not_used(),
-        accounts_paid_by_use: store.accounts_paid_by_use(),
+        account_order: environments::account_order(store)
+            .into_iter()
+            .filter(shown_account)
+            .collect(),
+        pm_tools: gwt::pm_registry::tools_of_project_managers(store),
+        accounts_off: store
+            .accounts_not_used()
+            .into_iter()
+            .filter(shown_account)
+            .collect(),
+        accounts_found_on_a_key: store
+            .accounts_found_on_a_key()
+            .into_iter()
+            .filter(|(id, _)| shown_account(id))
+            .collect(),
+        accounts_only_new_work_takes: store
+            .accounts_only_new_work_takes()
+            .into_iter()
+            .filter(shown_account)
+            .collect(),
+        accounts_found: store
+            .accounts_found_outside()
+            .into_iter()
+            .filter(shown_account)
+            .collect(),
         model_servers: Vec::new(),
         pm,
         agent_priorities: store.agent_priorities.clone(),
@@ -218,6 +222,7 @@ pub(crate) fn execution_environments_view(
         accounts: store
             .accounts
             .iter()
+            .filter(|account| shown_account(&account.id))
             .map(|account| ExecutionAccountView {
                 id: account.id.clone(),
                 name: account.name.clone(),
@@ -239,7 +244,6 @@ pub(crate) fn execution_environments_view(
             })
             .collect(),
         environments,
-        via_options,
         project,
         // An open project is known by its worktree, and by the folder around it
         // in the list of recent ones.
@@ -306,6 +310,7 @@ fn model_server_view(
             .other_company()
             .map(|company| other_company_view(company, installed)),
         given_name: server.has_given_name().then(|| server.name.clone()),
+        starts_with: server.models_by_itself(),
         id: server.id,
         name: server.name,
         address: server.address,
@@ -415,7 +420,7 @@ fn account_session_view(
             account_id: account.account_id,
         },
         account_switches: session.account_switches,
-        next_account_id: None,
+        other_account_ids: Vec::new(),
         issue_number: session.linked_issue_number.filter(|_| !is_pm),
         project_key: None,
     })
@@ -502,6 +507,7 @@ pub(crate) fn launch_wizard_environment_view(
 /// as this computer without a list (tools-and-accounts FR-031).
 fn accounts_choice(
     store: &Store,
+    before: Option<&BTreeSet<String>>,
     account_ids: Option<Vec<String>>,
 ) -> Result<ProjectEnvironmentChoice, String> {
     let Some(ids) = account_ids else {
@@ -510,11 +516,16 @@ fn accounts_choice(
     if ids.is_empty() {
         return Err("Keep at least one account for this project.".into());
     }
-    if ids.iter().any(|id| store.account(id).is_none()) {
+    let companies = environments::companies::keys();
+    if (ids.iter()).any(|id| store.account(id).is_none() && !companies.contains(id)) {
         return Err("An account on the list no longer exists. Reload and try again.".into());
     }
+    // What it chose of a tool gwt no longer works with stays, unseen.
+    let kept = store
+        .accounts_of_retired_tools()
+        .filter(|id| before.is_some_and(|before| before.contains(*id)));
     Ok(ProjectEnvironmentChoice::of_accounts(Some(
-        ids.into_iter().collect(),
+        kept.cloned().chain(ids).collect(),
     )))
 }
 
@@ -525,15 +536,15 @@ pub(crate) fn save_opening_accounts(
     account_ids: Vec<String>,
 ) -> Result<(), String> {
     let store = environments::load().map_err(|error| error.to_string())?;
-    let choice = accounts_choice(&store, Some(account_ids))?;
-    gwt::mutate_scheduler_prefs(
-        &gwt::scheduler_prefs_path_for_repo_path(project_root),
-        |prefs| {
-            prefs.environments_off = choice.off.clone();
-            prefs.sign_ins_off = choice.sign_ins_off.clone();
-            prefs.environments_known = choice.known.clone();
-        },
-    )
+    let path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+    let before = gwt::load_scheduler_prefs(&path).map_err(|error| error.to_string())?;
+    let before = before.environments_known.as_ref();
+    let choice = accounts_choice(&store, before, Some(account_ids))?;
+    gwt::mutate_scheduler_prefs(&path, |prefs| {
+        prefs.environments_off = choice.off.clone();
+        prefs.sign_ins_off = choice.sign_ins_off.clone();
+        prefs.environments_known = choice.known.clone();
+    })
     .map(|_| ())
     .map_err(|error| format!("Could not save which accounts the project uses: {error}"))
 }
@@ -634,6 +645,7 @@ impl AppRuntime {
             .chain(
                 self.recent_projects
                     .iter()
+                    .filter(|project| !project.off_list)
                     .map(|project| (project.path.clone(), project.title.clone())),
             )
             .filter(|(root, _)| seen.insert(root.clone()))
@@ -675,19 +687,20 @@ impl AppRuntime {
                     &|account| {
                         let signed_in = sign_ins[account.id.as_str()].is_some();
                         match gwt_agent::resolve_agent_id(&account.tool)? {
-                            gwt_agent::AgentId::Antigravity
-                            | gwt_agent::AgentId::MuseCode
-                            | gwt_agent::AgentId::QwenCode
-                            | gwt_agent::AgentId::ZCode => None,
+                            gwt_agent::AgentId::MuseCode => None,
                             _ => Some(signed_in),
                         }
                     },
                 );
                 view.model_servers = match model_servers::list() {
-                    Ok(servers) => servers
-                        .into_iter()
-                        .map(|server| model_server_view(server, &is_installed))
-                        .collect(),
+                    Ok(servers) => {
+                        let off = servers.iter().filter(|key| key.waits_to_be_turned_on());
+                        view.accounts_off.extend(off.map(|key| key.id.clone()));
+                        servers
+                            .into_iter()
+                            .map(|server| model_server_view(server, &is_installed))
+                            .collect()
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "the local models could not be read");
                         Vec::new()
@@ -734,14 +747,15 @@ impl AppRuntime {
                             .and_then(|root| store.clone().for_project(root).ok());
                         let used = of_project.as_ref().unwrap_or(&store);
                         let waiting = used.accounts_that_wait_for_a_yes();
-                        row.next_account_id = used
-                            .account_after_asking(&row.execution_account.account_id, |account| {
+                        row.other_account_ids = used.accounts_to_go_on_with(
+                            &row.execution_account.account_id,
+                            |account| {
                                 !waiting.contains(&account.id)
                                     && sign_ins
                                         .get(account.id.as_str())
                                         .is_some_and(Option::is_some)
-                            })
-                            .map(str::to_owned);
+                            },
+                        );
                         Some((visible, row))
                     })
                     .collect();
@@ -762,12 +776,15 @@ impl AppRuntime {
                         tool_name: tool_name(tool),
                         service_name: service_name(tool),
                         api_key: gwt::setup_checks::ApiKeyWay::of(tool),
+                        one_account_here: is_installed(tool)
+                            && store.only_account_refusal(tool).is_some(),
                         blocked_reason: Store::pool_add_refusal(tool)
                             .map(|reason| reason.0)
                             .or_else(|| {
                                 (!is_installed(tool))
                                     .then(|| "This tool is not installed. Install it first.".into())
-                            }),
+                            })
+                            .or_else(|| store.only_account_refusal(tool).map(|reason| reason.0)),
                     })
                     .collect();
                 let names = gwt::agent_registry::SessionMemberSnapshot::load()
@@ -778,7 +795,10 @@ impl AppRuntime {
                             .collect::<HashMap<_, _>>()
                     })
                     .unwrap_or_default();
-                for (row, account) in view.accounts.iter_mut().zip(&store.accounts) {
+                for row in &mut view.accounts {
+                    let Some(account) = store.account(&row.id) else {
+                        continue;
+                    };
                     row.sign_in_identity = sign_ins[account.id.as_str()]
                         .as_ref()
                         .and_then(|state| state.identity.clone())
@@ -872,6 +892,12 @@ impl AppRuntime {
                             ),
                             &is_installed,
                         ),
+                        starts_with: match (&company, &look.models) {
+                            (Some(_), Some(models)) => {
+                                environments::companies::models_by_itself(models.iter())
+                            }
+                            _ => Vec::new(),
+                        },
                         models: look.models,
                         sends_in_clear: model_servers::sends_in_clear(&address),
                     }),
@@ -1034,7 +1060,13 @@ impl AppRuntime {
         account_ids: Option<Vec<String>>,
     ) -> Result<(), String> {
         let store = environments::load().map_err(|error| error.to_string())?;
-        self.save_project_environment_choice(project_root, accounts_choice(&store, account_ids)?)
+        let path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+        let before = gwt::load_scheduler_prefs(&path).map_err(|error| error.to_string())?;
+        let before = before.environments_known.as_ref();
+        self.save_project_environment_choice(
+            project_root,
+            accounts_choice(&store, before, account_ids)?,
+        )
     }
 
     fn save_project_environment_choice(
@@ -1077,11 +1109,7 @@ impl AppRuntime {
             }
             FrontendEvent::SignInPoolAccount { account_id } => {
                 return self.prepare_pool_account_login(client_id, context, move || {
-                    environments::load()
-                        .map_err(|error| error.to_string())?
-                        .account(&account_id)
-                        .cloned()
-                        .ok_or_else(|| "Account not found.".to_owned())
+                    environments::account_to_sign_in(&account_id)
                 });
             }
             FrontendEvent::SaveCopilotAccount {
@@ -1148,8 +1176,8 @@ impl AppRuntime {
                 }
                 return Vec::new();
             }
-            FrontendEvent::ResumeNextPoolAccount { id } => {
-                let mut events = self.resume_with_next_account_events(&id);
+            FrontendEvent::ResumeNextPoolAccount { id, account_id } => {
+                let mut events = self.resume_with_next_account_events(&id, account_id);
                 events.extend(self.refresh_execution_environments(client_id, context));
                 return events;
             }
@@ -1204,6 +1232,11 @@ impl AppRuntime {
                 via_tool,
                 name,
             } => environments::mutate(|store| {
+                if let Some(notice) =
+                    gwt_agent::resolve_agent_id(&via_tool).and_then(|tool| tool.retired_notice())
+                {
+                    return Err(std::io::Error::other(notice));
+                }
                 if let Some(refusal) = store
                     .account(&account_id)
                     .and_then(|account| environments::plan_refusal(&account.tool, &via_tool))
@@ -1515,24 +1548,55 @@ impl AppRuntime {
         client_id: String,
         login_id: String,
     ) -> Vec<OutboundEvent> {
-        if self
+        let Some(login) = self
             .pool_account_logins
             .get(&client_id)
-            .is_none_or(|login| login.id != login_id)
-        {
+            .filter(|login| login.id == login_id)
+        else {
             return Vec::new();
-        }
+        };
+        // The sign-ins without an account of gwt's carry the name of their tool.
+        let tool = login
+            .active
+            .as_ref()
+            .map(|login| login.account_id.clone())
+            .unwrap_or_default();
         self.close_pool_account_login(&client_id);
-        // Keep that somebody signed in, before they can sign out again.
-        let _ = self.blocking_tasks.try_spawn(|| {
-            if let Err(error) = environments::mutate(|_| Ok(())) {
-                tracing::warn!(%error, "the new sign-in could not be noted");
+        let finished = OutboundEvent::reply(
+            client_id,
+            BackendEvent::PoolAccountLoginFinished {
+                login_id,
+                already_added: self.leave_out_a_second_sign_in(&tool),
+            },
+        );
+        // The CLI itself says whether this one is signed in, so the screen
+        // hears that the sign-in is over only after the answer.
+        let waits = environments::keeps_one_account(&tool);
+        let after = waits.then(|| finished.clone());
+        let proxy = self.proxy.clone();
+        let noted = self.blocking_tasks.try_spawn(move || {
+            environments::note_sign_in(&tool);
+            if let Some(finished) = after {
+                proxy.send(UserEvent::Dispatch(vec![finished]));
             }
         });
-        vec![OutboundEvent::reply(
-            client_id,
-            BackendEvent::PoolAccountLoginFinished { login_id },
-        )]
+        if waits && noted.is_ok() {
+            return Vec::new();
+        }
+        vec![finished]
+    }
+
+    /// A new account whose sign-in is already in the list goes again, and the
+    /// answer names the one that stays.
+    fn leave_out_a_second_sign_in(&self, account_id: &str) -> Option<String> {
+        let store = environments::load().ok()?;
+        let kept = store.already_added(account_id)?.id.clone();
+        if let Err(error) = self.delete_pool_account(account_id) {
+            tracing::warn!(%error, "a second sign-in of the same account stays in the list");
+            return None;
+        }
+        self.schedule_sign_in_removal();
+        Some(kept)
     }
 
     fn delete_pool_account(&self, account_id: &str) -> Result<(), String> {
@@ -1749,7 +1813,7 @@ mod tests {
     }
 
     #[test]
-    fn a_person_sees_the_account_a_conversation_goes_on_with() {
+    fn a_person_sees_the_accounts_a_conversation_can_go_on_with() {
         let mut store = store();
         let mut add = |id: &str| {
             let mut account = store.accounts[1].clone();
@@ -1758,13 +1822,14 @@ mod tests {
         };
         add("codex-out");
         add("codex-2");
-        let after = |current: &str| {
-            store.account_after_asking(current, |account| account.id != "codex-out")
+        add("codex-3");
+        let others = |current: &str| {
+            store.accounts_to_go_on_with(current, |account| account.id != "codex-out")
         };
-        assert_eq!(after("codex"), Some("codex-2"));
-        assert_eq!(after("codex-2"), Some("codex"));
-        assert_eq!(after("claude"), None);
-        assert_eq!(after("deleted"), None);
+        assert_eq!(others("codex"), ["codex-2", "codex-3"]);
+        assert_eq!(others("codex-2"), ["codex", "codex-3"]);
+        assert!(others("claude").is_empty());
+        assert!(others("deleted").is_empty());
     }
 
     #[test]
@@ -1799,7 +1864,7 @@ mod tests {
                 account_id: "codex".into(),
             },
             account_switches: Vec::new(),
-            next_account_id: None,
+            other_account_ids: Vec::new(),
             issue_number: None,
             project_key: None,
         }];
@@ -1840,6 +1905,58 @@ mod tests {
             title: title.to_string(),
             key: title.to_string(),
             prefs,
+        }
+    }
+
+    /// tools-and-accounts FR-055 (AC-061): a saved account of a tool gwt no
+    /// longer works with is shown nowhere, and choosing others leaves it.
+    #[test]
+    fn a_saved_account_of_a_tool_gwt_no_longer_works_with_is_not_shown() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (tool, name) in [("qwen", "Qwen Code"), ("zcode", "ZCode")] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            let root = home.path().join("client-work");
+            std::fs::create_dir_all(&root).unwrap();
+            environments::mutate(|store| {
+                store.register_account("codex");
+                store.register_account("muse");
+                store.accounts_off.insert("muse".into());
+                // As an earlier gwt saved it.
+                let saved = serde_json::to_string(store)?.replace("muse", tool);
+                *store = serde_json::from_str(&saved.replace("Muse Code", name))?;
+                Ok(())
+            })
+            .unwrap();
+            let store = environments::load().unwrap();
+            assert!(store.account(tool).is_some());
+            let path = gwt::scheduler_prefs_path_for_repo_path(&root);
+            gwt::mutate_scheduler_prefs(&path, |prefs| {
+                prefs.environments_known = Some(BTreeSet::from([tool.to_string()]));
+            })
+            .unwrap();
+
+            save_opening_accounts(&root, vec!["codex".into()]).unwrap();
+            let known = gwt::load_scheduler_prefs(&path).unwrap().environments_known;
+            let both = ["codex", tool].map(str::to_string);
+            assert_eq!(known, Some(BTreeSet::from(both)));
+
+            let projects = load_known_projects(vec![(root, "Client work".into())]);
+            let view = execution_environments_view(
+                &store,
+                &projects,
+                None,
+                &|_| true,
+                &|_| Default::default(),
+                &|_| None,
+            );
+            let shown: Vec<_> = view.accounts.iter().map(|row| row.id.as_str()).collect();
+            assert_eq!(shown, ["codex"]);
+            assert_eq!(view.project_accounts[0].accounts, ["codex"]);
+            let everything = serde_json::to_string(&view).unwrap().to_lowercase();
+            assert!(!everything.contains(tool), "{everything}");
         }
     }
 
@@ -1952,7 +2069,6 @@ mod tests {
             view["tools"],
             serde_json::json!([
                 {"tool": "claude", "name": "Claude Code", "installed": true},
-                {"tool": "qwen", "name": "Qwen Code", "installed": false},
             ])
         );
         assert_eq!(view["key_end"], "abcd");
@@ -1991,10 +2107,8 @@ mod tests {
     #[test]
     fn tools_gwt_cannot_check_are_named() {
         let named = view(&[], None).tools_without_hooks;
-        for tool in ["gh", "agy", "qwen"] {
-            assert!(named.iter().any(|item| item == tool), "{tool}: {named:?}");
-        }
-        for tool in ["claude", "codex", "grok", "hermes", "openclaw", "opencode"] {
+        assert!(named.iter().any(|item| item == "gh"), "{named:?}");
+        for tool in ["claude", "codex", "grok", "agy"] {
             assert!(!named.iter().any(|item| item == tool), "{tool}: {named:?}");
         }
     }
@@ -2093,18 +2207,9 @@ mod tests {
             .contains("account is deleted"));
         assert!(own.runtime_read_only_reason.is_none() && own.tool_settings.is_none());
 
-        let through = by_id("claude:hermes");
-        assert_eq!(through.kind, environments::EnvironmentKind::Via);
-        assert!(through.delete_blocked_reason.is_none());
-        assert!(through
-            .runtime_read_only_reason
-            .as_deref()
-            .unwrap()
-            .contains("its own settings file"));
-        assert_eq!(
-            through.tool_settings.as_ref().unwrap().values[0].value,
-            "glm-4.6"
-        );
+        // Saved for a tool gwt no longer works with: kept, and not shown.
+        assert!(store().environment("claude:hermes").is_some());
+        assert_eq!(view.environments.len(), 2);
         assert!(view.project.is_none());
     }
 
@@ -2136,34 +2241,9 @@ mod tests {
         assert!(saved.pm.saved);
         assert_eq!(
             names(&saved),
-            ["Claude Code 1 (via Hermes Agent)", "Codex 1"]
+            ["Codex 1"],
+            "a tool gwt no longer works with is left out"
         );
-        assert_eq!(saved.pm.entries[0].tool_name, "Hermes Agent");
-    }
-
-    #[test]
-    fn a_pair_that_cannot_be_registered_is_offered_disabled_with_its_reason() {
-        let view = view(&[], None);
-        let reason = |account: &str, tool: &str| {
-            view.via_options
-                .iter()
-                .find(|option| option.account_id == account && option.via_tool == tool)
-                .unwrap()
-                .blocked_reason
-                .clone()
-        };
-        assert_eq!(
-            view.via_options.len(),
-            6,
-            "every account and tool pair is shown"
-        );
-        assert_eq!(reason("codex", "openclaw"), None);
-        assert!(reason("codex", "hermes")
-            .unwrap()
-            .contains("already registered"));
-        assert!(reason("codex", "opencode")
-            .unwrap()
-            .contains("not installed"));
     }
 
     #[test]
@@ -2192,7 +2272,6 @@ mod tests {
             [("alpha".to_string(), 1), ("beta".to_string(), 2)]
         );
         assert_eq!(users("claude"), [("alpha".to_string(), 2)]);
-        assert_eq!(users("claude:hermes"), [("beta".to_string(), 1)]);
 
         // The open project's list is the one it launches with today.
         let list = view.project.unwrap();
@@ -2220,7 +2299,7 @@ mod tests {
             .iter()
             .map(|entry| entry.environment_id.as_str())
             .collect();
-        assert_eq!(ids, ["codex", "claude:hermes"]);
+        assert_eq!(ids, ["codex"]);
         assert!(lists_without_environments(&store(), &[new], &["codex".into()]).is_empty());
     }
 

@@ -372,6 +372,7 @@ fn a_task_reads_what_was_put_on_record_about_it() {
             reason: Some("It is read first.".into()),
             session_id: Some("asker".into()),
             from_pm: false,
+            ask_for_the_whole: false,
         };
         gwt_core::decision_queue::register(&at.repo, &input)
             .unwrap()

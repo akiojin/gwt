@@ -18,7 +18,7 @@
 use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use axum::{
@@ -170,6 +170,7 @@ root_js_modules! {
     // SPEC-2359 W-17 (FR-399) — full-screen Reconnecting overlay while the
     // WebSocket bridge is down.
     "confirm-sheet.js" => "createConfirmSheet",
+    "asked-twice.js" => "createAskedTwice",
     "start-by-hand.js" => "createStartByHand",
     "connection-overlay.js" => "createConnectionOverlay",
     // SPEC-3015 — generated protocol enum contract (wire values serde-derived
@@ -197,6 +198,8 @@ root_js_modules! {
     "github-apps.js" => "createGithubApps",
     "github-sign-in.js" => "createGithubSignIn",
     "supported-agents.js" => "createSupportedAgents",
+    // Custom Agents and Agent Backends. execution-environments.js imports it.
+    "agent-tools.js" => "createAgentTools",
     "qr-code.js" => "qrPath",
     // SPEC-3064 Phase 3 (E3) — Project Index window surface (index status
     // map + search state/render + Index window mount) extracted from app.js.
@@ -233,6 +236,7 @@ root_js_modules! {
     "task-sessions.js" => "taskOf",
     "task-answers.js" => "createTaskAnswers",
     "composer-files.js" => "createComposerFiles",
+    "outbox.js" => "class Outbox",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
     "screen-history.js" => "createScreenHistory",
@@ -244,6 +248,7 @@ root_js_modules! {
     "pm-notices.js" => "pmState",
     "pm-reply.js" => "withReplies",
     "tasks-view.js" => "tasksView",
+    "recent.js" => "isPast",
     "finished-work.js" => "createFinishedWork",
     // The notices of every project; hub-app.js imports it at top level.
     "all-notices.js" => "createAllNotices",
@@ -263,6 +268,9 @@ root_js_modules! {
     // list. app.js imports this at module top level, so the asset
     // MUST be registered or the ES module load 404s and the splash hangs.
     "project-execution-environments.js" => "renderProjectExecutionEnvironments",
+    // The page across the projects it shows one after another
+    // (project-per-browser-tab FR-047). app.js imports it at top level.
+    "project-page.js" => "createPages",
     "project-specs.js" => "createProjectSpecs",
     "project-themes.js" => "createProjectThemes",
     "project-requests.js" => "createProjectRequests",
@@ -611,6 +619,24 @@ pub fn project_not_found_response() -> Response {
         PROJECT_NOT_FOUND_HTML,
     )
         .into_response()
+}
+
+/// The text files of both tables as one download for a paired phone, packed
+/// once per process. Fonts and pictures stay here: a phone has its own fonts.
+pub fn screen_files() -> std::io::Result<Arc<gwt::mobile_screen::ScreenFiles>> {
+    static FILES: OnceLock<Arc<gwt::mobile_screen::ScreenFiles>> = OnceLock::new();
+    if let Some(files) = FILES.get() {
+        return Ok(files.clone());
+    }
+    let modules = ROOT_JS_MODULE_ASSETS
+        .iter()
+        .map(|asset| (asset.path, asset.source));
+    let texts = STATIC_ASSETS.iter().filter_map(|asset| match asset.body {
+        AssetBody::Text(text) => Some((asset.route, text)),
+        AssetBody::Bytes(_) => None,
+    });
+    let files = Arc::new(gwt::mobile_screen::ScreenFiles::new(modules.chain(texts))?);
+    Ok(FILES.get_or_init(|| files).clone())
 }
 
 /// Builds the response for one [`RootJsModuleAsset`] manifest entry

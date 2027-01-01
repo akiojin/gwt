@@ -51,6 +51,29 @@ test("one press starts the chosen task, and the sheet closes once the work began
   assert.ok(!page.find("h2"));
 });
 
+test("when no tool can start the work, the reasons stand under Tool", async () => {
+  const none = "No tool can start this work now.", limit = "Codex is at its usage limit";
+  const choices = { ...CHOICES, tools: [{ tool: null, name: "gwt picks", unavailable: none },
+    { tool: "claude", name: "Claude Code", unavailable: `Claude Code is at its usage limit until ${new Date(Date.now() + 3 * 864e5).toISOString()}` },
+    { tool: "codex", name: "Codex", unavailable: `${limit} until 9999-12-31T23:59:59Z` }] };
+  const page = await sheet({ choices });
+  const reasons = () => [...document.querySelectorAll(".start-reasons li")].map(line => line.textContent);
+  assert.equal(reasons().length, 2);
+  assert.match(reasons()[0], /^Claude Code is at its usage limit until \w{3} \d+(?:, \d{4})? at \d\d:\d\d$/);
+  assert.equal(reasons()[1], limit, "a time that gwt does not know is left out");
+  assert.match(page.text(), /No tool can start this work now\. The reasons are under Tool\./);
+  assert.ok(page.find('[data-start-action="start"]').disabled);
+  assert.doesNotMatch(page.text(), /Codex · Codex/);
+  await page.target("terminal");
+  assert.equal(reasons().length, 0, "a terminal needs no tool");
+  await page.target("one_off");
+  assert.equal(reasons().length, 0, "what to do comes first");
+  // Every tool waits for the same thing: it is said once.
+  const full = await sheet({ choices: { ...choices, tools: choices.tools.map(tool => ({ ...tool, unavailable: "Too many tasks run." })) } });
+  assert.equal(reasons().length, 0);
+  assert.doesNotMatch(full.text(), /under Tool/);
+});
+
 // docker-devcontainer-ui FR-034.
 test("a task whose container failed starts once on this computer, with one press", async () => {
   const page = await sheet({ open: { issue: 30, now: true } });
@@ -198,6 +221,28 @@ test("similar work can be looked at, and the words come back", async () => {
   page.start.escape({ preventDefault() {} });
   await page.open({});
   assert.equal(page.find("textarea"), null);
+});
+
+// Earlier work without a title of its own is named by all of its request (FR-197).
+test("similar work is named in one short line, whatever its text is", async () => {
+  const page = await sheet({ open: { branch: "feature/kept" } });
+  await page.set("request", "Look at the updates");
+  await new Promise(resolve => setTimeout(resolve, 320));
+  const [search] = page.searches, target = { kind: "work" };
+  const whole = `## Goal\n\n**Update** \`crates/gwt\`:\n\`\`\`bash\ncargo update\n\`\`\`\n### Steps ${"and one more ".repeat(40)}`;
+  page.start.applyAdvisory({ id: search.id, request_id: search.request_id, results: [
+    { scope: "works", title: whole, target }, { scope: "issues", title: "#3 Say what `#4` is", target }, { scope: "works", title: `a${"🛒".repeat(150)}`, target }] });
+  await drawn();
+  const [long, short, pictures] = [...page.find(".start-similar ul").querySelectorAll("li")];
+  const name = long.querySelector("b").textContent;
+  assert.match(name, /^Goal Update crates\/gwt: cargo update Steps and one more .*…$/);
+  assert.ok(name.length <= 121, `${name.length} characters`);
+  assert.equal(long.querySelector("button").getAttribute("aria-label"), `Open ${name}`);
+  assert.ok(pictures.querySelector("b").textContent.isWellFormed(), "no picture is cut in half");
+  assert.equal(short.querySelector("b").textContent, "#3 Say what #4 is", "the number of a task is no heading");
+  long.querySelector("button").click();
+  await drawn();
+  assert.deepEqual(page.opened, [whole], "the work itself is as it was");
 });
 
 // "Launch now" on a queued task (issue-window-sole-work-surface FR-023).

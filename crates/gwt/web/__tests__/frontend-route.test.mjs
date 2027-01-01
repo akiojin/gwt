@@ -118,7 +118,7 @@ function bootIn(pathname) {
   const { document, window } = parseHTML(indexHtml);
   const sockets = [];
   const win = Object.assign(window, {
-    location: { href: `http://127.0.0.1:4545${pathname}`, pathname },
+    location: { href: `http://127.0.0.1:4545${pathname}`, origin: "http://127.0.0.1:4545", pathname },
     WebSocket: class {
       static OPEN = 1;
       constructor(url) { this.url = url; sockets.push(this); }
@@ -168,6 +168,7 @@ test("the last place is kept by name, and its address is built only from what gw
   assert.equal(urlAfter("logs"), `/p/${key}?view=logs`);
   assert.equal(urlAfter("project-agents"), `/p/${key}?view=agents`);
   assert.equal(urlAfter("task"), `/p/${key}?view=issues`, "one task is a page of Tasks");
+  assert.equal(urlAfter("task-spec"), `/p/${key}?view=issues`, "so is the spec read from it");
   assert.equal(urlAfter("branches"), `/p/${key}`, "a screen without a link opens its project");
   keepLastPlace(view, null, "projects");
   assert.deepEqual(readLastPlace(view), { projectKey: null, url: null, screen: "projects" });

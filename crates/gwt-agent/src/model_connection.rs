@@ -59,6 +59,33 @@ impl OtherCompany {
         Self::ALL.into_iter().find(|company| company.id() == id)
     }
 
+    /// What its keys count as where work goes to one tool or the next: a tool
+    /// of their own, although Claude Code or Codex runs on them.
+    pub fn tool(self) -> &'static str {
+        match self {
+            Self::ZAi => "company-zai",
+            Self::DeepSeek => "company-deepseek",
+            Self::Moonshot => "company-moonshot",
+        }
+    }
+
+    pub fn from_tool(tool: &str) -> Option<Self> {
+        let tool = tool.trim();
+        Self::ALL
+            .into_iter()
+            .find(|company| company.tool().eq_ignore_ascii_case(tool))
+    }
+
+    /// Its models with whose they are: `Z.ai GLM`, `DeepSeek`.
+    pub fn full_name(self) -> String {
+        let (name, product) = (self.name(), self.product());
+        if product.starts_with(name) {
+            product.to_owned()
+        } else {
+            format!("{name} {product}")
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::ZAi => "Z.ai",
@@ -358,6 +385,18 @@ pub fn report_claude_stops(
     }
     edit_claude_settings(config, |settings| {
         settings.insert("hooks".into(), serde_json::Value::Object(hooks));
+    })
+}
+
+/// The setting in which Claude Code keeps that a person accepted its notice
+/// about running without asking (seen with 2.1.358).
+pub const BYPASS_ACCEPTED: &str = "skipDangerousModePermissionPrompt";
+
+/// Tell this launch of Claude Code that the person accepted that notice. It
+/// holds for this one only: `--settings` is never saved.
+pub fn accept_bypass_notice(config: &mut LaunchConfig) -> std::io::Result<()> {
+    edit_claude_settings(config, |settings| {
+        settings.insert(BYPASS_ACCEPTED.into(), true.into());
     })
 }
 

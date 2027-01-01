@@ -28,6 +28,9 @@ const FILTERS = [
   { key: "finished", label: "Finished", groups: null },
 ];
 
+// `past` says that it stopped, or that its agent rests, since days ago (project-per-browser-tab FR-052).
+const inGroups = (task, key, groups) => groups.includes(task.group) && !(key === "active" && task.past);
+
 const NO_THEME = "none";
 const THEME_PILLS = { almost_done: "Almost done", stopped: "Stopped", finished: "Finished" };
 const ENDED = ["stopped", "finished"];
@@ -35,7 +38,9 @@ const WAITING_SHOWN = 4;
 const PAGE = 50;
 
 const isWaiting = task => task.group === "queued" || task.group === "backlog";
-const rankOf = task => TASK_GROUPS[task.group].rank + (task.group === "queued" ? task.position || 0 : 0);
+// One that ended or rests since days ago comes after what waits.
+const PAST_RANK = 5e5;
+const rankOf = task => task.past ? PAST_RANK : TASK_GROUPS[task.group].rank + (task.group === "queued" ? task.position || 0 : 0);
 const byRank = (a, b) => rankOf(a) - rankOf(b) || b.number - a.number;
 
 function taskRow(task, { theme = "", selectable = false, checked = false }) {
@@ -62,18 +67,21 @@ function sections({ tasks, themes, filter, folds, shown }) {
   const owner = new Map(themes.flatMap(theme => theme.issues.filter(issue => issue.inRepository).map(issue => [issue.number, theme.number])));
   const build = (id, theme) => {
     const own = tasks.filter(task => (owner.get(task.number) ?? NO_THEME) === id);
-    const moving = own.filter(task => !isWaiting(task)), waiting = own.filter(isWaiting);
+    const moving = own.filter(task => !isWaiting(task) && !task.past), waiting = own.filter(isWaiting), past = own.filter(task => task.past);
+    // What ended days ago waits until a person asks for it (project-per-browser-tab FR-052).
+    const pastShown = Boolean(shown[`past:${id}`]);
     const pill = THEME_PILLS[theme?.status] ?? "", finished = Boolean(pill);
     const limit = shown[id] ?? WAITING_SHOWN;
     const rest = Math.max(0, waiting.length - limit);
     const folded = folds[id] ?? finished;
     return {
-      id: String(id), title: theme?.title ?? (themes.length ? "No theme" : "Tasks"), number: theme?.number ?? null,
+      id: String(id), title: theme?.title ?? (themes.length ? "Tasks without a theme" : "Tasks"), number: theme?.number ?? null, purpose: (theme?.purpose || "").split("\n")[0],
       progress: theme ? { done: theme.completed, total: theme.total, percent: theme.percent } : null,
-      pill, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit)].map(task => taskRow(task, {})),
-      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are finished." : "No tasks are left here.",
+      pill, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit), ...(pastShown ? past : [])].map(task => taskRow(task, {})),
+      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are finished." : theme && !theme.total ? "The PM is planning this theme. Its tasks appear here." : "No tasks are left here.",
       more: folded || !rest ? null : { rest, next: limit + PAGE },
       less: !folded && !rest && waiting.length > WAITING_SHOWN,
+      past: folded ? 0 : past.length, pastShown,
       rank: ENDED.includes(theme?.status) ? 3e6 : finished ? 2e6 : own.length ? Math.min(...own.map(rankOf)) : 1e6,
     };
   };
@@ -103,17 +111,20 @@ function emptyView({ query, filter, total, closed, searchGap }) {
 export function tasksView({ tasks, themes = [], filter = "open", query = "", picked = new Set(),
   folds = {}, shown = {}, closed = 0, ready = true, unread = false, searchGap = "" }) {
   const themeNumbers = new Set(themes.map(theme => theme.number));
-  const listed = tasks.filter(task => !themeNumbers.has(task.number)).sort(byRank);
+  const listed = tasks.filter(task => !themeNumbers.has(task.number) && !task.theme).sort(byRank);
+  const text = query.trim();
+  // A search finds what is put away, too.
+  const matches = (task, key, groups) => text ? groups.includes(task.group) : inGroups(task, key, groups);
   const count = key => {
     const { groups } = FILTERS.find(item => item.key === key);
-    return groups && (unread ? "—" : listed.filter(task => groups.includes(task.group)).length);
+    return groups && (unread ? "—" : listed.filter(task => matches(task, key, groups)).length);
   };
   const filters = FILTERS.map(({ key, label, optional }) => ({ key, label, count: count(key), current: key === filter, optional }))
     .filter(item => !item.optional || item.count || item.current).map(({ optional, ...item }) => item);
   if (unread && filter !== "finished") return { filters: filters.filter(item => item.key !== "unqueued" || item.current), list: null, sections: [], searchNote: "", empty: null };
   if (filter === "finished") return { filters, list: null, sections: [], searchNote: "", empty: null };
-  const text = query.trim();
-  const inFilter = listed.filter(task => FILTERS.find(item => item.key === filter).groups.includes(task.group));
+  const { groups: wanted } = FILTERS.find(item => item.key === filter);
+  const inFilter = listed.filter(task => matches(task, filter, wanted));
   // A search and one state are each one list, where rows can be selected.
   const flat = Boolean(text) || filter === "waiting" || filter === "unqueued";
   let list = null, groups = [];
@@ -172,15 +183,18 @@ const ONE_OFF_MARKS = { starting: "running", running: "running", waiting: "waiti
 // Work that belongs to no issue: agents started by hand, and terminals. They
 // have no other place, so they stand under the whole list (FR-067).
 export const isLooseAgent = (data, issueOf) => ["agent", "claude", "codex"].includes(data.preset) && !data.is_pm && !issueOf(data);
-export function looseWork({ windows, filter = "open", query = "", issueOf, toolOf }) {
-  if (query.trim() || !["open", "active"].includes(filter)) return { agents: [], terminals: [] };
+export function looseWork({ windows, filter = "open", query = "", issueOf, toolOf, isPastAgent = () => false, all = false }) {
+  if (query.trim() || !["open", "active"].includes(filter)) return { agents: [], past: 0, pastShown: all, terminals: [] };
   const titleOf = data => data.purpose_title || data.title || "";
   const agents = windows.filter(data => isLooseAgent(data, issueOf)).map(data => {
     const tool = toolOf(data) || "Agent";
     return { id: data.id, mark: ONE_OFF_MARKS[data.status] ?? "stopped", state: AGENT_STATES[data.status] ?? "Unknown", title: titleOf(data) || tool, meta: [tool, data.branch].filter(Boolean) };
   });
+  // What ended days ago waits until a person asks for it.
+  const past = new Set(agents.filter(({ id, mark }) => ["idle", "stopped", "error"].includes(mark) && isPastAgent(id)));
   return {
-    agents: filter === "active" ? agents.filter(agent => !["idle", "stopped"].includes(agent.mark)) : agents,
+    agents: filter === "active" ? agents.filter(agent => !past.has(agent) && !["idle", "stopped"].includes(agent.mark)) : all ? agents : agents.filter(agent => !past.has(agent)),
+    past: filter === "active" ? 0 : past.size, pastShown: all,
     terminals: filter === "active" ? [] : windows.filter(data => data.preset === "shell")
       .map(data => ({ id: data.id, title: titleOf(data) || "Terminal", meta: data.branch || "" })),
   };
@@ -191,11 +205,13 @@ export function looseWork({ windows, filter = "open", query = "", issueOf, toolO
 const GOES_ON = new Set(["active", "queued", "done"]);
 // Its conversation can be opened again, and nothing but a person holds it.
 const RESUMABLE = new Set(["interrupted_repeatedly", "too_old"]);
-export function notResumedView({ left = [], windows, tasks, issueOf, busy = () => false, shown = WAITING_SHOWN }) {
+export function notResumedView({ left = [], windows, tasks, issueOf, isPastAgent = () => false, busy = () => false, shown = WAITING_SHOWN }) {
   const byNumber = new Map(tasks.map(task => [task.number, task])), rows = new Map();
   for (const { session_id: session, reason, message } of left) {
     const data = windows.find(item => item.session_id === session && !item.is_pm), number = data && issueOf(data), task = byNumber.get(number);
     if (!data || (number ? !task || GOES_ON.has(task.group) : false)) continue;
+    // What stopped days ago is no news. The task stays in the list, and says why.
+    if (task ? task.past : isPastAgent(data.id)) continue;
     rows.set(number || data.id, { key: String(number || data.id), number: number || null, windowId: data.id, title: task?.title || data.purpose_title || data.title || "One-off task", reason: message,
       resume: RESUMABLE.has(reason) ? { session, busy: Boolean(busy(session)) } : null, putBack: task?.putBack ?? null });
   }

@@ -17,6 +17,7 @@ const log = (name, value) => fs.appendFileSync(path.join(HOME, name), `${JSON.st
 // {"limits": {".claude": {"limit": "3:05pm", "until": <ms>}}}: the same for one account, by the folder of its sign-in.
 // With "in": ".intake" it meets only the agents in that folder.
 // {"unheard": "Stop"}: what this hook tells does not reach gwt, as on a machine that is too busy.
+// {"held": "Stop"}: this hook starts only once the weather has changed.
 // {"crowded": "UserPromptSubmit"}: another gwt has the PMs' record for the first second of this hook.
 const account = path.relative(HOME, config);
 const weather = () => {
@@ -45,36 +46,42 @@ const written = codex && /^Read the complete initial task from the UTF-8 file `(
 if (written) words[0] = fs.readFileSync(written[1], "utf8");
 if (!codex) log("claude-starts.jsonl", { at: new Date().toISOString(), pid: process.pid, cwd: process.cwd(), argv, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(GWT_|CLAUDE)/.test(k))) });
 if (argv.includes("-p") || argv.includes("--print")) { console.log(""); process.exit(0); }
-// In a folder it has not run in, it first waits for a key at its welcome, with
-// or without a sign-in. Then it asks whether it may work in this repository, one
-// time for all its worktrees. The person said yes in their usual home; anywhere
-// else nobody is there to say it.
+// What it asks before it works, as 2.1.358 does: its welcome, whether it may run
+// code in this folder, and whether the person answers for what it does without
+// asking. It stays quiet only where the person, or gwt for a folder of its own,
+// has answered. In a walk nobody answers: `rig.until` stops at the first line of
+// questions.jsonl. "No, exit" is chosen first, so Enter alone ends the tool.
 if (!codex) {
   const own = path.join(process.env.CLAUDE_CONFIG_DIR ? config : HOME, ".claude.json");
-  const seen = () => { try { return JSON.parse(fs.readFileSync(own, "utf8")); } catch { return {}; } };
-  if (!seen().hasCompletedOnboarding) {
-    log("welcomes.jsonl", { cwd: process.cwd(), account });
+  const read = file => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return {}; } };
+  const asks = (question, screen) => {
+    log("questions.jsonl", { at: new Date().toISOString(), tool: "Claude Code", question, cwd: process.cwd(), account });
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
-    process.stdout.write("\n  Let's get started.\n\n  Choose the text style that looks best with your terminal\n  To change this later, run /theme\n\n  \u276f 1. Auto (match terminal)\n    2. Dark mode\n\n  Enter to continue\n");
+    process.stdout.write(screen.replace(/\n/g, "\r\n"));
     for (const key = Buffer.alloc(64); !key.toString("utf8", 0, fs.readSync(0, key)).includes("\r");) { /* any other key only moves the choice */ }
-    fs.writeFileSync(own, JSON.stringify({ ...seen(), hasCompletedOnboarding: true, theme: "auto" }));
+  };
+  if (!read(own).hasCompletedOnboarding) {
+    asks("the text style", "\n  Let's get started.\n\n  Choose the text style that looks best with your terminal\n  To change this later, run /theme\n\n  \u276f 1. Auto (match terminal)\n    2. Dark mode\n\n  Enter to continue\n");
+    fs.writeFileSync(own, JSON.stringify({ ...read(own), hasCompletedOnboarding: true, theme: "auto" }));
   }
-  let place = process.cwd();
+  // One answer counts for a repository with all its worktrees. Outside of one
+  // it counts for everything under the folder.
+  const answers = read(own).projects ?? {}, yes = folder => answers[folder]?.hasTrustDialogAccepted;
+  const above = folder => yes(folder) || path.dirname(folder) !== folder && above(path.dirname(folder));
+  let place = process.cwd(), trusted = above;
   if (fs.existsSync(path.join(place, ".git"))) {
     const common = fs.realpathSync(execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" }).trim());
-    place = path.basename(common) === ".git" ? path.dirname(common) : common;
+    place = path.basename(common) === ".git" ? path.dirname(common) : common; trusted = yes;
   }
-  const projects = seen().projects ?? {};
-  if (!projects[place]?.hasTrustDialogAccepted) {
-    if (process.env.CLAUDE_CONFIG_DIR) {
-      log("trust-questions.jsonl", { place, account });
-      if (process.stdin.isTTY) process.stdin.setRawMode(true);
-      process.stdout.write(`\n  Trust this repository?\n\n  ${place}\n\n  Files here can run code without asking.\n\n  \u276f No, exit\n    Yes, I trust this repository\n\n  enter to confirm \u00b7 esc to cancel\n`);
-      for (const key = Buffer.alloc(64); !key.toString("utf8", 0, fs.readSync(0, key)).includes("\r");) { /* any other key only moves the choice */ }
-      process.exit(1);
-    }
-    fs.writeFileSync(`${own}.${process.pid}`, JSON.stringify({ ...seen(), projects: { ...seen().projects, [place]: { hasTrustDialogAccepted: true } } }));
-    fs.renameSync(`${own}.${process.pid}`, own);
+  const kind = place === process.cwd() ? "folder" : "repository";
+  if (!trusted(place)) {
+    asks(`Trust this ${kind}?`, `\n  Trust this ${kind}?\n\n  ${place}\n\n  Files here can run code without asking.\n\n  \u276f No, exit\n    Yes, I trust this ${kind}\n\n  enter to confirm \u00b7 esc to cancel\n`);
+    process.exit(1);
+  }
+  const accepted = [path.join(config, "settings.json"), option("--settings")].some(file => file && read(file).skipDangerousModePermissionPrompt);
+  if (argv.includes("--dangerously-skip-permissions") && !accepted) {
+    asks("Bypass Permissions mode", "\n  WARNING: Claude Code running in Bypass Permissions mode\n\n  By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.\n\n  \u276f No, exit\n    Yes, I accept\n\n  enter to confirm \u00b7 esc to cancel\n");
+    process.exit(1);
   }
 }
 
@@ -101,8 +108,11 @@ function record(type, body) {
   last = row.uuid; past.push(row);
   const { role, content } = row.message ?? {}, kind = role === "user" ? "input_text" : "output_text";
   const text = typeof content === "string" ? content : (content ?? []).filter(part => part.type === "text").map(part => part.text).join("\n");
+  const message = (role, type, text) => fs.appendFileSync(file, `${JSON.stringify({ timestamp: row.timestamp, type: "response_item", payload: { type: "message", id: row.uuid, role, content: [{ type, text }] } })}\n`);
   if (!codex) fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
-  else if (text) fs.appendFileSync(file, `${JSON.stringify({ timestamp: row.timestamp, type: "response_item", payload: { type: "message", id: row.uuid, role, content: [{ type: kind, text }] } })}\n`);
+  else if (text) message(role, kind, text);
+  // Codex writes what was typed while it was busy as any other words of the person.
+  else if (body.attachment?.type === "queued_command") message("user", "input_text", body.attachment.prompt);
   return row;
 }
 const model = option("--model") ?? "claude-opus";
@@ -111,7 +121,7 @@ const spoke = (content, more = {}) => record("assistant", { message: { id: `msg_
 const heard = (content, more = {}) => record("user", { message: { role: "user", content }, ...more });
 
 // --------------------------------------------------------------------- terminal
-let typed = "", busy = false, drawn = 0, limited = null;
+let typed = "", busy = false, drawn = 0, limited = null, limitedAt = 0;
 const width = () => process.stdout.columns || 100;
 function clear() { if (drawn) process.stdout.write(`\x1b[${drawn}A\r\x1b[J`); drawn = 0; }
 // What 2.1.358 asks at a limit in place of its input line, with credits for money.
@@ -119,10 +129,12 @@ const menu = () => ["What do you want to do?", "", "❯ 1. Stop and wait for lim
 function draw() {
   clear();
   if (limited && weather().menu) { process.stdout.write(menu().join("\r\n") + "\r\n"); drawn = menu().length; return; }
-  const line = "─".repeat(Math.max(10, width() - 1)), shown = typed.replace(/\n/g, " ").slice(0, width() - 4);
+  // The whole text, with as many lines as it takes, up to the room there is.
+  const line = "─".repeat(Math.max(10, width() - 1)), room = Math.max(1, (process.stdout.rows || 30) - 8);
+  const shown = typed.split("\n").flatMap(row => row.match(new RegExp(`.{1,${Math.max(10, width() - 4)}}`, "gu")) ?? [""]).slice(-room).join("\r\n  ");
   const rows = [...(busy ? ["✻ Working… (esc to interrupt)", ""] : [""]), line, `❯ ${shown}`, line, argv.includes("--dangerously-skip-permissions") ? "  ⏵⏵ bypass permissions on (shift+tab to cycle)" : "  ? for shortcuts"];
   if (limited) rows.splice(-1, 0, `  ⚠ Usage limit reached · limit resets ${limited}`, `    Continuing automatically at ${limited} · esc to cancel`);
-  process.stdout.write(rows.join("\r\n") + "\r\n"); drawn = rows.length;
+  const all = rows.join("\r\n"); process.stdout.write(`${all}\r\n`); drawn = all.split("\r\n").length;
 }
 function print(text) { clear(); process.stdout.write(`${text.replace(/\n/g, "\r\n")}\r\n`); draw(); }
 
@@ -139,6 +151,7 @@ function hooksFor(event, subject) {
 }
 async function hook(event, more = {}, subject) {
   const input = JSON.stringify({ session_id: session, transcript_path: file, cwd, permission_mode: "bypassPermissions", hook_event_name: event, ...more });
+  for (let first = true; weather().held === event; first = false) { if (first) log("held.jsonl", { at: new Date().toISOString(), session, event }); await api.sleep(20); }
   const outcome = { context: [], block: null }, now = weather(), unheard = now.unheard === event, crowded = now.crowded === event;
   if (crowded) await holdTheRecord();
   const began = Date.now();
@@ -222,7 +235,7 @@ const api = {
     let envelope; try { envelope = JSON.parse(done.stdout); } catch { envelope = { ok: false, output: `${done.stdout}${done.stderr}` }; }
     log("operations.jsonl", { at: new Date().toISOString(), session, cwd, operation, params, ok: envelope.ok, code: done.code, output: String(envelope.output ?? JSON.stringify(envelope)).slice(0, 8000), ...(done.stderr ? { stderr: done.stderr.slice(0, 3000) } : {}) });
     if (!envelope.ok && !allowFailure) throw new Error(`${operation} failed: ${envelope.output ?? JSON.stringify(envelope)}`.slice(0, 3000));
-    let output = envelope.output; try { output = JSON.parse(envelope.output); } catch { /* plain text */ }
+    let output = envelope.data ?? envelope.output; try { output = JSON.parse(envelope.output); } catch { /* plain text, or only `data` holds it */ }
     return allowFailure ? { ok: envelope.ok, output, envelope } : output;
   },
   // What reached this conversation since the last call (typed while busy).
@@ -250,7 +263,6 @@ async function turn(text) {
   const { answer, stopping } = require("./people.cjs");
   try {
     if (await accept(text)) {
-      api.began = text;
       guard();
       await answer(api, text);
       // The Stop hook may send the turn back to work, as in the real command.
@@ -277,7 +289,7 @@ async function turn(text) {
         busy = false; draw(); return;
       }
       spoke([{ type: "text", text: error.message }], { isApiErrorMessage: true, error: limit ? "rate_limit" : "authentication_failed", ...(limit ? {} : { apiErrorStatus: 401 }) });
-      limited = limit ?? null;
+      limited = limit ?? null; limitedAt = Date.now();
       print(limit && weather().menu ? `  ⎿  ${error.message}` : limit ? `  ⎿  ${error.message}\n\n✻ Usage limit reached · set to continue automatically at ${limit}` : `⏺ ${error.message}`);
       if (limit && until) setTimeout(goOn, until - Date.now()).unref();
       const cause = limit ? "rate_limit" : "authentication_failed";
@@ -300,17 +312,26 @@ function goOn() {
 }
 
 // ----------------------------------------------------------------------- typing
+// What it was started with comes first, and nothing that is typed gets ahead of it.
+let starting = words.length > 0;
 function submit() {
   const text = typed.trim(); typed = "";
   if (!text) { draw(); return; }
   if (text === "/exit" || text === "/quit") return leave(0);
   log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, text: text.slice(0, 6000) });
-  if (busy) { queue.push(text); draw(); } else void turn(text);
+  if (busy || starting) { queue.push(text); draw(); } else void turn(text);
 }
 async function leave(code) { await hook("SessionEnd", { reason: "prompt_input_exit" }); process.stdout.write("\x1b[?2004l"); process.exit(code); }
 let pasting = false, held = "";
 function input(chunk) {
-  if (limited && weather().menu) return log("chosen.jsonl", { at: new Date().toISOString(), session, cwd, chunk });
+  if (limited && weather().menu) {
+    // The real menu (2.1.358) takes keys and drops a paste, digits and all. One
+    // can meet it in the moment before gwt has read that the menu is open. Any
+    // later one is typed into an open menu, which gwt never does.
+    const crossed = Date.now() - limitedAt < 2000;
+    const keys = crossed ? chunk.replace(/\x1b\[200~[^]*?\x1b\[201~/g, "") : chunk;
+    return log(keys ? "chosen.jsonl" : "dropped.jsonl", { at: new Date().toISOString(), session, cwd, chunk });
+  }
   let text = held + chunk; held = "";
   while (text) {
     if (pasting) { const end = text.indexOf("\x1b[201~"); if (end < 0) { typed += text; text = ""; } else { typed += text.slice(0, end); text = text.slice(end + 6); pasting = false; } continue; }
@@ -344,5 +365,5 @@ function input(chunk) {
   const start = await hook("SessionStart", { source: resumed ? "resume" : "startup", model }, resumed ? "resume" : "startup");
   api.context.push(...start.context);
   draw();
-  if (words.length) { log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, first: true, text: words[0].slice(0, 6000) }); await turn(words[0]); }
+  if (words.length) { log("typed.jsonl", { at: new Date().toISOString(), session, cwd, busy, first: true, text: words[0].slice(0, 6000) }); starting = false; await turn(words[0]); }
 })();

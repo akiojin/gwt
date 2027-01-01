@@ -90,6 +90,17 @@ test("a phone marks the tab of the screen: a project's screens belong to Project
   assert.deepEqual(await marked(null), []);
 });
 
+// specs-screen FR-016.
+test("a spec read from its task is a page of Tasks, and from the navigation a screen of its own", async () => {
+  const { chrome, item } = projectPage();
+  chrome.setProject({ name: "gwt" });
+  for (const [surface, marked] of [["task-spec", "issues"], ["specs", "specs"]]) {
+    chrome.setActiveSurface(surface);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(["issues", "specs"].filter(id => item(id).getAttribute("aria-current") === "page"), [marked]);
+  }
+});
+
 test("the settings of this computer and of the project are marked apart (settings-and-profiles FR-038)", async () => {
   const { document, chrome, item } = projectPage();
   chrome.setProject({ name: "gwt" });
@@ -223,8 +234,9 @@ test("only a running task's mark turns, and the motion moves nothing but transfo
   const marks = Object.fromEntries([...document.querySelectorAll("[data-side-task]")]
     .map(row => [row.dataset.sideTask, row.querySelector(".task-mark svg")]));
   assert.equal(marks.here.dataset.turning, "true");
-  assert.match(marks.here.style.animationDelay, /^-\d+ms$/, "the angle follows the clock");
+  assert.match(marks.here.style.animationDelay, /^(-\d+|0)ms$/, "the angle follows the clock");
   assert.equal(marks.there.dataset.turning, undefined);
+  assert.match(componentsCss, /animation: task-mark-turn 3\.2s steps\(32\) infinite;/);
   assert.match(componentsCss, /@keyframes task-mark-turn \{\s*to \{ transform: rotate\(1turn\); \}\s*\}/);
   assert.match(componentsCss, /:root\[data-page-hidden\] \.task-mark svg \{\s*animation: none;/);
   assert.match(componentsCss, /@media \(prefers-reduced-motion: reduce\) \{\s*\.task-mark svg\[data-turning="true"\] \{\s*animation: none;/);
@@ -510,4 +522,53 @@ test("the mark of a shared project stands beside its name and opens Team", async
   assert.deepEqual(calls, ["team"]);
   chrome.setSharing(null);
   assert.equal(document.querySelector("[data-project-sharing]"), null);
+});
+
+test("the frame serves one project after another, and the one before it has no say any more", async () => {
+  const { document, window } = parseHTML(indexHtml);
+  globalThis.document = document;
+  globalThis.window = window;
+  const frame = createAppChrome({ document });
+  frame.mountContext(document.getElementById("app-head-context"));
+  frame.mountNav(document.getElementById("app-head-nav"));
+  frame.mountProjectScreens(document.getElementById("project-screens"));
+  const show = (currentKey, name) => {
+    const calls = [], page = new AbortController();
+    const chrome = frame.show({ signal: page.signal, currentKey, handlers: { needs: () => calls.push(name), openTask: task => calls.push([name, task.id]) } });
+    return { chrome, calls, leave: () => page.abort() };
+  };
+  const shownName = () => document.querySelector(".app-head__project-name")?.textContent ?? null;
+  const rows = () => [...document.querySelectorAll("[data-side-project]")];
+  const current = () => rows().filter(row => row.getAttribute("aria-current")).map(row => row.dataset.sideProject);
+
+  const one = show(KEY, "one");
+  one.chrome.receive(sideList);
+  one.chrome.setProject({ name: "gwt" });
+  one.chrome.setWaiting({ [KEY]: 2, [OTHER]: 1 });
+  one.chrome.setNotifications({ count: 3 });
+  const seen = [];
+  one.chrome.side.subscribe(state => state.projects, () => seen.push("one"));
+  one.chrome.taskAsked.subscribe(() => seen.push("one asked"));
+  assert.equal(shownName(), "gwt");
+  assert.deepEqual(current(), [KEY]);
+  const before = rows();
+
+  one.leave();
+  const two = show(OTHER, "two");
+  assert.equal(shownName(), "bt", "the name is there at once");
+  assert.deepEqual(current(), [OTHER]);
+  assert.deepEqual(rows(), before, "the rows on the left are the same elements");
+  await click(document.querySelector('[data-destination="needs"]'));
+  assert.deepEqual([one.calls, two.calls], [[], ["two"]], "a press belongs to the project in view");
+
+  // What project one still had on its way.
+  const drawnNow = document.body.outerHTML;
+  one.chrome.setProject({ name: "gwt" });
+  one.chrome.setWaiting({});
+  one.chrome.setNotifications({ count: 9 });
+  one.chrome.receive({ ...sideList, projects: [], tasks: [] });
+  assert.equal(document.body.outerHTML, drawnNow);
+  seen.length = 0;
+  two.chrome.receive({ kind: "side_list", full: false, removed: [], tasks: [], projects: [{ ...sideList.projects[1], running: 4 }] });
+  assert.deepEqual(seen, [], "nobody of project one is told");
 });

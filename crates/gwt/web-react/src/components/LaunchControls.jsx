@@ -112,65 +112,10 @@ function SettledInput({ value, onSettle, ...input }) {
     onBlur={() => { if (shown === (value || "")) choose(null); }} {...input} />;
 }
 
-export function LaunchText({ label, value, placeholder, onChange, wide, type = "text" }) {
+export function LaunchText({ label, value, placeholder, onChange, wide }) {
   return (
     <LaunchField label={label} wide={wide}>
-      <SettledInput type={type} aria-label={label} placeholder={placeholder || undefined} value={value} onSettle={onChange} />
-    </LaunchField>
-  );
-}
-
-const OTHER = "__other__";
-
-// The choices come from the reader's own Hermes settings. What they do not
-// hold can still be written.
-export function LaunchChoiceOrText({ label, value, choices, onChange, placeholder, customLabel }) {
-  const [shown, choose] = useChosen(value || "");
-  const [writing, setWriting] = useState(false);
-  const input = useRef(null);
-  const known = choices || [];
-  const other = writing || Boolean(shown) && !known.includes(shown);
-  useLayoutEffect(() => { if (writing) focusElement(input.current?.querySelector("input")); }, [writing]);
-  return (
-    <LaunchField label={label}>
-      <select className="launch-select" aria-label={label} value={other ? OTHER : shown}
-        onChange={event => {
-          const next = event.target.value;
-          setWriting(next === OTHER);
-          if (next !== OTHER) { choose(next); onChange(next); }
-        }}>
-        <option value="">(use config default)</option>
-        {known.map(choice => <option key={choice} value={choice}>{choice}</option>)}
-        <option value={OTHER}>Other…</option>
-      </select>
-      {other ? <div ref={input} className="launch-other">
-        <SettledInput type="text" aria-label={customLabel} placeholder={placeholder} value={known.includes(shown) ? "" : shown}
-          onSettle={text => { setWriting(false); choose(text); onChange(text); }} />
-      </div> : null}
-    </LaunchField>
-  );
-}
-
-const listOf = text => [...new Set(String(text || "").split(",").map(item => item.trim()).filter(Boolean))];
-
-// The value stays one comma-separated text, as the Hermes command line takes it.
-export function LaunchChecks({ label, value, choices, onChange, placeholder }) {
-  const [shown, choose] = useChosen(value || "");
-  const known = choices || [], picked = listOf(shown);
-  const settle = items => { const text = listOf(items.join(",")).join(","); choose(text); onChange(text); };
-  const extra = picked.filter(item => !known.includes(item));
-  return (
-    <LaunchField label={label} wide>
-      {known.length ? <div className="launch-multi-choice" role="group" aria-label={label}>{known.map(choice => (
-        <label key={choice} className="launch-inline-check">
-          <input type="checkbox" value={choice} aria-label={`${label}: ${choice}`} checked={picked.includes(choice)}
-            onChange={event => settle([...known.filter(item => item === choice ? event.target.checked : picked.includes(item)), ...extra])} />
-          <span>{choice}</span>
-        </label>))}</div> : null}
-      <div className="launch-other">
-        <SettledInput type="text" aria-label={`Other ${label.toLowerCase()}`} placeholder={placeholder} value={extra.join(",")}
-          onSettle={text => settle([...known.filter(item => picked.includes(item)), text])} />
-      </div>
+      <SettledInput type="text" aria-label={label} placeholder={placeholder || undefined} value={value} onSettle={onChange} />
     </LaunchField>
   );
 }

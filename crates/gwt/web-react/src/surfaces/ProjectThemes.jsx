@@ -4,6 +4,9 @@ import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
+import { MovingRows } from "../components/MovingRows.jsx";
+import { ProgressRing } from "../components/ProgressRing.jsx";
+import { ThemeKind } from "../components/ThemeKind.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { dateOf } from "../../../web/time-format.js";
 
@@ -22,13 +25,11 @@ const COPY = {
   gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  progress: ({ total, completed, completedToday }) => `${plural(total, "task")} under it · ${completed} finished${completedToday ? `, ${completedToday} of them today` : ""} · ${Math.max(0, total - completed)} left`,
+  progress: ({ total, completed, completedToday }) => total ? `${completed} of ${plural(total, "task")} finished${completedToday ? `, ${completedToday} of them today` : ""} · ${Math.max(0, total - completed)} left` : "No tasks yet",
   back: "Tasks",
-  kind: total => `Theme · ${plural(total, "task")} under it`,
-  github: number => `This theme is a GitHub Issue: #${number}`,
-  openGithub: "Open on GitHub",
-  about: "About this theme",
-  edit: "Edit description and conditions",
+  github: number => `On GitHub: Issue #${number}`,
+  about: "Why",
+  edit: "Edit",
   doneWhen: "Done when",
   doneWhenDefault: "Every task under it is finished.",
   evidence: text => `Shown by: ${text}`,
@@ -43,12 +44,10 @@ const COPY = {
   unfinished: "Not finished yet",
   reopened: at => `Put back to “not finished”${at ? ` on ${formatDate(at)}` : ""}:`,
   reopenedNext: "The Project Manager adds the work that is missing.",
-  origin: "Source of this theme",
-  recorded: at => `Recorded automatically from the conversation on Home${at ? ` on ${formatDate(at)}` : ""}. What was asked or decided later is added to the GitHub Issue.`,
-  openConversation: "Show in conversation",
+  recorded: at => `The PM made this theme from your conversation${at ? ` on ${formatDate(at)}` : ""}.`,
+  openConversation: "Show it",
   noSummary: "This theme has no description.",
-  progressTitle: "Progress",
-  issues: "Tasks under this theme",
+  issues: "Tasks",
   issuesPartial: (shown, total) => `Showing the first ${shown} of ${total} tasks. Open the theme on GitHub to see the rest.`,
   noIssues: "No tasks sit under this theme yet. The PM adds them as the work is planned.",
   issueOpen: "Open",
@@ -88,16 +87,8 @@ const formatDate = value => dateOf(value) || value;
 
 function Progress({ theme }) {
   return (
-    <div
-      className="project-themes__bar"
-      role="progressbar"
-      aria-label={COPY.progress(theme)}
-      aria-valuemin={0}
-      aria-valuemax={theme.total}
-      aria-valuenow={theme.completed}
-    >
-      <i style={{ width: `${theme.percent}%` }} />
-    </div>
+    <ProgressRing percent={theme.percent} className="project-themes__ring" role="progressbar" aria-label={COPY.progress(theme)}
+      aria-valuemin={0} aria-valuemax={theme.total} aria-valuenow={theme.completed} />
   );
 }
 
@@ -189,11 +180,12 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
     <>
       <header className="project-themes__header">
         <button type="button" className="project-themes__back" data-themes-back onClick={actions.closeTheme}>{`← ${COPY.back}`}</button>
-        <h1 tabIndex={-1} ref={headingRef}>{`${theme.title} (#${theme.number})`}</h1>
-        <p className="project-themes__lead">{COPY.kind(theme.total)}</p>
-        <p className="project-themes__meta">
-          {COPY.github(theme.number)}{" "}
-          <a href={theme.url} target="_blank" rel="noopener noreferrer">{COPY.openGithub}</a>
+        <div><ThemeKind /></div>
+        <h1 tabIndex={-1} ref={headingRef}>{theme.title}</h1>
+        <p className="project-themes__made">
+          {theme.recordedFrom ? <span data-theme-origin>{COPY.recorded(theme.recordedFrom.recordedAt)}{" "}
+            <button type="button" className="text-button" data-theme-conversation onClick={() => actions.openConversation(theme.recordedFrom)}>{COPY.openConversation}</button></span> : null}
+          <a href={theme.url} target="_blank" rel="noopener noreferrer">{COPY.github(theme.number)}</a>
         </p>
       </header>
       {view.error ? <p className="project-themes__error" role="alert">{view.error}</p> : null}
@@ -207,38 +199,18 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
           </>
         )}
         <Ending view={view} theme={theme} actions={actions} />
-        <div className="project-themes__progress">
-          <div className="project-themes__row-text">
-            <span className="project-themes__row-title">{COPY.progressTitle}</span>
-            <span className="project-themes__meta">{COPY.progress(theme)}</span>
-            <Progress theme={theme} />
-          </div>
-          <Badge status={theme.status} />
-        </div>
       </section>
-      {theme.recordedFrom ? (
-        <section className="project-themes__group" data-theme-origin>
-          <h2>{COPY.origin}</h2>
-          <div className="project-themes__progress">
-            <div className="project-themes__row-text">
-              <span className="project-themes__meta">{COPY.recorded(theme.recordedFrom.recordedAt)}</span>
-            </div>
-            <button type="button" data-theme-conversation onClick={() => actions.openConversation(theme.recordedFrom)}>
-              {COPY.openConversation}
-            </button>
-          </div>
-        </section>
-      ) : null}
       <section className="project-themes__group">
-        <h2>{COPY.issues}</h2>
-        <ul className="project-themes__list" data-theme-issues>
+        <div className="project-themes__tasks"><h2>{COPY.issues}</h2>
+          <div data-theme-progress>{theme.total ? <Progress theme={theme} /> : null}<span className="project-themes__meta">{COPY.progress(theme)}</span>{theme.total || theme.state ? <Badge status={theme.status} /> : null}</div></div>
+        <MovingRows as="ul" order={theme.issues.map(issue => issue.number).join()} className="project-themes__list" data-theme-issues>
           {theme.issues.map(issue => {
             const now = issue.completed ? null : view.states[issue.number];
             const text = (
               <>
                 {now ? <TaskMark state={now.mark} /> : null}
                 <span className="project-themes__row-text">
-                  <span className="project-themes__row-title">{`${issue.title} (#${issue.number})`}</span>
+                  <span className="project-themes__row-title"><span className="knowledge-row-number">{`#${issue.number}`}</span>{issue.title}</span>
                   {issue.inRepository ? null : <span className="project-themes__meta">{COPY.otherRepository}</span>}
                   {now?.reason ? <span className="project-themes__meta" data-theme-issue-reason data-failed={now.failed || undefined}>{now.reason}</span> : null}
                 </span>
@@ -261,7 +233,7 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
               </li>
             );
           })}
-        </ul>
+        </MovingRows>
         {theme.issues.length ? null : <p className="project-themes__hint" data-theme-no-issues>{COPY.noIssues}</p>}
         {theme.total > theme.issues.length ? <p className="project-themes__hint">{COPY.issuesPartial(theme.issues.length, theme.total)}</p> : null}
       </section>

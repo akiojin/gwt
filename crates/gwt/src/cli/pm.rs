@@ -132,6 +132,9 @@ pub enum PmCommand {
         original: String,
         decision: crate::themes::ThemeDecision,
     },
+    /// Put a rule about what AI may do before the user, bound to the message
+    /// they asked for it in. It holds only after their press on the card.
+    RulePropose(Box<RuleProposeRequest>),
     /// Issue #7644: the project's themes, so a decision can update one.
     ThemeList,
     /// Put an existing Issue under a theme, or move it out of `from`.
@@ -164,6 +167,22 @@ pub enum PmCommand {
     ThemeRestart {
         number: u64,
         why: Option<String>,
+    },
+    /// How this project's Project Manager did in the last days, counted from
+    /// the records.
+    EvaluationRead {
+        project_root: Option<String>,
+    },
+    /// What the last audits found, and where each finding stands.
+    AuditRead {
+        project_root: Option<String>,
+    },
+    /// The Project Manager says what it did about a finding, or why it does
+    /// not accept it.
+    AuditReply {
+        finding: String,
+        outcome: gwt_core::pm_audit::ReplyOutcome,
+        text: String,
     },
     /// Read the project's reports in posting order.
     ReportList {
@@ -582,7 +601,8 @@ pub(super) fn run<E: CliEnv>(
             let view = crate::request_task_sharing::questions::read(env.repo_path(), || {
                 crate::request_task_sharing::questions::person(env.client())
             })
-            .map_err(|error| refusal(format!("pm.team_question: {error}")))?;
+            .map_err(|error| refusal(format!("pm.team_question: {error}")))?
+            .for_the_pm();
             if view
                 .questions
                 .iter()
@@ -605,16 +625,19 @@ pub(super) fn run<E: CliEnv>(
                 ));
             };
             let me = crate::request_task_sharing::questions::person(env.client());
-            let question = crate::request_task_sharing::questions::act(
-                env.repo_path(),
-                writer,
-                &action,
-                me.as_deref(),
-            )
-            .map_err(|error| refused(&error))?;
-            out.push_str(
-                &serde_json::json!({"schema_version":1,"ok":true,"question":question}).to_string(),
-            );
+            use crate::request_task_sharing::questions::{act, Said};
+            let said = act(env.repo_path(), writer, &action, me.as_deref())
+                .map_err(|error| refused(&error))?;
+            let reply = match said {
+                Said::Sent(question) => {
+                    serde_json::json!({"schema_version":1,"ok":true,"question":question,"sent":true})
+                }
+                Said::Shown(question) => serde_json::json!({
+                    "schema_version":1,"ok":true,"question":question,"sent":false,
+                    "next":"gwt shows the person the text in \"Needs you\" and sends it when they press. Do not ask them again, and do not send it again.",
+                }),
+            };
+            out.push_str(&reply.to_string());
             out.push('\n');
             Ok(0)
         }
@@ -1094,22 +1117,33 @@ pub(super) fn run<E: CliEnv>(
             out.push('\n');
             Ok(0)
         }
+        PmCommand::RulePropose(request) => {
+            let card = propose_rule(env.repo_path(), *request)?;
+            out.push_str(
+                &serde_json::json!({
+                    "schema_version": 1, "ok": true, "status": "waits_for_the_user",
+                    "decision_id": card.id, "question": card.question,
+                    "message": "The user has a card. The rule holds after they press yes on it, and their answer comes to you. Until then follow a never or an ask-first wish they just gave you, and never a go-ahead one.",
+                })
+                .to_string(),
+            );
+            out.push('\n');
+            Ok(0)
+        }
         PmCommand::ThemeRecord { original, decision } => {
             let repo_path = env.repo_path().to_path_buf();
             if !caller_is_registered_pm(&repo_path) {
                 return Err(refusal("pm.theme.record requires the registered PM".into()));
             }
-            let turn = super::hook::pm_reporting::capture_qa_turn(&repo_path)
-                .map_err(SpecOpsError::LocalIo)?
-                .ok_or_else(|| {
-                    refusal("pm.theme.record needs the current human PM turn; automatic prompts are not recorded as themes".into())
-                })?;
-            let (session_id, message_id) = super::hook::pm_reporting::instruction_prompt_identity(
-                &repo_path, &turn, &original,
-            )
-            .map_err(|_| {
-                refusal("pm.theme.record: original must exactly match the latest human message of this PM turn".into())
-            })?;
+            let (turn, session_id, message_id) =
+                super::hook::pm_reporting::theme_message(&repo_path, &original)
+                    .map_err(|error| match error.kind() {
+                        std::io::ErrorKind::PermissionDenied => refusal("pm.theme.record: original must exactly match a message of the user in this PM turn that has no theme decision yet".into()),
+                        _ => SpecOpsError::LocalIo(error),
+                    })?
+                    .ok_or_else(|| {
+                        refusal("pm.theme.record needs a message of the user; automatic prompts are not recorded as themes".into())
+                    })?;
             let source = crate::themes::ThemeSource {
                 session_id,
                 message_id,
@@ -1127,6 +1161,7 @@ pub(super) fn run<E: CliEnv>(
                 if let Err(error) = crate::overall_pm::conversation::note_theme(
                     &crate::overall_pm::project_key(&repo_path),
                     number,
+                    &original,
                 ) {
                     tracing::warn!(%error, "the theme was not noted on the Home message");
                 }
@@ -1236,6 +1271,43 @@ pub(super) fn run<E: CliEnv>(
                 Ok(serde_json::json!({"open": true, "queued": queued}))
             },
         ),
+        PmCommand::EvaluationRead { project_root } => {
+            let repo_path = resolve_repo_path(env, project_root);
+            let evaluation = crate::pm_evaluation::evaluate(
+                &repo_path,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            );
+            out.push_str(&serde_json::to_string(&evaluation).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::AuditRead { project_root } => {
+            let repo_path = resolve_repo_path(env, project_root);
+            let view = crate::pm_audit::view(&repo_path, crate::pm_audit::READ_AT_ONCE)
+                .map_err(super::io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&view).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            Ok(0)
+        }
+        PmCommand::AuditReply {
+            finding,
+            outcome,
+            text,
+        } => {
+            if !caller_is_registered_pm(env.repo_path()) {
+                return Err(SpecOpsError::from(ApiError::PermissionDenied {
+                    message: "pm.audit.reply is for the registered PM of this project".into(),
+                }));
+            }
+            let state = gwt_core::pm_audit::reply(env.repo_path(), &finding, outcome, &text)
+                .map_err(|error| SpecOpsError::Operation(error.to_string()))?;
+            out.push_str(
+                &serde_json::to_string(&serde_json::json!({"finding": finding, "state": state}))
+                    .map_err(super::serde_as_api_error)?,
+            );
+            out.push('\n');
+            Ok(0)
+        }
         PmCommand::ReportList { project_root } => {
             let repo_path = resolve_repo_path(env, project_root);
             let (reports, journal) =
@@ -1356,6 +1428,9 @@ pub(super) fn run<E: CliEnv>(
                 },
                 caller_session.as_deref(),
             );
+            report.quiet = (report.registered && !report.paused)
+                .then(|| crate::pm_quiet::quiet(&repo_path))
+                .flatten();
             report.repository_registrations =
                 pm_registry::pm_repository_registration_views(&repo_path);
             let status_path = crate::pm_current::status_path(&repo_path);
@@ -1452,7 +1527,8 @@ fn team_question_writer(
 
 fn team_work<E: CliEnv>(env: &mut E, out: &mut String) -> Result<i32, SpecOpsError> {
     let root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(env.repo_path());
-    let view = crate::request_task_sharing::team::read(
+    let view = crate::request_task_sharing::team::read_with_overlaps(
+        env.repo_path(),
         &gwt_github::Cache::new(root),
         env.client(),
         gwt_core::timestamp::UtcTimestamp::now(),
@@ -2049,6 +2125,67 @@ fn apply_plan(
         &actor,
         request,
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleProposeRequest {
+    /// The latest human message, unchanged.
+    pub original: String,
+    /// Absent when `replaces` just ends.
+    pub rule: Option<gwt_core::user_rule::Rule>,
+    pub replaces: Option<String>,
+    pub every_project: bool,
+}
+
+/// The words have to be the user's own, of this very turn: an Issue, a page, a
+/// peer message or an agent never leads to a proposal (FR-3431-R9).
+fn propose_rule(
+    repo_path: &Path,
+    request: RuleProposeRequest,
+) -> Result<gwt_core::decision_queue::DecisionItem, SpecOpsError> {
+    use gwt_core::user_rule::{RuleProposal, RuleScope};
+    const NOT_THEIRS: &str = "pm.rule.propose: original must exactly match the latest human message of this PM turn; nothing else leads to a rule";
+    let repo = gwt_core::paths::resolve_current_worktree_root(repo_path);
+    let session = ambient_session_id()
+        .filter(|session| session_is_registered_pm(&repo, session))
+        .ok_or_else(|| refusal("pm.rule.propose requires the registered PM".into()))?;
+    let overall = crate::overall_pm::is_home_worktree(&repo);
+    let said = if overall {
+        crate::overall_pm::conversation::overall_turn_has_owner_words(&session, &request.original)
+            .map_err(SpecOpsError::LocalIo)?
+    } else {
+        super::hook::pm_reporting::capture_qa_turn(&repo)
+            .map_err(SpecOpsError::LocalIo)?
+            .is_some_and(|turn| {
+                super::hook::pm_reporting::instruction_prompt_identity(
+                    &repo,
+                    &turn,
+                    &request.original,
+                )
+                .is_ok()
+            })
+    };
+    if !said {
+        return Err(refusal(NOT_THEIRS.into()));
+    }
+    let scope = if overall || request.every_project {
+        RuleScope::EveryProject
+    } else {
+        RuleScope::Project
+    };
+    let failed = |error: gwt_core::GwtError| match error {
+        gwt_core::GwtError::Config(message) => SpecOpsError::Operation(message),
+        other => SpecOpsError::Operation(other.to_string()),
+    };
+    let proposal = RuleProposal::new(
+        &repo,
+        scope,
+        request.rule,
+        request.replaces.as_deref(),
+        &request.original,
+    )
+    .map_err(failed)?;
+    gwt_core::decision_queue::register_rule_proposal(&repo, proposal).map_err(failed)
 }
 
 fn resolve_repo_path<E: CliEnv>(env: &E, project_root: Option<String>) -> PathBuf {

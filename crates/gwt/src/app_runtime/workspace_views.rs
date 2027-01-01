@@ -5232,7 +5232,7 @@ fn agent_roster_view_from_snapshot(
             },
             reasoning: session.reasoning_level.clone(),
             environment: account_name(session),
-            account_choice: session.execution_account_choice,
+            account_choice: session.account_choice(),
             issue_number: session.linked_issue_number,
             other_repository: other_repository(session),
             title,
@@ -5480,7 +5480,7 @@ fn agent_roster_view_from_snapshot(
                 }),
                 warning_count: None,
                 environment: account_name(session),
-                account_choice: session.execution_account_choice,
+                account_choice: session.account_choice(),
                 started_at: session.created_at.to_rfc3339(),
             },
         );

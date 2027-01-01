@@ -4,7 +4,7 @@
 //! launching, and tracking coding agent sessions (Claude Code, Codex,
 //! OpenCode, Copilot, and custom agents).
 
-pub mod antigravity_models;
+pub mod antigravity;
 pub mod audit;
 pub mod backend;
 pub mod backend_store;
@@ -13,6 +13,7 @@ pub mod codex_shared_state;
 pub mod custom;
 pub mod detect;
 pub mod environment;
+pub mod kept_version;
 pub mod launch;
 pub mod model_connection;
 pub mod permission_mode;
@@ -34,9 +35,9 @@ pub mod types;
 #[cfg(test)]
 pub(crate) mod test_capture;
 
-pub use antigravity_models::{
-    antigravity_model, antigravity_model_arg, antigravity_model_launch_error, AntigravityModel,
-    ANTIGRAVITY_MODELS,
+pub use antigravity::{
+    antigravity_account, antigravity_model, antigravity_models, parse_antigravity_models,
+    save_antigravity_account, AntigravityAccount, AntigravityModel,
 };
 pub use audit::{
     is_secret_env_key, redact_env_value_for_audit, redact_secrets_in_agent, REDACTED_PLACEHOLDER,
@@ -59,6 +60,9 @@ pub use custom::CustomCodingAgent;
 pub use detect::{AgentDetector, DetectedAgent};
 pub use environment::{
     ambient_conversation_id, CodexAuthRoot, CodexAuthRootOrigin, LaunchEnvironment,
+};
+pub use kept_version::{
+    kept_directory, kept_route, kept_versions_directory, use_copy, use_kept_version, KeptRoute,
 };
 pub use launch::{
     canonical_launch_args, codex_reasoning_effort, normalize_launch_args, validate_native_tuning,
@@ -131,7 +135,8 @@ pub use store::{
     DISABLE_GLOBAL_CUSTOM_AGENTS_ENV,
 };
 pub use types::{
-    builtin_agent_descriptor_for_command, builtin_agent_descriptors, resolve_agent_id, AgentColor,
-    AgentId, AgentInfo, AgentStatus, BuiltinAgentDescriptor, DistributionRoute,
-    DockerLifecycleIntent, LaunchRoute, LaunchRuntimeTarget, SessionMode, WindowsShellKind,
+    builtin_agent_descriptor_for_command, builtin_agent_descriptors, known_agent_descriptors,
+    resolve_agent_id, AgentColor, AgentId, AgentInfo, AgentStatus, BuiltinAgentDescriptor,
+    DistributionRoute, DockerLifecycleIntent, LaunchRoute, LaunchRuntimeTarget, SessionMode,
+    WindowsShellKind,
 };

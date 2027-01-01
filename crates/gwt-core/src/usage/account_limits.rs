@@ -52,9 +52,10 @@ pub fn read_account_limits(path: &Path) -> Vec<AccountLimit> {
 }
 
 /// Keep `limit` as the account's latest observation. An older observation
-/// never replaces a newer one. Every project on the host writes this file, so
+/// never replaces a newer one, and a notice that does not say until when leaves
+/// the time an earlier one gave, while that is ahead. Every project on the host writes this file, so
 /// the read and the write share one lock.
-pub fn record_account_limit(path: &Path, limit: AccountLimit) -> io::Result<()> {
+pub fn record_account_limit(path: &Path, mut limit: AccountLimit) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -80,6 +81,13 @@ pub fn record_account_limit(path: &Path, limit: AccountLimit) -> io::Result<()> 
         (recorded.provider == limit.provider && recorded.account_id == limit.account_id)
             .then_some((account, recorded))
     });
+    if limit.observation.resets_at.is_none() {
+        limit.observation.resets_at = recorded
+            .as_ref()
+            .filter(|(_, recorded)| recorded.observation.series == limit.observation.series)
+            .and_then(|(_, recorded)| recorded.observation.resets_at)
+            .filter(|reset| *reset > limit.observation.detected_at);
+    }
     let entry = serde_json::to_value(&limit)?;
     match recorded {
         Some((_, recorded))
@@ -115,6 +123,7 @@ mod tests {
             observation: LimitObservation {
                 detected_at: detected.parse().unwrap(),
                 resets_at: Some("2026-11-24T06:00:00Z".parse().unwrap()),
+                series: None,
             },
         }
     }
@@ -159,6 +168,31 @@ mod tests {
         assert_eq!(rows[0].last_limit, None, "the default account hit no limit");
         assert_eq!(rows[1].last_limit, Some(later.observation));
         assert_eq!(rows[2].last_limit, Some(other.observation));
+    }
+
+    /// Without that time the account counted as one with room, and the next agent
+    /// started on it only to be refused.
+    #[test]
+    fn a_notice_without_a_time_leaves_the_time_that_is_still_ahead() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("account-limits.json");
+        let seen = |detected: &str, timed: bool| {
+            let mut limit = limit(UsageProvider::ClaudeCode, "claude", detected);
+            if !timed {
+                limit.observation.resets_at = None;
+            }
+            record_account_limit(&path, limit).unwrap();
+            let [kept] = &read_account_limits(&path)[..] else {
+                panic!("one record of one account");
+            };
+            assert_eq!(kept.observation.detected_at, detected.parse().unwrap());
+            kept.observation.resets_at
+        };
+        let reset = Some("2026-11-24T06:00:00Z".parse().unwrap());
+        assert_eq!(seen("2026-11-24T01:00:00Z", false), None);
+        assert_eq!(seen("2026-11-24T02:00:00Z", true), reset);
+        assert_eq!(seen("2026-11-24T02:00:05Z", false), reset);
+        assert_eq!(seen("2026-11-24T06:00:01Z", false), None, "it has passed");
     }
 
     #[test]

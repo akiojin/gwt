@@ -44,6 +44,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         updateTerminalGridMessage,
       } from "/agent-kanban-surface.js";
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
+      import { createAgentTools } from "/agent-tools.js";
       import { createExecutionEnvironments } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createFinishedWork } from "/finished-work.js";
@@ -68,6 +69,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         workClosePendingKey,
       } from "/launch-pending-controller.js";
       import { createConfirmSheet } from "/confirm-sheet.js";
+      import { createAskedTwice } from "/asked-twice.js";
       import { createStartByHand } from "/start-by-hand.js";
       import { createConnectionOverlay, NOT_SENT, whileDisconnected } from "/connection-overlay.js";
       import { createChatNotices, githubStopOf, noticeMark } from "/chat-notices.js";
@@ -94,7 +96,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
-      import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
+      import { createPmOverview, createPmReview, createStandingInstructions } from "/pm-overview.js";
       import { createProjectCleanup } from "/project-cleanup.js";
       import { setPlaceNames } from "/home-path.js";
       import { createProjectContainers } from "/project-containers.js";
@@ -151,6 +153,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         decodeTerminalSnapshotBoundary,
         elementHasLayoutBox,
         gateTerminalInputForReadiness,
+        dropTypedEarly,
+        holdTypedEarly,
+        isOneAsciiByte,
+        takeTypedEarly,
         mergeTerminalActivationIntent,
         observeTerminalFontMetricsReady,
         rearmRefreshOnVisible,
@@ -164,7 +170,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } from "/terminal-viewport-reflow.js";
       // Issue #7702: drop the compositionend echo of an IME commit xterm
       // already sent from keydown. Registered below, after terminal.open().
-      import { createTerminalInputCommitGate, typedText } from "/terminal-input-commit.js";
+      import { createTerminalInputCommitGate, draftOfKeys, typedText } from "/terminal-input-commit.js";
 
       import {
         createProjectionSpliceReceiver,
@@ -203,22 +209,39 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } from "/window-worktree-form.js";
       import { createWorkspaceWindow } from "/workspace-window.js";
       import { createFooterInfo } from "/footer-info.js";
+      import { providePage } from "/project-page.js";
 
       // SPEC-2356 Operator Design System — boot the chrome shell as soon as the
       // module loads so the theme toggle, hotkey overlay,
       // and status strip clock are wired before the
       // rest of app.js continues bootstrapping the legacy surfaces.
-      let __op;
-      try {
-        __op = initOperatorShell();
-      } catch (error) {
-        console.error("operator shell failed during startup", error);
-        __op = {
-          themeManager: null,
-          hotkey: null,
-          toggleHotkeys() {},
-        };
+      function startOperatorShell(signal) {
+        try {
+          return initOperatorShell({ signal });
+        } catch (error) {
+          console.error("operator shell failed during startup", error);
+          return { themeManager: null, hotkey: null, toggleHotkeys() {} };
+        }
       }
+      // The frame around the project outlives it: another project takes the page
+      // over and the navigation on the left stays (project-per-browser-tab FR-047).
+      function mountProjectFrame({ signal, chrome }) {
+        const shell = startOperatorShell(signal);
+        chrome.mountContext(document.getElementById("app-head-context"));
+        chrome.mountNav(document.getElementById("app-head-nav"));
+        chrome.mountProjectScreens(document.getElementById("project-screens"));
+        return shell;
+      }
+
+      // One project on the page, from its first connection to its last. All it
+      // holds is made here and belongs to this call alone, so nothing of it can
+      // reach the project that comes after it. `signal` ends its listeners and
+      // timers; what else it opened, `leaveProject` closes.
+    function mountProject({ signal, chrome: pageChrome, frame: __op, open: openPage, gwtAnswered, pageReplaced, first, startedAt, place: placeToShow, touched }) {
+      const every = (run, ms) => {
+        const timer = window.setInterval(run, ms);
+        signal.addEventListener("abort", () => window.clearInterval(timer));
+      };
       const projectOwnerHealthModel = createUiStateStore(null);
       const runtimeHealthModel = createUiStateStore(null);
       const statusStrip = mountStatusStrip({ document, view: window,
@@ -251,16 +274,18 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Issue #7740: the shared header's destinations. A later slice adds a
       // screen by adding its row to /app-chrome.js and its handler here.
       const confirmSheet = createConfirmSheet({ document });
+      const askTwiceModel = createUiStateStore(null);
+      const askedTwice = createAskedTwice({ asks: askTwiceModel, send, sheet: confirmSheet, tell: event => receive(event) });
       const footerInfo = createFooterInfo({ document,
         onVersion: () => releaseNotesWindow.open(versionState.latest || versionState.current || null) });
-      const appChrome = createAppChrome({
-        document,
+      const appChrome = pageChrome.show({
+        signal,
         currentKey: routeProjectKey,
         handlers: {
-          pm: () => window.location.assign(HUB_URL_PATH),
+          pm: () => openPage(HUB_URL_PATH),
           // Issue #7639: the project list is the Projects view of the page at `/`.
-          projects: () => window.location.assign(HUB_PROJECTS_URL_PATH),
-          open: () => window.location.assign(HUB_OPEN_URL_PATH),
+          projects: () => openPage(HUB_PROJECTS_URL_PATH),
+          open: () => openPage(HUB_OPEN_URL_PATH),
           openTask: task => openTask(task),
           notifications: () => notificationCenter.toggle(),
           environments: () => openExecutionEnvironments(),
@@ -276,9 +301,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           ...Object.fromEntries(["index", "logs"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
         },
       });
-      appChrome.mountContext(document.getElementById("app-head-context"));
-      appChrome.mountNav(document.getElementById("app-head-nav"));
-      appChrome.mountProjectScreens(document.getElementById("project-screens"));
       // The navigation takes each change whole; its own store draws the rows.
       const sideListEvents = createUiStateStore(null);
       sideListEvents.subscribe(event => event, event => { if (event) appChrome.receive(event); });
@@ -297,7 +319,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const deferredTerminalSessions = new Map();
       let terminalFitScheduler = null;
       let terminalViewportRefreshScheduler = null;
-      let staleSnapshotRequested = false;
       const terminalOutputBatcher = createTerminalOutputBatcher({
         // The queue retains encoded strings; limits count their decoded RAW
         // bytes, including writes awaiting xterm's completion callback.
@@ -344,14 +365,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         isShown: (windowId) => terminalMap.get(windowId)?.isReady === true
           && (workspaceWindowById(windowId)?.is_pm || canRefreshTerminalViewport(windowId)),
         onStale: (windowId) => pendingSnapshotMap.delete(windowId),
-        onNeedsSnapshot: () => {
-          if (staleSnapshotRequested) return;
-          staleSnapshotRequested = true;
-          queueMicrotask(() => {
-            staleSnapshotRequested = false;
-            requestSocketSnapshots();
-          });
-        },
+        onNeedsSnapshot: (windowId) => requestTerminalSnapshots([windowId]),
         // Reports hides the PM renderer, but its VT buffer must keep consuming
         // output at the current grid. Replaying it only after reveal can apply
         // old-width wraps and relative erases to an already resized terminal.
@@ -496,7 +510,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const { model: agentActivityModel, applyAgentActivitySnapshot, clearAgentActivity } = createAgentActivityModel(routeProjectKey);
       const { model: rosterModel, applyAgentRosterSnapshot, applyAgentRosterError, applyAgentRosterUsage,
         beginAgentRosterRequest } = createAgentRosterModel(routeProjectKey);
-      const githubApps = createGithubApps({ document, window, send });
+      const githubApps = createGithubApps({ document, window, send, signal });
       placeIslandContainer(githubApps.element, document.body);
       const githubSignIn = createGithubSignIn({
         document, send, openLoginTerminal: (element, onData) => openLoginTerminal(element, onData),
@@ -986,6 +1000,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       function send(message) {
+        if (signal.aborted) return "unavailable";
+        askedTwice.sends(message);
         const liveInputHandoff = (message.kind === "terminal_input" || message.kind === "pane_send_input")
           && socket?.readyState !== WebSocket.OPEN
           && socketInputHandoff?.projectKey === activeProjectKey()
@@ -1019,7 +1035,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login", "start_github_sign_in"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "repair_project_record", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "load_task_tokens", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "repair_project_record", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "load_task_tokens", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "answer_agent_question", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1101,6 +1117,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         ...updateCtaController
       } = createUpdateCtaController({
         document,
+        signal,
         send,
         setVersionState,
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
@@ -1141,7 +1158,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           }
         }
       }
-      window.addEventListener("hashchange", consumeAboutHash);
+      window.addEventListener("hashchange", consumeAboutHash, { signal });
       consumeAboutHash();
 
       const updateRestartImpactModel = createUiStateStore(null);
@@ -1174,7 +1191,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // as a whole is told on Home, and marked here.
       const chatNotices = createChatNotices({ setTimeoutFn: (run, delay) => window.setTimeout(run, delay), clearTimeoutFn: timer => window.clearTimeout(timer) });
       const appGuide = routeProjectKey ? githubApps.guide(routeProjectKey, guide => chatNotices.setAppGuide(guide)) : null;
-      chatNotices.store.subscribe(state => state.live, live => appChrome.setNotice(noticeMark(live)));
+      // What is wrong with gwt is known once it says so: until then the mark stays.
+      let noticesKnown = false;
+      const syncNoticeMark = () => { if (noticesKnown) appChrome.setNotice(noticeMark(chatNotices.store.read().live)); };
+      chatNotices.store.subscribe(state => state.live, live => { noticesKnown ||= live.length > 0; syncNoticeMark(); });
 
       // Issue #3365 — persistent notice for render/receive failures that the
       // resilient paths below swallow (dispatcher warn-and-continue, per-window
@@ -1222,6 +1242,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!connected) {
           executionEnvironments.connectionLost();
           finishedWork.disconnected();
+          askedTwice.lost();
           projectsFolder.connectionLost();
         } else {
           // The chat tells of the chosen accounts that nothing can start with
@@ -1254,6 +1275,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return typeof key === "string" && /^[0-9a-f]{16}$/.test(key) ? key : null;
       }
 
+      // The page asked for its project and has no answer yet: gwt opens it, or
+      // says that it cannot. Until then it is neither open nor closed.
+      let projectAwaited = Boolean(routeProjectKey);
+
       function websocketUrl(projectKey = activeProjectKey()) {
         return routeWebSocketUrl(window.location.href, projectKey);
       }
@@ -1285,7 +1310,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         socketInputHandoff = null;
         // The project opened under another address: this page goes on there.
         if (movedTo) window.location.replace(`${projectUrlPath(movedTo)}${window.location.search}`);
-        else renderRouteNotFound(document, folder);
+        else {
+          pageReplaced();
+          renderRouteNotFound(document, folder);
+        }
       }
 
       function resyncSocketSurfaces() {
@@ -1297,6 +1325,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         resyncProfile(ids);
         resyncProjectIndexSearch(ids);
         resyncSettings();
+        executionEnvironments.reconnected();
       }
 
       function requestSocketSnapshots() {
@@ -1305,6 +1334,22 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         releaseNotesWindow.reconnect();
         resyncSocketSurfaces();
         if (socketProjectKey) requestVisiblePmReports(true);
+      }
+
+      const terminalsWithoutScreen = new Set();
+      // One terminal that shows another session, or that gave up its backlog,
+      // asks for its own screen. Every open page does so at each start of an
+      // agent, so asking for the whole project here costs all of it each time.
+      function requestTerminalSnapshots(windowIds) {
+        if (terminalsWithoutScreen.size === 0) queueMicrotask(() => {
+          const ids = [...terminalsWithoutScreen];
+          terminalsWithoutScreen.clear();
+          // A connection that opens brings every screen.
+          if (socket?.readyState !== WebSocket.OPEN) return;
+          send({ kind: "load_terminal_snapshots", ids });
+          for (const id of ids) requestVisiblePmReports(true, id);
+        });
+        for (const id of windowIds) terminalsWithoutScreen.add(id);
       }
 
       function closeSocketInputHandoff() {
@@ -1387,6 +1432,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (recoverSnapshots === true) resyncSocketSurfaces();
         else if (socketProjectKey) {
           resyncSettings();
+          executionEnvironments.reconnected();
           // frontend_ready omits these snapshots; release reads lost with the old client.
           const ids = (activeWorkspace()?.windows || []).map(entry => entry.id);
           resyncLogs(ids);
@@ -1481,7 +1527,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         } catch (err) {
           console.warn("[gwt_test_inject] receive failed", err);
         }
-      });
+      }, { signal });
       function shouldDropLiveEventForTestMode(event) {
         if (typeof __testInjectDropPrefixes === "undefined" || __testInjectDropPrefixes.size === 0) {
           return false;
@@ -1637,6 +1683,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (socketProjectKey !== projectKey || isProjectConnectionStable()) projectRetryDelay = 0;
         projectReadyAt = null;
         socketProjectKey = projectKey;
+        projectAwaited = Boolean(projectKey);
         const early = projectKey ? takeEarlyProjectSocket(projectKey) : null;
         if (early) socket = early.socket;
         else socket = projectKey ? new WebSocket(projectionSpliceWebSocketUrl(projectKey)) : hubSocket;
@@ -1857,6 +1904,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             deciding: "Making a decision",
             waiting: "Waiting for work",
             stalled: "Not receiving wakes",
+            words_wait: "Send or clear the text in its terminal",
           }[windowData.pm_activity] || "Starting";
           return `${PM_WINDOW_TITLE} — ${activity}`;
         }
@@ -1932,6 +1980,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         appChrome.setDevice(hub.device_name);
         renderAppState({ ...appState, app_version: hub.app_version });
         updateCtaController.gwtAnswered(hub.app_version);
+        gwtAnswered(hub.app_version);
       }
 
       function renderAppState(nextState, incomingRuntimeStatus = false) {
@@ -1982,6 +2031,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }
             setVersionState(appState.app_version, versionState.latest);
             const tab = activeProjectTab();
+            if (tab) projectAwaited = false;
             renderProjectPicker(tab);
             renderProjectOnboarding(tab);
             renderWorkspace(tab?.workspace || emptyWorkspace());
@@ -2017,6 +2067,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const REPLACED_WINDOWS = { profile: openEnvironmentSets, agent_kanban: () => openTasks() };
 
       function openSettingsScreen(screen) {
+        // Those of this computer are no phone's.
+        if (screen === "machine" && window.gwtPhone) return window.gwtPhone.mayShow("machine");
         chooseSettingsScreen(screen);
         openSurface("settings");
       }
@@ -2074,13 +2126,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       }
 
+      // The time since the person asked for this project.
+      const sinceOpened = () => performance.now() - startedAt;
       const referringPage = document.referrer ? new URL(document.referrer) : null;
       const referringRoute = referringPage?.origin === window.location.origin
         ? parseFrontendRoute(referringPage.pathname)
         : null;
       const startupMetrics = createStartupMetrics({
-        send,
-        projectSwitch: performance.getEntriesByType("navigation")[0]?.type === "navigate"
+        send, now: sinceOpened,
+        projectSwitch: !first || performance.getEntriesByType("navigation")[0]?.type === "navigate"
           && referringRoute !== null && referringRoute.kind !== "not_found"
           && referringRoute.projectKey !== routeProjectKey,
       });
@@ -2101,7 +2155,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           send({
             kind: "startup_auto_resume_ready",
             // Issue #8105: lets the backend leave out the time before this page was opened.
-            navigation_ms: performance.now(),
+            navigation_ms: sinceOpened(),
           });
         };
         // Background tabs may suspend frames; readiness must still reach the backend.
@@ -2129,7 +2183,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       const closeProjectController = createCloseProjectController({
-        document, send, projectKey: routeProjectKey,
+        document, send, projectKey: routeProjectKey, signal,
+        // Only the project that the page itself was loaded with was reloaded.
+        ...(!first && { navigationType: "navigate" }),
         onClosed: (projectKey) => {
           if (projectKey !== routeProjectKey) return;
           routeProjectMissing = true;
@@ -2145,12 +2201,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           pendingHubMessages.length = 0;
           oldSocket?.close();
           oldHubSocket?.close();
-          window.location.assign("/");
+          openPage(HUB_URL_PATH);
         },
         onError: message => alertsToasts.push({ id: "close-project", level: "error", title: "Project not closed", message, dismissible: true, timeoutMs: 0 }),
       });
       placeIslandContainer(closeProjectController.modal, document.body);
-      document.getElementById("close-project-button")?.addEventListener("click", () => closeProjectController.request(routeProjectKey));
+      document.getElementById("close-project-button")?.addEventListener("click", () => closeProjectController.request(routeProjectKey), { signal });
 
       function shouldHandleFocusShortcut(event) {
         if (event.repeat) {
@@ -2947,7 +3003,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return;
         }
         // Search and Logs are screens of their own, not the surface that hosts them.
-        appChrome.setActiveSurface(["index", "logs"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface);
+        appChrome.setActiveSurface(["index", "logs"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface === "specs" && projectSpecs?.fromTask() ? "task-spec" : surface);
       }
 
       // The screen in view, as the browser's Back finds it again.
@@ -2961,7 +3017,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return { screen, window: id };
       }
 
-      const screenHistory = createScreenHistory({ window, show: place => {
+      const screenHistory = createScreenHistory({ window, touched, show: place => {
         if (place.screen === "task") openTask({ issue: place.issue, windowId: place.lone, name: place.title });
         else if (place.settings) openSettingsScreen(place.settings);
         else if (place.window && workspaceWindowById(place.window)) {
@@ -2989,7 +3045,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (windowId) settingsNavigationModel.update(state => ({ ...state, [windowId]: section }));
         splitSurfaces?.sync();
         syncSurfaceRail();
-      });
+      }, { signal });
 
       // Focus is independent of persisted geometry.
       function focusWindowRemotely(windowId) {
@@ -3064,6 +3120,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         workspaceWindowElement,
         scheduleTerminalViewportRefresh,
         TERMINAL_SELECTION_DRAG_THRESHOLD,
+        signal,
       });
 
       agentActivityModel.subscribe(state => state, reconcileAttachmentProgress);
@@ -3338,15 +3395,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (terminalMap.get(windowId)?.readOnly === true) {
             return;
           }
-          // Issue #2924: drop pre-ready onData firings — see
+          // Issue #2924: drop pre-ready onData firings that nobody typed — see
           // gateTerminalInputForReadiness in terminal-viewport-reflow.js
           // for the contract. The runtime is fetched fresh each firing so
           // a late teardown/dispose race resolves cleanly.
-          const gate = gateTerminalInputForReadiness({
-            runtime: terminalMap.get(windowId),
-            data,
-          });
-          if (!gate.forward) {
+          const current = terminalMap.get(windowId);
+          const gate = gateTerminalInputForReadiness({ runtime: current, data, typed: commitGate.typing() });
+          if (!gate.forward && !gate.hold) {
+            if (commitGate.pasting() || !isOneAsciiByte(data)) dropTypedEarly(current);
             console.debug("[gwt_input_trace:onData:dropped]", {
               seq: inputTraceSeq,
               windowId,
@@ -3363,6 +3419,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
               reason: "ime-echo",
               wsState,
             });
+            return;
+          }
+          if (gate.hold) {
+            // Without a connection it is lost, and nothing of it is sent later.
+            if (wsState === WebSocket.OPEN) holdTypedEarly(current, settled.data);
+            else {
+              dropTypedEarly(current);
+              connectionOverlay.reportInputDropped();
+            }
             return;
           }
           console.debug("[gwt_input_trace:onData]", {
@@ -3476,7 +3541,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // handshake then completes on the next hidden → visible
         // transition via scheduleTerminalFocusActivation.
         scheduleInitialFitHandshake(windowId);
-        if (replacedSession) requestSocketSnapshots();
+        if (replacedSession) requestTerminalSnapshots([windowId]);
 
         return runtime;
       }
@@ -3583,6 +3648,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         runtime.initialFitCancel?.();
         runtime.initialFitCancel = null;
         startupMetrics.onTerminalReady(windowId, runtime);
+        const typed = takeTypedEarly(runtime);
+        if (typed.length && !runtime.readOnly && !writeInConversation(windowId, draftOfKeys(typed))) {
+          for (const data of typed) send({ kind: "terminal_input", id: windowId, data });
+        }
 
         if (pendingSnapshotMap.has(windowId)) {
           runtime.snapshotWriteCoordinator.start();
@@ -3810,12 +3879,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ category: "info", condition: true, target: ISSUES_SCREEN, ...notice, projectRoot: activeProjectTab()?.project_root }),
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
         openLastingNotice: state => notificationCenter.open({ state }),
-        openHome: () => window.location.assign(HUB_URL_PATH),
+        openHome: () => openPage(HUB_URL_PATH),
         openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
         githubStop: () => githubStopOf(chatNotices.store.read()),
         openAccounts: () => openExecutionEnvironments(),
-        openGithubSignIn: () => window.location.assign(firstRunSetupUrlPath("tools")),
+        openGithubSignIn: () => openPage(firstRunSetupUrlPath("tools")),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
           // The screen first: a heading on a hidden one cannot take the focus.
@@ -3827,8 +3896,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectSpecs?.loadOnce();
           return projectSpecs?.specsForIssue(number) || [];
         },
-        openSpec: (id, number) => {
-          projectSpecs.openSpec(id, { fromIssue: number });
+        readSpecRules: number => projectSpecs?.loadRules(number),
+        openSpec: (id, number, title) => {
+          projectSpecs.openSpec(id, { fromIssue: number, fromTitle: title });
           openSurface("specs");
         },
         formatTime: formatObservedTime,
@@ -3861,7 +3931,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         focusOrSpawnPreset,
         projectWindowContextById,
         openIssue: (number, projectKey) => projectKey
-          ? window.location.assign(projectSessionUrlPath(projectKey, { issue: number }))
+          ? openPage(projectSessionUrlPath(projectKey, { issue: number }))
           : runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         reportBug: () => bugReport.open(),
         projects: appChrome.side,
@@ -4104,10 +4174,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenSettings: () => openToolSettings("pm"),
         onOpenAccounts: () => openExecutionEnvironments(),
         onOpenTerminal: windowId => requestWindowFrame(windowId),
-        onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
+        onNavigateProject: projectKey => openPage(projectUrlPath(projectKey)),
         confirm: confirmSheet.ask,
       });
-      pmSettingsPanel.bindEntryPoints({ document });
+      pmSettingsPanel.bindEntryPoints({ document, signal });
       windowCatalogModel.subscribeFrame(({ catalog }) => {
         const windows = (catalog.appState?.tabs || []).find(tab => tab.id === catalog.appState.active_tab_id)?.workspace?.windows || [];
         const pm = windows.find(data => data.is_pm && data.session_id);
@@ -4142,7 +4212,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let surfaceBeforeNotifications = null;
       let focusBeforeNotifications = null;
       const notificationCenter = createNotificationCenter({
-        storage: routeProjectKey ? createNotificationStorage({ window, projectKey: routeProjectKey }) : null,
+        storage: routeProjectKey ? createNotificationStorage({ window, projectKey: routeProjectKey, signal }) : null,
         projectName: () => projectNoticeName(activeProjectTab()),
         openTarget: openNotificationTarget,
         kept: { list: noticeList, includes: isNoticeHere, open: openKeptNotice },
@@ -4221,14 +4291,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // own firing/dedup/gating; these only render. CSS lives in app.css
       // (.toast-alerts*), so no styleText is injected here.
       const alertsToasts = createNoticeStack(document, document.getElementById("operator-notice-stack") || document.body);
-      createNoticeCards({
+      const noticeCards = createNoticeCards({
         list: noticeList, includes: isNoticeHere, dismiss: alertsToasts.dismiss,
-        show: (card, notice) => {
-          const source = [projectNoticeName(activeProjectTab()), notice.issue_number && `#${notice.issue_number}`];
-          showNoticeCard({ ...card, source: source.filter(Boolean).join(" "), onActivate: () => notificationCenter.activate(notice.id) });
-          if (notice.category === "decision") notificationSettings.decisionArrived();
+        show: (card, [notice, ...more]) => {
+          const source = [projectNoticeName(activeProjectTab()), !more.length && notice.issue_number && `#${notice.issue_number}`];
+          showNoticeCard({ ...card, source: source.filter(Boolean).join(" "), onActivate: () => (more.length ? notificationCenter.open() : notificationCenter.activate(notice.id)) });
+          if ([notice, ...more].some(({ category }) => category === "decision")) notificationSettings.decisionArrived();
         },
       });
+      notificationCenter.onOpenChange(open => { if (open) noticeCards.listOpened(); });
       const noticeChanges = createUiStateStore(null);
       noticeChanges.subscribe(event => event, event => { if (event) noticeList.receive(event); });
 
@@ -4283,15 +4354,17 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // reads them through accessors.
         getAppState: () => appState,
         getProjectError: () => projectError,
+        isProjectAwaited: () => projectAwaited,
         activeProjectTab,
         migrationModal,
         migrationDialog,
-        onAddProject: () => window.location.assign(HUB_OPEN_URL_PATH),
-        onLeaveProject: () => window.location.assign(HUB_PROJECTS_URL_PATH),
+        onAddProject: () => openPage(HUB_OPEN_URL_PATH),
+        onLeaveProject: () => openPage(HUB_PROJECTS_URL_PATH),
         isModalOpen: () =>
           wizardModal.matches(".open") ||
           branchCleanupModal?.matches(".open") ||
           document.getElementById("close-project-modal")?.matches(".open"),
+        signal,
       });
 
       // SPEC #3885 FR-011 / AC-11: a Windowized agent is an Issue window — Issue
@@ -4367,7 +4440,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (request) send(request);
         }
       }
-      window.setInterval(requestVisiblePmReports, 5000);
+      every(requestVisiblePmReports, 5000);
 
       function mountWindowBody(windowData) {
         const view = windowViews.get(windowData.id);
@@ -4432,6 +4505,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         tools: () => openExecutionEnvironments("tools"),
         envs: () => openExecutionEnvironments(),
       };
+      const { applyAgentBackendsReceiveEvent, applyCustomAgentsReceiveEvent, ...agentTools } = createAgentTools({ send, confirm: confirmSheet.ask });
       const projectHooks = createProjectHooks({ send, projectRoot: () => activeProjectTab()?.project_root,
         confirm: confirmSheet.ask });
       const projectMemory = createProjectMemory({ send, projectRoot: () => activeProjectTab()?.project_root,
@@ -4446,10 +4520,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, starts: overallPmStartModel, projectKey: routeProjectKey,
         changes: listener => sideListEvents.subscribe(event => event, listener),
         open: {
-          home: () => window.location.assign(HUB_URL_PATH),
-          chat: key => (key === routeProjectKey ? openSurface("chat") : window.location.assign(`${projectUrlPath(key)}?view=chat`)),
-          fix: key => window.location.assign(`${projectUrlPath(key)}?view=pm-settings`),
+          home: () => openPage(HUB_URL_PATH),
+          chat: key => (key === routeProjectKey ? openSurface("chat") : openPage(`${projectUrlPath(key)}?view=chat`)),
+          fix: key => openPage(`${projectUrlPath(key)}?view=pm-settings`),
         } });
+      const pmReviewReplyModel = createUiStateStore(null);
+      const pmReview = createPmReview({ send, replies: pmReviewReplyModel });
       const standingReplyModel = createUiStateStore(null);
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
       const containersReplyModel = createUiStateStore(null);
@@ -4470,13 +4546,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyIssueSettingsStatus,
         applyExecutionEnvironments,
         applyExecutionEnvironmentError,
-        applyAgentBackendsReceiveEvent,
         applySystemSettingsEvent,
         applyAutostartStatus,
         applyAutostartError,
-        applyCustomAgentsReceiveEvent,
         applySupportedAgentList,
         applySupportedAgentMaintenance,
+        applyAgentVersions,
         requestSupportedAgentRefresh,
         resyncSettings,
         renderSettingsWindow,
@@ -4484,10 +4559,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         disposeSettingsBody,
         supportedAgentsModel,
         supportedAgents,
-        customAgentsModel,
       } = createSettingsSurface({
-        confirm: confirmSheet.ask,
-        onOpenTools: toolActions.tools,
+        onOpenTools: view => openExecutionEnvironments(view),
+        signal,
         onOpenLogs: () => openMachineLog(),
         send,
         focusWindowLocally,
@@ -4517,6 +4591,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         developerMode,
         teamSettings,
         pmOverview,
+        pmReview,
         standingInstructions,
         projectContainers,
         ownComputers,
@@ -4534,7 +4609,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           view = createWorkspaceWindow({ document, id,
             onTerminalSelect: () => focusTerminal(terminalMap.get(id)?.terminal),
             onIssueAction: action => runIssueWindowHeaderAction(action, workspaceWindowById(id) || windowData),
-            onHome: () => window.location.assign(HUB_URL_PATH),
+            onHome: () => openPage(HUB_URL_PATH),
             // SPEC-2356 Anshin Addendum (FR-044): RESTART relaunches the same
             // preset in place. Stopping an agent is offered only from the Issue
             // row's ⋯ menu (SPEC #3885 FR-015, user ruling 2026-09-03), so one
@@ -4644,12 +4719,54 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
       }
 
+      // A window that is no more, with everything that was kept for it.
+      function removeWindow(windowId) {
+        if (!windowMap.has(windowId)) return;
+        const runtime = terminalMap.get(windowId);
+        if (runtime) disposeTerminalRuntime(windowId, runtime, runtime.terminalContainer);
+        if (!runtime) {
+          removePmWindowState(windowId);
+          renderedTerminalPackets.delete(windowId);
+          decoderMap.delete(windowId);
+          pendingSnapshotMap.delete(windowId);
+          terminalOutputBatcher.clear(windowId);
+        }
+        detailMap.delete(windowId);
+        deferredTerminalSessions.delete(windowId);
+        windowRuntimeStateMap.delete(windowId);
+        windowRuntimeStateSinceMap.delete(windowId);
+        renderedWindowElementKeys.delete(windowId);
+        renderedRuntimeStatusKeys.delete(windowId);
+        renderedAgentKanbanBodyKeys.delete(windowId);
+        renderedIssuePreviewBodyKeys.delete(windowId);
+        settingsNavigationModel.update(state => {
+          const next = { ...state };
+          delete next[windowId];
+          return next;
+        });
+        renderedIssueWindowHeaderKeys.delete(windowId);
+        disposeProfileWindow(windowId);
+        logStateMap.get(windowId)?.logsIsland?.unmount();
+        logStateMap.delete(windowId);
+        disposeIndexSearchWindow(windowId);
+        clearKnowledgeBridgeState(windowId);
+        workspaceOverviewSurface.deleteState(windowId);
+        clearBranchCleanupForWindow(windowId);
+
+        const view = windowViews.get(windowId);
+        agentKanbanSurface.dispose(view.body());
+        disposeSettingsBody(view.body());
+        windowMap.delete(windowId);
+        windowViews.delete(windowId);
+        view.dispose();
+      }
+
       function renderWorkspace(workspace) {
-        let replacedSession = false;
+        const replacedSessions = [];
         for (const [id, runtime] of terminalMap) {
           const incoming = currentNativeWindow(id);
           if (incoming && runtime.nativeIdentity?.session_id !== incoming.session_id) {
-            replacedSession = disposeTerminalRuntime(id, runtime, runtime.terminalContainer) || replacedSession;
+            if (disposeTerminalRuntime(id, runtime, runtime.terminalContainer)) replacedSessions.push(id);
           }
         }
         // A deferred terminal holds the stream its unopened xterm would have.
@@ -4662,9 +4779,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           terminalOutputBatcher.clear(id);
           renderedTerminalPackets.delete(id);
           removePmWindowState(id);
-          replacedSession = true;
+          replacedSessions.push(id);
         }
-        if (replacedSession) requestSocketSnapshots();
+        if (replacedSessions.length) requestTerminalSnapshots(replacedSessions);
         const wasReconciling = reconcilingWindowCatalog;
         reconcilingWindowCatalog = true;
         let result;
@@ -4704,47 +4821,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
                       onReveal: () => activateTerminalOnReveal(windowId),
                     });
                   });
-                  isolate("remove_window", visibility.removed, (windowId) => {
-                    const element = windowMap.get(windowId);
-                    if (!element) return;
-                    const runtime = terminalMap.get(windowId);
-                    if (runtime) disposeTerminalRuntime(windowId, runtime, runtime.terminalContainer);
-                    if (!runtime) {
-                      removePmWindowState(windowId);
-                      renderedTerminalPackets.delete(windowId);
-                      decoderMap.delete(windowId);
-                      pendingSnapshotMap.delete(windowId);
-                      terminalOutputBatcher.clear(windowId);
-                    }
-                    detailMap.delete(windowId);
-                    deferredTerminalSessions.delete(windowId);
-                    windowRuntimeStateMap.delete(windowId);
-                    windowRuntimeStateSinceMap.delete(windowId);
-                    renderedWindowElementKeys.delete(windowId);
-                    renderedRuntimeStatusKeys.delete(windowId);
-                    renderedAgentKanbanBodyKeys.delete(windowId);
-                    renderedIssuePreviewBodyKeys.delete(windowId);
-                    settingsNavigationModel.update(state => {
-                      const next = { ...state };
-                      delete next[windowId];
-                      return next;
-                    });
-                    renderedIssueWindowHeaderKeys.delete(windowId);
-                    disposeProfileWindow(windowId);
-                    logStateMap.get(windowId)?.logsIsland?.unmount();
-                    logStateMap.delete(windowId);
-                    disposeIndexSearchWindow(windowId);
-                    clearKnowledgeBridgeState(windowId);
-                    workspaceOverviewSurface.deleteState(windowId);
-                    clearBranchCleanupForWindow(windowId);
-
-                    const view = windowViews.get(windowId);
-                    agentKanbanSurface.dispose(view.body());
-                    disposeSettingsBody(view.body());
-                    windowMap.delete(windowId);
-                    windowViews.delete(windowId);
-                    view.dispose();
-                  });
+                  isolate("remove_window", visibility.removed, removeWindow);
 
                   // Detect project-window reveal transitions so the visible terminal
                   // gets fit + viewport refresh + focus on the same animation frame
@@ -4803,10 +4880,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
 
       const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({
-        document, window, send, showIcon: (href, data) => setPageIcon(document, href, data),
+        document, window, send, signal, showIcon: (href, data) => setPageIcon(document, href, data),
         readImage: address => readImage(window, address),
       });
       projectAgentSummaryModel = projectPageMetadata.summary;
+      const ownRow = appChrome.side.read().projects.find(project => project.current);
+      if (ownRow) projectPageMetadata.setProjectName(ownRow.name);
       // It answers and waits for its limit at the same time; the header says so too.
       appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.pm === "limit",
         limited => footerInfo.setProjectManager({ limited }));
@@ -4841,7 +4920,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       const projectOpenErrorModel = createUiStateStore(null);
       projectOpenErrorModel.subscribe(error => error, error => {
-        if (!error) return;
+        // Every page hears it. This one asks without an id, so an answer that
+        // has one is about what the open screen of another page asked for.
+        if (!error || error.request_id) return;
         projectError = error.message;
         frontendUnits.projectWorkspaceShell.renderProjectPicker();
         frontendUnits.projectWorkspaceShell.renderProjectOnboarding(
@@ -4951,6 +5032,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         chatNotices.setGithubLimit(catalog.github_limit);
         chatNotices.setGithubSignIn(catalog.github_sign_in);
         chatNotices.setAppStop(catalog.github_app_stop?.projects.includes(routeProjectKey) ? catalog.github_app_stop : null);
+        noticesKnown = true;
+        syncNoticeMark();
         updatePmLauncher(activeWorkspace());
       });
 
@@ -5089,6 +5172,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "pm_request_task":
           case "pane_send_result":
           case "decision_result": {
+            if (event.sure) { askTwiceModel.update(() => event); break; }
             applyPmWindowReceiveEvent(event);
             if (["pane_send_result", "decision_result"].includes(event.kind)) taskReplyModel.update(() => event);
             break;
@@ -5098,6 +5182,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "pm_overview":
             pmOverviewReplyModel.update(() => event);
+            break;
+          case "pm_review":
+            pmReviewReplyModel.update(() => event);
             break;
           case "containers":
             containersReplyModel.update(() => event);
@@ -5154,6 +5241,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "specs":
           case "spec_detail":
+          case "task_specs":
           case "specs_error":
             specRepliesModel.update(() => ({ reply: event }));
             break;
@@ -5401,6 +5489,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "supported_agent_maintenance":
             applySupportedAgentMaintenance(event);
             break;
+          case "agent_versions":
+            applyAgentVersions(event);
+            break;
           // SPEC-1921 2026-05-18 amendment / FR-099: Agent Backends WebSocket
           // events. `agent_backend_list` is a snapshot reply per
           // BuiltinAgentId; `agent_backend_saved` / `agent_backend_deleted`
@@ -5455,7 +5546,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "projects_folder_look": projectsFolder.looked(event); break;
           case "machine_settings":
             // The folder's own row says what became of it.
-            applyMachineSettings(projectsFolder.receive(event) ? { ...event, error: undefined } : event);
+            applyMachineSettings(!event.only_tasks_at_once && projectsFolder.receive(event) ? { ...event, error: undefined } : event);
             break;
           case "setup_checks":
           case "first_run_setup_error":
@@ -5485,24 +5576,60 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       installBrowserFileDropBridge();
       installNativeFileDropBridge();
 
-      // Chromium no longer allows unload handlers (Permissions Policy), and
-      // registering one logs a console error. pagehide also fires when the
-      // page enters the back/forward cache; it may be restored from there, so
-      // only a page that is really going away is disposed.
-      window.addEventListener("pagehide", (event) => {
-        if (event.persisted) return;
+      // Another project takes over the page. `signal` has ended by now: nothing is
+      // sent, received or connected from here on.
+      function leaveProject() {
+        routeProjectMissing = true;
+        screenHistory.dispose();
+        detachHostResize();
+        projectViewReadiness.closed();
+        connectionOverlay.dispose();
+        for (const timer of [reconnectTimer, hubReconnectTimer]) clearTimeout(timer);
+        reconnectTimer = hubReconnectTimer = null;
+        socketReceiveDispatcherGeneration += 1;
+        socketReceiveDispatcher?.dispose?.();
+        const connections = [socket, hubSocket, socketInputHandoff?.socket];
+        socket = hubSocket = socketInputHandoff = null;
+        for (const connection of connections) {
+          try { connection?.close(); } catch { /* already closed */ }
+        }
+        pendingMessages.length = pendingHubMessages.length = 0;
+        for (const windowId of [...windowMap.keys()]) removeWindow(windowId);
+        projectChat?.dispose();
+        taskScreen?.dispose();
+        projectSpecs?.dispose();
+        projectRequests?.dispose();
+        projectThemes.dispose();
+        repositoryScreen.dispose();
+        executionEnvironments.dispose();
+        releaseNotesWindow.setVisible(false);
+        statusStrip.dispose();
+        if (uiTraceWiring.isTracing()) uiTraceWiring.stop();
+        releaseSurfaces();
+      }
+
+      function releaseSurfaces() {
         disposeAttachmentProgress();
         disposeProjectShellSurface();
 
         agentsSurface?.dispose();
         agentKanbanSurface.disposeAll();
         splitSurfaces?.dispose();
+      }
+
+      // Chromium no longer allows unload handlers (Permissions Policy), and
+      // registering one logs a console error. pagehide also fires when the
+      // page enters the back/forward cache; it may be restored from there, so
+      // only a page that is really going away is disposed.
+      window.addEventListener("pagehide", (event) => {
+        if (event.persisted) return;
+        releaseSurfaces();
         windowCatalogModel.dispose();
         agentActivityModel.dispose();
         switchModel.dispose();
         launchWizardVisibilityModel.dispose();
         startByHand.visibilityModel.dispose();
-      });
+      }, { signal });
 
       window.addEventListener(
         "keydown",
@@ -5519,7 +5646,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           event.stopPropagation();
           cycleFocus(event.key === "ArrowRight" ? "forward" : "backward");
         },
-        true,
+        { capture: true, signal },
       );
 
       // SPEC-3064 Phase 3 (E7): the project-shell chrome listeners (Open
@@ -5545,6 +5672,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (!await pasteIntoTerminal(id)) alertsToasts.push({ id: "terminal-paste", level: "warn", title: "Nothing was pasted",
             message: "The clipboard is empty, or the browser did not let gwt read it.", timeoutMs: 4000 });
         } : null,
+        // On a phone the page around gwt has the terminal.
+        openElsewhere: window.gwtPhone ? id => window.gwtPhone.openTerminal(id) : null,
         // The key that selects text while the agent's tool takes the mouse.
         selectKey: /Mac/i.test(navigator.platform || "") ? "Option" : "Shift",
         attachFiles(id) {
@@ -5584,7 +5713,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       rosterModel.subscribe(state => state, () => updateWorksTelemetry());
       // Issue #7740: the PM's entry counts the decisions waiting for the user.
       function syncAppChromePm() {
-        const { total, atLeast } = decisionCountsModel.read();
+        const { applied, total, atLeast } = decisionCountsModel.read();
+        // The frame keeps what it knows until this project has counted itself.
+        if (!applied) return;
         appChrome.setPm({ decisions: total, decisionsAtLeast: atLeast });
       }
 
@@ -5629,11 +5760,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         send({ kind: "load_decision_counts", request_id: ++decisionCountsRequested });
       }
       decisionCountsModel.subscribe(state => `${state.total}|${state.atLeast}`, syncAppChromePm);
-      decisionCountsModel.subscribe(state => state.byProject, counts => appChrome.setWaiting(counts || {}));
+      decisionCountsModel.subscribe(state => state.byProject, counts => { if (counts) appChrome.setWaiting(counts); });
       decisionCountsModel.subscribe(state => state.own, own => {
         applyPmDecisions("decision-queue", own == null ? null : { waiting: own });
       });
-      window.setInterval(() => requestDecisionCounts(), DECISION_COUNTS_REFRESH_MS);
+      every(() => requestDecisionCounts(), DECISION_COUNTS_REFRESH_MS);
       appChrome.side.subscribe(({ own }) => own?.asking, () => requestDecisionCounts({ now: true }));
       schedulerModel.subscribe(model => model.pmDecisionAttention.count, syncAppChromePm);
       let renderedRosterNames = null;
@@ -5693,7 +5824,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         pmSettingsPanel.applyExecutionStatus(execution);
       });
 
-      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, rosterModel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
+      agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, rosterModel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel: agentTools.customAgentsModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onSwitch: requestAgentSwitch,
         onOpenSavedWork: () => openTasks(),
@@ -5727,7 +5858,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Issue #7648: Execution environments is the one screen that shows
       // provider usage, reset times and limit state, opened from the top bar.
       const executionEnvironments = createExecutionEnvironments({
-        toolActions, projectHooks,
+        toolActions, projectHooks, agentTools,
         document, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
@@ -5748,7 +5879,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       windowCatalogModel.subscribe(state => JSON.stringify(
         catalogActiveWindows(state.catalog).map(window => [window.id, window.session_id])
       ), () => executionEnvironments.refreshVisibleAccounts());
-      document.addEventListener("environments:open", event => openExecutionEnvironments(event.detail?.view));
+      document.addEventListener("environments:open", event => openExecutionEnvironments(event.detail?.view), { signal });
       // Issue #7643: Themes groups the project's Issues; opened from the rail.
       const projectThemes = createProjectThemes({
         document, send, repliesModel: themeRepliesModel, // An issue under a theme opens in the Issues screen, like an Issue link
@@ -5840,7 +5971,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onStartOnHost: issue => startByHand.open({ issue, now: true }),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),
         onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
-          limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => window.location.assign(firstRunSetupUrlPath("tools")) })[to](),
+          limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => openPage(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.
@@ -5872,7 +6003,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
       splitSurfaces = createSplitSurfaces({
         document,
-
+        // A phone has some of the screens so far, and says so for the rest.
+        mayShow: surface => window.gwtPhone?.mayShow(surface) ?? true,
         windowCatalogModel,
         getWindows: catalog => catalogActiveWindows(catalog).map(windowWithSettingsSection),
         isRead: projectIsRead,
@@ -5914,7 +6046,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         for (const id of windowMap.keys()) {
           if (splitSurfaces.containsWindow(id) || taskTerminalId === id) scheduleTerminalFit(id, true);
         }
-      });
+      }, { signal });
       launchWizardVisibilityModel.subscribe(model => model.open, open => {
         if (open) openSurface("issues");
       });
@@ -5952,6 +6084,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else openSurface(target);
         }
       }
+      // On a phone the page around gwt has the navigation. What the
+      // person chose there meanwhile opens now, over what the address names.
+      window.gwtPhone?.onOpen(screen => {
+        if (screen === "issues") return openTasks();
+        if (screen === "settings") return openSettingsScreen("project");
+        if (screen === "specs") projectSpecs.forgetIssue();
+        openSurface(screen);
+      });
       // A session opened from Home or from another project's Agents names its
       // window or its Session, and its Issue: the window when it is here, else
       // the Issue. All leave the address once used.
@@ -5968,6 +6108,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           window.history?.replaceState?.(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
         }
       }
+      // Back or Forward came to one of this project's screens (gui-full-refresh FR-010).
+      if (placeToShow?.screen === "task") requestedSession = { windowId: placeToShow.lone ?? null, sessionId: null, issue: placeToShow.issue ?? 0 };
+      else if (placeToShow?.settings) openSettingsScreen(placeToShow.settings);
+      else if (placeToShow?.window) requestedSession = { windowId: placeToShow.window, sessionId: null, issue: 0 };
+      else if (placeToShow?.screen) openSurface(placeToShow.screen);
       windowCatalogModel.subscribe(model => model.catalog, catalog => {
         const tabId = catalog.appState.active_tab_id;
         if (tabId !== initialSurfaceTabId) {
@@ -6069,14 +6214,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           event.preventDefault();
           return;
         }
-      });
+      }, { signal });
       // SPEC-2008 Phase 24 / T-187: host resize must fan out `fitTerminal
       // (persist=true)` to every visible terminal so xterm cols/rows stay
       // aligned with the viewport and `UpdateTerminalGrid` reaches the
       // backend PTY. The fan-out lives in `terminal-viewport-reflow.js`
       // so the behavior is exercised by linkedom unit tests rather than
       // only source-string contract.
-      attachHostResizeReflow({
+      const detachHostResize = attachHostResizeReflow({
         window,
         terminalIds: () => terminalMap.keys(),
         canRefreshViewport: canRefreshTerminalViewport,
@@ -6105,8 +6250,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         rearmVisibleTerminalViewportRefreshes();
         resumeKnowledgeEventRefresh();
         refreshVisibleKnowledgeWindows();
-      });
-      window.addEventListener("pageshow", () => requestVisiblePmReports(true));
+      }, { signal });
+      window.addEventListener("pageshow", () => requestVisiblePmReports(true), { signal });
       // SPEC-2356 — bridge rail + hotkey commands into existing
       // surface dispatch. Each command either focuses an existing window or
       // creates a new one through the existing socket transport.
@@ -6140,9 +6285,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // A task an update waits for: here in this page, or on its project's own.
       function openWaitingTask({ windowId, issue, projectKey, url }) {
         if (windowId && workspaceWindowById(windowId)) requestWindowFrame(windowId);
-        else if (url && projectKey !== routeProjectKey) window.location.assign(url);
+        else if (url && projectKey !== routeProjectKey) openPage(url);
         else if (issue) openTask({ issue });
-        else if (url) window.location.assign(url);
+        else if (url) openPage(url);
       }
 
       function openTasksView(view) {
@@ -6203,10 +6348,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             // other command-bus observers.
             return;
           case "open-home":
-            window.location.assign(HUB_URL_PATH);
+            openPage(HUB_URL_PATH);
             return;
           case "talk-to-pm":
-            window.location.assign(HUB_TALK_URL_PATH);
+            openPage(HUB_TALK_URL_PATH);
             return;
           case "open-needs":
             openSurface("needs");
@@ -6270,7 +6415,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           default:
             console.debug("op:command unknown id", id);
         }
-      });
+      }, { signal });
 
       function installPlaywrightTestBridge() {
         if (window.__gwtPlaywrightTestBridge !== true) {
@@ -6280,20 +6425,21 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return;
         }
         window.__gwtPlaywrightTestBridgeInstalled = true;
+        signal.addEventListener("abort", () => { window.__gwtPlaywrightTestBridgeInstalled = false; });
         window.addEventListener("__gwt_test_inject", (event) => {
           const detail = event && event.detail;
           if (!detail || typeof detail.kind !== "string") {
             return;
           }
           receive(detail);
-        });
+        }, { signal });
         window.addEventListener("__gwt_test_send", (event) => {
           const detail = event && event.detail;
           if (!detail || typeof detail.kind !== "string") {
             return;
           }
           send(detail);
-        });
+        }, { signal });
         window.__gwtPmSettingsTestApi = Object.freeze({
           mount(container) {
             pmSettingsPanel.mount(container);
@@ -6385,3 +6531,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       frontendUnits.projectWorkspaceShell.renderAppState(appState);
       installPlaywrightTestBridge();
       frontendUnits.socketTransport.connect();
+      return leaveProject;
+    }
+
+      providePage("project", { frame: mountProjectFrame, mount: mountProject });

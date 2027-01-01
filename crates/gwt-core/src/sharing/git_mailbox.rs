@@ -11,6 +11,7 @@
 //! nothing wider.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -19,10 +20,12 @@ use std::{
 };
 
 use super::{
-    document::{Collected, Document, Link, LinkError, Received},
+    document::{Collected, Document, Link, LinkError, Received, SCHEMA_VERSION, WITHOUT_LINES},
     item::MachineId,
 };
 use crate::operation_deadline::NamedFileLock;
+
+pub mod letters;
 
 const REMOTE_PREFIX: &str = "refs/heads/machines/";
 const COPY_PREFIX: &str = "refs/copies/machines/";
@@ -32,6 +35,9 @@ const PUBLISHED: &str = "refs/own/published";
 const ATTEMPTED: &str = "refs/own/attempted";
 /// A remote that says nothing must not hold the mailbox for the other projects.
 const REMOTE_LIMIT: Duration = Duration::from_secs(60);
+/// The commit says up to which version its machine reads documents. In the
+/// documents it would keep an older gwt from reading them.
+const SUBJECT: &str = "gwt shared state, reads version ";
 /// Far above a project's request list; bounds what is read into memory.
 const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -65,6 +71,34 @@ impl GitMailbox {
         let _lock = self.lock()?;
         self.remote_git(&["ls-remote", &self.remote, REMOTE_PREFIX])
             .map(drop)
+    }
+
+    /// Up to which version each of the other machines reads documents, from
+    /// what was fetched last. Never touches the network.
+    pub fn read_versions(&self) -> Result<BTreeMap<MachineId, u32>, LinkError> {
+        let _lock = self.lock()?;
+        let listed = self.git(
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(contents:subject)",
+                COPY_PREFIX,
+            ],
+            b"",
+        )?;
+        Ok(listed
+            .lines()
+            .filter_map(|line| {
+                let (name, subject) = line.split_once(' ').unwrap_or((line, ""));
+                let machine = MachineId::try_from(name.strip_prefix(COPY_PREFIX)?.to_string());
+                // The versions before this line was written say nothing.
+                let reads = subject
+                    .strip_prefix(SUBJECT)
+                    .and_then(|version| version.parse().ok())
+                    .unwrap_or(WITHOUT_LINES);
+                Some((machine.ok()?, reads))
+            })
+            .filter(|(machine, _)| *machine != self.me)
+            .collect())
     }
 
     fn repository(&self) -> PathBuf {
@@ -192,7 +226,12 @@ impl GitMailbox {
 
     fn push(&self) -> Result<(), LinkError> {
         let tree = self.write_tree()?;
-        if self.resolve(&format!("{PUBLISHED}^{{tree}}")).as_deref() == Some(&tree) {
+        let subject = format!("{SUBJECT}{SCHEMA_VERSION}");
+        let is_published = || {
+            self.resolve(&format!("{PUBLISHED}^{{tree}}")).as_deref() == Some(&tree)
+                && self.published_subject().as_ref() == Some(&subject)
+        };
+        if is_published() {
             return Ok(());
         }
         let branch = format!("{REMOTE_PREFIX}{}", self.me);
@@ -203,11 +242,11 @@ impl GitMailbox {
                 self.git(&["update-ref", PUBLISHED, &attempted], b"")?;
             }
             self.git(&["update-ref", "-d", ATTEMPTED], b"")?;
-            if self.resolve(&format!("{PUBLISHED}^{{tree}}")).as_deref() == Some(&tree) {
+            if is_published() {
                 return Ok(());
             }
         }
-        let commit = self.git(&["commit-tree", &tree, "-m", "gwt shared state"], b"")?;
+        let commit = self.git(&["commit-tree", &tree, "-m", &subject], b"")?;
         self.git(&["update-ref", ATTEMPTED, &commit], b"")?;
         let expected = self.resolve(PUBLISHED).unwrap_or_default();
         let lease = format!("--force-with-lease={branch}:{expected}");
@@ -231,6 +270,23 @@ impl GitMailbox {
         Err(LinkError::Unreachable(
             String::from_utf8_lossy(&output.stderr).trim().to_string(),
         ))
+    }
+
+    fn published_subject(&self) -> Option<String> {
+        let subject = ["for-each-ref", "--format=%(contents:subject)", PUBLISHED];
+        self.git(&subject, b"")
+            .ok()
+            .filter(|subject| !subject.is_empty())
+    }
+
+    /// After an update of gwt nothing else may have changed for days, and the
+    /// others still take this machine for one that has to be updated.
+    fn tell_after_an_update(&self) -> Result<(), LinkError> {
+        let current = format!("{SUBJECT}{SCHEMA_VERSION}");
+        match self.published_subject() {
+            Some(subject) if subject != current && self.outbox().is_dir() => self.push(),
+            _ => Ok(()),
+        }
     }
 
     fn fetched_marker(&self) -> PathBuf {
@@ -336,7 +392,20 @@ fn decode(bytes: &[u8]) -> Result<Document, String> {
     if bytes.len() > MAX_DOCUMENT_BYTES {
         return Err("the document is too large".into());
     }
-    serde_json::from_slice(bytes).map_err(|error| format!("the document cannot be read: {error}"))
+    serde_json::from_slice(bytes).map_err(|error| {
+        #[derive(serde::Deserialize)]
+        struct Head {
+            schema_version: u32,
+            machine_name: String,
+        }
+        match serde_json::from_slice::<Head>(bytes) {
+            Ok(head) if head.schema_version > SCHEMA_VERSION => format!(
+                "{} runs a newer gwt. Update gwt on this computer.",
+                head.machine_name
+            ),
+            _ => format!("the document cannot be read: {error}"),
+        }
+    })
 }
 
 impl Link for GitMailbox {
@@ -356,6 +425,7 @@ impl Link for GitMailbox {
         let file = file_name(project)?;
         let _lock = self.lock()?;
         self.fetch()?;
+        self.tell_after_an_update()?;
         let listed = self.git(&["for-each-ref", "--format=%(refname)", COPY_PREFIX], b"")?;
         let machines: Vec<MachineId> = listed
             .lines()
@@ -559,6 +629,46 @@ mod tests {
             names(&fixture.machine("b").collect("p").unwrap()),
             ["three"]
         );
+    }
+
+    #[test]
+    fn each_machine_says_what_it_reads_also_right_after_an_update() {
+        let fixture = Fixture::new();
+        let (a, b) = (fixture.machine("a"), fixture.machine("b"));
+        a.publish(&document(&a, "p", "one")).unwrap();
+        // As the versions before wrote it.
+        let tree = format!("{PUBLISHED}^{{tree}}");
+        let old = a
+            .git(&["commit-tree", &tree, "-m", "gwt shared state"], b"")
+            .unwrap();
+        let branch = format!("{old}:{REMOTE_PREFIX}{}", a.me);
+        a.remote_git(&["push", "--force", &a.remote, &branch])
+            .unwrap();
+        a.git(&["update-ref", PUBLISHED, &old], b"").unwrap();
+        b.collect("p").unwrap();
+        let reads = |version| BTreeMap::from([(a.me.clone(), version)]);
+        assert_eq!(b.read_versions().unwrap(), reads(WITHOUT_LINES));
+        // The updated gwt has nothing new to say, and says this once.
+        a.collect("p").unwrap();
+        let told = a.resolve(PUBLISHED);
+        a.collect("p").unwrap();
+        assert_eq!(a.resolve(PUBLISHED), told);
+        assert_eq!(names(&b.collect("p").unwrap()), ["one"]);
+        assert_eq!(b.read_versions().unwrap(), reads(SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn a_newer_gwt_is_named_with_what_to_do() {
+        let mut document = serde_json::json!({
+            "schema_version": SCHEMA_VERSION + 1, "machine_name": "mac-mini", "new": 1,
+        });
+        let read = |document: &serde_json::Value| decode(document.to_string().as_bytes());
+        assert_eq!(
+            read(&document).unwrap_err(),
+            "mac-mini runs a newer gwt. Update gwt on this computer."
+        );
+        document["schema_version"] = SCHEMA_VERSION.into();
+        assert!(read(&document).unwrap_err().contains("cannot be read"));
     }
 
     #[test]

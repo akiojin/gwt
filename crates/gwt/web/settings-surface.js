@@ -13,8 +13,8 @@
 // - mountMessageStorage(host): where the open project keeps the messages
 //   between its agents, mounted the same way.
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
-// - pmOverview, standingInstructions: how every PM is, and what they always
-//   follow (pm-overview.js). Read while their section is open.
+// - pmOverview, pmReview, standingInstructions: how every PM is, how it did,
+//   and what they always follow (pm-overview.js). Read while their section is open.
 // - projectContainers: the containers of the project (project-containers.js).
 // - projectHooks: the person's scripts for this project (project-hooks.js).
 // - projectMemory: what its agents learned (project-memory.js).
@@ -23,7 +23,7 @@
 import { cleanMark } from "./side-list.js";
 import { drawPicture } from "./project-picture.js";
 import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
-import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
+import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, agentVersionsListed, supportedAgentsListed } from "./supported-agents.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { firstRunSetupUrlPath } from "./first-run-setup.js";
@@ -31,11 +31,16 @@ import { firstRunSetupUrlPath } from "./first-run-setup.js";
 const SETUP_URL = firstRunSetupUrlPath("welcome");
 // Links of earlier versions to a section that is part of another one now.
 const MOVED_SECTIONS = { agents: "issues", hooks: "issues" };
+// Those that are under Tools and accounts now, by the view that has them there.
+const TOOL_SCREENS = { "supported-agents": "tools", "custom-agents": "custom-agents", "agent-backends": "agent-backends" };
 
 // FR-038: the settings of this computer and those of the open project are two
 // screens of one window. What each shows first:
 const FIRST_SECTIONS = { machine: "general", project: "issues" };
 const PROJECT_SECTIONS = ["issues", "team"];
+// A phone has the project's own settings, and of those what it may see
+// (mobile-remote-access FR-055).
+const PHONE_SECTION = "issues";
 export const settingsScreen = section => (PROJECT_SECTIONS.includes(section) ? "project" : "machine");
 
 // Empty input = automatic (null). A non-integer or value below 1 is
@@ -73,7 +78,8 @@ const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvi
 
 export function createSettingsSurface({
   document = globalThis.document,
-  confirm,
+  signal,
+  // Opens a view of Tools and accounts.
   onOpenTools = () => {},
   // gwt's own log, which also holds what updates recorded.
   onOpenLogs = () => {},
@@ -118,23 +124,14 @@ export function createSettingsSurface({
   developerMode = null,
   teamSettings = null,
   pmOverview = null,
+  pmReview = null,
   standingInstructions = null,
   projectContainers = null,
   ownComputers = null,
   copyText = async text => { await document.defaultView.navigator.clipboard.writeText(text); return true; },
   scheduleFrame,
 }) {
-  // Secrets in the environment of an agent are taken out by the backend before
-  // they reach this page (see redact_secrets_in_agent).
-  const customAgentsModel = createUiStateStore({
-    catalog: { agents: [], loading: false, loaded: false },
-    statusMessage: "",
-    statusKind: "",
-  }, { scheduleFrame });
-  const customAgentEditorModel = createUiStateStore({ id: null });
-  // SPEC-1921 FR-099: the saved backends of each built-in agent. What came of
-  // a change is said in the status of Custom Agents.
-  const agentBackendsModel = createUiStateStore({ backends: { claudeCode: [], codex: [] }, loadingAgent: null }, { scheduleFrame });
+  const phone = document.defaultView?.gwtPhone;
   // SPEC-1933 US-4. `language` is the raw stored value (auto/en/ja).
   const systemSettingsModel = createUiStateStore({
     language: "auto",
@@ -192,8 +189,8 @@ export function createSettingsSurface({
   const supportedAgents = createSupportedAgents({ send, model: supportedAgentsModel });
   const stores = {
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
-    update: globalUpdateModel, updateCheck: updateCheckModel, customAgents: customAgentsModel, customAgentEditor: customAgentEditorModel,
-    agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel, pmStatus: pmStatusModel,
+    update: globalUpdateModel, updateCheck: updateCheckModel,
+    environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel, pmStatus: pmStatusModel,
     projectMark: projectMarkModel, projectPictures: projectPicturesModel, projectBase: projectBaseModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
@@ -311,6 +308,20 @@ export function createSettingsSurface({
     send({ kind: "update_machine_settings", ...change });
   }
   function applyMachineSettings(event) {
+    // Changed on another screen: what is being changed here stays.
+    if (event.only_tasks_at_once) {
+      machineSettingsModel.update(({ draft: { worker_count: _count, lower_when_busy: _lower, ...draft }, ...state }) => ({ ...state, draft,
+        ...(event.error ? {} : { workerCount: Number.isInteger(event.worker_count) ? event.worker_count : null, lowerWhenBusy: event.lower_when_busy !== false }),
+        loaded: state.loaded || Boolean(phone) }));
+      if (event.error) {
+        machineSettingsSaving = false;
+        setSystemStatus(`Settings were not saved: ${event.error}`, "error");
+      } else if (Object.keys(machineSettingsModel.read().draft).length === 0 && machineSettingsSaving) {
+        machineSettingsSaving = false;
+        setSystemStatus("Saved.", "success");
+      }
+      return;
+    }
     const saving = machineSettingsSaving;
     machineSettingsSaving = false;
     machineSettingsModel.update(() => ({
@@ -425,81 +436,16 @@ export function createSettingsSurface({
     send({ kind: "set_project_environment_set", name });
   }
 
-  // --- the agents and their tools ---
-
-  const setSettingsStatus = (statusMessage, statusKind) => customAgentsModel.update(state => ({ ...state, statusMessage, statusKind }));
-  const editCustomAgent = id => customAgentEditorModel.update(() => ({ id }));
-  function saveCustomAgent(draft) {
-    const current = customAgentsModel.read().catalog.agents.find(agent => agent.id === draft.id);
-    editCustomAgent(null);
-    if (!current) {
-      setSettingsStatus("Custom agent is no longer available.", "error");
-      return;
-    }
-    setSettingsStatus("Saving custom agent…", "info");
-    send({ kind: "update_custom_agent", agent: { ...current, env: draft.env } });
-  }
   function applySupportedAgentList(event) {
     supportedAgentsModel.update(state => supportedAgentsListed(state, event));
   }
 
+  function applyAgentVersions(event) {
+    supportedAgentsModel.update(state => agentVersionsListed(state, event));
+  }
+
   function applySupportedAgentMaintenance(event) {
     supportedAgentsModel.update(state => supportedAgentMaintained(state, event));
-  }
-
-  function applyAgentBackendsReceiveEvent(event) {
-    const key = event.agent;
-    if (event.kind === "agent_backend_list" && key) {
-      agentBackendsModel.update(state => ({ ...state,
-        backends: { ...state.backends, [key]: event.backends || [] }, loadingAgent: null,
-      }));
-    } else if (event.kind === "agent_backend_saved" && key && event.profile) {
-      agentBackendsModel.update(state => {
-        const profiles = [...(state.backends[key] || [])];
-        const index = profiles.findIndex(profile => profile.id === event.profile.id);
-        if (index >= 0) profiles[index] = event.profile;
-        else profiles.push(event.profile);
-        return { ...state, backends: { ...state.backends, [key]: profiles } };
-      });
-      setSettingsStatus(`Saved backend "${event.profile.id}" for ${key}.`, "success");
-    } else if (event.kind === "agent_backend_deleted" && key && event.id) {
-      agentBackendsModel.update(state => ({ ...state, backends: { ...state.backends,
-        [key]: (state.backends[key] || []).filter(profile => profile.id !== event.id),
-      } }));
-      setSettingsStatus(`Deleted backend "${event.id}" for ${key}.`, "success");
-    } else if (event.kind === "agent_backend_error") {
-      setSettingsStatus(event.message || "Agent backend error.", "error");
-    }
-  }
-
-  function applyCustomAgentsReceiveEvent(event) {
-    if (event.kind === "custom_agent_deleted" && customAgentEditorModel.read().id === event.agent_id) editCustomAgent(null);
-    customAgentsModel.update(state => {
-      switch (event.kind) {
-        case "custom_agent_list":
-          return { ...state, catalog: { agents: event.agents || [], loading: false, loaded: true } };
-        case "custom_agent_saved": {
-          const agents = [...state.catalog.agents];
-          if (event.agent) {
-            const index = agents.findIndex(agent => agent.id === event.agent.id);
-            if (index >= 0) agents[index] = event.agent;
-            else agents.push(event.agent);
-          }
-          return { ...state, catalog: { ...state.catalog, agents, loading: false },
-            statusMessage: `Saved custom agent "${event.agent ? event.agent.id : "?"}".`, statusKind: "success" };
-        }
-        case "custom_agent_deleted":
-          return { ...state, catalog: { ...state.catalog,
-              agents: state.catalog.agents.filter(agent => agent.id !== event.agent_id) },
-            statusMessage: `Deleted custom agent "${event.agent_id}".`, statusKind: "success" };
-        case "custom_agent_error":
-          return { ...state, catalog: { ...state.catalog, loading: false, loaded: true },
-            statusMessage: `Error [${event.code}]: ${event.message}`, statusKind: "error" };
-        case "backend_connection_result":
-          return { ...state, statusMessage: `/v1/models returned ${event.models.length} model(s).`, statusKind: "success" };
-        default: return state;
-      }
-    });
   }
 
   // --- the window ---
@@ -509,6 +455,11 @@ export function createSettingsSurface({
   }
 
   function requestSettingsSnapshots(recovering = false) {
+    if (phone) {
+      send({ kind: "list_issue_monitor" });
+      send({ kind: "get_machine_settings" });
+      return;
+    }
     if (activeProjectTab()?.project_root) {
       send({ kind: "get_project_environment_set" });
       send({ kind: "list_issue_monitor" });
@@ -525,17 +476,6 @@ export function createSettingsSurface({
       && !autostart.autostartChecking);
     if (shouldRequestAutostartStatus) {
       checkAutostart();
-    }
-    const customAgents = customAgentsModel.read().catalog;
-    if (recovering || (!customAgents.loading && customAgents.agents.length === 0)) {
-      // Keep a known catalog and any unsaved environment editor while reads recover.
-      customAgentsModel.update(state => state.catalog.loading || state.catalog.agents.length > 0 ? state : ({ ...state,
-        catalog: { ...state.catalog, loading: true },
-      }));
-      send({ kind: "list_custom_agents" });
-    }
-    for (const agent of ["claudeCode", "codex"]) {
-      send({ kind: "list_agent_backends", agent });
     }
   }
 
@@ -555,7 +495,7 @@ export function createSettingsSurface({
     // is never answered.
     if (projectMarkModel.read().pending && !markQueued) applyProjectMark({ error: "The connection was lost, so this change may not have been made. Look before you repeat it." });
     markQueued = false;
-    for (const section of [teamSettings, ownComputers, pmOverview, standingInstructions, projectContainers, developerMode]) section?.connected();
+    for (const section of [teamSettings, ownComputers, pmOverview, pmReview, standingInstructions, projectContainers, developerMode]) section?.connected();
   }
 
   const released = island => island && (() => island.unmount());
@@ -603,8 +543,9 @@ export function createSettingsSurface({
       memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host, { openSharing: () => openSection(body, "board", true) })),
       pmOverview: pmOverview && (host => pmOverview.mount(host)),
+      pmReview: pmReview && (host => pmReview.mount(host)),
       standingEverywhere: standingInstructions && (host => standingInstructions.mount(host)),
-      standingHere: standingInstructions && (host => standingInstructions.mount(host, { project: true,
+      standingHere: standingInstructions && (host => standingInstructions.mount(host, { project: true, phone: Boolean(phone),
         openOther: () => openSection(body, "pm", true) })),
     };
   }
@@ -625,7 +566,7 @@ export function createSettingsSurface({
       closeProject: onCloseProject,
       retryAutostart: checkAutostart,
       openLogs: onOpenLogs,
-      manageTools: onOpenTools,
+      manageTools: () => onOpenTools("tools"),
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
@@ -634,16 +575,8 @@ export function createSettingsSurface({
       setCpuLimit: text => setAgentNumber("cpuLimitPercent", text, 100, "CPU limit must be a whole number between 1 and 100, or empty for automatic."),
       setBuildJobs: text => setAgentNumber("buildJobs", text, Infinity, "Build parallelism must be a whole number of at least 1, or empty for automatic."),
       keepBoardHere: () => saveSystem({ boardProvider: "local" }, { board_provider: "local" }),
-      openAgentBackends: () => {
-        openSection(body, "agent-backends");
-        setSettingsStatus("Backend Override moved to Agent Backends. Add your Claude Code / Codex backend there.", "success");
-      },
-      editCustomAgent, saveCustomAgent,
-      deleteCustomAgent: async id => {
-        if (await confirm(`Delete "${id}"?\nThe tool itself stays on this computer.`, { title: "Delete this agent", action: "Delete" })) send({ kind: "delete_custom_agent", agent_id: id });
-      },
       setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
-      setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", change }),
+      setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", ...change }),
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
       chooseBaseBranch: branch => requestBaseBranch(project.root, branch),
@@ -660,16 +593,18 @@ export function createSettingsSurface({
     if (systemSettingsModel.read().statusKind === "success") setSystemStatus("", "");
     if (section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
     if (section === "issues" && project.root) {
-      send({ kind: "get_project_environment_set" });
+      if (!phone) {
+        send({ kind: "get_project_environment_set" });
+        projectHooks?.check();
+      }
       requestBaseBranch(project.root);
-      projectHooks?.check();
       projectMemory?.check();
     }
     body.dispatchEvent(new body.ownerDocument.defaultView.CustomEvent("settings:section-changed", { bubbles: true, detail: { windowId: id, section } }));
   }
 
   function openSection(body, name, focus = false) {
-    const opened = windows.get(body), target = MOVED_SECTIONS[name] || name;
+    const opened = windows.get(body), target = phone ? PHONE_SECTION : MOVED_SECTIONS[name] || name;
     if (!opened) return;
     opened.last[settingsScreen(target)] = target;
     opened.section.update(state => ({ target, screen: settingsScreen(target), focus: state.focus + (focus ? 1 : 0) }));
@@ -683,7 +618,7 @@ export function createSettingsSurface({
     const project = { root, name: open?.name || open?.title || root.split(/[\\/]/).pop() || "No project" };
     const surfaceOwner = windowData.surface_owner || null, asked = pendingSections.get(surfaceOwner);
     pendingSections.delete(surfaceOwner);
-    const target = MOVED_SECTIONS[asked?.target] || asked?.target || "general";
+    const target = phone ? PHONE_SECTION : MOVED_SECTIONS[asked?.target] || asked?.target || "general";
     const section = createUiStateStore({ target, screen: settingsScreen(target), focus: asked?.focus ? 1 : 0 });
     const container = createIslandContainer(body);
     const opened = { id: windowData.id, project, surfaceOwner, section, container,
@@ -691,7 +626,7 @@ export function createSettingsSurface({
     windows.set(body, opened);
     requestSettingsSnapshots();
     opened.island = mountIsland("settings-window", container, {
-      windowId: windowData.id, project, machineOnly, surfaceOwner, section, stores,
+      windowId: windowData.id, project, machineOnly, phone: Boolean(phone), surfaceOwner, section, stores,
       theme: getThemeManager?.(), setupUrl: SETUP_URL, reportsNote: AUTOMATIC_REPORTS_NOTE,
       actions: createActions(body, windowData, project), mounts: createMounts(body, windowData, project),
     });
@@ -717,8 +652,11 @@ export function createSettingsSurface({
   }
 
   function openSettings({ section, target = section || "general", project_root: asked, surface_owner: owner } = {}) {
-    if (target === "supported-agents") {
-      onOpenTools();
+    // How much runs at once stands on the one screen that a phone has.
+    if (phone && target === "work") target = PHONE_SECTION;
+    if (phone && (MOVED_SECTIONS[target] || target) !== PHONE_SECTION) return void phone.mayShow(target);
+    if (Object.hasOwn(TOOL_SCREENS, target)) {
+      onOpenTools(TOOL_SCREENS[target]);
       return;
     }
     if (target === "usage") {
@@ -737,7 +675,7 @@ export function createSettingsSurface({
     openSection(existing, target, true);
     if (target === "general") send({ kind: "get_update_settings" });
   }
-  document.addEventListener("settings:open", event => openSettings(event.detail || {}));
+  document.addEventListener("settings:open", event => openSettings(event.detail || {}), { signal });
 
   return {
     applyGlobalUpdateSettings,
@@ -746,10 +684,8 @@ export function createSettingsSurface({
     applyIssueSettingsStatus,
     applyExecutionEnvironments,
     applyExecutionEnvironmentError,
-    customAgentsModel,
     supportedAgentsModel,
     supportedAgents,
-    applyAgentBackendsReceiveEvent,
     applySystemSettingsEvent,
     applyMachineSettings,
     applyProjectMark,
@@ -758,9 +694,9 @@ export function createSettingsSurface({
     applySetupChecks,
     applyAutostartStatus,
     applyAutostartError,
-    applyCustomAgentsReceiveEvent,
     applySupportedAgentList,
     applySupportedAgentMaintenance,
+    applyAgentVersions,
     requestSupportedAgentRefresh,
     resyncSettings,
     renderSettingsWindow,

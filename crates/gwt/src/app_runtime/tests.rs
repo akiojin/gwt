@@ -2105,6 +2105,7 @@ fn sample_runtime_with_events(
         project_states: super::initial_project_states(&project_tab_incarnations),
         project_aggregates: HashMap::new(),
         sent_side_list: None,
+        agent_rests: HashMap::new(),
         notices: Default::default(),
         board_copies_looked_at: Default::default(),
         next_project_aggregate_revision: 0,
@@ -2147,6 +2148,7 @@ fn sample_runtime_with_events(
         pending_startup_pm_tabs: Vec::new(),
         pending_pm_launch_retry_tabs: Vec::new(),
         pm_tabs_without_a_tool: Vec::new(),
+        pms_without_an_answer: Default::default(),
         pending_frontend_ready_snapshots: Vec::new(),
         gui_slice_continue_queued: false,
         deferred_scheduler_launches: None,
@@ -2207,7 +2209,9 @@ fn sample_runtime_with_events(
         terminal_convergence_scan_in_flight: false,
         idle_seats_checked_at: None,
         update_drain_scan_in_flight: false,
+        quiet_executions: Default::default(),
         update_hours: Default::default(),
+        automatic_update_watch: Default::default(),
         project_marks: Default::default(),
         update_drain_host_blockers: None,
         github_limit: Default::default(),
@@ -2911,6 +2915,8 @@ fn scheduler_autonomous_record(
         pr_number: None,
         reviewed_sha: None,
         review_passed: None,
+        review_basis: None,
+        review_stands: false,
         corrected_delivery: None,
         wait: None,
         wait_control: None,
@@ -12667,6 +12673,29 @@ pub(super) fn attach_live_pm_pane(runtime: &mut AppRuntime, window_id: &str) -> 
     }
 }
 
+/// The PM goes on in another pane of the same window, as on its way to another
+/// account.
+pub(super) fn replace_live_pm_pane(
+    runtime: &mut AppRuntime,
+    window_id: &str,
+    pane: TestPaneGuard,
+) -> TestPaneGuard {
+    use gwt::project_runtime::events::OwnerCommand;
+    let owner = project_owner_fixture(runtime, window_id);
+    let before = runtime.runtimes[window_id].incarnation;
+    owner_fixture_block_on(owner.command(OwnerCommand::Close {
+        id: owner.pane_id(window_id),
+        incarnation: before,
+    }))
+    .expect("the owner closes the pane before");
+    drop(pane);
+    let blocking_tasks = runtime.blocking_tasks.clone();
+    let pane = attach_live_pm_pane(runtime, window_id);
+    runtime.blocking_tasks = blocking_tasks;
+    assert_ne!(runtime.runtimes[window_id].incarnation, before);
+    pane
+}
+
 fn assert_pm_pane_is_not_in_protected_inject(runtime: &AppRuntime, window_id: &str) {
     let pty = owner_runtime_probe(runtime, window_id).pty;
     let reservation = pty
@@ -12707,33 +12736,6 @@ fn pending_claim_issue_numbers(prefs: &gwt::SchedulerPrefs) -> Vec<u64> {
             _ => None,
         })
         .collect()
-}
-
-// Issue #3863 AC-6: every wizard-open path must inject the Hermes launch
-// choices enumerated from the user's global Hermes home. Missing one path
-// would leave that entry point with empty candidates only.
-fn seed_hermes_home_with_profile(root: &Path) -> PathBuf {
-    let hermes_home = root.join("hermes-home");
-    fs::create_dir_all(&hermes_home).expect("hermes home");
-    fs::write(
-        hermes_home.join("config.yaml"),
-        "model:\n  provider: zai\n  default: glm-5.2\nagent:\n  personalities:\n    concise: Be brief.\n",
-    )
-    .expect("hermes config");
-    hermes_home
-}
-
-fn assert_hermes_choices_injected(view: &gwt::LaunchWizardView, path: &str) {
-    assert_eq!(
-        view.hermes_profile_options,
-        vec!["concise".to_string()],
-        "{path}: Hermes profile choices must come from HERMES_HOME config"
-    );
-    assert_eq!(
-        view.hermes_model_options,
-        vec!["glm-5.2".to_string()],
-        "{path}: Hermes model choices must follow the config default provider"
-    );
 }
 
 fn codex_usage_account(

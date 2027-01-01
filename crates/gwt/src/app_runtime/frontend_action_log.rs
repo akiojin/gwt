@@ -147,6 +147,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ReapOrphanDaemon { .. } => {
             FrontendUserActionLog::new("reap_orphan_daemon", "project")
         }
+        FrontendEvent::SetClosedProjectListed { listed, .. } => {
+            FrontendUserActionLog::new("set_closed_project_listed", "project")
+                .mode(if *listed { "listed" } else { "off_list" })
+        }
         FrontendEvent::FrontendReady => FrontendUserActionLog::new("frontend_ready", "app"),
         FrontendEvent::RetryWorkspaceStateLoad => {
             FrontendUserActionLog::new("retry_workspace_state_load", "workspace")
@@ -242,6 +246,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         }
         FrontendEvent::UseTerminalHere { id } => {
             FrontendUserActionLog::new("use_terminal_here", "terminal").window(id)
+        }
+        FrontendEvent::LoadTerminalSnapshots { ids } => {
+            FrontendUserActionLog::new("load_terminal_snapshots", "terminal").count(ids.len())
         }
         FrontendEvent::ListWindows => FrontendUserActionLog::new("list_windows", "window"),
         FrontendEvent::ListFleetPanes => FrontendUserActionLog::new("list_fleet_panes", "window"),
@@ -605,8 +612,24 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::MaintainSupportedAgent { agent_id, .. } => {
             FrontendUserActionLog::new("maintain_supported_agent", "settings").agent(agent_id)
         }
-        FrontendEvent::SetAgentAutoUpdate { enabled } => {
-            FrontendUserActionLog::new("set_agent_auto_update", "settings").force(*enabled)
+        FrontendEvent::ListAgentVersions { agent_id } => {
+            FrontendUserActionLog::new("list_agent_versions", "settings").agent(agent_id)
+        }
+        FrontendEvent::KeepAgentVersion { agent_id, .. } => {
+            FrontendUserActionLog::new("keep_agent_version", "settings").agent(agent_id)
+        }
+        FrontendEvent::UseOfficialAgent { agent_id } => {
+            FrontendUserActionLog::new("use_official_agent", "settings").agent(agent_id)
+        }
+        FrontendEvent::SetAgentAutoUpdate { agent_id, enabled } => {
+            let mut log = FrontendUserActionLog::new("set_agent_auto_update", "settings");
+            if let Some(agent_id) = agent_id {
+                log = log.agent(agent_id);
+            }
+            match enabled {
+                Some(enabled) => log.force(*enabled),
+                None => log,
+            }
         }
         FrontendEvent::ListCustomAgentPresets => {
             FrontendUserActionLog::new("list_custom_agent_presets", "custom_agents")
@@ -835,6 +858,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::OwnMachines { request, .. } => {
             FrontendUserActionLog::new("own_machines", "settings").mode(request.name())
         }
+        FrontendEvent::PmReview { request, .. } => {
+            FrontendUserActionLog::new("pm_review", "settings").mode(request.name())
+        }
         FrontendEvent::StandingInstructions { request, .. } => {
             FrontendUserActionLog::new("standing_instructions", "settings").mode(request.name())
         }
@@ -876,6 +902,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::PaneName { .. } => return None,
         FrontendEvent::PaneSendInput { session_id, .. } => {
             FrontendUserActionLog::new("pane_send_input", "terminal").target(session_id)
+        }
+        FrontendEvent::AnswerAgentQuestion { session_id, .. } => {
+            FrontendUserActionLog::new("answer_agent_question", "terminal").target(session_id)
         }
         FrontendEvent::HomePmSend { project_key, .. } => {
             FrontendUserActionLog::new("home_pm_send", "pm").target(project_key)

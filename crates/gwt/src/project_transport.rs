@@ -7,10 +7,11 @@ use crate::agent_capability::{
     AgentSessionPrincipal, AGENT_PM_SEND_ACCEPTANCE_DEADLINE,
 };
 use crate::{
-    AgentBuildAbortTerminalizationRequest, AgentWorkMaterializationProbeRequest,
-    AgentWorkTerminalizationRequest, AgentWorkspaceCloseProofRepairRequest,
-    AgentWorkspaceReopenRequest, AgentWorkspaceUpdateError, AgentWorkspaceUpdateErrorCode,
-    AgentWorkspaceUpdateRequest, BackendEvent, FrontendEvent, RuntimeHookEvent,
+    mobile_screen::ForPhone, AgentBuildAbortTerminalizationRequest,
+    AgentWorkMaterializationProbeRequest, AgentWorkTerminalizationRequest,
+    AgentWorkspaceCloseProofRepairRequest, AgentWorkspaceReopenRequest, AgentWorkspaceUpdateError,
+    AgentWorkspaceUpdateErrorCode, AgentWorkspaceUpdateRequest, BackendEvent, FrontendEvent,
+    RuntimeHookEvent,
 };
 use axum::{
     extract::{
@@ -136,11 +137,13 @@ impl OutboundEvent {
                     | BackendEvent::SystemSettingsError { .. }
                     | BackendEvent::MachineSettings { .. }
                     | BackendEvent::ProjectsFolderLook { .. }
+                    | BackendEvent::BypassNotice { .. }
                     | BackendEvent::SetupChecks { .. }
                     | BackendEvent::FirstRunSetupError { .. }
                     | BackendEvent::AutostartStatus { .. }
                     | BackendEvent::AutostartError { .. }
                     | BackendEvent::SupportedAgentList { .. }
+                    | BackendEvent::AgentVersions { .. }
                     | BackendEvent::SupportedAgentMaintenance { .. }
                     | BackendEvent::UpdateState(_)
                     | BackendEvent::UpdateCheckResult { .. }
@@ -386,6 +389,9 @@ pub enum TransportEvent {
 const LOSSY_HIGH_WATER: usize = 256;
 const DRAIN_LOW_WATER: usize = 32;
 const LOSSLESS_HARD_CAP: usize = 8192;
+/// What a waiting `pane.name` hears when the capability of its call is not, or
+/// not yet, the current one.
+pub const AGENT_CAPABILITY_REFUSAL: &str = "Agent capability is missing, stale, or unavailable";
 pub const AGENT_STALE_BINDING_CLOSE: ClientCloseFrame = ClientCloseFrame {
     code: 1008,
     reason: "execution binding is no longer current",
@@ -1303,6 +1309,8 @@ pub struct ClientHub {
     /// The project pages of late, newest last. How something ended still
     /// belongs to the project when the page that asked for it is gone.
     late_pages: Arc<Mutex<VecDeque<(String, gwt_core::repo_hash::ProjectKey)>>>,
+    /// gwt is about to end for an update and starts again.
+    updating: Arc<tokio::sync::watch::Sender<bool>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1314,7 +1322,47 @@ struct ClientRegistration {
     /// A page a person can look at. A PM operation hears the same broadcasts
     /// but never counts as someone being there.
     browser: bool,
+    /// The computer's screens on a phone. It hears its own project alone, and
+    /// of that only what [`crate::mobile_screen::for_phone`] lets pass.
+    phone_screen: bool,
     scope: ClientScope,
+}
+
+impl ClientRegistration {
+    fn is_selected(&self, client_id: &str, target: &DispatchTarget) -> bool {
+        !self.phone_screen
+            && target_selects(target, client_id, self.receives_broadcasts, &self.scope)
+    }
+
+    /// Whether an event is meant for this phone's screen: its own project's or
+    /// a reply to it. What goes to every page is about the whole computer.
+    fn shows_on_phone(&self, client_id: &str, target: &DispatchTarget) -> bool {
+        self.phone_screen
+            && matches!(
+                target,
+                DispatchTarget::Project(_) | DispatchTarget::Client(_)
+            )
+            && target_selects(target, client_id, true, &self.scope)
+    }
+
+    fn for_phone(
+        &self,
+        client_id: &str,
+        target: &DispatchTarget,
+        event: &BackendEvent,
+    ) -> Option<BackendEvent> {
+        let ClientScope::Project(project) = &self.scope else {
+            return None;
+        };
+        if !self.shows_on_phone(client_id, target) {
+            return None;
+        }
+        match crate::mobile_screen::for_phone(event, project) {
+            ForPhone::AsIs => Some(event.clone()),
+            ForPhone::Own(own) => Some(*own),
+            ForPhone::Held => None,
+        }
+    }
 }
 
 /// An immutable registration snapshot, sharing the existing queue lifetime.
@@ -1400,6 +1448,16 @@ fn target_selects(
 }
 
 impl ClientHub {
+    /// Connected phones hear it, as they lose their connection by it
+    /// (mobile-remote-access FR-064).
+    pub fn set_updating(&self, updating: bool) {
+        self.updating.send_replace(updating);
+    }
+
+    pub(crate) fn updating(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.updating.subscribe()
+    }
+
     #[doc(hidden)]
     pub fn capture_project_binding(&self, client_id: &str) -> Option<ClientProjectBinding> {
         let clients = self.clients.lock().ok()?;
@@ -1430,6 +1488,17 @@ impl ClientHub {
     /// browser of that scope without being one.
     pub fn register_operation(&self, client_id: String, scope: ClientScope) -> Arc<ClientQueue> {
         self.register_with_broadcasts(client_id, true, false, scope)
+    }
+
+    /// The screens of one project on a paired phone. Like the phone itself it
+    /// never counts as an open page.
+    pub fn register_phone_screen(
+        &self,
+        client_id: String,
+        project: gwt_core::repo_hash::ProjectKey,
+    ) -> Arc<ClientQueue> {
+        // In one step: an event between two would pass as a page's own.
+        self.register_client(client_id, true, false, true, ClientScope::Project(project))
     }
 
     /// Remember the size a Project browser sent for one of its panes. While a
@@ -1687,6 +1756,17 @@ impl ClientHub {
         browser: bool,
         scope: ClientScope,
     ) -> Arc<ClientQueue> {
+        self.register_client(client_id, receives_broadcasts, browser, false, scope)
+    }
+
+    fn register_client(
+        &self,
+        client_id: String,
+        receives_broadcasts: bool,
+        browser: bool,
+        phone_screen: bool,
+        scope: ClientScope,
+    ) -> Arc<ClientQueue> {
         let queue = Arc::new(ClientQueue::default());
         if let (true, true, ClientScope::Project(key)) =
             (browser, self.notice_signals.is_some(), &scope)
@@ -1706,6 +1786,7 @@ impl ClientHub {
                     queue: queue.clone(),
                     receives_broadcasts,
                     browser,
+                    phone_screen,
                     scope,
                 },
             );
@@ -1819,25 +1900,23 @@ impl ClientHub {
     }
 
     pub fn dispatch(&self, events: Vec<OutboundEvent>) {
+        // The event loop asks several times for each thing that happens, mostly
+        // with nothing to send (Issue #8121).
+        if events.is_empty() {
+            return;
+        }
         // Snapshot queue handles under a short-lived lock so serialization
         // and per-client enqueue work happen outside the registry mutex. This
         // keeps register/unregister responsive even when the broadcast batch
         // is large or one client is slow to drain its queue.
-        let snapshot: Vec<(String, Arc<ClientQueue>, bool, ClientScope)> = {
+        let snapshot: Vec<(String, ClientRegistration)> = {
             let clients = self
                 .clients
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             clients
                 .iter()
-                .map(|(id, registration)| {
-                    (
-                        id.clone(),
-                        registration.queue.clone(),
-                        registration.receives_broadcasts,
-                        registration.scope.clone(),
-                    )
-                })
+                .map(|(id, registration)| (id.clone(), registration.clone()))
                 .collect()
         };
 
@@ -1900,11 +1979,26 @@ impl ClientHub {
                 &outbound.event,
                 outbound.error_origin.as_ref(),
             );
+            for (client_id, phone) in &snapshot {
+                let Some(shown) = phone.for_phone(client_id, &target, &outbound.event) else {
+                    continue;
+                };
+                let shown = prepare_owned_outbound(OutboundEvent {
+                    target: target.clone(),
+                    event: shown,
+                    knowledge_wire_metadata: outbound.knowledge_wire_metadata.clone(),
+                    terminal_stream_seq: None,
+                    terminal_project: None,
+                    error_origin: None,
+                    knowledge_load_timing: None,
+                });
+                if phone.queue.enqueue(&shown) {
+                    dead_clients.push(client_id.clone());
+                }
+            }
             let prepared = prepare_owned_outbound(outbound);
-            for (client_id, queue, receives_broadcasts, scope) in &snapshot {
-                if target_selects(&target, client_id, *receives_broadcasts, scope)
-                    && queue.enqueue(&prepared)
-                {
+            for (client_id, client) in &snapshot {
+                if client.is_selected(client_id, &target) && client.queue.enqueue(&prepared) {
                     dead_clients.push(client_id.clone());
                 }
             }
@@ -1956,21 +2050,14 @@ impl ClientHub {
         payload: Arc<str>,
         target: DispatchTarget,
     ) {
-        let snapshot: Vec<(String, Arc<ClientQueue>, bool, ClientScope)> = {
+        let snapshot: Vec<(String, ClientRegistration)> = {
             let clients = self
                 .clients
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             clients
                 .iter()
-                .map(|(id, registration)| {
-                    (
-                        id.clone(),
-                        registration.queue.clone(),
-                        registration.receives_broadcasts,
-                        registration.scope.clone(),
-                    )
-                })
+                .map(|(id, registration)| (id.clone(), registration.clone()))
                 .collect()
         };
         let kind = kind.event_kind();
@@ -1987,9 +2074,11 @@ impl ClientHub {
             stream_seq: None,
         };
         let mut dead_clients = Vec::new();
-        for (client_id, queue, receives_broadcasts, scope) in snapshot {
-            let selected = target_selects(&target, &client_id, receives_broadcasts, &scope);
-            if selected && queue.enqueue(&prepared) {
+        for (client_id, client) in snapshot {
+            // A phone's screen gets this project's list of work as a page does.
+            let selected = client.is_selected(&client_id, &target)
+                || client.shows_on_phone(&client_id, &target);
+            if selected && client.queue.enqueue(&prepared) {
                 dead_clients.push(client_id);
             }
         }
@@ -3496,12 +3585,7 @@ async fn send_agent_fence_close<S>(
 ) where
     S: futures_util::Sink<Message> + Unpin,
 {
-    refuse_pending_agent_names(
-        sender,
-        pending_names,
-        "Agent capability is missing, stale, or unavailable",
-    )
-    .await;
+    refuse_pending_agent_names(sender, pending_names, AGENT_CAPABILITY_REFUSAL).await;
     send_agent_close_frame(sender, close_frame).await;
 }
 

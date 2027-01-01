@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ToolNavigation } from "../components/ToolNavigation.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { focusElement } from "../hosts/focus.js";
@@ -8,8 +8,9 @@ import { AddAccount } from "./AddAccount.jsx";
 import { AccountColumn } from "./AccountColumn.jsx";
 import { Tool, Tools, needsAttention } from "./Tools.jsx";
 import { LocalModel } from "./LocalModel.jsx";
-import { EnvironmentName, EnvironmentRuntime, SharedTools, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
-import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow } from "./AccountPool.jsx";
+import { AGENT_TOOLS, AgentTool, MoreTools } from "./AgentTools.jsx";
+import { EnvironmentName, EnvironmentRuntime, ToolSettings, WhereItRuns } from "./ExecutionEnvironmentForms.jsx";
+import { AccountLogin, AccountSessions, CopilotSignIn, DeleteRow, ReplaceSignIn } from "./AccountPool.jsx";
 
 // The accounts of this computer (tools-and-accounts FR-004 and FR-020). One
 // column in the order of use, one row each; what is left of its plan and its
@@ -77,11 +78,16 @@ function Accounts({ model, headingRef, actions }) {
         <div className="exec-env__header">
           <h1 ref={headingRef} tabIndex={-1}>Accounts</h1>
           <p className="exec-env__lead">
-            The Project Manager uses them from the top. For tasks, gwt picks one that has enough left.
+            The numbers are the order in which the Project Manager uses them.
           </p>
+          <p className="exec-env__hint" data-same-chance="">{SAME_CHANCE}</p>
           <details className="gwt-env__moves">
             <summary>When the Project Manager moves to another account</summary>
             <p className="exec-env__hint">{PM_MOVES}</p>
+          </details>
+          <details className="gwt-env__moves">
+            <summary>When a task reaches a limit</summary>
+            <p className="exec-env__hint">{TASK_MOVES}</p>
           </details>
           {(model.projectAccounts || []).some(project => project.url) ? <p className="exec-env__hint" data-account-projects>
             {"A project can use only some of them. Choose in the settings of "}
@@ -120,8 +126,50 @@ function SettingsProblem({ tool, problem, saving, onCheckAgain }) {
   );
 }
 
+// What is left of an account, and how gwt knows it.
+function UsageAndLimits({ usage, toolName, getAccountUsage, onSetUsageCollection }) {
+  const usageKnown = usage && usage.status.kind !== "unknown";
+  // What is left is told by nobody, but this computer may know what was used.
+  const used = usage && !usageKnown ? getAccountUsage(usage.provider, usage.poolAccountId)?.consumption : null;
+  return (
+    <section className="exec-env__detail" aria-label="Usage and limits">
+      <h2>Usage and limits</h2>
+      {usageKnown ? (
+        <div className="exec-env__usage-slot" data-usage-slot={`${usage.provider}:${usage.poolAccountId}`}>
+          <ProviderUsageCard {...getAccountUsage(usage.provider, usage.poolAccountId)} />
+        </div>
+      ) : (
+        <>
+          <p className="exec-env__hint">{`${used ? `${toolName} does not say how much is left` : usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.`}</p>
+          {used ? <div className="exec-env__usage-slot" data-tokens-used=""><Consumption data={used} /></div> : null}
+        </>
+      )}
+      {usage?.windows.some(window => window.forecast) ? (
+        <p className="exec-env__hint">
+          The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one.
+        </p>
+      ) : null}
+      <LastLimit usage={usage} />
+      {usage?.provider === "claude_code" ? (
+        <>
+          <label className="settings-toggle">
+            <input type="checkbox" className="settings-checkbox settings-switch" checked={usage.collectionEnabled} onChange={() => onSetUsageCollection(usage.provider, !usage.collectionEnabled)} />
+            <span>Read how much of the Claude plan is left</span>
+          </label>
+          <p className="exec-env__hint">
+            Applies to every Claude sign-in. gwt asks Claude Code on this computer, at most once every 3 minutes. No model runs and nothing is taken from the plan.
+            While this is off, gwt does not ask, and learns of a limit only when a session reaches it.
+          </p>
+        </>
+      ) : usage?.provider === "codex" ? (
+        <p className="exec-env__hint">Read from the session files Codex keeps on this computer. When they are old, gwt asks Codex, at most once every 3 minutes. No model runs and nothing is taken from the plan.</p>
+      ) : null}
+    </section>
+  );
+}
+
 function Detail({ model, row, headingRef, actions }) {
-  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
+  const { onNavigate, onCheckAgain, onRename, onUpdate, onSignIn, onDelete, onUse, onUseForPm, getAccountUsage, onSetUsageCollection } = actions;
   const back = <button type="button" className="exec-env__back" onClick={() => onNavigate("environments")}>← Accounts</button>;
   if (!row) {
     return (
@@ -137,11 +185,6 @@ function Detail({ model, row, headingRef, actions }) {
   // the Project Manager's own list.
   const place = (model.column || []).find(item => item.id === row.id);
   const onlyForPm = row.listed && new Set((model.rows || []).filter(item => item.listed).map(item => item.environment.id)).size === 1;
-  const planOf = item => item.account?.id || item.environment.accountId;
-  const sharing = (model.rows || []).filter(item => item.id !== row.id && planOf(item) === planOf(row));
-  const usageKnown = usage && usage.status.kind !== "unknown";
-  // What is left is told by nobody, but this computer may know what was used.
-  const used = usage && !usageKnown ? getAccountUsage(usage.provider, usage.poolAccountId)?.consumption : null;
   const save = change => {
     const runtime = environment.runtime || {};
     onUpdate(environment.id, { runtime: { ...runtime, model: runtime.model || null, skip_permissions: Boolean(runtime.skip_permissions), fast_mode: Boolean(runtime.fast_mode), ...change } });
@@ -175,10 +218,9 @@ function Detail({ model, row, headingRef, actions }) {
             <div><dt>Used by</dt><dd data-used-by>{environment.projects.map(project => project.title).join(", ")}</dd></div>
           ) : null}
         </dl>
-        {sharing.length ? <p className="exec-env__hint">{`${sharing.map(item => item.toolName).join(", ")} ${sharing.length > 1 ? "use" : "uses"} the same plan. What is left goes down together.`}</p> : null}
         {account ? (
           <div className="exec-env__actions">
-            {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.signedIn ? "Sign in again" : "Sign in"}</button> : null}
+            {account.canSignIn ? <button type="button" disabled={model.saving} onClick={() => onSignIn(row)}>{account.replacesSignIn ? "Sign in with another account" : account.signedIn ? "Sign in again" : "Sign in"}</button> : null}
             {place?.planPage ? <a className="wizard-button" href={place.planPage} target="_blank" rel="noopener noreferrer" data-plan-page>{place.kind === "api_key" ? "See its cost" : "Open the plan's page"}</a> : null}
           </div>
         ) : null}
@@ -188,7 +230,7 @@ function Detail({ model, row, headingRef, actions }) {
               <input type="checkbox" className="settings-checkbox settings-switch" checked={place.on} disabled={place.onlyOne || model.saving} onChange={() => onUse(place.id, !place.on)} />
               <span>Use this account on this computer</span>
             </label>
-            {place.paid ? <p className="exec-env__hint" data-paid>{place.paid}.</p> : null}
+            {place.note ? <p className="exec-env__hint" data-only-new-work>{place.note}.</p> : null}
             {place.onlyOne ? <p className="exec-env__hint">Keep at least one account on. Nothing could start without it.</p> : null}
           </>
         ) : (
@@ -202,43 +244,10 @@ function Detail({ model, row, headingRef, actions }) {
         )}
       </section>
       {account ? (
-        <section className="exec-env__detail" aria-label="Usage and limits">
-          <h2>Usage and limits</h2>
-          {usageKnown ? (
-            <div className="exec-env__usage-slot" data-usage-slot={`${usage.provider}:${usage.poolAccountId}`}>
-              <ProviderUsageCard {...getAccountUsage(usage.provider, usage.poolAccountId)} />
-            </div>
-          ) : (
-            <>
-              <p className="exec-env__hint">{`${used ? `${row.toolName} does not say how much is left` : usage?.status.label || "Usage unknown"}. gwt notices a limit only when a session reaches it.`}</p>
-              {used ? <div className="exec-env__usage-slot" data-tokens-used=""><Consumption data={used} /></div> : null}
-            </>
-          )}
-          {usage?.windows.some(window => window.forecast) ? (
-            <p className="exec-env__hint">
-              The estimates follow how fast each limit was used lately: over the last hour for a 5-hour limit, and over the last day for a weekly one.
-            </p>
-          ) : null}
-          <LastLimit usage={usage} />
-          {usage?.provider === "claude_code" ? (
-            <>
-              <label className="settings-toggle">
-                <input type="checkbox" className="settings-checkbox settings-switch" checked={usage.collectionEnabled} onChange={() => onSetUsageCollection(usage.provider, !usage.collectionEnabled)} />
-                <span>Read how much of the Claude plan is left</span>
-              </label>
-              <p className="exec-env__hint">
-                Applies to every Claude sign-in. gwt asks Claude Code on this computer, at most once every 3 minutes. No model runs and nothing is taken from the plan.
-                While this is off, gwt does not ask, and learns of a limit only when a session reaches it.
-              </p>
-            </>
-          ) : usage?.provider === "codex" ? (
-            <p className="exec-env__hint">Read from the session files Codex keeps on this computer.</p>
-          ) : null}
-        </section>
+        <UsageAndLimits usage={usage} toolName={row.toolName} getAccountUsage={getAccountUsage} onSetUsageCollection={onSetUsageCollection} />
       ) : null}
       <AccountSessions sessions={model.activeSessions || []} rows={actions.rows} account={account?.id ?? row.id} saving={model.saving} onResume={actions.onResumeNextPoolAccount} />
       {place ? <AccountProjects id={place.id} on={place.on} projects={model.projectAccounts || []} /> : null}
-      {account ? <SharedTools account={place} choices={row.shares} sharing={sharing} saving={model.saving} onOpen={id => onNavigate("detail", id)} onAdd={onAdd} /> : null}
       {environment.readOnlyReason ? <ToolSettings environment={environment} /> : null}
       <details className="exec-env__detail">
         <summary>Advanced</summary>
@@ -258,8 +267,15 @@ function Detail({ model, row, headingRef, actions }) {
   );
 }
 
+// What turning an account on means for tasks (monitor/launch-resolver FR-030 and FR-038).
+const SAME_CHANCE = "For each new task, gwt picks one of the tools at random. At first all are equally likely, also one that is billed for each use. Later, good and fast work makes a tool more likely.";
+
 // monitor/launch-resolver FR-026, in the words of the list.
 const PM_MOVES = "It moves after a reply once less than 20% of its plan is left and another account has at least half of its plan. If none has that much, it stays until 5% is left and then takes the account with the most. It does not move back by itself. When every account is used up, it waits for the one that comes back first.";
+
+// monitor/launch-resolver FR-024 and FR-030, and tools-and-accounts FR-043, in the words
+// of the list.
+const TASK_MOVES = "It goes on in the same conversation with another account of the same tool. When none is left, gwt picks another tool at random that has a model of the task's level. That one starts a new conversation and receives what was done so far. GLM, DeepSeek and Kimi count as tools of their own. Of two keys of the same one, the second does not take over. When every tool of that level is at its limit, the task waits. The task stays where it went. Once the limit is over, the tool is drawn again.";
 
 // Projects that chose this account and no other.
 const onlyIn = (projects = [], id) => projects.filter(project => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
@@ -286,9 +302,9 @@ function AccountProjects({ id, on, projects }) {
 const nothing = () => {};
 
 export function ExecutionEnvironments({
-  store, toolActions, getAccountUsage = nothing, onNavigate = nothing, onSetUsageCollection = nothing,
-  onTool = nothing, onCopy = nothing, onAutoUpdate = nothing,
-  onAdd = nothing, onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
+  store, toolActions, agentTools = null, getAccountUsage = nothing, onNavigate = nothing, onSetUsageCollection = nothing,
+  onTool = nothing, onCopy = nothing, onAutoUpdate = nothing, onVersions = nothing, onKeep = nothing, onUseOfficial = nothing,
+  onCheckAgain = nothing, onUpdate = nothing, onDelete = nothing, onMove = nothing, onRename = nothing, onUseForPm = nothing,
   onAddPoolAccount = nothing, onSignInPoolAccount = nothing, onSaveCopilotAccount = nothing, onSaveApiKey = nothing, onUse = nothing,
   onLook = nothing, onForgetLook = nothing, onAddServer = nothing, onChangeServer = nothing,
   onDeletePoolAccount = nothing, onResumeNextPoolAccount = nothing, onMountLoginTerminal = nothing, onCloseLogin = nothing,
@@ -298,11 +314,14 @@ export function ExecutionEnvironments({
   const [dialog, setDialog] = useState(null);
   const headingRef = useRef(null);
   const shownRef = useRef(null);
-  const inTools = view.name === "tools" || view.name === "tool";
+  const agentTool = agentTools && AGENT_TOOLS.find(([id]) => id === view.name);
+  const inTools = view.name === "tools" || view.name === "tool" || Boolean(agentTool);
   const viewKey = `${view.name}:${view.key || ""}`;
   // Moving between views replaces the whole body, so keyboard focus follows
   // to the new heading. The first render leaves focus where the user had it.
-  useEffect(() => {
+  // Before the dialogs' effects: a sign-in opens with the view it returns to,
+  // and its terminal is what the user types into.
+  useLayoutEffect(() => {
     if (shownRef.current !== null && shownRef.current !== viewKey) focusElement(headingRef.current);
     shownRef.current = viewKey;
   }, [viewKey]);
@@ -310,13 +329,14 @@ export function ExecutionEnvironments({
   useEffect(() => { if (login) setDialog(null); }, [login]);
   // A dialog or a session names an account as the list does.
   const titles = new Map((model.column || []).map(item => [item.id, item.title]));
-  const rows = (model.rows || []).map(item => ({ ...item, title: titles.get(item.id) || item.name }));
+  const rows = (model.rows || []).map(item => ({ ...item, title: titles.get(item.id) || item.name, who: (model.column || []).find(place => place.id === item.id)?.who }));
   const row = rows.find(item => item.id === view.key) || rows.find(item => item.environment.id === view.key) || null;
   const server = view.name === "detail" ? (model.column || []).find(item => item.id === view.key && item.server) : null;
   const target = rows.find(item => item.id === dialog?.id);
   const closeDialog = () => setDialog(null);
   // Copilot has no sign-in command to run here; it takes a token instead.
-  const signIn = item => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id }) : onSignInPoolAccount(item.id);
+  const signIn = item => item.tool === "gh" ? setDialog({ kind: "copilot", id: item.id })
+    : item.account?.replacesSignIn ? setDialog({ kind: "replace", id: item.id }) : onSignInPoolAccount(item.id);
   return (
     <section className="exec-env" aria-label={inTools ? "Tools" : "Accounts"} data-view={view.name}>
       <ToolNavigation current={inTools ? "tools" : "envs"} attention={(model.tools || []).filter(needsAttention).length} detail={!["environments", "tools"].includes(view.name)}
@@ -324,14 +344,25 @@ export function ExecutionEnvironments({
       {view.name === "add" ? (
         <AddAccount key={view.key || ""} tool={view.key} model={model} headingRef={headingRef} actions={{ onNavigate, onSignIn: onAddPoolAccount, onSaveApiKey, onSaveCopilot: onSaveCopilotAccount, onLook, onForgetLook, onAddServer }} />
       ) : view.name === "tools" ? (
-        <Tools model={model} headingRef={headingRef} actions={{ onTool, onCopy, onAutoUpdate }} />
+        <Tools model={model} headingRef={headingRef} actions={{ onTool, onCopy, onAutoUpdate }}>
+          {agentTools ? <MoreTools onNavigate={onNavigate} /> : null}
+        </Tools>
+      ) : agentTool ? (
+        <AgentTool tool={agentTool} parts={agentTools} headingRef={headingRef} onNavigate={onNavigate} />
       ) : view.name === "tool" ? (
-        <Tool model={model} tool={(model.tools || []).find(item => item.id === view.key)} headingRef={headingRef} actions={{ onNavigate, onTool, onAutoUpdate }} />
+        <Tool model={model} tool={(model.tools || []).find(item => item.id === view.key)} headingRef={headingRef} actions={{ onNavigate, onTool, onAutoUpdate, onVersions, onKeep, onUseOfficial }} />
       ) : server ? (
-        <LocalModel key={server.id} row={server} model={model} headingRef={headingRef} onNavigate={onNavigate} onUse={onUse} onChange={onChangeServer} />
+        <LocalModel key={server.id} row={server} model={model} headingRef={headingRef} onNavigate={onNavigate} onUse={onUse} onChange={onChangeServer}>
+          {server.kind === "company" ? (
+            <>
+              <UsageAndLimits usage={server.usage} toolName={server.server.company.name} getAccountUsage={getAccountUsage} onSetUsageCollection={onSetUsageCollection} />
+              <AccountProjects id={server.id} on={server.on} projects={model.projectAccounts || []} />
+            </>
+          ) : null}
+        </LocalModel>
       ) : view.name === "detail" ? (
         <Detail model={model} row={row} headingRef={headingRef} actions={{
-          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection, onResumeNextPoolAccount, rows,
+          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onUseForPm, getAccountUsage, onSetUsageCollection, onResumeNextPoolAccount, rows,
           onSignIn: signIn, onDelete: item => setDialog({ kind: "delete", id: item.id }),
         }} />
       ) : (
@@ -342,10 +373,13 @@ export function ExecutionEnvironments({
         }} />
       )}
       {login ? (
-        <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />
+        <AccountLogin login={login} row={rows.find(item => item.id === login.accountId)} already={rows.find(item => item.id === login.alreadyAdded)} error={model.error} onMount={onMountLoginTerminal} onClose={onCloseLogin} />
       ) : target && dialog.kind === "copilot" ? (
         <CopilotSignIn row={target} saving={model.saving} onDismiss={closeDialog}
           onSave={(id, user, token) => { closeDialog(); onSaveCopilotAccount(id, user, token); }} />
+      ) : target && dialog.kind === "replace" ? (
+        <ReplaceSignIn row={target} sessions={(model.activeSessions || []).filter(item => item.execution_account?.account_id === target.id).map(item => item.title)}
+          onDismiss={closeDialog} onSignIn={() => { closeDialog(); onSignInPoolAccount(target.id); }} />
       ) : target ? (
         <DeleteRow row={target} onlyIn={onlyIn(model.projectAccounts, target.id)} onDismiss={closeDialog} onDelete={() => {
           closeDialog();

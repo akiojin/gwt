@@ -238,6 +238,15 @@ impl Grid {
         self.visible_rows().any(|row| row.is_numbered(mark))
     }
 
+    pub(crate) fn lowest_marked_row(&self, marks: &[char]) -> Option<u16> {
+        let marked = self
+            .visible_rows()
+            .enumerate()
+            .filter(|(_, row)| row.is_marked(marks))
+            .last();
+        marked.and_then(|(at, _)| u16::try_from(at).ok())
+    }
+
     pub fn write_contents(&self, contents: &mut String) {
         let mut bytes = std::mem::take(contents).into_bytes();
         let mut wrapping = false;
@@ -951,7 +960,8 @@ impl Grid {
             let mut prev_pos = self.pos;
             self.pos.col = 0;
             let scrolled = self.row_inc_scroll(1);
-            prev_pos.row -= scrolled;
+            // On a screen of one row, the row before it is gone.
+            prev_pos.row = prev_pos.row.saturating_sub(scrolled);
             let new_pos = self.pos;
             self.drawing_row_mut(prev_pos.row)
                 // we assume self.pos.row is always valid, and so prev_pos.row

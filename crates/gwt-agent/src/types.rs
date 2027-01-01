@@ -63,9 +63,20 @@ impl AgentId {
     }
 
     pub fn builtin_descriptor(&self) -> Option<&'static BuiltinAgentDescriptor> {
-        builtin_agent_descriptors()
+        known_agent_descriptors().find(|descriptor| descriptor.id == *self)
+    }
+
+    /// Why gwt does not start this tool, when it no longer works with it.
+    pub fn retired_notice(&self) -> Option<String> {
+        RETIRED_AGENT_DESCRIPTORS
             .iter()
             .find(|descriptor| descriptor.id == *self)
+            .map(|descriptor| {
+                format!(
+                    "gwt no longer works with {}. What was done with it stays here. Choose another tool to go on.",
+                    descriptor.display_name
+                )
+            })
     }
 
     /// Whether this agent's CLI exposes an interactive session picker when its
@@ -129,7 +140,7 @@ impl AgentId {
     pub fn supports_monitor_initial_prompt(&self) -> bool {
         matches!(
             self,
-            Self::ClaudeCode | Self::Codex | Self::GrokBuild | Self::Hermes
+            Self::ClaudeCode | Self::Codex | Self::GrokBuild | Self::Antigravity | Self::Hermes
         )
     }
 
@@ -293,6 +304,47 @@ pub struct BuiltinAgentDescriptor {
     pub version_prefix_args: &'static [&'static str],
 }
 
+impl BuiltinAgentDescriptor {
+    /// The one command its maker puts first for installing it on this platform
+    /// (tools-and-accounts FR-041). `None` when it has none to offer.
+    pub fn official_install_command(&self) -> Option<String> {
+        self.official_install_command_on(cfg!(windows))
+    }
+
+    /// [`Self::official_install_command`] for the platform named.
+    pub fn official_install_command_on(&self, windows: bool) -> Option<String> {
+        // Tools that are also on npm, where `distribution` reads the newest
+        // version from.
+        let (unix, on_windows) = match self.id {
+            AgentId::ClaudeCode => (
+                "curl -fsSL https://claude.ai/install.sh | bash",
+                r#"powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex""#,
+            ),
+            AgentId::Codex => (
+                "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
+                r#"powershell -NoProfile -ExecutionPolicy ByPass -Command "$env:CODEX_NON_INTERACTIVE=1; irm https://chatgpt.com/codex/install.ps1 | iex""#,
+            ),
+            AgentId::GrokBuild => (
+                "curl -fsSL https://x.ai/cli/install.sh | bash",
+                r#"powershell -NoProfile -Command "irm https://x.ai/cli/install.ps1 | iex""#,
+            ),
+            AgentId::OpenClaw => (
+                "curl -fsSL https://openclaw.ai/install.sh | bash -s -- --no-prompt --no-onboard",
+                r#"powershell -NoProfile -Command "& ([scriptblock]::Create((irm https://openclaw.ai/install.ps1))) -NoOnboard""#,
+            ),
+            AgentId::QwenCode => (
+                "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash",
+                r#"powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex""#,
+            ),
+            // Its maker's own script installs version 2, which gwt has not been
+            // made for yet, so version 1 stays with npm.
+            AgentId::OpenCode => return Some("npm install -g opencode-ai@latest".into()),
+            _ => return self.distribution.install_shell_command_on(windows),
+        };
+        Some(if windows { on_windows } else { unix }.to_owned())
+    }
+}
+
 const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
     BuiltinAgentDescriptor {
         id: AgentId::ClaudeCode,
@@ -356,6 +408,46 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         version_prefix_args: &[],
     },
     BuiltinAgentDescriptor {
+        id: AgentId::Copilot,
+        command: "gh",
+        display_name: "GitHub Copilot",
+        // SPEC-3864 FR-012: `gh copilot` runs the `copilot` found on PATH. The
+        // extension it once was is retired. This is not `Npm`: the package's
+        // command is `copilot`, so a package runner could not start `gh`.
+        distribution: DistributionRoute::Installer {
+            shell_command: "npm install -g @github/copilot@latest",
+            windows_command: "npm install -g @github/copilot@latest",
+        },
+        setup_args: &[],
+        color: AgentColor::Blue,
+        aliases: &["gh", "copilot", "github copilot", "github-copilot"],
+        cache_key: "copilot",
+        version_flag: "--version",
+        version_prefix_args: &["copilot"],
+    },
+    BuiltinAgentDescriptor {
+        id: AgentId::MuseCode,
+        command: "muse",
+        display_name: "Muse Code",
+        // Issue #9054: Meta ships a native binary through its own installer.
+        // `@muse-code/sdk` on npm is a client library, not the CLI.
+        distribution: DistributionRoute::Installer {
+            shell_command: "curl -fsSL https://dev.meta.ai/install.sh | bash",
+            windows_command: r#"powershell -NoProfile -Command "irm https://dev.meta.ai/install.ps1 | iex""#,
+        },
+        setup_args: &[],
+        color: AgentColor::Blue,
+        aliases: &["muse", "musecode", "muse code", "muse-code"],
+        cache_key: "muse-code",
+        version_flag: "--version",
+        version_prefix_args: &[],
+    },
+];
+
+/// Tools gwt worked with before. Saved work and settings still name them, so
+/// gwt knows their names, but it neither offers nor starts them.
+const RETIRED_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
+    BuiltinAgentDescriptor {
         id: AgentId::OpenCode,
         command: "opencode",
         display_name: "OpenCode",
@@ -407,41 +499,6 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
         version_prefix_args: &[],
     },
     BuiltinAgentDescriptor {
-        id: AgentId::Copilot,
-        command: "gh",
-        display_name: "GitHub Copilot",
-        // SPEC-3864 FR-012: `gh copilot` runs the `copilot` found on PATH. The
-        // extension it once was is retired. This is not `Npm`: the package's
-        // command is `copilot`, so a package runner could not start `gh`.
-        distribution: DistributionRoute::Installer {
-            shell_command: "npm install -g @github/copilot@latest",
-            windows_command: "npm install -g @github/copilot@latest",
-        },
-        setup_args: &[],
-        color: AgentColor::Blue,
-        aliases: &["gh", "copilot", "github copilot", "github-copilot"],
-        cache_key: "copilot",
-        version_flag: "--version",
-        version_prefix_args: &["copilot"],
-    },
-    BuiltinAgentDescriptor {
-        id: AgentId::MuseCode,
-        command: "muse",
-        display_name: "Muse Code",
-        // Issue #9054: Meta ships a native binary through its own installer.
-        // `@muse-code/sdk` on npm is a client library, not the CLI.
-        distribution: DistributionRoute::Installer {
-            shell_command: "curl -fsSL https://dev.meta.ai/install.sh | bash",
-            windows_command: r#"powershell -NoProfile -Command "irm https://dev.meta.ai/install.ps1 | iex""#,
-        },
-        setup_args: &[],
-        color: AgentColor::Blue,
-        aliases: &["muse", "musecode", "muse code", "muse-code"],
-        cache_key: "muse-code",
-        version_flag: "--version",
-        version_prefix_args: &[],
-    },
-    BuiltinAgentDescriptor {
         id: AgentId::QwenCode,
         command: "qwen",
         display_name: "Qwen Code",
@@ -471,8 +528,16 @@ const BUILTIN_AGENT_DESCRIPTORS: &[BuiltinAgentDescriptor] = &[
     },
 ];
 
+/// The tools gwt works with.
 pub fn builtin_agent_descriptors() -> &'static [BuiltinAgentDescriptor] {
     BUILTIN_AGENT_DESCRIPTORS
+}
+
+/// Those, and the ones that saved work may name.
+pub fn known_agent_descriptors() -> impl Iterator<Item = &'static BuiltinAgentDescriptor> {
+    BUILTIN_AGENT_DESCRIPTORS
+        .iter()
+        .chain(RETIRED_AGENT_DESCRIPTORS)
 }
 
 pub fn builtin_agent_descriptor_for_command(
@@ -498,7 +563,7 @@ pub fn resolve_agent_id(raw: &str) -> Option<AgentId> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(descriptor) = builtin_agent_descriptors().iter().find(|descriptor| {
+    if let Some(descriptor) = known_agent_descriptors().find(|descriptor| {
         descriptor.aliases.iter().any(|alias| *alias == lower)
             || descriptor.command == lower
             || descriptor.display_name.eq_ignore_ascii_case(trimmed)
@@ -736,7 +801,7 @@ mod tests {
     #[test]
     fn builtin_agent_descriptors_drive_agent_info_contract() {
         let descriptors = builtin_agent_descriptors();
-        assert_eq!(descriptors.len(), 11);
+        assert_eq!(descriptors.len(), 6);
 
         for descriptor in descriptors {
             let info = AgentInfo::from_id(descriptor.id.clone());
@@ -842,7 +907,7 @@ mod tests {
                 "{route:?}"
             );
             assert_eq!(
-                route.install_shell_command().as_deref(),
+                route.install_shell_command_on(false).as_deref(),
                 install_command,
                 "{route:?}"
             );
@@ -921,7 +986,7 @@ mod tests {
             ),
             (AgentId::ZCode, DistributionRoute::None),
         ];
-        assert_eq!(cases.len(), builtin_agent_descriptors().len());
+        assert_eq!(cases.len(), known_agent_descriptors().count());
         for (id, expected) in cases {
             let descriptor = id.builtin_descriptor().expect("built-in descriptor");
             assert_eq!(descriptor.distribution, expected, "{id:?}");
@@ -933,6 +998,26 @@ mod tests {
             DistributionRoute::None
         );
         assert_eq!(AgentId::Custom("x".into()).npm_package(), None);
+    }
+
+    #[test]
+    fn a_tool_gwt_worked_with_before_is_known_but_not_offered() {
+        for name in [
+            "Hermes Agent",
+            "openclaw",
+            "open-code",
+            "Qwen Code",
+            "ZCode",
+        ] {
+            let agent = resolve_agent_id(name).unwrap();
+            assert!(!matches!(agent, AgentId::Custom(_)), "{name}");
+            assert!(builtin_agent_descriptor_for_command(agent.command()).is_none());
+            let notice = agent.retired_notice().unwrap();
+            assert!(notice.contains(agent.display_name()), "{notice}");
+        }
+        for tool in builtin_agent_descriptors() {
+            assert_eq!(tool.id.retired_notice(), None);
+        }
     }
 
     /// SPEC-3864 FR-010 (AC-9): Antigravity never routes through npm. The

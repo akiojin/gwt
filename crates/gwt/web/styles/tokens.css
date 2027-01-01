@@ -20,8 +20,8 @@
 
   /* SPEC #3206 FR-015 — persistent canvas chrome (lower = further back).
      The rail and the drawers that dock to it stay below every shared
-     interaction layer, and below the transient notice stack, so a toast is
-     never covered by UI that stays on screen. */
+     interaction layer, and below the notice stack, so a card is never covered
+     by UI that stays on screen. */
   --z-rail: 30;
   --z-notification-center: 31;
 
@@ -32,6 +32,9 @@
   --z-project-overlay: 1200;
   --z-popover: 1300;
   --z-overlay: 1800;
+  /* The cards in the corner wait behind an open dialog, which reaches into that
+     corner in most windows: they never cover what it is answered with. */
+  --z-notice-stack: 1900;
   --z-modal: 2000;
 
   /* Issue #3753 — body-level safety and recovery surfaces sit above the whole
@@ -39,7 +42,6 @@
      established ordering is unchanged; only the raw values move here. */
   --z-system-degradation: 3500;
   --z-system-connection: 4000;
-  --z-notice-stack: 9999;
   --z-system-context-menu: 10000;
   --z-system-popover: 10001;
   --z-system-window: 10050;
@@ -59,6 +61,8 @@
   --color-rail: #0d0e10;
   --color-surface: #141518;
   --color-raised: #1b1c20;
+  /* The mark of the chosen one, on --color-surface-elevated. */
+  --color-thumb: #33343b;
   --color-surface-elevated: #1b1c20;
   /* What a person writes into: a hollow in a card and in the page (mock v4 inset). */
   --color-field: #0a0b0c;
@@ -121,6 +125,8 @@
   /* Shadow */
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.22);
   --shadow-2: 0 10px 30px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.22);
+  /* A card on the page. */
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.26);
 
   /* Layout primitives */
   --space-0-5: 2px;
@@ -135,17 +141,22 @@
   --space-12: 48px;
   --space-16: 64px;
   --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
   --radius-pill: 999px;
+  /* Buttons and chips (operator-design-system FR-054). */
+  --radius-control: var(--radius-pill);
 
   /* Motion */
   --motion-fast: 120ms;
   --motion-medium: 200ms;
+  --motion-roll: 260ms;
   --motion-slow: 360ms;
   --motion-pulse: 1800ms;
   --motion-curve: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Goes a little past its place and comes back: a knob, a mark. */
+  --motion-spring: cubic-bezier(0.3, 1.4, 0.6, 1);
 }
 
 :root[data-theme="light"] {
@@ -155,6 +166,7 @@
   --color-rail: #ededef;
   --color-surface: #ffffff;
   --color-raised: #ffffff;
+  --color-thumb: #ffffff;
   --color-surface-elevated: #ebebed;
   /* What a person writes into: a hollow in a card (mock v4 inset). */
   --color-field: #f4f4f5;
@@ -217,6 +229,8 @@
   /* Shadow */
   --shadow-1: 0 1px 2px rgba(20, 26, 38, 0.05);
   --shadow-2: 0 10px 30px rgba(20, 26, 38, 0.10), 0 2px 6px rgba(20, 26, 38, 0.06);
+  /* A card on the page. */
+  --shadow-card: 0 4px 14px rgba(20, 26, 38, 0.07);
 
   /* Layout primitives — match dark for parity */
   --space-0-5: 2px;
@@ -231,26 +245,32 @@
   --space-12: 48px;
   --space-16: 64px;
   --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
   --radius-pill: 999px;
+  /* Buttons and chips (operator-design-system FR-054). */
+  --radius-control: var(--radius-pill);
 
   /* Motion */
   --motion-fast: 120ms;
   --motion-medium: 200ms;
+  --motion-roll: 260ms;
   --motion-slow: 360ms;
   --motion-pulse: 1800ms;
   --motion-curve: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Goes a little past its place and comes back: a knob, a mark. */
+  --motion-spring: cubic-bezier(0.3, 1.4, 0.6, 1);
 }
 
 /* prefers-reduced-motion: reduce — Living Telemetry / intro fall back to static */
 @media (prefers-reduced-motion: reduce) {
-  :root {
+  :root[data-theme] {
     --motion-fast: 0ms;
     --motion-medium: 0ms;
+    --motion-roll: 0ms;
     --motion-slow: 0ms;
-    --motion-pulse: 0ms;
+    /* --motion-pulse stays: the phone's page fades with it where nothing moves. */
   }
 }
 
@@ -262,6 +282,7 @@
     --color-rail: Canvas;
     --color-surface: Canvas;
     --color-raised: Canvas;
+    --color-thumb: Canvas;
     --color-surface-elevated: Canvas;
     --color-field: Field;
     --color-overlay: Canvas;
@@ -318,6 +339,7 @@
 
     --shadow-1: none;
     --shadow-2: none;
+    --shadow-card: none;
   }
 }
 

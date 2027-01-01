@@ -383,7 +383,8 @@ fn a_message_waits_while_the_screen_asks_a_question() {
         data: b"2".to_vec(),
     }))
     .expect("the terminal still answers it");
-    show("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
+    // Its cursor stands before the hint.
+    show("\x1b[2J\x1b[H› Ask Codex to do anything\x1b[3G".as_bytes());
     say("Please go on\r").expect("the composer takes messages again");
 }
 
@@ -1119,6 +1120,12 @@ fn authenticated_pm_send_recovers_the_same_operation_after_dropped_submit() {
             "unsent_user_input": entry.handle.has_unsent_user_input(),
         })
     });
+    // The agent took no Enter, so its input line still shows the text.
+    let typed = gwt::pm_registry::protected_pm_delivery_prompt(operation_id, body).unwrap();
+    let line = "─".repeat(60);
+    fixture.target.pane.lock().unwrap().process_bytes(
+        format!("\x1b[2J\x1b[H{line}\r\n❯ {}\r\n{line}", typed.trim_end()).as_bytes(),
+    );
     let (responder, result, recovery_cancellation) = AgentPmSendResponder::channel();
     fixture.send(
         "client".into(),

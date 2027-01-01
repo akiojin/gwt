@@ -653,6 +653,18 @@ pub(super) fn run_with_data<E: CliEnv>(
             out.push('\n');
             0
         }
+        IssueCommand::MonitorTools { project_root } => {
+            let project_root = scheduler_project_root(env, project_root.as_deref())?;
+            let tools =
+                crate::work_results::tool_standings(&project_root).map_err(io_as_api_error)?;
+            let answer = serde_json::json!({
+                "tools": tools,
+                "enough_work": crate::work_results::scores::ENOUGH_WORK,
+            });
+            out.push_str(&serde_json::to_string(&answer).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            0
+        }
         IssueCommand::MonitorProfilesSet {
             project_root,
             expected_profiles_token,
@@ -2191,7 +2203,6 @@ fn run_monitor_stop_after_save<E: CliEnv>(
             project_deadline_ms: None,
             by: Some(monitor_stop_actor()),
             next: crate::scheduler::TaskStopNext::Hold,
-            renews: false,
         },
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
@@ -2854,6 +2865,12 @@ fn run_monitor_queue_push<E: CliEnv>(
                 outcome.number,
                 crate::process::current_hostname()
             ));
+        }
+    }
+    if let Some(finished) = settings.corrects {
+        for outcome in outcomes.iter().filter(|outcome| outcome.accepted) {
+            crate::work_results::scores::record_correction(&root, outcome.number, finished)
+                .map_err(io_as_api_error)?;
         }
     }
     let refused = outcomes
@@ -4701,7 +4718,6 @@ pub fn stop_task_launch(
                 project_deadline_ms: None,
                 by: Some(TaskStopActor::Person),
                 next,
-                renews: false,
             },
         )
         .map(|_| true);
@@ -6510,8 +6526,8 @@ fn monitor_profiles_projection(prefs: &crate::SchedulerPrefs) -> serde_json::Val
             if let Some(object) = value.as_object_mut() {
                 object.insert("index".to_string(), serde_json::json!(candidate.index));
                 object.insert("summary".to_string(), serde_json::json!(candidate.summary));
-                let initial_prompt_supported = gwt_agent::resolve_agent_id(&profile.agent_id)
-                    .is_some_and(|agent| agent.supports_monitor_initial_prompt());
+                let initial_prompt_supported =
+                    crate::execution_environments::takes_work(&profile.agent_id);
                 object.insert(
                     "initial_prompt_supported".to_string(),
                     serde_json::json!(initial_prompt_supported),
@@ -6519,7 +6535,7 @@ fn monitor_profiles_projection(prefs: &crate::SchedulerPrefs) -> serde_json::Val
                 if !initial_prompt_supported {
                     object.insert(
                         "initial_prompt_recovery".to_string(),
-                        serde_json::json!("Use issue.monitor.profiles.set to select Claude Code, Codex, Grok Build, or Hermes for initial prompt delivery"),
+                        serde_json::json!("Use issue.monitor.profiles.set to select Claude Code, Codex, or Grok Build for initial prompt delivery"),
                     );
                 }
                 object.insert(
@@ -7544,6 +7560,12 @@ fn run_monitor_review_verdict<E: CliEnv>(
         crate::daemon_publisher::publish_durable_scheduler_control(env.repo_path(), payload);
     match result {
         Ok(()) => {
+            crate::work_results::scores::record_review_end(
+                env.repo_path(),
+                issue_number,
+                reviewed_sha,
+                crate::scheduler_review::says_pass(verdict_raw),
+            );
             out.push_str(&format!(
                 "review verdict published for Issue #{issue_number} at {reviewed_sha}\n"
             ));
@@ -12135,6 +12157,80 @@ mod tests {
         (code, state_result(&out))
     }
 
+    /// Issue #9047 AC-2: the PM can ask for a review of the head that merged,
+    /// and of nothing else.
+    #[test]
+    #[cfg(unix)]
+    fn a_merged_source_review_takes_only_the_head_that_merged_in_the_named_pr() {
+        let (tmp, _home, _pm, mut env) = settle_env("## Acceptance Criteria\n- [x] AC-1: saves\n");
+        env.github_writer = Some(crate::session_launch::GithubWriter {
+            name: String::new(),
+            detail: "host-a".into(),
+            role: crate::session_launch::GithubWriterRole::Pm,
+            session_id: "pm-session".into(),
+            phase: "write".into(),
+            project: None,
+            pm_session_id: None,
+        });
+        let head = |digit: &str| digit.repeat(40);
+        // #8 merged after a fix, #9 is another merged PR, #10 is still open.
+        let bin = tmp.path().join("bin");
+        gwt_core::test_support::write_fake_program(
+            &bin.join("gh"),
+            &format!(
+                r#"#!/bin/sh
+case " $* " in
+  *" view 8 "*) printf '%s' '{{"state":"MERGED","headRefOid":"{}"}}' ;;
+  *" view 9 "*) printf '%s' '{{"state":"MERGED","headRefOid":"{}"}}' ;;
+  *" view 10 "*) printf '%s' '{{"state":"OPEN","headRefOid":"{}"}}' ;;
+  *) exit 1 ;;
+esac
+"#,
+                head("b"),
+                head("c"),
+                head("d"),
+            ),
+        );
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &gwt_core::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .unwrap();
+        let _path = gwt_core::test_support::ScopedEnvOverride::set("PATH", path);
+        let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
+        let ask = |env: &mut crate::cli::TestEnv, pr_number, digit| {
+            run(
+                env,
+                IssueCommand::MonitorReviewMergedEvidence {
+                    issue_number: 7,
+                    pr_number,
+                    reviewed_sha: head(digit),
+                    evidence_revision: "comment:1".into(),
+                },
+                &mut String::new(),
+            )
+            .expect_err("no review starts here")
+            .to_string()
+        };
+        let before = fetched(&env, 7);
+        for (pr_number, digit, what) in [
+            (8, "a", "the head that failed, before the fix"),
+            (8, "c", "the head of another PR"),
+            (10, "d", "a head that did not merge"),
+            (11, "b", "a PR that cannot be read"),
+        ] {
+            let refused = ask(&mut env, pr_number, digit);
+            assert!(
+                refused.contains("PR is not merged at the requested HEAD"),
+                "{what}: {refused}"
+            );
+        }
+        // The merged head passes that check. This repository has no origin to
+        // read its source from, so the request ends right after it.
+        let accepted = ask(&mut env, 8, "b");
+        assert!(accepted.contains("could not be materialized"), "{accepted}");
+        assert_eq!(fetched(&env, 7), before, "no refusal writes to the Issue");
+    }
+
     /// issue-completion-settlement FR-011 / AC-008: the PM's word alone does
     /// not complete an ordinary criterion.
     #[test]
@@ -14709,6 +14805,52 @@ mod tests {
             0
         );
         assert_eq!(queued_numbers(&repo), vec![1, 2, 3, 4]);
+    }
+
+    /// launch-resolver FR-037: an Issue that repairs what a finished one
+    /// brought in is queued as such, and counts for the work it corrects.
+    #[test]
+    fn a_queued_correction_names_the_work_it_corrects() {
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let start = crate::work_results::WorkStart {
+            tool: "claude",
+            model: None,
+            kind: None,
+            level: Some(crate::agent_names::Proficiency::Level2),
+            sent_back: false,
+            limited: Vec::new(),
+            queued_at: None,
+            chosen: None,
+        };
+        crate::work_results::record_start(&repo, 3, start).unwrap();
+        crate::work_results::record_landing(&repo, 3).unwrap();
+        for _ in 0..2 {
+            let push = IssueCommand::MonitorQueuePush {
+                project_root: None,
+                issue_numbers: vec![4],
+                position: None,
+                force: false,
+                agent_member_id: None,
+                settings: crate::scheduler::IssueWorkSettingsChange {
+                    corrects: Some(3),
+                    ..Default::default()
+                },
+            };
+            assert_eq!(run(&mut env, push, &mut String::new()).unwrap(), 0);
+        }
+        let score = &crate::work_results::scores::scores(&repo).unwrap()[0];
+        assert_eq!((score.finished, score.corrected), (1, 1));
+        let prefs =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo)).unwrap();
+        assert_eq!(
+            prefs.issue_work_settings(4).kind,
+            Some(crate::agent_names::PresetKind::BugFix)
+        );
     }
 
     #[test]

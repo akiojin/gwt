@@ -8,6 +8,7 @@ use super::workspace::{
     save_workspace_launch_projection, WorkspaceLaunchProjectionKind,
 };
 use super::{launch_finalization::*, launch_payload::*, ActiveLaunchHandshakeCleanup};
+use crate::execution_environments::companies;
 use crate::launch_runtime::same_worktree_path;
 use crate::session_launch::{
     durable_launch_recovery_exists, recovery::clear_durable_launch_recovery,
@@ -682,15 +683,41 @@ fn monitor_row_refusal(root: &Path, restore: &OwnerSavedSessionRestore) -> Optio
     if restore.placeholders.is_empty() {
         return None;
     }
-    let Ok(prefs) = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
-    else {
+    let window_id = |row: &crate::PersistedWindowState| {
+        format!("{}::{}", gwt_core::paths::project_scope_hash(root), row.id)
+    };
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
+    let Ok(prefs) = crate::load_scheduler_prefs(&path) else {
         return None;
     };
-    let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
-    let Some(issue_number) = restore.placeholders.iter().find_map(|row| {
-        let id = format!("{}::{}", gwt_core::paths::project_scope_hash(root), row.id);
-        super::monitor::restored_issue_number(&monitor, &restore.source, &id, row)
-    }) else {
+    let issue_of = |prefs| {
+        let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
+        let issue = restore.placeholders.iter().find_map(|row| {
+            let id = window_id(row);
+            super::monitor::restored_issue_number(&monitor, &restore.source, &id, row)
+        });
+        (monitor, issue)
+    };
+    let (mut monitor, mut issue) = issue_of(prefs);
+    let own = |row: &&crate::PersistedWindowState| {
+        row.session_id.as_deref() == Some(restore.source.id.as_str())
+    };
+    if issue.is_none()
+        && restore.placeholders.iter().filter(own).any(|row| {
+            crate::scheduler::take_back_seat_at_a_limit(root, &window_id(row), row).unwrap_or_else(
+                |error| {
+                    tracing::warn!(%error, "a seat that waits at a limit was not taken back");
+                    false
+                },
+            )
+        })
+    {
+        let Ok(prefs) = crate::load_scheduler_prefs(&path) else {
+            return None;
+        };
+        (monitor, issue) = issue_of(prefs);
+    }
+    let Some(issue_number) = issue else {
         return Some("no_monitor_row");
     };
     match crate::scheduler::admit_issue_restore(root, &monitor, issue_number) {
@@ -3645,6 +3672,14 @@ fn runs_where_selected(
             .is_none())
 }
 
+/// What the start of work on an Issue leaves in the results.
+struct WorkToRecord {
+    work: crate::scheduler::IssueWorkSettings,
+    limited: Vec<String>,
+    queued_at: Option<String>,
+    chosen: Option<crate::work_results::ToolChoice>,
+}
+
 /// Keep with the Session that the agent's proficiency chose its model
 /// (Issue #9052).
 fn record_model_rank(
@@ -3655,7 +3690,7 @@ fn record_model_rank(
     config.env_vars.remove("GWT_AGENT_MODEL_SUBSTITUTED_FOR");
     let Some(record) = level.and_then(|level| {
         crate::launch_wizard::model_ranks::rank_record(
-            config.agent_id.command(),
+            &companies::tool_of(config.agent_id.command(), config.model.as_deref()),
             level,
             config.model.as_deref(),
         )
@@ -3787,7 +3822,10 @@ pub(crate) fn prepare_owner_agent_admission(
                 input.project_root,
             ))
             .map_err(|error| error.to_string())?;
-            if !prefs.environment_allows_tool(config.agent_id.command()) {
+            if !prefs.environment_allows_tool(&companies::tool_of(
+                config.agent_id.command(),
+                config.model.as_deref(),
+            )) {
                 return Err(
                     "The tool is no longer available for the selected agent. Reload and try again."
                         .into(),
@@ -3847,7 +3885,8 @@ pub(crate) fn prepare_owner_agent_admission(
             // never matched and its launch was refused on every retry.
             // Issue #7647: on the project's environment the candidate is
             // already that environment's tool, traits and runtime options.
-            let tool = config.agent_id.command();
+            // Another company's model starts as Claude Code or Codex too.
+            let tool = &companies::tool_of(config.agent_id.command(), config.model.as_deref());
             let candidate = if config.launch_route.is_attended() {
                 prefs.member_launch_candidate_by_hand(member_id, Some(issue_number), tool)
             } else {
@@ -4099,6 +4138,9 @@ pub(crate) fn prepare_owner_agent_admission(
         resume_title
     } else if let Some(prepared) = &prepared {
         prepared.purpose_title.clone()
+    } else if config.purpose.is_some() {
+        // What the person asked for now, not what the branch was for before.
+        config.purpose.clone()
     } else {
         agent_launch_purpose_title(
             input.project_root,
@@ -4375,7 +4417,7 @@ pub(crate) fn prepare_owner_agent_admission(
                     .get("GWT_AGENT_MEMBER_ID")
                     .filter(|_| inherited_agent_name.is_some() || input.is_continue_work)
                     .map(String::as_str),
-                config.agent_id.command(),
+                &companies::tool_of(config.agent_id.command(), config.model.as_deref()),
                 selected_agent_member_id.as_deref(),
             )?,
         };
@@ -4384,13 +4426,23 @@ pub(crate) fn prepare_owner_agent_admission(
         let work = worked_issue.and_then(|number| {
             let path = crate::scheduler_prefs_path_for_repo_path(input.project_root);
             let prefs = crate::load_scheduler_prefs(&path).ok()?;
-            let store = crate::execution_environments::load().ok();
-            let own = Some(config.agent_id.command());
-            let work = prefs.work_to_start(store.as_ref(), number, own);
-            Some((work, prefs.tools_at_limit(), prefs.queued_here_at(number)))
+            let store = crate::execution_environments::load_for_work().ok();
+            let own = config.agent_id.command();
+            let work = prefs.work_to_start(store.as_ref(), number, Some(own));
+            let chosen = store.map(|store| {
+                let tool = companies::tool_of(own, config.model.as_deref());
+                let by_hand = config.launch_route.is_attended();
+                prefs.why_tool(&store, &work, &tool, by_hand)
+            });
+            Some(WorkToRecord {
+                limited: prefs.tools_at_limit(),
+                queued_at: prefs.queued_here_at(number),
+                chosen,
+                work,
+            })
         });
         // A session without an Issue has no level to record.
-        record_model_rank(config, work.as_ref().map(|(work, _, _)| work.level));
+        record_model_rank(config, work.as_ref().map(|start| start.work.level));
         if let Some(number) = worked_issue.filter(|_| review_dispatch) {
             if let Err(error) = crate::work_results::merges::record_review(
                 input.project_root,
@@ -4422,13 +4474,12 @@ pub(crate) fn prepare_owner_agent_admission(
             let start = crate::work_results::WorkStart {
                 tool: config.agent_id.command(),
                 model: config.model.as_deref(),
-                kind: work.as_ref().and_then(|(work, _, _)| work.kind),
-                level: work.as_ref().map(|(work, _, _)| work.level),
+                kind: work.as_ref().and_then(|start| start.work.kind),
+                level: work.as_ref().map(|start| start.work.level),
                 sent_back,
-                queued_at: work
-                    .as_ref()
-                    .and_then(|(_, _, queued_at)| queued_at.clone()),
-                limited: work.map(|(_, limited, _)| limited).unwrap_or_default(),
+                queued_at: work.as_ref().and_then(|start| start.queued_at.clone()),
+                chosen: work.as_ref().and_then(|start| start.chosen.clone()),
+                limited: work.map(|start| start.limited).unwrap_or_default(),
             };
             if let Err(error) = crate::work_results::record_start(input.project_root, number, start)
             {
@@ -6115,6 +6166,76 @@ mod owner_admission_tests {
             result.is_ok(),
             "the launch Issues selected must pass the owner re-check: {:?}",
             result.err()
+        );
+    }
+
+    /// launch-wizard FR-198: a branch keeps what it was for, and the request
+    /// says what this work is for.
+    #[test]
+    fn work_without_an_issue_keeps_its_own_name_on_a_branch_that_had_one() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let init = gwt_core::process::hidden_command("git")
+            .current_dir(&root)
+            .args(["init", "-q"])
+            .status();
+        assert!(init.unwrap().success());
+        let branch = "work/issue-42";
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let mut before =
+            gwt_core::workspace_projection::WorkspaceProjection::default_for_project(&root);
+        before.owner = Some("Issue #42".into());
+        before.git_details = Some(gwt_core::workspace_projection::GitDetails {
+            branch: Some(branch.into()),
+            worktree_path: None,
+            base_branch: None,
+            pr_number: None,
+            pr_state: None,
+            pr_url: None,
+            pr_created_at: None,
+            created_by_start_work: true,
+            created_at: now,
+        });
+        gwt_core::workspace_projection::save_workspace_projection(&root, &before).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roots = || Ok(vec![root.clone()]);
+        let known = std::collections::HashSet::new();
+        let runtime_handles = std::collections::HashMap::new();
+        let mut config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
+            .working_dir(&root)
+            .model("gpt-6.1-sol")
+            .reasoning_level("medium")
+            .build();
+        config.branch = Some(branch.into());
+        config.purpose = Some("Look at the updates".into());
+        let input = OwnerAgentAdmissionInput {
+            project_root: &root,
+            sessions_dir: &sessions,
+            issue_link_cache_dir: temp.path(),
+            window_id: "pane",
+            materializer_id: "test",
+            load_host_project_roots: &roots,
+            snapshot: crate::SchedulerWindowSnapshot {
+                project_tab_id: "tab".into(),
+                observed_at: now.to_rfc3339(),
+                windows: vec![],
+            },
+            snapshot_tabs: Default::default(),
+            runtime_handles: &runtime_handles,
+            known_names: &known,
+            metadata: OwnerLaunchMetadata::default(),
+            is_continue_work: false,
+            restore_source: None,
+        };
+        let admitted = prepare_owner_agent_admission(input, &mut config).unwrap();
+        assert_eq!(
+            admitted.purpose_title.as_deref(),
+            Some("Look at the updates")
         );
     }
 

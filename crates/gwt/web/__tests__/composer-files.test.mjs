@@ -7,9 +7,9 @@ const settle = () => new Promise(resolve => setTimeout(resolve));
 
 test("a sent message shows its words and the names of its files", () => {
   const id = "0123456789abcdef0123456789abcdef";
-  assert.deepEqual(withoutFiles(`Look at this.\n\nFile: ".gwt/drop-files/${id}-build.log"`), { text: "Look at this.", files: ["build.log"] });
+  assert.deepEqual(withoutFiles(`Look at this.\n\nFile: ".gwt/drop-files/${id}-build.log"`), { text: "Look at this.", files: ["build.log"], places: [`${id}-build.log`] });
   assert.deepEqual(withoutFiles(`Files: [".gwt/drop-files/${id}-a, b.png", "C:\\\\work\\\\.gwt\\\\drop-files\\\\${id}-画面.png"]\n`),
-    { text: "", files: ["a, b.png", "画面.png"] });
+    { text: "", files: ["a, b.png", "画面.png"], places: [`${id}-a, b.png`, `${id}-画面.png`] });
   for (const words of ["Plain words.", 'File: "src/main.rs"', "Look\n\nFiles: [1]", 'Look\nFile: ".gwt/drop-files/x"', "Files: [broken]", undefined]) {
     assert.equal(withoutFiles(words), null, words);
   }

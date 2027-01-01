@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use super::window::PeerPaneCloseReply;
 
 use super::{
-    combined_window_id, AppRuntime, BackendEvent, ClientId, OutboundEvent, UserEvent,
-    WindowCloseMonitorResult, WindowProcessStatus,
+    combined_window_id, terminal_snapshot_reply, AppRuntime, BackendEvent, ClientId, OutboundEvent,
+    ProjectContext, UserEvent, WindowCloseMonitorResult, WindowProcessStatus,
 };
 
 pub(super) const REMOTE_COMMAND_RECOVERY_GRACE: Duration = Duration::from_secs(10);
@@ -312,6 +312,9 @@ impl AppRuntime {
                     | OwnerCommand::SendInput {
                         id, incarnation, ..
                     }
+                    | OwnerCommand::AnswerQuestion {
+                        id, incarnation, ..
+                    }
                     | OwnerCommand::Resize {
                         id, incarnation, ..
                     }
@@ -330,7 +333,7 @@ impl AppRuntime {
                     *pane = runtime.owner_pane_id.clone();
                     *incarnation = runtime.incarnation;
                     ready.push(pending);
-                } else {
+                } else if !matches!(pending.kind, super::RemoteRuntimeCommandKind::Resize) {
                     failed.push((
                         pending,
                         waited,
@@ -391,6 +394,29 @@ impl AppRuntime {
         events
     }
 
+    /// What a person pressed in the terminal itself, out of the input that waits.
+    fn take_pending_keys(
+        &mut self,
+        id: &str,
+    ) -> Vec<(
+        gwt::project_runtime::events::OwnerCommand,
+        super::RemoteRuntimeCommandKind,
+    )> {
+        let Some(runtime) = self.runtimes.get_mut(id) else {
+            return Vec::new();
+        };
+        let (keys, texts): (Vec<_>, _) = std::mem::take(&mut runtime.pending_input_commands)
+            .into_iter()
+            .partition(|(command, _)| {
+                matches!(
+                    command,
+                    gwt::project_runtime::events::OwnerCommand::Input { .. }
+                )
+            });
+        runtime.pending_input_commands = texts.into();
+        keys
+    }
+
     pub(super) fn discard_pending_remote_input(
         &mut self,
         id: &str,
@@ -404,6 +430,9 @@ impl AppRuntime {
         let pending = std::mem::take(&mut runtime.pending_input_commands);
         let mut events = Vec::new();
         if let Some((client_id, request_id)) = in_flight_reply {
+            if let Some(request) = request_id {
+                self.with_pm_words(|words| words.lose_track(&client_id, request));
+            }
             events.extend(self.remote_command_refusal(
                 id,
                 &super::RemoteRuntimeCommandKind::Input {
@@ -438,6 +467,8 @@ impl AppRuntime {
             .unwrap_or_default();
         pending
             .into_iter()
+            // A pane that closed or changed has no size left to set.
+            .filter(|pending| !matches!(pending.kind, super::RemoteRuntimeCommandKind::Resize))
             .flat_map(|pending| {
                 self.remote_command_refusal(
                     id,
@@ -466,6 +497,11 @@ impl AppRuntime {
             request_id,
         } = kind
         {
+            if let Some(request) = *request_id {
+                self.with_pm_words(|words| {
+                    words.refused(client_id, request, &error);
+                });
+            }
             return vec![OutboundEvent::reply(
                 client_id.clone(),
                 BackendEvent::PaneSendResult {
@@ -845,12 +881,42 @@ impl AppRuntime {
                 if approval_resolution_started {
                     self.cancel_runtime_approval_resolution(&id);
                 }
+                // The text of gwt met a question on the screen, and none of it was
+                // written. Keys pressed in the terminal answer that question.
+                let keys = if input_command_id.is_some()
+                    && error == gwt::project_runtime::events::QUESTION_ON_SCREEN
+                {
+                    self.take_pending_keys(&id)
+                } else {
+                    Vec::new()
+                };
+                // Only these say that no Enter was pressed for it. After any other
+                // the PM may still read it.
+                if let super::RemoteRuntimeCommandKind::Input {
+                    reply_client: Some(client_id),
+                    request_id: Some(request),
+                } = &kind
+                {
+                    use gwt::project_runtime::events::{QUESTION_CAME_UP, QUESTION_ON_SCREEN};
+                    use gwt_terminal::submit::{ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT};
+                    let is_held_back = [QUESTION_ON_SCREEN, QUESTION_CAME_UP]
+                        .contains(&error.as_str())
+                        || [ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT]
+                            .iter()
+                            .any(|why| error.contains(why));
+                    if !is_held_back {
+                        self.with_pm_words(|words| words.lose_track(client_id, *request));
+                    }
+                }
                 let mut events = self.remote_command_refusal(&id, &kind, error);
                 if input_command_id.is_some() {
                     events.extend(self.discard_pending_remote_input(
                         &id,
                         "Queued input was discarded because earlier input failed. Retype it.",
                     ));
+                }
+                for (command, kind) in keys {
+                    events.extend(self.queue_remote_runtime_command(&id, command, kind));
                 }
                 return events;
             }
@@ -877,16 +943,26 @@ impl AppRuntime {
             super::RemoteRuntimeCommandKind::Input {
                 reply_client: Some(client_id),
                 request_id,
-            } => vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::PaneSendResult {
-                    ok: true,
-                    window_id: Some(id.clone()),
-                    error: None,
-                    request_id,
-                    message_id: None,
-                },
-            )],
+            } => {
+                let mut message_id = None;
+                if let Some(request) = request_id {
+                    self.with_pm_words(|words| {
+                        if let Some(id) = words.arrived(&client_id, request) {
+                            message_id = Some(id);
+                        }
+                    });
+                }
+                vec![OutboundEvent::reply(
+                    client_id,
+                    BackendEvent::PaneSendResult {
+                        ok: true,
+                        window_id: Some(id.clone()),
+                        error: None,
+                        request_id,
+                        message_id,
+                    },
+                )]
+            }
             kind @ (super::RemoteRuntimeCommandKind::Stop
             | super::RemoteRuntimeCommandKind::ReleaseSeat) => {
                 if matches!(kind, super::RemoteRuntimeCommandKind::ReleaseSeat) {
@@ -928,6 +1004,27 @@ impl AppRuntime {
         events
     }
 
+    /// The screens of the named terminals of this project, for one client: a
+    /// terminal that was given another session needs its own screen only.
+    pub(crate) fn terminal_snapshot_events(
+        &mut self,
+        client_id: &str,
+        context: &ProjectContext,
+        mut ids: Vec<String>,
+    ) -> Vec<OutboundEvent> {
+        ids.sort();
+        ids.dedup();
+        ids.retain(|id| self.project_key_for_window(id) == Some(&context.project_key));
+        let mut events = Vec::new();
+        for (id, screen) in self.launch_error_screens(context) {
+            if ids.contains(&id) {
+                events.push(terminal_snapshot_reply(client_id, id, screen, None));
+            }
+        }
+        events.extend(self.client_pane_snapshot_repair_events(client_id, &ids));
+        events
+    }
+
     pub(crate) fn pane_send_input_events(
         &mut self,
         client_id: ClientId,
@@ -958,6 +1055,23 @@ impl AppRuntime {
         self.pane_send_input_to_window_events(client_id, &window_id, text, request_id)
     }
 
+    /// The window that the project's list binds to this session.
+    pub(super) fn project_window_of_session(
+        &self,
+        project_key: &gwt_core::repo_hash::ProjectKey,
+        session_id: &str,
+    ) -> Option<String> {
+        self.tabs
+            .iter()
+            .filter(|tab| self.project_key_for_tab(&tab.id) == Some(project_key))
+            .find_map(|tab| {
+                let mut windows = tab.workspace.persisted().windows.iter();
+                windows
+                    .find(|window| window.session_id.as_deref() == Some(session_id))
+                    .map(|window| combined_window_id(&tab.id, &window.id))
+            })
+    }
+
     pub(crate) fn pane_send_input_for_project_events(
         &mut self,
         client_id: ClientId,
@@ -966,19 +1080,52 @@ impl AppRuntime {
         text: &str,
         request_id: Option<u64>,
     ) -> Vec<OutboundEvent> {
-        let target = self
-            .tabs
-            .iter()
-            .filter(|tab| self.project_key_for_tab(&tab.id) == Some(project_key))
-            .find_map(|tab| {
-                tab.workspace
-                    .persisted()
-                    .windows
-                    .iter()
-                    .find(|window| window.session_id.as_deref() == Some(session_id))
-                    .map(|window| combined_window_id(&tab.id, &window.id))
-            });
-        let Some(window_id) = target else {
+        self.write_to_project_session(
+            client_id,
+            project_key,
+            session_id,
+            request_id,
+            |id, incarnation| gwt::project_runtime::events::OwnerCommand::SendInput {
+                id,
+                incarnation,
+                text: text.to_string(),
+            },
+        )
+    }
+
+    /// A person's choice for the question that an agent asks in its terminal.
+    pub(crate) fn answer_agent_question_events(
+        &mut self,
+        client_id: ClientId,
+        project_key: &gwt_core::repo_hash::ProjectKey,
+        session_id: &str,
+        asking: String,
+        answers: Vec<gwt::project_runtime::agent_question::QuestionAnswer>,
+        request_id: Option<u64>,
+    ) -> Vec<OutboundEvent> {
+        self.write_to_project_session(
+            client_id,
+            project_key,
+            session_id,
+            request_id,
+            |id, incarnation| gwt::project_runtime::events::OwnerCommand::AnswerQuestion {
+                id,
+                incarnation,
+                asking,
+                answers,
+            },
+        )
+    }
+
+    fn write_to_project_session(
+        &mut self,
+        client_id: ClientId,
+        project_key: &gwt_core::repo_hash::ProjectKey,
+        session_id: &str,
+        request_id: Option<u64>,
+        command: impl FnOnce(String, u64) -> gwt::project_runtime::events::OwnerCommand,
+    ) -> Vec<OutboundEvent> {
+        let Some(window_id) = self.project_window_of_session(project_key, session_id) else {
             return vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::PaneSendResult {
@@ -990,7 +1137,7 @@ impl AppRuntime {
                 },
             )];
         };
-        self.pane_send_input_to_window_events(client_id, &window_id, text, request_id)
+        self.write_to_window_events(client_id, &window_id, request_id, command)
     }
 
     /// Tell the open agents of the tasks that no longer wait for a sign-in to go
@@ -1114,6 +1261,22 @@ impl AppRuntime {
         text: &str,
         request_id: Option<u64>,
     ) -> Vec<OutboundEvent> {
+        self.write_to_window_events(client_id, window_id, request_id, |id, incarnation| {
+            gwt::project_runtime::events::OwnerCommand::SendInput {
+                id,
+                incarnation,
+                text: text.to_string(),
+            }
+        })
+    }
+
+    fn write_to_window_events(
+        &mut self,
+        client_id: ClientId,
+        window_id: &str,
+        request_id: Option<u64>,
+        command: impl FnOnce(String, u64) -> gwt::project_runtime::events::OwnerCommand,
+    ) -> Vec<OutboundEvent> {
         let kind = super::RemoteRuntimeCommandKind::Input {
             reply_client: Some(client_id),
             request_id,
@@ -1125,15 +1288,8 @@ impl AppRuntime {
                 "no live runtime for remote pane".into(),
             );
         };
-        self.queue_remote_runtime_command(
-            window_id,
-            gwt::project_runtime::events::OwnerCommand::SendInput {
-                id: runtime.owner_pane_id.clone(),
-                incarnation: runtime.incarnation,
-                text: text.to_string(),
-            },
-            kind,
-        )
+        let command = command(runtime.owner_pane_id.clone(), runtime.incarnation);
+        self.queue_remote_runtime_command(window_id, command, kind)
     }
 
     /// Issue #9048: a window that still starts has no program to read a key.

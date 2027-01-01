@@ -50,6 +50,16 @@ pub enum Act {
     QuestionsResumed,
     AllQuestionsStopped,
     AllQuestionsResumed,
+    /// The PMs may talk with one other person's, or may not any more.
+    PersonAgreed,
+    PersonStopped,
+    /// The PMs may talk without GitHub in between, or may not any more.
+    DirectAgreed,
+    DirectStopped,
+    /// A computer of this person is nobody's any more.
+    ComputerTakenBack,
+    /// What the person agreed to could not go any more.
+    NotSent,
     ProgressShown,
     ProgressHidden,
 }
@@ -345,6 +355,7 @@ pub(crate) fn read(
             });
         }
     }
+    entries.extend(super::own_questions::record(root)?);
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     entries.truncate(SHOWN);
     Ok(entries)

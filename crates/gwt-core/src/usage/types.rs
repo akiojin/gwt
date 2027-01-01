@@ -43,6 +43,10 @@ pub enum UsageProvider {
     /// Documents no way to read its plan quota (Issue #9072).
     #[serde(rename = "zcode")]
     ZCode,
+    /// A GLM Coding Plan of Z.ai. It is no tool of its own: Claude Code or
+    /// Codex works with its key ([`super::zai`]).
+    #[serde(rename = "zai")]
+    ZAi,
 }
 
 impl UsageProvider {
@@ -60,6 +64,7 @@ impl UsageProvider {
             UsageProvider::MuseCode => "muse_code",
             UsageProvider::QwenCode => "qwen_code",
             UsageProvider::ZCode => "zcode",
+            UsageProvider::ZAi => "zai",
         }
     }
 
@@ -78,6 +83,7 @@ impl UsageProvider {
             UsageProvider::MuseCode => "muse",
             UsageProvider::QwenCode => "qwen",
             UsageProvider::ZCode => "zcode",
+            UsageProvider::ZAi => "company-zai",
         }
     }
 }
@@ -263,6 +269,10 @@ pub struct LimitObservation {
     /// `None` when the notice named no reset instant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<UtcTimestamp>,
+    /// The model series it holds back, such as `fable`, where the others of the
+    /// account can go on. `None`: all of them, as far as the notice says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
 }
 
 /// Account-level usage for one account of a provider's pool.
@@ -310,6 +320,15 @@ impl ProviderUsage {
             fetched_at: None,
             last_limit: None,
         }
+    }
+
+    /// Whether a limit that everything on this account shares is reached.
+    pub fn shared_limit_reached(&self) -> bool {
+        self.limit_reached
+            || self.windows.iter().any(|window| {
+                matches!(window.kind, WindowKind::FiveHour | WindowKind::Weekly)
+                    && window.used_percent >= 100.0
+            })
     }
 
     /// The pool account id this row describes: its own, or the provider's
@@ -499,6 +518,7 @@ mod tests {
             (UsageProvider::MuseCode, "muse_code", "muse"),
             (UsageProvider::QwenCode, "qwen_code", "qwen"),
             (UsageProvider::ZCode, "zcode", "zcode"),
+            (UsageProvider::ZAi, "zai", "company-zai"),
             (UsageProvider::Hermes, "hermes", "hermes"),
         ] {
             assert_eq!(provider.as_str(), wire);
@@ -572,6 +592,7 @@ mod tests {
         pooled.last_limit = Some(LimitObservation {
             detected_at: "2026-11-24T01:00:00Z".parse().unwrap(),
             resets_at: Some("2026-11-24T06:00:00Z".parse().unwrap()),
+            series: None,
         });
         let json = serde_json::to_value(&pooled).unwrap();
         assert_eq!(json["pool_account_id"], "grok-2");

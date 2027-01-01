@@ -11,13 +11,16 @@ import { mountHubApp } from "../hub-app.js";
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const ALPHA = "0123456789abcdef";
 const BETA = "fedcba9876543210";
+// Yesterday, so that the notices are news (FR-048).
+const DAY = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+const at = time => `${DAY}T${time}`;
 const originalWindow = globalThis.window;
 test.afterEach(() => { globalThis.window = originalWindow; });
 
 function notice(id, change = {}) {
   return { id, project_key: ALPHA, category: "info", level: "info", title: null, message: `Message ${id}`, details: null,
-    had_details: false, issue_number: null, window_id: null, latest_at: "2026-12-26T04:00:00Z",
-    times: ["2026-12-26T04:00:00Z"], count: 1, unread: true, resolved: false, ...change };
+    had_details: false, issue_number: null, window_id: null, latest_at: at("04:00:00Z"),
+    times: [at("04:00:00Z")], count: 1, unread: true, resolved: false, ...change };
 }
 
 function home() {
@@ -50,11 +53,11 @@ function home() {
 }
 
 const WHOLE = { kind: "notice_list", full: true, dropped: 0, removed: [], notices: [
-  notice("wait", { category: "decision", level: "warn", title: "Waiting for input", project_key: BETA, issue_number: 19, window_id: "b::agent", latest_at: "2026-12-26T04:39:00Z" }),
-  notice("done", { category: "report", level: "done", message: "Issue #8 finished", issue_number: 8, latest_at: "2026-12-26T04:36:00Z", unread: false }),
+  notice("wait", { category: "decision", level: "warn", title: "Waiting for input", project_key: BETA, issue_number: 19, window_id: "b::agent", latest_at: at("04:39:00Z") }),
+  notice("done", { category: "report", level: "done", message: "Issue #8 finished", issue_number: 8, latest_at: at("04:36:00Z"), unread: false }),
   notice("scan", { level: "error", message: "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.", details: "offline", had_details: true, count: 3,
-    times: ["2026-12-26T03:00:00Z", "2026-12-26T03:10:00Z", "2026-12-26T03:20:00Z"], latest_at: "2026-12-26T03:20:00Z" }),
-  notice("machine", { project_key: null, message: "Host update ready", latest_at: "2026-12-26T03:00:00Z" }),
+    times: [at("03:00:00Z"), at("03:10:00Z"), at("03:20:00Z")], latest_at: at("03:20:00Z") }),
+  notice("machine", { project_key: null, message: "Host update ready", latest_at: at("03:00:00Z") }),
 ] };
 
 test("the bell of Home counts every project without opening one, and a second press or Escape goes back", () => {
@@ -75,6 +78,50 @@ test("the bell of Home counts every project without opening one, and a second pr
   assert.equal(page.view(), "projects");
 });
 
+test("what is more than three days old is not counted, and opens on request", async () => {
+  const page = home();
+  const ago = "2026-11-02T03:00:00Z";
+  const old = notice("old", { category: "report", level: "error", title: "This task is stuck", latest_at: ago });
+  const more = notices => page.deliver({ kind: "notice_list", full: false, dropped: 0, removed: [], notices });
+  const button = name => page.document.querySelector(name);
+  page.deliver({ ...WHOLE, notices: [old] });
+  assert.equal(page.bell.dataset.unread ?? "0", "0", "the bell says nothing of it");
+  page.app.showView("notifications");
+  assert.equal(page.rows().length, 0);
+  assert.match(button(".notification-center__empty").textContent, /Nothing new in the last 3 days/);
+  assert.equal(button(".notification-center__clear").disabled, true, "nothing on the screen to clear");
+  more([WHOLE.notices[0]]);
+  assert.equal(page.bell.getAttribute("aria-label"), "Notifications (1 unread, 1 decision)");
+  const earlier = button("[data-notices-earlier]");
+  assert.equal(earlier.textContent, "Show 1 from more than 3 days ago");
+  assert.equal(button('[data-category="all"] span').textContent, "2", "nothing is lost");
+
+  // Neither button touches what a person does not see.
+  button(".notification-center__mark-read").click();
+  button(".notification-center__clear").click();
+  assert.deepEqual(page.marks().map(({ ids, action }) => [ids, action]), [[["wait"], "read"], [["wait"], "dismiss"]]);
+  earlier.click();
+  await new Promise(setImmediate);
+  assert.deepEqual(page.rows().map(row => /stuck/.test(row.textContent)), [false, true]);
+  button(".notification-center__clear").click();
+  assert.deepEqual(page.marks().at(-1).ids, ["wait", "old"]);
+});
+
+test("a question that waits and a problem that lasts stay in sight however long they take", () => {
+  const page = home();
+  const ago = "2026-11-02T03:00:00Z";
+  const lasting = [
+    notice("asks", { category: "decision", level: "warn", title: "Sign in again", latest_at: ago }),
+    notice("limit", { level: "error", title: "No agent can take it", state: "no_agent", latest_at: ago }),
+  ];
+  page.deliver({ ...WHOLE, notices: lasting });
+  page.app.showView("notifications");
+  assert.equal(page.bell.getAttribute("aria-label"), "Notifications (2 unread, 1 decision, includes error notifications)");
+  assert.equal(page.rows().length, 2);
+  page.deliver({ ...WHOLE, notices: lasting.map(row => ({ ...row, resolved: true })) });
+  assert.equal(page.rows().length, 0, "what is over ages like the rest");
+});
+
 test("only the change is applied, and a list that was never whole is not made of changes", () => {
   const page = home();
   page.deliver({ ...WHOLE, full: false });
@@ -82,7 +129,7 @@ test("only the change is applied, and a list that was never whole is not made of
   page.deliver(WHOLE);
   page.app.showView("notifications");
   page.deliver({ kind: "notice_list", full: false, dropped: 2, removed: ["machine"], notices: [
-    { ...WHOLE.notices[2], unread: false, resolved: true }, notice("new", { latest_at: "2026-12-26T05:00:00Z" })] });
+    { ...WHOLE.notices[2], unread: false, resolved: true }, notice("new", { latest_at: at("05:00:00Z") })] });
   assert.deepEqual(page.rows().map(row => row.querySelector(".notification-center__open").textContent.includes("Message new")), [true, false, false, false]);
   assert.equal(page.bell.getAttribute("aria-label"), "Notifications (2 unread, 1 decision)");
   assert.match(page.document.querySelector(".notification-center__dropped").textContent, /^2 older/);

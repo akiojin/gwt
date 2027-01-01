@@ -75,6 +75,26 @@ test("a single task that would be folded is shown by its name", () => {
   assert.deepEqual(ids(side.store.read().more), ["other", "shell"]);
 });
 
+// project-per-browser-tab FR-051.
+test("what stopped days ago is not listed, but opens and answers as before", () => {
+  const side = createSideList({ currentKey: A });
+  const past = Array.from({ length: 98 }, (_, index) => task(`old-${index}`, "stopped", { issue_number: index + 100, recent: false, window_id: `tab::${index}` }));
+  side.receive(whole([project(A, "gwt")], [...past, task("rests", "idle", { recent: false }), task("ended", "stopped", { recent: true }), task("asks", "waiting", { recent: true, issue_number: 1 })]));
+  const { tasks, more, counts, own } = side.store.read();
+  assert.deepEqual([ids(tasks), ids(more)], [["asks", "ended"], []]);
+  assert.deepEqual([counts.error, counts.waiting, own.error], [0, 1, 0]);
+  assert.equal(side.stateOf(A, 100), "stopped", "the screen of the task asks for it");
+  assert.equal(side.taskInWindow("tab::3").issue, 103);
+  // FR-052: the other screens ask here as well.
+  assert.deepEqual([side.isPast(A, 100), side.isPast(A, 1), side.isPast(A, 5)], [true, false, false]);
+  assert.deepEqual([side.isPastAgent("tab::3"), side.isPastAgent("tab::earlier-pm")], [true, true]);
+  side.setOpenTask({ issue: 100, lone: null, title: "old-0" });
+  assert.deepEqual(ids(side.store.read().tasks), ["asks", "old-0", "ended"]);
+  side.setOpenTask(null);
+  side.receive(whole([project(A, "gwt")], past));
+  assert.deepEqual([side.store.read().tasks, side.store.read().more, side.store.read().counts.url], [[], [], null]);
+});
+
 // gui-full-refresh FR-009, AC-019.
 test("the open task is marked, and stands in sight even when it is folded or not at work", () => {
   const side = createSideList({ currentKey: A });
@@ -163,4 +183,18 @@ test("a chosen image stands for the project and its tasks, with the letters behi
   const { projects, tasks } = side.store.read();
   assert.deepEqual(projects.map(row => [row.icon, row.picture, row.ownIcon]), [["G", "/project-pictures/1.png", true], ["B", null, false]]);
   assert.deepEqual([tasks[0].icon, tasks[0].picture], ["G", "/project-pictures/1.png"]);
+});
+
+test("another project taking over the page moves the mark of the one in view, and nothing else", () => {
+  const side = createSideList({ currentKey: A });
+  side.receive(whole([project(A, "gwt", { running: 1 }), project(B, "bt")], [task("w", "running")]));
+  const before = side.store.read();
+  side.setCurrent(B);
+  const after = side.store.read();
+  assert.deepEqual(after.projects.map(row => row.current), [false, true]);
+  assert.deepEqual(after.projects.map(({ current: _current, ...row }) => row), before.projects.map(({ current: _current, ...row }) => row));
+  assert.equal(after.loaded, true);
+  assert.deepEqual(after.counts, before.counts);
+  side.setCurrent(B);
+  assert.equal(side.store.read(), after, "the same project again draws nothing");
 });

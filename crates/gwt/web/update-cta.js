@@ -94,6 +94,8 @@ export function updateCheckLabel(payload) {
 
 export function createUpdateCtaController({
   document,
+  // Ends when another project takes over the page.
+  signal,
   send,
   setVersionState = () => {},
   // SPEC #2780 — when present, the "View release notes" button in the
@@ -127,6 +129,8 @@ export function createUpdateCtaController({
   // What the dismissed CTA was showing: the updates screen keeps offering it.
   let dismissedStatus = null;
   let autoApplyTimer;
+  // The countdown draws by itself: it must not go on over the project that came after.
+  signal?.addEventListener("abort", () => clearTimeout(autoApplyTimer));
   // SPEC release-notes-window FR-028: the updates screen reads this one
   // state and calls the same handlers as the CTA; it keeps none of its own.
   let checkedAt = null;
@@ -202,6 +206,8 @@ export function createUpdateCtaController({
   // The restart that was confirmed on this page, until the new gwt answers. It
   // outlives its dialog, which can be closed.
   let restarting = null;
+  // The version that answered last.
+  let lastRunning = null;
   let modalReturnFocus = null;
   const checkHost = document.getElementById("update-check");
   const detail = document.getElementById("update-check-detail");
@@ -956,9 +962,14 @@ export function createUpdateCtaController({
   // gwt's own settings say whether it failed, waits for Windows or is still
   // staged, and gwt offers the update again where it can be tried again.
   function gwtAnswered(running) {
-    if (!running || !restarting?.lost) return;
-    restarting.lost = false;
-    if (running === restarting.version) restarting = null;
+    if (!running) return;
+    const before = lastRunning;
+    lastRunning = running;
+    // A phone, another page or gwt itself can have begun the restart.
+    const updated = before !== null && before !== running && running === (pendingVersion || latestVersion);
+    if (!updated && !restarting?.lost) return;
+    if (restarting) restarting.lost = false;
+    if (updated || running === restarting.version) restarting = null;
     // The old gwt also answers when only the connection was short of a moment.
     else if (restarting.answered) return;
     else restarting.answered = true;

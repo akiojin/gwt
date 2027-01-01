@@ -103,7 +103,8 @@ export function DeletionImpact({ impact }) {
 function whatGoes(row) {
   if (!row.account) return `The sign-in inside ${row.toolName} stays.`;
   if (row.keyMaker) return `gwt deletes this key from this computer once no task uses it. It stays valid at ${row.keyMaker} until you delete it there.`;
-  return "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it.";
+  const gone = "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it.";
+  return row.endsAt ? `${gone} ${row.endsAt}` : gone;
 }
 
 export function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
@@ -126,13 +127,39 @@ export function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
   );
 }
 
-export function AccountLogin({ login, row, error, onMount, onClose }) {
+// The tool keeps one account, so the next sign-in takes the place of this one
+// (tools-and-accounts FR-048).
+export function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
+  return (
+    <AccountDialog title="Sign in with another account?" initialFocus="[data-account-cancel]" onDismiss={onDismiss}>
+      <div className="modal-body">
+        <p>{`${row.toolName} keeps one account at a time. gwt signs out ${row.who || "this one"} first. To use it here again, you have to sign in to it again.`}</p>
+        {sessions.length ? <dl className="exec-env__facts">
+          <div>
+            <dt>Using it now. They stop</dt>
+            <dd><ul>{sessions.map((name, index) => <li key={index}>{name}</li>)}</ul></dd>
+          </div>
+        </dl> : null}
+      </div>
+      <div className="modal-footer">
+        <button type="button" className="text-button" data-account-cancel onClick={onDismiss}>Cancel</button>
+        <button type="button" className="wizard-button primary" onClick={onSignIn}>Sign out and sign in</button>
+      </div>
+    </AccountDialog>
+  );
+}
+
+// What the terminal of a tool asks for, where its words alone are not enough.
+const LOGIN_HELP = { agy: "Open the link it shows, sign in to Google and paste the code here. Then choose your plan by its number." };
+
+export function AccountLogin({ login, row, already, error, onMount, onClose }) {
   const terminal = useRef(null);
   useEffect(() => onMount(terminal.current, login.id), [login.id, onMount]);
-  let status = "Complete sign-in in the terminal.";
+  let status = LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
   if (login.finished) {
     status = error ? "The terminal has closed."
       : login.checking ? "Checking sign-in…"
+        : already ? `You already have this account: ${already.title}. Nothing was added.`
         : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
   return (
@@ -173,13 +200,13 @@ export function AccountSessions({ sessions, rows, saving, account = null, onResu
               </ul>
             ) : null}
             <div className="exec-env__actions">
-              {session.next_account_id ? <button type="button" disabled={saving} onClick={() => onResume(session.id)}>{`Go on with ${name(session.next_account_id)}`}</button>
+              {session.other_account_ids?.length ? session.other_account_ids.map(id => <button key={id} type="button" disabled={saving} onClick={() => onResume(session.id, id)}>{`Go on with ${name(id)}`}</button>)
                 : <p className="exec-env__hint">No other account of this tool is signed in.</p>}
             </div>
           </li>
         ))}
       </ul>
-      {usingAccounts.some(session => session.next_account_id) ? <p className="exec-env__hint">It changes after the reply at work. The conversation goes on from where it was.</p> : null}
+      {usingAccounts.some(session => session.other_account_ids?.length) ? <p className="exec-env__hint">It changes after the reply at work. The conversation goes on from where it was.</p> : null}
     </section>
   );
 }

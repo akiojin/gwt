@@ -280,6 +280,8 @@ test("a task gwt gave up is put back from here, and one that only waits says for
   assert.equal(said.querySelector('[data-action="retry"]').textContent, "Put it back in the queue");
   at.click('[data-action="retry"]');
   assert.deepEqual(at.asked("issue_monitor_requeue"), [{ kind: "issue_monitor_requeue", issue_number: 8 }]);
+  const again = at.host.querySelector('[data-action="retry"]');
+  assert.deepEqual([again.textContent, again.getAttribute("aria-busy")], ["Putting it back…", "true"]);
   at.close();
 });
 
@@ -369,6 +371,9 @@ test("a merged task lists what is left to check, and takes the person's own answ
   press(at, "[data-check] form");
   const { request_id, ...report } = at.asked("report_merged_check")[0];
   assert.deepEqual(report, { kind: "report_merged_check", issue_number: 7, criterion_id: "AC-2", text: "Reads well", works: false, note: "The text is cut off." });
+  const said = name => { const button = at.host.querySelector(`[data-action=${name}]`); return [button.textContent, button.getAttribute("aria-busy")]; };
+  await settle();
+  assert.deepEqual(said("check-send"), ["Telling the PM…", "true"]);
   at.screen.receive({ kind: "pane_send_result", request_id, ok: false, error: "No Project Manager is running." });
   await settle();
   assert.match(at.host.querySelector("[data-check] [role=alert]").textContent, /No Project Manager/);
@@ -385,6 +390,9 @@ test("a merged task lists what is left to check, and takes the person's own answ
   answer(2, checks({ evidence: "Fixed in PR 12." }));
   await settle();
   assert.ok(at.host.querySelector("[data-action=check-works]"), "after a new result the person looks again");
+  at.click("[data-action=check-works]");
+  await settle();
+  assert.deepEqual([said("check-works"), said("check-fails")], [["Telling the PM it works…", "true"], ["It does not", null]], "only the one that was pressed is under way");
   at.screen.receive({ kind: "task_notes_changed" });
   answer(3, checks({ done: true }));
   assert.equal(at.host.querySelector("[data-merged-checks]").dataset.mergedChecks, "1");
@@ -457,9 +465,12 @@ test("what is written in a finished task becomes the next task, once", () => {
   submit();
   submit();
   assert.deepEqual(asked(), [{ kind: "add_follow_up_task", request_id: asked()[0].request_id, issue_number: 7, text: "Say it on the phone too." }]);
+  const add = () => form().querySelector("[data-action=add-follow-up]");
+  assert.deepEqual([add().textContent, add().getAttribute("aria-busy")], ["Adding…", "true"]);
   const answer = extra => at.screen.receive({ kind: "follow_up_task_result", request_id: asked().at(-1).request_id, issue_number: 7, ...extra });
   assert.equal(answer({ message: "No new task was made: offline" }), true);
   assert.match(form().textContent, /No new task was made: offline/);
+  assert.deepEqual([add().textContent, add().getAttribute("aria-busy")], ["Add task", null]);
   assert.equal(form().querySelector("textarea").value, "Say it on the phone too.", "the text is kept");
   submit();
   at.screen.connected();
@@ -471,6 +482,30 @@ test("what is written in a finished task becomes the next task, once", () => {
   assert.equal(at.asked("list_issue_monitor").length, 1);
   at.click("[data-action=open-follow-up]");
   assert.ok(at.calls.includes("issue 12"));
+  at.close();
+});
+
+test("a tab puts the details away where they lie over the conversation", async () => {
+  const at = page({ windows: [agentWindow("w1")] });
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  const wide = (selector, width) => Object.defineProperty(at.host.querySelector(selector), "offsetWidth", { configurable: true, value: width });
+  const open = async width => {
+    at.click('[data-action="facts"]');
+    await settle();
+    wide(".task-talk__body", 900);
+    wide(".task-talk__facts", width);
+  };
+  await open(320);
+  at.click('[data-view="terminal"]');
+  await settle();
+  assert.ok(at.host.querySelector(".task-talk__facts"), "beside the conversation they stay");
+  at.click('[data-action="facts"]');
+  await settle();
+  await open(900);
+  at.click('[data-view="conversation"]');
+  await settle();
+  assert.equal(at.host.querySelector(".task-talk__facts"), null);
   at.close();
 });
 
@@ -520,6 +555,10 @@ test("the mark at the top says how the task stands, not how its last agent ended
   assert.deepEqual(says({ asked: "waiting" }), ["waiting", "Needs you"], "a registered question needs the person");
   says({ asked: null });
   assert.deepEqual(says({ inbox: row("agent_failed") }), ["error", "Error"]);
+  // project-per-browser-tab FR-051.
+  assert.deepEqual(says({ asked: "stopped" }), ["stopped", "Stopped"], "it failed days ago, and nothing goes on with it");
+  assert.deepEqual(says({ inbox: row("queued"), status: queue([5, 7]) }), ["queued", "Queued · 2"], "it is back in line");
+  says({ asked: null, status: queue([]) });
   assert.deepEqual(says({ inbox: row("awaiting_verification", { own_checks: 1 }) }), ["waiting", "Needs you"]);
   assert.equal(at.host.querySelector("[data-finished-at]"), null);
   assert.deepEqual(says({ inbox: row("merged") }), ["done", "Finished"]);

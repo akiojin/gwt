@@ -4,7 +4,10 @@
 //! It is the PM of a repository gwt keeps for it, opened like a project and
 //! left out of what the person sees as projects.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::PoisonError,
+    time::{Duration, Instant},
+};
 
 use gwt::overall_pm::{
     self,
@@ -12,8 +15,12 @@ use gwt::overall_pm::{
     home::{self, PmState},
 };
 
+use gwt_core::timestamp::UtcTimestamp;
+
 use super::{
-    home_conversation::{home_send_refusal, stage_home_attachments, store_home_attachments},
+    home_conversation::{
+        home_send_refusal, stage_home_attachments, store_home_attachments, StagedMessage,
+    },
     *,
 };
 use crate::app_runtime::pm::PmEnsureTrigger;
@@ -54,7 +61,7 @@ pub(crate) struct ClaimedPmDelivery {
 struct HandingOut {
     started: Instant,
     /// The pane input that carries it, once it was sent.
-    input: Option<(u64, String)>,
+    input: Option<(u64, Delivery)>,
 }
 
 #[derive(Debug, Default)]
@@ -82,7 +89,7 @@ pub(crate) struct OverallPmRuntime {
 /// a worker.
 pub(super) fn send_observation(proxy: &AppEventProxy) {
     let observed = overall_pm::load().and_then(|state| {
-        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let now = UtcTimestamp::now();
         Ok(OverallPmObservation {
             enabled: state.enabled,
             due: if state.enabled {
@@ -204,7 +211,9 @@ impl AppRuntime {
             .project_state_for_root(&root)
             .is_some_and(|state| !state.pending_pm_launches.is_empty());
         let first_start = std::mem::take(&mut self.overall_pm.first_start);
-        if running || starting {
+        // It starts with the answer it waits for.
+        let waits = self.pms_without_an_answer.tabs.contains(&tab_id);
+        if running || starting || waits {
             return Vec::new();
         }
         self.overall_pm.start_asked = Some(Instant::now());
@@ -428,10 +437,10 @@ impl AppRuntime {
         self.overall_pm.sequence += 1;
         let request_id = DELIVERY_REQUEST_BASE + self.overall_pm.sequence;
         self.overall_pm.handing_out.insert(
-            delivery.to,
+            delivery.to.clone(),
             HandingOut {
                 started: Instant::now(),
-                input: Some((request_id, delivery.id)),
+                input: Some((request_id, delivery)),
             },
         );
         self.queue_remote_runtime_command(
@@ -457,12 +466,22 @@ impl AppRuntime {
         else {
             return;
         };
-        let Some((_, id)) = handing_out.remove(&to).and_then(|handing| handing.input) else {
+        let Some((_, delivery)) = handing_out.remove(&to).and_then(|handing| handing.input) else {
             return;
         };
         if !written {
-            return self.put_back(id, false);
+            return self.put_back(delivery.id, false);
         }
+        if let (delivery::Content::Channel { text, .. }, Some(session)) =
+            (&delivery.content, &delivery.session)
+        {
+            if let Some(said) = self.pm_words_for_key(&to) {
+                said.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .handed_out(&delivery.id, session, text, UtcTimestamp::now());
+            }
+        }
+        let id = delivery.id;
         let _ = self.blocking_tasks.try_spawn(move || {
             if let Err(error) = delivery::written(&id) {
                 tracing::warn!(%error, "a PM delivery could not be recorded");
@@ -509,8 +528,12 @@ impl AppRuntime {
     pub(super) fn overall_home_request(&self, before: Option<String>) -> Option<HomeRequest> {
         let (pm_state, window) = self.overall_pm_now()?;
         let status = window.as_deref().and_then(|id| self.window_status(id));
-        let pm_limit = window.as_deref().and_then(|id| self.window_quota_wait(id));
         let root = self.overall_pm_tab().map(|tab| tab.project_root.clone());
+        let pm_limit = match (&window, &root) {
+            (Some(window), _) => self.window_quota_wait(window),
+            (None, Some(root)) => self.pm_start_waits(root),
+            (None, None) => None,
+        };
         let pm_hold = match &root {
             Some(root) if pm_limit.is_none() => self.pm_hold(root, window.as_deref()),
             _ => None,
@@ -557,15 +580,26 @@ impl AppRuntime {
         let uploads = self.attachment_uploads.clone();
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
+        let said = self.pm_words_for_key(&key);
         let spawned = self.blocking_tasks.try_spawn(move || {
             let words = if attachments.is_empty() {
-                Ok(text)
+                Ok(StagedMessage::words(text))
             } else {
                 stage_home_attachments(&worktree, &uploads, &text, &attachments)
             };
-            let held = words.and_then(|text| {
-                delivery::hold(&key, &text, from.as_ref()).map_err(|error| error.to_string())
+            let held = words.and_then(|staged| {
+                delivery::hold(&key, &staged.prompt, from.as_ref()).map_err(|error| {
+                    staged.discard();
+                    error.to_string()
+                })
             });
+            if let Some(said) = said {
+                let mut said = said.lock().unwrap_or_else(PoisonError::into_inner);
+                match &held {
+                    Ok(held) => said.held(&reply_to, request_id, &held.id),
+                    Err(error) => said.refused(&reply_to, request_id, error),
+                }
+            }
             proxy.send(UserEvent::Dispatch(match held {
                 Ok(held) => vec![OutboundEvent::reply(
                     &reply_to,
@@ -703,6 +737,13 @@ impl AppRuntime {
                 &client_id,
                 result(message_id, refusal),
             )];
+        }
+        if projects.is_none() {
+            let mut known = false;
+            self.with_pm_words(|words| known |= words.forget(&message_id));
+            if known {
+                return vec![OutboundEvent::reply(&client_id, result(message_id, None))];
+            }
         }
         let proxy = self.proxy.clone();
         let (reply_to, id) = (client_id.clone(), message_id.clone());

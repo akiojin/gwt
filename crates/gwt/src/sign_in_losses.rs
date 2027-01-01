@@ -76,6 +76,7 @@ fn known_tool(tool: &str) -> Option<&'static str> {
     match gwt_agent::resolve_agent_id(tool)? {
         AgentId::ClaudeCode => Some("claude"),
         AgentId::Codex => Some("codex"),
+        AgentId::GrokBuild => Some("grok"),
         _ => None,
     }
 }
@@ -84,9 +85,8 @@ fn known_tool(tool: &str) -> Option<&'static str> {
 fn written_at(tool: &str, home: &Path) -> Option<UtcTimestamp> {
     match tool {
         "claude" => {
-            let usual = gwt_core::paths::home_dir().map(|user| user.join(".claude"));
-            let own = (usual.as_deref() != Some(home)).then_some(home);
-            gwt_core::usage::claude::sign_in_written_at(home, own)
+            let file_counts = crate::account_homes::claude_file_says(home) != Some(false);
+            claude_written_at(home, file_counts)
         }
         "codex" => {
             let probe = crate::scheduler::ProviderAuthProbe {
@@ -98,8 +98,16 @@ fn written_at(tool: &str, home: &Path) -> Option<UtcTimestamp> {
                 .then(|| gwt_core::usage::codex::auth_modified_at(home))
                 .flatten()
         }
+        // Grok keeps its sign-in in a file of the same name.
+        "grok" => gwt_core::usage::codex::auth_modified_at(home),
         _ => None,
     }
+}
+
+fn claude_written_at(home: &Path, file_counts: bool) -> Option<UtcTimestamp> {
+    let usual = gwt_core::paths::home_dir().map(|user| user.join(".claude"));
+    let own = (usual.as_deref() != Some(home)).then_some(home);
+    gwt_core::usage::claude::sign_in_written_at(home, own, file_counts)
 }
 
 /// The credential home `session` runs on, or `None` when what its maker says
@@ -131,6 +139,7 @@ fn own_home(tool: &str) -> Option<PathBuf> {
     match tool {
         "claude" => gwt_core::usage::claude::claude_home(),
         "codex" => gwt_core::usage::codex::codex_home(),
+        "grok" => gwt_core::usage::grok::grok_home(),
         _ => None,
     }
 }
@@ -206,7 +215,14 @@ pub fn is_back(lost: &LostSignIn) -> bool {
         return false;
     };
     let later = |time: Option<UtcTimestamp>| time.is_some_and(|time| time > since);
-    later(written_at(&lost.tool, &lost.home))
+    // Claude Code also writes its file when it drops a sign-in, so one answer
+    // about the file decides, and while there is none nothing is back.
+    let written = match lost.tool.as_str() {
+        "claude" => crate::account_homes::claude_file_settled(&lost.home)
+            .and_then(|file_counts| claude_written_at(&lost.home, file_counts)),
+        tool => written_at(tool, &lost.home),
+    };
+    later(written)
         || read()
             .iter()
             .filter(|loss| loss.is_of(&lost.tool, &lost.home))
@@ -312,6 +328,66 @@ mod tests {
         record(&again, started);
         assert!(is_lost("codex", Some(&home)));
         assert!(!is_back(&again));
+    }
+
+    #[test]
+    fn a_refused_sign_in_of_grok_build_is_lost_too() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("gwt"));
+        let home = temp.path().join("grok");
+        write_sign_in(&home, "2026-12-27T00:00:00Z");
+        let refused = LostSignIn {
+            tool: "grok".into(),
+            ..lost(&home, "2026-12-27T02:00:00Z")
+        };
+        record(&refused, at("2026-12-27T01:00:00Z"));
+        assert!(is_lost("grok", Some(&home)));
+        write_sign_in(&home, "2026-12-27T03:00:00Z");
+        assert!(!is_lost("grok", Some(&home)), "signed in again");
+    }
+
+    #[test]
+    fn a_file_claude_code_wrote_is_a_sign_in_again_only_when_it_says_so() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("gwt"));
+        let home = temp.path().join("claude-2");
+        fs::create_dir_all(&home).unwrap();
+        let write = |time: &str| {
+            let file = home.join(".credentials.json");
+            fs::write(&file, "never opened").unwrap();
+            let file = fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(at(time).into()).unwrap();
+        };
+        let refused = LostSignIn {
+            tool: "claude".into(),
+            ..lost(&home, "2026-12-27T02:00:00Z")
+        };
+        write("2026-12-27T00:00:00Z");
+        record(&refused, at("2026-12-27T01:00:00Z"));
+        // A gwt that just started did not ask yet, and still knows the loss.
+        assert!(is_lost("claude", Some(&home)));
+
+        write("2026-12-27T03:00:00Z");
+        assert!(!is_back(&refused), "nobody said yet what was written");
+        crate::account_homes::claude_said(&home, r#"{"loggedIn":false}"#);
+        assert!(!is_back(&refused), "it dropped the sign-in");
+        write("2026-12-27T04:00:00Z");
+        let signed_in = r#"{"loggedIn":true,"authMethod":"claude.ai"}"#;
+        crate::account_homes::claude_said(&home, signed_in);
+        assert!(is_back(&refused));
+        assert!(!is_lost("claude", Some(&home)));
+
+        // One that gives no answer does not keep the work waiting for ever.
+        let later = LostSignIn {
+            since: "2026-12-27T05:00:00Z".into(),
+            ..refused
+        };
+        write("2026-12-27T06:00:00Z");
+        assert!(!is_back(&later), "not asked yet");
+        crate::account_homes::claude_said_nothing(&home);
+        assert!(is_back(&later));
+        fs::write(home.join(".claude.json"), "{}").unwrap();
+        assert!(!is_back(&later), "the files show no account");
     }
 
     #[test]

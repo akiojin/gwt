@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseHTML } from "linkedom";
 
-import { conditionText, createPmOverview, createStandingInstructions } from "../pm-overview.js";
+import { conditionText, createPmOverview, createPmReview, createStandingInstructions } from "../pm-overview.js";
 import { createUiStateStore } from "../ui-state-store.js";
-import { settle } from "./settings-harness.mjs";
+import { flip, settle } from "./settings-harness.mjs";
 import { shownIn, typeInto } from "./type-into.mjs";
 
 function page(create, more = {}) {
@@ -105,7 +105,7 @@ test("an instruction for every project is added, kept while refused, and withdra
   assert.match(text(), /None yet/);
   assert.doesNotMatch(text(), /Only here/);
   const field = named("New standing instruction"), add = async () => {
-    host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    host.querySelector("[data-standing-instructions] form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
     await settle();
   };
   assert.ok(button("Add").disabled);
@@ -169,7 +169,7 @@ test("the words of an instruction stay when its section closes and opens again",
   button("gwt settings").click();
   assert.deepEqual(went, ["second"]);
 
-  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  host.querySelector("[data-standing-instructions] form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   await settle();
   const { request_id } = sent.at(-1), asked = sent.length;
   release();
@@ -181,6 +181,89 @@ test("the words of an instruction stay when its section closes and opens again",
   assert.equal(shownIn(named("New standing instruction")), "Report in Japanese");
 });
 
+const rule = (id, kind, text, more = {}) => item(id, text, { rule: kind, ...more });
+
+// settings-and-profiles FR-047.
+test("a rule is added, changed and removed under its kind, apart from the instructions", async () => {
+  const { host, sent, section, text, named, button, answer } = page(createStandingInstructions);
+  const rules = () => host.querySelector("[data-rules]");
+  const submit = async form => { form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); await settle(); };
+  const request = message => { const { kind: _kind, request_id: _id, ...asked } = message; return asked; };
+  section.mount(host);
+  const held = rule("a", "ask_first", "Closing Issues", { in_settings: false, stops: [{ operation: "issue.close", words: "close an Issue" }, { operation: "pr.close", words: "close a pull request" }] });
+  await answer(lists([rule("g", "go_ahead", "Everything else"), held, rule("n", "never", "Force push"), item("e", "Report in Japanese")]));
+  assert.deepEqual([...rules().querySelectorAll("[data-rule-group]")].map(group => group.dataset.ruleGroup), ["never", "ask_first", "go_ahead"], "the strictest first");
+  assert.match(rules().textContent, /Closing IssuesYou approved it on Dec 26.*gwt stops AI before it can: close an Issue, close a pull request/);
+  assert.doesNotMatch(rules().textContent, /Report in Japanese/);
+  assert.doesNotMatch(host.querySelector("[data-standing-instructions]").textContent, /Force push|Closing Issues/);
+
+  // The words stay until gwt has them, and its refusal stands where it was pressed.
+  typeInto(named("New rule"), " Fixes that\n pass ");
+  [...rules().querySelectorAll(".rule-add button")].find(node => node.textContent === "Go ahead").click();
+  await settle();
+  await submit(rules().querySelector(".rule-add form"));
+  assert.deepEqual(request(sent.at(-1)), { action: "add_rule", scope: "every_project", text: "Fixes that pass", rule: "go_ahead" });
+  await answer({ ...lists([held]), error: "There are too many rules to follow at once." });
+  assert.match(rules().querySelector('[role="alert"]').textContent, /too many rules/);
+  assert.equal(host.querySelector('[data-standing-instructions] [role="alert"]'), null);
+  assert.match(shownIn(named("New rule")), /Fixes that/);
+
+  // A change takes away what gwt stops, and never adds to it.
+  named("Change: Closing Issues").click();
+  await settle();
+  const form = host.querySelector(".rule-edit form"), [, pulls] = form.querySelectorAll('input[type="checkbox"]');
+  assert.equal(form.querySelectorAll('input[type="checkbox"]').length, 2);
+  pulls.checked = false;
+  pulls.dispatchEvent(new window.Event("click", { bubbles: true }));
+  [...form.querySelectorAll("button")].find(node => node.textContent === "Never").click();
+  await settle();
+  await submit(host.querySelector(".rule-edit form"));
+  assert.deepEqual(request(sent.at(-1)), { action: "change_rule", scope: "every_project", id: "a", text: "Closing Issues", rule: "never", stops: ["issue.close"] });
+  await answer(lists([rule("b", "never", "Closing Issues")]));
+  assert.equal(host.querySelector(".rule-edit"), null);
+
+  named("Remove: Closing Issues").click();
+  assert.deepEqual(request(sent.at(-1)), { action: "withdraw", scope: "every_project", id: "b" });
+  await answer(lists());
+  assert.match(rules().textContent, /None yet/);
+  assert.equal(button("Start a new record"), undefined);
+  assert.match(text(), /Standing instructions/);
+});
+
+test("rules that cannot be read say what is stopped, where the file is and the way out", async () => {
+  const { host, sent, section, named, button, answer } = page(createStandingInstructions);
+  section.mount(host, { project: true, openOther() {} });
+  const lost = scope => ({ scope, items: [], unreadable: true, file: `~/.gwt/${scope}/user-instructions.json` });
+  await answer({ lists: [{ scope: "every_project", items: [rule("n", "never", "Force push")] }, lost("project")] });
+  const notice = host.querySelector("[data-rules] .rule-unread");
+  assert.match(notice.textContent, /AI cannot do what a rule may hold back.*put it back.*Start a new record/s);
+  assert.match(notice.textContent, /~\/\.gwt\/project\/user-instructions\.json/);
+  assert.match(host.querySelector("[data-rules]").textContent, /1 more for every project is in gwt settings/);
+  assert.ok(named("New rule").disabled);
+  button("Start a new record").click();
+  assert.equal(sent.at(-1).action, "start_anew");
+  assert.equal(sent.at(-1).scope, "project");
+  // One for every project holds this one back too.
+  await answer({ lists: [lost("every_project"), { scope: "project", items: [] }] });
+  assert.match(host.querySelector(".rule-unread").textContent, /every_project/);
+  assert.equal(named("New rule").disabled, false);
+  button("Start a new record").click();
+  assert.equal(sent.at(-1).scope, "every_project");
+  // A file that is gone is said to be, and no old file is promised.
+  await answer({ lists: [{ scope: "every_project", items: [] }, { ...lost("project"), missing: true }] });
+  assert.match(host.querySelector(".rule-unread").textContent, /is missing\.There were rules in it\. Until.*AI cannot do.*put it back.*~\/\.gwt\/project/s);
+  assert.doesNotMatch(host.querySelector(".rule-unread").textContent, /old file/);
+  assert.ok(button("Start a new record"));
+  // The empty list says why it is empty and where the old record is.
+  await answer({ lists: [{ scope: "every_project", items: [] }, { scope: "project", items: [], put_aside: "~/.gwt/x/user-instructions.unreadable-1.json" }] });
+  assert.equal(host.querySelector(".rule-unread"), null);
+  const aside = () => host.querySelector("[data-rules-aside]");
+  assert.match(aside().textContent, /not in use until you add them again.*~\/\.gwt\/x\/user-instructions\.unreadable-1\.json/s);
+  section.refresh();
+  await answer(lists());
+  assert.equal(aside(), null);
+});
+
 test("a request that waits for the connection is not asked twice", async () => {
   const sent = [], replies = createUiStateStore(null);
   page(createStandingInstructions);
@@ -188,4 +271,79 @@ test("a request that waits for the connection is not asked twice", async () => {
   section.mount(document.querySelector("main"));
   section.connected();
   assert.equal(sent.length, 1);
+});
+
+const times = (count, median, longest) => ({ count, median_seconds: median, longest_seconds: longest });
+const evaluation = {
+  overruled: { undone: 1, kept: 3, taken_up_again: 0, other_than_recommended: 1, recommendations: 6 },
+  questions: { asked: 8, answered: 6, as_recommended: 4, needless: 1 },
+  waits: { answered: times(5, 720, 7200), waiting: 1, longest_waiting_seconds: 10_800, not_written_down: 2 },
+  levels: null, replies: times(0, null, null), unread: ["The results of the work could not be read: locked"], not_counted: ["What you said"],
+};
+const finding = (id, kind, what = "It was <b>not</b> done.") => ({ id, kind, what, should: "Wait for the merge.",
+  about: { label: "A progress report", at: "2026-12-29T01:00:00Z", text: "#12 is done." }, evidence: [{ label: "What gwt knows of Issue #12", text: "open" }] });
+const check = (more = {}) => ({ id: "c", at: "2026-12-29T02:00:00Z", why: "release", version: "9.200.0", tool: "Codex", same_tool: false, records: 40, left: 2, findings: [], states: [], ...more });
+
+// pm-evaluation-and-audit AC-003, AC-012.
+test("how each Project Manager did opens for one project at a time", async () => {
+  const { host, sent, section, text, named, button, answer } = page(createPmReview);
+  section.mount(host);
+  assert.deepEqual(sent, [{ kind: "pm_review", request_id: 1, action: "status" }]);
+  const projects = [
+    { project_key: "a", name: "Alpha", running: false, last: { at: new Date(Date.now() - 7_200_000).toISOString(), tool: "Codex", findings: 2, unanswered: 1 } },
+    { project_key: "b", name: "Beta", running: false, waits_because: "Near its limits." },
+  ];
+  await answer({ enabled: true, projects });
+  assert.match(text(), /AlphaChecked 2 hours ago by Codex: 2 findings\. 1 waits for the PM\./);
+  assert.match(text(), /BetaNear its limits\./);
+  assert.equal(host.querySelector("[data-pm-review-shown]"), null, "nothing is open at first");
+
+  named("Show how the PM of Alpha did").click();
+  assert.deepEqual(sent.at(-1), { shown: "a", kind: "pm_review", request_id: 2, action: "status" });
+  const questions = [{ id: "q", question: "Blue or green?", answer: "Green", answered_at: "2026-12-28T01:00:00Z", needless: false }];
+  const checks = { changed_outside: false, audits: [
+    check({ findings: [finding("f", "said_done_but_is_not"), finding("g", "old_information")], states: [
+      { state: "waits_for_user", says: "Said to be done, but is not", important: true, reply: { text: "It was merged." } },
+      { state: "waits_for_pm", says: "Acted on old information", important: false }] }),
+    check({ id: "d", same_tool: true, why: "day", left: 0 })] };
+  await answer({ enabled: true, projects, shown: { project_key: "a", evaluation, questions, checks } });
+  assert.match(text(), /You decided otherwise2You undid 1 of 4 changes/);
+  assert.match(text(), /Usually 12 min5 answers, the longest after 2 h\. 1 waits now, for up to 3 h\. 2 answers not written down yet\./);
+  assert.match(text(), /The results of the work could not be read: locked/);
+  assert.doesNotMatch(text(), /The level it chose/, "what could not be read is not shown as 0");
+  assert.match(text(), /It replied to youNone/);
+  assert.match(text(), /by Codex before release 9\.200\.0It read 40 records\. 2 are left for the next check\./);
+  assert.match(text(), /It was <b>not<\/b> done\./, "the other tool's words stay text");
+  assert.match(text(), /Home asks you who is right: It was merged\./);
+  assert.equal(host.querySelectorAll("[data-important]").length, 1);
+  assert.match(text(), /the tool the PM uses itself.*It found nothing wrong\./);
+
+  named("Not needed: Blue or green?").click();
+  assert.deepEqual(sent.at(-1), { shown: "a", kind: "pm_review", request_id: 3, action: "needless", decision: "q", needless: true });
+  await answer({ enabled: true, projects, shown: { project_key: "a", evaluation, questions: [{ ...questions[0], needless: true }], checks } });
+  assert.equal(named("This was not needed: Blue or green?").getAttribute("aria-pressed"), "true");
+  assert.ok(button("Check now"));
+});
+
+// pm-evaluation-and-audit FR-030, FR-031.
+test("a check is started, goes on, and tells when it is over", async () => {
+  const { host, sent, section, text, button, named, answer } = page(createPmReview);
+  section.mount(host);
+  const projects = running => [{ project_key: "a", name: "Alpha", running }];
+  const shown = { project_key: "a", evaluation, questions: [], checks: { audits: [] } };
+  await answer({ enabled: true, projects: projects(false) });
+  assert.match(text(), /AlphaNot checked yet/);
+  named("Show how the PM of Alpha did").click();
+  await answer({ enabled: true, projects: projects(false), shown });
+  button("Check now").click();
+  assert.deepEqual(sent.at(-1), { shown: "a", kind: "pm_review", request_id: 3, action: "run" });
+  await answer({ enabled: true, projects: projects(true), shown });
+  assert.equal(button("Checking…").disabled, true);
+  await answer({ enabled: true, projects: projects(false), shown, error: "There is nothing new to check since the last time." });
+  assert.match(text(), /There is nothing new to check/);
+
+  const toggle = host.querySelector("#pm-review-switch");
+  assert.equal(toggle.checked, true);
+  flip(toggle);
+  assert.deepEqual(sent.at(-1), { shown: "a", kind: "pm_review", request_id: 4, action: "switch", enabled: false });
 });

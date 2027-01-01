@@ -611,6 +611,169 @@ fn browser_terminal_input_ignores_unrelated_acks_and_discards_a_failed_tail() {
     );
 }
 
+/// A text that gwt sent met a question on the screen. The person's key that
+/// waited behind it answers that question, and is written.
+#[test]
+fn a_text_refused_at_a_question_leaves_the_keys_of_the_person() {
+    for (reason, kept) in [
+        (gwt::project_runtime::events::QUESTION_ON_SCREEN, true),
+        ("uncertain input", false),
+    ] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+        runtime.pane_send_input_to_window_events("first".into(), &id, "from Home", None);
+        runtime.terminal_input_events(&id, "\r");
+        runtime.pane_send_input_to_window_events("second".into(), &id, "from Home too", None);
+        let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+            panic!("queued fixture")
+        };
+        // The question stands on the screen before the owner takes the text.
+        tasks.lock().unwrap().clear();
+        let before = probe.pty.ordinary_input_revision().unwrap();
+        let (connection_id, token) = runtime.runtimes[&id].input_in_flight.unwrap();
+        let events =
+            runtime.handle_remote_runtime_command_complete(RemoteRuntimeCommandCompletion {
+                context: runtime.test_context(),
+                connection_id,
+                identity: runtime.runtimes[&id].owner_identity.clone(),
+                id: id.clone(),
+                incarnation: runtime.runtimes[&id].incarnation,
+                kind: RemoteRuntimeCommandKind::Input {
+                    reply_client: Some("first".into()),
+                    request_id: None,
+                },
+                approval_resolution_started: false,
+                input_command_id: Some(token),
+                attachment_outcome: None,
+                result: Err(reason.into()),
+            });
+        let refused = |events: &[OutboundEvent]| {
+            events
+                .iter()
+                .filter(|event| {
+                    matches!(&event.event, BackendEvent::PaneSendResult { ok: false, .. })
+                })
+                .count()
+        };
+        assert_eq!(refused(&events), 2, "{reason}: both texts are told");
+        let lost = events
+            .iter()
+            .any(|event| matches!(&event.event, BackendEvent::WindowCommandError { .. }));
+        assert_eq!(lost, !kept, "{reason}");
+        drain_browser_owner_input(&mut runtime);
+        assert_eq!(
+            probe.pty.ordinary_input_revision(),
+            Some(before + u64::from(kept)),
+            "{reason}"
+        );
+        assert!(runtime.runtimes[&id].input_in_flight.is_none());
+        assert!(runtime.runtimes[&id].pending_input_commands.is_empty());
+    }
+}
+
+/// agent-interruption-lifecycle FR-093: a message that got no Enter did not go,
+/// so the person can send it again. Of any other nobody can say that.
+#[test]
+fn a_message_that_got_no_enter_can_be_sent_again() {
+    use gwt::pm_words::Begun;
+    use gwt_terminal::submit::{ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT};
+    for (reason, sent_again) in [
+        (WORDS_WAIT, Begun::New),
+        (ENTER_IS_NOT_FOR_THE_TEXT, Begun::New),
+        ("write failed", Begun::Unsure),
+    ] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+        let context = runtime.test_context();
+        let words = Arc::clone(&runtime.project_state_mut(&context).unwrap().pm_words);
+        let send = || {
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            let sender = ("phone".to_string(), 7);
+            let mut words = words.lock().unwrap();
+            words.begin(Some("m1"), sender, Some("s1"), "Go on", now)
+        };
+        assert_eq!(send(), Begun::New);
+        runtime.pane_send_input_to_window_events("phone".into(), &id, "Go on\r", Some(7));
+        let (connection_id, token) = runtime.runtimes[&id].input_in_flight.unwrap();
+        let completion = RemoteRuntimeCommandCompletion {
+            context,
+            connection_id,
+            identity: runtime.runtimes[&id].owner_identity.clone(),
+            id: id.clone(),
+            incarnation: runtime.runtimes[&id].incarnation,
+            kind: RemoteRuntimeCommandKind::Input {
+                reply_client: Some("phone".into()),
+                request_id: Some(7),
+            },
+            approval_resolution_started: false,
+            input_command_id: Some(token),
+            attachment_outcome: None,
+            result: Err(format!("PTY I/O error: {reason}")),
+        };
+        runtime.handle_remote_runtime_command_complete(completion);
+        assert_eq!(send(), sent_again, "{reason}");
+    }
+}
+
+/// gwt types a notice for the PM, and holds the pane for about a second. What
+/// the person sends then comes right after it.
+#[test]
+fn words_sent_while_gwt_types_wait_for_it() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let notice = probe.pty.reserve_input_transaction().unwrap();
+    let typing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        drop(notice);
+    });
+    runtime.pane_send_input_to_window_events("home".into(), &id, "How is it going?\r", None);
+    let events = drain_browser_owner_input(&mut runtime);
+    typing.join().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(&event.event, BackendEvent::PaneSendResult { ok: true, .. })),
+        "{events:?}"
+    );
+}
+
+/// Words that wait do not go into a question that opens meanwhile, and neither
+/// does a key that was pressed before anyone saw it.
+#[test]
+fn words_that_wait_do_not_answer_a_question() {
+    const QUESTION: &str = "\x1b[2J\x1b[HDo you want to proceed?\r\n\u{276f} 1. Yes\r\n  2. Yes, and don't ask again\r\n  3. No\r\n\r\nEnter to confirm \u{b7} Esc to cancel";
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let notice = probe.pty.reserve_input_transaction().unwrap();
+    let pane = probe.pane.clone();
+    let typing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        pane.lock().unwrap().process_bytes(QUESTION.as_bytes());
+        std::thread::sleep(Duration::from_millis(200));
+        drop(notice);
+    });
+    let before = probe.pty.ordinary_input_revision();
+    runtime.pane_send_input_to_window_events("home".into(), &id, "How is it going?\r", None);
+    runtime.terminal_input_events(&id, "\r");
+    let events = drain_browser_owner_input(&mut runtime);
+    typing.join().unwrap();
+    assert!(
+        events.iter().any(|event| matches!(&event.event,
+            BackendEvent::PaneSendResult { ok: false, error: Some(error), .. }
+                if error.contains("began to ask a question"))),
+        "{events:?}"
+    );
+    assert_eq!(
+        probe.pty.ordinary_input_revision(),
+        before,
+        "nothing written"
+    );
+}
+
 #[test]
 fn browser_terminal_input_discards_the_tail_when_next_worker_cannot_start() {
     let temp = tempdir().unwrap();
@@ -1758,6 +1921,7 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         reason: None,
         session_id: Some(session_id.into()),
         from_pm: false,
+        ask_for_the_whole: false,
     }
 }
 
@@ -1805,6 +1969,7 @@ fn a_yes_to_the_first_order_starts_the_project_unless_a_person_stopped_it() {
                 request_id: 5,
                 decision_id: card.id,
                 answer: card.options[option].clone(),
+                sure: false,
             },
         );
         let told = drain_decision_queue(&mut runtime);
@@ -2184,6 +2349,7 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
             request_id: 5,
             decision_id: item.id.clone(),
             answer: "1. Keep JSON".into(),
+            sure: false,
         },
     );
     assert!(

@@ -116,7 +116,8 @@ fn paused_pm_blocks_queued_and_pending_wakes_but_accepts_direct_input() {
 }
 
 /// A wake that waited behind a busy PM is dropped once the person writes to
-/// it. What the wake was for is still news then.
+/// it, and one is lost with the pane that it was for. What the wake was for is
+/// still news then.
 #[test]
 fn a_held_wake_that_is_dropped_leaves_its_news_unseen() {
     let _env_lock = env_test_lock()
@@ -146,6 +147,25 @@ fn a_held_wake_that_is_dropped_leaves_its_news_unseen() {
         panic!("a change wakes the PM");
     };
     assert_eq!(tick.reason(&repo, now), None, "it is being told");
+    // The answer comes from a pane that is gone.
+    let context = runtime.test_context();
+    let _ = runtime.pm_wake_delivery_complete(crate::app_runtime::pm::PmWakeDelivery {
+        context,
+        decision: wake.clone(),
+        owner_pane_id: pm_id.clone(),
+        incarnation: 1,
+        owner_identity: gwt::daemon_subscriber::ProjectOwnerIdentity {
+            pid: 1,
+            host_started_at: 1,
+            host_instance_id: "gone".into(),
+        },
+        result: Err("pane incarnation mismatch".into()),
+        detail: None,
+    });
+    assert_eq!(tick.reason(&repo, now), Some(gwt::pm_quiet::Reason::Round));
+
+    tick.woken(&repo, &gwt::pm_quiet::Reason::Round, now)
+        .unwrap();
     runtime
         .project_state_for_root_mut(&repo)
         .unwrap()
@@ -1531,12 +1551,21 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
         .write_snapshot(&super::sample_issue_snapshot(44, "New", &[], "", ""))
         .unwrap();
     assert!(woken(&monitor, "23:01"));
+    let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
+    let is_one_round = || {
+        let state = gwt::pm_registry::load_pm_loop_state(&loop_path);
+        state.expect("loop state").is_one_round
+    };
+    assert!(!is_one_round());
 
     gwt::overall_pm::set_enabled(false).unwrap();
     assert!(
         woken(&monitor, "23:05"),
-        "off, every interval wakes it again"
+        "off, it looks on its own after a while"
     );
+    assert!(is_one_round());
+    assert!(!woken(&monitor, "23:06"), "and less often after each look");
+    assert!(woken(&monitor, "23:07"));
 
     // A project whose daemon scans: the saved state holds no Issues, so what
     // the daemon published last counts.
@@ -1545,11 +1574,16 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     assert!(saved.inbox.is_empty());
     let standing = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let criteria = std::cell::RefCell::new(None);
+    let old = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let reason = |state, gone: [u64; 1]| {
         let mut rows = vec![pm_wake_inbox_item(42, state)];
         rows[0].criteria_change = criteria.borrow().clone();
         let now = "2026-12-27T00:00:00Z";
-        let tick = gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &gone.into(), now, || {
+        let premises = gwt::decision_premises::Premises {
+            gone_issues: gone.into(),
+            old: old.borrow().clone(),
+        };
+        let tick = gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &premises, now, || {
             standing.borrow().clone()
         });
         let reason = tick.reason(&repo, now);
@@ -1577,6 +1611,10 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     }
     assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [7]), round);
     assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), round);
+    // Questions that got old are told together, once (decision-queue FR-036).
+    *old.borrow_mut() = ["one:1".to_string(), "two:1".to_string()].into();
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), round);
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), None);
 }
 
 /// SPEC #4320 AC-3/AC-7: an unresolved Concern is standing supervision work
@@ -1969,6 +2007,8 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
         "{} bytes",
         periodic.prompt.len()
     );
+    let again = gwt::pm_registry::PM_AGAIN_WAKE_INSTRUCTION;
+    assert!(super::super::pm::supervision_prompt(again).len() < 1024);
 
     // Issue #3632 FR-4/AC-5: the cycle a silent PM just ran is still visible
     // outside the conversation, so "quiet" stays distinguishable from "dead"
@@ -2090,6 +2130,38 @@ fn periodic_wake_does_not_inject_while_pm_pane_has_unsent_input() {
             .has_unsent_user_input(),
         "holding the tick must not consume the user's unsent composer"
     );
+    // pm-agent FR-222: the PM title tells why, once it lasts.
+    assert_eq!(gwt::pm_activity::pm_wake_stalled(&repo), None);
+    let _ = runtime.pm_periodic_wake_events_at(&repo, "2026-08-10T03:00:00Z");
+    assert_eq!(
+        gwt::pm_activity::pm_wake_stalled(&repo),
+        Some(gwt::pm_activity::PmActivity::WordsWait)
+    );
+}
+
+/// pm-agent FR-222: words that were sent wait for nothing, however late they
+/// came, so the title does not ask for them.
+#[test]
+fn periodic_wake_after_sent_words_does_not_tell_of_unsent_ones() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    let _pm_pane = attach_live_pm_pane(&mut runtime, &pm_window_id);
+
+    let _ = runtime.terminal_input_events(&pm_window_id, "go on\r");
+    drain_pm_wake_delivery_tasks(&mut runtime);
+    assert!(!runtime.pane_has_unsent_user_input(&pm_window_id));
+    for now in ["2026-08-10T01:00:00Z", "2026-08-10T03:00:00Z"] {
+        let _ = runtime.pm_periodic_wake_events_at(&repo, now);
+    }
+    assert_ne!(
+        gwt::pm_activity::pm_wake_stalled(&repo),
+        Some(gwt::pm_activity::PmActivity::WordsWait)
+    );
 }
 
 /// Issue #3702 AC-1: Issues activity wake uses the same inject
@@ -2129,6 +2201,8 @@ fn daemon_status_runs_the_pm_wake_check_with_the_inbox_already_held() {
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     let inbox = vec![pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
     runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
+    // The overall PM is off here, and the check still sees what is held.
+    assert_eq!(runtime.inbox_for_pm_tick(&repo), Some(inbox.clone()));
     let context = runtime.test_context();
     let checked = |runtime: &AppRuntime| {
         runtime
@@ -2556,11 +2630,25 @@ fn a_question_whose_issue_closed_wakes_the_pm_once() {
     runtime
         .project_state_mut(&context)
         .expect("project state")
-        .gone_question_issues = [45].into();
+        .question_premises
+        .gone_issues = [45].into();
     let wake = runtime
         .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:01:00Z")
         .expect("the closed Issue is news");
     assert!(wake.prompt.contains("question_gone:45"), "{}", wake.prompt);
+    runtime
+        .project_state_mut(&context)
+        .expect("project state")
+        .question_premises
+        .old = ["asked-in-november:1".to_string()].into();
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:30:00Z")
+        .expect("a question that got old is news");
+    assert!(
+        wake.prompt.contains("question_old:asked-in-november"),
+        "{}",
+        wake.prompt
+    );
     assert!(
         runtime
             .pm_wake_decision_at(&repo, &inbox, "2026-08-10T02:00:00Z")
@@ -2659,7 +2747,61 @@ fn the_scheduled_read_finds_questions_whose_issue_closed() {
         runtime
             .project_state(&context)
             .expect("project state")
-            .gone_question_issues,
+            .question_premises
+            .gone_issues,
         [45].into()
+    );
+}
+
+/// agent-interruption-lifecycle FR-086: what the screen tells reaches the side
+/// that decides about a wake.
+#[cfg(unix)]
+#[test]
+fn more_backspaces_than_letters_hold_no_wake_back() {
+    let _env_lock = gwt_core::test_support::env_lock();
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = super::owner_browser_input_fixture(temp.path());
+    let line = |words: &str| {
+        let rule = "─".repeat(30);
+        format!("\x1b[2J\x1b[H{rule}\r\n❯ {words}\r\n{rule}\r\n  ? for shortcuts")
+    };
+    let draw = |words: &str| {
+        probe
+            .pane
+            .lock()
+            .unwrap()
+            .process_bytes(line(words).as_bytes());
+    };
+    let mut wrong = Vec::new();
+    for (keys, redraws) in [
+        (&["a", "\x7f", "\x7f"][..], true),
+        (&["a", "\x7f", "\x7f"], false),
+        (&["\x7f"], false),
+        (&["a\x7f\x7f"], true),
+    ] {
+        draw("");
+        for key in keys {
+            let _ = runtime.terminal_input_events(&id, key);
+            let _ = super::drain_browser_owner_input(&mut runtime);
+            if redraws {
+                draw(if key.ends_with('a') { "a" } else { "" });
+            }
+        }
+        let _ = super::drain_browser_owner_input(&mut runtime);
+        let told = (
+            probe.pty.has_unsent_user_input(),
+            runtime.pane_has_unsent_user_input(&id),
+        );
+        if told != (false, false) {
+            wrong.push((keys, redraws, told));
+        }
+        let _ = runtime.terminal_input_events(&id, "\x15");
+        let _ = super::drain_browser_owner_input(&mut runtime);
+        assert!(!runtime.pane_has_unsent_user_input(&id));
+    }
+    assert!(
+        wrong.is_empty(),
+        "still held (terminal, project): {wrong:#?}"
     );
 }

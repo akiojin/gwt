@@ -4,6 +4,7 @@
 
 use gwt::{
     pm_registry,
+    pm_review::{self, Place, ReviewRequest, Running},
     protocol::{PmCondition, PmRow},
     standing_instructions::{self, StandingRequest},
 };
@@ -23,6 +24,70 @@ fn with_start_block(mut row: PmRow, root: &Path) -> PmRow {
         row.block = Some(block.kind);
     }
     row
+}
+
+struct ReviewAnswer {
+    proxy: AppEventProxy,
+    client_id: ClientId,
+    request_id: u64,
+    places: Vec<Place>,
+    request: ReviewRequest,
+}
+
+impl ReviewAnswer {
+    fn place(&self) -> Option<&Place> {
+        let key = self.request.shown()?;
+        self.places.iter().find(|place| place.project_key == key)
+    }
+
+    fn send(&self, error: Option<String>) {
+        let answer = BackendEvent::PmReview {
+            request_id: self.request_id,
+            enabled: gwt::pm_audit::is_on(),
+            projects: pm_review::rows(&self.places),
+            shown: self.place().map(pm_review::show).map(Box::new),
+            error,
+        };
+        self.proxy
+            .send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                &self.client_id,
+                answer,
+            )]));
+    }
+
+    fn review(self) {
+        let error = match (&self.request, self.place()) {
+            (ReviewRequest::Status { .. }, _) => None,
+            (ReviewRequest::Switch { enabled, .. }, _) => pm_review::switch(*enabled).err(),
+            (_, None) => Some("This project is not open any more.".into()),
+            (
+                ReviewRequest::Needless {
+                    decision, needless, ..
+                },
+                Some(place),
+            ) => pm_review::mark(&place.root, decision, *needless).err(),
+            (ReviewRequest::Run { .. }, Some(place)) => match Running::start(&place.root) {
+                None => None,
+                Some(running) => {
+                    let root = place.root.clone();
+                    self.send(None);
+                    // The shared threads are for what is over soon.
+                    gwt_core::named_thread::spawn("gwt-pm-check", move || {
+                        let checked = pm_review::check_now(&root);
+                        drop(running);
+                        if let Ok(audit) = &checked {
+                            let told = crate::pm_audit_watch::told(&root, audit);
+                            self.proxy
+                                .send(UserEvent::Dispatch(told.into_iter().collect()));
+                        }
+                        self.send(checked.err());
+                    });
+                    return;
+                }
+            },
+        };
+        self.send(error);
+    }
 }
 
 impl AppRuntime {
@@ -62,6 +127,9 @@ impl AppRuntime {
             }
         } else if self.pm_start_in_flight(&state.context) {
             row.state = PmCondition::Starting;
+        } else if let Some(limit) = self.pm_start_waits(root) {
+            row.state = PmCondition::Limit;
+            row.returns_at = limit.returns_at;
         }
         Some((row, root.clone()))
     }
@@ -104,6 +172,47 @@ impl AppRuntime {
             tracing::warn!(%error, "the PMs could not be read for the settings");
         }
         Vec::new()
+    }
+
+    /// How the PMs did. A check a person starts takes minutes, so it answers
+    /// at once that it goes on, and again when it is over.
+    pub(super) fn pm_review_events(
+        &self,
+        client_id: ClientId,
+        request_id: u64,
+        request: ReviewRequest,
+    ) -> Vec<OutboundEvent> {
+        let places: Vec<Place> = self
+            .listed_tabs()
+            .filter(|tab| tab.kind == gwt::ProjectKind::Git)
+            .filter_map(|tab| {
+                Some(Place {
+                    project_key: self.project_key_for_tab(&tab.id)?.to_string(),
+                    name: tab.title.clone(),
+                    root: tab.project_root.clone(),
+                })
+            })
+            .collect();
+        let answer = ReviewAnswer {
+            proxy: self.proxy.clone(),
+            client_id: client_id.clone(),
+            request_id,
+            places,
+            request,
+        };
+        match self.blocking_tasks.try_spawn(move || answer.review()) {
+            Ok(()) => Vec::new(),
+            Err(_) => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::PmReview {
+                    request_id,
+                    enabled: gwt::pm_audit::is_on(),
+                    projects: Vec::new(),
+                    shown: None,
+                    error: Some("gwt is busy. Try again.".into()),
+                },
+            )],
+        }
     }
 
     pub(super) fn standing_instructions_events(

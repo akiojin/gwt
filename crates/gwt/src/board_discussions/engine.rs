@@ -25,6 +25,7 @@ use super::{
     wire::{self, TopicKey},
     Failure, Reason, PUBLIC,
 };
+use crate::direct_talk::agreement;
 
 /// Bounds of one round. With one probe a round they cap a busy project at
 /// about 20 queries and 5 writes a minute, whatever its history holds.
@@ -37,6 +38,8 @@ const MAX_ATTEMPTS: u32 = 3;
 /// GitHub's activity order can miss a reply, so topics that moved this
 /// recently are also revisited in turn, one per round.
 const WATCH_DAYS: i64 = 14;
+/// What GitHub shows in place of an account that is gone.
+const DELETED_ACCOUNT: &str = "ghost";
 
 pub trait Remote {
     fn probe(&self, after: Option<&str>) -> Result<BoardProbe, ApiError>;
@@ -159,6 +162,7 @@ impl<R: Remote> Engine<'_, R> {
             state.became_public =
                 repository.visibility == PUBLIC && (state.became_public || was_private);
             state.visibility = Some(repository.visibility);
+            state.repository_id = Some(repository.id.clone());
             if state.became_public {
                 return Err(Failure::of(Reason::BecamePublic));
             }
@@ -267,6 +271,7 @@ impl<R: Remote> Engine<'_, R> {
         // Cleared only by reaching the end below, so a failure keeps it set.
         topic.unread = true;
         let (key, number) = (topic.key, topic.number);
+        let repository = state.repository_id.clone().unwrap_or_default();
         let mut position = self.store.position(number);
         if position.older.is_none() {
             position.checking = topic.seen.clone();
@@ -353,7 +358,7 @@ impl<R: Remote> Engine<'_, R> {
         }
         // The position is saved last: a crash in between reads these again,
         // and both the Board and the ledger ignore what they already hold.
-        round.received += self.accept(key, id, arrivals, ledger, now)?;
+        round.received += self.accept(key, id, &repository, arrivals, ledger, now)?;
         self.store.save_position(number, &position)?;
         let topic = state.topics.get_mut(id).expect("a listed topic");
         topic.unread = !finished || topic.seen != position.checking;
@@ -366,6 +371,7 @@ impl<R: Remote> Engine<'_, R> {
         &self,
         key: TopicKey,
         topic: &str,
+        repository: &str,
         arrivals: Vec<Arrival>,
         ledger: &mut Ledger,
         now: UtcTimestamp,
@@ -373,9 +379,13 @@ impl<R: Remote> Engine<'_, R> {
         let mut entries: Vec<BoardEntry> = Vec::new();
         let mut shared: Vec<Shared> = Vec::new();
         for Arrival { comment, thread } in arrivals {
-            if ledger.entry_of(&comment.id).is_some() {
+            let known = ledger
+                .entry_of(&comment.id)
+                .and_then(|entry| ledger.get(entry));
+            if known.is_some_and(|known| known.account.is_none()) {
                 continue;
             }
+            let recorded = known.map(|known| known.entry.clone());
             let parent = (comment.id != thread)
                 .then(|| {
                     shared
@@ -389,12 +399,33 @@ impl<R: Remote> Engine<'_, R> {
             let Some(entry) = wire::decode(&comment, key, parent.as_deref(), now) else {
                 continue;
             };
+            let introduces = entry.person_question.as_ref();
+            if let Some(it) = introduces.and_then(|part| part.introduces.as_ref()) {
+                // Before the ledger has it, so that a round that ends early
+                // reads it again.
+                let author = &comment.author;
+                agreement::introduced(self.root, repository, author, it, &comment.id, now)
+                    .map_err(|error| Failure::new(Reason::LocalError, error))?;
+            }
+            if let Some(recorded) = recorded {
+                // A round that ended early may not have put it on the Board,
+                // which takes a post only once. Edited since, it can name
+                // another post, whose author nobody has on record.
+                if entry.id == recorded {
+                    entries.push(entry);
+                }
+                continue;
+            }
             shared.push(Shared {
                 entry: entry.id.clone(),
                 topic: topic.to_string(),
                 thread,
                 comment: comment.id,
-                account: Some(comment.author).filter(|account| !account.is_empty()),
+                // GitHub names nobody for a deleted account. Without a name
+                // the post would pass for one of this machine.
+                account: Some(comment.author)
+                    .filter(|account| !account.is_empty())
+                    .or_else(|| Some(DELETED_ACCOUNT.to_string())),
             });
             if ledger.get(&entry.id).is_none() {
                 entries.push(entry);
@@ -407,15 +438,20 @@ impl<R: Remote> Engine<'_, R> {
             .map(|item| item.entry.id)
             .collect();
         entries.retain(|entry| !waiting.contains(&entry.id));
-        let received = coordination::import_remote_entries(self.root, entries)
-            .map_err(|error| Failure::new(Reason::LocalError, error))?
-            .len();
         let settled: Vec<_> = shared
             .iter()
             .map(|item| item.entry.clone())
             .filter(|id| waiting.contains(id))
             .collect();
+        // One that waited here is ours, whatever account GitHub names.
+        for item in shared.iter_mut().filter(|it| waiting.contains(&it.entry)) {
+            item.account = None;
+        }
+        // Who wrote a post is known before anybody can read it.
         ledger.record(shared)?;
+        let received = coordination::import_remote_entries(self.root, entries)
+            .map_err(|error| Failure::new(Reason::LocalError, error))?
+            .len();
         for id in settled {
             self.outbox.remove(&id)?;
         }
@@ -474,9 +510,10 @@ impl<R: Remote> Engine<'_, R> {
         round: &mut Round,
     ) -> Result<(), Failure> {
         let mut items = self.outbox.load();
-        if crate::request_task_sharing::questions::is_stopped(self.root) {
-            items.retain(|item| item.entry.person_question.is_none());
-        }
+        let account = |id: &str| super::account_of(self.root, ledger, self.outbox, id);
+        items.retain(|item| {
+            !crate::request_task_sharing::questions::may_not_leave(self.root, &item.entry, &account)
+        });
         let mut waiting: Vec<String> = items
             .iter()
             .filter(|item| item.is_sendable())

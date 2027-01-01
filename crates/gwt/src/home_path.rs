@@ -73,6 +73,12 @@ pub fn names() -> Vec<PlaceName> {
     }
 }
 
+/// The next look reads the links again.
+#[cfg(test)]
+pub(crate) fn forget_names() {
+    *locked(&KNOWN) = None;
+}
+
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -243,7 +249,8 @@ mod tests {
     fn computer() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let place = dunce::canonicalize(temp.path()).unwrap();
-        let (home, disk) = (place.join("home"), place.join("disk/Workspace"));
+        // `mklink` takes a `/` for the start of a switch.
+        let (home, disk) = (place.join("home"), place.join("disk").join("Workspace"));
         std::fs::create_dir_all(home.join("notes")).unwrap();
         std::fs::create_dir_all(disk.join("gwt")).unwrap();
         link(&disk, &home.join("Workspace"));

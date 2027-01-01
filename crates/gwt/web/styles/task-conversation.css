@@ -43,19 +43,8 @@
 .task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="queued"], [data-state="unknown"]) { color: var(--color-state-idle); }
 .task-talk__status[data-state="done"] { color: var(--color-state-done); }
 .task-talk__status:is([data-state="error"], [data-state="interrupted"]) { color: var(--color-state-blocked); }
-.task-talk__tabs { display: flex; padding: var(--space-0-5); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
-.task-talk__tabs button {
-  min-height: 28px;
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: var(--radius-xs);
-  color: var(--color-text-muted);
-  background: none;
-  font: inherit;
-  cursor: pointer;
-  font-size: var(--type-xs);
-}
-.task-talk__tabs button[aria-pressed="true"] { color: var(--color-text-strong); background: var(--color-surface); box-shadow: var(--shadow-1); }
+/* Beside .settings-segment, whose sheet comes later. */
+.settings-segment.task-talk__tabs button { min-height: 28px; }
 .task-talk__agents button {
   display: flex;
   align-items: center;
@@ -63,7 +52,7 @@
   min-height: 26px;
   padding: 0 10px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   color: var(--color-text);
   background: var(--color-surface);
   font: inherit;
@@ -130,6 +119,7 @@
 .task-talk__list > * { flex: none; }
 .task-talk__list > .text-button { align-self: center; }
 .task-talk__facts { flex: none; box-sizing: border-box; width: var(--task-talk-side); padding: var(--space-4); border-inline-start: 1px solid var(--color-border); overflow-y: auto; }
+.task-talk__head [data-action="facts"][aria-expanded="true"] { color: var(--color-text-strong); background: var(--color-surface-elevated); }
 .task-talk__used { margin-top: var(--space-4); }
 .task-talk__used h2 { margin: 0 0 var(--space-1); color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
 .task-talk__used p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
@@ -258,6 +248,12 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__tries p { margin: 0; overflow-wrap: anywhere; }
 .task-talk__failure-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
 .task-talk__waits > div { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.task-talk__question > form { display: grid; gap: var(--space-4); justify-items: start; }
+.agent-question { display: grid; gap: var(--space-2); justify-self: stretch; min-width: 0; margin: 0; padding: 0; border: 0; }
+.agent-question legend { margin-bottom: var(--space-2); padding: 0; color: var(--color-text); overflow-wrap: anywhere; }
+.agent-question small { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
+.agent-question label { display: flex; gap: var(--space-2); align-items: baseline; cursor: pointer; }
+.agent-question label > span { min-width: 0; overflow-wrap: anywhere; }
 .task-talk__question .need-card__body { padding: 0; border-top: 0; }
 .task-talk__waits > .task-talk__reasons { display: grid; gap: var(--space-2); margin-top: 0; }
 .task-talk__reasons > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
@@ -273,7 +269,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   min-height: 32px;
   padding: 0 var(--space-2);
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-control);
   color: var(--color-text);
   background: none;
   font: inherit;
@@ -310,6 +306,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .split-pane__body:has(> .surface-terminal:focus-within) + .split-pane__keys { display: flex; }
   .task-talk__tools .text-button { min-width: 44px; min-height: 44px; }
   .task-talk__near button { min-height: 44px; }
+  .agent-question label { min-height: 44px; align-items: center; }
   /* A finger holds no key. */
   .task-talk__hint { display: none; }
   :is(.task-talk__decided, .task-talk__question, .task-talk__asks, .task-talk__waits, .task-talk__failure, .task-talk__answer, .task-files) :is(.text-button, .wizard-button) { min-height: 44px; }
@@ -317,6 +314,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-files__remove { width: 44px; height: 44px; }
 }
 
+.task-talk__elsewhere { display: grid; flex: 1; place-items: center; }
 .task-talk__terminal > p { flex: none; padding: var(--space-2) var(--space-4); }
 /* In a window the terminal lies over the whole body; here it is one row. */
 .task-talk__terminal .terminal-root { position: relative; inset: auto; flex: 1; min-height: 0; }
@@ -433,10 +431,14 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-talk__list { padding-inline: var(--space-3); }
   .task-talk__composer { margin-inline: var(--space-3); }
   .task-talk__tabs { flex: 1 1 100%; order: 9; }
-  .task-talk__tabs button { flex: 1; min-height: 36px; }
+  .settings-segment.task-talk__tabs button { flex: 1; min-height: 36px; }
   .task-talk__hint { display: none; }
-  .task-talk__body { flex-direction: column; }
-  .task-talk__facts { order: -1; width: auto; max-height: 40%; border-inline-start: 0; border-bottom: 1px solid var(--color-border); }
+  /* The details take the place of the conversation, which keeps its size and
+     where it was read. */
+  .task-talk__body { position: relative; }
+  .task-talk__body:has(> .task-talk__facts) > :not(.task-talk__facts) { visibility: hidden; }
+  .task-talk:has(.task-talk__facts) .task-talk__composer { display: none; }
+  .task-talk__facts { position: absolute; inset: 0; width: auto; border-inline-start: 0; }
   .task-talk__list > [data-item] > .task-talk__fold { margin-inline-start: 0; }
   .task-talk__line { min-height: 36px; }
   .task-checks__answers { grid-column: 2 / -1; }

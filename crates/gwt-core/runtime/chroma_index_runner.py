@@ -27,7 +27,7 @@ import uuid
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence
+from typing import Any, Callable, ContextManager, Dict, Iterable, Iterator, List, Optional, Sequence
 
 
 def emit(payload: dict) -> None:
@@ -1526,6 +1526,11 @@ CANONICAL_BLOB_BATCH_BYTES = 8 * 1024 * 1024
 FILE_INDEX_V2_VECTOR_BATCH = 16
 # Membership/document reads do not fetch vectors or run the model.
 INDEX_RECORD_READ_BATCH = 128
+# Listing IDs by offset passes over all earlier rows again for every page.
+INDEX_ID_PAGE = 1024
+# Only a change of an indexed Issue publishes, so each publication removes what
+# such changes left behind, a bulk change in several steps.
+ISSUE_PRUNE_LIMIT = 256
 _FILE_INDEX_V2_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -5230,6 +5235,95 @@ def _issue_record_pool(db_path: Path) -> Path:
     return generations_root(db_path) / "record-stores" / ISSUE_RECORD_PROTOCOL / "store"
 
 
+@contextlib.contextmanager
+def _issue_pool_kept_open(db_path: Path) -> Iterator[None]:
+    """Let every step of one build share a single load of the record pool.
+
+    Chroma loads its vector graph and replays the changes since the last saved
+    one whenever the first client of a store opens, and drops it with the last.
+    A build opens the pool to check, write, prune and check again.
+    """
+    client = None
+    pool = _issue_record_pool(db_path)
+    if (pool / "chroma.sqlite3").is_file() and not _unknown_issue_pointer_contract(db_path):
+        import chromadb  # type: ignore
+        try:
+            client = chromadb.PersistentClient(path=_chroma_store_path(pool))
+        except Exception:
+            # An unreadable pool is reported by the step that needs it. A failed
+            # constructor leaves the path cached; a later repair needs it gone.
+            with contextlib.suppress(Exception):
+                from chromadb.api.shared_system_client import SharedSystemClient
+                SharedSystemClient._release_system(_chroma_store_path(pool))
+    try:
+        yield
+    finally:
+        if client is not None:
+            _close_chroma_client(client)
+
+
+# While one search holds an Issue generation: its database path, members and
+# verified records.
+_HELD_ISSUE_GENERATION: Optional[Dict[str, Any]] = None
+
+
+@contextlib.contextmanager
+def _issue_generation_held(db_path: Path) -> Iterator[None]:
+    """Serve one search from a single load and a single check of the records.
+
+    Publishing and pruning need the exclusive scope lock. Under the shared one
+    the active members stay, and nothing rewrites a stored record to other
+    content (a build can only restore lost or damaged ones), so a search over both
+    record kinds may reuse what its first step verified.
+    Loading a model takes long; do that before.
+    """
+    global _HELD_ISSUE_GENERATION
+    with acquire_lock(db_path, exclusive=False), _issue_pool_kept_open(db_path):
+        _HELD_ISSUE_GENERATION = {"db_path": db_path}
+        try:
+            yield
+        finally:
+            _HELD_ISSUE_GENERATION = None
+
+
+def _issue_generation_can_be_held(db_path: Path) -> bool:
+    """Whether a pool generation is published and served. Creates nothing."""
+    pointer = _read_active_pointer(db_path) if db_path.is_dir() else None
+    # A running build records its own failure in advance; searches go on.
+    repair = _read_issue_repair(db_path)
+    stopped = repair.get("failures", 0) and repair.get("last_error") != "BUILD_INCOMPLETE"
+    return (pointer is not None and pointer["schema_version"] == 2
+            and not (db_path / "cancel-requested").exists()
+            and not stopped
+            and (_issue_record_pool(db_path) / "chroma.sqlite3").is_file())
+
+
+def _forget_held_issue_records() -> None:
+    """Make the next step of this search verify the records again."""
+    if _HELD_ISSUE_GENERATION is not None:
+        _HELD_ISSUE_GENERATION.pop("members", None)
+
+
+def _scope_read_lock(db_path: Path) -> ContextManager[None]:
+    """The shared scope lock, which a held generation already has."""
+    held = _HELD_ISSUE_GENERATION
+    if held is not None and held["db_path"] == db_path:
+        return contextlib.nullcontext()
+    return acquire_lock(db_path, exclusive=False)
+
+
+def _verified_active_issue_members(
+    db_path: Path, collection, members: Dict[str, str],
+) -> Dict[str, Dict[str, Any]]:
+    """`_verified_issue_members` of the active generation, once per held one."""
+    held = _HELD_ISSUE_GENERATION
+    if held is None or held["db_path"] != db_path:
+        return _verified_issue_members(collection, members)
+    if held.get("members") != members:
+        held.update(records=_verified_issue_members(collection, members), members=members)
+    return held["records"]
+
+
 def _read_issue_membership(generation: Path) -> Dict[str, str]:
     payload = json.loads((generation / ISSUE_MEMBERSHIP_FILENAME).read_text(encoding="utf-8"))
     members = payload.get("members") if isinstance(payload, dict) else None
@@ -5492,7 +5586,16 @@ def _prune_issue_record_pool(db_path: Path) -> int:
             return 0
         client, collection = _open_chroma_collection(pool, V2_ISSUES_COLLECTION)
         try:
-            return _prune_unreferenced_record_block(collection, marks)
+            unused: List[str] = []
+            for offset in range(0, collection.count(), INDEX_ID_PAGE):
+                ids = collection.get(limit=INDEX_ID_PAGE, offset=offset, include=[])["ids"]
+                unused += [record_id for record_id in ids if record_id not in marks]
+                if len(unused) >= ISSUE_PRUNE_LIMIT:
+                    break
+            unused = unused[:ISSUE_PRUNE_LIMIT]
+            if unused:
+                collection.delete(ids=unused)
+            return len(unused)
         finally:
             _close_chroma_client(client)
     except Exception:
@@ -5518,7 +5621,9 @@ def _active_store_document_count(db_path: Path, scope: str) -> Optional[int]:
 
 
 def _replace_staging_generation(staging: Path, generation_dir: Path) -> None:
-    """Wait briefly for native SQLite workers to release a closed store.
+    """Replace a path, waiting briefly on Windows until nobody has it open.
+
+    Also used for a file that readers open without a lock.
 
     Chroma closes its Rust bindings before SQLx's SQLite worker threads have
     necessarily released their files. Windows cannot rename that directory
@@ -6634,9 +6739,15 @@ def _read_issue_meta(db_path: Path) -> Optional[Dict[str, Any]]:
 
 def _write_issue_meta(db_path: Path, payload: Dict[str, Any]) -> None:
     db_path.mkdir(parents=True, exist_ok=True)
-    (db_path / META_FILENAME).write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    temporary = db_path / f".{META_FILENAME}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Status probes read the meta without a lock, which Windows refuses to
+        # replace for that moment.
+        _replace_staging_generation(temporary, db_path / META_FILENAME)
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
 
 
 def _now_utc() -> datetime.datetime:
@@ -6954,10 +7065,11 @@ def _read_cached_spec_documents(
 
 
 # ---------------------------------------------------------------------
-# SPEC files: `specs/**/*.md` is the canonical text of a specification. The
-# SPEC Issue it was written from keeps the older text, and only that text has
-# vectors. A search shows the file in place of its Issue and reads the files
-# themselves for exact words, so nothing is embedded again.
+# SPEC files: `specs/<area>/<id>.json` (`<id>.md` in a project that began
+# before) is the canonical text of a specification. The SPEC Issue it was
+# written from keeps the older text, and only that text has vectors. A search
+# shows the file in place of its Issue and reads the files themselves for exact
+# words, so nothing is embedded again.
 # ---------------------------------------------------------------------
 
 _SPEC_FILE_CACHE: Dict[str, tuple] = {}
@@ -6987,6 +7099,57 @@ def _parse_spec_front_matter(content: str) -> Optional[tuple[Dict[str, Any], str
     return fields, body.lstrip("-").lstrip("\n")
 
 
+def _parse_spec_json(content: str) -> Optional[tuple[Dict[str, Any], str]]:
+    """The header of a JSON spec, and its text as the Markdown of the older
+    form. crates/gwt-spec-links/src/spec_file.rs and scripts/spec-file.mjs do
+    the same; scripts/fixtures/spec-file/ holds what the three agree on."""
+
+    def joined(text: Any) -> str:
+        return text if isinstance(text, str) else "".join(text)
+
+    def write(out: List[str], entries: List[Dict[str, Any]]) -> None:
+        after_item = False
+        for entry in entries:
+            def label(key: str) -> str:
+                return f"（{entry[key]}）" if key in entry else ""
+
+            if "id" in entry:
+                start, key = f"- **{entry['id']}{label('title')}**{label('source')}: ", "text"
+            elif "version" in entry:
+                revision = f" r{entry['revision']}" if "revision" in entry else ""
+                start, key = f"- v{entry['version']}{revision}", "text"
+            elif "group" in entry:
+                start, key = "### ", "group"
+            elif "item" in entry:
+                start, key = "- ", "item"
+            else:
+                start, key = "", "text"
+            text = joined(entry[key])
+            if "status" in entry:
+                successors = [name for name in entry.get("replaced_by", []) if name.split(" ")[-1] not in text]
+                if successors or not re.search("廃止|欠番|取り下げ|撤回", entry.get("title", "") + text):
+                    name = "欠番" if entry["status"] == "unused" else "廃止済み"
+                    text += f"（{name}{'：後継は ' + '、'.join(successors) if successors else ''}）"
+            item = start.startswith("- ")
+            if not (item and after_item):
+                out.append("")
+            first, *rest = text.split("\n")
+            out.append(start + first)
+            out.extend(f"  {line}" if item and line else line for line in rest)
+            after_item = item
+
+    try:
+        spec = json.loads(content)
+        lines: List[str] = []
+        write(lines, spec["intro"])
+        for section in spec["sections"]:
+            lines += ["", f"## {section['heading']}"]
+            write(lines, section["entries"])
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+    return {key: value for key, value in spec.items() if key not in ("intro", "sections")}, "\n".join(lines) + "\n"
+
+
 def _spec_file_chunks(body: str, limit: int = 1800) -> List[Dict[str, str]]:
     """Section chunks; a list without blank lines is split between its lines."""
     chunks: List[Dict[str, str]] = []
@@ -7012,7 +7175,7 @@ def _load_spec_files(project_root: Optional[str]) -> List[Dict[str, Any]]:
     if root is None or not root.is_dir():
         return []
     paths, signature = [], []
-    for path in sorted(root.rglob("*.md")):
+    for path in sorted([*root.rglob("*.md"), *root.glob("*/*.json")]):
         try:
             stat = path.lstat()
         except OSError:
@@ -7026,7 +7189,8 @@ def _load_spec_files(project_root: Optional[str]) -> List[Dict[str, Any]]:
     specs: List[Dict[str, Any]] = []
     for path in paths:
         try:
-            parsed = _parse_spec_front_matter(path.read_text(encoding="utf-8"))
+            read = _parse_spec_json if path.suffix == ".json" else _parse_spec_front_matter
+            parsed = read(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
             continue
         # READMEs and migration tables live beside the specs without an id.
@@ -8139,9 +8303,23 @@ def _load_board_documents(
                     entry["entry_id"] = entry.get("id")
                 docs.append(entry)
         docs.sort(key=lambda entry: entry.get("created_at", ""))
-        return docs, manifest_entries
+        return _without_question_threads(docs), manifest_entries
 
     return [], []
+
+
+def _without_question_threads(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Leave out what stands in a question to another person.
+
+    Whether an agent may read it depends on what the person agreed to, which can
+    change at any time; `pm.team_question` knows and an index does not.
+    """
+    held = {entry.get("id") for entry in entries if entry.get("person_question")}
+    more = held
+    while more:
+        more = {entry.get("id") for entry in entries if entry.get("parent_id") in more} - held
+        held |= more
+    return [entry for entry in entries if entry.get("id") not in held]
 
 
 def _board_entry_document(entry: Dict[str, Any]) -> str:
@@ -9096,17 +9274,19 @@ def _close_chroma_client(client) -> None:
 def _scope_document_count(
     db_path: Path, scope: str,
     verified_issue_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    proven_issue_ids: frozenset = frozenset(),
 ) -> tuple[bool, int]:
     try:
         # Acquiring the scope lock creates its directory; a status probe must not.
         if not db_path.is_dir():
             return False, 0
-        with acquire_lock(db_path, exclusive=False):
+        with _scope_read_lock(db_path):
             store = resolve_active_store(db_path)
             if (scope not in ("issues", "specs") or _active_issue_members(db_path) is None):
                 if not (store / "chroma.sqlite3").exists():
                     return False, 0
-            return True, _layered_document_count(db_path, scope, verified_issue_records)
+            return True, _layered_document_count(
+                db_path, scope, verified_issue_records, proven_issue_ids)
     except Exception:
         return False, 0
 
@@ -9114,16 +9294,26 @@ def _scope_document_count(
 def _layered_document_count(
     db_path: Path, scope: str,
     verified_issue_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    proven_issue_ids: frozenset = frozenset(),
 ) -> int:
-    """Documents visible through the active layers. Caller holds a lock."""
+    """Documents visible through the active layers. Caller holds a lock.
+
+    `proven_issue_ids` are record addresses whose payload the running build has
+    already verified. Nothing rewrites a record under its address, so they only
+    have to be there still; every other member is read and verified.
+    """
     members = _active_issue_members(db_path) if scope in ("issues", "specs") else None
     if members is not None:
         client, collection = _open_chroma_collection(_issue_record_pool(db_path), V2_ISSUES_COLLECTION)
         try:
-            verified = _verified_issue_members(collection, members)
+            unproven = {logical_id: record_id for logical_id, record_id in members.items()
+                        if record_id not in proven_issue_ids}
+            verified = (_verified_issue_members(collection, unproven) if proven_issue_ids
+                        else _verified_active_issue_members(db_path, collection, members))
             if verified_issue_records is not None:
                 verified_issue_records.update(verified)
-            if len(verified) != len(members):
+            if len(verified) != len(unproven) or not _file_members_exist(
+                    collection, sorted(proven_issue_ids.intersection(members.values()))):
                 raise ValueError("missing Issue generation member")
             return len(members)
         finally:
@@ -9221,7 +9411,7 @@ def _query_active_layers(
     if members is not None:
         client, collection = _open_chroma_collection(_issue_record_pool(db_path), V2_ISSUES_COLLECTION)
         try:
-            verified = _verified_issue_members(collection, members)
+            verified = _verified_active_issue_members(db_path, collection, members)
             if len(verified) != len(members):
                 raise ValueError("missing Issue generation member")
             kind = "spec" if scope == "specs" else "issue"
@@ -9450,6 +9640,7 @@ def _issue_status_v2(
     source: Optional[Dict[str, Any]] = None,
     check_repair: bool = True,
     verified_issue_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    proven_issue_ids: frozenset = frozenset(),
 ) -> Dict[str, Any]:
     db_path = resolve_db_path(repo_hash, None, "issues", db_root=db_root)
     meta = _read_issue_meta(db_path) or {}
@@ -9457,7 +9648,8 @@ def _issue_status_v2(
     exists = (resolve_active_store(db_path) / "chroma.sqlite3").exists() or (
         db_path / META_FILENAME
     ).is_file()
-    count_ok, document_count = _scope_document_count(db_path, "issues", verified_issue_records)
+    count_ok, document_count = _scope_document_count(
+        db_path, "issues", verified_issue_records, proven_issue_ids)
 
     reason = "ready"
     healthy = True
@@ -9577,8 +9769,10 @@ def action_index_issues_v2(
     with acquire_lock(db_path / "build"):
         if _read_issue_repair(db_path).get("last_error") == "BUILD_INCOMPLETE":
             (db_path / "repair.json").unlink(missing_ok=True)
-        return _index_issues_v2_locked(repo_hash, project_root, db_root, respect_ttl,
-                                       ttl_minutes, qos, mode, repair, allow_empty)
+        # An explicit repair may have to move the pool's files away.
+        with contextlib.nullcontext() if repair else _issue_pool_kept_open(db_path):
+            return _index_issues_v2_locked(repo_hash, project_root, db_root, respect_ttl,
+                                           ttl_minutes, qos, mode, repair, allow_empty)
 
 
 def _index_issues_v2_locked(
@@ -9632,7 +9826,7 @@ def _index_issues_v2_locked(
                 "repair": previous_failure, "mode": previous_failure.get("mode", mode)}
     # The build lock excludes other writers for this request. Reuse only the
     # actual hash-verified payloads read by pre-health; status remains fresh
-    # outside this request, and publication gets its own full verification.
+    # outside this request, and publication checks that every member is there.
     preverified: Dict[str, Dict[str, Any]] = {}
     health = _issue_status_v2(repo_hash, db_root=db_root, source=source,
                               verified_issue_records=preverified)
@@ -9652,6 +9846,30 @@ def _index_issues_v2_locked(
                         "ttl_remaining_seconds": int(ttl_minutes * 60 - age)}
     if not records and not allow_empty and not source["all_closed"]:
         return _issue_build_failure(db_path, fingerprint, mode, "EMPTY_CORPUS", 0, 0)
+    new_entries = [{"path": record["id"],
+                    "content_hash": _record_source_fingerprint([record])} for record in records]
+    # Record identity includes the complete persisted input (logical ID,
+    # document and metadata). The versioned pool fixes the embedding contract.
+    members = {entry["path"]: entry["content_hash"] for entry in new_entries}
+
+    def issue_meta() -> Dict[str, Any]:
+        return {
+            "schema_version": INDEX_SCHEMA_VERSION,
+            "record_layout": ISSUE_RECORD_LAYOUT,
+            "mode": mode,
+            "last_full_refresh": _now_utc().isoformat(),
+            "ttl_minutes": ttl_minutes,
+            "document_count": len(records),
+            "source_cache_fingerprint": source["fingerprint"],
+            "issue_cache_fingerprint": issue_cache_fingerprint,
+            **({"source_cache_revision": source_revision} if source_revision is not None else {}),
+            **({"source_content_fingerprint": source_content_fingerprint}
+               if source_content_fingerprint is not None else {}),
+            "source_document_count": source["document_count"],
+            **({"source_all_closed": True} if source["all_closed"] else {}),
+            "source_cache_refresh_at": source.get("cache_refresh_at"),
+        }
+
     old_entries = read_manifest(db_path, scope="issues")
     # Reuse only a self-consistent previous generation; source drift is expected.
     manifest_valid = (
@@ -9662,12 +9880,26 @@ def _index_issues_v2_locked(
     )
     if repair or not manifest_valid or not (health.get("healthy") or health.get("source_drift")):
         mode = "full"
-    new_entries = [{"path": record["id"],
-                    "content_hash": _record_source_fingerprint([record])} for record in records]
-    new_hashes = {entry["path"]: entry["content_hash"] for entry in new_entries}
-    # Record identity includes the complete persisted input (logical ID,
-    # document and metadata). The versioned pool fixes the embedding contract.
-    members = new_hashes
+    # Most cache changes touch nothing that is indexed: a comment, a closed
+    # Issue, a body beyond the indexed text, a SPEC section other than spec.md.
+    # Pre-health just verified every active record, so only acknowledge the new
+    # source.
+    # A manifest that disagrees was left by an interrupted publication.
+    if (not repair and health.get("healthy") and old_entries == new_entries
+            and _active_issue_members(db_path) == members):
+        try:
+            with acquire_lock(db_path, exclusive=True):
+                _write_issue_meta(db_path, issue_meta())
+            (db_path / "repair.json").unlink(missing_ok=True)
+        except OSError as error:
+            # Nothing was built, so no repair stop: the next request tries again.
+            return {"ok": False, "scope": "issues", "error_code": "PUBLISH_FAILED",
+                    "error": f"failed to acknowledge the Issue source: {error}",
+                    "mode": mode, "retryable": True}
+        emit_progress({"phase": "complete", "scope": "issues", "mode": mode,
+                       "indexed": len(records), "total": len(records)})
+        return {"ok": True, "scope": "issues", "unchanged": True, "indexed": len(records),
+                "newly_embedded": 0, "vectors_copied": 0, "mode": mode}
     staging_fingerprint = f"{ISSUE_RECORD_PROTOCOL}:{fingerprint}"
 
     # Persist before staging. The held build lock distinguishes a live build
@@ -9831,26 +10063,7 @@ def _index_issues_v2_locked(
             # Meta (TTL / source fingerprint) is only advanced once the new
             # generation is actually active (FR-390), inside the same
             # publication lock as the pointer swap.
-            _write_issue_meta(
-                db_path,
-                {
-                    "schema_version": INDEX_SCHEMA_VERSION,
-                    "record_layout": ISSUE_RECORD_LAYOUT,
-                    "mode": mode,
-                    "last_full_refresh": _now_utc().isoformat(),
-                    "ttl_minutes": ttl_minutes,
-                    "document_count": len(records),
-                    "source_cache_fingerprint": source["fingerprint"],
-                    "issue_cache_fingerprint": issue_cache_fingerprint,
-                    **({"source_cache_revision": source_revision} if source_revision is not None else {}),
-                    **({"source_content_fingerprint": source_content_fingerprint}
-                       if source_content_fingerprint is not None else {}),
-                    "source_document_count": source["document_count"],
-                    **({"source_all_closed": True} if source["all_closed"] else {}),
-                    "source_cache_refresh_at": source.get("cache_refresh_at"),
-                },
-            )
-
+            _write_issue_meta(db_path, issue_meta())
             write_manifest(db_path, scope="issues", entries=new_entries)
         except Exception as error:
             # The shared publisher suppresses callback errors after swapping
@@ -9879,7 +10092,8 @@ def _index_issues_v2_locked(
 
         # Verify the published generation against the exact source we embedded.
         # A concurrent cache refresh must not turn this check into source drift.
-        published_health = _issue_status_v2(repo_hash, db_root=db_root, source=source, check_repair=False)
+        published_health = _issue_status_v2(repo_hash, db_root=db_root, source=source, check_repair=False,
+                                            proven_issue_ids=frozenset(staged_ids))
         if published_health.get("reason") == "cancelled":
             return {"ok": False, "scope": "issues", "error_code": "CANCELLED"}
         if not published_health.get("healthy") and not (
@@ -11280,7 +11494,7 @@ def _search_scope_collection(
 ) -> Dict[str, Any]:
     """Query one verified scope store (no health gating, no auto-build)."""
     db_path = resolve_db_path(repo_hash, worktree_hash, scope, db_root=db_root)
-    with acquire_lock(db_path, exclusive=False):
+    with _scope_read_lock(db_path):
         fetch_n = _search_fetch_count(scope, n_results, match_mode)
         items, _ = _query_active_layers(
             db_path, scope, query, fetch_n, query_embedding=query_embedding,
@@ -11318,6 +11532,7 @@ def _search_failed_payload(
 
 
 def _action_search_multi_v2_pinned(
+    held: contextlib.ExitStack,
     repo_hash: str,
     worktree_hash: Optional[str],
     project_root: Optional[str],
@@ -11448,6 +11663,38 @@ def _action_search_multi_v2_pinned(
     scope_results: Dict[str, Any] = {}
     stale_scopes: List[str] = []
     query_embedding: Optional[List[float]] = None
+
+    def encode_query() -> List[float]:
+        if pinned_file_view is not None:
+            return timed(
+                "query_encode",
+                lambda: _encode_file_index_v2_query(pinned_file_view, query),
+            )
+        return timed(
+            "query_encode",
+            lambda: E5EmbeddingFunction().embed_query([query])[0],
+        )
+
+    def encoding_failed(error: Exception) -> Dict[str, Any]:
+        return finish(_search_failed_payload(
+            [candidate for candidate in scopes if candidate in valid_scopes],
+            "query embedding",
+            error,
+        ))
+
+    encoding_error: Optional[Exception] = None
+    issues_path = resolve_db_path(repo_hash, None, "issues", db_root=db_root)
+    if (any(scope in {"issues", "specs"} for scope in scopes)
+            and _issue_generation_can_be_held(issues_path)):
+        try:
+            query_embedding = encode_query()
+        except Exception as error:
+            # Scopes that no query can reach still report their own state.
+            encoding_error = error
+        else:
+            # Not held, every step works as it would alone and reports its own scope.
+            with contextlib.suppress(Exception):
+                timed("index_read", lambda: held.enter_context(_issue_generation_held(issues_path)))
     for scope in scopes:
         scope_worktree = worktree_hash if scope in WORKTREE_SCOPED else None
         is_v2_file_scope = (
@@ -11474,26 +11721,12 @@ def _action_search_multi_v2_pinned(
             }
             continue
         if query_embedding is None:
+            if encoding_error is not None:
+                return encoding_failed(encoding_error)
             try:
-                if pinned_file_view is not None:
-                    query_embedding = timed(
-                        "query_encode",
-                        lambda: _encode_file_index_v2_query(pinned_file_view, query),
-                    )
-                else:
-                    query_embedding = timed(
-                        "query_encode",
-                        lambda: E5EmbeddingFunction().embed_query([query])[0],
-                    )
+                query_embedding = encode_query()
             except Exception as error:
-                affected_scopes = [
-                    candidate for candidate in scopes if candidate in valid_scopes
-                ]
-                return finish(_search_failed_payload(
-                    affected_scopes,
-                    "query embedding",
-                    error,
-                ))
+                return encoding_failed(error)
         try:
             if is_v2_file_scope:
                 if pinned_file_view is not None:
@@ -11544,6 +11777,7 @@ def _action_search_multi_v2_pinned(
             # unsupported embedding scalar type) do not prove the verified
             # store is corrupt. Re-check the same canonical health source used
             # by status; only an actually missing/corrupt store enters repair.
+            _forget_held_issue_records()
             try:
                 current_state, current_health = timed(
                     "index_read",
@@ -11600,34 +11834,21 @@ def action_search_multi_v2(
     file_index_protocol: str = "legacy",
 ) -> Dict[str, Any]:
     has_v2_file_scope = any(scope in {"files", "files-docs"} for scope in scopes)
-    if file_index_protocol == "v2" and has_v2_file_scope and worktree_hash:
-        with _file_index_v2_reader_pin_if_present(
+    with contextlib.ExitStack() as held:
+        if file_index_protocol == "v2" and has_v2_file_scope and worktree_hash:
+            held.enter_context(_file_index_v2_reader_pin_if_present(repo_hash, worktree_hash, db_root))
+        return _action_search_multi_v2_pinned(
+            held,
             repo_hash,
             worktree_hash,
+            project_root,
+            query,
+            n_results,
+            scopes,
             db_root,
-        ):
-            return _action_search_multi_v2_pinned(
-                repo_hash,
-                worktree_hash,
-                project_root,
-                query,
-                n_results,
-                scopes,
-                db_root,
-                match_mode,
-                file_index_protocol,
-            )
-    return _action_search_multi_v2_pinned(
-        repo_hash,
-        worktree_hash,
-        project_root,
-        query,
-        n_results,
-        scopes,
-        db_root,
-        match_mode,
-        file_index_protocol,
-    )
+            match_mode,
+            file_index_protocol,
+        )
 
 
 # ---------------------------------------------------------------------

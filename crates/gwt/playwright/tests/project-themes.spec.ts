@@ -17,7 +17,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { chooseInNavigation } from "./_helpers/navigation";
 
-type BackendOptions = { refuseDelete?: string; ended?: unknown[]; requests?: unknown[]; requestDetail?: unknown };
+type BackendOptions = { refuseDelete?: string; ended?: unknown[]; requests?: unknown[]; requestDetail?: unknown; specs?: unknown[] };
 type Sent = { kind?: string; preset?: string; number?: number; request_id?: number };
 
 const issue = (number: number, title: string, state: string, extra: Record<string, unknown> = {}) => ({
@@ -49,7 +49,7 @@ function captureErrors(page: Page): string[] {
 }
 
 async function installThemesBackend(page: Page, themes: unknown[], options: BackendOptions = {}) {
-  await page.addInitScript(({ themes, endedThemes, refuseDelete, appOrigin, theme, requests, requestDetail }) => {
+  await page.addInitScript(({ themes, endedThemes, refuseDelete, appOrigin, theme, requests, requestDetail, specs }) => {
     // Init scripts can also run in the opaque document before app navigation.
     if (location.origin === appOrigin) localStorage.setItem("gwt:ui:theme", theme);
     (window as any).__gwtPlaywrightTestBridge = true;
@@ -120,6 +120,21 @@ async function installThemesBackend(page: Page, themes: unknown[], options: Back
             { number: 7900, title: "Task of its own", state: "open", labels: [], is_spec: false },
           ], selected_number: null, refresh_enabled: true,
         });
+        if (message.kind === "select_knowledge_bridge_entry" && specs) this.emit({
+          kind: "knowledge_detail", id: message.id, knowledge_kind: message.knowledge_kind, request_id: message.request_id,
+          detail: { number: message.number, title: "Shared status bar", state: "open", labels: [], related_works: [],
+            sections: [{ title: "Acceptance criteria", body: "- [ ] AC-1: The bar says how many agents work." }] },
+        });
+        if (message.kind === "load_specs" && specs && message.issue) this.emit({ kind: "task_specs", request_id: message.request_id, specs: [{ id: "status-bar", title: "The status bar", status: "current",
+          rules: Array.from({ length: 6 }, (_, index) => ({ id: `FR-00${index + 1}`, nodes: [{ type: "paragraph", children: [{ type: "text", text: `Rule ${index + 1} of the bar. ${"It says what runs. ".repeat(30)}` }] }] })) }] });
+        else if (message.kind === "load_specs" && specs) {
+          const source = { branch: "develop", commit: "0123456789abcdef0123456789abcdef01234567", committed_at: "2026-12-24T10:00:00Z" };
+          const item = (id: string, number: number) => ({ id, nodes: [{ type: "paragraph", children: [{ type: "text", text: `The text of ${id}.` }] }],
+            progress: { state: "open", issues: [{ number, title: `Task ${number}`, open: true }], evidence: null } });
+          this.emit(message.spec ? { kind: "spec_detail", request_id: message.request_id, view: {
+            source, spec: (specs as any[])[0], url: null, sections: [{ kind: "requirements", heading: "Requirements", entries: [item("FR-001", 7015), item("FR-002", 7016)] }],
+          } } : { kind: "specs", request_id: message.request_id, view: { source, specs, unreadable: [] } });
+        }
         if (message.kind === "load_pm_reports" && requests) this.emit({
           kind: "pm_reports", id: message.id, session_id: "pm-session", request_id: message.request_id, version: { epoch: "e", revision: 1 },
           snapshot: message.version === null, current: { request_tasks: { state: "ready", revision: 1, total: requests.length, pending_intake: 1, tasks: requests } },
@@ -169,7 +184,7 @@ async function installThemesBackend(page: Page, themes: unknown[], options: Back
     Object.defineProperty(window, "WebSocket", { configurable: true, value: FixtureWebSocket });
   }, {
     themes, endedThemes: options.ended ?? [], refuseDelete: options.refuseDelete ?? null, appOrigin: new URL(APP_URL).origin,
-    requests: options.requests ?? null, requestDetail: options.requestDetail ?? null,
+    requests: options.requests ?? null, requestDetail: options.requestDetail ?? null, specs: options.specs ?? null,
     theme: test.info().project.name.includes("light") ? "light" : "dark",
   });
 }
@@ -195,25 +210,30 @@ test.describe("Themes", () => {
     const errors = captureErrors(page);
     const { tasks, screen } = await open(page, THEMES);
 
-    await expect(tasks.locator(".task-section h2")).toHaveText(["Full screen refresh", "Daemon shutdown fix", "No theme"]);
+    await expect(tasks.locator(".task-section h2")).toHaveText(["Full screen refresh", "Daemon shutdown fix", "Tasks without a theme"]);
     await expect(section(page, 7007).locator(".knowledge-row-title")).toHaveText(["End-to-end regression check", "Shared status bar"]);
-    await expect(section(page, 7007).locator(".task-tally")).toHaveText("1 / 4");
+    await expect(section(page, 7007).locator(".task-tally")).toHaveText("1 of 4 tasks finished");
+    await expect(section(page, 7007).locator(".task-section__name")).toContainText("ThemeFull screen refreshRebuild every screen around the conversation");
+    await expect(section(page, "none").locator(".theme-kind")).toHaveCount(0);
     await expect(section(page, 7541)).toContainText("Almost done");
     await expect(section(page, "none").locator(".knowledge-row-title")).toHaveText(["Task of its own"]);
     // AC-2: the number the backend counted.
     await expect(tasks.locator('[data-count="done-today"]')).toHaveText("5");
-    // The bar is drawn: a quarter of its track for one of four issues.
-    const bar = section(page, 7007).locator(".task-tally__bar");
-    const [track, fill] = await Promise.all([bar.boundingBox(), bar.locator("i").boundingBox()]);
-    expect(Math.round((fill!.width / track!.width) * 100)).toBe(25);
+    // The ring is drawn: a quarter of the way round for one of four issues.
+    const ring = section(page, 7007).locator(".task-tally .progress-ring__fill");
+    await expect.poll(() => ring.evaluate(node => {
+      const { strokeDasharray, strokeDashoffset } = getComputedStyle(node);
+      return Math.round((1 - parseFloat(strokeDashoffset) / parseFloat(strokeDasharray)) * 100);
+    })).toBe(25);
     await page.screenshot({ path: info.outputPath("themes-list.png"), fullPage: true });
 
-    await section(page, 7007).getByRole("button", { name: "View theme" }).click();
+    await section(page, 7007).getByRole("button", { name: "Open theme" }).click();
     await expect(page.locator('.project-screens [data-surface="issues"]')).toHaveAttribute("aria-current", "page");
     await expect(screen).toHaveAttribute("data-themes-view", "theme");
-    await expect(screen.getByRole("heading", { level: 1, name: "Full screen refresh (#7007)" })).toBeFocused();
-    await expect(screen).toContainText("This theme is a GitHub Issue: #7007");
-    await expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute("href", "https://github.com/example/repo/issues/7007");
+    await expect(screen.getByRole("heading", { level: 1, name: "Full screen refresh", exact: true })).toBeFocused();
+    await expect(screen.locator("header .theme-kind")).toHaveText("Theme");
+    await expect(screen.locator("[data-theme-progress]")).toContainText("1 of 4 tasks finished · 3 left");
+    await expect(screen.getByRole("link", { name: "On GitHub: Issue #7007" })).toHaveAttribute("href", "https://github.com/example/repo/issues/7007");
     await expect(screen).toContainText("Rebuild every screen around the conversation");
     const issues = screen.locator("[data-theme-issues] [data-theme-issue]");
     await expect(issues).toHaveCount(4);
@@ -295,6 +315,49 @@ test.describe("Themes", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
+  // issue-window-sole-work-surface AC-086, specs-screen AC-007.
+  test("a task names its theme and its spec, and the spec is read inside Tasks", async ({ page }, info) => {
+    const errors = captureErrors(page);
+    const { tasks, screen } = await open(page, THEMES, { specs: [{ id: "status-bar", area: "gui", title: "The status bar", version: 2, revision: 1, status: "current",
+      issues: [7015], depends_on: [], purpose: "Says what runs.", requirements: 2, acceptance: 0 }] });
+    const detail = page.locator(".knowledge-detail-pane"), specs = page.locator(".project-specs"), list = specs.locator("[data-specs-list]");
+    const marked = page.locator('.project-screens [data-surface][aria-current="page"]');
+    await tasks.locator('.knowledge-row[data-issue-number="7015"] .knowledge-row-select').click();
+    await expect(detail.locator(".task-theme")).toHaveText("ThemeFull screen refresh›");
+    await expect(detail.locator(".task-spec")).toContainText("Spec: The status bar");
+    const rules = detail.locator(".task-spec__rules > li:visible");
+    await expect(rules).toHaveCount(4);
+    expect(await rules.first().evaluate(node => node.getBoundingClientRect().height), "a long rule is cut after three lines").toBeLessThan(90);
+    await detail.locator(".task-spec summary").click();
+    await expect(rules).toHaveCount(6);
+    await expect(detail.getByRole("button", { name: "Close task", exact: true })).toBeVisible();
+    await expect(detail.getByRole("button", { name: /\bIssue\b/ })).toHaveCount(0);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.screenshot({ path: info.outputPath(`task-details-${width}.png`) });
+      await detail.locator('[data-open-spec="status-bar"]').click();
+      await expect(specs.getByRole("heading", { level: 2, name: "The status bar" })).toBeVisible();
+      await expect(list).toBeHidden();
+      await expect(marked).toHaveAttribute("data-surface", "issues");
+      await expect(specs.locator('[data-spec-item="FR-001"]')).toContainText("This task");
+      await expect(specs.locator('[data-spec-item="FR-002"]')).toContainText("#7016");
+      expect(await specs.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: info.outputPath(`task-spec-${width}.png`) });
+      await specs.getByRole("button", { name: "Shared status bar" }).click();
+      await expect(detail.locator(".task-spec")).toBeVisible();
+      await expect(specs).toBeHidden();
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await chooseInNavigation(page, '.project-screens [data-surface="specs"]');
+    await expect(marked).toHaveAttribute("data-surface", "specs");
+    await expect(list).toBeVisible();
+    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await tasks.locator('.knowledge-row[data-issue-number="7015"] .knowledge-row-select').click();
+    await detail.locator(".task-theme").click();
+    await expect(screen.getByRole("heading", { level: 1, name: "Full screen refresh", exact: true })).toBeFocused();
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
   test("a project without themes shows its tasks without theme headings (AC-3)", async ({ page }, info) => {
     const errors = captureErrors(page);
     const { tasks } = await open(page, []);
@@ -356,15 +419,15 @@ test.describe("Themes", () => {
     await expect(screen.locator("[data-theme-origin]")).toHaveCount(0);
     await screen.locator("[data-themes-back]").click();
 
-    await expect(section(page, 7800)).toContainText("No tasks are left here.");
+    await expect(section(page, 7800)).toContainText("No tasks yet");
+    await expect(section(page, 7800)).toContainText("The PM is planning this theme. Its tasks appear here.");
     await tasks.locator('[data-open-theme="7800"]').click();
     const origin = screen.locator("[data-theme-origin]");
-    await expect(origin.getByRole("heading", { name: "Source of this theme" })).toBeVisible();
-    await expect(origin).toContainText("Recorded automatically from the conversation on Home");
+    await expect(origin).toContainText("The PM made this theme from your conversation on");
     await expect(screen.locator("[data-theme-no-issues]")).toContainText("No tasks sit under this theme yet.");
     await page.screenshot({ path: info.outputPath("theme-recorded.png"), fullPage: true });
 
-    await origin.getByRole("button", { name: "Show in conversation" }).click();
+    await origin.getByRole("button", { name: "Show it" }).click();
     await expect(page.locator('.project-screens__tab[aria-current="page"]')).toHaveText("PM");
     await expect(page.locator(".gwt-home__msg.is-highlighted")).toContainText(recorded.summary);
     await expect(page.locator(".gwt-home__msg.is-highlighted")).toBeFocused();
@@ -377,7 +440,7 @@ test.describe("Themes", () => {
     const { tasks, screen } = await open(page, THEMES);
     await tasks.locator('[data-open-theme="7007"]').click();
     await expect(screen.locator("[data-theme-conditions]")).toContainText("Every task under it is finished.");
-    await screen.getByRole("button", { name: "Edit description and conditions" }).click();
+    await screen.getByRole("button", { name: "Edit", exact: true }).click();
     await expect(screen.getByLabel("What this theme is for")).toBeFocused();
     await screen.getByLabel(/^Done when/).fill("Every screen is rebuilt\nThe old screens are gone");
     await page.screenshot({ path: info.outputPath("theme-edit.png"), fullPage: true });
@@ -447,7 +510,7 @@ test.describe("Themes", () => {
     await expect(dialog.getByRole("alert")).toContainText("GitHub did not close Issue #7007.");
     await expect(dialog.getByRole("button", { name: "Delete theme" })).toBeEnabled();
     await dialog.getByRole("button", { name: "Cancel" }).click();
-    await expect(screen.getByRole("heading", { level: 1, name: "Full screen refresh (#7007)" })).toBeVisible();
+    await expect(screen.getByRole("heading", { level: 1, name: "Full screen refresh", exact: true })).toBeVisible();
     expect(errors, "zero console/page errors").toEqual([]);
   });
 });

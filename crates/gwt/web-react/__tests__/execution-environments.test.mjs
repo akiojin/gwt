@@ -6,7 +6,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
 import { ExecutionEnvironments } from "../src/surfaces/ExecutionEnvironments.jsx";
-import { accountColumn, accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows, toolRows } from "../../web/execution-environments.js";
+import { accountColumn, accountPools, accountRows, addChoices, connectionRows, environmentRows, providerRows, toolRows, toolVersion } from "../../web/execution-environments.js";
 import { createUiStateStore } from "../../web/ui-state-store.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,8 +45,6 @@ const PROVIDERS = [
   descriptor("hermes", "Hermes Agent", "HA", "hermes"),
   descriptor("copilot", "GitHub Copilot", "GH", "gh"),
   descriptor("muse_code", "Muse Code", "MC", "muse"),
-  descriptor("qwen_code", "Qwen Code", "QC", "qwen"),
-  descriptor("zcode", "ZCode", "ZC", "zcode"),
 ];
 const agents = [
   { id: "claude", name: "Claude Code", installed: true, installed_version: "2.1.3", update_available: false },
@@ -80,17 +78,11 @@ const definitionsOf = (...environments) => ({
     { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" },
     { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", blocked_reason: "This tool is not installed. Install it first." },
   ],
-  via_options: [
-    { account_id: "claude", via_tool: "hermes", via_tool_name: "Hermes Agent", blocked_reason: "Anthropic allows a Claude plan only in its own apps." },
-    { account_id: "claude", via_tool: "openclaw", via_tool_name: "OpenClaw", blocked_reason: "Anthropic allows a Claude plan only in its own apps." },
-    { account_id: "claude", via_tool: "opencode", via_tool_name: "OpenCode", blocked_reason: "OpenCode is not installed. Install it in Tool management." },
-    { account_id: "codex", via_tool: "openclaw", via_tool_name: "OpenClaw" },
-  ],
 });
 const DEFAULT_DEFINITIONS = definitionsOf(definition("claude"), definition("codex"));
 
 async function mount(reported, {
-  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {}, consumption = null,
+  view = { name: "environments", key: null }, loaded = true, definitions = DEFAULT_DEFINITIONS, extra = {}, consumption = null, onMountLoginTerminal,
 } = {}) {
   const snapshot = { providers: PROVIDERS, ...reported };
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
@@ -107,7 +99,7 @@ async function mount(reported, {
     error: null, saving: false, saved: false, ...extra,
   });
   const model = createUiStateStore({ ...state(), view }, { scheduleFrame: callback => { callback(); return () => {}; } });
-  const calls = { tools: [], collection: [], rendered: [], added: [], updated: [], deleted: [], pool: [], server: [] };
+  const calls = { tools: [], collection: [], rendered: [], updated: [], deleted: [], pool: [], server: [] };
   const navigate = (name, key = null) => model.update(current => ({ ...current, view: { name, key } }));
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(ExecutionEnvironments, {
@@ -116,13 +108,15 @@ async function mount(reported, {
       calls.rendered.push(`${provider}:${poolAccountId}`);
       return { account: { provider }, consumption, descriptor: { display_name: `usage card for ${provider}:${poolAccountId}` } };
     },
-    onNavigate: navigate,
+    onNavigate: navigate, onMountLoginTerminal,
     onTool: (kind, id) => calls.tools.push([kind, id]),
     onCopy: text => calls.tools.push(["copy", text]),
-    onAutoUpdate: enabled => calls.tools.push(["auto", enabled]),
+    onVersions: id => calls.tools.push(["versions", id]),
+    onUseOfficial: id => calls.tools.push(["official", id]),
+    onKeep: (id, version) => calls.tools.push(["keep", id, version]),
+    onAutoUpdate: (enabled, id) => calls.tools.push(["auto", enabled, ...(id ? [id] : [])]),
     onSetUsageCollection: (provider, enabled) => calls.collection.push([provider, enabled]),
     onCheckAgain: () => { calls.checked = (calls.checked || 0) + 1; },
-    onAdd: input => calls.added.push(input),
     onUpdate: (id, change) => calls.updated.push([id, change]),
     onDelete: id => calls.deleted.push(id),
     onAddPoolAccount: tool => calls.pool.push(["add", tool]),
@@ -138,7 +132,7 @@ async function mount(reported, {
     onRename: (id, name) => calls.pool.push(["rename", id, name]),
     onUseForPm: (id, used) => calls.pool.push(["pm", id, used]),
     onDeletePoolAccount: id => calls.pool.push(["delete", id]),
-    onResumeNextPoolAccount: id => calls.pool.push(["resume", id]),
+    onResumeNextPoolAccount: (id, account) => calls.pool.push(["resume", id, account]),
   })));
   const click = async element => { await act(async () => { element.click(); }); };
   const change = async (select, value) => {
@@ -215,8 +209,35 @@ test("accounts are signed in to, moved and switched off from the list", async ()
   await click(press("codex", "up"));
   assert.match(document.querySelector('.repo-screen__sr[role="status"]').textContent, /^Codex 1 is number 2 now\.$/);
   assert.deepEqual([...document.querySelectorAll("[data-moved]")].map(row => row.dataset.account), ["codex"], "the row that moved stands out");
+  assert.match(document.querySelector("[data-same-chance]").textContent, /all are equally likely, also one that is billed for each use/);
   await click(rowOf(document, "claude").querySelector('[role="switch"]'));
   assert.deepEqual(calls.pool, [["sign-in", "claude-2"], ["move", "codex", 1], ["on", "claude", false]]);
+});
+
+// tools-and-accounts FR-048 and AC-054.
+test("a tool that keeps one account says what a new sign-in replaces", async () => {
+  const google = signIn => {
+    const definitions = definitionsOf(definition("codex"), definition("agy", { name: "Antigravity CLI 1", account_name: "Antigravity CLI 1", via_tool: "agy", via_tool_name: "Antigravity CLI" }));
+    definitions.accounts.push({ id: "agy", tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", name: "Antigravity CLI 1", sign_in: signIn, email: "dev@example.test" });
+    const here = signIn === "signed_in";
+    definitions.pool_providers = [{ tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", ...(here && { one_account_here: true, blocked_reason: "Antigravity CLI keeps one account at a time." }) }];
+    definitions.active_sessions = [{ id: "s", title: "Fix the shelf", execution_account: { account_id: "agy" }, account_switches: [] }];
+    return mount({ accounts: [codex()] }, { definitions, view: detail("agy") });
+  };
+  const here = await google("signed_in");
+  await here.click(here.button("Sign in with another account"));
+  const dialog = here.document.querySelector('[role="dialog"]');
+  assert.match(dialog.textContent, /keeps one account at a time\. gwt signs out dev@example\.test first.*They stopFix the shelf/);
+  assert.deepEqual(here.calls.pool, [], "nothing is signed out before the answer");
+  await here.click(here.button("Cancel"));
+  assert.equal(here.document.querySelector('[role="dialog"]'), null);
+  await here.click(here.button("Sign in with another account"));
+  await here.click(here.button("Sign out and sign in"));
+  assert.deepEqual(here.calls.pool, [["sign-in", "agy"]]);
+
+  const signedOut = await google("signed_out");
+  await signedOut.click(signedOut.button("Sign in"));
+  assert.deepEqual(signedOut.calls.pool, [["sign-in", "agy"]]);
 });
 
 test("a second press at the same spot goes on with the account that just moved", async () => {
@@ -308,10 +329,9 @@ test("Claude usage collection is switched from the detail", async () => {
   assert.deepEqual(calls.collection, [["claude_code", true]]);
 });
 
-test("an environment that shares a plan says so, and one the Project Manager leaves out can be added", async () => {
+test("the Project Manager's last tool stays, and one it leaves out can be added", async () => {
   const definitions = definitionsOf(definition("claude"), hermes());
   const own = await mount({ accounts: [claude()] }, { definitions, view: detail("claude") });
-  assert.match(own.document.body.textContent, /Hermes Agent uses the same plan/);
   const only = own.document.querySelector('[aria-label="Tool and connection"] input[type=checkbox]');
   assert.deepEqual([only.checked, only.disabled], [true, true], "the last one stays");
   const via = await mount({ accounts: [claude()] }, { definitions, view: detail("claude:hermes") });
@@ -339,14 +359,33 @@ test("adding starts with whose account it is, and a plan needs only its sign-in"
   assert.deepEqual(calls.pool, [["add", "claude"]]);
 });
 
-// tools-and-accounts FR-023: choosing the key is the person's choice, and what
-// it costs is said there in one line.
-test("an API key is chosen by the person, who sees that it is billed", async () => {
+// The sign-in opens together with the list it returns to. The person types into
+// its terminal, so the heading of the list must not take the keyboard from it.
+test("the terminal of a sign-in keeps the keyboard when the view behind it changes", async () => {
+  const { document, model, click, button, focused } = await mount({ accounts: [claude()] }, {
+    onMountLoginTerminal: element => {
+      const input = element.ownerDocument.createElement("textarea");
+      input.className = "typed-into";
+      element.append(input);
+      input.focus();
+    },
+  });
+  await click(button("Add account"));
+  await act(async () => model.update(state => ({
+    ...state, view: { name: "environments", key: null }, login: { id: "l1", accountId: "claude", finished: false },
+  })));
+  assert.equal(focused.at(-1)?.className, "typed-into");
+  assert.ok(focused.includes(document.querySelector("h1")), "the list has the keyboard once the sign-in closes");
+});
+
+// tools-and-accounts FR-023: choosing the key is the person's choice, and that
+// gwt uses it by itself is said there in one line.
+test("an API key is chosen by the person, who sees that gwt uses it by itself", async () => {
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions: withKeys(), view: { name: "add", key: null } });
   await click(makerOf(document, "claude"));
-  assert.doesNotMatch(document.body.textContent, /bills you/);
+  assert.doesNotMatch(document.body.textContent, /uses this account by itself/);
   await click(button("API key"));
-  assert.match(document.body.textContent, /Anthropic bills you for what gwt uses with it\./);
+  assert.match(document.body.textContent, /gwt uses this account by itself, also when your other accounts reach their limits\./);
   const key = document.querySelector('[name="key"]');
   assert.equal(key.getAttribute("type"), "password");
   key.value = " fixture-key ";
@@ -367,9 +406,9 @@ test("a local model is looked at first, then added with one of its models", asyn
   const look = found => act(async () => model.update(state => ({ ...state, look: { address: "http://192.168.0.20:1234", checking: false, found: null, error: null, ...found } })));
   await look({ error: "The server did not answer." });
   assert.equal(document.querySelector('[role="alert"]').textContent, "The server did not answer.");
-  await look({ found: { models: ["one", "two"], sends_in_clear: true, tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "qwen", name: "Qwen Code", installed: false }] } });
+  await look({ found: { models: ["one", "two"], sends_in_clear: true, tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "codex", name: "Codex", installed: false }] } });
   assert.match(document.body.textContent, /not encrypted/);
-  assert.match(document.body.textContent, /Tools that can use it: Claude Code, Qwen Code \(not installed\)\./);
+  assert.match(document.body.textContent, /Tools that can use it: Claude Code, Codex \(not installed\)\./);
   await change(document.querySelector('[name="model"]'), "two");
   await submit(document);
   assert.deepEqual(calls.server.at(-1), ["add", { address: "http://192.168.0.20:1234", model: "two", key: "fixture-key" }]);
@@ -386,8 +425,6 @@ test("the key of another company needs no address, and a model of it is chosen",
   await click(makerOf(document, "company:zai"));
   assert.equal(document.querySelector("h1").textContent, "Add a Z.ai GLM account");
   assert.match(document.body.textContent, /Used by Claude Code, Codex\./);
-  assert.match(document.body.textContent, /Z\.ai bills you for what gwt uses with it, or takes it from the plan/);
-  assert.match(document.body.textContent, /gwt does not start work with it by itself/);
   assert.equal(document.querySelector('[name="address"]'), null);
   assert.deepEqual([button("Check the key").disabled, button("Add").disabled], [true, true]);
   document.querySelector('[name="key"]').value = "fixture-key";
@@ -398,11 +435,17 @@ test("the key of another company needs no address, and a model of it is chosen",
   await look({ found: { tools: ZAI.tools } });
   assert.match(document.body.textContent, /Z\.ai did not list its models, so gwt cannot tell whether it accepts this key/);
   assert.doesNotMatch(document.body.textContent, /accepts this key$/m);
-  await look({ found: { models: ["glm-5.4", "glm-5.3-flash"], tools: ZAI.tools } });
+  assert.match(document.body.textContent, /gwt cannot tell how strong these models are/);
+  assert.doesNotMatch(document.body.textContent, /uses this account by itself/);
+  await look({ found: { models: ["glm-5.3", "glm-5.4"], tools: ZAI.tools, starts_with: ["glm-5.3"] } });
   assert.match(document.body.textContent, /Z\.ai accepts this key/);
-  await change(document.querySelector('[name="model"]'), "glm-5.3-flash");
+  // tools-and-accounts FR-043: that is said, and nothing is asked.
+  assert.match(document.body.textContent, /gwt uses this account by itself, also when your other accounts reach their limits\./);
+  assert.equal(document.querySelector('input[type="radio"]'), null);
+  assert.match(document.body.textContent, /Work that gwt starts by itself uses glm-5\.3, on tasks it is strong enough for\. The Project Manager does not use this account\. When a task moves here .* in a new conversation .* goes to Z\.ai\./);
+  await change(document.querySelector('[name="model"]'), "glm-5.4");
   await submit(document);
-  assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.3-flash", key: "fixture-key" }]);
+  assert.deepEqual(calls.server.at(-1), ["add", { company: "zai", model: "glm-5.4", key: "fixture-key" }]);
 });
 
 test("a key of another company is replaced, not taken away", async () => {
@@ -410,6 +453,8 @@ test("a key of another company is replaced, not taken away", async () => {
   const { document, click, button } = await mount({ accounts: [] }, { definitions: { ...DEFAULT_DEFINITIONS, model_servers: [server] }, view: detail("model-server-2") });
   assert.equal(document.querySelector("h1").textContent, "API key ••••9c1d");
   assert.match(document.body.textContent, /API key of Z\.ai/);
+  assert.match(document.body.textContent, /cannot tell how strong these models are/);
+  assert.ok(document.querySelector('[aria-label="Usage and limits"]'));
   assert.doesNotMatch(document.body.textContent, /Address/);
   assert.ok(button("Replace"));
   assert.equal([...document.querySelectorAll("button")].some(item => item.textContent === "Remove"), false);
@@ -430,19 +475,6 @@ test("a local model's key, model and name change on its own page", async () => {
   await click(button("Delete"));
   assert.deepEqual(calls.server, ["choose_model", "refresh", "set_key", "delete"].map(kind =>
     ["change", { kind, id: "model-server-1", ...(kind === "choose_model" && { model: "two" }) }]));
-});
-
-test("another tool takes the plan of an account from its details", async () => {
-  const own = await mount({ accounts: [claude()] }, { view: detail("claude") });
-  const section = own.document.querySelector('[aria-label="Other tools on this plan"]');
-  assert.match(section.textContent, /Hermes Agent.*only in its own apps/);
-  assert.equal(section.querySelector("button"), null);
-  const { click, button, calls } = await mount({ accounts: [codex()] }, { view: detail("codex") });
-  await click(button("Use this plan in OpenClaw"));
-  assert.deepEqual(calls.added, [{ account_id: "codex", via_tool: "openclaw", name: "ChatGPT (OpenClaw)" }]);
-  const shared = await mount({ accounts: [claude()] }, { definitions: definitionsOf(definition("claude"), hermes()), view: detail("claude") });
-  assert.deepEqual([...shared.document.querySelectorAll('[aria-label="Other tools on this plan"] button')].map(item => item.getAttribute("aria-label")),
-    ["Details for Hermes Agent"], "the account's own tool is not among the others");
 });
 
 // launch-profile-candidate-pool FR-4153
@@ -597,7 +629,7 @@ test("deleting an account says that its key or sign-in leaves this computer", as
     await click([...document.querySelectorAll("button")].filter(item => item.textContent === "Delete").at(-1));
     return document.querySelector("[data-what-goes]").textContent;
   };
-  assert.equal(await goes({}), "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it.");
+  assert.equal(await goes({}), "gwt stops using this sign-in, in every tool that uses the same plan, and deletes it from this computer once no task uses it. To end it at Anthropic too, remove the Claude Code sign-in on claude.ai under Settings > Account.");
   assert.equal(await goes({ key_end: "4f2a" }), "gwt deletes this key from this computer once no task uses it. It stays valid at Anthropic until you delete it there.");
 });
 
@@ -620,14 +652,15 @@ test("a refused request is shown where it was made", async () => {
   assert.equal(document.querySelector('[role="alert"]').textContent, "This tool and account no longer exist here.");
 });
 
-test("a task can go on with the next account", async () => {
+test("a task can go on with each other account", async () => {
   const definitions = { ...withSecond(definition("claude")), active_sessions: [
-    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, next_account_id: "claude-2", account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
+    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, other_account_ids: ["claude-2", "claude-3"], account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
   ] };
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions });
   assert.match(document.querySelector("[data-account-session]").textContent, /Using Claude work@example\.test.*Claude Code 2 → Claude work@example\.test \(rate limit\)/s);
   await click(button("Go on with Claude Code 2"));
-  assert.deepEqual(calls.pool, [["resume", "w1"]]);
+  await click(button("Go on with claude-3"));
+  assert.deepEqual(calls.pool, [["resume", "w1", "claude-2"], ["resume", "w1", "claude-3"]]);
 });
 
 // SPEC #7347 AC-1 / AC-2: every provider with a label and its usage, or n/a
@@ -675,6 +708,98 @@ test("the tools are rows with a name and buttons, and a press opens the rest", a
   const auto = document.querySelector(".settings-toggle input");
   await act(async () => auto[Object.keys(auto).find(key => key.startsWith("__reactProps"))].onChange({ target: { checked: true } }));
   assert.deepEqual(calls.tools, [["plan", "opencode"], ["addAccount", "codex"], ["open", "codex"], ["account", "claude"], ["auto", true]]);
+});
+
+const press = (input, target = {}) => act(async () => input[Object.keys(input).find(key => key.startsWith("__reactProps"))].onChange({ target }));
+
+test("FR-039: a tool's details choose its own automatic update, and the list says which tools have one", async () => {
+  const own = { agents: [{ ...agents[0], auto_update_refusal: "Claude Code updates itself." }, { ...agents[1], auto_update: false }] };
+  const { document, calls } = await mountTools({}, { name: "tool", key: "codex" }, own);
+  const ways = [...document.querySelectorAll('[role="radiogroup"] label')];
+  assert.deepEqual(ways.map(way => [way.querySelector("b").textContent, way.querySelector("input").checked]), [
+    ["Same as all tools", false], ["Update when gwt starts", false], ["Do not update by itself", true],
+  ]);
+  assert.equal(document.querySelector(".settings-toggle"), null, "the choice for all tools is on the list");
+  for (const way of ways) await press(way.querySelector("input"));
+  assert.deepEqual(calls.tools, [["auto", null, "codex"], ["auto", true, "codex"], ["auto", false, "codex"]]);
+
+  const fixed = await mountTools({}, { name: "tool", key: "claude" }, own);
+  assert.match(fixed.document.body.textContent, /Claude Code updates itself\./);
+  assert.equal(fixed.document.querySelector('[role="radiogroup"]'), null);
+
+  const list = await mountTools({}, undefined, own);
+  assert.deepEqual([...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent), ["Always offCodex", "Not updated by gwtClaude Code"]);
+});
+
+test("FR-040: a person goes back to a version, stays on it, and lets it go", async () => {
+  const at = (keep, id = "codex") => mountTools({}, { name: "tool", key: id }, { agents: [
+    { ...agents[0], keep_refusal: "No way back." }, { ...agents[1], ...keep.agent }], versionsByAgent: keep.versions || {} });
+  const start = await at({});
+  await start.click(start.button("Choose a version"));
+  assert.deepEqual(start.calls.tools, [["versions", "codex"]]);
+
+  const listed = await at({ versions: { codex: { versions: [{ version: "0.160.0", published: "2026-10-01T00:00:00Z" }] } } });
+  const use = () => listed.button("Use this version");
+  assert.equal(use().disabled, true, "nothing is chosen yet");
+  await press(listed.document.querySelector(".gwt-tools__versions select"), { value: "0.160.0" });
+  await listed.click(use());
+  assert.deepEqual(listed.calls.tools, [["keep", "codex", "0.160.0"]]);
+
+  const kept = await at({ agent: { kept_version: toolVersion(agents[1].installed_version) } });
+  assert.match(kept.document.body.textContent, /is not updated while gwt keeps/);
+  assert.equal(kept.document.querySelector('[role="radiogroup"]'), null);
+  await kept.click(kept.button("Stop keeping it"));
+  assert.deepEqual(kept.calls.tools, [["keep", "codex", null]]);
+
+  const gone = await at({ agent: { kept_version: "0.1.0" } });
+  assert.match(gone.document.body.textContent, /gwt's copy of 0\.1\.0 is gone/);
+  const refused = await at({}, "claude");
+  assert.match(refused.document.body.textContent, /No way back\./);
+});
+
+test("FR-041: what goes is named before the switch to the official copy, and nothing is shown when that is the only one", async () => {
+  const npm = { path: "/usr/local/bin/codex", version: "codex-cli 0.164.0", by: "npm", official: false, removal: "npm uninstall -g --prefix /usr/local @openai/codex" };
+  const official = { path: "/Users/me/.local/bin/codex", version: "codex-cli 0.165.0", official: true };
+  const install = { command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", source: "chatgpt.com" };
+  const at = (copies, extra = {}) => mountTools({}, { name: "tool", key: "codex" }, { agents: [agents[0], { ...agents[1], copies, install, ...extra }] });
+  const box = page => page.document.querySelector(".gwt-tools__copies");
+
+  const one = await at([npm]);
+  assert.match(box(one).textContent, /did not come from its maker's own installer\. gwt goes on updating it/);
+  assert.match(box(one).textContent, /installer from chatgpt\.com.*then removes this one\./);
+  assert.match(box(one).textContent, /sign-ins, settings and conversations stay/);
+  assert.ok(box(one).textContent.includes(install.command) && box(one).textContent.includes(npm.removal));
+  await one.click(one.button("Switch to the official one"));
+  assert.deepEqual(one.calls.tools, [["official", "codex"]]);
+
+  const two = await at([npm, official], { update_available: true });
+  assert.match(box(two).textContent, /2 copies of Codex\. gwt uses the first, and updates none/);
+  assert.match(box(two).textContent, /then removes this:\/usr\/local\/bin\/codexCommands/);
+  assert.equal(two.button("Update"), undefined);
+
+  const theirs = await at([{ ...npm, by_hand: true }]);
+  assert.match(box(theirs).textContent, /removes nothing.*An administrator has to remove this one.*npm uninstall/);
+  const unknown = await at([{ path: "/opt/codex", official: false }]);
+  assert.match(box(unknown).textContent, /remove it yourself afterwards: \/opt\/codex/);
+  assert.doesNotMatch(box(unknown).textContent, /goes on updating/);
+
+  assert.equal(box(await at([])), null);
+  const list = await mountTools({}, undefined, { agents: [{ ...agents[0], copies: [npm] }, { ...agents[1], copies: [npm, official] }] });
+  const facts = [...list.document.querySelectorAll(".gwt-tools__updates > div")].map(row => row.textContent);
+  assert.ok(facts.includes("Installed more than onceCodex") && facts.includes("Not its maker's installerClaude Code"), facts.join());
+});
+
+test("an update that failed while gwt started keeps its reason on the page", async () => {
+  const failed = { ...agents[1], available_version: "0.180.0", update_failure: "gwt could not update it by itself. npm stopped with status 7." };
+  const at = async more => (await mountTools({}, { name: "tool", key: "codex" }, { autoUpdate: true, agents: [{ ...failed, ...more }] })).document;
+  const document = await at({});
+  assert.equal(document.querySelector('[aria-label="Version"] [role="alert"]').textContent, failed.update_failure);
+  assert.ok([...document.querySelectorAll('[aria-label="Version"] button')].some(button => button.textContent === "Update" && !button.disabled));
+  // There the person decides first, or has turned automatic updates off.
+  const copy = path => ({ path, official: false, version: "0.164.0", by: "npm" });
+  for (const more of [{ kept_version: "0.164.0" }, { copies: [copy("/a/codex"), copy("/b/codex")] }, { auto_update: false }]) {
+    assert.doesNotMatch((await at(more)).body.textContent, /could not update it by itself/);
+  }
 });
 
 test("a tool's details never call an unknown version up to date", async () => {

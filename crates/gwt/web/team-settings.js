@@ -93,6 +93,10 @@ export const createTeamSettings = ({ send, replies, inProject = () => true, open
     actions: ask => ({
       shareProgress: enabled => ask("share_progress", { enabled }),
       stopQuestions: stopped => ask("stop_questions", { stopped }),
+      stopPerson: (account, stopped) => ask("stop_person", { account, stopped }),
+      talkDirectly: (account, enabled) => ask("talk_directly", { account, enabled }),
+      agreeToComputer: (account, computer) => ask("agree_to_computer", { account, computer }),
+      takeBackComputer: computer => ask("take_back_computer", { computer }),
       stopAllQuestions: stopped => ask("stop_all_questions", { stopped }),
       handOver: (issue, to, branch) => ask("change", { issue, change: { kind: "hand_over", to, ...(branch ? { branch } : {}) } }),
       withdraw: issue => ask("change", { issue, change: { kind: "withdraw" } }),
@@ -112,6 +116,7 @@ export const createOwnComputers = ({ send, replies }) => createSection({
   actions: ask => ({
     sync: () => ask("sync"),
     connect: address => ask("connect", { address }),
+    connectMine: () => ask("connect_mine"),
     turnOff: () => ask("turn_off"),
   }),
 });

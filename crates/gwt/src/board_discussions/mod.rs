@@ -31,9 +31,10 @@ use gwt_core::{
 use gwt_github::{client::http::HttpIssueClient, ApiError};
 use serde::{Deserialize, Serialize};
 
+use crate::direct_talk::store::{self as direct_talk, Whose};
 use engine::{Engine, Remote, Round};
 use outbox::{Outbox, OutboxState};
-use state::{Store, SyncState};
+use state::{Ledger, Store, SyncState};
 
 /// How often a project is looked at (FR-021): once a minute while posts move,
 /// every five minutes once nothing moved for a while. A look in which nothing
@@ -311,10 +312,27 @@ pub(crate) fn post_committed(root: &Path, entry: &BoardEntry) {
     }
 }
 
+/// Put a post into the outbox, for one that is of no use before GitHub has it.
+pub(crate) fn queue(root: &Path, entry: &BoardEntry) -> std::io::Result<()> {
+    let target = target(root)
+        .and_then(Result::ok)
+        .ok_or_else(|| std::io::Error::other("the Board is not shared on GitHub now"))?;
+    outbox_for(root, &target)
+        .file_post(entry)?
+        .then_some(())
+        .ok_or_else(|| std::io::Error::other("the post would not go to GitHub"))
+}
+
 /// Current sharing state for a screen, from local files only. `None` while the
 /// switch is off.
 pub fn sharing(root: &Path) -> Option<BoardSharing> {
     Some(sharing_of(root, &target(root)?))
+}
+
+/// GitHub's id of the repository whose Discussions hold this Board. `None`
+/// until GitHub was asked, and while the switch is off.
+pub(crate) fn repository_id(root: &Path) -> Option<String> {
+    store_for(root, &target(root)?.ok()?).state().repository_id
 }
 
 /// The ones of `entries` that GitHub does not hold yet (FR-013). Nothing while
@@ -396,14 +414,54 @@ fn sharing_of(root: &Path, target: &Result<Target, Reason>) -> BoardSharing {
     sharing
 }
 
-/// The GitHub account behind each post that came from another machine. A post
-/// of this machine has none.
-pub(crate) fn accounts(root: &Path) -> impl Fn(&str) -> Option<String> {
-    let ledger = match target(root) {
-        Some(Ok(target)) => Some(store_for(root, &target).ledger()),
-        _ => None,
-    };
-    move |entry_id| ledger.as_ref()?.get(entry_id)?.account.clone()
+/// What [`accounts`] says of a post nobody can be named for. A space keeps it
+/// apart from every account.
+const UNKNOWN_ACCOUNT: &str = "an unknown account";
+
+/// The GitHub account behind a post. `None` only for a post that is known to
+/// be of this machine. Read from what is on this machine, so it still holds
+/// after the switch was turned off.
+pub(crate) fn accounts(root: &Path) -> impl Fn(&str) -> Option<String> + '_ {
+    let here = destination(root, String::new())
+        .ok()
+        .map(|target| (store_for(root, &target).ledger(), outbox_for(root, &target)));
+    // Before the other records: nobody on GitHub can claim a post that came
+    // over a direct connection.
+    let direct = std::cell::OnceCell::new();
+    move |entry_id| {
+        let direct = direct.get_or_init(|| direct_talk::whose(root).ok());
+        match direct.as_ref().and_then(|whose| whose(entry_id)) {
+            Some(Whose::Theirs { account }) => return Some(account),
+            Some(Whose::Mine { .. }) => return None,
+            None => {}
+        }
+        match &here {
+            Some((ledger, outbox)) => account_of(root, ledger, outbox, entry_id),
+            None => account_of_unshared(root, entry_id),
+        }
+    }
+}
+
+fn account_of(root: &Path, ledger: &Ledger, outbox: &Outbox, entry_id: &str) -> Option<String> {
+    match ledger.get(entry_id) {
+        Some(shared) => shared.account.clone(),
+        None if outbox.holds(entry_id) => None,
+        None => account_of_unshared(root, entry_id),
+    }
+}
+
+/// Neither sent nor taken in as far as this repository's records say. They are
+/// others after `origin` changed, so only the post itself can tell.
+fn account_of_unshared(root: &Path, entry_id: &str) -> Option<String> {
+    let entry = coordination::load_board_entry(root, entry_id)
+        .ok()
+        .flatten();
+    let written_here = entry.is_some_and(|entry| {
+        // No session leaves its machine with a post.
+        entry.origin_session_id.is_some()
+            || (entry.person_question.is_none() && !wire::is_a_comment(&entry.id))
+    });
+    (!written_here).then(|| UNKNOWN_ACCOUNT.to_string())
 }
 
 /// Whether a round may start now.
@@ -675,4 +733,50 @@ pub fn tick(roots: &[PathBuf]) {
             return;
         }
     }
+}
+
+/// Turn the Board of this test's home on, in a repository at `root`.
+#[cfg(test)]
+pub(crate) fn turn_on_for_test(root: &Path) {
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        root.join(".git/config"),
+        "[remote \"origin\"]\n\turl = https://github.com/octo/app.git\n",
+    )
+    .unwrap();
+    let config = Settings::global_config_path().unwrap();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "[board.discussions]\nenabled = true\n").unwrap();
+}
+
+/// Say who can read the repository, as a round would.
+#[cfg(test)]
+pub(crate) fn seen_by_for_test(root: &Path, visibility: &str) {
+    let store = store_for(root, &target(root).unwrap().unwrap());
+    let mut state = store.state();
+    state.visibility = Some(visibility.into());
+    state.repository_id = Some("R_7".into());
+    store.save_state(&state).unwrap();
+}
+
+/// Take `entry` in as a round would, written by `account` on GitHub.
+#[cfg(test)]
+pub(crate) fn receive_for_test(
+    root: &Path,
+    entry: &gwt_core::coordination::BoardEntry,
+    account: &str,
+) {
+    let target = target(root).unwrap().unwrap();
+    let comment = format!("comment-{}", entry.id);
+    let shared = state::Shared {
+        entry: entry.id.clone(),
+        topic: "topic".into(),
+        thread: comment.clone(),
+        comment,
+        account: Some(account.into()),
+    };
+    let mut ledger = store_for(root, &target).ledger();
+    ledger.record(vec![shared]).unwrap();
+    coordination::import_remote_entries(root, vec![entry.clone()]).unwrap();
 }

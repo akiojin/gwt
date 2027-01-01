@@ -393,6 +393,9 @@ pub(super) fn decide(
             if let Err(error) = gwt::take_start_answers(&root) {
                 tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
             }
+            if let Err(error) = gwt::request_task_sharing::asking::send_agreed(&root) {
+                tracing::warn!(%error, "what the person agreed to send goes with the next scan");
+            }
             start_after_first_order(&proxy, &root);
         }
         if let Ok(deliveries) = queue::pending_deliveries(&root) {
@@ -411,6 +414,7 @@ pub(super) fn decide(
             action: action.to_owned(),
             ok: error.is_none(),
             error,
+            sure: None,
             decisions: gwt::pm_current::load_decisions(&root),
         },
     )]));
@@ -715,6 +719,7 @@ impl AppRuntime {
                     action: request.action().to_owned(),
                     ok: false,
                     error: Some("The selected project window is unavailable; reload the current project before retrying.".to_owned()),
+                    sure: None,
                     decisions: None,
                 },
             )];
@@ -769,6 +774,7 @@ impl AppRuntime {
                     action: action.to_owned(),
                     ok: false,
                     error: Some(error.to_string()),
+                    sure: None,
                     decisions: None,
                 },
             )],
@@ -803,6 +809,9 @@ impl AppRuntime {
                         tracing::warn!(%error, "an answer that lets work start is taken over later");
                     }
                     start_after_first_order(&proxy, &root);
+                }
+                if let Err(error) = gwt::request_task_sharing::asking::send_agreed(&root) {
+                    tracing::warn!(%error, "what the person agreed to send is tried again later");
                 }
                 match gwt_core::decision_queue::pending_deliveries(&root) {
                     Ok(deliveries) if !deliveries.is_empty() => {

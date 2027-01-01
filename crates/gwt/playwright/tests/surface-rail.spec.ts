@@ -377,6 +377,7 @@ test.describe("Surface rail", () => {
       // SPEC decision-queue FR-031: both stand on the card, the details closed.
       await expect(needs.locator('[data-home-topic$=":list"] .need-facts')).toHaveText(/Speaks against it.*its own tab first\..*Still unknown.*Nobody has tried it\./s);
       await expect(needs.locator('[data-needs="answered"]')).toContainText("Answer: Keep JSON");
+      await needs.getByRole("button", { name: "Show these questions" }).click();
       const back = needs.locator('[data-need-taken-back="gone"]');
       await back.getByRole("button").first().click();
       await expect(back).toContainText("PR #9 was merged");
@@ -856,9 +857,9 @@ test.describe("Surface rail", () => {
     await expect(page.locator("[data-destination=pm]")).toBeVisible();
     // More names the screen it leads to, and its edge marks it as a tab would.
     await expect(more).toHaveText("Logs");
-    await expect(more).toHaveCSS("border-bottom-width", "2px");
-    const edge = (tab: ReturnType<Page["locator"]>) => tab.evaluate(element => getComputedStyle(element).borderBottomColor);
-    expect(await edge(more)).not.toBe(await edge(entry("issues")));
+    const edge = (tab: ReturnType<Page["locator"]>) => tab.evaluate(element => getComputedStyle(element, "::after").borderBottomWidth);
+    expect(await edge(more)).toBe("2px");
+    expect(await edge(entry("issues"))).toBe("0px");
 
     // Tasks opens without creating or focusing a window.
     await clearMessages(page);
@@ -959,8 +960,7 @@ test.describe("Surface rail", () => {
   test.describe("Settings touch navigation", () => {
     test.use({ hasTouch: true });
     const settingsPanelIds = [
-      "general", "pm", "work", "environment", "board", "metrics", "system",
-      "custom-agents", "agent-backends", "issues", "team",
+      "general", "pm", "work", "environment", "board", "metrics", "system", "issues", "team",
     ];
     // Issue #6476: a turned-on phone connection, so its buttons are measured too.
     // Registered after the embedded routes, which otherwise answer 404 first.
@@ -980,12 +980,12 @@ test.describe("Surface rail", () => {
       const ids = () => tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab")));
       await chooseInNavigation(page, ".project-screens [data-surface='settings']");
       await expect(tabs).toHaveCount(2);
-      expect(await ids()).toEqual(settingsPanelIds.slice(9));
+      expect(await ids()).toEqual(settingsPanelIds.slice(7));
       await chooseInNavigation(page, MACHINE_SETTINGS);
-      await expect(tabs).toHaveCount(9);
-      expect(await ids()).toEqual(settingsPanelIds.slice(0, 9));
+      await expect(tabs).toHaveCount(7);
+      expect(await ids()).toEqual(settingsPanelIds.slice(0, 7));
       const heights = () => tabs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
-      const desktopHeights = settingsPanelIds.slice(0, 9).map((_, index) => index < 7 ? 40 : 34);
+      const desktopHeights = settingsPanelIds.slice(0, 7).map(() => 40);
       expect(await heights()).toEqual(desktopHeights);
       await page.setViewportSize({ width: 601, height: 900 });
       expect(await heights(), "601px retains desktop tab heights").toEqual(desktopHeights);
@@ -1003,12 +1003,12 @@ test.describe("Surface rail", () => {
           "tab labels fit the navigation width").toBe(true);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
           "the page does not scroll sideways").toBe(true);
-        await tabs.filter({ hasText: "Custom Agents" }).tap();
-        await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeVisible();
-        await expect(tabs.filter({ hasText: "Custom Agents" })).toHaveAttribute("aria-selected", "true");
+        await tabs.filter({ hasText: "Measurement" }).tap();
+        await expect(settings.locator('[data-settings-panel="metrics"]')).toBeVisible();
+        await expect(tabs.filter({ hasText: "Measurement" })).toHaveAttribute("aria-selected", "true");
         await settings.getByRole("tab", { name: "Phone & system", exact: true }).tap();
         await expect(settings.locator('[data-settings-panel="system"]')).toBeVisible();
-        await expect(settings.locator('[data-settings-panel="custom-agents"]')).toBeHidden();
+        await expect(settings.locator('[data-settings-panel="metrics"]')).toBeHidden();
         await page.screenshot({ path: info.outputPath(`settings-tabs-${width}.png`) });
       }
       expect(errors, "zero console/page errors").toEqual([]);
@@ -1029,13 +1029,7 @@ test.describe("Surface rail", () => {
       await expect(tabs).toHaveCount(settingsPanelIds.length);
       expect(await tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab"))))
         .toEqual(settingsPanelIds);
-      // Render a custom agent row so its 24px icon buttons are measured too.
-      await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "custom_agent_list", agents: [{
-        id: "fixture-cli", display_name: "Fixture CLI", command: "fixture-command", default_args: [],
-        mode_args: { normal: [], continue: [], resume: [] }, skip_permissions_args: [], env: {} }] }));
-      await openSettingsTab(settings, "custom-agents");
-      await expect(settings.locator(".icon-button:visible")).not.toHaveCount(0);
-      await tabs.filter({ hasText: "System" }).click();
+      await openSettingsTab(settings, "system");
       await expect(settings.getByRole("button", { name: "Show QR code" })).toBeVisible();
       const targets = () => settings.evaluate(root => [...root.querySelectorAll(":is(button, input, select, textarea)")]
         .filter(node => !node.closest(".settings-tabs") && (node as HTMLElement).offsetParent !== null)
@@ -1051,7 +1045,7 @@ test.describe("Surface rail", () => {
         }));
       // Two panels draw their controls once gwt has answered.
       const answered = async (index: number) => {
-        if (settingsPanelIds[index] === "system") await expect(settings.getByLabel("Repository address")).toBeVisible();
+        if (settingsPanelIds[index] === "system") await expect(settings.getByRole("button", { name: "Connect my computers", exact: true })).toBeVisible();
         if (settingsPanelIds[index] === "team") await expect(settings.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
       };
       const desktop: string[] = [];
@@ -1101,6 +1095,44 @@ test.describe("Surface rail", () => {
       await expect(trust).toBeChecked({ checked: !before });
       expect(errors, "zero console/page errors").toEqual([]);
     });
+  });
+
+  // tools-and-accounts FR-054.
+  test("Custom Agents and Agent Backends are under the tools, with 44px tap targets on a phone", async ({ page }, info) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page);
+    await page.goto(surfaceAppUrl);
+    await chooseInNavigation(page, '[data-destination="environments"]');
+    const screen = page.locator(".exec-env:visible");
+    const open = async (title: string) => {
+      await screen.locator('[data-tool-section="tools"]').click();
+      await screen.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+      await expect(screen.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
+    };
+    for (const width of [1440, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const title of ["Agent Backends", "Custom Agents"]) {
+        await open(title);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+          `${title} does not scroll sideways at ${width}px`).toBe(true);
+      }
+      await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "custom_agent_list", agents: [{
+        id: "fixture-cli", display_name: "Fixture CLI", command: "fixture-command", default_args: [],
+        mode_args: { normal: [], continue: [], resume: [] }, skip_permissions_args: [], env: { FIXTURE: "value" } }] }));
+      const edit = screen.getByLabel("Edit agent environment", { exact: true });
+      await edit.click();
+      await expect(screen.getByLabel("Environment value", { exact: true })).toBeVisible();
+      if (width < 600) for (const box of await screen.locator(".agent-tools :is(button, input)").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))) {
+        expect(Math.min(box.width, box.height), `tap target at ${width}px`).toBeGreaterThanOrEqual(44);
+      }
+      await page.screenshot({ path: info.outputPath(`custom-agents-${width}.png`) });
+      await edit.click();
+    }
+    // A link of an earlier version still leads there.
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "agent-backends" } })));
+    await expect(screen.getByRole("heading", { level: 1, name: "Agent Backends", exact: true })).toBeVisible();
+    expect(errors, "zero console/page errors").toEqual([]);
   });
 
   // Issue #5016 AC-14: the transport drops live Logs appends under queue

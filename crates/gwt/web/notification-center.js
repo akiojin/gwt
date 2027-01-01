@@ -28,6 +28,7 @@
 import { createIslandContainer, mountIsland, placeIslandContainer, revealNotification } from "./react/islands.js";
 import { shownNotice } from "./notice-list.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { isPastNotice } from "./recent.js";
 
 const DEFAULT_MAX_RETAINED = 100;
 const HISTORY_LEVELS = ["info", "success", "warn", "error", "done", "neutral"];
@@ -44,9 +45,9 @@ export const CATEGORY_LABEL = Object.freeze({
   info: "Info",
 });
 
-/** What the bell and the category tabs count. */
-export function countNotices(rows) {
-  const unread = rows.filter(row => row.unread);
+/** What the bell and the category tabs count. The bell tells nothing of days ago (FR-048). */
+export function countNotices(rows, now) {
+  const unread = rows.filter(row => row.unread && !isPastNotice(row, now));
   const categoryCounts = { decision: 0, report: 0, info: 0 };
   for (const row of rows) categoryCounts[row.category] += 1;
   return {
@@ -95,7 +96,7 @@ export function createNotificationHistory({
   // Commands stay outside snapshots; retained row IDs own their callbacks.
   const activations = new Map();
   let nextId = 0;
-  const summarize = (rows, dropped, open) => ({ rows, dropped, open, ...countNotices(rows) });
+  const summarize = (rows, dropped, open) => ({ rows, dropped, open, ...countNotices(rows, now()) });
   const canOpen = (id, target) => activations.has(id) || Boolean(target && openTarget);
   const restoredRows = (saved?.rows ?? []).slice(0, maxRetained > 0 ? maxRetained : undefined).map(row => {
     const id = ++nextId;
@@ -208,7 +209,7 @@ export function createNotificationHistory({
       else if (row?.activatable) openTarget(row.target);
     },
     markRead: id => markRead(row => row.id === id),
-    markAllRead: () => markRead(() => true),
+    markAllRead: () => markRead(row => !isPastNotice(row, now())),
     dismiss,
     keyedRow,
     resolveError(key, projectRoot) {
@@ -221,7 +222,7 @@ export function createNotificationHistory({
       const state = store.read();
       if (state.open !== open) publish({ ...state, open });
     },
-    clear: category => keep(row => category ? row.category !== category : false),
+    clear: (goes = () => true) => keep(row => !goes(row)),
     applyRemoteChange({ removed, read }) {
       const gone = new Set(removed);
       const seen = new Set(read);
@@ -269,6 +270,8 @@ export function createNotificationCenter({
   let parking = null;
   let footer = null;
   let filter = "all";
+  // Whether what is more than three days old is in sight (FR-048).
+  let earlier = false;
   const history = createNotificationHistory({ maxRetained, now, openTarget, projectName, saved: storage?.load() });
   const unreadListeners = new Set();
   const openListeners = new Set();
@@ -286,10 +289,11 @@ export function createNotificationCenter({
   function read() {
     const own = history.read();
     const others = keptRows();
-    if (!others.length) return own;
+    // A notice can have grown old since the last change.
+    if (!others.length) return { ...own, ...countNotices(own.rows, now()) };
     const rows = [...own.rows, ...others.map(row => shownNotice(row, row.project_key === null ? null : name()))]
       .sort((a, b) => Date.parse(b.latestAt) - Date.parse(a.latestAt));
-    return { ...own, rows, ...countNotices(rows) };
+    return { ...own, rows, ...countNotices(rows, now()) };
   }
 
   function markRead(id) {
@@ -311,12 +315,14 @@ export function createNotificationCenter({
 
   function markAllRead() {
     history.markAllRead();
-    kept?.list.markRead(keptRows().map(row => row.id));
+    kept?.list.markRead(keptRows().filter(row => !isPastNotice(row, now())).map(row => row.id));
   }
 
-  function clear(category) {
-    history.clear(category);
-    kept?.list.dismiss(keptRows().filter(row => !category || row.category === category).map(row => row.id));
+  /** What is folded stays, unless `all` says otherwise (FR-048). */
+  function clear(category, { all = earlier } = {}) {
+    const goes = row => (!category || row.category === category) && (all || !isPastNotice(row, now()));
+    history.clear(goes);
+    kept?.list.dismiss(keptRows().filter(goes).map(row => row.id));
   }
 
   function notify(listeners, ...values) {
@@ -337,6 +343,7 @@ export function createNotificationCenter({
       bindRow, bindFooter: node => { footer = node; },
       activate, dismiss, markRead, markAllRead, setFilter,
       clear: () => clear(filter === "all" ? null : filter),
+      earlier, setEarlier,
     };
   }
 
@@ -348,6 +355,11 @@ export function createNotificationCenter({
 
   function setFilter(next) {
     filter = next;
+    draw();
+  }
+
+  function setEarlier(next) {
+    earlier = next;
     draw();
   }
 
@@ -394,6 +406,8 @@ export function createNotificationCenter({
     placeIslandContainer(element, host, parking);
     if (history.read().open === Boolean(host)) return;
     history.setOpen(Boolean(host));
+    // The screen counts anew, and the bell says the same.
+    notify(unreadListeners, unreadCount(), unreadHasError());
     notify(openListeners, Boolean(host));
   }
 
@@ -410,6 +424,7 @@ export function createNotificationCenter({
       : history.keyedRow(target, projectRoot);
     if (!row) return false;
     if (filter !== "all" && filter !== row.category) setFilter("all");
+    if (!earlier && isPastNotice(row, now())) setEarlier(true);
     const entry = renderedRows.get(row.id);
     if (!entry) return false;
     markRead(row.id);
@@ -445,7 +460,7 @@ export function createNotificationCenter({
     unreadDecisions,
     unreadHasError,
     markAllRead,
-    clearAll: () => clear(null),
+    clearAll: () => clear(null, { all: true }),
     onUnreadChange: subscribeTo(unreadListeners),
     onOpenChange: subscribeTo(openListeners),
     read,

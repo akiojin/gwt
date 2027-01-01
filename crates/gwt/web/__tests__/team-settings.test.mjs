@@ -144,6 +144,120 @@ test("questions say whose turn it is, and what to do at the limit", async () => 
   assert.match(text(), /Nobody is working now|Connection/);
 });
 
+// SPEC team-work-on-github FR-037 to FR-039.
+test("the PM of another person talks with yours after one press, and one press stops it", async () => {
+  const { host, sent, text, labelled, answer } = setUp();
+  const said = { id: "a", from: "mio", by_person: false, at: "2026-12-25T01:00:00Z", text: "The one\nin the setup guide" };
+  await answer({ questions: [{ ...QUESTION, held: "not_agreed", replies: [said, { ...said, id: "b", from: null, text: "Thanks" }, { ...said, id: "c", by_person: true }] }],
+    people: [{ account: "mio", talk: "asked" }, { account: "rei", talk: "not_agreed" }, { account: "ken", talk: "of_a_newer_gwt" }] });
+  assert.match(text(), /mio's PM asks yours something.*sees none of it until you agree/);
+  assert.match(text(), /rei: only answers to your questions/);
+  assert.doesNotMatch(text(), /ken/);
+  const replies = [...host.querySelectorAll(".team-question-replies li")].map(row => row.textContent);
+  assert.match(replies[0], /^mio's PM · .*The one\nin the setup guide$/s);
+  assert.match(replies[1], /^Your PM · .*Thanks$/);
+  assert.match(replies[2], /^mio · /);
+  labelled("Let our PMs talk: mio").click();
+  await settle();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "stop_person", account: "mio", stopped: false });
+  assert.ok(labelled("Stop: rei").disabled, "one press at a time");
+  await answer({ people: [{ account: "mio", talk: "agreed" }], record: [{ at: said.at, act: "person_agreed", role: "person", with: "mio" }] });
+  assert.match(text(), /mio: the PMs talk/);
+  assert.match(text(), /You let your PM talk with mio's/);
+  assert.equal(labelled("Let our PMs talk: mio"), null);
+  labelled("Stop: mio").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 3, action: "stop_person", account: "mio", stopped: true });
+  await answer({ people: [{ account: "mio", talk: "stopped" }], record: [{ at: said.at, act: "person_stopped", role: "person", with: "mio" }] });
+  assert.match(text(), /mio: stopped/);
+  assert.match(text(), /You stopped the questions with mio/);
+  assert.equal(labelled("Stop: mio"), null);
+  await answer({ people: [{ account: "mio", talk: "stopped" }], record: [{ at: said.at, act: "not_sent", role: "pm", with: "mio", issue: 7 }] });
+  assert.match(text(), /to mio about #7 did not go: the questions with mio were stopped/);
+});
+
+// SPEC direct-pm-talk.
+test("the PMs talk directly after a press for the person and for each new computer", async () => {
+  const { sent, text, labelled, answer } = setUp();
+  const people = [{ account: "mio", talk: "agreed" }, { account: "rei", talk: "asked" }];
+  const mac = { id: "aa", name: "a Mac", number: "11111 00000 00000 22222", connected: true, unused: false, clocks_differ: false };
+  const direct = change => ({ people, direct: { people: [], own: [], ...change } });
+  const mio = change => direct({ number: "66666 00000 00000 55555", people: [{ account: "mio", wanted: true, told: true, computers: [], offered: [], ...change }] });
+  await answer(direct({ hindrance: "app" }));
+  assert.ok(labelled("Talk directly: mio").disabled);
+  assert.match(text(), /an App stands for no person/);
+  await answer(direct({}));
+  assert.match(text(), /mio: questions go through GitHub.*sees the addresses of yours, on the internet and in your home/);
+  assert.equal(labelled("Talk directly: rei"), null, "their PM may not talk yet");
+  labelled("Talk directly: mio").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "talk_directly", account: "mio", enabled: true });
+
+  await answer(mio({ told: false }));
+  assert.match(text(), /is told about this computer in the next question/);
+  await answer(mio({}));
+  assert.match(text(), /number 66666 00000 00000 55555\. The PMs talk directly once mio agrees, too/);
+  await answer(mio({ computers: [mac], offered: [{ ...mac, id: "bb", number: "22222 00000 00000 22222", connected: false }] }));
+  assert.match(text(), /mio: the PMs talk directly.*a Mac, number 11111 00000 00000 22222: connected now\./);
+  assert.match(text(), /mio offers a computer: a Mac, number 22222 00000 00000 22222If you do not know of it/);
+  labelled("Talk directly: mio, 22222 00000 00000 22222").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 3, action: "agree_to_computer", account: "mio", computer: "bb" });
+  await answer(mio({ computers: [{ ...mac, connected: false, clocks_differ: true }] }));
+  assert.match(text(), /connects when there is something to say; its clock and the one here may differ/);
+  await answer(mio({ computers: [{ ...mac, connected: false, unused: true }] }));
+  assert.match(text(), /mio: the PMs talk directly/);
+  assert.match(text(), /mio's computer was away for long: a Mac, number 11111 00000 00000 22222Nothing comes from it/);
+  assert.ok(labelled("Talk directly: mio, 11111 00000 00000 22222"));
+  labelled("End direct talk: mio").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 4, action: "talk_directly", account: "mio", enabled: false });
+});
+
+test("a lost computer is taken back with a second press", async () => {
+  const { host, sent, text, labelled, answer } = setUp();
+  const own = [{ id: "cc", name: "a Windows PC", number: "33333 00000 00000 33333", connected: false, unused: false, clocks_differ: false }];
+  await answer({ direct: { people: [], own, problem: "disk full" } });
+  assert.match(text(), /tries again in a minute: disk full/);
+  labelled("Take back: 33333 00000 00000 33333").click();
+  await settle();
+  assert.equal(sent.length, 1, "nothing is done yet");
+  assert.match(text(), /This cannot be undone/);
+  [...host.querySelectorAll("button")].find(({ textContent }) => textContent === "Take it back for good").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "take_back_computer", computer: "cc" });
+});
+
+test("a direct question says that it is not on GitHub, and what did not arrive", async () => {
+  const { text, answer } = setUp();
+  const reply = { id: "a", from: null, by_person: false, at: "2026-12-25T01:00:00Z", text: "8080", direct: "dropped" };
+  await answer({ questions: [{ ...QUESTION, from: null, to: "mio", direct: "waiting", agent_replies_left: 0, replies: [reply] }],
+    record: [{ at: reply.at, act: "direct_agreed", role: "person", with: "mio" }] });
+  assert.match(text(), /Tell your PM if it should ask again\. It goes directly, not through GitHub\. Its arrival is not confirmed yet\./);
+  assert.match(text(), /arrival was not confirmed, and it is not sent any more/);
+  assert.match(text(), /You let the PMs talk directly with mio's computer/);
+  await answer({ questions: [{ ...QUESTION, from: null, to: "mio", direct: "refused" }] });
+  assert.match(text(), /The other computer did not take it, and it is not sent again\./);
+});
+
+// SPEC team-work-on-github FR-043 and FR-046.
+test("work that meets here and a post that waits for a press are named", async () => {
+  const { text, answer } = setUp();
+  const meet = { issue: 7, title: "Relay", person: "mio", machine: "mio-mac", branch: "work/issue-7", branch_here: "work/issue-9", issue_here: 9, same_issue: false, files: ["src/a.rs", "src/b.rs"], more_files: 3 };
+  await answer({ team: { ...TEAM, overlaps: [meet, { ...meet, branch_here: "work/issue-7-b", issue_here: 7, same_issue: true, files: [], more_files: 0 }] },
+    unsent: [{ question: "u", to: "mio", issue: 7, text: "Who changes src/a.rs?" }] });
+  assert.match(text(), /#9 here, on work\/issue-9, changes the same files: src\/a\.rs, src\/b\.rs and 3 more files\./);
+  assert.match(text(), /work\/issue-7-b here works on the same task\./);
+  assert.match(text(), /Who changes src\/a\.rs\?Not sent yet\. Your PM wants to tell mio's PM this, about #7\. Answer under "Needs you"\./);
+});
+
+// SPEC request-task-sharing FR-033 and FR-036.
+test("a question between two own computers says so and needs no Discussion", async () => {
+  const { host, text, answer } = setUp();
+  const at = "2026-12-25T01:00:00Z";
+  await answer({ board_shared: false, questions: [{ ...QUESTION, from: "laptop", to: "desk", own_computers: true, agent_replies_left: 0 }],
+    record: [{ at, act: "asked", role: "pm", by: "laptop", own_computers: true }] });
+  assert.match(text(), /laptop asks desk, about #7.*Tell your PM if it should ask again\. Between your computers, through the repository only you can read\./);
+  assert.doesNotMatch(text(), /Comment in the Discussion/);
+  assert.match(text(), /Your own computers ask each other once they are connected/);
+  assert.match(labelledRecord(host).textContent, /laptop's PM asked the other sideDec 25, .* · between your computers/);
+});
+
 test("the record says who did what, on which computer, and what an answer cost", async () => {
   const { host, text, answer } = setUp();
   await answer({ questions: [{ ...QUESTION, spent: { new: 3400, cached: 212000 } }] });
@@ -245,12 +359,25 @@ test("an address is sent once it is entered, and a refused one stays in the fiel
   assert.match(text(), /No other computer yet/);
 });
 
+// SPEC request-task-sharing FR-040.
+test("one press connects, and says before it that a repository is created", async () => {
+  const { host, sent, text, answer } = ownComputers();
+  await answer({ this_computer: "desk", computers: [], unreadable: [] });
+  assert.match(text(), /The first time, gwt creates the private repository gwt-my-computers in your GitHub account/);
+  assert.equal(sent.length, 1, "nothing is created before the press");
+  assert.ok(!host.querySelector("details").hasAttribute("open"), "an address of one's own is the second way");
+  [...host.querySelectorAll("button")].find(button => button.textContent === "Connect my computers").click();
+  assert.equal(sent.at(-1).action, "connect_mine");
+  await answer({ ...ON, address: "https://github.com/octo/gwt-my-computers.git" });
+  assert.match(text(), /No other computer yetPress Connect my computers there too/);
+});
+
 test("the other computers, one that cannot be read and a failed exchange are all shown", async () => {
   const { host, sent, text, answer } = ownComputers();
   await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z",
     requests: [{ title: "Order the desk", goal: "A desk before May", status: "waiting", next: "The size of the room", change_waiting: true }],
     work: [{ issue: 7, title: "Fix the login", state: "needs_person", doing: "Reading the log" }, { issue: 9, title: "Write the guide", state: "queued" }] },
-  { name: "tablet", changed_at: "2026-12-25T01:10:00Z", requests: [], work: [] }],
+  { name: "tablet", changed_at: "2026-12-25T01:10:00Z", older_gwt: true, requests: [], work: [] }],
     unreadable: [{ machine: "m-2", reason: "made by another version of gwt" }] });
   assert.match(text(), /laptop1 request · 2 working on tasks · last change/);
   const [contents, ...more] = host.querySelectorAll("details");
@@ -258,6 +385,8 @@ test("the other computers, one that cannot be read and a failed exchange are all
   assert.ok(!contents.hasAttribute("open"));
   assert.match(contents.textContent, /Order the deskWaitingA desk before MayWhy it waits: The size of the roomA change asked from here/);
   assert.match(contents.textContent, /#7 Fix the loginNeeds you thereReading the log#9 Write the guideQueued$/);
+  assert.match(text(), /tablet0 requests.*Update gwt on tablet\. Its older gwt cannot read/);
+  assert.doesNotMatch(text(), /Update gwt on laptop/);
   assert.match(text(), /cannot be readmade by another version/);
   assert.match(text(), /1 change asked of another computer/);
   assert.doesNotMatch(text(), /No other computer yet/);

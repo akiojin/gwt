@@ -9,10 +9,14 @@
 //! [`Access::Confirm`] rows change nothing until the user approved that exact
 //! run on its Decide card. [`OWNER_ONLY`] lists what the PM is never offered.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use gwt_core::pm_authorization::{
     self as authority, Authorization, ConfirmationText, ConfirmedAuthorization, OperationIntent,
+    OperationScope,
 };
 use gwt_core::pm_change::ChangeRow;
 use serde::{Deserialize, Serialize};
@@ -134,7 +138,7 @@ pub const TABLE: &[HostOperation] = &[
         event: "SetAgentAutoUpdate",
         access: Access::Confirm,
         reach: Reach::Machine,
-        params: &["enabled"],
+        params: &["agent_id", "enabled"],
         replies: &["supported_agent_list", "supported_agent_maintenance"],
         snapshot: None,
         effect: "Changes whether gwt updates the installed AI tools on this computer by itself.",
@@ -532,6 +536,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("AddExecutionEnvironment", ACCOUNT_LIST),
     ("AddPoolAccount", SIGN_IN),
     (
+        "AnswerAgentQuestion",
+        "Choose the answer in the agent's conversation or in its terminal. The agent takes it as the user's own.",
+    ),
+    (
         "ApplyUpdateRestartNow",
         "Restarting now stops running agents. Press Restart now in the update dialog, or let the PM request update.apply_when_idle.",
     ),
@@ -560,13 +568,21 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Take back an answer, or decide a question that was withdrawn, on gwt's Needs you screen.",
     ),
     (
+        "KeepAgentVersion",
+        "Open the tool in Tools and accounts and choose the version to keep, or stop keeping one.",
+    ),
+    (
         "ModelServer",
         "Add or change a local model or a key of another company on gwt's Accounts screen. The user chooses where the work is sent.",
     ),
     ("MovePoolAccount", ACCOUNT_ORDER),
     (
         "OwnMachines",
-        "Enter or turn off the address the user's own computers share through in gwt's Settings, under Phone & system.",
+        "Connect the user's own computers, or turn that off, in gwt's Settings, under Phone & system.",
+    ),
+    (
+        "PmReview",
+        "Turn the check by another tool on or off, start one, or mark a question that need not have been asked, in gwt's Settings, under PM.",
     ),
     ("PoolAccountLoginInput", SIGN_IN),
     (
@@ -653,10 +669,14 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SaveStartNote",
         "Write the note on the task's screen in gwt, under Note for the agent. What the PM wants the agent to know goes into the Issue.",
     ),
+    (
+        "SetClosedProjectListed",
+        "Press Take off the list on the closed project on gwt's Home, or Undo to bring it back. Opening the project brings it back too.",
+    ),
     ("SignInPoolAccount", SIGN_IN),
     (
         "StandingInstructions",
-        "Record what the user says with the Q&A report's `instruction` and `supersedes`. For every project, the user adds or withdraws it in gwt's settings, under PM.",
+        "Record what the user says with the Q&A report's `instruction` and `supersedes`. For every project, the user adds or withdraws it in gwt's settings, under PM. Put a rule about what AI may do before the user with `pm.rule.propose`.",
     ),
     ("StartFirstRunSetup", CHOOSE_PM),
     ("StartGithubSignIn", SIGN_IN),
@@ -692,12 +712,21 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "UpdateProjectBoardConfig",
         "Bring a project's messages back to this computer in gwt's settings, under Notifications & messages.",
     ),
+    (
+        "UseOfficialAgent",
+        "Open the tool in Tools and accounts, read which copies are there, and press the switch. It removes what the user installed another way.",
+    ),
     ("UsePoolAccount", ACCOUNT_ORDER),
 ];
 
 /// Values of an action the PM may otherwise ask for that only the user gives:
 /// the event, the value, and what the PM tells the user to do.
 pub const OWNER_ONLY_VALUES: &[(&str, &str, &str)] = &[
+    (
+        "CloneProjectStart",
+        "trusts_files",
+        "Only the person says whether they trust the files of a new project, under Open a project. Without an answer there, Claude Code, Codex and Antigravity CLI ask in their own terminal.",
+    ),
     (
         "RetryBoardSharing",
         "allow_public",
@@ -715,6 +744,11 @@ pub const OWNER_ONLY_VALUES: &[(&str, &str, &str)] = &[
         "SetProjectMark",
         "picture",
         "Choose the image in gwt's Settings, under This project.",
+    ),
+    (
+        "UpdateMachineSettings",
+        "bypass_answer",
+        "Only the person answers whether Claude Code may run without asking first, on gwt's Home.",
     ),
     (
         "UpdateMachineSettings",
@@ -966,6 +1000,20 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         "agent.custom.delete" | "agent.tool.maintain" => {
             text(params, "agent_id")?;
         }
+        "agent.tool.auto_update.set" => {
+            let for_all = params.get("agent_id").is_none_or(Value::is_null);
+            if !params.contains_key("enabled") || for_all && params["enabled"].is_null() {
+                return Err("enabled is required; null, with agent_id, makes that tool follow the choice for all tools".into());
+            }
+            if !for_all {
+                let tool = text(params, "agent_id")?;
+                let descriptor = gwt_agent::builtin_agent_descriptor_for_command(tool)
+                    .ok_or("agent_id must be an id from agent.tool.list")?;
+                if let Some(refusal) = crate::agent_maintenance::auto_update_refusal(descriptor) {
+                    return Err(refusal);
+                }
+            }
+        }
         "agent.backend.delete" => {
             text(params, "id")?;
         }
@@ -1086,7 +1134,11 @@ fn check_container_use(params: &Map<String, Value>, before: &Value) -> Result<()
 
 /// What holds now of a setting that no read operation returns by itself. Null
 /// when it cannot be read: the card then shows only what is asked for.
-fn current_setting(operation: &HostOperation, repo_path: &Path) -> Value {
+fn current_setting(
+    operation: &HostOperation,
+    params: &Map<String, Value>,
+    repo_path: &Path,
+) -> Value {
     let settings = || {
         let path = gwt_core::paths::gwt_config_path();
         if path.exists() {
@@ -1096,9 +1148,12 @@ fn current_setting(operation: &HostOperation, repo_path: &Path) -> Value {
         }
     };
     match operation.event {
-        "SetAgentAutoUpdate" => {
-            settings().map(|settings| json!({"enabled": settings.agent.auto_update}))
-        }
+        "SetAgentAutoUpdate" => settings().map(|settings| {
+            json!({"enabled": match params.get("agent_id").and_then(Value::as_str) {
+                Some(tool) => settings.agent.auto_update_tools.get(tool).copied(),
+                None => Some(settings.agent.auto_update),
+            }})
+        }),
         "SetClaudeAccountUsageEnabled" => {
             settings().map(|settings| json!({"enabled": settings.usage.claude_account_enabled}))
         }
@@ -1205,6 +1260,33 @@ fn reply_failure(reply: &Value) -> Option<String> {
         );
     }
     message("error")
+}
+
+/// Whether the person is asked for a change of how much runs at once and of
+/// nothing else, as only a card for exactly that says it: the name of what is
+/// allowed holds a digest of every value.
+pub fn asks_for_tasks_at_once(scope: &OperationScope) -> bool {
+    static ASKS: LazyLock<Vec<OperationScope>> = LazyLock::new(|| {
+        let counts =
+            std::iter::once(None).chain((1..=crate::machine_settings::MAX_WORKERS).map(Some));
+        counts
+            .flat_map(|count| [None, Some(true), Some(false)].map(|lower| (count, lower)))
+            .filter(|asked| *asked != (None, None))
+            .filter_map(|(worker_count, lower_when_busy)| {
+                let change = crate::machine_settings::MachineSettingsChange {
+                    worker_count,
+                    lower_when_busy,
+                    ..Default::default()
+                };
+                let intent = OperationIntent {
+                    operation: "settings.machine.set".into(),
+                    params: serde_json::to_value(change).ok()?,
+                };
+                intent.scope().ok()
+            })
+            .collect()
+    });
+    ASKS.contains(scope)
 }
 
 /// Whether the screen offers Restart for this window: an agent that stopped or
@@ -1537,7 +1619,7 @@ pub fn run(
                 _ => Value::Null,
             }
         }
-        None => current_setting(operation, &request.repo_path),
+        None => current_setting(operation, params, &request.repo_path),
     };
     // Only this window belongs on the card, and one that runs is not started
     // twice.
@@ -2327,6 +2409,7 @@ mod tests {
         };
         set(&|settings| {
             settings.project_marks.insert(key.clone(), "AB".into());
+            settings.agent.auto_update_tools.insert("grok".into(), true);
             settings
                 .project_pictures
                 .insert(key.clone(), "one.png".into());
@@ -2347,6 +2430,16 @@ mod tests {
                 "agent.tool.auto_update.set",
                 json!({"enabled":true}),
                 "Update AI tools by itself: Off → On",
+            ),
+            (
+                "agent.tool.auto_update.set",
+                json!({"agent_id":"codex","enabled":false}),
+                "AI tool: \"codex\"\nUpdate it by itself: Same as all tools → Off",
+            ),
+            (
+                "agent.tool.auto_update.set",
+                json!({"agent_id":"grok","enabled":null}),
+                "Update it by itself: On → Same as all tools",
             ),
             (
                 "usage.claude_account.set",

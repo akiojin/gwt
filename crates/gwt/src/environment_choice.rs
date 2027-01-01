@@ -1,34 +1,30 @@
 //! Where an agent's work starts, chosen at the moment it starts (Issue #9052,
-//! the launch-resolver specification, FR-019 to FR-022).
+//! the launch-resolver specification, FR-030 to FR-036).
 //!
 //! The whole rule is in this file, so that it can be replaced without touching
-//! what asks for a choice. It is given only places that can do the work at the
-//! Issue's level; which level that is, it never decides. The Project Manager
-//! has a rule of its own here (FR-025 to FR-027).
+//! what asks for a choice: a draw among the tools, each as likely as its
+//! weight says. What is left of a limit only says whether a tool takes part.
+//! The Project Manager draws nothing and has a rule of its own here (FR-025 to
+//! FR-027).
 
 use gwt_core::timestamp::UtcTimestamp;
 use gwt_core::usage::{UsageWindow, WindowKind};
 
-/// What agents leave of a limit the Project Manager also uses, in percent. New
-/// work stops here and work that is already running goes on.
+/// What agents leave of the account the Project Manager is on, in percent. New
+/// work stops there and work that is already running goes on (FR-032).
 pub(crate) const PROJECT_MANAGER_SHARE: f32 = 20.0;
-
-/// How much less spare room a place counts as having while the Project Manager
-/// works on it, so that agents prefer another one that is about as free.
-const PROJECT_MANAGER_IS_HERE: f32 = 20.0;
 
 /// The room of one place for one model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Room {
     /// Percent left of the tightest limit.
     pub left: f32,
-    /// How far ahead of an even pace the tightest limit is: percent left minus
-    /// the percent of its time that is left. A limit that is about to reset
-    /// with much of it unused has the most to spare.
-    pub spare: f32,
     /// When the limit with the least left resets.
     pub resets_at: Option<UtcTimestamp>,
 }
+
+/// The series that can have a limit of their own, by the word in their names.
+pub(crate) const SERIES_WITH_A_LIMIT: [&str; 3] = ["fable", "opus", "sonnet"];
 
 /// The series that has a weekly limit of its own, by the word in its name.
 fn applies_to(kind: WindowKind, model: &str) -> bool {
@@ -50,33 +46,23 @@ pub(crate) fn room(windows: &[UsageWindow], model: &str, now: UtcTimestamp) -> O
         .iter()
         .filter(|window| applies_to(window.kind, &model))
         .map(|window| {
-            let seconds = window
+            let reset_since = window
                 .resets_at
-                .map(|reset| reset.signed_duration_since(now).whole_seconds());
-            if seconds.is_some_and(|seconds| seconds <= 0) {
+                .is_some_and(|reset| reset.signed_duration_since(now).whole_seconds() <= 0);
+            if reset_since {
                 // The reading is older than the reset.
                 return Room {
                     left: 100.0,
-                    spare: 0.0,
                     resets_at: None,
                 };
             }
-            let left = 100.0 - window.used_percent;
-            // Without a reset time, nothing says the limit comes back soon.
-            let time_left = seconds
-                .zip(window.length_minutes().map(f64::from))
-                .map_or(100.0, |(seconds, length)| {
-                    (seconds as f64 / 60.0 / length * 100.0).min(100.0) as f32
-                });
             Room {
-                left,
-                spare: left - time_left,
+                left: 100.0 - window.used_percent,
                 resets_at: window.resets_at,
             }
         })
-        .reduce(|tightest, other| Room {
-            spare: tightest.spare.min(other.spare),
-            ..if other.left < tightest.left {
+        .reduce(|tightest, other| {
+            if other.left < tightest.left {
                 other
             } else {
                 tightest
@@ -84,64 +70,86 @@ pub(crate) fn room(windows: &[UsageWindow], model: &str, now: UtcTimestamp) -> O
         })
 }
 
-/// One execution environment that can do the work.
+/// One tool that can do the work.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Place {
     pub tool: String,
-    /// `None` where nothing reports what is left.
+    /// The account with the most left where no account is open, otherwise the
+    /// first open one. `None` where nothing reports what is left.
     pub room: Option<Room>,
-    /// The Project Manager takes its limits from here too, so a share of them
-    /// is kept for it.
-    pub shared_with_project_manager: bool,
-    /// The Project Manager would run here now.
-    pub project_manager_is_here: bool,
-    /// It works at the agent's speed without a payment on top of the plan.
-    pub gives_the_speed: bool,
+    /// Whether one of its accounts takes new work of an agent now.
+    pub open: bool,
+    /// How likely the draw takes it, next to the others (FR-035).
+    pub weight: f64,
+    /// Whether it takes part only where no other place is open: all it can
+    /// start with is a key that was in use before gwt drew.
+    pub last_resort: bool,
 }
 
-/// What agents leave of a limit, in percent.
-pub(crate) fn kept_from_agents(shared_with_project_manager: bool) -> f32 {
-    if shared_with_project_manager {
-        PROJECT_MANAGER_SHARE
-    } else {
-        0.0
+/// The number one start is drawn with. The same start has the same ticket, so
+/// asking again before it starts gives the same tool, in every process.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Ticket(pub u64);
+
+impl Ticket {
+    /// The ticket of the start that `parts` describe.
+    pub(crate) fn of(parts: &[&str]) -> Self {
+        Self(number_of(parts.iter().map(|part| part.as_bytes())))
+    }
+
+    /// A number above 0 and up to 1, evenly spread, for `tool`.
+    fn number_for(self, tool: &str) -> f64 {
+        let ticket = self.0.to_be_bytes();
+        let number = number_of([ticket.as_slice(), tool.as_bytes()].into_iter());
+        ((number >> 11) + 1) as f64 / (1_u64 << 53) as f64
     }
 }
 
-impl Place {
-    /// Whether new work of an agent may start here.
-    pub fn open(&self) -> bool {
-        let kept = kept_from_agents(self.shared_with_project_manager);
-        self.room.is_none_or(|room| room.left > kept)
+fn number_of<'a>(parts: impl Iterator<Item = &'a [u8]>) -> u64 {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
     }
+    let digest = hash.finalize();
+    u64::from_be_bytes(digest[..8].try_into().expect("a digest has 32 bytes"))
 }
 
-/// The place to start work on, out of `places` in the machine's order. The
-/// tool the Project Manager asked for wins while it is open. Then, of those
-/// that give the agent's speed where any does, the one with the most to spare;
-/// one that does not say comes after those that do.
-pub(crate) fn choose<'a>(places: &'a [Place], wanted: Option<&str>) -> Option<&'a Place> {
-    let open = || places.iter().filter(|place| place.open());
-    if let Some(place) = open().find(|place| Some(place.tool.as_str()) == wanted) {
+/// The ones of `places` that the draw is among.
+pub(crate) fn in_the_draw(places: &[Place]) -> impl Iterator<Item = &Place> {
+    let open = || places.iter().filter(|place| place.open);
+    let another = open().any(|place| !place.last_resort);
+    open().filter(move |place| !(another && place.last_resort))
+}
+
+/// The place to start work on. The tool the Project Manager asked for wins
+/// while it is open; otherwise it is drawn.
+///
+/// Each open place draws its own number and the lowest one for its weight
+/// wins, which takes a place as often as its share of all the weights. So a
+/// tool that reaches its limit or comes back moves only the work that it wins.
+pub(crate) fn choose<'a>(
+    places: &'a [Place],
+    wanted: Option<&str>,
+    ticket: Ticket,
+) -> Option<&'a Place> {
+    let named = |place: &&Place| place.open && Some(place.tool.as_str()) == wanted;
+    if let Some(place) = places.iter().find(named) {
         return Some(place);
     }
-    let fast = open().any(|place| place.gives_the_speed);
-    let spare = |place: &Place| {
-        place.room.map_or(f32::NEG_INFINITY, |room| {
-            let taken = f32::from(u8::from(place.project_manager_is_here));
-            room.spare - taken * PROJECT_MANAGER_IS_HERE
-        })
-    };
-    // The first of equals keeps the machine's order.
-    open()
-        .filter(|place| place.gives_the_speed == fast)
-        .reduce(|best, place| {
-            if spare(place) > spare(best) {
-                place
-            } else {
-                best
-            }
-        })
+    let time = |place: &Place| -ticket.number_for(&place.tool).ln() / place.weight;
+    in_the_draw(places).min_by(|one, other| time(one).total_cmp(&time(other)))
+}
+
+/// How likely the draw takes each of `places`, in percent. One that it is not
+/// among is left out.
+pub(crate) fn chances(places: &[Place]) -> std::collections::BTreeMap<String, u32> {
+    let all: f64 = in_the_draw(places).map(|place| place.weight).sum();
+    let share = |place: &Place| (place.weight / all * 100.0).round() as u32;
+    in_the_draw(places)
+        .map(|place| (place.tool.clone(), share(place)))
+        .collect()
 }
 
 /// Under this much left, in percent, the Project Manager moves early, to a
@@ -155,7 +163,7 @@ const PROJECT_MANAGER_MOVES_TO: f32 = 50.0;
 
 /// What is left, in percent, when the Project Manager moves to any place with
 /// more. It moves between two replies, so it goes before the limit stops one.
-const PROJECT_MANAGER_MOVES_AT: f32 = 5.0;
+pub(crate) const PROJECT_MANAGER_MOVES_AT: f32 = 5.0;
 
 /// One contract of one tool the Project Manager can run on.
 #[derive(Debug, Clone, PartialEq)]
@@ -310,22 +318,27 @@ mod tests {
         UsageWindow::new(kind, used, UtcTimestamp::parse_rfc3339(reset))
     }
 
-    fn place(tool: &str, room: Option<(f32, f32)>) -> Place {
+    fn place(tool: &str, weight: f64) -> Place {
         Place {
             tool: tool.into(),
-            room: room.map(|(left, spare)| Room {
-                left,
-                spare,
-                resets_at: None,
-            }),
-            shared_with_project_manager: true,
-            project_manager_is_here: false,
-            gives_the_speed: true,
+            room: None,
+            open: true,
+            weight,
+            last_resort: false,
         }
     }
 
-    fn chosen(places: &[Place], wanted: Option<&str>) -> Option<String> {
-        choose(places, wanted).map(|place| place.tool.clone())
+    fn chosen(places: &[Place], wanted: Option<&str>, ticket: u64) -> Option<String> {
+        choose(places, wanted, Ticket(ticket)).map(|place| place.tool.clone())
+    }
+
+    /// How many of 3000 starts each of `places` gets.
+    fn drawn(places: &[Place]) -> Vec<usize> {
+        let starts: Vec<_> = (0..3000)
+            .filter_map(|ticket| chosen(places, None, ticket))
+            .collect();
+        let of = |place: &Place| starts.iter().filter(|tool| **tool == place.tool).count();
+        places.iter().map(of).collect()
     }
 
     /// AC-019: Fable's own week limits Fable alone.
@@ -341,11 +354,7 @@ mod tests {
         assert_eq!(fable.left, 0.0);
         assert_eq!(fable.resets_at, windows[2].resets_at, "when it comes back");
         let opus = room(&windows, "opus", now()).unwrap();
-        assert_eq!(
-            (opus.left, opus.spare),
-            (60.0, 10.0),
-            "half the week is left"
-        );
+        assert_eq!(opus.left, 60.0);
         assert_eq!(room(&[], "opus", now()), None);
         assert_eq!(room(&windows[3..], "opus", now()), None);
     }
@@ -354,55 +363,94 @@ mod tests {
     fn a_limit_that_has_reset_since_it_was_read_is_free() {
         let windows = [window(WindowKind::FiveHour, 100.0, "2026-12-24T23:59:00Z")];
         assert_eq!(room(&windows, "opus", now()).unwrap().left, 100.0);
-        let unknown = [UsageWindow::new(WindowKind::Weekly, 30.0, None)];
-        assert_eq!(room(&unknown, "opus", now()).unwrap().spare, -30.0);
     }
 
-    /// AC-018: what would be lost at the reset is used first.
+    /// AC-027: equal weights are an even draw, and another weight a share.
     #[test]
-    fn the_place_with_the_most_to_spare_is_taken_and_one_that_does_not_say_comes_last() {
-        let places = [
-            place("grok", None),
-            place("claude", Some((90.0, 5.0))),
-            place("codex", Some((40.0, 30.0))),
-        ];
-        assert_eq!(chosen(&places, None).as_deref(), Some("codex"));
-        assert_eq!(chosen(&places, Some("claude")).as_deref(), Some("claude"));
-        assert_eq!(chosen(&places, Some("agy")).as_deref(), Some("codex"));
-        let silent = [place("grok", None), place("hermes", None)];
-        assert_eq!(chosen(&silent, None).as_deref(), Some("grok"));
-    }
-
-    /// AC-020: a fifth of the limits the Project Manager shares is left to it.
-    #[test]
-    fn agents_stop_at_the_project_managers_share() {
-        let mut places = [
-            place("claude", Some((20.0, 15.0))),
-            place("codex", Some((21.0, -40.0))),
-        ];
-        assert_eq!(chosen(&places, None).as_deref(), Some("codex"));
-        assert_eq!(
-            chosen(&places, Some("claude")).as_deref(),
-            Some("codex"),
-            "asked for, but the rest is the Project Manager's"
+    fn every_tool_is_drawn_as_often_as_its_weight_says() {
+        let even = drawn(&[
+            place("claude", 1.0),
+            place("codex", 1.0),
+            place("grok", 1.0),
+        ]);
+        assert!(
+            even.iter().all(|starts| (900..1100).contains(starts)),
+            "{even:?}"
         );
-        places[1].room.as_mut().unwrap().left = 3.0;
-        assert_eq!(chosen(&places, None), None, "the work waits");
-        places[1].shared_with_project_manager = false;
-        assert_eq!(chosen(&places, None).as_deref(), Some("codex"));
+        let uneven = drawn(&[
+            place("claude", 2.0),
+            place("codex", 1.0),
+            place("grok", 0.25),
+        ]);
+        let shares = [2.0, 1.0, 0.25].map(|weight| weight / 3.25 * 3000.0);
+        for (starts, share) in uneven.iter().zip(shares) {
+            assert!((*starts as f64 - share).abs() < 100.0, "{uneven:?}");
+        }
+    }
+
+    /// AC-027 and AC-028: the same start is drawn the same way in any order of
+    /// the list, and a tool that is at its limit moves only its own work.
+    #[test]
+    fn a_tool_that_is_closed_moves_only_the_work_it_would_have_got() {
+        let all = [
+            place("claude", 1.0),
+            place("codex", 1.0),
+            place("grok", 1.0),
+        ];
+        let mut other_order = all.clone();
+        other_order.reverse();
+        let mut without_codex = all.clone();
+        without_codex[1].open = false;
+        let mut moved = std::collections::BTreeSet::new();
+        for ticket in 0..200 {
+            let before = chosen(&all, None, ticket).unwrap();
+            assert_eq!(chosen(&other_order, None, ticket).as_ref(), Some(&before));
+            let now = chosen(&without_codex, None, ticket).unwrap();
+            match before.as_str() {
+                "codex" => moved.insert(now),
+                _ => {
+                    assert_eq!(now, before);
+                    continue;
+                }
+            };
+        }
+        assert_eq!(moved.len(), 2, "its work goes to both of the others");
+        without_codex
+            .iter_mut()
+            .for_each(|place| place.open = false);
+        assert_eq!(chosen(&without_codex, None, 1), None, "the work waits");
+    }
+
+    /// AC-028: a tool the Project Manager named wins while it is open.
+    #[test]
+    fn a_named_tool_wins_over_the_draw_while_it_is_open() {
+        let mut places = [place("claude", 1.0), place("codex", 0.25)];
+        assert!((0..50)
+            .all(|ticket| { chosen(&places, Some("codex"), ticket).as_deref() == Some("codex") }));
+        places[1].open = false;
+        assert_eq!(chosen(&places, Some("codex"), 1).as_deref(), Some("claude"));
+    }
+
+    /// tools-and-accounts AC-059: a key from before the update takes part only
+    /// where nothing else is open, unless the Project Manager named its tool.
+    #[test]
+    fn a_last_resort_is_drawn_only_when_nothing_else_is_open() {
+        let mut places = [place("claude", 1.0), place("codex", 1.0)];
+        places[1].last_resort = true;
+        assert_eq!(drawn(&places), [3000, 0]);
+        assert_eq!(chances(&places), [("claude".to_string(), 100)].into());
+        assert_eq!(chosen(&places, Some("codex"), 1).as_deref(), Some("codex"));
+        places[0].open = false;
+        assert_eq!(drawn(&places), [0, 3000]);
+        places[0].open = true;
+        places[0].last_resort = true;
+        assert!(drawn(&places).iter().all(|starts| *starts > 1400));
     }
 
     #[test]
-    fn agents_keep_away_from_the_project_managers_place_while_another_is_about_as_free() {
-        let mut places = [
-            place("claude", Some((80.0, 25.0))),
-            place("codex", Some((60.0, 10.0))),
-        ];
-        assert_eq!(chosen(&places, None).as_deref(), Some("claude"));
-        places[0].project_manager_is_here = true;
-        assert_eq!(chosen(&places, None).as_deref(), Some("codex"));
-        places[1].room.as_mut().unwrap().spare = -30.0;
-        assert_eq!(chosen(&places, None).as_deref(), Some("claude"));
+    fn the_parts_of_a_ticket_do_not_run_together() {
+        assert_eq!(Ticket::of(&["7", "1"]), Ticket::of(&["7", "1"]));
+        assert_ne!(Ticket::of(&["7", "1"]), Ticket::of(&["71", ""]));
     }
 
     /// Places of the Project Manager, as `tool` or `tool/contract`, with what
@@ -418,7 +466,6 @@ mod tests {
                     account,
                     room: left.map(|left| Room {
                         left,
-                        spare: 0.0,
                         resets_at: None,
                     }),
                 }
@@ -645,27 +692,5 @@ mod tests {
             Some("claude/b"),
             "a tool that is no longer listed counts as none"
         );
-    }
-
-    /// AC-022: a fast agent goes where its speed costs nothing more, also when
-    /// another place has more room.
-    #[test]
-    fn a_fast_agent_prefers_a_place_that_gives_its_speed() {
-        let mut places = [
-            place("claude", Some((90.0, 60.0))),
-            place("codex", Some((60.0, 10.0))),
-        ];
-        assert_eq!(chosen(&places, None).as_deref(), Some("claude"));
-        places[0].gives_the_speed = false;
-        assert_eq!(chosen(&places, None).as_deref(), Some("codex"));
-        places[1].gives_the_speed = false;
-        assert_eq!(chosen(&places, None).as_deref(), Some("claude"));
-        places[1].gives_the_speed = true;
-        places[1].room = Some(Room {
-            left: 5.0,
-            spare: 0.0,
-            resets_at: None,
-        });
-        assert_eq!(chosen(&places, None).as_deref(), Some("claude"), "full");
     }
 }

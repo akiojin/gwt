@@ -330,7 +330,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: Default::default(),
             windows_shell: None,
-            hermes: Default::default(),
         }
     }
 
@@ -543,19 +542,20 @@ mod tests {
         let mut state = start_work_wizard();
         state.start_in_one_go(
             &StartByHandAsk {
-                request: " Look at the updates ".to_string(),
+                request: " Look at the updates \n\nand the logs".to_string(),
                 branch: Some("feature/kept".to_string()),
                 ..ask(StartByHandTarget::OneOff)
             },
             candidates().into_iter().nth(1),
         );
         assert_eq!(state.branch_name, "feature/kept");
-        assert_eq!(state.initial_prompt, "Look at the updates");
+        assert_eq!(state.initial_prompt, "Look at the updates \n\nand the logs");
         let LaunchWizardLaunchRequest::Agent(config) = go(&mut state, false) else {
             panic!("one-off work starts an agent");
         };
         assert_eq!(config.agent_id, gwt_agent::AgentId::ClaudeCode);
         assert_eq!(config.linked_issue_number, None);
+        assert_eq!(config.purpose.as_deref(), Some("Look at the updates"));
         assert_eq!(config.runtime_target, gwt_agent::LaunchRuntimeTarget::Host);
     }
 

@@ -946,6 +946,31 @@ test("a confirmed restart is the last step, and ends when the new gwt answers", 
   assert.deepEqual(versionUpdates.at(-1), { current: "9.26.0", latest: null });
 });
 
+test("a page that did not begin the restart offers the update no longer once it runs", () => {
+  const drain = { version: "9.26.0", since: new Date().toISOString(), reason: "auto", blocking: [] };
+  const shown = {
+    waiting: controller => controller.handleSchedulerStatus({ update_drain: drain }),
+    applying: controller => controller.handleUpdateAutoApply({ version: "9.26.0", phase: "applying" }),
+    ready: controller => controller.handleUpdateAutoApply({ version: "9.26.0", phase: "cancelled" }),
+  };
+  for (const [what, show] of Object.entries(shown)) {
+    const { document, options, versionUpdates } = createFixture();
+    const controller = createUpdateCtaController(options);
+    controller.gwtAnswered("9.25.0");
+    show(controller);
+    controller.connectionLost();
+    // Only the connection was short of a moment.
+    controller.gwtAnswered("9.25.0");
+    assert.ok(document.getElementById("update-cta"), what);
+    controller.connectionLost();
+    controller.gwtAnswered("9.26.0");
+    controller.handleSchedulerStatus({ update_drain: null });
+    assert.equal(document.getElementById("update-cta"), null, what);
+    assert.equal(controller.overviewModel.read().phase, "idle", what);
+    assert.deepEqual(versionUpdates.at(-1), { current: "9.26.0", latest: null }, what);
+  }
+});
+
 test("a gwt that came back with the old version promises no staged update, and asks gwt what happened", () => {
   const { document, controller, confirm, sent } = restartingFixture();
   confirm();
@@ -1577,6 +1602,18 @@ test("issue #4376: the draining CTA names its blockers and the modal offers Stop
   controller.handleUpdateAutoApply({ version: "9.99.0", phase: "cancelled" });
   assert.equal(fixture.document.getElementById("update-cta").dataset.status, "ready");
   assert.equal(fixture.document.getElementById("update-cta").textContent, "Update v9.99.0 ready — Restart now");
+});
+
+test("the countdown ends with the project that showed it, and is not drawn over the next one", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const fixture = createFixture(), project = new AbortController();
+  const controller = createUpdateCtaController({ ...fixture.options, signal: project.signal });
+  controller.handleUpdateAutoApply({ version: "9.91.0", phase: "scheduled", grace_secs: 60 });
+  assert.match(fixture.document.getElementById("update-cta").textContent, /applies in 60 s/);
+  project.abort();
+  fixture.document.getElementById("update-cta").parentElement.remove();
+  t.mock.timers.tick(5000);
+  assert.equal(fixture.document.querySelector("[data-update-cta-cancel]"), null, "nobody hears this Cancel any more");
 });
 
 test("issue #7250: scheduled auto-apply shows a countdown and a dedicated cancel button", (t) => {

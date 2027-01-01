@@ -16,7 +16,7 @@
 
 use std::{io, path::Path};
 
-use super::HookOutput;
+use super::{pm_told, HookOutput};
 use crate::pm_registry::{self, PmLoopState};
 
 // The floor between continuations comes from `PmSettings::loop_interval_secs`
@@ -426,7 +426,7 @@ fn degraded_refresh_context(error: &io::Error) -> Option<String> {
 /// prompt path. Refreshing Git and managed assets belongs to completed Stop
 /// or the launch worker, where it cannot race an active model turn.
 /// Re-arm the loop budget and stamp the conversation clock for T-093.
-pub fn handle_user_prompt_submit(worktree: &Path) -> io::Result<Option<String>> {
+pub fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Result<Option<String>> {
     let refresh_context = worktree.ancestors().find_map(|root| {
         if !pm_registry::is_pm_worktree(root) && !pm_registry::is_canonical_pm_worktree(root) {
             return None;
@@ -463,21 +463,48 @@ pub fn handle_user_prompt_submit(worktree: &Path) -> io::Result<Option<String>> 
     handle_user_prompt_submit_at(
         worktree,
         &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+        input,
     );
     Ok(refresh_context)
 }
 
-fn handle_user_prompt_submit_at(worktree: &Path, now: &str) {
+/// Whether this prompt is a round of supervision that gwt spaces out.
+fn is_one_round(input: &str, before: &PmLoopState) -> bool {
+    let input = serde_json::from_str::<serde_json::Value>(input).unwrap_or_default();
+    let prompt = input["prompt"].as_str().unwrap_or_default();
+    if prompt.trim().is_empty() {
+        // Some tools name no text. The first prompt after a wake is the wake.
+        return before.is_one_round && before.last_wake_at.is_some();
+    }
+    // The notice of a background task goes on with what was asked.
+    if prompt.trim_start().starts_with("<task-notification>")
+        && crate::pm_conversation::internal_prompt(prompt)
+    {
+        return before.is_one_round;
+    }
+    // Claude Code wraps what was pasted. Words behind it are a person's.
+    let text = pm_registry::split_provider_paste_envelope(prompt)
+        .filter(|(_, rest)| rest.trim().is_empty())
+        .map_or(prompt, |(pasted, _)| pasted);
+    let is_again = |line: &str| line.starts_with(pm_registry::PM_AGAIN_WAKE_INSTRUCTION);
+    let mut lines = text.trim().lines();
+    lines.next().is_some_and(is_again) && lines.next().is_none()
+}
+
+fn handle_user_prompt_submit_at(worktree: &Path, now: &str, input: &str) {
     if !super::is_resident_pm_worktree(worktree) {
         return;
     }
     let Some(state_path) = pm_registry::pm_loop_state_path_for_pm_worktree(worktree) else {
         return;
     };
+    let before = pm_registry::load_pm_loop_state(&state_path).unwrap_or_default();
+    let is_one_round = is_one_round(input, &before);
     let _ = pm_registry::save_pm_loop_state(
         &state_path,
         &PmLoopState {
             last_user_prompt_at: Some(now.to_string()),
+            is_one_round,
             ..PmLoopState::default()
         },
     );
@@ -652,8 +679,9 @@ fn handle_at(
             return HookOutput::Silent;
         }
     };
-    // common-pm-per-terminal FR-026: gwt wakes the PM when something changed.
-    if crate::overall_pm::enabled() {
+    // common-pm-per-terminal FR-026: gwt wakes the PM when something changed,
+    // and spaces out the rounds in between.
+    if state.is_one_round || crate::overall_pm::enabled() {
         end_own_chain(&state);
         return HookOutput::Silent;
     }
@@ -668,7 +696,15 @@ fn handle_at(
     } else {
         ""
     };
-    let output = HookOutput::stop_block(format!(
+    let first_order_clause = if monitor_prefs
+        .as_ref()
+        .is_some_and(|prefs| prefs.start_gate.waits_for_first_order())
+    {
+        format!("{} ", pm_registry::PM_FIRST_ORDER_WAKE_CLAUSE)
+    } else {
+        String::new()
+    };
+    let rules = format!(
         "Resident PM loop: run one cycle before stopping. {execution_clause} \
          If a background task is unavailable or the subscribe fails (e.g. no daemon endpoint), \
          skip it and continue the same cycle in degraded polling mode instead of treating it as a \
@@ -718,21 +754,34 @@ fn handle_at(
          If nothing is actionable after request-task reconciliation, stop again — the loop parks on its own \
          after repeated empty cycles (a cycle whose monitor snapshot changed — new launches, \
          escalations, or undigested failures — does not count as empty; an unchanged snapshot \
-         counts as empty even while launches run).{unchanged_clause}{refresh_context}",
+         counts as empty even while launches run).",
         steering_clause = pm_registry::PM_STEERING_CLAUSE,
         execution_clause = pm_registry::PM_GWTD_EXECUTION_CLAUSE,
         request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
         assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
-        first_order_clause = if monitor_prefs
-            .as_ref()
-            .is_some_and(|prefs| prefs.start_gate.waits_for_first_order())
-        {
-            format!("{} ", pm_registry::PM_FIRST_ORDER_WAKE_CLAUSE)
-        } else {
-            String::new()
-        },
         clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
-    ));
+    );
+    let named = pm_told::holds(current_session, pm_told::RESIDENT_LOOP, &rules);
+    let output = HookOutput::stop_block(if named {
+        format!(
+            "Resident PM loop: run one cycle before stopping, by the \"Resident PM loop\" rules \
+             given in full earlier in this conversation. They still hold, all of them. If you no \
+             longer see them, read `references/resident-loop.md`, `references/pr-inventory.md` \
+             and `references/agent-supervision.md` of the `gwt-pm` skill before you act. \
+             {first_order_clause}{execution_clause} Read a fresh `issue.monitor.status` and the \
+             open PRs with `pr.list`. {assignment_clause} {request_task_clause} Run `concern.list` \
+             and measure with `concern.measure`. {steering_clause} Never close an idle agent on \
+             the count alone, and never auto-close a PR. \
+             {clause}{unchanged_clause}{refresh_context}",
+            execution_clause = pm_registry::PM_GWTD_EXECUTION_WAKE_CLAUSE,
+            assignment_clause = pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
+            steering_clause = pm_registry::PM_STEERING_WAKE_CLAUSE,
+            request_task_clause = pm_registry::PM_REQUEST_TASK_WAKE_CLAUSE,
+            clause = pm_registry::PM_CYCLE_REPORTING_CLAUSE,
+        )
+    } else {
+        format!("{rules}{unchanged_clause}{refresh_context}")
+    });
     // Refresh can outlive a Pause toggle. Recheck under Pause's prefs lock
     // when committing the continuation, without holding that lock over Git I/O.
     match pm_registry::with_active_pm_loop(&pm_prefs_path, || {
@@ -756,6 +805,7 @@ fn handle_at(
         state.pending_own_block = true;
         state.last_snapshot_fingerprint = snapshot_fingerprint;
         let _ = pm_registry::save_pm_loop_state(&state_path, &state);
+        pm_told::gave(current_session, pm_told::RESIDENT_LOOP, &rules, !named);
         output
     }) {
         Ok(Some(output)) => output,
@@ -822,7 +872,7 @@ mod tests {
         );
         let measured = std::time::Instant::now();
         for _ in 0..100 {
-            let context = handle_user_prompt_submit(&worktree)
+            let context = handle_user_prompt_submit(&worktree, "{}")
                 .expect("a prompt only reads the failed refresh snapshot")
                 .expect("the prompt must explain unverified freshness");
             assert!(context.contains("freshness is unverified"), "{context}");
@@ -1267,7 +1317,8 @@ mod tests {
         prefs["settings"]["paused"] = serde_json::json!(true);
         std::fs::write(&prefs_path, serde_json::to_vec(&prefs).unwrap()).expect("pause PM");
 
-        handle_user_prompt_submit(&worktree).expect("direct user prompts must still be accepted");
+        handle_user_prompt_submit(&worktree, "{}")
+            .expect("direct user prompts must still be accepted");
 
         let state_path = pm_registry::pm_loop_state_path_for_pm_worktree(&worktree).unwrap();
         let state = pm_registry::load_pm_loop_state(&state_path).expect("loop state");
@@ -1366,6 +1417,46 @@ mod tests {
         ));
     }
 
+    /// common-pm-per-terminal FR-026: a round that gwt spaces out stays one turn,
+    /// and what a person says next starts the loop again.
+    #[test]
+    fn a_round_without_news_is_one_turn() {
+        let (_env_lock, home, _repo, worktree) = pm_fixture();
+        let _guard = set_fixture_gwt_home(&home);
+        let stops = |prompt: &str| {
+            let input = serde_json::json!({ "prompt": prompt }).to_string();
+            handle_user_prompt_submit(&worktree, &input).unwrap();
+            let now = "2999-08-08T00:00:00Z";
+            let output = handle_at(&worktree, now, false, Some(FIXTURE_PM_SESSION));
+            output == HookOutput::Silent
+        };
+        let again = crate::pm_quiet::Reason::Again.instruction();
+        assert!(stops(&format!("{again} Read the plan too.")));
+        let pasted =
+            format!("\n\n<pasted_content id=\"c676\">\n{again}\n</pasted_content id=\"c676\">\n");
+        let notice = "<task-notification>\n<task-id>1</task-id>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>";
+        assert!(!stops(&format!("{pasted}How is it going?")));
+        assert!(stops(&pasted));
+        assert!(stops(notice), "it goes on with that round");
+        assert!(!stops(&crate::pm_quiet::Reason::Round.instruction()));
+        assert!(!stops(notice));
+        assert!(stops(&pasted));
+        assert!(!stops(&format!("{notice}\nHow is it going?")));
+        assert!(stops(&pasted));
+        assert!(!stops("How is it going?"));
+
+        // A tool that names no text: the wake itself said which round it is.
+        let woken = PmLoopState {
+            last_wake_at: Some("2026-08-08T00:00:00Z".into()),
+            is_one_round: true,
+            ..PmLoopState::default()
+        };
+        let path = pm_registry::pm_loop_state_path_for_pm_worktree(&worktree).unwrap();
+        pm_registry::save_pm_loop_state(&path, &woken).unwrap();
+        assert!(stops(""));
+        assert!(!stops(""), "the next prompt is a person's");
+    }
+
     /// FR-012: a stopping PM is turned around into the next cycle while the
     /// Monitor is enabled — this is what converts one-shot into resident.
     #[test]
@@ -1410,6 +1501,47 @@ mod tests {
         assert!(reason.contains("background task"));
         assert!(reason.contains("do not wait for it"));
         assert!(reason.contains("immediately reconcile a fresh `issue.monitor.status` snapshot"));
+    }
+
+    /// common-pm-per-terminal FR-036: the rules go into a conversation once.
+    #[test]
+    fn a_later_cycle_names_the_rules_the_conversation_holds() {
+        let (_env_lock, home, _repo, worktree) = pm_fixture();
+        let _guard = set_fixture_gwt_home(&home);
+        let cycle = |minute: u32| {
+            let now = format!("2026-08-08T00:{minute:02}:00Z");
+            match handle_at(&worktree, &now, false, Some(FIXTURE_PM_SESSION)) {
+                HookOutput::StopBlock { reason } => reason,
+                other => panic!("cycle {minute}: {other:?}"),
+            }
+        };
+        let full = cycle(0);
+        assert!(full.contains("An orphan is a window"), "{full}");
+        let named = cycle(2);
+        assert!(
+            named.chars().count() * 3 < full.chars().count(),
+            "{} of {}: {named}",
+            named.chars().count(),
+            full.chars().count()
+        );
+        for kept in [
+            "Resident PM loop: run one cycle before stopping",
+            "references/resident-loop.md",
+            "Never close an idle agent on the count alone",
+            "never auto-close a PR",
+            "pm.request_tasks.read",
+            "`issue.monitor.status`",
+            "`pr.list`",
+            pm_registry::PM_ASSIGNMENT_WAKE_CLAUSE,
+            pm_registry::PM_STEERING_WAKE_CLAUSE,
+            pm_registry::PM_CYCLE_REPORTING_CLAUSE,
+        ] {
+            assert!(named.contains(kept), "`{kept}` is missing: {named}");
+        }
+        // A conversation that starts again or was shortened holds them no more.
+        pm_told::forget(Some(FIXTURE_PM_SESSION));
+        assert!(cycle(4).contains("An orphan is a window"));
+        assert!(!cycle(6).contains("An orphan is a window"));
     }
 
     /// common-pm-per-terminal FR-026: with the overall PM in use a finished
@@ -1598,7 +1730,7 @@ mod tests {
         let _deadline =
             gwt_core::operation_deadline::ScopedOperationDeadline::enter(std::time::Instant::now());
 
-        let context = handle_user_prompt_submit(&worktree)
+        let context = handle_user_prompt_submit(&worktree, "{}")
             .unwrap()
             .expect("snapshot context");
 
@@ -1614,7 +1746,7 @@ mod tests {
             std::os::unix::fs::symlink(home.path(), &alias).unwrap();
             let _alias_home = ScopedGwtHome::set(alias);
             let canonical_worktree = dunce::canonicalize(&worktree).unwrap();
-            let context = handle_user_prompt_submit(&canonical_worktree)
+            let context = handle_user_prompt_submit(&canonical_worktree, "{}")
                 .unwrap()
                 .expect("canonical PM cwd must retain the recorded snapshot with a symlink HOME");
             assert!(context.contains("state=Stale"), "{context}");
@@ -1636,7 +1768,7 @@ mod tests {
         assert_ne!(run_git(&worktree, &["rev-parse", "HEAD"]), target);
 
         let old_head = run_git(&worktree, &["rev-parse", "HEAD"]);
-        handle_user_prompt_submit(&worktree).expect("prompt snapshot");
+        handle_user_prompt_submit(&worktree, "{}").expect("prompt snapshot");
         assert_eq!(
             run_git(&worktree, &["rev-parse", "HEAD"]),
             old_head,
@@ -2330,7 +2462,7 @@ mod tests {
             assert!(minute < 60, "the cap must bound the loop");
         }
         // A user prompt re-arms.
-        handle_user_prompt_submit(&worktree).expect("prompt snapshot");
+        handle_user_prompt_submit(&worktree, "{}").expect("prompt snapshot");
         assert!(matches!(
             handle_at(
                 &worktree,
@@ -2528,7 +2660,7 @@ mod tests {
             ),
             HookOutput::StopBlock { .. }
         ));
-        handle_user_prompt_submit_at(&worktree, "2026-08-08T00:00:30Z");
+        handle_user_prompt_submit_at(&worktree, "2026-08-08T00:00:30Z", "{}");
 
         let state_path =
             pm_registry::pm_loop_state_path_for_pm_worktree(&worktree).expect("pm loop state path");

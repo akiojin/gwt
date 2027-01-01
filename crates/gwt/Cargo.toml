@@ -74,6 +74,12 @@ path = "examples/gwtd.rs"
 test = false
 harness = false
 
+# The phone that tests/rehearsal/flows.test.mjs connects to the real gwt.
+[[example]]
+name = "rehearsal_phone"
+path = "examples/rehearsal_phone.rs"
+test = false
+
 [[example]]
 name = "socket_fixtures"
 path = "examples/socket_fixtures.rs"
@@ -120,6 +126,7 @@ axum = { version = "0.8", features = ["ws"] }
 # still pulled in transitively by tray-icon for menu construction.
 tao = "0.38"
 base64.workspace = true
+flate2.workspace = true
 regex.workspace = true
 quick-xml = "0.43.0"
 # Keep the version in one place so dependency updates cannot leave Windows
@@ -128,6 +135,9 @@ rfd = { version = "0.18", features = ["common-controls-v6"] }
 reqwest.workspace = true
 sha2.workspace = true
 ring = "0.17"
+# Seals what two computers write before they talk directly
+# (spec direct-pm-talk). Pinned: a new version is reviewed first.
+hpke = { version = "=0.15.3", default-features = false, features = ["aes", "alloc", "getrandom", "x25519"] }
 # SPEC #6476 T-003l1u: coordinator TLS material, same version/features as the
 # rustls/tokio-rustls already locked through reqwest; ring provider only.
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }

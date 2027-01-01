@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { mountIsland } from "../react/islands.js";
 import { createUiStateStore } from "../ui-state-store.js";
@@ -32,6 +33,22 @@ test("without a project, the page offers the recent ones and the screen that ope
   page.find("#picker-open-project").click();
   assert.deepEqual(page.done, [["open", "/work/gwt"], "add"]);
   assert.equal(page.all("button").length, 3, "folders and clones are chosen on that screen only");
+  page.close();
+});
+
+test("a page that waits for its project does not call it closed", () => {
+  const page = entry({ opening: true });
+  assert.equal(page.find(".project-picker-title").textContent, "Opening this project…");
+  assert.equal(page.find("#project-picker").classList.contains("opening"), true, "the style shows it only after a moment");
+  assert.match(readFileSync(new URL("../styles/app.css", import.meta.url), "utf8"),
+    /\.project-picker\.opening \.project-picker-card \{ animation: project-picker-opening 1ms linear 300ms both; \}/);
+  assert.equal(page.find("#recent-project-list"), null);
+  assert.equal(page.find("#picker-open-project"), null);
+  page.set({ opening: false, error: "No such folder" });
+  assert.equal(page.find("#project-picker").classList.contains("opening"), false);
+  assert.equal(page.find(".project-picker-title").textContent, "This project is not open");
+  assert.equal(page.find("#project-picker-error").textContent, "No such folder");
+  assert.ok(page.find("#picker-open-project"));
   page.close();
 });
 

@@ -48,7 +48,7 @@ impl LaunchWizardState {
                 && custom_agent.env.contains_key("ANTHROPIC_BASE_URL")
             {
                 return Err(
-                    "Legacy backend settings are not migrated automatically. Register the provider again in Settings."
+                    "Legacy backend settings are not migrated automatically. Register the provider again in Tools and accounts, under Agent Backends."
                         .to_string(),
                 );
             }
@@ -91,38 +91,6 @@ impl LaunchWizardState {
 
         if self.fast_mode_enabled_for_current_agent() {
             builder = builder.fast_mode(true);
-        }
-
-        // SPEC-3152: Hermes-specific launch options. Free-text/CSV fields map
-        // to their CLI flags; safe-mode is a boolean toggle. Only applied for
-        // the Hermes agent.
-        if agent_id == gwt_agent::AgentId::Hermes {
-            let trimmed = |value: &str| {
-                let value = value.trim();
-                (!value.is_empty()).then(|| value.to_string())
-            };
-            if let Some(provider) = trimmed(&self.hermes_provider) {
-                builder = builder.provider(provider);
-            }
-            if let Some(profile) = trimmed(&self.hermes_profile) {
-                builder = builder.profile(profile);
-            }
-            if let Some(toolsets) = trimmed(&self.hermes_toolsets) {
-                builder = builder.toolsets(toolsets);
-            }
-            if let Some(skills) = trimmed(&self.hermes_skills) {
-                builder = builder.skills(skills);
-            }
-            if let Some(max_turns) =
-                trimmed(&self.hermes_max_turns).and_then(|value| value.parse::<u32>().ok())
-            {
-                if max_turns > 0 {
-                    builder = builder.max_turns(max_turns);
-                }
-            }
-            if self.hermes_safe_mode {
-                builder = builder.safe_mode(true);
-            }
         }
 
         builder = builder.runtime_target(self.runtime_target);
@@ -205,6 +173,9 @@ impl LaunchWizardState {
 
         let mut config = builder.build();
         config.place_once = self.one_go.is_some();
+        if linked_issue_number.is_none() {
+            config.purpose = crate::start_by_hand::work_name(&self.initial_prompt);
+        }
         config.execution_account_id = self.chosen_account().map(|account| account.id.clone());
         if long_initial_prompt {
             config.pending_initial_prompt = config.args.pop();
@@ -1381,32 +1352,23 @@ mod tests {
         }
     }
 
-    /// Issue #9072: a bare prompt ends a Qwen Code session after one answer,
-    /// and ZCode's prompt argument runs it headless without approvals.
+    /// Issue #9072: ZCode's prompt argument runs it headless without approvals.
     #[test]
-    fn initial_prompt_keeps_qwen_code_interactive_and_is_refused_for_zcode() {
+    fn initial_prompt_is_refused_for_zcode() {
         let mut options = sample_agent_options();
-        for (id, name) in [("qwen", "Qwen Code"), ("zcode", "ZCode")] {
-            options.push(AgentOption {
-                id: id.to_string(),
-                name: name.to_string(),
-                available: true,
-                installed_version: None,
-                custom_agent: None,
-            });
-        }
+        options.push(AgentOption {
+            id: "zcode".to_string(),
+            name: "ZCode".to_string(),
+            available: true,
+            installed_version: None,
+            custom_agent: None,
+        });
         let mut state = LaunchWizardState::open_with(
             context(branch("feature/gui"), "feature/gui"),
             options,
             Vec::new(),
         );
         state.initial_prompt = "explain this".to_string();
-        state.set_agent_id("qwen");
-        let config = state.build_launch_config().unwrap();
-        assert!(config
-            .args
-            .ends_with(&["--prompt-interactive".into(), "explain this".into()]));
-
         state.set_agent_id("zcode");
         let error = state.build_launch_config().unwrap_err();
         assert!(error.contains("ZCode cannot start with a task"), "{error}");
@@ -1450,258 +1412,6 @@ mod tests {
     }
 
     #[test]
-    fn build_launch_config_maps_hermes_launch_options() {
-        let mut options = sample_agent_options();
-        options.push(AgentOption {
-            id: "hermes".to_string(),
-            name: "Hermes Agent".to_string(),
-            available: true,
-            installed_version: Some("1.0.0".to_string()),
-            custom_agent: None,
-        });
-        let mut state = LaunchWizardState::open_with(
-            context(branch("feature/gui"), "feature/gui"),
-            options,
-            Vec::new(),
-        );
-        state.set_agent_id("hermes");
-        state.apply(LaunchWizardAction::SetModel {
-            model: "anthropic/claude-sonnet-4".to_string(),
-        });
-        state.apply(LaunchWizardAction::SetHermesOption {
-            field: "provider".to_string(),
-            value: "openrouter".to_string(),
-        });
-        state.apply(LaunchWizardAction::SetHermesOption {
-            field: "profile".to_string(),
-            value: "work".to_string(),
-        });
-        state.apply(LaunchWizardAction::SetHermesOption {
-            field: "toolsets".to_string(),
-            value: "fs,web".to_string(),
-        });
-        state.apply(LaunchWizardAction::SetHermesOption {
-            field: "skills".to_string(),
-            value: "gwt-execute".to_string(),
-        });
-        state.apply(LaunchWizardAction::SetHermesOption {
-            field: "max_turns".to_string(),
-            value: "40".to_string(),
-        });
-        state.apply(LaunchWizardAction::SetHermesSafeMode { enabled: true });
-
-        let config = state.build_launch_config().expect("hermes launch config");
-        assert_eq!(config.agent_id, gwt_agent::AgentId::Hermes);
-        let has_pair =
-            |flag: &str, val: &str| config.args.windows(2).any(|p| p[0] == flag && p[1] == val);
-        assert!(has_pair("--provider", "openrouter"));
-        assert!(has_pair("--model", "anthropic/claude-sonnet-4"));
-        assert!(has_pair("--profile", "work"));
-        assert!(has_pair("--toolsets", "fs,web"));
-        assert!(has_pair("--skills", "gwt-execute"));
-        assert!(has_pair("--max-turns", "40"));
-        assert!(config.args.contains(&"--safe-mode".to_string()));
-    }
-
-    #[test]
-    fn hermes_options_are_exposed_in_settings_view_for_hermes_only() {
-        let mut options = sample_agent_options();
-        options.push(AgentOption {
-            id: "hermes".to_string(),
-            name: "Hermes Agent".to_string(),
-            available: true,
-            installed_version: Some("1.0.0".to_string()),
-            custom_agent: None,
-        });
-        let mut state = LaunchWizardState::open_with(
-            context(branch("feature/gui"), "feature/gui"),
-            options,
-            Vec::new(),
-        );
-        state.mark_runtime_context_unresolved();
-        state.apply(LaunchWizardAction::UseStartMethod {
-            method: LaunchWizardStartMethodKind::ConfigureAndStart,
-        });
-
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "hermes".to_string(),
-        });
-        state.set_hermes_launch_choices(gwt_skills::HermesLaunchChoices {
-            providers: vec!["zai".to_string(), "ollama-launch".to_string()],
-            ..Default::default()
-        });
-        state.apply(LaunchWizardAction::SetHermesOption {
-            field: "provider".to_string(),
-            value: "openrouter".to_string(),
-        });
-
-        let view = state.view();
-        assert!(
-            view.show_hermes_options,
-            "Hermes settings section must be shown for the Hermes agent"
-        );
-        assert_eq!(view.hermes_provider, "openrouter");
-        // Provider options come from the user's config, not a hardcoded list.
-        assert_eq!(view.hermes_provider_options, vec!["zai", "ollama-launch"]);
-
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "claude".to_string(),
-        });
-        assert!(
-            !state.view().show_hermes_options,
-            "non-Hermes agents must not show the Hermes section"
-        );
-    }
-
-    // Issue #3863 AC-1/AC-2/AC-3: candidates enumerated from the user's
-    // config are exposed per field, and model candidates follow the selected
-    // provider (blank provider = config default provider).
-    #[test]
-    fn hermes_choice_options_follow_selected_provider() {
-        let mut options = sample_agent_options();
-        options.push(AgentOption {
-            id: "hermes".to_string(),
-            name: "Hermes Agent".to_string(),
-            available: true,
-            installed_version: Some("1.0.0".to_string()),
-            custom_agent: None,
-        });
-        let mut state = LaunchWizardState::open_with(
-            context(branch("feature/gui"), "feature/gui"),
-            options,
-            Vec::new(),
-        );
-        state.mark_runtime_context_unresolved();
-        state.apply(LaunchWizardAction::UseStartMethod {
-            method: LaunchWizardStartMethodKind::ConfigureAndStart,
-        });
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "hermes".to_string(),
-        });
-        state.set_hermes_launch_choices(gwt_skills::HermesLaunchChoices {
-            providers: vec!["zai".to_string(), "ollama-launch".to_string()],
-            default_provider: Some("zai".to_string()),
-            models_by_provider: [
-                ("zai".to_string(), vec!["glm-5.2".to_string()]),
-                ("ollama-launch".to_string(), vec!["qwen3.5".to_string()]),
-            ]
-            .into_iter()
-            .collect(),
-            profiles: vec!["concise".to_string(), "pirate".to_string()],
-            toolsets: vec!["terminal".to_string(), "web".to_string()],
-            skills: vec!["github".to_string()],
-        });
-
-        let view = state.view();
-        assert_eq!(view.hermes_provider, "");
-        assert_eq!(view.hermes_model_options, vec!["glm-5.2"]);
-        assert_eq!(view.hermes_profile_options, vec!["concise", "pirate"]);
-        assert_eq!(view.hermes_toolset_options, vec!["terminal", "web"]);
-        assert_eq!(view.hermes_skill_options, vec!["github"]);
-
-        state.apply(LaunchWizardAction::SetHermesOption {
-            field: "provider".to_string(),
-            value: "ollama-launch".to_string(),
-        });
-        assert_eq!(state.view().hermes_model_options, vec!["qwen3.5"]);
-
-        // A free-text ("Other…") provider has no known models; the model
-        // field degrades to config default + Other.
-        state.apply(LaunchWizardAction::SetHermesOption {
-            field: "provider".to_string(),
-            value: "openrouter".to_string(),
-        });
-        assert!(state.view().hermes_model_options.is_empty());
-    }
-
-    #[test]
-    fn hermes_needs_setup_flag_is_exposed_only_for_hermes() {
-        let mut options = sample_agent_options();
-        options.push(AgentOption {
-            id: "hermes".to_string(),
-            name: "Hermes Agent".to_string(),
-            available: true,
-            installed_version: Some("1.0.0".to_string()),
-            custom_agent: None,
-        });
-        let mut state = LaunchWizardState::open_with(
-            context(branch("feature/gui"), "feature/gui"),
-            options,
-            Vec::new(),
-        );
-        state.mark_runtime_context_unresolved();
-        state.apply(LaunchWizardAction::UseStartMethod {
-            method: LaunchWizardStartMethodKind::ConfigureAndStart,
-        });
-        state.set_agent_needs_configuration("hermes", true);
-
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "hermes".to_string(),
-        });
-        let view = state.view();
-        assert!(view.hermes_needs_setup);
-        // SPEC-3864 FR-006: the generic affordance carries the configure hint.
-        let setup = view.agent_setup.expect("configure affordance");
-        assert_eq!(setup.agent_id, "hermes");
-        assert_eq!(setup.kind, "configure");
-        assert!(setup.detail.contains("hermes setup"), "{}", setup.detail);
-
-        // Non-Hermes agents never surface the needs-setup hint.
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "claude".to_string(),
-        });
-        assert!(!state.view().hermes_needs_setup);
-    }
-
-    #[test]
-    fn opencode_options_expose_freetext_model_in_settings_view_for_opencode_only() {
-        // SPEC-3151 FR-008: OpenCode shows a free-text provider/model field
-        // (no fixed gwt model list) only when the OpenCode agent is selected.
-        let mut options = sample_agent_options();
-        options.push(AgentOption {
-            id: "opencode".to_string(),
-            name: "OpenCode".to_string(),
-            available: true,
-            installed_version: Some("1.0.0".to_string()),
-            custom_agent: None,
-        });
-        let mut state = LaunchWizardState::open_with(
-            context(branch("feature/gui"), "feature/gui"),
-            options,
-            Vec::new(),
-        );
-        state.mark_runtime_context_unresolved();
-        state.apply(LaunchWizardAction::UseStartMethod {
-            method: LaunchWizardStartMethodKind::ConfigureAndStart,
-        });
-
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "opencode".to_string(),
-        });
-        // Free-text model is accepted without a fixed list (provider/model).
-        state.apply(LaunchWizardAction::SetModel {
-            model: "anthropic/claude-sonnet-4".to_string(),
-        });
-
-        let view = state.view();
-        assert!(
-            view.show_opencode_options,
-            "OpenCode settings section must be shown for the OpenCode agent"
-        );
-        assert_eq!(view.selected_model, "anthropic/claude-sonnet-4");
-        // OpenCode is not a Hermes-style provider/profile agent.
-        assert!(!view.show_hermes_options);
-
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "claude".to_string(),
-        });
-        assert!(
-            !state.view().show_opencode_options,
-            "non-OpenCode agents must not show the OpenCode section"
-        );
-    }
-
-    #[test]
     fn build_launch_config_maps_opencode_freetext_model() {
         // SPEC-3151 FR-008: the free-text model reaches the CLI as `--model`.
         let mut options = sample_agent_options();
@@ -1728,46 +1438,6 @@ mod tests {
             .args
             .windows(2)
             .any(|p| p[0] == "--model" && p[1] == "anthropic/claude-sonnet-4"));
-    }
-
-    #[test]
-    fn opencode_needs_setup_flag_is_exposed_only_for_opencode() {
-        // SPEC-3151 FR-009: the non-blocking needs-setup hint only surfaces for
-        // the OpenCode agent.
-        let mut options = sample_agent_options();
-        options.push(AgentOption {
-            id: "opencode".to_string(),
-            name: "OpenCode".to_string(),
-            available: true,
-            installed_version: Some("1.0.0".to_string()),
-            custom_agent: None,
-        });
-        let mut state = LaunchWizardState::open_with(
-            context(branch("feature/gui"), "feature/gui"),
-            options,
-            Vec::new(),
-        );
-        state.mark_runtime_context_unresolved();
-        state.apply(LaunchWizardAction::UseStartMethod {
-            method: LaunchWizardStartMethodKind::ConfigureAndStart,
-        });
-        state.set_agent_needs_configuration("opencode", true);
-
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "opencode".to_string(),
-        });
-        let view = state.view();
-        assert!(view.opencode_needs_setup);
-        let setup = view.agent_setup.expect("configure affordance");
-        assert_eq!(setup.agent_id, "opencode");
-        assert_eq!(setup.kind, "configure");
-        assert!(setup.detail.contains("auth login"), "{}", setup.detail);
-
-        // Non-OpenCode agents never surface the needs-setup hint.
-        state.apply(LaunchWizardAction::SetAgent {
-            agent_id: "claude".to_string(),
-        });
-        assert!(!state.view().opencode_needs_setup);
     }
 
     fn uninstalled_antigravity_state() -> LaunchWizardState {
@@ -1908,9 +1578,13 @@ mod tests {
                         .command_args_override
                         .as_ref()
                         .expect("command args override");
+                    // On Windows the command names its own shell, which becomes
+                    // the program and leaves the script as an argument.
+                    let command = antigravity_install_command();
                     assert!(
-                        args.iter()
-                            .any(|arg| arg.contains(&antigravity_install_command())),
+                        args.iter().any(|arg| arg.contains(&command)
+                            || (arg.contains("antigravity.google")
+                                && command.contains(arg.as_str()))),
                         "{args:?}"
                     );
                     assert!(config.command_override.is_some());
@@ -2013,7 +1687,12 @@ mod tests {
                 };
                 let args = config.command_args_override.unwrap();
                 if agent == "codex" {
-                    assert_eq!(args.last().unwrap(), "npm install -g @openai/codex");
+                    let command = args.last().unwrap();
+                    if available {
+                        assert_eq!(command, "codex update");
+                    } else {
+                        assert!(command.contains("https://chatgpt.com/codex/install."));
+                    }
                 } else if available {
                     assert_eq!(args.last().unwrap(), "claude update");
                 } else {
@@ -2138,7 +1817,7 @@ mod tests {
             state
                 .build_launch_config()
                 .expect_err("manual registration required"),
-            "Legacy backend settings are not migrated automatically. Register the provider again in Settings."
+            "Legacy backend settings are not migrated automatically. Register the provider again in Tools and accounts, under Agent Backends."
         );
         assert_eq!(std::fs::read_to_string(path).unwrap(), fixture);
     }

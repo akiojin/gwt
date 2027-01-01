@@ -28,8 +28,36 @@ use std::{
 };
 use tokio::sync::{broadcast, oneshot};
 
+/// How long the words of a person wait for what gwt itself types into the pane.
+const SEND_WAITS: std::time::Duration = std::time::Duration::from_secs(5);
+const SEND_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
 /// Budget for cleaning up and reporting a failed launch (Issue #7670).
 const FAILED_LAUNCH_SETTLEMENT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Write the words of a person right after what gwt itself types, and tell when
+/// the last try began. `asks` looks at the screen again before every new try.
+fn write_words(
+    write: impl Fn() -> Result<(), String>,
+    asks: impl Fn() -> bool,
+    began: impl Fn() -> bool,
+) -> (Result<(), String>, std::time::Instant) {
+    let first = std::time::Instant::now();
+    let mut started = first;
+    loop {
+        let result = write();
+        let taken = result
+            .as_ref()
+            .is_err_and(|error| error.contains(gwt_terminal::pty::INPUT_IS_TAKEN));
+        if !taken || began() || first.elapsed() >= SEND_WAITS {
+            return (result, started);
+        }
+        thread::sleep(SEND_AGAIN);
+        if asks() {
+            return (Err(super::events::QUESTION_CAME_UP.into()), started);
+        }
+        started = std::time::Instant::now();
+    }
+}
 
 /// Whether both Sessions continue one native conversation.
 fn same_conversation(left: &gwt_agent::Session, right: &gwt_agent::Session) -> bool {
@@ -137,6 +165,8 @@ pub(crate) struct WindowRuntime {
     ordinary_error_detail: Option<super::runtime_events::OrdinaryAgentErrorDetail>,
     last_output_at: Option<String>,
     last_published_output_seq: u64,
+    /// Whether the GUI heard that the screen shows no draft any more.
+    told_deleted: bool,
     pub(crate) pty: Arc<PtyHandle>,
     pub(crate) incarnation: u64,
     pub(crate) pane: Arc<Mutex<Pane>>,
@@ -1533,6 +1563,7 @@ pub(crate) struct OwnerState {
     policy_usage_accounts: Vec<gwt_core::usage::ProviderUsage>,
     policy_capacity_resumes: HashMap<String, super::runtime_events::ProviderCapacityResume>,
     account_switches: HashMap<String, accounts::AccountSwitchState>,
+    words_at_a_menu: Vec<accounts::WordsAtAMenu>,
     #[cfg(any(test, feature = "test-gh-guard"))]
     next_capacity_checkpoint: Option<(
         String,
@@ -1642,6 +1673,7 @@ impl OwnerState {
             policy_usage_accounts: Vec::new(),
             policy_capacity_resumes: HashMap::new(),
             account_switches: HashMap::new(),
+            words_at_a_menu: Vec::new(),
             agent_registry,
             shared_registry_initialization: None,
             registry_projection,
@@ -2812,14 +2844,7 @@ impl OwnerState {
                     input,
                 } => {
                     self.input_jobs -= 1;
-                    if let Some(input) = input {
-                        self.account_input_written(input, result.is_ok());
-                    }
-                    let _ = reply.send(
-                        result.map(|observation| json!({"ok":true,
-                            "has_unsent_user_input":observation.map(|value| value.has_unsent_user_input),
-                            "input_observation":observation})),
-                    );
+                    self.finish_input(reply, result, input);
                 }
                 OwnerMessage::AccountPoolProbed {
                     id,
@@ -3400,6 +3425,7 @@ impl OwnerState {
                 ordinary_error_detail: None,
                 last_output_at: None,
                 last_published_output_seq: 0,
+                told_deleted: false,
                 pty,
                 pane,
                 output_thread: Some(output_thread),
@@ -4636,31 +4662,28 @@ impl OwnerState {
                 } => (id, incarnation, None, Some(text)),
                 _ => unreachable!(),
             };
-            let entry = self.exact(&id, incarnation).and_then(|runtime| {
-                let writers = self.pty_writers.read().map_err(|error| error.to_string())?;
-                writers
-                    .get(&id)
-                    .filter(|entry| {
-                        entry.current.load(Ordering::Acquire)
-                            && Arc::ptr_eq(&entry.current, &runtime.current)
-                            && Arc::ptr_eq(&entry.handle, &runtime.pty)
-                    })
-                    .cloned()
-                    .ok_or_else(|| "pane has no current physical writer".into())
-            });
-            match entry {
+            match self.current_writer(&id, incarnation) {
                 Err(error) => {
                     let _ = reply.send(Err(error));
                 }
                 // Keys from the terminal itself answer the question.
                 Ok(_) if text.is_some() && self.choice_is_open(&id) => {
-                    let _ = reply.send(Err(
-                        "This agent is asking a question on its screen, so nothing was sent. Answer it in the terminal first."
-                            .into(),
-                    ));
+                    let input = accounts::InputCapture {
+                        id,
+                        incarnation,
+                        bytes: text.expect("typed input").into_bytes(),
+                        typed: true,
+                        started: std::time::Instant::now(),
+                        began: false,
+                    };
+                    let refused = super::events::QUESTION_ON_SCREEN;
+                    if let Some((reply, _)) = self.keep_words_at_a_menu(reply, refused, input) {
+                        let _ = reply.send(Err(refused.into()));
+                    }
                 }
                 Ok(entry) => {
-                    let started = std::time::Instant::now();
+                    let mut started = std::time::Instant::now();
+                    let question = self.question_on_screen(&id);
                     self.account_input_started(&id, incarnation);
                     // The pointer passing over a pane or its focus changing is
                     // not a person answering, resuming or taking over.
@@ -4680,7 +4703,7 @@ impl OwnerState {
                     let sender = self.sender.clone();
                     spawn_owner_worker(move || {
                         // Issue #7701: human input outranks an unconfirmed wake.
-                        if !reported {
+                        let release = || {
                             if let Err(error) = super::pm_delivery::release_retained_wake(
                                 &entry,
                                 None,
@@ -4689,20 +4712,52 @@ impl OwnerState {
                             ) {
                                 tracing::warn!(%error, "PM wake input retention was not released");
                             }
+                        };
+                        if !reported {
+                            release();
                         }
-                        let began = std::cell::Cell::new(false);
+                        let reached = std::cell::Cell::default();
                         let result = match bytes.as_deref() {
                             Some(bytes) => super::agent_dispatch::write_current_raw_input(
                                 &writers, &id, &entry, bytes,
                             ),
-                            None => super::agent_dispatch::write_current_pane_input_noting(
-                                &writers,
-                                &id,
-                                &entry,
-                                text.as_deref().expect("typed input"),
-                                None,
-                                &began,
-                            ),
+                            None => {
+                                let (result, last) = write_words(
+                                    || {
+                                        super::agent_dispatch::write_current_pane_input_noting(
+                                            &writers,
+                                            &id,
+                                            &entry,
+                                            text.as_deref().expect("typed input"),
+                                            None,
+                                            &reached,
+                                        )
+                                    },
+                                    || {
+                                        release();
+                                        question()
+                                    },
+                                    || reached.get() != super::agent_dispatch::Reached::Nothing,
+                                );
+                                started = last;
+                                // Without bracketed paste the tool took the lines
+                                // of it before the last Enter was refused.
+                                let is_begun =
+                                    reached.get() == super::agent_dispatch::Reached::Agent;
+                                result.map_err(|error| {
+                                    use gwt_terminal::submit::{
+                                        ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT,
+                                    };
+                                    let is_refused = [ENTER_IS_NOT_FOR_THE_TEXT, WORDS_WAIT]
+                                        .iter()
+                                        .any(|why| error.contains(why));
+                                    if is_begun && is_refused {
+                                        super::events::ONLY_A_PART_WENT.into()
+                                    } else {
+                                        error
+                                    }
+                                })
+                            }
                         };
                         let result = result
                             .map(|()| super::events::OwnerInputObservation::capture(&entry.handle));
@@ -4715,7 +4770,7 @@ impl OwnerState {
                             bytes,
                             typed,
                             started,
-                            began: began.get(),
+                            began: reached.get() == super::agent_dispatch::Reached::Agent,
                         });
                         let _ = sender.send(OwnerMessage::InputWritten {
                             reply,
@@ -4725,6 +4780,16 @@ impl OwnerState {
                     });
                 }
             }
+            return;
+        }
+        if let OwnerCommand::AnswerQuestion {
+            id,
+            incarnation,
+            asking,
+            answers,
+        } = request.command
+        {
+            self.answer_question(id, incarnation, asking, answers, reply);
             return;
         }
         if let OwnerCommand::CancelPmWake {
@@ -4988,6 +5053,13 @@ impl OwnerState {
                     return;
                 }
             }
+            // The page lays a pane out anew as it stops. A pane that is going, or
+            // gone, has no size left to change, and nobody is to be told so.
+            OwnerCommand::Resize { id, .. }
+                if !self.runtimes.contains_key(&id) || self.closing.contains_key(&id) =>
+            {
+                Ok(json!({"ok":true}))
+            }
             OwnerCommand::Resize {
                 id,
                 incarnation,
@@ -5009,8 +5081,14 @@ impl OwnerState {
                 id,
                 incarnation,
                 deleted_account_id,
+                to_account_id,
             } => self
-                .request_account_switch(&id, incarnation, deleted_account_id.as_deref())
+                .request_account_switch(
+                    &id,
+                    incarnation,
+                    deleted_account_id.as_deref(),
+                    to_account_id,
+                )
                 .map(|()| json!({"ok":true})),
 
             OwnerCommand::InvalidateProjectObservation { .. }
@@ -5040,6 +5118,7 @@ impl OwnerState {
             | OwnerCommand::MobileInputOutcome { .. }
             | OwnerCommand::SettleMobileInput { .. }
             | OwnerCommand::SendInput { .. }
+            | OwnerCommand::AnswerQuestion { .. }
             | OwnerCommand::PmWakeInput { .. }
             | OwnerCommand::CancelPmWake { .. }
             | OwnerCommand::PendingCancel { .. }
@@ -5048,6 +5127,95 @@ impl OwnerState {
             | OwnerCommand::ContinueWork { .. } => unreachable!(),
         };
         let _ = reply.send(result);
+    }
+
+    fn current_writer(
+        &self,
+        id: &str,
+        incarnation: u64,
+    ) -> Result<Arc<super::agent_dispatch::PtyWriterEntry>, String> {
+        let runtime = self.exact(id, incarnation)?;
+        let writers = self.pty_writers.read().map_err(|error| error.to_string())?;
+        writers
+            .get(id)
+            .filter(|entry| {
+                entry.current.load(Ordering::Acquire)
+                    && Arc::ptr_eq(&entry.current, &runtime.current)
+                    && Arc::ptr_eq(&entry.handle, &runtime.pty)
+            })
+            .cloned()
+            .ok_or_else(|| "pane has no current physical writer".into())
+    }
+
+    /// What a person chose on the page goes into the menu that the tool shows,
+    /// key by key (task-conversation-screen FR-089).
+    fn answer_question(
+        &mut self,
+        id: String,
+        incarnation: u64,
+        asking: String,
+        answers: Vec<super::agent_question::QuestionAnswer>,
+        reply: oneshot::Sender<OwnerReply>,
+    ) {
+        // Only the tool's own question, never a permission or a sign-in.
+        let captured = self.current_writer(&id, incarnation).and_then(|entry| {
+            let runtime = self.exact(&id, incarnation)?;
+            if !runtime
+                .policy
+                .approval
+                .is_some_and(|prompt| prompt.question)
+            {
+                return Err("This agent does not wait for an answer any more.".into());
+            }
+            let agent = runtime.agent.as_ref().ok_or("This is no agent.")?;
+            let session = agent.active.session_id.clone();
+            Ok((entry, runtime.pane.clone(), session))
+        });
+        let (entry, pane, session) = match captured {
+            Ok(captured) => captured,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let started = std::time::Instant::now();
+        self.account_input_started(&id, incarnation);
+        self.begin_policy_input(&id, b"\r");
+        self.input_jobs += 1;
+        let writers = self.pty_writers.clone();
+        let sender = self.sender.clone();
+        spawn_owner_worker(move || {
+            let mut began = false;
+            // Two questions can have the same words.
+            let result = super::agent_question::is_asking(&session, &asking)
+                .and_then(|()| {
+                    super::agent_question::Keyboard {
+                        screen: &|| pane.lock().ok().map(|pane| pane.screen().contents()),
+                        write: &mut |keys| {
+                            super::agent_dispatch::write_current_raw_input(
+                                &writers, &id, &entry, keys,
+                            )?;
+                            began = true;
+                            Ok(())
+                        },
+                        patience: super::agent_question::PATIENCE,
+                    }
+                    .answer(&answers)
+                })
+                .map(|()| super::events::OwnerInputObservation::capture(&entry.handle));
+            let _ = sender.send(OwnerMessage::InputWritten {
+                reply,
+                result,
+                input: Some(accounts::InputCapture {
+                    id,
+                    incarnation,
+                    bytes: b"\r".to_vec(),
+                    typed: false,
+                    started,
+                    began,
+                }),
+            });
+        });
     }
 
     fn mobile_input_command(&mut self, command: OwnerCommand) -> OwnerReply {
@@ -11748,8 +11916,12 @@ impl OwnerState {
                 runtime.policy.released_api_error = None;
                 runtime.policy.heard_of_model = true;
                 if let Some(notice) = runtime.policy.sign_in_notice.as_mut() {
-                    // It asks again.
-                    notice.answered = None;
+                    // It asks again. With the time of the request before, this
+                    // end of the sign-in would count as the one that a person
+                    // has already put the task back from.
+                    if notice.answered.take().is_some() {
+                        notice.since = at.unwrap_or_else(gwt_core::timestamp::UtcTimestamp::now);
+                    }
                 }
             }
             // The notice may be painted already, or arrive with later output.
@@ -11808,6 +11980,7 @@ impl OwnerState {
         if progress || event.source_event.as_deref() == Some("Stop") {
             self.account_turn_was_heard(&id);
         }
+        self.account_input_was_told(&id, event.source_event.as_deref());
         let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
         let publish_heartbeat = runtime
             .policy
@@ -11832,7 +12005,19 @@ impl OwnerState {
         }
         let runtime = self.runtimes.get_mut(&id).expect("matched exact Session");
         runtime.policy.pending_account_post = None;
-        runtime.policy.approval = None;
+        let asks = crate::autonomous_handoff::is_question_tool;
+        match event.source_event.as_deref() {
+            Some("PreToolUse") if event.tool_name.as_deref().is_some_and(asks) => {
+                runtime.policy.asked = true;
+            }
+            // Its helpers go on with their own tools meanwhile.
+            Some("PreToolUse") => {}
+            Some("PostToolUse") if !event.tool_name.as_deref().is_some_and(asks) => {}
+            _ => runtime.policy.asked = false,
+        }
+        let question =
+            (runtime.policy.approval).filter(|prompt| runtime.policy.asked && prompt.question);
+        runtime.policy.approval = question;
         runtime.policy.approval_settle_at = None;
         runtime.policy.start_question_due = None;
         runtime.policy.start_rest_due = None;
@@ -11865,7 +12050,9 @@ impl OwnerState {
             runtime.policy.released_api_error = runtime.policy.api_error.take();
         }
         runtime.hook_status = Some(hook_status);
-        if crate::window_state::is_live_agent_hook_state(hook_status) {
+        if question.is_some() {
+            // It waits on, and says so already.
+        } else if crate::window_state::is_live_agent_hook_state(hook_status) {
             let agent_id = runtime
                 .agent
                 .as_ref()
@@ -12254,19 +12441,55 @@ impl OwnerState {
         }
     }
 
+    /// The write of an input ended: tell whoever sent it.
+    fn finish_input(
+        &mut self,
+        reply: oneshot::Sender<super::events::OwnerReply>,
+        result: Result<Option<super::events::OwnerInputObservation>, String>,
+        input: Option<accounts::InputCapture>,
+    ) {
+        let (reply, input) = match (&result, input) {
+            (Err(refused), Some(input)) => {
+                let id = input.id.clone();
+                let Some((reply, input)) = self.keep_words_at_a_menu(reply, refused, input) else {
+                    // It is not on its way to the terminal any more, so the
+                    // move to another account may begin.
+                    self.account_input_finished(&id);
+                    return;
+                };
+                (reply, Some(input))
+            }
+            (_, input) => (reply, input),
+        };
+        if let Some(input) = input {
+            self.account_input_written(input, result.is_ok());
+        }
+        let _ = reply.send(result.map(|observation| {
+            json!({"ok":true,
+                "has_unsent_user_input":observation.map(|value| value.has_unsent_user_input),
+                "input_observation":observation})
+        }));
+    }
+
     fn choice_is_open(&self, id: &str) -> bool {
-        self.runtimes.get(id).is_some_and(|runtime| {
-            let provider = super::runtime_events::approval_provider(
-                runtime
-                    .agent
-                    .as_ref()
-                    .map(|agent| agent.active.agent_id.as_str()),
-            );
-            runtime.agent.is_some()
-                && runtime.pane.lock().is_ok_and(|pane| {
-                    crate::window_state::choice_is_open(provider, &pane.screen().contents())
+        self.question_on_screen(id)()
+    }
+
+    /// Looks at the screen of this agent, as it is at each call, for a question.
+    fn question_on_screen(&self, id: &str) -> impl Fn() -> bool + Send + 'static {
+        let seen = self.runtimes.get(id).and_then(|runtime| {
+            let agent = runtime.agent.as_ref()?;
+            let provider =
+                super::runtime_events::approval_provider(Some(agent.active.agent_id.as_str()));
+            Some((provider, runtime.pane.clone()))
+        });
+        move || {
+            seen.as_ref().is_some_and(|(provider, pane)| {
+                pane.lock().is_ok_and(|pane| {
+                    crate::window_state::choice_is_open(*provider, &pane.screen().contents())
                 })
-        })
+            })
+        }
     }
 
     pub(crate) fn begin_policy_input(&mut self, id: &str, bytes: &[u8]) {
@@ -12497,6 +12720,9 @@ impl OwnerState {
         let readings = runtime.agent.as_ref().map(|agent| {
             super::runtime_events::readings_of_session(&agent.snapshot, &self.policy_usage_accounts)
         });
+        let company = (runtime.agent.as_ref()).and_then(|agent| {
+            crate::execution_environments::companies::company_of_session(&agent.snapshot)
+        });
         let mut outcome = super::runtime_events::observe_screen_policy(
             &mut runtime.policy,
             super::runtime_events::ScreenPolicyInput {
@@ -12504,6 +12730,7 @@ impl OwnerState {
                 window_id: id,
                 preset,
                 agent_id: agent_id.as_deref(),
+                company,
                 hook_state: runtime.hook_status,
                 cli: runtime
                     .agent
@@ -13119,12 +13346,16 @@ impl OwnerState {
         let readings = runtime.agent.as_ref().map(|agent| {
             super::runtime_events::readings_of_session(&agent.snapshot, &self.policy_usage_accounts)
         });
+        let company = (runtime.agent.as_ref()).and_then(|agent| {
+            crate::execution_environments::companies::company_of_session(&agent.snapshot)
+        });
         let outcome = super::runtime_events::classify_exit(
             &mut runtime.policy,
             super::runtime_events::ExitPolicyInput {
                 window_id: &id,
                 preset,
                 agent_id: agent_id.as_deref(),
+                company,
                 has_agent_session: runtime.agent.is_some(),
                 is_pm,
                 raw_status,
@@ -13423,6 +13654,13 @@ impl OwnerState {
             } if self.exact(&id, incarnation).is_ok() => {
                 let previous_seq = {
                     let runtime = self.runtimes.get_mut(&id).expect("exact output pane");
+                    // agent-interruption-lifecycle FR-086: the answer to the key
+                    // came before the screen could tell.
+                    let deleted = runtime.pty.shows_deleted();
+                    let is_new = runtime.pty.shows_deleted_anew();
+                    if std::mem::replace(&mut runtime.told_deleted, deleted) != deleted || is_new {
+                        let _ = self.events.send(OwnerEvent::Invalidated);
+                    }
                     runtime.output_bytes = runtime.output_bytes.saturating_add(data.len() as u64);
                     runtime.last_output_at =
                         Some(gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds());
@@ -15147,7 +15385,12 @@ fn close_runtime_inner(
         )?;
     }
     if let Some(agent) = runtime.agent.as_ref() {
+        let is_gone = agent.snapshot.session_mode == gwt_agent::SessionMode::Resume
+            && super::runtime_events::conversation_is_gone(runtime.detail.as_deref());
         let pm_cause = match cause {
+            CloseCause::PmGenericCrash | CloseCause::DiagnosticExit if is_gone => {
+                super::pm_delivery::PmLifecycleCause::ConversationGone
+            }
             CloseCause::PmGenericCrash => super::pm_delivery::PmLifecycleCause::Crash,
             CloseCause::ExplicitClose | CloseCause::ExplicitStop | CloseCause::NaturalExit => {
                 super::pm_delivery::PmLifecycleCause::Deregister
@@ -15383,6 +15626,7 @@ fn owner_fixture(
         policy_usage_accounts: Vec::new(),
         policy_capacity_resumes: HashMap::new(),
         account_switches: HashMap::new(),
+        words_at_a_menu: Vec::new(),
         agent_registry: super::agent_dispatch::load_owner_registry(root),
         shared_registry_initialization: None,
         registry_projection: crate::persistence::empty_workspace_state(),
@@ -17303,7 +17547,7 @@ mod tests {
             let runtime = &state.runtimes[&id];
             (OwnerState::runtime_status(runtime), runtime.detail.clone())
         };
-        let hook = |state: &mut OwnerState, source: &str, status: &str| {
+        let tell = |state: &mut OwnerState, source: &str, status: &str, tool: Option<&str>| {
             state.handle_transport_event(TransportEvent::RuntimeHook(crate::RuntimeHookEvent {
                 kind: crate::RuntimeHookEventKind::RuntimeState,
                 source_event: Some(source.into()),
@@ -17315,10 +17559,13 @@ mod tests {
                 project_root: Some(root.path().display().to_string()),
                 branch: None,
                 status: Some(status.into()),
-                tool_name: None,
+                tool_name: tool.map(str::to_string),
                 message: None,
                 occurred_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             }));
+        };
+        let hook = |state: &mut OwnerState, source: &str, status: &str| {
+            tell(state, source, status, None);
         };
         let signed_out = "● Please run /login · API Error: 401 OAuth token has expired.\n";
         let why = Some(crate::scheduler::provider_reauthentication_required_message("claude"));
@@ -17337,8 +17584,48 @@ mod tests {
             assert_eq!(look(&mut state, &went_on), (is, None), "{source}");
         }
         let failed = crate::daemon_runtime::TURN_REFUSED_SOURCE_EVENT;
+        // The report of a refusal has gwt read the pane itself.
+        (state.runtimes[&id].pane.lock().unwrap())
+            .process_owner_output(signed_out.replace('\n', "\r\n").as_bytes());
+        hook(&mut state, failed, "Idle");
+        assert_eq!(look(&mut state, signed_out), (Waiting, why.clone()));
+        let since = |state: &OwnerState| state.runtimes[&id].policy.sign_in_notice.unwrap().since;
+        let first = since(&state);
+        hook(&mut state, failed, "Idle");
+        assert_eq!(
+            since(&state),
+            first,
+            "nobody answered it, so it is the same request"
+        );
+        // scheduler FR-103: told to go on, it is refused again before its screen
+        // shows anything new. That is another end of the sign-in.
+        state.begin_policy_input(&id, b"\r");
+        hook(&mut state, "UserPromptSubmit", "Running");
         hook(&mut state, failed, "Idle");
         assert_eq!(look(&mut state, signed_out), (Waiting, why));
+        assert!(since(&state) > first);
+
+        // agent-management FR-255: its own question waits for the person, until
+        // the menu is gone.
+        let menu = "  Ask · Database\n\n  Which database?\n\n  ❯ 1. PostgreSQL\n    2. SQLite\n    3. Type something else\n\n  ↑/↓ to navigate · enter to select · esc to cancel";
+        let asks = Some(super::super::runtime_events::question_detail(Some(
+            "claude",
+        )));
+        let asked = Some("AskUserQuestion");
+        hook(&mut state, "PreToolUse", "Running");
+        assert_eq!(look(&mut state, menu), (Running, None), "no tool asks");
+        tell(&mut state, "PreToolUse", "Running", asked);
+        assert_eq!(look(&mut state, "● Looking"), (Running, None));
+        assert_eq!(look(&mut state, menu), (Waiting, asks.clone()));
+        // A helper of the agent goes on with its own tools.
+        for source in ["PreToolUse", "PostToolUse"] {
+            tell(&mut state, source, "Running", Some("Read"));
+            assert_eq!(look(&mut state, menu), (Waiting, asks.clone()), "{source}");
+        }
+        assert_eq!(look(&mut state, "● Answered"), (Running, None));
+        assert_eq!(look(&mut state, menu), (Waiting, asks));
+        tell(&mut state, "PostToolUse", "Running", asked);
+        assert_eq!(look(&mut state, menu), (Running, None));
 
         let actor = spawn_owner_worker(move || run_fixture_owner(state, receiver));
         handle.shutdown().await;
@@ -17912,6 +18199,43 @@ mod tests {
             matches!(result, Ok(Err(error)) if error.code == crate::AgentWorkspaceUpdateErrorCode::ExecutionBindingMismatch),
             "an unbound readiness request must receive an explicit owner refusal"
         );
+    }
+
+    #[test]
+    fn a_pane_that_is_stopping_or_gone_takes_a_resize_without_a_complaint() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut state, _receiver, _handle) = owner_fixture(root.path());
+        state.closing.insert(
+            "stopping".into(),
+            ClosingRuntime {
+                incarnation: 3,
+                pm_worktree: false,
+                held_exit: Vec::new(),
+                may_return: false,
+                held_results: Vec::new(),
+            },
+        );
+        let mut answer = |command| {
+            let (reply, mut answer) = oneshot::channel();
+            state.request(request(command), reply);
+            answer.try_recv().expect("answered at once")
+        };
+        for id in ["stopping", "gone"] {
+            let resize = OwnerCommand::Resize {
+                id: id.into(),
+                incarnation: 3,
+                cols: 90,
+                rows: 30,
+            };
+            assert!(answer(resize).is_ok(), "{id}");
+        }
+        // What a person typed is never dropped in silence.
+        let typed = OwnerCommand::Input {
+            id: "gone".into(),
+            incarnation: 3,
+            data: b"x".to_vec(),
+        };
+        assert!(answer(typed).is_err());
     }
 
     #[test]
@@ -19052,6 +19376,7 @@ mod tests {
             ordinary_error_detail: None,
             last_output_at: None,
             last_published_output_seq: 0,
+            told_deleted: false,
             pty: pane.shared_pty(),
             incarnation: 1,
             pane: Arc::new(Mutex::new(pane)),
@@ -19078,6 +19403,7 @@ mod tests {
             policy_usage_accounts: Vec::new(),
             policy_capacity_resumes: HashMap::new(),
             account_switches: HashMap::new(),
+            words_at_a_menu: Vec::new(),
             agent_registry: super::super::agent_dispatch::load_owner_registry(root.path()),
             shared_registry_initialization: None,
             registry_projection: crate::persistence::empty_workspace_state(),
@@ -20948,6 +21274,73 @@ mod drop_tests {
         }
     }
 
+    /// agent-interruption-lifecycle FR-086: only the screen tells that Backspace
+    /// left nothing of a text that gwt typed, and the GUI asks no one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_screen_tells_the_gui_that_a_draft_is_gone() {
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let root = home.path().join("repo");
+        super::super::test_support::seed_actual_project_view(&root).unwrap();
+        let project_key = gwt_core::paths::project_scope_hash(&root).to_string();
+        let id = format!("{project_key}::deleted-draft");
+        let owner = OwnerState::start(
+            root.clone(),
+            project_key.clone(),
+            ClientHub::default(),
+            AgentCapabilityIssuer::new(
+                "http://127.0.0.1/hook".into(),
+                "ws://127.0.0.1/pane".into(),
+                "ws://127.0.0.1/pane".into(),
+                crate::agent_capability::AgentCapabilityRegistry::default(),
+            ),
+            "deleted-draft".into(),
+            gwt_core::daemon::DaemonStartIntent::Standalone,
+        );
+        // It draws its empty input line for every key.
+        let tool = "stty raw -echo; while :; do printf '\\033[2J\\033[H❯ \\r\\n────────────\\r\\n  ? for shortcuts'; dd bs=1 count=1 >/dev/null 2>&1; done";
+        let receipt = owner
+            .request(OwnerRequest {
+                project_key: project_key.clone(),
+                command: OwnerCommand::LaunchShell {
+                    id: id.clone(),
+                    command: "/bin/sh".into(),
+                    args: vec!["-c".into(), tool.into()],
+                    cols: 80,
+                    rows: 24,
+                },
+            })
+            .await
+            .unwrap();
+        let incarnation = receipt["incarnation"].as_u64().unwrap();
+        let pane = owner.test_probe_runtime(&id, incarnation).await.unwrap();
+        gwt_core::test_support::wait_until("the input line", || {
+            pane.pane
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+                .contains('\u{276f}')
+        });
+        let mut events = owner.subscribe();
+        let reservation = pane.pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"go on").unwrap();
+        drop(reservation);
+        pane.pty.write_input(b"\x7f").unwrap();
+        // test-hygiene: allow-wall-clock-deadline Only a hang ends this wait; the event is the proof.
+        tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, async {
+            while !matches!(events.recv().await.unwrap(), OwnerEvent::Invalidated) {}
+        })
+        .await
+        .expect("the GUI hears of it");
+        assert!(!pane.pty.has_unsent_user_input());
+        owner.shutdown().await;
+    }
+
     #[test]
     fn dropping_window_runtime_reclaims_worker_owned_pty_without_the_pane_lock() {
         let _lock = gwt_core::test_support::env_lock()
@@ -20994,6 +21387,7 @@ mod drop_tests {
             ordinary_error_detail: None,
             last_output_at: None,
             last_published_output_seq: 0,
+            told_deleted: false,
             pty: pty.clone(),
             incarnation: 1,
             pane: pane.clone(),

@@ -363,6 +363,148 @@ mod agent_endpoint_env_tests {
         assert!(!env.is_empty());
     }
 
+    /// Issue #9883: a project that moved, as one that is used for months does.
+    /// Its ledger is rebuilt in the new folder from the record beside the code,
+    /// and the Session of the agent that ended there long ago still carries the
+    /// binding from before: of a later run than the rebuilt ledger knows, or of
+    /// the same one with a head that names the former folder. The next launch
+    /// starts at once, unless that agent still runs.
+    #[test]
+    fn autonomous_launch_starts_over_a_holder_from_before_the_project_moved() {
+        use crate::cli::execution_state as state;
+        let _env_lock = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (later_run, running) in [(false, false), (true, false), (false, true), (true, true)] {
+            let label = format!("later run {later_run}, running {running}");
+            let home = tempfile::tempdir().expect("home tempdir");
+            let _home = ScopedGwtHome::set(home.path());
+            let mut launch = persisted_execution_launch(home.path());
+            let issuer = AgentCapabilityIssuer::for_test(
+                "http://127.0.0.1:45123/internal/hook-live",
+                "ws://127.0.0.1:46234/ws",
+                "ws://127.0.0.1:45123/internal/pane-ws",
+            );
+            let install =
+                |project: &Path, session: &mut gwt_agent::Session, env: &mut HashMap<_, _>| {
+                    FinalizedAgentCapabilityLaunch {
+                        issuer: Some(&issuer),
+                        sessions_dir: &launch.sessions_dir,
+                        session,
+                        project_root: project,
+                        worktree: project,
+                        producing_owner: Some(launch.owner),
+                        prepared_continuation: None,
+                        rebound_continuation: None,
+                        execution_entrypoint: "$gwt-execute #2359",
+                        runtime_target: gwt_agent::LaunchRuntimeTarget::Host,
+                        container_runtime: None,
+                        permission_decision: None,
+                    }
+                    .install(env)
+                };
+
+            // The agent of November, in the former folder.
+            install(&launch.project, &mut launch.session, &mut HashMap::new())
+                .expect("the first launch");
+            // Its process may be recorded under this earlier binding.
+            let recorded = gwt_agent::SessionExecutionIdentity::from_session(&launch.session)
+                .unwrap()
+                .unwrap();
+            if later_run {
+                let mut binding = launch.session.execution_binding.clone().unwrap();
+                binding.identity = gwt_agent::ExecutionBindingIdentity {
+                    generation_id: "gen-30ab465058f2e5197013fad9".into(),
+                    binding_id: "ad3f6826-1025-44b4-aec5-23046e6320c6".into(),
+                    ledger_head_hash: "757f074e".repeat(8),
+                };
+                binding.capability_generation += 1;
+                launch.session.set_execution_binding(Some(binding)).unwrap();
+            }
+            launch
+                .session
+                .update_status(gwt_agent::AgentStatus::Stopped);
+            launch.session.save(&launch.sessions_dir).unwrap();
+            let holder = gwt_agent::SessionExecutionIdentity::from_session(&launch.session)
+                .unwrap()
+                .unwrap();
+            let runtime_path =
+                gwt_agent::runtime_state_path(&launch.sessions_dir, &launch.session.id);
+            if running {
+                let started = crate::process::host_process_start_time(std::process::id()).unwrap();
+                gwt_agent::SessionRuntimeState::for_execution_process(
+                    gwt_agent::AgentStatus::Running,
+                    &recorded,
+                    1,
+                    started,
+                    std::process::id(),
+                    started,
+                )
+                .save(&runtime_path)
+                .unwrap();
+            } else {
+                std::fs::remove_file(&runtime_path).unwrap();
+            }
+
+            // The project moves, and its stores do not come along.
+            let moved = home.path().join("moved");
+            let trusted = crate::cli::trusted_store::trusted_dir_for_worktree(&launch.project)
+                .and_then(|dir| dir.parent().map(Path::to_path_buf))
+                .unwrap();
+            std::fs::rename(&launch.project, &moved).unwrap();
+            std::fs::remove_dir_all(&trusted).unwrap();
+            std::fs::remove_file(moved.join(".gwt/skill-state/execution-generation-pointer.json"))
+                .unwrap();
+
+            let mut relaunch =
+                gwt_agent::Session::new(&moved, "work/issue-2359", gwt_agent::AgentId::Codex);
+            relaunch.project_state_root = Some(moved.clone());
+            relaunch.linked_issue_number = Some(launch.owner.number);
+            relaunch.repo_hash = launch.session.repo_hash.clone();
+            relaunch.launch_route = gwt_agent::LaunchRoute::Autonomous;
+            let mut env = HashMap::new();
+            let started = install(&moved, &mut relaunch, &mut env);
+
+            let ledger = state::load_owner_generation_ledger(&moved, launch.owner)
+                .unwrap()
+                .unwrap();
+            let rebuilt = &ledger.generations[0];
+            assert!(
+                rebuilt
+                    .identity
+                    .session_binding_id
+                    .starts_with("legacy-ecr-"),
+                "{label}"
+            );
+            assert_eq!(
+                rebuilt.identity.generation_id == holder.execution_binding.identity.generation_id,
+                !later_run,
+                "{label}: the two shapes of a long-used project"
+            );
+            if running {
+                let error = started.expect_err("a running agent is not replaced");
+                assert!(
+                    error.contains("already has an Active execution")
+                        && error
+                            .contains("gwt could not release it: its agent may still be running"),
+                    "{label}: {error}"
+                );
+                assert_eq!(ledger.generations.len(), 1, "{label}");
+            } else {
+                started.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert!(
+                    relaunch.execution_binding.is_some() && !env.is_empty(),
+                    "{label}"
+                );
+                assert_eq!(
+                    ledger.lifecycle_events.len(),
+                    1,
+                    "{label}: the release is on record"
+                );
+            }
+        }
+    }
+
     #[test]
     fn autonomous_fresh_launch_refuses_active_owner_with_or_without_generation() {
         let _env_lock = gwt_core::test_support::env_lock()
@@ -529,6 +671,9 @@ mod agent_endpoint_env_tests {
             "stopped-holder",
             "interrupted-reaper",
             "absent-runtime",
+            // Issue #9883: the work goes on with another account, and the
+            // window it goes on in still stands at the limit of the first.
+            "at-its-limit",
         ] {
             let home = tempfile::tempdir().expect("home tempdir");
             let _home = ScopedGwtHome::set(home.path());
@@ -537,11 +682,12 @@ mod agent_endpoint_env_tests {
                 .sessions_dir
                 .join(format!("{}.toml", launch.session.id));
             let mut holder = gwt_agent::Session::load(&holder_path).expect("reload holder");
-            let holder_status = if matches!(recovery, "exited-child" | "absent-runtime") {
-                gwt_agent::AgentStatus::Running
-            } else {
-                gwt_agent::AgentStatus::Stopped
-            };
+            let holder_status =
+                if matches!(recovery, "exited-child" | "absent-runtime" | "at-its-limit") {
+                    gwt_agent::AgentStatus::Running
+                } else {
+                    gwt_agent::AgentStatus::Stopped
+                };
             holder.update_status(holder_status);
             holder
                 .save(&launch.sessions_dir)
@@ -553,6 +699,12 @@ mod agent_endpoint_env_tests {
             if recovery == "absent-runtime" {
                 std::fs::remove_dir_all(launch.sessions_dir.join("runtime"))
                     .expect("remove every runtime sidecar of the vanished holder");
+                // Its launch was over: the receipt goes once the process stands.
+                crate::session_launch::recovery::clear_durable_launch_recovery(
+                    &launch.sessions_dir,
+                    &launch.session.id,
+                )
+                .expect("the launch of the vanished holder is over");
             } else {
                 let host_started_at = crate::process::host_process_start_time(std::process::id())
                     .expect("test Host process identity");
@@ -570,12 +722,26 @@ mod agent_endpoint_env_tests {
                 ))
                 .expect("persist exited child under a live Host");
             }
+            if recovery == "at-its-limit" {
+                let mut saved = crate::persistence::default_workspace_state();
+                saved.windows[1].at_limit = true;
+                saved.windows[1].session_id = Some(holder.id.clone());
+                crate::persistence::save_workspace_state(
+                    &crate::persistence::workspace_state_path(&launch.project),
+                    &saved,
+                )
+                .expect("save the window at its limit");
+                assert!(crate::persistence::waits_at_a_limit(
+                    &launch.project,
+                    &holder.id
+                ));
+            }
             let runtime = crate::cli::execution_state::classify_exact_session_runtime(
                 &launch.sessions_dir,
                 &identity,
             )
             .expect("classify holder");
-            assert!(if recovery == "exited-child" {
+            assert!(if matches!(recovery, "exited-child" | "at-its-limit") {
                 runtime == crate::cli::execution_state::ExactSessionRuntimeDisposition::ChildExited
             } else if recovery == "absent-runtime" {
                 runtime == crate::cli::execution_state::ExactSessionRuntimeDisposition::Absent

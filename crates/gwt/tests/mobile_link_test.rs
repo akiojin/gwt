@@ -2,43 +2,33 @@
 //! talking directly over real sockets (Issue #6476, AC-022 to AC-026).
 #![cfg(any(unix, windows))]
 
+#[path = "support/phone.rs"]
+mod phone;
 #[path = "support/mobile_link.rs"]
 mod support;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use gwt::mobile_host::handshake::check_code;
-use gwt_core::repo_hash::ProjectKey;
-use ring::{
-    hmac,
-    rand::SystemRandom,
-    signature::{EcdsaKeyPair, KeyPair as _, UnparsedPublicKey},
-    signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING},
+use gwt::{
+    mobile_host::handshake::check_code,
+    project_transport::{ClientScope, DispatchTarget, OutboundEvent},
+    protocol::{BackendEvent, FrontendEvent},
 };
+use gwt_core::repo_hash::ProjectKey;
+use phone::{Code, Line, Phone, PATIENCE};
+use ring::signature::{KeyPair as _, UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
 use serde_json::{json, Value};
 use std::{
-    net::Ipv4Addr,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
 };
-use str0m::{
-    change::{SdpAnswer, SdpPendingOffer},
-    channel::ChannelId,
-    net::{Protocol, Receive},
-    Candidate, Event, IceConnectionState, Input, Output, Rtc,
-};
 use support::{
     hex_digest, own_repository, unix_now, GitHub, Pc, NEW_NAME, PAGE_ORIGIN, PANE, PROJECT,
 };
-use tokio::{
-    net::UdpSocket,
-    sync::{mpsc, oneshot},
-};
+use tokio::net::UdpSocket;
 use uuid::Uuid;
-
-const PATIENCE: Duration = Duration::from_secs(30);
 
 struct Stage {
     github: GitHub,
@@ -233,360 +223,6 @@ impl Stage {
     }
 }
 
-#[derive(Clone)]
-struct Code {
-    repository: String,
-    issue: u64,
-    comment: u64,
-    token: String,
-    fingerprint: String,
-    secret: Vec<u8>,
-    host_id: String,
-    project: String,
-    expires_at: u64,
-}
-
-impl Code {
-    fn read(text: &str) -> Self {
-        let fields = serde_json::from_str(text.strip_prefix("gwt1:").unwrap()).unwrap();
-        let (repository, issue, comment, token, fingerprint, secret, host_id, project, expires_at): (
-            String,
-            u64,
-            u64,
-            String,
-            String,
-            String,
-            String,
-            String,
-            u64,
-        ) = fields;
-        Self {
-            repository,
-            issue,
-            comment,
-            token,
-            fingerprint,
-            secret: URL_SAFE_NO_PAD.decode(secret).unwrap(),
-            host_id,
-            project,
-            expires_at,
-        }
-    }
-}
-
-struct Phone {
-    code: Code,
-    key: EcdsaKeyPair,
-    device_id: Option<String>,
-}
-
-impl Phone {
-    fn new(code: Code) -> Self {
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .unwrap();
-        Self {
-            code,
-            key,
-            device_id: None,
-        }
-    }
-
-    fn sign(&self, message: &[u8]) -> String {
-        let signature = self.key.sign(&SystemRandom::new(), message).unwrap();
-        URL_SAFE_NO_PAD.encode(signature.as_ref())
-    }
-
-    fn offer(&self, sdp: &str, connection_id: Uuid, at: u64) -> Value {
-        let message = json!([
-            "gwt-mobile-offer-v1",
-            self.code.host_id,
-            PAGE_ORIGIN,
-            self.code.issue,
-            self.device_id.as_deref().unwrap_or("pair"),
-            connection_id,
-            at,
-            hex_digest(sdp),
-        ])
-        .to_string();
-        let sig = match self.device_id {
-            Some(_) => self.sign(message.as_bytes()),
-            None => {
-                let key = hmac::Key::new(hmac::HMAC_SHA256, &self.code.secret);
-                URL_SAFE_NO_PAD.encode(hmac::sign(&key, message.as_bytes()))
-            }
-        };
-        json!({
-            "v": 1, "type": "offer", "connection_id": connection_id, "at": at,
-            "device_id": self.device_id, "sdp": sdp, "sig": sig,
-        })
-    }
-
-    fn verify(&self, answer: &Value, line: &Line) {
-        let text = |name: &str| answer[name].as_str().unwrap();
-        let host_key = URL_SAFE_NO_PAD.decode(text("host_key")).unwrap();
-        let fingerprint = ring::digest::digest(&ring::digest::SHA256, &host_key);
-        assert_eq!(URL_SAFE_NO_PAD.encode(fingerprint), self.code.fingerprint);
-        let message = json!([
-            "gwt-mobile-answer-v1",
-            self.code.host_id,
-            PAGE_ORIGIN,
-            self.code.issue,
-            line.connection_id,
-            hex_digest(&line.offer),
-            hex_digest(text("sdp")),
-        ])
-        .to_string();
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, host_key)
-            .verify(
-                message.as_bytes(),
-                &URL_SAFE_NO_PAD.decode(text("sig")).unwrap(),
-            )
-            .expect("the answer is the PC's");
-    }
-}
-
-/// The phone's end of one direct connection.
-struct Line {
-    prepared: Option<(Rtc, UdpSocket, ChannelId, SdpPendingOffer)>,
-    offer: String,
-    connection_id: Uuid,
-    write: mpsc::UnboundedSender<String>,
-    frames: mpsc::UnboundedReceiver<String>,
-    /// The PC said that it ended the connection.
-    told: Arc<AtomicBool>,
-}
-
-impl Line {
-    async fn prepare() -> Self {
-        // The address the PC's own candidates are reachable from.
-        let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
-        probe.connect("192.0.2.1:9").await.unwrap();
-        let ip = probe.local_addr().unwrap().ip();
-        let socket = UdpSocket::bind((ip, 0)).await.unwrap();
-        let mut rtc = Rtc::new(Instant::now());
-        rtc.add_local_candidate(Candidate::host(socket.local_addr().unwrap(), "udp").unwrap())
-            .unwrap();
-        let mut changes = rtc.sdp_api();
-        let channel = changes.add_channel("gwt".to_owned());
-        let (offer, pending) = changes.apply().unwrap();
-        Self {
-            prepared: Some((rtc, socket, channel, pending)),
-            offer: offer.to_sdp_string(),
-            connection_id: Uuid::new_v4(),
-            write: mpsc::unbounded_channel().0,
-            frames: mpsc::unbounded_channel().1,
-            told: Arc::default(),
-        }
-    }
-
-    /// Connect with the PC's answer; the connection then runs by itself until
-    /// either side ends it.
-    async fn open(&mut self, answer: &str) {
-        let (mut rtc, socket, channel, pending) = self.prepared.take().unwrap();
-        rtc.sdp_api()
-            .accept_answer(pending, SdpAnswer::from_sdp_string(answer).unwrap())
-            .unwrap();
-        let (opened, open) = oneshot::channel();
-        let (write, written) = mpsc::unbounded_channel();
-        let (read, frames) = mpsc::unbounded_channel();
-        (self.write, self.frames) = (write, frames);
-        tokio::spawn(drive(
-            rtc,
-            socket,
-            channel,
-            opened,
-            written,
-            read,
-            self.told.clone(),
-        ));
-        // test-hygiene: allow-wall-clock-deadline Hang guard only; the opened channel decides.
-        tokio::time::timeout(PATIENCE, open)
-            .await
-            .expect("no direct connection")
-            .expect("closed before it opened");
-    }
-
-    fn send(&self, frame: &Value) {
-        self.write
-            .send(frame.to_string())
-            .expect("the connection is open");
-    }
-
-    /// End the connection as a person's Cancel does.
-    fn hang_up(&self) {
-        self.write.send(String::new()).unwrap();
-    }
-
-    /// The next frame, or `None` when the PC ended the connection.
-    async fn frame(&mut self) -> Option<Value> {
-        // test-hygiene: allow-wall-clock-deadline Hang guard only; the received frame decides.
-        let next = tokio::time::timeout(PATIENCE, self.frames.recv());
-        let frame = next.await.expect("the PC went silent")?;
-        Some(serde_json::from_str(&frame).unwrap())
-    }
-
-    async fn next(&mut self, kind: &str) -> Option<Value> {
-        let frame = self.frame().await?;
-        assert_eq!(frame["type"], kind, "{frame}");
-        Some(frame)
-    }
-
-    /// Prove the phone's new key; returns the request the PC approves.
-    async fn prove_pairing(&mut self, phone: &Phone) -> String {
-        self.send(&json!({
-            "type": "pair_request",
-            "name": "Test phone",
-            "public_key": URL_SAFE_NO_PAD.encode(phone.key.public_key()),
-            "project": phone.code.project,
-        }));
-        let challenge = self.next("pair_challenge").await.unwrap();
-        let payload = challenge["signing_payload"].as_str().unwrap();
-        self.send(&json!({
-            "type": "pair_proof",
-            "request_id": challenge["request_id"],
-            "signature": phone.sign(payload.as_bytes()),
-        }));
-        challenge["request_id"].as_str().unwrap().to_owned()
-    }
-
-    async fn authenticate(&mut self, phone: &Phone) {
-        let challenge = self.next("auth_challenge").await.unwrap();
-        self.prove(phone, &challenge);
-    }
-
-    fn prove(&self, phone: &Phone, challenge: &Value) {
-        let payload = challenge["signing_payload"].as_str().unwrap();
-        self.send(&json!({
-            "type": "auth_proof",
-            "challenge_id": challenge["challenge_id"],
-            "signature": phone.sign(payload.as_bytes()),
-        }));
-    }
-
-    /// Read until the terminal has shown `text`.
-    async fn shows(&mut self, text: &str) {
-        while !Self::shown(&self.frame().await.expect("the PC closed the session")).contains(text) {
-        }
-    }
-
-    /// The terminal text one frame carries.
-    fn shown(frame: &Value) -> String {
-        use base64::engine::general_purpose::STANDARD;
-        let decode = |value: &Value| {
-            let data = value["data_base64"].as_str().unwrap_or_default();
-            STANDARD.decode(data).unwrap()
-        };
-        let bytes = decode(frame);
-        let bytes = match serde_json::from_slice::<Value>(&bytes) {
-            Ok(event) if event.is_object() => decode(&event),
-            _ => bytes,
-        };
-        String::from_utf8(bytes).unwrap()
-    }
-
-    fn size(&self, cols: u16, rows: u16) {
-        self.send(&json!({"type": "terminal_size", "window": PANE, "cols": cols, "rows": rows}));
-    }
-
-    /// The next size of the terminal, with what it showed until then.
-    async fn sized(&mut self) -> (u64, u64, String) {
-        let mut text = String::new();
-        loop {
-            let frame = self.frame().await.expect("the PC closed the session");
-            if frame["type"] == "pane_grid" {
-                let number = |name: &str| frame[name].as_u64().unwrap();
-                return (number("cols"), number("rows"), text);
-            }
-            text.push_str(&Self::shown(&frame));
-        }
-    }
-
-    fn type_in(&self, data: &str, sequence: u64) {
-        self.send(&json!({
-            "type": "terminal_input", "window": PANE, "data": data,
-            "sequence": sequence.to_string(),
-        }));
-    }
-
-    async fn ended(&mut self) {
-        while self.frame().await.is_some() {}
-    }
-
-    /// The PC ended the connection and said so, instead of falling silent.
-    async fn heard_the_end(&mut self) {
-        self.ended().await;
-        assert!(self.told.load(Ordering::Acquire), "the PC only fell silent");
-    }
-}
-
-async fn drive(
-    mut rtc: Rtc,
-    socket: UdpSocket,
-    channel: ChannelId,
-    opened: oneshot::Sender<()>,
-    mut written: mpsc::UnboundedReceiver<String>,
-    read: mpsc::UnboundedSender<String>,
-    told: Arc<AtomicBool>,
-) {
-    let local = socket.local_addr().unwrap();
-    let mut opened = Some(opened);
-    let mut datagram = [0; 2048];
-    while rtc.is_alive() {
-        let deadline = loop {
-            match rtc.poll_output().unwrap() {
-                Output::Transmit(packet) => {
-                    let _ = socket.send_to(&packet.contents, packet.destination).await;
-                }
-                Output::Timeout(deadline) => break deadline,
-                Output::Event(Event::ChannelOpen(_, _)) => {
-                    let _ = opened.take().unwrap().send(());
-                }
-                Output::Event(Event::Closed | Event::ChannelClose(_)) => {
-                    told.store(true, Ordering::Release);
-                    return;
-                }
-                Output::Event(Event::IceConnectionStateChange(
-                    IceConnectionState::Disconnected,
-                )) => return,
-                Output::Event(Event::ChannelData(data)) => {
-                    let _ = read.send(String::from_utf8(data.data).unwrap());
-                }
-                Output::Event(_) => {}
-            }
-        };
-        tokio::select! {
-            frame = written.recv() => match frame {
-                Some(frame) if frame.is_empty() => rtc.close().unwrap(),
-                Some(frame) => {
-                    let mut channel = rtc.channel(channel).unwrap();
-                    assert!(channel.write(false, frame.as_bytes()).unwrap());
-                }
-                None if opened.is_none() => return,
-                None => {}
-            },
-            received = socket.recv_from(&mut datagram) => {
-                // Windows reports an earlier send's ICMP refusal here.
-                let (len, source) = match received {
-                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => continue,
-                    received => received.unwrap(),
-                };
-                let received = Receive {
-                    proto: Protocol::Udp,
-                    source,
-                    destination: local,
-                    contents: datagram[..len].try_into().unwrap(),
-                };
-                rtc.handle_input(Input::Receive(Instant::now(), received)).unwrap();
-            }
-            () = tokio::time::sleep_until(deadline.into()) => {
-                rtc.handle_input(Input::Timeout(Instant::now())).unwrap();
-            }
-        }
-    }
-}
-
 /// Between two routers that let in only answers, each side's first packet opens
 /// its own router. A PC that waits for the phone's packet never gets one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -755,6 +391,217 @@ async fn a_terminal_has_the_size_of_the_screen_that_used_it_last() {
     line.size(1, 60_000);
     let (cols, rows, _) = line.sized().await;
     assert_eq!((cols, rows), (20, 200));
+}
+
+/// The next frame about the PC's own screens; the terminals go on meanwhile.
+async fn screen_frame(line: &mut Line) -> Value {
+    loop {
+        let frame = line.frame().await.expect("the PC closed the session");
+        let kind = frame["type"].as_str().unwrap_or_default();
+        if kind.starts_with("screen_") {
+            return frame;
+        }
+    }
+}
+
+/// The next event of the PC for its screens, put together from its parts.
+async fn screen_event(line: &mut Line) -> Value {
+    serde_json::from_slice(&screen_parts(line, None).await).unwrap()
+}
+
+async fn screen_parts(line: &mut Line, id: Option<&str>) -> Vec<u8> {
+    use base64::engine::general_purpose::STANDARD;
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    loop {
+        let part = screen_frame(line).await;
+        assert_eq!(part["type"], "screen_chunk", "{part}");
+        assert!(id.is_none_or(|id| part["id"] == id), "{part}");
+        bytes.extend(
+            STANDARD
+                .decode(part["data_base64"].as_str().unwrap())
+                .unwrap(),
+        );
+        if part["index"].as_u64().unwrap() + 1 < part["count"].as_u64().unwrap() {
+            continue;
+        }
+        if id.is_none() && part["gzip"] == true {
+            let mut whole = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .read_to_end(&mut whole)
+                .unwrap();
+            return whole;
+        }
+        return bytes;
+    }
+}
+
+fn toast(message: &str) -> BackendEvent {
+    BackendEvent::SchedulerToast {
+        notification_transition_id: None,
+        notification_transition: None,
+        level: "info".into(),
+        message: message.into(),
+        issue_number: None,
+        host_notice: false,
+    }
+}
+
+/// The PC's own screens on a phone (Issue #6476, FR-048 to FR-051).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_shows_the_pcs_screens_of_its_one_project() {
+    let stage = stage(unix_now).await;
+    stage.pc.turn_on().await;
+    let (phone, mut line) = stage.paired().await;
+    let hub = &stage.pc.hub;
+    let own = ProjectKey::parse(PROJECT).unwrap();
+    let other = ProjectKey::parse("fedcba9876543210").unwrap();
+    let ask = |line: &Line, event: Value| {
+        line.send(&json!({"type": "screen_ask", "part": event.to_string(), "more": false}));
+    };
+
+    // Nothing is asked for a page that is not shown.
+    ask(&line, json!({"kind": "load_themes", "request_id": 1}));
+
+    // The files come whole, under the name of their content, and only once.
+    line.send(&json!({"type": "screen_files", "have": null}));
+    let files = screen_frame(&mut line).await;
+    assert_eq!(
+        (&files["type"], &files["same"]),
+        (&json!("screen_files"), &json!(false))
+    );
+    let bytes = screen_parts(&mut line, Some("files")).await;
+    assert_eq!(hex_digest(&bytes), files["hash"].as_str().unwrap());
+    line.send(&json!({"type": "screen_files", "have": files["hash"]}));
+    let again = screen_frame(&mut line).await;
+    assert_eq!(
+        (&again["hash"], &again["same"]),
+        (&files["hash"], &json!(true))
+    );
+
+    line.send(&json!({"type": "screen", "on": true}));
+    assert_eq!(screen_frame(&mut line).await["type"], "screen_opened");
+
+    // Only what is about this project comes, without its terminals, and of a
+    // list that names every project only the part about this one.
+    let count = |project: &ProjectKey| gwt::DecisionCountView {
+        project_key: project.to_string(),
+        waiting_count: Some(1),
+        checks_count: 0,
+        asking_count: 0,
+    };
+    let event = |target, event| OutboundEvent {
+        target,
+        event,
+        knowledge_wire_metadata: None,
+        terminal_stream_seq: None,
+        terminal_project: None,
+        error_origin: None,
+        knowledge_load_timing: None,
+    };
+    hub.dispatch(vec![
+        event(DispatchTarget::All, toast("for every page")),
+        event(DispatchTarget::Hub, toast("for Home")),
+        OutboundEvent::project(other.clone(), toast("of another project")),
+        OutboundEvent::project(
+            own.clone(),
+            BackendEvent::TerminalPreview {
+                id: PANE.into(),
+                text: "a terminal".into(),
+            },
+        ),
+        OutboundEvent::project(own.clone(), toast("its own")),
+        OutboundEvent::project(
+            own.clone(),
+            BackendEvent::DecisionCounts {
+                request_id: 1,
+                projects: vec![count(&other), count(&own)],
+            },
+        ),
+        OutboundEvent::project(own.clone(), toast(&"long ".repeat(20_000))),
+    ]);
+    assert_eq!(screen_event(&mut line).await["message"], "its own");
+    let counts = screen_event(&mut line).await;
+    assert_eq!(counts["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(counts["projects"][0]["project_key"], PROJECT);
+    let long = screen_event(&mut line).await;
+    assert_eq!(long["message"].as_str().unwrap().len(), 100_000);
+
+    // A request can come in parts. What a phone does not get is not passed on.
+    line.send(&json!({"type": "screen_ask", "part": r#"{"kind":"load_themes","#, "more": true}));
+    line.send(&json!({"type": "screen_ask", "part": r#""request_id":7}"#, "more": false}));
+    ask(&line, json!({"kind": "get_system_settings"}));
+    ask(&line, json!({"kind": "not_a_kind"}));
+    ask(
+        &line,
+        json!({"kind": "start_github_sign_in", "add_permission": false}),
+    );
+    let refused = screen_frame(&mut line).await;
+    assert_eq!(refused["type"], "screen_refused");
+    assert_eq!(
+        (&refused["kind"], &refused["why"]),
+        (&json!("start_github_sign_in"), &json!("computer"))
+    );
+    ask(
+        &line,
+        json!({"kind": "stop_task", "request_id": 8, "issue_number": 2, "how": "now"}),
+    );
+    wait_for(|| stage.pc.asked.lock().unwrap().len() == 2).await;
+    let asked = stage.pc.asked.lock().unwrap().clone();
+    assert!(matches!(
+        asked[0].event,
+        FrontendEvent::LoadThemes { request_id: 7, .. }
+    ));
+    assert!(matches!(
+        asked[1].event,
+        FrontendEvent::StopTask { request_id: 8, .. }
+    ));
+    assert!(asked.iter().all(|request| stage.pc.still_allows(request)));
+    assert_eq!(asked[0].access.project(), &own);
+    // It is a client of that project, and nobody who looks at the PC.
+    let client = asked[0].client_id.clone();
+    assert_eq!(hub.scope(&client), Some(ClientScope::Project(own.clone())));
+    assert!(hub.browser_session_state().1, "the PC's own page");
+    hub.dispatch(vec![
+        OutboundEvent::reply("browser", toast("for the PC's page")),
+        OutboundEvent::reply(&client, toast("the answer")),
+    ]);
+    assert_eq!(screen_event(&mut line).await["message"], "the answer");
+
+    // A file for one of those pages comes whole, in parts.
+    let words = vec![b'w'; 30_000];
+    line.send(&json!({"type": "screen_upload", "id": 1, "name": "a.txt", "mime_type": null, "size": words.len()}));
+    for part in words.chunks(12_000) {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        line.send(
+            &json!({"type": "screen_upload_part", "id": 1, "data_base64": STANDARD.encode(part)}),
+        );
+    }
+    for written in [12_000, 24_000, 30_000] {
+        let step = screen_frame(&mut line).await;
+        assert_eq!(
+            step,
+            json!({"type": "screen_upload", "id": 1, "written": written})
+        );
+    }
+    let kept = screen_frame(&mut line).await;
+    assert_eq!(kept["type"], "screen_uploaded");
+    assert_eq!(kept["upload_id"], format!("a.txt {}", hex_digest(&words)));
+
+    // Another page of the phone starts anew: nothing of the last one comes.
+    line.send(&json!({"type": "screen", "on": true}));
+    assert_eq!(screen_frame(&mut line).await["type"], "screen_opened");
+    assert_eq!(hub.scope(&client), None);
+    line.send(&json!({"type": "screen", "on": false}));
+    ask(&line, json!({"kind": "load_themes", "request_id": 9}));
+    line.type_in("still here\r", 0);
+    line.shows("still here").await;
+    assert_eq!(stage.pc.asked.lock().unwrap().len(), 2);
+
+    // What was asked before the access ended is not done afterwards.
+    stage.end_access(&phone);
+    line.ended().await;
+    assert!(!asked.iter().any(|request| stage.pc.still_allows(request)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1135,6 +982,10 @@ async fn an_ended_access_that_cannot_be_saved_stops_everything_until_it_is() {
     assert_eq!(view["enabled"], false);
     assert_eq!(view["stopped"]["unsaved"], "ended_access");
     assert!(!view["stopped"]["cause"].as_str().unwrap().is_empty());
+    assert!(
+        !stage.pc.stays_on(),
+        "a restart would let that phone in again"
+    );
     first_line.ended().await;
     second_line.ended().await;
 
@@ -1168,6 +1019,127 @@ async fn an_ended_access_that_cannot_be_saved_stops_everything_until_it_is() {
     assert!(stage.dial(&first).await.is_err());
     let mut line = stage.dial(&second).await.unwrap();
     line.authenticate(&second).await;
+}
+
+/// FR-063: what the person turned on is on again after an update, with the same
+/// phones and the same port, and what they turned off stays off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phone_connections_are_as_the_person_left_them_after_a_restart() {
+    let stage = stage(unix_now).await;
+    let status = || stage.pc.panel(json!({"action": "status"})).unwrap();
+    stage.pc.restart().await;
+    assert_eq!(status()["enabled"], false, "off until a person turns it on");
+
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (first, mut line) = stage.paired().await;
+    let (second, _second_line) = stage.paired().await;
+    stage
+        .pc
+        .panel(json!({"action": "fixed_port", "on": true}))
+        .unwrap();
+    let port = status()["link"]["udp_port"].clone();
+    assert!(port.is_u64());
+    stage.pc.restart().await;
+    line.ended().await;
+    let view = status();
+    assert_eq!(
+        [&view["enabled"], &view["resuming"], &view["unsaved_choice"]],
+        [&json!(true), &Value::Null, &Value::Null]
+    );
+    assert_eq!(
+        view["link"]["udp_port"], port,
+        "the router lets this one in"
+    );
+    let mut line = stage.dial(&first).await.unwrap();
+    line.authenticate(&first).await;
+
+    // Only the phones on the list come back.
+    stage.end_access(&second);
+    stage.pc.restart().await;
+    assert!(stage.dial(&second).await.is_err());
+
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    stage.pc.restart().await;
+    assert_eq!(status()["enabled"], false);
+    assert_eq!(status()["resuming"], Value::Null);
+}
+
+/// FR-063: gwt waits for the one before it, and gives up in words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_port_or_storage_that_is_taken_is_said_after_a_restart() {
+    let stage = stage(unix_now).await;
+    let status = || stage.pc.panel(json!({"action": "status"})).unwrap();
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    stage
+        .pc
+        .panel(json!({"action": "fixed_port", "on": true}))
+        .unwrap();
+    let port = status()["link"]["udp_port"].as_u64().unwrap() as u16;
+    stage.pc.end();
+    let taken = std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap();
+    stage.pc.start().await;
+    let view = status();
+    assert_eq!(view["enabled"], true, "phones at home still get in");
+    assert_eq!(view["link"]["udp_port"], port, "never another number");
+    assert_eq!(
+        view["link"]["udp_port_problem"],
+        "Another program on this computer uses this port."
+    );
+    drop(taken);
+
+    stage.pc.end();
+    // The storage of the phones cannot be used.
+    stage.pc.refuse_writes(true);
+    assert!(!stage.pc.resume(true), "no use to try that again");
+    let view = status();
+    assert_eq!(view["enabled"], false);
+    assert_eq!(view["resuming"]["again"], false);
+    assert!(!view["resuming"]["problem"].as_str().unwrap().is_empty());
+    stage.pc.refuse_writes(false);
+    stage.pc.turn_on().await;
+    assert_eq!(status()["resuming"], Value::Null);
+
+    // Another gwt holds the storage: this one waits, and goes by what the
+    // person chose there meanwhile.
+    let other = stage.pc.other_gwt();
+    stage.pc.end();
+    other.start().await;
+    assert!(stage.pc.resume(true), "it tries again");
+    assert_eq!(status()["resuming"]["again"], true);
+    other.panel(json!({"action": "disable"})).unwrap();
+    stage.pc.start_again().await;
+    assert_eq!(status()["enabled"], false);
+    assert_eq!(status()["resuming"], Value::Null);
+    stage.pc.turn_on().await;
+
+    // The person changes their mind while gwt still tries.
+    stage.pc.end();
+    stage.pc.refuse_writes(true);
+    stage.pc.resume(true);
+    stage.pc.panel(json!({"action": "disable"})).unwrap();
+    stage.pc.refuse_writes(false);
+    stage.pc.restart().await;
+    assert_eq!(status()["enabled"], false);
+}
+
+/// B4 and FR-063: the list on disk still holds that phone, so gwt does not come
+/// back by itself, and the person's "Turn on" saves nothing it does not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_after_an_ended_access_was_not_saved_lets_nobody_in() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    stage.pc.refuse_writes(true);
+    stage.end_access(&phone);
+    line.ended().await;
+    stage.pc.end();
+    stage.pc.refuse_writes(false);
+    stage.pc.start().await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(
+        (&view["enabled"], &view["resuming"]),
+        (&json!(false), &Value::Null)
+    );
 }
 
 /// The access that could not be saved was ended once more, and saved, before

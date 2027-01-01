@@ -347,6 +347,16 @@ pub struct Pane {
     incomplete_output_tail: Vec<u8>,
     /// Claude Code's active screen ends in a numbered choice.
     choice_open: bool,
+    /// Whether a numbered menu of any tool takes the keys.
+    menu_open: bool,
+    /// What the tool itself showed last in its input line, not dim, and when that
+    /// was read.
+    own_hint: String,
+    hint_read: Option<std::time::Instant>,
+    /// A person pressed a key that can bring words back, before the last output.
+    may_have_recalled: bool,
+    /// The input line can hold words of a person since the last output.
+    had_draft: bool,
     // Keep possible owner queries off the public stream until complete.
     query_prefix: Vec<u8>,
     /// Parsed output that was not reported yet, oldest first. Each part ends at
@@ -512,6 +522,11 @@ impl Pane {
             output_seq: 0,
             incomplete_output_tail: Vec::new(),
             choice_open: false,
+            menu_open: false,
+            own_hint: String::new(),
+            hint_read: None,
+            may_have_recalled: false,
+            had_draft: false,
             query_prefix: Vec::new(),
             held_output: Vec::new(),
             position_read: AtomicBool::new(false),
@@ -593,6 +608,7 @@ impl Pane {
     /// without bound on output that never reached a `\n`).
     pub fn process_bytes(&mut self, data: &[u8]) {
         self.snapshot_cache.take();
+        self.note_recall();
         self.parser.process(data);
         self.parser.callbacks_mut().reply.take();
         self.record_parsed_output(data);
@@ -604,6 +620,7 @@ impl Pane {
     /// The caller writes the typed replies after releasing the pane mutex.
     pub fn process_owner_output(&mut self, data: &[u8]) -> PaneOutput {
         self.snapshot_cache.take();
+        self.note_recall();
         let mut output = PaneOutput {
             data: Vec::with_capacity(data.len() + self.query_prefix.len()),
             replies: Vec::new(),
@@ -677,6 +694,31 @@ impl Pane {
         output
     }
 
+    /// The screen before the next output is the one that a key was pressed on.
+    fn note_recall(&mut self) {
+        let recalled = std::mem::replace(&mut self.may_have_recalled, self.pty.may_have_recalled());
+        let had_draft = std::mem::replace(&mut self.had_draft, self.pty.may_hold_a_draft());
+        // The words of a person are no hint of the tool, also right after a key
+        // that is to clear them.
+        let drafts = self.had_draft && !self.pty.may_have_cleared();
+        if !had_draft && (drafts || self.may_have_recalled && !recalled) {
+            self.read_hint();
+        }
+    }
+
+    /// Some tools draw their hint like any words. It stands there before a key
+    /// brings anything back.
+    fn read_hint(&mut self) {
+        self.hint_read = Some(std::time::Instant::now());
+        if self.menu_open || self.pty.points_at_a_choice() || self.pty.awaits_typed_text() {
+            return;
+        }
+        if let Some(words) = crate::submit::words_in_input_line(self.parser.screen()) {
+            self.pty.note_input_line_seen();
+            self.own_hint = words;
+        }
+    }
+
     fn record_parsed_output(&mut self, data: &[u8]) {
         // Issue #4909: publish the child's bracketed-paste mode on the shared
         // PTY handle, where prompt injection reads it without the pane lock.
@@ -704,9 +746,98 @@ impl Pane {
         // later, so keep reading while one is open.
         if self.choice_open || self.parser.screen().has_numbered_row('❯') {
             let screen = self.parser.screen().contents();
-            self.choice_open = selected_row_is_choice(screen.lines());
+            let open = selected_row_is_choice(screen.lines());
+            if open != self.choice_open {
+                self.pty.set_choice_open(open);
+            }
+            self.choice_open = open;
             self.pty
                 .set_usage_credits_choice(self.choice_open && usage_credits_choice(&screen));
+        }
+        let numbered = |pointer| self.parser.screen().has_numbered_row(pointer);
+        if self.menu_open
+            || crate::submit::POINTERS
+                .into_iter()
+                .chain(['●'])
+                .any(numbered)
+        {
+            self.menu_open = crate::submit::numbered_menu(&self.parser.screen().contents());
+            self.pty.set_menu_open(self.menu_open);
+        }
+        // A menu without numbers, for a text that is typed into it unseen. What
+        // Codex shows behind its pointer can be a hint in its input line.
+        let screen = self.parser.screen();
+        let pointed = screen
+            .lowest_marked_row(&['❯', '▸', '▶'])
+            .is_some_and(|at| {
+                let below: Vec<String> = (at..screen.size().0)
+                    .filter_map(|row| screen.row_contents(row))
+                    .collect();
+                crate::submit::points_at_a_choice(&below)
+            });
+        self.pty.set_points_at_a_choice(pointed);
+        let may_have_deleted = self.pty.may_have_deleted();
+        let is_read = self.may_have_recalled || may_have_deleted || self.pty.may_hold_a_draft();
+        let words = is_read
+            .then(|| crate::submit::words_in_input_line(self.parser.screen()))
+            .flatten();
+        if words.is_some() {
+            self.pty.note_input_line_seen();
+        }
+        let is_empty = words.as_ref().is_some_and(String::is_empty);
+        // Nothing stands there while no key could have put it there.
+        let is_untouched = !is_read && !self.pty.awaits_typed_text();
+        let is_blank = words
+            .as_ref()
+            .is_some_and(|words| words.is_empty() || *words == self.own_hint);
+        self.pty
+            .set_input_line_shown_empty(is_untouched || is_blank);
+        let typed_here = words
+            .clone()
+            .filter(|_| self.pty.may_hold_a_draft() && !is_blank)
+            .map(|words| crate::submit::without_pictures(&words));
+        let may_have_cleared = self.pty.may_have_cleared();
+        // Stopped, a tool can put back what gwt typed. gwt takes that away itself.
+        let is_of_gwt = may_have_cleared
+            && words
+                .as_ref()
+                .is_some_and(|words| self.pty.typed_all_of(words));
+        self.pty.set_holds_text_of_gwt(is_of_gwt);
+        if may_have_deleted {
+            // A key that clears the line is believed where the screen shows no
+            // line, or only the hint of the tool.
+            let is_cleared =
+                may_have_cleared && words.as_ref().is_none_or(|words| *words == self.own_hint);
+            self.pty
+                .set_input_line_is_empty(is_empty || is_cleared || is_of_gwt);
+        }
+        let recalled = if self.may_have_recalled {
+            if is_empty && !may_have_cleared {
+                self.own_hint.clear();
+            }
+            words.is_some_and(|words| !words.is_empty() && words != self.own_hint)
+        } else {
+            // Every output of every agent comes here, and a hint stays.
+            const OFTEN_ENOUGH: std::time::Duration = std::time::Duration::from_millis(200);
+            // What comes back after a key that clears the line is no hint, also
+            // when the screen showed the line empty in between.
+            if !self.had_draft
+                && !may_have_cleared
+                && self.hint_read.is_none_or(|at| at.elapsed() >= OFTEN_ENOUGH)
+            {
+                self.read_hint();
+            }
+            is_of_gwt
+        };
+        self.pty.set_recalled_words(recalled);
+        let unsent = crate::submit::words_before_cursor(self.parser.screen());
+        // A person can go back to the start of what they typed.
+        let unsent = unsent.filter(|words| !words.is_empty()).or(typed_here);
+        self.pty.set_words_before_cursor(unsent.unwrap_or_default());
+        // Only while gwt has text on its way, or a person brought words back, as
+        // the whole screen is read.
+        if recalled || self.pty.awaits_typed_text() {
+            self.pty.look_for_typed_text(self.parser.screen());
         }
         self.output_seq = NEXT_OUTPUT_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         self.incomplete_output_tail = if self.incomplete_output_tail.is_empty() {
@@ -1434,6 +1565,1020 @@ mod tests {
         pty.write_input(b"\x1b").expect("a person can answer");
         pane.process_bytes("\x1b[2J\x1b[HKept the current model\r\n❯ ".as_bytes());
         assert!(pty.reserve_input_transaction().is_ok());
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-083: whatever stands first in a menu that
+    /// opens between the text and its Enter, or before a second Enter, gwt does
+    /// not choose it. A person may.
+    #[test]
+    fn enter_of_gwt_never_reaches_a_menu() {
+        let _pty_guard = lock_pty_test();
+        const MENUS: [&str; 3] = [
+            "What do you want to do?\r\n\r\n❯ 1. Stop and wait for limit to reset\r\n  2. Add funds to continue with usage credits",
+            "What do you want to do?\r\n\r\n❯ 1. Get more\r\n  2. Stop and wait",
+            "Out of room\r\n\r\n› 1. Buy more\r\n  2. Wait\r\n\r\nPress enter to continue",
+        ];
+        let input_line = |text: &str| format!("\x1b[2J\x1b[H────────\r\n❯ {text}\r\n────────");
+        for menu in MENUS {
+            let opened = format!("\x1b[2J\x1b[H❯ Go on\r\n\r\n{menu}");
+            let mut pane = test_pane("test-no-enter-into-a-menu", sleep_command("60"));
+            let pty = pane.shared_pty();
+
+            // It opens after the text.
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation.write_input(b"\x1b[200~Go on\x1b[201~").unwrap();
+            pane.process_bytes(opened.as_bytes());
+            for enter in [&b"\r"[..], b"\n", b"\r\n"] {
+                assert!(reservation.write_input(enter).is_err(), "{menu}");
+                let authorized =
+                    reservation.write_input_authorized(enter, |commit| commit(&mut || {}));
+                assert!(authorized.is_err(), "{menu}");
+            }
+            // Nor does gwt type a text, or a number, into it.
+            assert!(reservation.write_input(b"1").is_err(), "{menu}");
+            assert!(pty.ensure_not_for_a_menu(b"1").is_err(), "{menu}");
+            drop(reservation);
+
+            // It opens after the first Enter.
+            pane.process_bytes(input_line("").as_bytes());
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation.write_input(b"\x1b[200~Go on\x1b[201~").unwrap();
+            pane.process_bytes(input_line("Go on").as_bytes());
+            reservation
+                .write_input(b"\r")
+                .expect("the text waits there");
+            reservation.write_input(b"\r").expect("it still does");
+            pane.process_bytes(opened.as_bytes());
+            assert!(reservation.write_input(b"\r").is_err(), "{menu}");
+            drop(reservation);
+            assert!(!pty.awaits_typed_text(), "no more screens are read");
+            let _ = pane.kill();
+        }
+    }
+
+    fn draw(screen: &str) -> String {
+        format!("\x1b[2J\x1b[H{}", screen.replace('\n', "\r\n"))
+    }
+
+    /// The end of the input line of Claude Code 2.1.358, as it was seen.
+    fn input_line(text: &str) -> String {
+        format!("                    ◐ medium · /effort\n{0}\n❯ {text}\n{0}\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents", "─".repeat(80))
+    }
+
+    /// The end of a busy Codex, as it was seen on 2026-12-31.
+    fn lined_codex(text: &str) -> String {
+        format!("• Working (2m 18s • esc to interrupt)\n\n{0}\n› {text}\n{0}\n  GPT-6.3 Astra high fast · ~/pm/runtime · Run gwt-pm\n  tab to queue message", "─".repeat(80))
+    }
+
+    /// agent-interruption-lifecycle FR-083: a menu that was there before gwt
+    /// typed counts too, whatever it looks like. Its screen may never change.
+    #[test]
+    fn enter_of_gwt_goes_to_no_menu_that_was_there_before() {
+        let _pty_guard = lock_pty_test();
+        // Claude Code 2.1.358 at its limit, as it was seen.
+        let limit = "❯ How is it going?\n  ⎿  You've hit your 5-hour limit · resets 1:18pm (UTC) · out of usage credits\n     /upgrade to increase your usage limit.\n\n▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at 1:18pm\n    3. Upgrade your plan\n\n  enter to confirm · esc to cancel";
+        for menu in [
+            limit,
+            // The same version on another computer, with something to pay for.
+            "  You've hit your monthly spend limit · raise it at clau.de/usage-credits\n  Your weekly limit resets Dec 31 at 6am (Asia/Tokyo)\n\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at Dec 31 at 6am\n    3. Add funds to continue with usage credits",
+            "Monthly limit\n\n❯ Remove limit\n  Adjust monthly spend limit: $20",
+            "Buy more?\n\n❯ Yes\n  No\n\nEnter to confirm · Esc to cancel",
+            "❯ 1. Buy\n  2. Wait",
+            "> Go on\n\nOut of quota\n▸ 1. Buy credits\n  2. Wait",
+            "Out of quota\n● 1. Buy credits\n  2. Wait",
+            "> Go on\n\nOut of quota\n● 1. Buy credits\n  2. Wait",
+        ] {
+            for redrawn in [false, true] {
+                let mut pane = test_pane("test-no-enter-into-an-open-menu", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(draw(menu).as_bytes());
+                let Ok(reservation) = pty.reserve_input_transaction() else {
+                    continue;
+                };
+                let typed = reservation.write_input(b"\x1b[200~Go on\x1b[201~");
+                if redrawn {
+                    pane.process_bytes(draw(menu).as_bytes());
+                }
+                let entered = reservation.write_input(b"\r");
+                assert!(typed.is_err() || entered.is_err(), "{redrawn}: {menu}");
+                drop(reservation);
+                let _ = pane.kill();
+            }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-083: what gwt sends in its usual ways
+    /// still goes. An agent that gets nothing any more stands still.
+    #[test]
+    fn enter_of_gwt_goes_to_its_text() {
+        let _pty_guard = lock_pty_test();
+        let long = "とても長い文です。画面の幅を何度も越えて折り返します。".repeat(2);
+        let wrapped = long.replacen(
+            "何度も越えて折り返します。とても",
+            "何度も越えて\n  折り返します。とても",
+            1,
+        );
+        let asks = "Press Enter to continue does nothing";
+        let claude = |text: &str| (input_line(""), input_line(text));
+        let codex = |text: &str| {
+            let screen = |text: &str| format!("› {text}\n\n  gpt-6 · 82% left");
+            (screen("Explain this codebase"), screen(text))
+        };
+        for (text, (before, after)) in [
+            ("👍", claude("👍")),
+            ("??", claude("??")),
+            ("見てください", claude("[Image #1] 見てください")),
+            ("fix the tests", claude("also fix the tests")),
+            (asks, claude(asks)),
+            ("OK", claude(&format!("{asks}OK"))),
+            (&long, claude(&wrapped)),
+            (&long, claude("a draft[Pasted text #1 +29 lines]")),
+            ("1. 一つ目\n2. 二つ目", claude("1. 一つ目\n  2. 二つ目")),
+            (
+                "一つ目です。\n\n二つ目です。",
+                claude("一つ目です。\n\n  二つ目です。"),
+            ),
+            (
+                "!echo hi",
+                (
+                    input_line(""),
+                    format!(
+                        "❯ before\n\n{0}\n! echo hi\n{0}\n  ! for shell mode",
+                        "─".repeat(80)
+                    ),
+                ),
+            ),
+            ("Go on", codex("Go on")),
+            // Another look, with the cursor behind the text.
+            (
+                "Go on",
+                (
+                    "▁▁▁▁\n› \n▔▔▔▔\n  gpt-7\x1b[2;3H".into(),
+                    "▁▁▁▁\n› Go on\n▔▔▔▔\n  gpt-7\x1b[2;8H".into(),
+                ),
+            ),
+            ("OK", (lined_codex(""), lined_codex("OK"))),
+            (
+                "ってか、把握してるか確認したい",
+                (
+                    lined_codex(""),
+                    lined_codex("ってか、把握してるか確認したい"),
+                ),
+            ),
+            ("Do it\n- a\n- b", codex("Do it\n  - a\n  - b")),
+        ] {
+            let mut pane = test_pane("test-enter-goes-to-the-text", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pane.process_bytes(draw(&before).as_bytes());
+            let reservation = pty.reserve_input_transaction().unwrap();
+            let typed = format!("\x1b[200~{text}\x1b[201~");
+            reservation.write_input(typed.as_bytes()).expect(text);
+            pane.process_bytes(draw(&after).as_bytes());
+            reservation.write_input(b"\r").expect(text);
+            drop(reservation);
+            let _ = pane.kill();
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-083: a text whose Enter was refused does
+    /// not go out with the next one, and does not hold it back.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_text_makes_room_for_the_next() {
+        let _pty_guard = lock_pty_test();
+        let folder = tempfile::tempdir().unwrap();
+        let got = folder.path().join("got");
+        let command = TestCommand {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("stty raw -echo; exec cat > '{}'", got.display()),
+            ],
+        };
+        let mut pane = test_pane("test-room-for-the-next", command);
+        let pty = pane.shared_pty();
+        let until = |wanted: &str| {
+            // test-hygiene: allow-wall-clock-deadline the text comes back from a real child through a PTY
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let read = std::fs::read_to_string(&got).unwrap_or_default();
+                if read == wanted {
+                    return;
+                }
+                // test-hygiene: allow-wall-clock-deadline only prevents a hung fixture
+                let in_time = std::time::Instant::now() < end;
+                assert!(in_time, "{read:?} is not {wanted:?}");
+                // test-hygiene: allow-short-duration a polling interval
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        while !got.exists() {
+            // test-hygiene: allow-short-duration a polling interval
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut wanted = String::new();
+        let menu = draw("Monthly limit\n\n❯ Remove limit\n  Adjust");
+        // The menu opens over the first text, and closes again.
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input("前の文".as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+        pane.process_bytes(draw(&input_line("前の文")).as_bytes());
+        wanted += "前の文";
+        until(&wanted);
+
+        // The same one is there already, whichever tool shows it.
+        pane.process_bytes(draw(&lined_codex("前の文")).as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input("前の文".as_bytes()).unwrap();
+        drop(reservation);
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input("前の文".as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+        pane.process_bytes(draw(&input_line("前の文")).as_bytes());
+        // Another one takes its place.
+        let reservation = pty.reserve_input_transaction().unwrap();
+        std::thread::scope(|scope| {
+            let typing = scope.spawn(|| reservation.write_input("次".as_bytes()));
+            wanted += "\x7f\x7f\x7f";
+            until(&wanted);
+            pane.process_bytes(draw(&input_line("")).as_bytes());
+            typing.join().unwrap().unwrap();
+        });
+        wanted += "次";
+        until(&wanted);
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+
+        // A person typed beside it. Nothing goes away, and nothing goes out,
+        // also while the screen does not show it yet.
+        for (keys, line) in [
+            ("!!", "次!!"),
+            ("!!", "次"),
+            ("\u{16}", "次[Image #1]"),
+            ("\x1b[200~a\nb\n\x1b[201~", "[Pasted text #1 +2 lines]"),
+            ("\x1b[A", "earlier words"),
+            ("\x1bOA", "earlier words"),
+        ] {
+            pane.process_bytes(draw(&input_line("次")).as_bytes());
+            pty.write_input(keys.as_bytes()).unwrap();
+            wanted += keys;
+            pane.process_bytes(draw(&input_line(line)).as_bytes());
+            for next in ["last", "次"] {
+                let reservation = pty.reserve_input_transaction().unwrap();
+                let refused = reservation.write_input(next.as_bytes()).unwrap_err();
+                assert!(
+                    refused.to_string().contains(crate::submit::WORDS_WAIT),
+                    "{line}"
+                );
+            }
+            // The person takes them away, and gwt goes on.
+            pty.write_input(b"\x15").unwrap();
+            wanted += "\x15";
+            pane.process_bytes(draw(&input_line("")).as_bytes());
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation.write_input("次".as_bytes()).unwrap();
+            wanted += "次";
+            until(&wanted);
+            pane.process_bytes(menu.as_bytes());
+            assert!(reservation.write_input(b"\r").is_err());
+        }
+
+        // FR-089: of a long wake the input line shows only a part. It goes out
+        // first, by itself, and what comes after it goes next.
+        pane.process_bytes(draw(&input_line("")).as_bytes());
+        let wake = format!("[gwt] Look at {}. [gwt-delivery:1:2]", "it ".repeat(60));
+        let part = draw(&input_line(&wake[wake.len() - 78..]));
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input(wake.as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        wanted += &wake;
+        until(&wanted);
+        pane.process_bytes(part.as_bytes());
+        std::thread::scope(|scope| {
+            let typing = scope.spawn(|| reservation.write_input("last".as_bytes()));
+            wanted += "\r";
+            until(&wanted);
+            pane.process_bytes(draw(&input_line("")).as_bytes());
+            typing.join().unwrap().unwrap();
+        });
+        wanted += "last";
+        until(&wanted);
+
+        // Behind the turn of a wake no other wake is typed: its Enter would wait
+        // for the end of that turn, and it would be the next one left there.
+        reservation.write_input(b"\r").unwrap();
+        pane.process_bytes(draw(&input_line("")).as_bytes());
+        reservation.write_input(wake.as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        wanted += &format!("\r{wake}");
+        until(&wanted);
+        pane.process_bytes(part.as_bytes());
+        std::thread::scope(|scope| {
+            let next = wake.replace("1:2", "3:4");
+            let reservation = &reservation;
+            let typing = scope.spawn(move || reservation.write_input(next.as_bytes()));
+            wanted += "\r";
+            until(&wanted);
+            pane.process_bytes(draw(&input_line("")).as_bytes());
+            let refused = typing.join().unwrap().unwrap_err();
+            assert!(refused
+                .to_string()
+                .contains(crate::submit::A_WAKE_WENT_FIRST));
+        });
+        // A person typed two lines behind one, and Ctrl+U took away the last.
+        reservation.write_input(wake.as_bytes()).unwrap();
+        pane.process_bytes(menu.as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+        pty.write_input(b"mine\x1b\rmore\x15").unwrap();
+        wanted += &format!("{wake}mine\x1b\rmore\x15");
+        until(&wanted);
+        let mine = format!("{}mine", &wake[wake.len() - 74..]);
+        pane.process_bytes(draw(&input_line(&mine)).as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        let refused = reservation.write_input(b"next").unwrap_err();
+        assert!(refused.to_string().contains(crate::submit::WORDS_WAIT));
+        until(&wanted);
+        drop(reservation);
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-093: words that this gwt did not type stay
+    /// in the input line. They do not go out with its text, and hold it back only
+    /// as long as they stand there.
+    #[test]
+    fn words_of_somebody_else_are_neither_sent_nor_taken_away() {
+        let _pty_guard = lock_pty_test();
+        // The cursor stands behind the words, before the hint of the tool.
+        let at = |screen: String, up: u16, words: &str| {
+            let col = 3 + vt100_width(words);
+            format!("{}\x1b[{up}A\x1b[{col}G", draw(&screen))
+        };
+        let shaded = |words: &str| {
+            let hint = if words.is_empty() {
+                "Ask Codex to do anything"
+            } else {
+                ""
+            };
+            at(format!("• All is well.\n\n› {words}{hint}\n\n  GPT-6.3 Astra default · ~/pm · Go on\n  ← for agents · ? for shortcuts"), 3, words)
+        };
+        let lined = |words: &str| at(lined_codex(words), 3, words);
+        // Claude Code hides the cursor of the terminal and draws its own.
+        let claude = |words: &str| {
+            let line = input_line(&format!("{words}\x1b[7m \x1b[m"));
+            format!("{}\x1b[?25l", at(line, 2, words))
+        };
+        let looks: [&dyn Fn(&str) -> String; 3] = [&shaded, &lined, &claude];
+        for (nth, line) in looks.into_iter().enumerate() {
+            let mut pane = test_pane("test-words-of-another", sleep_command("60"));
+            let pty = pane.shared_pty();
+            let send = |text: &str| {
+                let reservation = pty.reserve_input_transaction().unwrap();
+                let sent = reservation.write_input(text.as_bytes());
+                sent.map_err(|refused| refused.to_string())
+            };
+            // They were there before this gwt opened.
+            pane.process_bytes(line("もう塗った？").as_bytes());
+            for next in [
+                "緑の箱は、今どこにありますか？教えてください",
+                "OK",
+                "もう塗った？",
+            ] {
+                let refused = send(next).unwrap_err();
+                assert!(refused.contains(crate::submit::WORDS_WAIT), "{nth} {next}");
+            }
+            // The person takes them away.
+            pane.process_bytes(line("").as_bytes());
+            assert_eq!(send("OK"), Ok(()), "{nth}");
+            pane.process_bytes(line("OK").as_bytes());
+            assert_eq!(send("\r"), Ok(()), "{nth}");
+            // What was sent just now leaves the line a moment later.
+            std::thread::scope(|scope| {
+                let next = scope.spawn(|| send("next"));
+                // test-hygiene: allow-short-duration the tool draws late
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                pane.process_bytes(line("").as_bytes());
+                assert_eq!(next.join().unwrap(), Ok(()), "{nth}");
+            });
+            pane.process_bytes(line("next").as_bytes());
+            assert_eq!(send("\r"), Ok(()), "{nth}");
+            // Its Enter was lost, so it goes first with another. A tool that
+            // takes it only then shows an empty line.
+            std::thread::scope(|scope| {
+                let last = scope.spawn(|| send("last"));
+                // test-hygiene: allow-short-duration longer than gwt waits for the first Enter
+                std::thread::sleep(std::time::Duration::from_millis(1300));
+                pane.process_bytes(line("").as_bytes());
+                assert_eq!(last.join().unwrap(), Ok(()), "{nth}");
+            });
+            pane.process_bytes(line("last").as_bytes());
+            assert_eq!(send("\r"), Ok(()), "{nth}");
+            pane.process_bytes(line("").as_bytes());
+            // A person types into the terminal at the same time.
+            pty.write_input(b"mine").unwrap();
+            pane.process_bytes(line("mine").as_bytes());
+            assert!(send("OK").unwrap_err().contains(crate::submit::WORDS_WAIT));
+            // Also while the tool draws its screen again, and with the cursor
+            // back at the start.
+            std::thread::scope(|scope| {
+                let next = scope.spawn(|| send("OK"));
+                while !next.is_finished() {
+                    pane.process_bytes(line("").as_bytes());
+                    // test-hygiene: allow-short-duration between two pieces of a screen
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    pane.process_bytes(line("mine").as_bytes());
+                    // test-hygiene: allow-short-duration a screen stands a while
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+                assert!(next.join().unwrap().is_err(), "{nth}");
+            });
+            pane.process_bytes(format!("{}\x1b[3G", line("mine")).as_bytes());
+            assert!(send("OK").is_err(), "{nth}");
+            // A long paste of a person is not what gwt sent before.
+            pty.write_input(b"\x15").unwrap();
+            pane.process_bytes(line("").as_bytes());
+            assert_eq!(send("OK"), Ok(()), "{nth}");
+            pane.process_bytes(line("OK").as_bytes());
+            assert_eq!(send("\r"), Ok(()), "{nth}");
+            pane.process_bytes(line("").as_bytes());
+            pane.process_bytes(line("[Pasted text #1]").as_bytes());
+            assert!(send("next").is_err(), "{nth}");
+            let _ = pane.kill();
+        }
+    }
+
+    fn vt100_width(words: &str) -> usize {
+        words.chars().map(|c| 1 + usize::from(!c.is_ascii())).sum()
+    }
+
+    /// agent-interruption-lifecycle FR-091: at work, a tool takes Ctrl+C for its
+    /// turn and can keep the words that a person had not sent. They do not go out
+    /// with what gwt types next.
+    #[test]
+    fn a_draft_that_outlives_ctrl_c_does_not_go_out() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-draft-outlives-ctrl-c", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let hint = || draw(&input_line("Ask anything"));
+        let send = |text: &str| {
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation
+                .write_input(text.as_bytes())
+                .map_err(|refused| refused.to_string())
+        };
+        for keys in ["\x03", "\x15"] {
+            for empty in [line(""), hint(), draw("no line that gwt knows")] {
+                pane.process_bytes(empty.as_bytes());
+                pty.write_input(b"do not").unwrap();
+                pane.process_bytes(line("do not").as_bytes());
+                pty.write_input(b" send this").unwrap();
+                pane.process_bytes(line("do not send this").as_bytes());
+                pty.write_input(keys.as_bytes()).unwrap();
+                assert!(
+                    pty.has_unsent_user_input(),
+                    "no screen says that it is gone"
+                );
+                pane.process_bytes(line("do not send this").as_bytes());
+                assert!(pty.has_unsent_user_input(), "{keys:?} {empty:?}");
+                // Pressed again with no turn to stop, it clears the line.
+                pty.write_input(keys.as_bytes()).unwrap();
+                pane.process_bytes(empty.as_bytes());
+                assert!(!pty.has_unsent_user_input(), "{keys:?} {empty:?}");
+                assert_eq!(send("next"), Ok(()), "{keys:?} {empty:?}");
+                pane.process_bytes(line("next").as_bytes());
+                assert_eq!(send("\r"), Ok(()));
+                pane.process_bytes(line("").as_bytes());
+            }
+        }
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-091: where gwt never found an input line,
+    /// no output can say more than the key did, so nothing waits for one.
+    #[test]
+    fn a_cleared_draft_is_gone_at_once_in_a_tool_without_a_known_input_line() {
+        let _pty_guard = lock_pty_test();
+        for keys in ["\x03", "\x15"] {
+            let mut pane = test_pane("test-no-known-line", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pty.write_input(b"draft").unwrap();
+            assert!(pty.has_unsent_user_input());
+            pty.write_input(keys.as_bytes()).unwrap();
+            assert!(!pty.has_unsent_user_input(), "{keys:?}");
+            // Once the line shows, with the words in it, the screen is right.
+            pane.process_bytes(draw(&input_line("draft\x1b[7m \x1b[m")).as_bytes());
+            assert!(pty.has_unsent_user_input(), "{keys:?}");
+            let _ = pane.kill();
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-091: the words of the turn that a person
+    /// stopped can come back a moment later.
+    #[test]
+    fn the_words_of_a_stopped_turn_that_come_back_are_a_draft() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-stopped-words-come-back", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"How is it going?\r").unwrap();
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"\x03").unwrap();
+        pane.process_bytes(line("").as_bytes());
+        assert!(!pty.has_unsent_user_input());
+        pane.process_bytes(line("How is it going?").as_bytes());
+        assert!(pty.has_unsent_user_input());
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-091: a tool draws its screen again and
+    /// again. Words that come back are no hint of its own, however long they stay
+    /// and whatever the screen showed in between.
+    #[test]
+    fn words_that_come_back_after_ctrl_c_never_pass_for_a_hint() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        // As long as a hint is not read again.
+        let a_moment = || std::thread::sleep(std::time::Duration::from_millis(250));
+        for between in [line(""), "\x1b[2J\x1b[H".to_string()] {
+            for sent in [false, true] {
+                let mut pane = test_pane("test-no-hint", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(line("").as_bytes());
+                pty.write_input(b"do not send").unwrap();
+                pane.process_bytes(line("do not send").as_bytes());
+                if sent {
+                    pty.write_input(b"\r").unwrap();
+                    pane.process_bytes(line("").as_bytes());
+                }
+                a_moment();
+                pty.write_input(b"\x03").unwrap();
+                pane.process_bytes(between.as_bytes());
+                for _ in 0..3 {
+                    a_moment();
+                    pane.process_bytes(line("do not send").as_bytes());
+                    assert!(pty.has_unsent_user_input(), "{sent} {between:?}");
+                }
+                let _ = pane.kill();
+            }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-091: a key that types nothing right after
+    /// Ctrl+C, before the tool drew anything, leaves the answer to the screen.
+    #[test]
+    fn a_key_that_types_nothing_after_ctrl_c_holds_nothing_back() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        for draft in ["", "abc"] {
+            for key in ["\x03", "\x1b", "\x1b[A", "\x1b[<64;10;4M", "\x1b[<0;10;4M"] {
+                let mut pane = test_pane("test-key-after-ctrl-c", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(line("").as_bytes());
+                if !draft.is_empty() {
+                    pty.write_input(draft.as_bytes()).unwrap();
+                    pane.process_bytes(line(draft).as_bytes());
+                }
+                pty.write_input(b"\x03").unwrap();
+                pty.write_input(key.as_bytes()).unwrap();
+                assert!(pty.has_unsent_user_input(), "{draft:?} {key:?}");
+                pane.process_bytes(line("").as_bytes());
+                assert!(!pty.has_unsent_user_input(), "{draft:?} {key:?}");
+                // An arrow can bring earlier words back.
+                pane.process_bytes(line("earlier").as_bytes());
+                assert!(pty.has_unsent_user_input(), "{draft:?} {key:?}");
+                let _ = pane.kill();
+            }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-091: a tool can show the line empty first
+    /// and bring the words of the stopped turn back later.
+    #[test]
+    fn a_key_that_types_nothing_does_not_hide_words_that_come_back() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let keys = [
+            "\x1b[<64;10;4M",
+            "\x1b[<35;10;4M",
+            "\x1b[I",
+            "\x1b[Z",
+            "\x0c",
+            "\x15",
+            "\x1b",
+            "\x1b[A",
+        ];
+        for key in keys {
+            let mut pane = test_pane("test-words-come-back-late", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pane.process_bytes(line("").as_bytes());
+            pty.write_input(b"\x03").unwrap();
+            pane.process_bytes(line("").as_bytes());
+            pty.write_input(key.as_bytes()).unwrap();
+            assert!(!pty.has_unsent_user_input(), "{key:?} holds nothing back");
+            pane.process_bytes(line("words of a person").as_bytes());
+            assert!(pty.has_unsent_user_input(), "{key:?}");
+            let gwt = pty.reserve_input_transaction().unwrap();
+            assert!(gwt.write_input(b"\r").is_err(), "{key:?}");
+            drop(gwt);
+            let _ = pane.kill();
+        }
+        // A paste types, however it is split.
+        let mut pane = test_pane("test-paste-after-ctrl-c", sleep_command("60"));
+        let pty = pane.shared_pty();
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"\x03").unwrap();
+        pane.process_bytes(line("").as_bytes());
+        for part in ["\x1b", "[200~", "words", "\x1b[201~"] {
+            pty.write_input(part.as_bytes()).unwrap();
+        }
+        assert!(pty.has_unsent_user_input());
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-091: a tool draws nothing when Ctrl+U finds
+    /// nothing to clear, so what it showed before has to do.
+    #[test]
+    fn ctrl_u_on_an_empty_line_holds_nothing_back() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        // Each key, and what the line shows then.
+        let ways: [&[(&str, &str)]; 3] = [
+            &[("\x1b", "")],
+            &[("\x1b[A", "old"), ("\x1b[B", "")],
+            &[
+                ("ab", "ab"),
+                ("\x1b[D", "ab"),
+                ("\x7f", "b"),
+                ("\x1b[3~", ""),
+            ],
+        ];
+        for keys in ways {
+            let mut pane = test_pane("test-ctrl-u-on-empty", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pane.process_bytes(line("").as_bytes());
+            for (key, then) in keys {
+                pty.write_input(key.as_bytes()).unwrap();
+                pane.process_bytes(line(then).as_bytes());
+            }
+            for _ in 0..2 {
+                pty.write_input(b"\x15").unwrap();
+                assert!(!pty.has_unsent_user_input(), "{keys:?}");
+            }
+            // No key before it needs to draw anything either.
+            for key in ["\x1b", "\x1b[B"] {
+                pane.process_bytes(line("").as_bytes());
+                pty.write_input(b"\r").unwrap();
+                pane.process_bytes(line("").as_bytes());
+                pty.write_input(key.as_bytes()).unwrap();
+                pty.write_input(b"\x15").unwrap();
+                assert!(!pty.has_unsent_user_input(), "{keys:?} {key:?}");
+            }
+            // What was typed since is not on that screen.
+            pty.write_input(b"\x1b").unwrap();
+            pty.write_input(b"abc").unwrap();
+            pty.write_input(b"\x15").unwrap();
+            assert!(pty.has_unsent_user_input(), "{keys:?}, not drawn yet");
+            pane.process_bytes(line("").as_bytes());
+            assert!(!pty.has_unsent_user_input(), "{keys:?}");
+            // Where words stand, only the screen says what is left of them.
+            pty.write_input(b"\x1b[A").unwrap();
+            pane.process_bytes(line("old").as_bytes());
+            assert!(pty.has_unsent_user_input(), "{keys:?}");
+            pty.write_input(b"\x15").unwrap();
+            assert!(pty.has_unsent_user_input(), "{keys:?}, not drawn yet");
+            pane.process_bytes(line("").as_bytes());
+            assert!(!pty.has_unsent_user_input(), "{keys:?}");
+            let _ = pane.kill();
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-085, FR-091: what gwt typed and a person
+    /// stopped does not go out again, and it is theirs once they change it.
+    #[test]
+    fn a_text_of_gwt_that_came_back_does_not_go_out_again() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let cases = [
+            ("\x1b[<64;10;4M", "please delete it", false),
+            ("\x1b[Z", "please delete it", false),
+            ("\x7f", "please delete i", true),
+            ("x", "please delete itx", true),
+        ];
+        for (key, then, is_a_draft) in cases {
+            let mut pane = test_pane("test-own-text-stays-back", sleep_command("60"));
+            let pty = pane.shared_pty();
+            pane.process_bytes(line("").as_bytes());
+            {
+                let gwt = pty.reserve_input_transaction().unwrap();
+                gwt.write_input(b"please delete it").unwrap();
+                pane.process_bytes(line("please delete it").as_bytes());
+                gwt.write_input(b"\r").unwrap();
+            }
+            pane.process_bytes(line("").as_bytes());
+            pty.write_input(b"\x03").unwrap();
+            pane.process_bytes(line("please delete it").as_bytes());
+            pty.write_input(key.as_bytes()).unwrap();
+            assert_eq!(
+                pty.has_unsent_user_input(),
+                is_a_draft,
+                "{key:?}, not drawn"
+            );
+            pane.process_bytes(line(then).as_bytes());
+            assert_eq!(pty.has_unsent_user_input(), is_a_draft, "{key:?}");
+            if !is_a_draft {
+                let gwt = pty.reserve_input_transaction().unwrap();
+                assert!(gwt.write_input(b"Something else").is_err(), "{key:?}");
+            }
+            let _ = pane.kill();
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-091: the answer to every Ctrl+C says that
+    /// something can stand there, so each one is told anew that nothing does.
+    #[test]
+    fn each_ctrl_c_on_an_empty_line_is_told_to_be_empty() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-told-anew", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let empty = draw(&input_line("\x1b[7m \x1b[m"));
+        pane.process_bytes(empty.as_bytes());
+        assert!(!pty.shows_deleted_anew());
+        for _ in 0..2 {
+            pty.write_input(b"\x03").unwrap();
+            assert!(pty.has_unsent_user_input());
+            pane.process_bytes(empty.as_bytes());
+            assert!(pty.shows_deleted_anew());
+            pane.process_bytes(empty.as_bytes());
+            assert!(!pty.shows_deleted_anew(), "once");
+        }
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-085, FR-091: what gwt typed itself is no
+    /// draft when Ctrl+C brings it back, and it goes away before the next text.
+    #[test]
+    fn a_text_of_gwt_that_ctrl_c_brings_back_is_no_draft() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-own-text-back", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let wake = "[gwt] Look around. [gwt-delivery:1:2]";
+        pane.process_bytes(line("").as_bytes());
+        {
+            let gwt = pty.reserve_input_transaction().unwrap();
+            gwt.write_input(wake.as_bytes()).unwrap();
+            pane.process_bytes(line(wake).as_bytes());
+            gwt.write_input(b"\r").unwrap();
+        }
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"\x03").unwrap();
+        pane.process_bytes(line(wake).as_bytes());
+        assert!(!pty.has_unsent_user_input());
+        // Nothing takes the keys here, so the text stays, and nothing goes out
+        // behind it.
+        let gwt = pty.reserve_input_transaction().unwrap();
+        assert!(gwt.write_input(b"Something else").is_err());
+        drop(gwt);
+        pane.process_bytes(line(&format!("{wake} and more")).as_bytes());
+        assert!(pty.has_unsent_user_input(), "a person wrote on");
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-085: Claude Code puts a text back into its
+    /// input line when a person stops its turn right away. It was stopped, so it
+    /// does not go out with what gwt types next.
+    #[test]
+    fn words_that_a_key_brings_back_do_not_go_out_again() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-words-brought-back", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let send = |text: &str| {
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation
+                .write_input(text.as_bytes())
+                .map_err(|refused| refused.to_string())
+        };
+        let rewind = draw("  Rewind\n\n  ❯ How is it going?\n\n  ↑/↓ to navigate");
+        pane.process_bytes(line("").as_bytes());
+        pty.write_input(b"How is it going?\r").unwrap();
+        for keys in [
+            &["\x1b"][..],
+            &["\x1b\x1b"],
+            &["\x1b[A"],
+            &["\x1b", "\x1b", "\r"],
+        ] {
+            for key in keys {
+                pane.process_bytes(rewind.as_bytes());
+                pty.write_input(key.as_bytes()).unwrap();
+            }
+            pane.process_bytes(line("How is it going?").as_bytes());
+            let refused = send("next").unwrap_err();
+            assert!(refused.contains(crate::submit::WORDS_WAIT), "{keys:?}");
+            // Whoever sends or clears it lets gwt go on.
+            pty.write_input(b"\x15").unwrap();
+            pane.process_bytes(line("").as_bytes());
+            assert_eq!(send("next"), Ok(()), "{keys:?}");
+            pane.process_bytes(line("").as_bytes());
+        }
+        // It never came back, and what stands there is a hint of the tool.
+        for hint in [
+            line(""),
+            draw(&input_line("\x1b[7mT\x1b[27;2mry \"fix the tests\"\x1b[m")),
+            draw("\x1b[1m›\x1b[m \x1b[2mExplain this codebase\x1b[m\n\n  gpt-6 · 82% left"),
+            // Grok Build 1.0.122, whose Esc leaves the input line.
+            draw("╭────╮\n│ ❯ \x1b[38;2;78;78;78;48;2;20;20;20mType a message…\x1b[m │\n╰──── Grok 4.6 (high) ─╯"),
+        ] {
+            pty.write_input(b"\x1b").unwrap();
+            pane.process_bytes(hint.as_bytes());
+            assert_eq!(send("next"), Ok(()), "{hint}");
+            pty.write_input(b"\r").unwrap();
+        }
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-085: the words can come back while gwt
+    /// types, and the input line can look otherwise.
+    #[test]
+    fn stopped_words_go_out_in_no_order() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| draw(&input_line(&format!("{words}\x1b[7m \x1b[m")));
+        let border = "─".repeat(80);
+        let under = |end: &'static str, mark: &'static str| {
+            let border = border.clone();
+            move |words: &str| draw(&format!("{border}\n{mark} {words}\n{border}\n{end}"))
+        };
+        type Screen<'a> = Box<dyn Fn(&str) -> String + 'a>;
+        let screens: [(&str, Screen, &[u8]); 3] = [
+            ("Claude Code", Box::new(line), b"\x1b"),
+            ("a status line", Box::new(under("❯ main ✓", "❯")), b"\x1b"),
+            (
+                "a shell line",
+                Box::new(under("  ! for shell mode", "!")),
+                b"\x1b[A",
+            ),
+        ];
+        for (name, screen, key) in &screens {
+            // gwt types before the words are back, or after.
+            for (words, typed_first) in [
+                ("delete it all", true),
+                ("delete it all", false),
+                ("?!?!", true),
+                ("?!?!", false),
+            ] {
+                let mut pane = test_pane("test-words-any-order", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(line("").as_bytes());
+                pty.write_input(key).unwrap();
+                if !typed_first {
+                    pane.process_bytes(screen(words).as_bytes());
+                }
+                let reservation = pty.reserve_input_transaction().unwrap();
+                let body = reservation.write_input(b"next");
+                assert_eq!(body.is_ok(), typed_first, "{name}");
+                if typed_first {
+                    pane.process_bytes(screen(&format!("{words}next")).as_bytes());
+                    assert!(reservation.write_input(b"\r").is_err(), "{name}");
+                }
+                drop(reservation);
+                let _ = pane.kill();
+            }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-085: some tools do not draw their hint
+    /// dim. gwt must not wait until a person clears what is no text.
+    #[test]
+    fn a_hint_of_the_tool_holds_nothing_back() {
+        let _pty_guard = lock_pty_test();
+        let line = |words: &str| {
+            let border = "─".repeat(40);
+            draw(&format!("╭{border}╮\n│ ❯ {words} │\n╰{border}╯\n  status"))
+        };
+        let menu = draw("Run it?\n\n❯ 1. Yes\n  2. No\n\nEnter to confirm");
+        for hint in ["Type a message", "\x1b[90mType @ to mention files\x1b[m"] {
+            for key in [&b"\x1b"[..], b"\r"] {
+                let mut pane = test_pane("test-hint", sleep_command("60"));
+                let pty = pane.shared_pty();
+                pane.process_bytes(line(hint).as_bytes());
+                if key == b"\r" {
+                    pane.process_bytes(menu.as_bytes());
+                }
+                pty.write_input(key).unwrap();
+                pane.process_bytes(line(hint).as_bytes());
+                let send = |text: &[u8]| pty.reserve_input_transaction().unwrap().write_input(text);
+                send(b"next").unwrap();
+                pane.process_bytes(line("next").as_bytes());
+                send(b"\r").unwrap();
+                pane.process_bytes(line(hint).as_bytes());
+                pty.write_input(b"\x1b").unwrap();
+                pane.process_bytes(line("delete it all").as_bytes());
+                assert!(send(b"next").is_err(), "{hint}");
+                let _ = pane.kill();
+            }
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-085: the pointer of a tool is no word that
+    /// came back, whichever it is.
+    #[test]
+    fn enter_follows_after_esc_whatever_points_at_the_input_line() {
+        let _pty_guard = lock_pty_test();
+        for tool in [
+            "────────────\n❯ {}\n────────────\n  ? for shortcuts",
+            "› {}\n\n  gpt-6 · 82% left",
+            "────────────\n› {}\n────────────\n  gpt-6 · ~/a\n  tab to queue message",
+            "────────────\n> {}\n────────────\n  hints",
+            "╭────────────╮\n│ > {} │\n╰────────────╯\n  hints",
+        ] {
+            let mut pane = test_pane("test-pointers", sleep_command("60"));
+            let pty = pane.shared_pty();
+            let line = |text: &str| draw(&tool.replace("{}", text));
+            pane.process_bytes(line("").as_bytes());
+            pty.write_input(b"\x1b").unwrap();
+            pane.process_bytes(line("").as_bytes());
+            let reservation = pty.reserve_input_transaction().unwrap();
+            reservation.write_input(b"Go on, now").unwrap();
+            pane.process_bytes(line("Go on, now").as_bytes());
+            let entered = reservation.write_input(b"\r");
+            assert!(entered.is_ok(), "{tool}: {entered:?}");
+            let _ = pane.kill();
+        }
+    }
+
+    /// agent-interruption-lifecycle FR-086: what gwt types into a line that a
+    /// person emptied is no draft of theirs, so its Enter follows.
+    #[test]
+    fn gwt_goes_on_after_a_person_deleted_what_it_had_typed() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-deleted-text-of-gwt", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let mut show = |text: &str| pane.process_bytes(draw(&input_line(text)).as_bytes());
+        let send = |bytes: &[u8]| {
+            let reservation = pty.reserve_input_transaction().unwrap();
+            let revision = pty.ordinary_input_revision().unwrap();
+            reservation.write_input_authorized(bytes, |commit| {
+                reservation.with_unchanged_ordinary_input(revision, || commit(&mut || {}))
+            })
+        };
+        show("");
+        send(b"go").unwrap();
+        show("go");
+        for left in ["g", ""] {
+            pty.write_input(b"\x7f").unwrap();
+            assert!(pty.has_unsent_user_input());
+            show(left);
+        }
+        assert!(!pty.has_unsent_user_input());
+
+        send(b"next").unwrap();
+        show("next");
+        assert!(!pty.has_unsent_user_input(), "gwt typed it");
+        // The terminal tells of its focus by itself.
+        pty.write_input(b"\x1b[I").unwrap();
+        assert!(!pty.has_unsent_user_input(), "a report is no key");
+        send(b"\r").unwrap();
+
+        // What a person takes away of the next text counts again.
+        show("");
+        send(b"more").unwrap();
+        show("more");
+        pty.write_input(b"\x7f").unwrap();
+        show("mor");
+        assert!(send(b"\r").is_err(), "a part of it is gone");
+        let _ = pane.kill();
+    }
+
+    /// Claude Code takes the number of a row at once, with no Enter after it. Read
+    /// as text that waits in the composer, it held back what gwt does next.
+    #[test]
+    fn a_number_that_answers_a_choice_is_no_unsent_text() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-answered-choice", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let question = "\x1b[2J\x1b[HRed or blue?\r\n❯ 1. Red\r\n  2. Blue\r\n  3. Type something.";
+        pane.process_bytes(question.as_bytes());
+        pty.write_input(b"2").unwrap();
+        assert!(!pty.has_unsent_user_input());
+        // Words of their own in place of a row are a text until they are sent.
+        pty.write_input("green, 2".as_bytes()).unwrap();
+        assert!(pty.has_unsent_user_input());
+        pty.write_input(b"\r").unwrap();
+        assert!(!pty.has_unsent_user_input());
+
+        pane.process_bytes("\x1b[2J\x1b[HBlue it is.\r\n❯ ".as_bytes());
+        pty.write_input(b"2").unwrap();
+        assert!(pty.has_unsent_user_input(), "the composer has it");
         let _ = pane.kill();
     }
 
@@ -3291,5 +4436,69 @@ mod tests {
             "PTY descriptors grew across {CYCLES} spawn/exit cycles \
              (baseline {baseline}, samples {samples:?})"
         );
+    }
+
+    /// A tool that waits until its output is read does not read its input
+    /// either. So what gwt types may never hold up the reading of the screen.
+    #[test]
+    fn the_screen_is_read_while_gwt_types() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-read-while-typing", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let revision = pty.ordinary_input_revision().unwrap();
+        let reservation = pty.reserve_input_transaction().unwrap();
+        let menu = draw("❯ 1. Stop and wait\n  2. Add funds");
+        let (read, was_read) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            reservation
+                .with_unchanged_ordinary_input(revision, || {
+                    let (pane, menu) = (&mut pane, &menu);
+                    scope.spawn(move || {
+                        pane.process_bytes(menu.as_bytes());
+                        let _ = read.send(());
+                    });
+                    gwt_core::test_support::recv_event(&was_read, "the reader of the screen");
+                    Ok(())
+                })
+                .unwrap();
+        });
+        drop(reservation);
+        // The number still answers that menu, and is no draft.
+        pty.write_input(b"1").unwrap();
+        assert!(!pty.has_unsent_user_input());
+        let _ = pane.kill();
+    }
+
+    /// agent-interruption-lifecycle FR-083: the arrows that go through a menu
+    /// bring nothing into the input line.
+    #[test]
+    fn a_menu_left_with_esc_keeps_no_text_back() {
+        let _pty_guard = lock_pty_test();
+        let mut pane = test_pane("test-a-menu-left-with-esc", sleep_command("60"));
+        let pty = pane.shared_pty();
+        let empty = draw("› Explain this codebase\n\n  gpt-6 · 82% left");
+        pane.process_bytes(empty.as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"Go on").unwrap();
+        let menu = "Limit reached\n\n› 1. Stop and wait\n  2. Add funds\n\nEnter to confirm · Esc to cancel";
+        pane.process_bytes(draw(menu).as_bytes());
+        assert!(reservation.write_input(b"\r").is_err());
+        drop(reservation);
+        for key in ["\x1b[B", "\x1bOB", "\x1b"] {
+            pty.write_input(key.as_bytes()).unwrap();
+        }
+        // The keys of a phone come this way.
+        let reservation = pty.reserve_input_transaction().unwrap();
+        for key in ["\x1b[B", "\x1b"] {
+            reservation
+                .write_ordinary_input_authorized(key.as_bytes(), |commit| commit(&mut || {}))
+                .unwrap();
+        }
+        drop(reservation);
+        pane.process_bytes(empty.as_bytes());
+        let reservation = pty.reserve_input_transaction().unwrap();
+        reservation.write_input(b"next").expect("nothing waits");
+        drop(reservation);
+        let _ = pane.kill();
     }
 }

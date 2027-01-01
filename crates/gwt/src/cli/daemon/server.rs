@@ -489,17 +489,18 @@ pub(crate) struct OwnerDaemonFixture {
 
 #[cfg(any(test, feature = "test-gh-guard"))]
 impl OwnerDaemonFixture {
-    /// SPEC #4740: an outcome fixture is not about how fast the prefs lock is
-    /// granted, so that deadline only guards a wedged lock. It is read on the
-    /// fixture owner's threads, where a test thread's pin cannot reach, so
-    /// each of those threads takes this pin. A test that is about the
-    /// deadline sets the process-wide override, which is left to win.
-    pub(crate) fn prefs_budget_pin() -> Option<gwt_core::deadline_budget::ScopedDeadlineBudget> {
-        gwt_core::env::var_os(&SCHEDULER_PREFS_BUDGET.env_var())
-            .is_none()
-            .then(|| {
-                gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(&SCHEDULER_PREFS_BUDGET)
-            })
+    /// SPEC #4740: an outcome fixture is not about how fast the prefs lock or
+    /// the startup lease is granted, so those deadlines only guard a wedged
+    /// lock. They are read on the fixture owner's threads, where a test
+    /// thread's pin cannot reach, so each of those threads takes these pins. A
+    /// test that is about a deadline sets its process-wide override, which is
+    /// left to win.
+    pub(crate) fn lock_budget_pins() -> Vec<gwt_core::deadline_budget::ScopedDeadlineBudget> {
+        [&SCHEDULER_PREFS_BUDGET, &SCHEDULER_STARTUP_ATTEMPT_BUDGET]
+            .into_iter()
+            .filter(|budget| gwt_core::env::var_os(&budget.env_var()).is_none())
+            .map(gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard)
+            .collect()
     }
 
     pub(crate) fn bind(root: &Path, endpoint_path: &Path) -> Result<Self, String> {
@@ -517,9 +518,9 @@ impl OwnerDaemonFixture {
             uuid::Uuid::new_v4().to_string(),
             env!("CARGO_PKG_VERSION").into(),
         );
-        // The startup lease and the first authority attempt read the prefs
-        // budget on this thread, before the fixture owner's threads exist.
-        let _prefs_budget = Self::prefs_budget_pin();
+        // The startup lease and the first authority attempt read these budgets
+        // on this thread, before the fixture owner's threads exist.
+        let _lock_budgets = Self::lock_budget_pins();
         let lease =
             acquire_daemon_startup_lease(&endpoint.scope).map_err(|error| error.to_string())?;
         let bound = bind_daemon(&endpoint, &socket_path, endpoint_path, lease)
@@ -9786,10 +9787,24 @@ fn try_commit_scheduler_scan(
                         return Ok(Err(ScanDiscard::WorkingSetUnavailable));
                     };
                     let now = gwt_core::timestamp::UtcTimestamp::now();
-                    let targets = scanned.monitor_working_set_targets(
-                        &crate::process::current_hostname(),
+                    let host = crate::process::current_hostname();
+                    let mut targets = scanned.working_set_targets_with_holds_of(
+                        &crate::SchedulerState::with_prefs(
+                            crate::SchedulerConfig::default(),
+                            disk.clone(),
+                        ),
+                        &host,
                         &set.absent,
                     );
+                    // Issue #9883: the reader filled the set for the durable
+                    // queue. A finished Issue that this very commit takes out
+                    // of it is no change of the candidates. Each claim is still
+                    // held against the durable queue below.
+                    targets.queue = disk
+                        .terminal_queues
+                        .get(&host)
+                        .map(|queue| queue.entries.iter().map(|entry| entry.number).collect())
+                        .unwrap_or_default();
                     let current = crate::scheduler_worker::CandidateSnapshot::select(
                         Some(&set),
                         &targets,
@@ -13372,47 +13387,60 @@ mod agent_failure_source_contract_tests {
     /// that was put back. That report was refused, and the task never went on.
     #[test]
     fn an_agent_can_fail_before_a_scan_finds_that_its_task_was_put_back() {
-        let temp = TempDir::new().expect("tempdir");
-        let _home = ScopedGwtHome::set(temp.path());
-        let window_id = "tab-1::agent-42";
-        let mut monitor = monitor_with_launch("claim-old", window_id);
-        monitor.set_autonomous_mode(true);
-        let source = SchedulerAgentFailureSource::Bound {
-            issue_number: 42,
-            identity: monitor.launch_identity(42),
-        };
-        let ended = |window: &str, since: &str| SchedulerControl::AgentFailed {
-            issue_number: Some(42),
-            window_id: window.into(),
-            message: "Please sign in".into(),
-            failure: Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
-                provider: "claude".into(),
-                lost: Some(crate::sign_in_losses::LostSignIn {
-                    tool: "claude".into(),
-                    home: "/home/a".into(),
-                    since: since.into(),
+        for scanned in [false, true] {
+            let temp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(temp.path());
+            let window_id = "tab-1::agent-42";
+            let mut monitor = monitor_with_launch("claim-old", window_id);
+            monitor.set_autonomous_mode(true);
+            let source = SchedulerAgentFailureSource::Bound {
+                issue_number: 42,
+                identity: monitor.launch_identity(42),
+            };
+            let ended = |window: &str, since: &str| SchedulerControl::AgentFailed {
+                issue_number: Some(42),
+                window_id: window.into(),
+                message: "Please sign in".into(),
+                failure: Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
+                    provider: "claude".into(),
+                    lost: Some(crate::sign_in_losses::LostSignIn {
+                        tool: "claude".into(),
+                        home: "/home/a".into(),
+                        since: since.into(),
+                    }),
                 }),
-            }),
-            source: Some(source.clone()),
-        };
-        let (first, now) = ("2026-12-29T06:33:02.100Z", "2026-12-29T06:33:08Z");
-        let again = "2026-12-29T06:33:09.200Z";
-        let mut report = |window: &str, since: &str| {
-            super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
-        };
-        assert_eq!(report(window_id, first), Some(true));
-        // Until somebody puts it back, a second report changes nothing.
-        assert_eq!(report(window_id, again), Some(false));
-        monitor.requeue_failed_issue(42, "back", now);
-        assert!(!monitor.launch_identity(42).active);
-        let mut report = |window: &str, since: &str| {
-            super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
-        };
-        // The old request still stands on the screen.
-        assert_eq!(report(window_id, first), Some(false));
-        assert_eq!(report("tab-1::other", again), Some(false));
-        assert_eq!(report(window_id, again), Some(true));
-        assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
+                source: Some(source.clone()),
+            };
+            let (first, now) = ("2026-12-29T06:33:02.100Z", "2026-12-29T06:33:08Z");
+            let again = "2026-12-29T06:33:09.200Z";
+            let mut report = |window: &str, since: &str| {
+                super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
+            };
+            assert_eq!(report(window_id, first), Some(true));
+            // Until somebody puts it back, a second report changes nothing.
+            assert_eq!(report(window_id, again), Some(false));
+            // Scans go on meanwhile, and forget the window of a task that waits.
+            if scanned {
+                let open = [(window_id.to_string(), 42)].into();
+                monitor.reconcile_launch_bindings(
+                    "tab-1",
+                    &[window_id.to_string()].into(),
+                    &open,
+                    now,
+                );
+                assert!(monitor.prefs().launch_bindings.is_empty());
+            }
+            monitor.requeue_failed_issue(42, "back", now);
+            assert!(!monitor.launch_identity(42).active);
+            let mut report = |window: &str, since: &str| {
+                super::try_apply_scheduler_control(&mut monitor, ended(window, since), now)
+            };
+            // The old request still stands on the screen.
+            assert_eq!(report(window_id, first), Some(false));
+            assert_eq!(report("tab-1::other", again), Some(false));
+            assert_eq!(report(window_id, again), Some(true));
+            assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
+        }
     }
 
     #[test]
@@ -15076,8 +15104,33 @@ mod tests {
     /// that a live daemon is still serving must refuse to start instead of
     /// unlinking the live socket and clobbering / deleting the live daemon's
     /// endpoint descriptor.
+    ///
+    /// The daemon's log stays for the rest of the process, and other tests say
+    /// what gwt does without one, so this start gets a process of its own.
     #[test]
     fn serve_blocking_refuses_to_clobber_a_live_daemon_socket() {
+        const OWN_PROCESS: &str = "GWT_TEST_DAEMON_LOG_PROCESS";
+        if std::env::var_os(OWN_PROCESS).is_none() {
+            let module = module_path!().split_once("::").expect("a module").1;
+            let output = gwt_core::process::resolved_command(
+                gwt_core::process::ProcessPlanRequest::new(std::env::current_exe().unwrap()),
+            )
+            .unwrap()
+            .arg("--exact")
+            .arg(format!(
+                "{module}::serve_blocking_refuses_to_clobber_a_live_daemon_socket"
+            ))
+            .env(OWN_PROCESS, "1")
+            .output()
+            .unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -19122,6 +19175,8 @@ exit 0
                 pr_number: None,
                 reviewed_sha: None,
                 review_passed: None,
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -19251,6 +19306,8 @@ exit 0
                 pr_number: Some(99),
                 reviewed_sha: Some("abc123".to_string()),
                 review_passed: None,
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -22472,6 +22529,112 @@ exit 0
                 super::commit_scheduler_scan_if_current(&repo, &path, &mut driver, scan, epoch);
             }
             assert_eq!(numbers(&driver), [44]);
+        }
+    }
+
+    /// Issue #9883: an Issue that finished is taken out of the queue by the
+    /// scan that sees it. That must not withdraw the start of the next one, or
+    /// every scan withdraws it anew. One that still runs keeps its place.
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_issue_does_not_withdraw_the_start_of_the_next() {
+        use crate::issue_cache::{
+            load_monitor_working_set, publish_test_set, seed_launch_snapshot,
+        };
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        let _guard = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session_env = [
+            ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV),
+            ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV),
+        ];
+        for finished in [true, false] {
+            let temp = TempDir::new().unwrap();
+            let _home = ScopedGwtHome::set(temp.path().join("home"));
+            let repo = temp.path().join("repo");
+            fs::create_dir_all(&repo).unwrap();
+            init_git_repo(&repo);
+            commit_initial_branch(&repo);
+            git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+            if finished {
+                crate::scheduler_worker::tests::completed_child_exit_fixture(&repo);
+            }
+            let root = crate::issue_cache::issue_cache_root_for_repo_path(&repo).unwrap();
+            let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+            let mut live = test_monitor_with_prefs(
+                crate::SchedulerConfig::default(),
+                scheduled_scheduler_prefs(
+                    crate::SchedulerPrefs {
+                        max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
+                        enabled: true,
+                        max_active_agents: 1,
+                        launch_profile: Some(sample_scheduler_profile()),
+                        ..Default::default()
+                    },
+                    &[44, 45, 42],
+                ),
+            );
+            live.set_gui_connected(true);
+            live.record_candidate(sample_scheduler_issue(42));
+            live.complete_active_launch_at(42, "tab-1::finished", "2026-09-07T03:59:59Z");
+            crate::save_scheduler_prefs(&path, &live.prefs()).unwrap();
+            seed_launch_snapshot(&root, &live.prefs());
+            let mut set = load_monitor_working_set(&root, "example/repo").unwrap();
+            set.queue = vec![44, 45, 42];
+            publish_test_set(&root, &mut set);
+            live.record_candidate(
+                set.rows[&44]
+                    .evidence
+                    .launch
+                    .as_ref()
+                    .unwrap()
+                    .value
+                    .issue
+                    .clone(),
+            );
+            let scope = RuntimeScope::new(
+                "abcdef0123456789",
+                "feedfacecafebeef",
+                repo.clone(),
+                RuntimeTarget::Host,
+            )
+            .unwrap();
+            let claims = |monitor: &crate::SchedulerState| {
+                monitor
+                    .pending_effects()
+                    .iter()
+                    .filter_map(|effect| match effect.payload {
+                        crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } => {
+                            Some(issue_number)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let expected: &[u64] = if finished { &[44] } else { &[] };
+            let scan =
+                super::scan_scheduler_with_runtime_reconciliation(scope, live.clone(), true, None)
+                    .unwrap();
+            assert_eq!(claims(&scan), expected, "finished {finished}: the scan");
+            let epoch = live.effect_authority_epoch();
+            assert_eq!(
+                super::try_commit_scheduler_scan(&repo, &path, &mut live, scan, epoch, None),
+                Ok(()),
+                "finished {finished}"
+            );
+            assert_eq!(claims(&live), expected, "finished {finished}: the commit");
+            let stored = crate::load_scheduler_prefs(&path).unwrap();
+            let queued = stored.terminal_queues[&crate::process::current_hostname()]
+                .entries
+                .iter()
+                .any(|entry| entry.number == 42);
+            assert_eq!(queued, !finished, "the queue entry");
+            assert_eq!(
+                live.launched_window_id(42).is_some(),
+                !finished,
+                "its place"
+            );
         }
     }
 
@@ -26162,6 +26325,8 @@ exit 0
                     pr_number: None,
                     reviewed_sha: None,
                     review_passed: None,
+                    review_basis: None,
+                    review_stands: false,
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -26701,6 +26866,8 @@ exit 1
                     pr_number: Some(99),
                     reviewed_sha: Some("abc".to_string()),
                     review_passed: Some(true),
+                    review_basis: None,
+                    review_stands: false,
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -31841,6 +32008,8 @@ exit 1
                 pr_number: Some(99),
                 reviewed_sha: Some("abc".to_string()),
                 review_passed: Some(true),
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -31928,6 +32097,8 @@ exit 1
                 pr_number: Some(99),
                 reviewed_sha: Some("abc123".to_string()),
                 review_passed: None,
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -32067,6 +32238,8 @@ exit 1
                     pr_number: Some(70),
                     reviewed_sha: Some("sha-7".to_string()),
                     review_passed: None,
+                    review_basis: None,
+                    review_stands: false,
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -32107,6 +32280,8 @@ exit 1
                     pr_number: Some(80),
                     reviewed_sha: Some("sha-8".to_string()),
                     review_passed: None,
+                    review_basis: None,
+                    review_stands: false,
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -32197,6 +32372,8 @@ exit 1
                 pr_number: Some(70),
                 reviewed_sha: Some("sha-7".to_string()),
                 review_passed: None,
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -33171,6 +33348,8 @@ exit 1
                 pr_number: Some(99),
                 reviewed_sha: Some("sha-a".to_string()),
                 review_passed: Some(true),
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -33303,6 +33482,8 @@ exit 1
                 pr_number: Some(99),
                 reviewed_sha: Some("abc".to_string()),
                 review_passed: Some(true),
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -33462,6 +33643,8 @@ exit 1
                 pr_number: Some(99),
                 reviewed_sha: Some("abc".to_string()),
                 review_passed: Some(true),
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -33902,6 +34085,8 @@ exit 1
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -34160,6 +34345,8 @@ exit 1
                     pr_number: None,
                     reviewed_sha: None,
                     review_passed: None,
+                    review_basis: None,
+                    review_stands: false,
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -35227,6 +35414,8 @@ exit 1
                     pr_number: None,
                     reviewed_sha: None,
                     review_passed: None,
+                    review_basis: None,
+                    review_stands: false,
                     corrected_delivery: None,
                     wait: None,
                     wait_control: None,
@@ -35542,6 +35731,8 @@ exit 1
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,

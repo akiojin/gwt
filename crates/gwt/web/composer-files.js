@@ -10,15 +10,18 @@ const PREVIEWED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]
 const reasonOf = error => error?.status === 413 ? "This file is too large." : "This file could not be added.";
 
 // `read` and `write` hold the files of one session's composer. `write` ignores
-// a session that is no longer on the screen.
+// a session that is no longer on the screen. `upload` gets a signal, which
+// says that nobody wants the file any more.
 export function createComposerFiles({ upload, read, write, urls = globalThis.URL }) {
   let last = 0;
   const originals = new Map();
   const patch = (sessionId, id, change) => write(sessionId, files => files.map(file => file.id === id ? { ...file, ...change } : file));
   async function add(sessionId, id) {
     patch(sessionId, id, { state: "adding", error: "", uploaded: null });
+    const original = originals.get(id);
+    original.stop = new AbortController();
     try {
-      const uploaded = await upload(originals.get(id).file);
+      const uploaded = await upload(original.file, original.stop.signal);
       patch(sessionId, id, { state: "ready", uploaded });
     } catch (error) {
       patch(sessionId, id, { state: "failed", error: reasonOf(error) });
@@ -48,7 +51,8 @@ export function createComposerFiles({ upload, read, write, urls = globalThis.URL
     // Lets go of every file that no composer holds any more: sent or taken out.
     sweep(held) {
       const ids = new Set(held.map(file => file.id));
-      for (const [id, { preview }] of originals) if (!ids.has(id)) {
+      for (const [id, { preview, stop }] of originals) if (!ids.has(id)) {
+        stop?.abort();
         if (preview) urls.revokeObjectURL(preview);
         originals.delete(id);
       }
@@ -58,7 +62,8 @@ export function createComposerFiles({ upload, read, write, urls = globalThis.URL
 
 const NAMED = /(?:^|\n\n)(?:File: ("(?:[^"\\]|\\.)*")|Files: (\[[^\n]*\]))\s*$/;
 
-// A message as it was written, and the names of the files that went with it.
+// A message as it was written, and the names of the files that went with it,
+// as the person knows them (`files`) and in the work folder (`places`).
 export function withoutFiles(text) {
   const match = NAMED.exec(text ?? "");
   if (!match) return null;
@@ -66,7 +71,8 @@ export function withoutFiles(text) {
     const paths = match[1] ? [JSON.parse(match[1])] : JSON.parse(match[2]);
     // Words that only look like this stay as they are.
     if (!paths.length || !paths.every(path => typeof path === "string" && /[\\/]?\.gwt[\\/]drop-files[\\/]/.test(path))) return null;
-    return { text: text.slice(0, match.index), files: paths.map(path => path.split(/[\\/]/).at(-1).replace(/^[0-9a-f]{32}-/, "")) };
+    const names = paths.map(path => path.split(/[\\/]/).at(-1));
+    return { text: text.slice(0, match.index), files: names.map(name => name.replace(/^[0-9a-f]{32}-/, "")), places: names };
   } catch {
     return null;
   }

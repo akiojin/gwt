@@ -162,6 +162,114 @@ fn one_switch_stops_the_questions_of_every_project() {
     assert_eq!(acts, [Act::AllQuestionsResumed, Act::AllQuestionsStopped]);
 }
 
+/// FR-039: one person is stopped and let in again, and the record says who
+/// did it and about whom.
+#[test]
+fn one_person_is_stopped_from_the_screen() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let project = tempfile::tempdir().unwrap();
+    let press = |stopped| {
+        let request = serde_json::from_value(serde_json::json!({
+            "action": "stop_person", "account": "sota", "stopped": stopped,
+        }))
+        .unwrap();
+        ask(
+            project.path(),
+            request,
+            Err("GitHub must not be asked".into()),
+        )
+    };
+    let stopped = press(true);
+    assert_eq!(stopped.error, None);
+    assert_eq!(
+        serde_json::to_value(&stopped.people).unwrap(),
+        serde_json::json!([{"account": "sota", "talk": "stopped"}])
+    );
+    let again = press(false);
+    assert_eq!(
+        again.people[0].talk,
+        crate::request_task_sharing::people::Talk::Agreed
+    );
+    assert_eq!(record_acts(&again), [Act::PersonAgreed, Act::PersonStopped]);
+    let written = &again.record[0];
+    assert_eq!(
+        (written.with.as_deref(), written.role),
+        (Some("sota"), record::Role::Person)
+    );
+}
+
 fn record_acts(reply: &Reply) -> Vec<Act> {
     reply.record.iter().map(|entry| entry.act).collect()
+}
+
+#[test]
+fn the_person_lets_the_pms_talk_directly_and_ends_it_here() {
+    use gwt_core::coordination::Introduction;
+
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let press = |request| ask(root, request, Err("GitHub must not be asked".to_string()));
+    let talk = |enabled| Request::TalkDirectly {
+        account: "mio".into(),
+        enabled,
+    };
+    questions::set_person(root, "mio", true).unwrap();
+    assert!(press(Request::StopQuestions { stopped: false })
+        .direct
+        .people
+        .is_empty());
+
+    let wanted = press(talk(true));
+    assert_eq!(wanted.error, None);
+    let mio = &wanted.direct.people[0];
+    assert!(mio.wanted && !mio.told && mio.computers.is_empty());
+
+    let key = || {
+        crate::direct_talk::seal::ComputerKey::generate()
+            .unwrap()
+            .0
+            .id()
+    };
+    let offers = |computer: ComputerId| {
+        let introduction = Introduction {
+            version: Introduction::VERSION,
+            repository: "R_7".into(),
+            account: "mio".into(),
+            computer: computer.into(),
+            name: agreement::KINDS[1].into(),
+            gone: false,
+        };
+        let now = UtcTimestamp::now();
+        agreement::introduced(root, "R_7", "mio", &introduction, "DC_1", now).unwrap();
+    };
+    let (first, second) = (key(), key());
+    offers(first);
+    offers(second);
+    let agree = Request::AgreeToComputer {
+        account: "mio".into(),
+        computer: second,
+    };
+    let both = press(agree);
+    let mio = &both.direct.people[0];
+    assert_eq!((mio.computers.len(), mio.offered.len()), (2, 0));
+    assert_eq!(mio.computers[0].name, "a Windows PC");
+    assert_eq!(mio.computers[0].number.len(), 23);
+
+    let ended = press(talk(false));
+    let mio = &ended.direct.people[0];
+    assert!(!mio.wanted);
+    assert_eq!((mio.computers.len(), mio.offered.len()), (0, 2));
+    assert_eq!(
+        record_acts(&ended),
+        [Act::DirectStopped, Act::DirectAgreed, Act::DirectAgreed]
+    );
+
+    let nobody = press(Request::TalkDirectly {
+        account: "not a name".into(),
+        enabled: true,
+    });
+    assert!(nobody.error.unwrap().contains("not a GitHub account"));
 }

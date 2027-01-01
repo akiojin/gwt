@@ -34,6 +34,7 @@ pub use launch_reservation::{
     LaunchReservation, LaunchReservationClaim, LaunchReservationStatus,
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+mod hidden_text;
 mod incident;
 pub mod person_order;
 mod person_pause;
@@ -92,7 +93,7 @@ pub use urgent::{SchedulerUrgentGrant, SchedulerUrgentQueue, SchedulerUrgentQueu
 
 pub(crate) mod recall;
 mod restore_wait;
-pub(crate) use restore_wait::admit_issue_restore;
+pub(crate) use restore_wait::{admit_issue_restore, take_back_seat_at_a_limit};
 pub use restore_wait::{
     refuse_issue_restores, RestoreHost, SchedulerRestoreCandidate, SchedulerRestoreWait,
 };
@@ -138,7 +139,7 @@ pub use environments::{
     normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
 };
 pub use project_crew::{ProjectCrew, ProjectCrewMember};
-pub(crate) use quota::provider_quota_reset_label;
+pub(crate) use quota::{provider_quota_reset_label, unknown_reset_retry_after};
 use quota::{PROVIDER_QUOTA_UNKNOWN_RESET_AT, PROVIDER_QUOTA_UNKNOWN_RESET_LABEL};
 
 const GITHUB_AUTH_SETUP_MESSAGE: &str = concat!(
@@ -321,23 +322,6 @@ pub struct AutonomousTuning {
     /// Elapsing never kills an agent; the drain keeps waiting.
     #[serde(default = "default_update_drain_notify_after_secs")]
     pub update_drain_notify_after_secs: u64,
-    /// agent-seat-and-conversation FR-006: how full a conversation is, in
-    /// percent, when its agent writes down what the next one has to know. A
-    /// first value; measure before changing it. Above 100 it is never asked.
-    #[serde(default = "default_conversation_notes_pct")]
-    pub conversation_notes_pct: u8,
-    /// How full it is when the work goes on in a new conversation, once the
-    /// agent ends its turn. Above 100 it never does.
-    #[serde(default = "default_conversation_renewal_pct")]
-    pub conversation_renewal_pct: u8,
-}
-
-fn default_conversation_notes_pct() -> u8 {
-    70
-}
-
-fn default_conversation_renewal_pct() -> u8 {
-    85
 }
 
 fn default_update_drain_notify_after_secs() -> u64 {
@@ -356,8 +340,6 @@ impl Default for AutonomousTuning {
             retry_backoff_cap_secs: 1800,
             review_model: None,
             update_drain_notify_after_secs: default_update_drain_notify_after_secs(),
-            conversation_notes_pct: default_conversation_notes_pct(),
-            conversation_renewal_pct: default_conversation_renewal_pct(),
         }
     }
 }
@@ -1987,9 +1969,9 @@ impl SchedulerPrefs {
                 let members = roster.members.iter().filter(|member| {
                     self.registered_member_can_take(member, scheduled, issue_number)
                 });
-                let environment_tool = |fast| match (&work, &usable) {
-                    (Some(work), None) => lookups.environment_tool(self, store, work, fast),
-                    _ => self.agent_environment_tool(store, work.clone(), fast, &allowed),
+                let environment_tool = || match (&work, &usable) {
+                    (Some(work), None) => lookups.environment_tool(self, store, work),
+                    _ => self.agent_environment_tool(store, work.clone(), &allowed),
                 };
                 return self.member_candidates_with_store(
                     store,
@@ -2358,6 +2340,8 @@ const NO_AGENT_READY_REFUSAL: &str =
 /// What [`SchedulerPrefs::unavailable_tools_reason`] says of a tool that has
 /// room again by itself.
 const AT_ITS_LIMIT: &str = "is at its usage limit";
+/// gwt tries it again by itself after some hours (tools-and-accounts FR-045).
+const REFUSED_WITHOUT_A_TIME: &str = "refused the last work and gave no time to wait for";
 const NOTHING_LEFT: &str = "has nothing left of the limit for this model";
 const KEPT_FOR_THE_PM: &str = "left, which is kept for the Project Manager";
 
@@ -2373,9 +2357,14 @@ pub fn no_agent_ready_refusal(tools: &str) -> String {
 /// Whether a start was refused only until a tool has room again.
 pub fn waits_for_room(message: &str) -> bool {
     message.starts_with(NO_AGENT_READY_REFUSAL)
-        && [AT_ITS_LIMIT, NOTHING_LEFT, KEPT_FOR_THE_PM]
-            .iter()
-            .any(|reason| message.contains(reason))
+        && [
+            AT_ITS_LIMIT,
+            REFUSED_WITHOUT_A_TIME,
+            NOTHING_LEFT,
+            KEPT_FOR_THE_PM,
+        ]
+        .iter()
+        .any(|reason| message.contains(reason))
 }
 
 /// Why gwt put a task back whose sign-in is there again.
@@ -2404,7 +2393,7 @@ fn is_start_wait_refusal(message: &str) -> bool {
 }
 
 fn waits_for_a_yes_to_paid_use(message: &str) -> bool {
-    message.contains(crate::execution_environments::PAID_USE_WAITS)
+    message.contains(crate::execution_environments::WAITS_FOR_A_YES)
 }
 
 /// Last attempt, last successful readback, and last failure remain inspectable
@@ -2793,6 +2782,10 @@ pub struct SchedulerReleasedFailure {
     pub retry_record: Option<AutonomousIssueRecord>,
 }
 
+/// The reason of a task that a person put back on the screen, where no other
+/// reason can be given.
+pub const PUT_BACK_TO_GO_ON: &str = "operator requeue from Issues surface";
+
 /// Issue #3734 FR-113: operator reset evidence is durable but cannot grow
 /// without bound while the Monitor runs unattended.
 const REQUEUE_AUDIT_CAP: usize = 100;
@@ -2991,7 +2984,6 @@ impl From<SchedulerLaunchProfile> for LaunchWizardPreviousProfile {
             docker_service: profile.docker_service,
             docker_lifecycle_intent: profile.docker_lifecycle_intent,
             windows_shell: profile.windows_shell,
-            hermes: Default::default(),
         }
     }
 }
@@ -4827,7 +4819,7 @@ impl SchedulerPrefs {
         if self.provider_quota_holds.is_empty() {
             return BTreeMap::new();
         }
-        crate::execution_environments::load().map_or_else(
+        crate::execution_environments::load_for_work().map_or_else(
             |_| self.provider_quota_holds.clone(),
             |store| self.holds_by_account(&store),
         )
@@ -5771,6 +5763,8 @@ pub fn usage_provider_for_agent(agent_id: &str) -> Option<gwt_core::usage::Usage
     match normalize_scheduler_provider(agent_id)?.as_str() {
         "codex" => Some(UsageProvider::Codex),
         "claude" => Some(UsageProvider::ClaudeCode),
+        "agy" => Some(UsageProvider::Antigravity),
+        tool if tool == UsageProvider::ZAi.agent_command() => Some(UsageProvider::ZAi),
         _ => None,
     }
 }
@@ -5859,13 +5853,11 @@ pub fn select_launch_profile(
         .filter(|profile| profile.agent_member_id.is_some())
         .and_then(|profile| normalize_scheduler_provider(&profile.agent_id));
     for (index, profile) in pool.iter().enumerate() {
-        if !gwt_agent::resolve_agent_id(&profile.agent_id)
-            .is_some_and(|agent| agent.supports_monitor_initial_prompt())
-        {
+        if !crate::execution_environments::takes_work(&profile.agent_id) {
             selection.skipped.push(LaunchProfileSkip {
                 index,
                 agent_id: profile.agent_id.clone(),
-                reason: "Unsupported initial prompt delivery; select Claude Code, Codex, Grok Build, or Hermes".into(),
+                reason: "Unsupported initial prompt delivery; select Claude Code, Codex, Grok Build, or Antigravity CLI".into(),
             });
             continue;
         }
@@ -6020,6 +6012,12 @@ pub(crate) fn provider_auth_state_now(
 ) -> ProviderAuthState {
     let state = provider_auth_state(agent_id, probe);
     let (key, home) = match gwt_agent::resolve_agent_id(agent_id) {
+        Some(gwt_agent::AgentId::GrokBuild) => {
+            return match crate::account_homes::grok_is_signed_out() {
+                true => ProviderAuthState::Unauthenticated,
+                false => state,
+            };
+        }
         Some(gwt_agent::AgentId::Codex) => (probe.openai_api_key, probe.codex_home),
         Some(gwt_agent::AgentId::ClaudeCode) => (probe.anthropic_api_key, probe.claude_home),
         _ => return state,
@@ -6037,6 +6035,9 @@ pub fn provider_reauthentication_required_message(agent_id: &str) -> String {
     let provider = match usage_provider_for_agent(agent_id) {
         Some(gwt_core::usage::UsageProvider::Codex) => "Codex",
         Some(gwt_core::usage::UsageProvider::ClaudeCode) => "Claude Code",
+        _ if gwt_agent::resolve_agent_id(agent_id) == Some(gwt_agent::AgentId::GrokBuild) => {
+            "Grok Build"
+        }
         _ => agent_id,
     };
     format!(
@@ -7237,6 +7238,13 @@ pub struct AutonomousIssueRecord {
     /// `None` while review is in flight; `Some(true/false)` once it returns.
     #[serde(default)]
     pub review_passed: Option<bool>,
+    /// FR-107: what the review of `reviewed_sha` judged by, as a hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_basis: Option<String>,
+    /// FR-107: the task was put back only to go on after its review passed.
+    /// The next review of the very same thing is then not needed, once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_stands: bool,
     /// Issue #9047: the merged correction of a failed delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrected_delivery: Option<CorrectedDelivery>,
@@ -7338,6 +7346,10 @@ pub struct AutonomousSwitchHalt {
 pub struct AutonomousWorkFailure {
     pub failed_at: String,
     pub message: String,
+    /// Issue #9883: the Session that ended so, as long as nothing else starts.
+    /// Its pane may still be open and is not a running agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// One counted try that failed (task-conversation-screen FR-080).
@@ -8273,6 +8285,8 @@ impl AutonomousIssueRecord {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -10246,6 +10260,14 @@ pub fn record_autonomous_question_handoff(
     .map(|_| ())
 }
 
+/// How many Issues that cannot start are read beside a full head, to see their
+/// hold end (Issue #9883). It bounds what a long queue asks of GitHub.
+const HELD_READ_AHEAD: usize = 4;
+/// How long the same ones are read: some passes of the reader and of the scan.
+const HELD_READ_TURN_SECS: usize = 300;
+/// How long before its retry time an Issue is read: two passes of the reader.
+const HELD_READ_LEAD: time::Duration = time::Duration::minutes(2);
+
 impl SchedulerState {
     fn autonomous_handoff_delivery_target_is_live(
         &self,
@@ -11823,6 +11845,12 @@ impl SchedulerState {
     pub fn set_autonomous_phase(&mut self, issue_number: u64, phase: AutonomousPhase) {
         let record = self.autonomous_record_mut(issue_number);
         record.phase = phase;
+        if phase == AutonomousPhase::Idle {
+            // FR-107: whatever starts the work over asks for a new review, also
+            // when the task is put back only to go on before that review.
+            record.review_basis = None;
+            record.review_stands = false;
+        }
         if phase != AutonomousPhase::Implementing {
             record.reconcile_cancelled_claim_phase();
         }
@@ -12099,6 +12127,7 @@ impl SchedulerState {
         record.work_failure = work_failed.then(|| AutonomousWorkFailure {
             failed_at: now.to_string(),
             message: message.clone(),
+            session_id: None,
         });
         record.retry_not_before = if awaits_assignment {
             None
@@ -15347,7 +15376,8 @@ impl SchedulerState {
             .registered_launch_profiles_for_issue(issue_number);
         let profile =
             registered.get(select_launch_profile(&registered, &holds, None, now).selected?)?;
-        let agent_id = gwt_agent::resolve_agent_id(&profile.agent_id)?;
+        let started = crate::execution_environments::companies::started_now(&profile.agent_id);
+        let agent_id = gwt_agent::resolve_agent_id(&started)?;
         let custom_agent = match &agent_id {
             // An unreadable definition returns `None` from the whole function,
             // not `None` for the agent: without `skip_permissions_args` the
@@ -15523,12 +15553,46 @@ impl SchedulerState {
         first
     }
 
+    /// tools-and-accounts FR-045: a company that refused a key for its money,
+    /// its plan or the key itself says no time. The person mends that in gwt,
+    /// which ends the wait, or at the company, which nobody tells gwt.
+    fn try_companies_again(&mut self, now: &str) {
+        const AT_THE_COMPANY: time::Duration = time::Duration::hours(6);
+        use crate::execution_environments::companies;
+        let Some(at) = parse_rfc3339_utc(now) else {
+            return;
+        };
+        let held = self
+            .provider_quota_holds
+            .iter()
+            .filter(|(_, reset)| *reset == PROVIDER_QUOTA_UNKNOWN_RESET_AT);
+        let over: Vec<String> = held
+            .filter_map(|(tool, _)| {
+                // These give no time either.
+                let silent = matches!(
+                    gwt_agent::resolve_agent_id(tool),
+                    Some(gwt_agent::AgentId::GrokBuild | gwt_agent::AgentId::Antigravity)
+                );
+                (silent || gwt_agent::model_connection::OtherCompany::from_tool(tool).is_some())
+                    .then_some(())?;
+                let evidence = self.provider_quota_hold_evidence.get(tool)?;
+                let refused = parse_rfc3339_utc(&evidence.recorded_at)?;
+                let mended = companies::changed_at(tool).is_some_and(|changed| changed > refused);
+                (mended || at >= refused + AT_THE_COMPANY).then(|| tool.clone())
+            })
+            .collect();
+        for tool in over {
+            self.clear_provider_quota_hold(&tool, "it may have room again", now);
+        }
+    }
+
     /// Scheduler FR-044: with no candidate left and no reset to wait for, let
     /// one provider be tried again, less and less often.
     fn retry_unknown_quota_hold(&mut self, now: &str) {
         if !self.config.enabled {
             return;
         }
+        self.try_companies_again(now);
         let Some((provider, _, retries)) = parse_rfc3339_utc(now).and_then(|now| {
             self.unknown_quota_retry(now)
                 .filter(|(_, due, _)| *due <= now)
@@ -21287,8 +21351,65 @@ impl SchedulerState {
         record.pr_number = Some(pr_number);
         record.reviewed_sha = Some(reviewed_sha.into());
         record.review_passed = None;
+        record.review_basis = None;
+        record.review_stands = false;
         record.corrected_delivery = None;
         record.gate_hold = None;
+    }
+
+    /// FR-107: everything the review of `dispatch` judges by: the commit and
+    /// its difference, the criteria with their words, the design rules, what
+    /// the person told gwt, and the review rules of this gwt. `None` when one
+    /// of them cannot be read, and then a passed review never stands.
+    fn review_basis(&self, dispatch: &AutonomousReviewDispatch) -> Option<String> {
+        let root = self.wait_project_root()?;
+        let overall = crate::overall_pm::standing_instructions_for(root);
+        let rules = gwt_core::user_rule::context(root).ok()?;
+        let instructions =
+            gwt_core::user_instruction::standing_context(root, overall.as_deref()).ok()?;
+        let judged_by = serde_json::to_vec(&(
+            env!("CARGO_PKG_VERSION"),
+            dispatch,
+            rules,
+            instructions,
+            self.autonomous_record(dispatch.issue_number)
+                .and_then(|record| record.acceptance_snapshot.as_ref()),
+        ))
+        .ok()?;
+        Some(format!("{:x}", Sha256::digest(judged_by)))
+    }
+
+    /// FR-107: go on to the merge gate with the review that passed already.
+    /// The gate still reads the checks, the conflicts, the approvals and the
+    /// criteria anew. Whether the review stands.
+    fn reuse_passed_review(
+        &mut self,
+        dispatch: &AutonomousReviewDispatch,
+        basis: Option<&str>,
+    ) -> bool {
+        let issue_number = dispatch.issue_number;
+        let Some(record) = self.autonomous_records.get_mut(&issue_number) else {
+            return false;
+        };
+        let stands = std::mem::take(&mut record.review_stands)
+            && basis.is_some()
+            && record.review_basis.as_deref() == basis
+            && record.review_passed == Some(true)
+            && record.pr_number == Some(dispatch.pr_number)
+            && record.reviewed_sha.as_deref() == Some(dispatch.reviewed_sha.as_str());
+        if stands {
+            record.phase = AutonomousPhase::Reviewing;
+            record.delivering_since = None;
+            record.review_dispatch_hold = None;
+            record.gate_hold = None;
+            tracing::info!(
+                issue = issue_number,
+                pr = dispatch.pr_number,
+                reviewed_sha = %dispatch.reviewed_sha,
+                "Issues: the passed review still stands"
+            );
+        }
+        stands
     }
 
     /// SPEC #3200 FR-015: record the independent-review verdict for the in-flight
@@ -21447,6 +21568,18 @@ impl SchedulerState {
         host: &str,
         absent: &BTreeSet<u64>,
     ) -> crate::issue_cache::MonitorWorkingSetTargets {
+        self.working_set_targets_with_holds_of(self, host, absent)
+    }
+
+    /// [`Self::monitor_working_set_targets`] with the holds that `saved` knows.
+    /// A commit names the head that the reader saw: a hold which this very scan
+    /// ended is no reason to refuse the starts it chose (Issue #9883).
+    pub(crate) fn working_set_targets_with_holds_of(
+        &self,
+        saved: &Self,
+        host: &str,
+        absent: &BTreeSet<u64>,
+    ) -> crate::issue_cache::MonitorWorkingSetTargets {
         let prefs = self.prefs();
         let queue: Vec<u64> = prefs
             .terminal_queues
@@ -21467,7 +21600,10 @@ impl SchedulerState {
                         // Keep it in the head until a launch or runtime binds it.
                         (Self::is_in_flight_phase(record.phase)
                             && (record.phase != AutonomousPhase::Implementing
-                                || record.active_launch_id.is_some()
+                                // Issue #9883: a queued one that no launch
+                                // tracks keeps the id of an earlier launch.
+                                || (record.active_launch_id.is_some()
+                                    && !queue.contains(&record.issue_number))
                                 || record.pending_cancelled_claim_phase().is_some()
                                 || self.active_launches.contains(&record.issue_number)
                                 || self.has_observed_monitor_runtime(record.issue_number)))
@@ -21495,32 +21631,62 @@ impl SchedulerState {
             .filter(|number| !active.contains(number) && !absent.contains(number))
             .copied()
             .collect();
-        let shared = SharedPrefs::new();
-        let startable: BTreeSet<u64> = waiting
+        // Issue #9883: nor may one that is known not to start before a person,
+        // GitHub or the clock ends its hold.
+        let (shared, saved_prefs) = (SharedPrefs::new(), SharedPrefs::new());
+        let at = gwt_core::timestamp::UtcTimestamp::now();
+        let now = format_rfc3339_utc(at);
+        let (held, mut head): (Vec<u64>, Vec<u64>) = waiting.into_iter().partition(|number| {
+            self.agent_schedule_launch_exclusion_in(&shared, *number)
+                .is_some()
+                || saved.saved_start_hold(&saved_prefs, *number, &now)
+        });
+        head.truncate(free + 1);
+        // The held ones come last: an unread row ends the choice of a scan.
+        let spare = (free + 1).saturating_sub(head.len());
+        let (fill, rest) = held.split_at(spare.min(held.len()));
+        head.extend(fill);
+        // One whose retry time comes is read before it does. Else the scan that
+        // finds it ready would wait for the next pass of the reader.
+        let soon = format_rfc3339_utc(at + HELD_READ_LEAD);
+        let (ready_soon, resting): (Vec<u64>, Vec<u64>) = rest
             .iter()
-            .copied()
-            .filter(|number| {
-                self.agent_schedule_launch_exclusion_in(&shared, *number)
-                    .is_none()
-            })
-            .take(free + 1)
-            .collect();
-        let spare = (free + 1).saturating_sub(startable.len());
-        let fill: BTreeSet<u64> = waiting
-            .iter()
-            .copied()
-            .filter(|number| !startable.contains(number))
-            .take(spare)
-            .collect();
-        let head = waiting
-            .into_iter()
-            .filter(|number| startable.contains(number) || fill.contains(number))
-            .collect();
+            .partition(|number| !saved.saved_start_hold(&saved_prefs, **number, &soon));
+        head.extend(ready_soon.into_iter().take(HELD_READ_AHEAD));
+        // Only reading the others shows that GitHub ended their hold, so they
+        // take turns.
+        let turn = usize::try_from(at.timestamp()).unwrap_or(0) / HELD_READ_TURN_SECS;
+        let first = (turn * HELD_READ_AHEAD) % resting.len().max(1);
+        head.extend(
+            resting
+                .iter()
+                .cycle()
+                .skip(first)
+                .take(HELD_READ_AHEAD.min(resting.len())),
+        );
         crate::issue_cache::MonitorWorkingSetTargets {
             queue,
             head,
             active,
         }
+    }
+
+    /// Whether `number` is known not to start now. It reads saved facts only:
+    /// the background reader knows no others, and it has to name the same head
+    /// as the scan.
+    fn saved_start_hold(&self, prefs: &SharedPrefs, number: u64, now: &str) -> bool {
+        self.failed_issues.contains_key(&number)
+            || self
+                .autonomous_record(number)
+                .is_some_and(|record| record.phase == AutonomousPhase::NeedsHuman)
+            || self.open_pr_launch_held(number)
+            || (self.autonomous_mode
+                && self
+                    .merged_issue_settlements
+                    .get(&number)
+                    .is_some_and(|settled| recall::delivered_wait(&settled.action).is_some()))
+            || self.incident_holding(number).is_some()
+            || !self.retry_ready_for_saved_profile_in(prefs, number, now)
     }
 
     fn occupied_slot_count(&self) -> usize {
@@ -22359,8 +22525,15 @@ impl SchedulerState {
             self.hold_review_dispatch(issue_number, hold.clone());
             return Err(hold);
         }
+        let basis = (!merged_evidence)
+            .then(|| self.review_basis(&dispatch))
+            .flatten();
+        if !merged_evidence && self.reuse_passed_review(&dispatch, basis.as_deref()) {
+            return Ok(());
+        }
         self.begin_review(issue_number, pr_number, dispatch.reviewed_sha.clone());
         let record = self.autonomous_record_mut(issue_number);
+        record.review_basis = basis;
         record.review_dispatch_hold = None;
         record.review_criteria =
             (dispatch.slice.is_some() || dispatch.design.is_some() || !dispatch.bundle.is_empty())
@@ -22773,6 +22946,7 @@ impl SchedulerState {
             record.work_failure = Some(AutonomousWorkFailure {
                 failed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
                 message: "the independent review of the merged source failed".into(),
+                session_id: None,
             });
         }
         Some(passed)
@@ -26139,7 +26313,9 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("gwt switched the tool from {preferred} to {selected}"),
+                        crate::execution_environments::companies::switch_notice(
+                            &preferred, &selected,
+                        ),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }
@@ -26415,6 +26591,13 @@ impl SchedulerState {
             );
             // A cached idle verdict belongs to the predecessor, not this ACK.
             self.invalidate_idle_launch_observation(issue_number, &window_id);
+            if let Some(failure) = self
+                .autonomous_records
+                .get_mut(&issue_number)
+                .and_then(|record| record.work_failure.as_mut())
+            {
+                failure.session_id = None;
+            }
         }
         self.launching_claimed_at.remove(&issue_number);
         // Issue #4150: the refusals belonged to the launch this one replaces.
@@ -27056,7 +27239,8 @@ impl SchedulerState {
                     && self.window_observation_covers_launch(*issue_number, window_id, observed_at)
                     && !live_window_ids
                         .iter()
-                        .any(|live| scheduler_window_ids_match(window_id, live));
+                        .any(|live| scheduler_window_ids_match(window_id, live))
+                    && !self.limited_seat_may_be_restored(*issue_number, window_id, observed_at);
                 terminal || vanished_here
             })
             .map(|(window_id, _)| window_id)
@@ -27337,6 +27521,7 @@ impl SchedulerState {
                     && matching_live_launch_owner(live_launch_owners, window_id)
                         == Some(*issue_number)
                     && self.window_observation_covers_launch(*issue_number, window_id, observed_at)
+                    && !self.launch_ended_in_window(*issue_number, window_id, observed_at)
             })
             .collect::<BTreeMap<_, _>>();
 
@@ -27386,6 +27571,47 @@ impl SchedulerState {
             );
         }
         readopted
+    }
+
+    /// Issue #9883: whether the pane belongs to a launch that ended, and only
+    /// waits to be closed. Its Session still names the task, so it looked like
+    /// an agent whose launch was lost.
+    fn launch_ended_in_window(
+        &self,
+        issue_number: u64,
+        window_id: &str,
+        observed_at: &str,
+    ) -> bool {
+        if self
+            .idle_pane_closes_requested
+            .iter()
+            .any(|closing| scheduler_window_ids_match(closing, window_id))
+        {
+            return true;
+        }
+        let Some(failure) = self
+            .autonomous_record(issue_number)
+            .and_then(|record| record.work_failure.as_ref())
+        else {
+            return false;
+        };
+        let ended_here = failure.session_id.is_some()
+            && failure.session_id.as_deref() == self.session_in_window(window_id);
+        ended_here
+            || parse_rfc3339_utc(&failure.failed_at)
+                .zip(parse_rfc3339_utc(observed_at))
+                .is_some_and(|(failed, observed)| observed <= failed)
+    }
+
+    /// The Session the last look at the windows saw in `window_id`.
+    fn session_in_window(&self, window_id: &str) -> Option<&str> {
+        self.window_snapshot
+            .as_ref()?
+            .windows
+            .iter()
+            .find(|window| scheduler_window_ids_match(&window.window_id, window_id))?
+            .session_id
+            .as_deref()
     }
 
     /// The park an earlier version put on the Issue of a live pane it did not
@@ -27463,7 +27689,11 @@ impl SchedulerState {
                 .and_then(|release| time(&release.released_at))
                 .zip(time(since))
                 .is_some_and(|(put_back, ended)| ended > put_back)
-            && self.launch_bindings.get(window_id) == Some(&issue_number)
+            && self.conflicting_launch_window_owner(issue_number, window_id).is_none()
+            // A scan forgets the window of a task that waits for a person, so none
+            // may be known.
+            && (self.launch_bindings.contains_key(window_id)
+                || !self.launch_bindings.values().any(|owner| *owner == issue_number))
             && self.queue.contains(&issue_number)
             && !self.active_launches.contains(&issue_number)
             && !self.launched_windows.contains_key(&issue_number)
@@ -27655,6 +27885,9 @@ impl SchedulerState {
         self.queued_launch_session_strategies.remove(&issue_number);
         self.pending_review_dispatches
             .retain(|pending| pending.issue_number != issue_number);
+        if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
+            record.active_launch_id = None;
+        }
         // Issue #3844: ending active tracking also ends its launch-scoped wait.
         self.end_autonomous_wait(issue_number);
     }
@@ -29346,6 +29579,11 @@ impl SchedulerState {
                 && record.attempts >= self.autonomous_tuning.max_attempts;
             record.pm_resumes.saturating_add(u32::from(spent))
         });
+        // FR-107: only a person puts a task back just to go on.
+        let reason = match reason.trim() {
+            PUT_BACK_TO_GO_ON => "put back by the PM",
+            _ => reason,
+        };
         let outcome = self.requeue_held_issue(issue_number, reason, now, false);
         if let (SchedulerRequeueOutcome::Requeued { .. }, Some(resumes)) = (&outcome, resumes) {
             self.autonomous_record_mut(issue_number).pm_resumes = resumes;
@@ -29714,7 +29952,13 @@ impl SchedulerState {
             record.lost_sign_in = None;
             record.retry_hold_reason = None;
             record.last_failure_message = None;
+            let basis = record.review_basis.take();
             self.requeue_issue_for_relaunch(*number, QueuePosition::Tail);
+            // FR-107: this only goes on. Before the fence, which keeps the
+            // record as it is now.
+            let record = self.autonomous_record_mut(*number);
+            record.review_stands = basis.is_some() && record.review_passed == Some(true);
+            record.review_basis = basis;
             self.fence_relaunch_preserving_attempts(*number, SIGNED_IN_AGAIN, now, false);
             self.push_autonomous_notice(
                 "info",
@@ -29955,6 +30199,17 @@ impl SchedulerState {
         );
     }
 
+    /// The agent of a task that waited for a sign-in is still open, and goes on
+    /// with the claim it has. A new launch on this host releases it first.
+    fn goes_on_after_a_sign_in(&self, issue_number: u64) -> bool {
+        self.released_failures
+            .get(&issue_number)
+            .is_some_and(|release| release.reason == SIGNED_IN_AGAIN)
+            || self.autonomous_record(issue_number).is_some_and(|record| {
+                record.needs_human_kind == Some(NeedsHumanKind::ProviderAuthenticationRequired)
+            })
+    }
+
     /// Apply one released hold. Shared by [`Self::requeue_failed_issue`] and by
     /// the cross-process adoption of a release another process committed, so a
     /// converged process cannot land in a different state than the one that
@@ -29964,10 +30219,10 @@ impl SchedulerState {
         let mut pending = std::mem::take(&mut self.pending_effects);
         pending.retain(|effect| !self.settlement_overridden_by_operator(&effect.payload));
         self.pending_effects = pending;
-        let retry_record = self
-            .released_failures
-            .get(&issue_number)
-            .and_then(|release| release.retry_record.clone());
+        let release = self.released_failures.get(&issue_number);
+        let retry_record = release.and_then(|release| release.retry_record.clone());
+        // FR-107: with a reason of their own, somebody asks for more than to go on.
+        let only_goes_on = release.is_some_and(|release| release.reason == PUT_BACK_TO_GO_ON);
         let removed_banner = self
             .failed_issues
             .get(&issue_number)
@@ -30004,7 +30259,9 @@ impl SchedulerState {
                 self.effect_authority_epoch,
                 issue_number,
             );
-            self.release_confirmed_claim_for_issue(issue_number);
+            if !self.goes_on_after_a_sign_in(issue_number) {
+                self.release_confirmed_claim_for_issue(issue_number);
+            }
         }
         // The abandoned conversation is what stranded this issue; resuming it
         // would reproduce the failure the recovery is undoing.
@@ -30036,6 +30293,12 @@ impl SchedulerState {
             record.needs_human_kind = None;
             record.steering = None;
             record.review_dispatch_hold = None;
+            record.review_stands = only_goes_on && record.review_passed == Some(true);
+            // They want it looked at again, also when it stops for a sign-in or
+            // is put back once more before that review.
+            if revoke_claims && !only_goes_on {
+                record.review_basis = None;
+            }
             // Someone decided how this Issue goes on, so its count starts over.
             record.switch_halt = None;
             // An explicit requeue is the decision to retry, so the Issue
@@ -30372,6 +30635,8 @@ impl SchedulerState {
             record.phase = AutonomousPhase::Idle;
             record.active_launch_id = None;
             record.review_dispatch_hold = None;
+            record.review_basis = None;
+            record.review_stands = false;
         }
         self.review_windows.remove(&issue_number);
         self.queue.retain(|queued| *queued != issue_number);
@@ -31620,8 +31885,12 @@ impl SchedulerState {
         observation: &SchedulerExecutionObservation,
         now: &str,
     ) -> bool {
+        let ended = observation
+            .exited_holder_session_id
+            .clone()
+            .or_else(|| observation.held_holder_session_id.clone());
         if self.gave_up_on_remaining_work(number, observation)
-            && self.return_launch_to_pm(number, NO_ACTION_WITH_WORK_LEFT, now)
+            && self.return_launch_to_pm(number, NO_ACTION_WITH_WORK_LEFT, ended.clone(), now)
         {
             return false;
         }
@@ -31672,7 +31941,7 @@ impl SchedulerState {
                 false,
             );
         } else if settlement != SchedulerExecutionSettlement::Blocked
-            || !self.return_launch_to_pm(number, SETTLED_AS_BLOCKED, now)
+            || !self.return_launch_to_pm(number, SETTLED_AS_BLOCKED, ended, now)
         {
             self.terminal_queue_remove(&[number], now);
         }
@@ -31687,7 +31956,13 @@ impl SchedulerState {
     /// Returns false, changing nothing, when there is no such decision to make:
     /// no member can be assigned, the work is delivered or in review, or the
     /// Issue already ended or waits for a person.
-    fn return_launch_to_pm(&mut self, number: u64, message: &str, now: &str) -> bool {
+    fn return_launch_to_pm(
+        &mut self,
+        number: u64,
+        message: &str,
+        ended_session: Option<String>,
+        now: &str,
+    ) -> bool {
         let handed_over = self.merged_issues.contains(&number)
             || self.current_delivery_retires_failure(number)
             || self.autonomous_record(number).is_some_and(|record| {
@@ -31714,6 +31989,9 @@ impl SchedulerState {
             SchedulerFailureClass::Agent,
             now,
         );
+        if let Some(failure) = &mut self.autonomous_record_mut(number).work_failure {
+            failure.session_id = ended_session;
+        }
         true
     }
 
@@ -31912,23 +32190,24 @@ impl SchedulerState {
             .idle_windows
             .iter()
             .filter(|idle| idle.bound && idle.idle_kind == SchedulerIdleKind::ExecutionSettled)
-            .filter_map(|idle| idle.issue_number)
-            .filter(|number| outcome.released.contains(number))
-            .filter_map(|number| {
+            .filter_map(|idle| Some((idle.issue_number?, &idle.window_id)))
+            .filter(|(number, _)| outcome.released.contains(number))
+            .filter_map(|(number, window_id)| {
+                let ended = self.session_in_window(window_id).map(str::to_string);
                 let observation = settlements.get(&number)?;
                 if observation.holder_host_dead && !observation.process_held {
                     return None;
                 }
                 if observation.settlement == SchedulerExecutionSettlement::Blocked {
-                    Some((number, SETTLED_AS_BLOCKED))
+                    Some((number, SETTLED_AS_BLOCKED, ended))
                 } else {
                     self.gave_up_on_remaining_work(number, observation)
-                        .then_some((number, NO_ACTION_WITH_WORK_LEFT))
+                        .then_some((number, NO_ACTION_WITH_WORK_LEFT, ended))
                 }
             })
             .collect::<Vec<_>>();
-        for (number, message) in returned {
-            self.return_launch_to_pm(number, message, now);
+        for (number, message, ended) in returned {
+            self.return_launch_to_pm(number, message, ended, now);
         }
         self.prune_dead_terminal_launches(&mut outcome, settlements, now);
         outcome
@@ -34262,7 +34541,7 @@ mod tests {
         assert!(!targets.active.contains(&44));
         assert!(targets.head.contains(&44));
 
-        monitor.set_active_launch_id(44, Some("launch-44".into()));
+        monitor.readopt_live_launch(44, "tab-1::agent-44");
         let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
         let targets = reader
             .monitor_working_set_targets(&crate::process::current_hostname(), &BTreeSet::new());
@@ -34273,6 +34552,94 @@ mod tests {
     /// Issue #8651 (FR-8651-6): the working set keeps this terminal's whole
     /// queue, reads ahead only free slots + 1 of it, and always holds what
     /// is launched.
+    /// Issue #9883: the Issues that cannot start hold no place of the ones
+    /// behind them, and the reader and the scan agree on who comes next.
+    #[test]
+    fn issues_that_cannot_start_leave_their_places_to_the_ones_behind() {
+        let host = crate::process::current_hostname();
+        let now = "2026-12-01T00:00:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            SchedulerConfig::default(),
+            SchedulerPrefs {
+                autonomous_mode: true,
+                max_active_agents_mode: SchedulerMaxActiveMode::Manual,
+                max_active_agents: 1,
+                merged_issue_settlements: vec![MergedIssueSettlement {
+                    issue_number: 72,
+                    pr_number: 7,
+                    merge_sha: Some("aaa".into()),
+                    action: MergedIssueSettlementAction::AwaitVerification {
+                        unmet: vec!["AC-1".into()],
+                    },
+                    settled_at: now.into(),
+                    verification_declaration: None,
+                }]
+                .into(),
+                ..SchedulerPrefs::default()
+            },
+        );
+        monitor.terminal_queue_push(&[71, 72, 73, 74, 75], "owner", now);
+        for _ in 0..monitor.autonomous_tuning.max_attempts {
+            monitor.record_classified_autonomous_failure(
+                71,
+                "already has an Active execution",
+                SchedulerFailureClass::Infrastructure,
+                now,
+            );
+        }
+        assert_eq!(
+            monitor.autonomous_record(71).unwrap().phase,
+            AutonomousPhase::NeedsHuman
+        );
+
+        let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        let targets = reader.monitor_working_set_targets(&host, &BTreeSet::new());
+        assert_eq!(targets.queue, [71, 72, 73, 74, 75]);
+        // One free slot and one spare; the held ones are read after them.
+        assert_eq!(targets.head[..2], [73, 74]);
+        assert_eq!(
+            targets.head[2..].iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([&71, &72])
+        );
+        assert_eq!(
+            targets,
+            monitor.monitor_working_set_targets(&host, &BTreeSet::new())
+        );
+
+        // Put back by the PM, it leads again.
+        monitor.requeue_failed_issue(71, "repaired", now);
+        assert_eq!(
+            monitor
+                .working_set_targets_with_holds_of(&reader, &host, &BTreeSet::new())
+                .head[..2],
+            [73, 74],
+            "a hold that ended since the head was read does not refuse the starts chosen from it"
+        );
+        assert_eq!(
+            monitor
+                .monitor_working_set_targets(&host, &BTreeSet::new())
+                .head,
+            [71, 73, 72]
+        );
+
+        // One that waits for its retry time is read before the time comes.
+        let retry_in = |minutes| {
+            format_rfc3339_utc(
+                gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(minutes),
+            )
+        };
+        monitor.terminal_queue_push(&[76, 77, 78, 79, 80, 81], "owner", now);
+        for number in 71..=80 {
+            monitor.autonomous_record_mut(number).retry_not_before = Some(retry_in(30));
+        }
+        monitor.autonomous_record_mut(80).retry_not_before = Some(retry_in(1));
+        let head = monitor
+            .monitor_working_set_targets(&host, &BTreeSet::new())
+            .head;
+        assert_eq!(head[..3], [81, 71, 80], "{head:?}");
+        assert_eq!(head.len(), 3 + HELD_READ_AHEAD, "{head:?}");
+    }
+
     #[test]
     fn issue_8651_working_set_targets_follow_free_slots_and_the_terminal_queue() {
         let host = "host-a";
@@ -37018,6 +37385,8 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37161,6 +37530,8 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37250,6 +37621,8 @@ mod tests {
                 pr_number: None,
                 reviewed_sha: None,
                 review_passed: None,
+                review_basis: None,
+                review_stands: false,
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -37339,6 +37712,8 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37417,6 +37792,8 @@ mod tests {
             pr_number: None,
             reviewed_sha: None,
             review_passed: None,
+            review_basis: None,
+            review_stands: false,
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -38893,14 +39270,15 @@ mod tests {
     fn initial_prompt_unsupported_profiles_are_skipped_before_claim() {
         let now = "2026-11-08T00:00:00Z";
         let unsupported = test_launch_profile("openclaw");
-        let hermes = test_launch_profile("hermes");
-        let pool = vec![unsupported.clone(), hermes.clone()];
+        let grok = test_launch_profile("grok");
+        let pool = vec![unsupported.clone(), grok.clone()];
         let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
         assert_eq!(selection.selected, Some(1));
         assert!(selection.skipped[0].reason.contains("initial prompt"));
-        // Issues #9054, #9072: these are never assigned Issue work.
-        for agent in ["muse", "qwen", "zcode"] {
-            let pool = [test_launch_profile(agent), hermes.clone()];
+        // Issues #9054, #9072 and tools-and-accounts FR-055: these are never
+        // assigned Issue work.
+        for agent in ["muse", "hermes", "qwen", "zcode"] {
+            let pool = [test_launch_profile(agent), grok.clone()];
             let selection = select_launch_profile(&pool, &BTreeMap::new(), None, now);
             assert_eq!(selection.selected, Some(1), "{agent}");
         }
@@ -38925,7 +39303,7 @@ mod tests {
         assert_eq!(monitor.active_count(), 0);
         assert!(monitor.pending_effects().is_empty());
 
-        monitor.set_launch_profile_pool(vec![hermes.clone()]);
+        monitor.set_launch_profile_pool(vec![grok.clone()]);
         assert!(monitor.retry_ready_for_saved_profile(42, now));
         assert_eq!(
             monitor.prepare_claim_effects_with_probe("test", now, 1, |_| false),
@@ -42120,6 +42498,222 @@ mod tests {
         );
     }
 
+    /// An agent that goes on after a sign-in still has its task: no other host
+    /// may start it, whoever put the task back.
+    #[test]
+    fn a_task_keeps_its_claim_over_an_ended_sign_in() {
+        let window = "tab-1::agent-42";
+        let now = "2026-12-29T07:00:00Z";
+        for by_person in [true, false] {
+            let mut monitor = acked_delivery_monitor();
+            monitor.config.enabled = true;
+            monitor.set_autonomous_mode(true);
+            let launched = monitor.launch_identity(42);
+            let lost = crate::sign_in_losses::LostSignIn {
+                tool: "claude".into(),
+                home: "/home/a/.claude".into(),
+                since: now.into(),
+            };
+            assert!(monitor.try_escalate_lost_sign_in(42, window, "claude", Some(&lost), now));
+            if by_person {
+                monitor.requeue_failed_issue(42, "back", now);
+            } else {
+                assert_eq!(monitor.release_tasks_after_sign_in(now, |_| true), [42]);
+            }
+            assert!(monitor.pending_effects().is_empty(), "{by_person}");
+            let mut elsewhere = monitor.clone();
+            assert!(!monitor.launch_identity(42).active);
+            // The agent says that its sign-in ended again before a scan sees it.
+            let ended = "2026-12-29T07:00:03Z";
+            assert!(monitor.put_back_agent_lost_its_sign_in(42, window, ended));
+            monitor.find_put_back_agent(42, window);
+            assert_eq!(monitor.launch_identity(42), launched, "{by_person}");
+
+            // Its window is gone, and the task starts anew.
+            elsewhere.set_gui_connected(true);
+            elsewhere
+                .try_prepare_claim_effects_with_probe("host/session", now, 1, |_| {
+                    Ok::<_, std::convert::Infallible>(false)
+                })
+                .unwrap();
+            assert_eq!(elsewhere.pending_effects().len(), 2, "{by_person}");
+        }
+    }
+
+    /// FR-107, AC-074: a task put back only to go on keeps the review that
+    /// passed for the same commit, however it was put back. Anything that the
+    /// review judges by, and any reason of somebody, asks for a new one.
+    #[test]
+    fn a_task_that_only_goes_on_keeps_the_review_it_passed() {
+        const WINDOW: &str = "project-a::agent-42";
+        const NOW: &str = "2026-12-26T14:30:00Z";
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        let criteria = |body: &str| {
+            crate::scheduler_gate::classify_acceptance_criteria(&format!(
+                "## Acceptance Criteria\n- [ ] AC-1: {body}"
+            ))
+            .snapshot()
+        };
+        let lost = crate::sign_in_losses::LostSignIn {
+            tool: "claude".into(),
+            home: "/home/a/.claude".into(),
+            since: "2026-12-26T14:29:00Z".into(),
+        };
+        // Reviewed, and then refused by its tool before the merge.
+        let waiting = |passed: bool| {
+            let mut monitor = autonomous_launched_cohort(&[(42, WINDOW)]);
+            monitor.set_wait_project_root(root);
+            monitor.capture_acceptance_snapshot(42, criteria("works"));
+            monitor
+                .dispatch_review(review_dispatch_for(42, 420), IDLE_NOW)
+                .unwrap();
+            assert_eq!(monitor.take_pending_review_dispatches().len(), 1);
+            monitor.record_review_verdict(42, passed);
+            assert!(monitor.try_escalate_lost_sign_in(
+                42,
+                WINDOW,
+                "claude",
+                Some(&lost),
+                "2026-12-26T14:29:00Z"
+            ));
+            monitor
+        };
+        let signed_in = |monitor: &mut SchedulerState| {
+            assert_eq!(monitor.release_tasks_after_sign_in(NOW, |_| true), [42]);
+        };
+        // Put back, started and asked for its review again; how many start.
+        let reviews = |mut monitor: SchedulerState, dispatch: AutonomousReviewDispatch| {
+            // What another process reads says the same.
+            monitor = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+            monitor.set_wait_project_root(root);
+            monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+            monitor.dispatch_review(dispatch, IDLE_NOW).unwrap();
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(record.phase, AutonomousPhase::Reviewing);
+            assert!(!record.review_stands, "it stands once");
+            let passed = record.review_passed;
+            let started = monitor.take_pending_review_dispatches().len();
+            assert_eq!(passed, (started == 0).then_some(true));
+            started
+        };
+        let same = || review_dispatch_for(42, 420);
+
+        let mut by_gwt = waiting(true);
+        signed_in(&mut by_gwt);
+        assert_eq!(reviews(by_gwt, same()), 0);
+        let mut by_person = waiting(true);
+        by_person.requeue_failed_issue(42, PUT_BACK_TO_GO_ON, NOW);
+        assert_eq!(reviews(by_person, same()), 0);
+
+        let mut with_a_reason = waiting(true);
+        with_a_reason.requeue_failed_issue(42, "The words are wrong", NOW);
+        assert_eq!(reviews(with_a_reason, same()), 1);
+        let mut by_pm = waiting(true);
+        by_pm.requeue_failed_issue_by_pm(42, "Look at it again", NOW);
+        assert_eq!(reviews(by_pm, same()), 1);
+        let mut in_their_words = waiting(true);
+        in_their_words.requeue_failed_issue_by_pm(42, PUT_BACK_TO_GO_ON, NOW);
+        assert_eq!(reviews(in_their_words, same()), 1);
+        // Asked for with a reason, and then only signed in again or put back.
+        for ask in [
+            SchedulerState::requeue_failed_issue as fn(&mut SchedulerState, u64, &str, &str) -> _,
+            SchedulerState::requeue_failed_issue_by_pm,
+        ] {
+            for by_gwt in [true, false] {
+                let mut asked_before = waiting(true);
+                ask(&mut asked_before, 42, "The words are wrong", NOW);
+                asked_before.set_autonomous_phase(42, AutonomousPhase::Implementing);
+                asked_before.escalate_to_needs_human(
+                    42,
+                    NeedsHumanKind::ProviderAuthenticationRequired,
+                    "signed out",
+                );
+                asked_before.autonomous_record_mut(42).lost_sign_in = Some(lost.clone());
+                if by_gwt {
+                    signed_in(&mut asked_before);
+                } else {
+                    asked_before.requeue_failed_issue(42, PUT_BACK_TO_GO_ON, NOW);
+                }
+                assert_eq!(reviews(asked_before, same()), 1, "{by_gwt}");
+            }
+        }
+
+        // Started over after a failed try, and signed out twice in a row: both
+        // are then only signed in again.
+        for (fails, started) in [(true, 1), (false, 0)] {
+            let mut again = waiting(true);
+            signed_in(&mut again);
+            if fails {
+                again.record_autonomous_failure(42, "the window is gone", NOW);
+            }
+            again.escalate_to_needs_human(
+                42,
+                NeedsHumanKind::ProviderAuthenticationRequired,
+                "signed out",
+            );
+            again.autonomous_record_mut(42).lost_sign_in = Some(lost.clone());
+            signed_in(&mut again);
+            assert_eq!(reviews(again, same()), started, "{fails}");
+        }
+
+        for change in [
+            |dispatch: &mut AutonomousReviewDispatch| dispatch.reviewed_sha = "sha-new".into(),
+            |dispatch: &mut AutonomousReviewDispatch| dispatch.pr_number = 421,
+            |dispatch: &mut AutonomousReviewDispatch| dispatch.diff.push_str(" more"),
+            |dispatch: &mut AutonomousReviewDispatch| {
+                dispatch.criterion_texts = vec![("AC-1".into(), "works well".into())];
+            },
+            |dispatch: &mut AutonomousReviewDispatch| {
+                dispatch.required_criteria.push("design".into());
+            },
+        ] {
+            let mut monitor = waiting(true);
+            signed_in(&mut monitor);
+            let mut dispatch = same();
+            change(&mut dispatch);
+            assert_eq!(reviews(monitor, dispatch), 1);
+        }
+        let mut other_criteria = waiting(true);
+        signed_in(&mut other_criteria);
+        other_criteria.capture_acceptance_snapshot(42, criteria("works well"));
+        assert_eq!(reviews(other_criteria, same()), 1);
+
+        // A review that did not pass, and what gwt cannot compare.
+        let mut not_passed = waiting(false);
+        signed_in(&mut not_passed);
+        assert!(!not_passed.autonomous_record(42).unwrap().review_stands);
+        not_passed.set_autonomous_phase(42, AutonomousPhase::Implementing);
+        let hold = not_passed.dispatch_review(same(), IDLE_NOW).unwrap_err();
+        assert!(hold.reason.contains("FAIL verdict"), "{}", hold.reason);
+        let mut unknown = waiting(true);
+        signed_in(&mut unknown);
+        unknown.autonomous_record_mut(42).review_basis = None;
+        assert_eq!(reviews(unknown, same()), 1);
+        // What the person told gwt since then.
+        let mut told = waiting(true);
+        signed_in(&mut told);
+        gwt_core::user_instruction::record_from_prompt(
+            root,
+            gwt_core::user_instruction::UserInstructionInput {
+                original: "Always write the words in both languages".into(),
+                summary: "Words in both languages".into(),
+                answer: "Every change has both".into(),
+                actions: Vec::new(),
+                issue_numbers: Vec::new(),
+                kind: gwt_core::user_instruction::UserInstructionKind::Standing,
+                supersedes: Vec::new(),
+                authorizations: Vec::new(),
+            },
+            "pm",
+            "turn",
+        )
+        .unwrap();
+        assert_eq!(reviews(told, same()), 1);
+    }
+
     /// FR-104, AC-068: the tasks that wait for one sign-in go on together once
     /// it is there again, with the tries they had. One that a person stopped,
     /// and everything without unattended work, stays where it is.
@@ -42237,6 +42831,26 @@ mod tests {
             }
             let released = monitor.release_tasks_after_sign_in(now, crate::sign_in_losses::is_back);
             assert_eq!(released, if by_person { vec![43] } else { vec![] });
+        }
+    }
+
+    /// scheduler FR-103: an older record can name the window of another task in
+    /// short. A report from that window is not about this task.
+    #[test]
+    fn a_window_that_an_older_record_gives_to_another_task_ends_no_sign_in_of_this_one() {
+        let window = "project-a::agent-42";
+        let mut monitor = autonomous_launched_cohort(&[(42, window)]);
+        assert!(monitor.try_escalate_lost_sign_in(42, window, "codex", None, IDLE_NOW));
+        monitor.requeue_failed_issue(42, "back", IDLE_NOW);
+        let again = "2100-01-01T00:00:00Z";
+        monitor.launch_bindings.clear();
+        assert!(monitor.put_back_agent_lost_its_sign_in(42, window, again));
+        for other in [window, "agent-42"] {
+            monitor.launch_bindings = [(other.to_string(), 7)].into();
+            assert!(
+                !monitor.put_back_agent_lost_its_sign_in(42, window, again),
+                "{other}"
+            );
         }
     }
 
@@ -52725,7 +53339,7 @@ mod tests {
             // Each use of the tool is billed and nobody has said yes to that.
             format!(
                 "{}.",
-                crate::execution_environments::paid_use_reason("codex")
+                crate::execution_environments::waits_for_a_yes_reason("codex")
             ),
             format!("{DEPENDENCY_ADMISSION_REFUSAL}42: Issue #41 is open"),
             format!("{UPDATE_DRAIN_REFUSAL}99.0.0 in /repo since now holds new agent launches"),
@@ -63828,6 +64442,54 @@ mod tests {
         }
     }
 
+    /// tools-and-accounts FR-045.
+    #[test]
+    fn a_company_that_refused_its_key_is_tried_again_once_it_was_mended() {
+        use crate::execution_environments::{companies::tests::computer_with, model_servers};
+        let home = tempfile::tempdir().unwrap();
+        let key = "model-server-key";
+        let _home = computer_with(&home, &["claude"], &[(key, "zai", true)]);
+        let at = |minutes: i64| {
+            (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(minutes))
+                .to_rfc3339()
+        };
+        let held = |refused: String| {
+            let evidence = SchedulerProviderQuotaHoldEvidence {
+                recorded_at: refused,
+                ..quota_hold_evidence_fixture()
+            };
+            test_monitor_with_prefs(
+                SchedulerConfig::default(),
+                SchedulerPrefs {
+                    enabled: true,
+                    provider_quota_holds: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        PROVIDER_QUOTA_UNKNOWN_RESET_AT.to_string(),
+                    )]),
+                    provider_quota_hold_evidence: BTreeMap::from([(
+                        "company-zai".to_string(),
+                        evidence,
+                    )]),
+                    ..SchedulerPrefs::default()
+                },
+            )
+        };
+        let waits =
+            |monitor: &SchedulerState| monitor.provider_quota_holds.contains_key("company-zai");
+        let mut monitor = held(at(-10));
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(waits(&monitor), "nothing was done for the key");
+        model_servers::turn_on(key).unwrap();
+        monitor.retry_unknown_quota_hold(&at(0));
+        assert!(!waits(&monitor));
+
+        let mut monitor = held(at(10));
+        monitor.retry_unknown_quota_hold(&at(11));
+        assert!(waits(&monitor));
+        monitor.retry_unknown_quota_hold(&at(10 + 6 * 60));
+        assert!(!waits(&monitor), "the person may have mended it there");
+    }
+
     /// Issue #3923 AC-1 / AC-2 / AC-4: a hold is listed with the evidence it
     /// was formed from, and an explicit operator release removes the
     /// provider-wide hold and readmits every issue it was holding.
@@ -64861,15 +65523,9 @@ mod tests {
             observed.get_mut(&42).unwrap().exited_holder_session_id = Some("holder".into());
             return monitor.reconcile_dead_terminal_launches(&observed, IDLE_NOW);
         }
-        monitor.record_window_snapshot(idle_snapshot(
-            IDLE_NOW,
-            vec![idle_observation(
-                "tab-1::agent-42",
-                Some(42),
-                WindowState::Idle,
-                false,
-            )],
-        ));
+        let mut pane = idle_observation("tab-1::agent-42", Some(42), WindowState::Idle, false);
+        pane.session_id = Some("member-42".into());
+        monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, vec![pane]));
         monitor.reconcile_idle_windows(&observed, IDLE_NOW)
     }
 
@@ -64936,6 +65592,104 @@ mod tests {
             );
             assert!(monitor.agent_schedule_launch_exclusion(42).is_some());
         }
+    }
+
+    /// Issue #9883: the scan that returned the task to the PM took its pane,
+    /// which was still being closed, for an agent whose launch was lost. The
+    /// task then named that pane for good, was read as running, and stood first
+    /// in the queue without ever starting.
+    #[test]
+    fn a_pane_that_is_being_closed_does_not_take_its_task_back() {
+        const LATER: &str = "2026-09-07T05:00:00Z";
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let window = "tab-1::agent-42";
+        let live = BTreeMap::from([(window.to_string(), 42)]);
+        for reloaded in [false, true] {
+            let mut monitor = launched_member_monitor();
+            assert_eq!(settle_member_as_blocked(&mut monitor, false).released, [42]);
+            let failure = monitor.autonomous_record(42).unwrap().work_failure.clone();
+            assert_eq!(failure.unwrap().session_id.as_deref(), Some("member-42"));
+            let mut observed_at = IDLE_NOW;
+            if reloaded {
+                // Opened again: only the settings are left, and the pane is
+                // still there in a later look.
+                observed_at = LATER;
+                let mut snapshot = monitor.window_snapshot.clone().unwrap();
+                snapshot.observed_at = LATER.into();
+                monitor = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+                monitor.record_window_snapshot(snapshot);
+            }
+            assert!(
+                monitor
+                    .readopt_live_launch_bindings(&live, observed_at)
+                    .is_empty(),
+                "reloaded={reloaded}"
+            );
+            assert_eq!(monitor.active_count(), 0, "reloaded={reloaded}");
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(
+                (record.phase, record.active_launch_id.as_deref()),
+                (AutonomousPhase::Idle, None),
+                "reloaded={reloaded}"
+            );
+            assert!(monitor.launch_ended_in_window(42, window, observed_at));
+            monitor.complete_active_launch(42, window.to_string());
+            assert!(!monitor.launch_ended_in_window(42, window, LATER));
+        }
+    }
+
+    /// Issue #9883: the settings that version left behind, as they were found:
+    /// queued first and decided again after the failure, but still named as
+    /// implementing in a pane that is gone. It comes first again by itself.
+    #[test]
+    fn a_queued_task_that_still_names_a_gone_pane_is_read_first() {
+        let host = crate::process::current_hostname();
+        let saved = serde_json::json!({
+            "enabled": true,
+            "autonomous_mode": true,
+            "max_active_agents": 3,
+            "autonomous_records": [{
+                "issue_number": 42,
+                "phase": "implementing",
+                "attempts": 1,
+                "active_launch_id": "tab-1::agent-42",
+                "work_failure": {
+                    "failed_at": "2026-12-31T08:20:34.280701Z",
+                    "message": SETTLED_AS_BLOCKED,
+                },
+            }],
+            "terminal_queues": {host.clone(): {"entries": [
+                {"number": 42, "queued_at": "2026-12-31T08:10:00Z", "queued_by": "pm"},
+                {"number": 43, "queued_at": "2026-12-31T08:11:00Z", "queued_by": "pm"},
+            ]}},
+            "launch_reservations": [{
+                "reservation_id": "0ca36e26",
+                "issue_number": 42,
+                "requested_at": "2026-12-31T08:27:04.660702Z",
+            }],
+            "agent_issue_schedule": {"revision": 1, "reservations": [], "starts": [{
+                "host_id": host,
+                "issue_number": 42,
+                "decided_by": "user",
+                "decided_at": "2026-12-31T08:27:04.661305Z",
+            }]},
+        });
+        let mut all = serde_json::to_value(SchedulerPrefs::default()).unwrap();
+        for (key, value) in saved.as_object().unwrap() {
+            all[key] = value.clone();
+        }
+        let prefs: SchedulerPrefs = serde_json::from_value(all).unwrap();
+        let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), prefs);
+        let targets = monitor.monitor_working_set_targets(&host, &BTreeSet::new());
+        assert_eq!(targets.head, [42, 43]);
+        assert_eq!(targets.active, Vec::<u64>::new());
+        assert!(monitor.start_is_decided(42));
+
+        // One that runs is still read as running.
+        monitor.readopt_live_launch(42, "tab-1::agent-42");
+        let targets = monitor.monitor_working_set_targets(&host, &BTreeSet::new());
+        assert_eq!((targets.head, targets.active), (vec![43], vec![42]));
     }
 
     /// Issue #7936: a member that found nothing to do used to be started again
@@ -68966,6 +69720,8 @@ mod tests {
             hold.contains("waits to start") && hold.contains(&kept(4)),
             "{hold}"
         );
+        // The key of another company may be refused without a time.
+        assert_eq!(tries(&|_| format!("Z.ai {REFUSED_WITHOUT_A_TIME}")).0, 0);
         // What no limit explains still counts, and stops after three.
         assert_eq!(tries(&|_| String::new()).0, 3);
     }

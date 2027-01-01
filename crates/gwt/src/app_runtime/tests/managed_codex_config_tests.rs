@@ -691,6 +691,7 @@ fn clone_project_start_validation_uses_clone_project_error_event() {
             accounts: None,
             base_branch: None,
             stopped: false,
+            trusts_files: None,
         },
     );
 
@@ -750,6 +751,7 @@ fn clone_project_start_refuses_registered_origin_before_clone_side_effects() {
                 kind: ProjectKind::Git,
                 project_key: None,
                 opened_at: None,
+                off_list: false,
             }];
             if registration == "cached_recent" {
                 runtime.remember_recent_project_key(repo, key.clone());
@@ -1192,6 +1194,52 @@ fn codex_hook_discovery_mode_keeps_worktree_local_hooks_for_every_codex_version(
         super::super::codex_hook_discovery_mode_from_detected_codex_version(Some("installed")),
         None
     );
+}
+
+/// common-pm-per-terminal FR-024: only a Codex that knows the setting gets it.
+#[test]
+fn only_a_codex_that_knows_the_start_limit_gets_it() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let config = |agent, version: Option<&str>| {
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(temp.path())
+            .build();
+        config.tool_version = version.map(str::to_owned);
+        config
+    };
+    let report = |output: &str| gwt_agent::HostRunnerHealthReport {
+        version_output: Some(output.to_string()),
+    };
+    let codex = gwt_agent::AgentId::Codex;
+    for (config, report, knows) in [
+        (config(codex.clone(), Some("0.180.0")), None, Some(true)),
+        (config(codex.clone(), Some("0.145.0")), None, Some(true)),
+        (config(codex.clone(), Some("0.144.6")), None, Some(false)),
+        (
+            config(codex.clone(), Some("latest")),
+            Some(report("codex-cli 0.180.0")),
+            Some(true),
+        ),
+        (
+            config(codex.clone(), None),
+            Some(report("codex-cli 0.133.0")),
+            Some(false),
+        ),
+        (config(codex, Some("installed")), None, None),
+        (
+            config(gwt_agent::AgentId::ClaudeCode, Some("2.1.358")),
+            None,
+            None,
+        ),
+    ] {
+        assert_eq!(
+            super::super::codex_knows_start_context_limit(&config, report.as_ref()),
+            knows,
+            "{:?}",
+            config.tool_version
+        );
+    }
 }
 
 /// A detected version on the launch config determines hook compatibility;
@@ -2017,6 +2065,145 @@ fn a_start_by_hand_trusts_only_the_folder_that_gwt_made_for_it() {
     assert!(proof(&temp.path().join("none"), &config).is_none());
 }
 
+/// agent-management FR-253: Antigravity CLI is told about the folder that gwt
+/// made, for this start alone, and about no other.
+#[test]
+fn antigravity_trusts_only_the_folder_that_gwt_made_and_only_for_this_start() {
+    use super::super::{hand_started_codex_worktree as proof, trust_folder_for_this_start};
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (main, mut config) = hand_start(temp.path());
+    config.agent_id = gwt_agent::AgentId::Antigravity;
+    config.args = vec!["--no-server".into()];
+    let made = make_worktree(&main, &mut config);
+    let managed = proof(&main, &config).expect("the folder gwt made");
+
+    let mut started = config.clone();
+    trust_folder_for_this_start(&mut started, &managed).unwrap();
+    assert_eq!(started.args[0], "--settings");
+    let settings: serde_json::Value = serde_json::from_str(&started.args[1]).unwrap();
+    let folder = dunce::canonicalize(&made).unwrap();
+    assert_eq!(settings, serde_json::json!({"trustedWorkspaces": [folder]}));
+    assert_eq!(started.args[2..], ["--no-server"]);
+    assert!(!temp.path().join(".gemini").exists(), "nothing is saved");
+
+    // What the person passes themselves decides, and a container has its own.
+    let mut own = config.clone();
+    own.args.push("--settings=mine.json".into());
+    let mut docker = config.clone();
+    docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+    for mut other in [own, docker] {
+        let before = other.args.clone();
+        trust_folder_for_this_start(&mut other, &managed).unwrap();
+        assert_eq!(other.args, before);
+    }
+    for folder in [main.as_path(), temp.path()] {
+        let mut other = config.clone();
+        other.working_dir = Some(folder.to_path_buf());
+        assert!(proof(&main, &other).is_none(), "{}", folder.display());
+    }
+}
+
+/// agent-management FR-253: a task of Issues runs in its own folder only.
+#[test]
+fn antigravity_is_told_nothing_about_a_folder_that_is_not_the_one_of_the_issue() {
+    let home = tempdir().expect("home");
+    let _gwt_home = ScopedGwtHome::set(home.path());
+    let (made, other) = (tempdir().expect("made"), tempdir().expect("other"));
+    let candidate = super::super::SchedulerTrustCandidate {
+        issue_number: 42,
+        project_root: home.path().to_path_buf(),
+        session_mode: gwt_agent::SessionMode::Normal,
+        review_dispatch: false,
+    };
+    let worktrees = vec![gwt_git::WorktreeInfo {
+        path: made.path().to_path_buf(),
+        branch: Some("work/issue-42".to_string()),
+        locked: false,
+        prunable: false,
+    }];
+    let proof = |folder: &Path, candidate| {
+        let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Antigravity)
+            .working_dir(folder)
+            .branch("work/issue-42")
+            .linked_issue_number(42)
+            .build();
+        super::super::validate_scheduler_managed_codex_worktree(
+            candidate,
+            home.path(),
+            &config,
+            &worktrees,
+        )
+    };
+    assert!(proof(made.path(), Some(&candidate)).unwrap().is_some());
+    assert!(
+        proof(made.path(), None).unwrap().is_none(),
+        "nobody asked for it"
+    );
+    for folder in [other.path(), home.path()] {
+        assert!(proof(folder, Some(&candidate)).is_err());
+    }
+}
+
+/// agent-management FR-254: a launch from Issues has only a folder at the
+/// place of gwt trusted, and goes on without it elsewhere.
+#[test]
+fn a_launch_from_issues_trusts_only_a_folder_at_the_place_of_gwt() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let main = temp.path().join("project");
+    fs::create_dir_all(&main).unwrap();
+    init_repo_with_initial_commit(&main);
+    let candidate = super::super::SchedulerTrustCandidate {
+        issue_number: 42,
+        project_root: main.clone(),
+        session_mode: gwt_agent::SessionMode::Normal,
+        review_dispatch: false,
+    };
+    let trusted_by = |tool, folder: &Path| {
+        let config = gwt_agent::AgentLaunchBuilder::new(tool)
+            .working_dir(folder)
+            .branch("work/issue-42")
+            .linked_issue_number(42)
+            .build();
+        super::super::folder_of_issue_to_trust(Some(&candidate), &main, &config)
+            .expect("the launch goes on")
+            .is_some()
+    };
+    let trusted = |folder: &Path| {
+        let codex = trusted_by(gwt_agent::AgentId::Codex, folder);
+        let antigravity = trusted_by(gwt_agent::AgentId::Antigravity, folder);
+        assert_eq!(codex, antigravity, "one rule for both");
+        codex
+    };
+
+    git_in(&main, &["checkout", "-q", "-b", "work/issue-42"]);
+    assert!(!trusted(&main), "the project itself");
+    git_in(&main, &["checkout", "-q", "--detach"]);
+
+    let mut folder = temp.path().join("elsewhere");
+    let to = folder.to_str().unwrap();
+    git_in(&main, &["worktree", "add", to, "work/issue-42"]);
+    assert!(!trusted(&folder), "elsewhere");
+    fs::create_dir_all(temp.path().join("work")).unwrap();
+    for (name, expected) in [
+        ("work/issue-42", true),
+        ("work/issue-42-2", true),
+        ("work/issue-42-13", true),
+        ("work/issue-42-1", false),
+        ("work/issue-42-02", false),
+        ("work/issue-42-mine", false),
+        ("work/issue-421", false),
+        ("issue-42", false),
+    ] {
+        let next = temp.path().join(name);
+        let (from, to) = (folder.to_str().unwrap(), next.to_str().unwrap());
+        git_in(&main, &["worktree", "move", from, to]);
+        folder = next;
+        assert_eq!(trusted(&folder), expected, "{name}");
+    }
+}
+
 /// agent-management FR-252: the reservation stays, so a person can open the
 /// branch again later, when others may have added to it.
 #[test]
@@ -2085,6 +2272,275 @@ fn a_start_by_hand_leaves_an_untrusted_project_to_codex() {
     assert!(register().unwrap().is_some(), "another project's mark");
     fs::write(&file, marked(&main, "trusted")).unwrap();
     assert!(register().unwrap().is_some());
+}
+
+/// agent-management FR-258: the Project Manager's own folder is known to Codex
+/// before it starts, also with a second account, and nothing around it is.
+#[test]
+fn the_project_managers_folder_is_known_to_codex_and_nothing_around_it() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path().join(".gwt"));
+    let main = temp.path().join("project");
+    init_git_clone_with_origin(&main);
+    let worktree = create_detached_pm_worktree_fixture(&main);
+    let room = worktree.parent().unwrap().join("runtime");
+    let codex_home = temp.path().join("codex");
+    fs::create_dir_all(&codex_home).unwrap();
+    let file = codex_home.join("config.toml");
+    let start = |agent, folder: &Path| {
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(folder)
+            .build();
+        config
+            .env_vars
+            .insert("CODEX_HOME".into(), codex_home.display().to_string());
+        config
+    };
+    let register = |config: &gwt_agent::LaunchConfig| {
+        super::super::tell_tool_what_is_trusted(
+            &temp.path().join("missing.toml"),
+            &main,
+            config,
+            Some(temp.path()),
+        )
+    };
+
+    let mut docker = start(gwt_agent::AgentId::Codex, &worktree);
+    docker.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+    for other in [
+        docker,
+        start(gwt_agent::AgentId::Codex, &main),
+        start(gwt_agent::AgentId::Codex, &room),
+        start(gwt_agent::AgentId::GrokBuild, &worktree),
+    ] {
+        assert!(!register(&other).unwrap());
+    }
+    assert!(!file.exists());
+
+    let pm = start(gwt_agent::AgentId::Codex, &worktree);
+    assert!(!room.exists(), "the first start makes the folder");
+    assert!(register(&pm).unwrap());
+    let first = fs::read_to_string(&file).unwrap();
+    let known: toml::Value = toml::from_str(&first).unwrap();
+    let known = known["projects"].as_table().unwrap();
+    let name = dunce::canonicalize(&room).unwrap();
+    assert_eq!(known.keys().collect::<Vec<_>>(), [name.to_str().unwrap()]);
+    assert_eq!(
+        known[name.to_str().unwrap()]["trust_level"].as_str(),
+        Some("trusted")
+    );
+    assert!(register(&pm).unwrap());
+    assert_eq!(fs::read_to_string(&file).unwrap(), first);
+
+    for folder in [&room, room.parent().unwrap(), &main, temp.path()] {
+        let before = format!(
+            "[projects.{}]\ntrust_level = \"untrusted\"\n",
+            toml::Value::from(folder.to_str().unwrap())
+        );
+        fs::write(&file, &before).unwrap();
+        assert!(register(&pm).is_err(), "{}", folder.display());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+}
+
+/// agent-management FR-258, FR-259: Claude Code is told in the home it starts
+/// with, and Codex goes on with a yes from before gwt changed the layout.
+#[test]
+fn a_tool_goes_on_without_asking_what_was_answered() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("project");
+    init_git_clone_with_origin(&project);
+    let pm = create_detached_pm_worktree_fixture(&project);
+    let start = |agent, folder: &Path| {
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(folder)
+            .build();
+        config
+            .env_vars
+            .insert("HOME".into(), temp.path().display().to_string());
+        config
+    };
+    let tell = |config: &gwt_agent::LaunchConfig| {
+        super::super::tell_tool_what_is_trusted(
+            &temp.path().join("missing.toml"),
+            &project,
+            config,
+            Some(temp.path()),
+        )
+    };
+    let real = |path: &Path| dunce::canonicalize(path).unwrap();
+
+    let added = temp.path().join("added");
+    fs::create_dir_all(&added).unwrap();
+    for home in [temp.path(), &added] {
+        fs::write(home.join(".claude.json"), "{}").unwrap();
+    }
+    let mut claude = start(gwt_agent::AgentId::ClaudeCode, &pm);
+    claude
+        .env_vars
+        .insert("CLAUDE_CONFIG_DIR".into(), added.display().to_string());
+    assert!(tell(&claude).unwrap());
+    let told: serde_json::Value =
+        serde_json::from_slice(&fs::read(added.join(".claude.json")).unwrap()).unwrap();
+    let room = real(&pm.parent().unwrap().join("runtime"));
+    let room = room.to_str().unwrap().replace('\\', "/");
+    assert_eq!(
+        told,
+        serde_json::json!({"projects": {room: {"hasTrustDialogAccepted": true}}})
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path().join(".claude.json")).unwrap(),
+        "{}",
+        "only the home that this one starts with"
+    );
+    fs::write(added.join(".config.json"), "{}").unwrap();
+    assert!(tell(&claude).is_err());
+
+    // What the change of the layout leaves behind.
+    let moved = temp.path().join("moved");
+    let bare = moved.join("moved.git");
+    let work = moved.join("mine");
+    git_in(
+        temp.path(),
+        &[
+            "clone",
+            "--bare",
+            project.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    git_in(
+        &bare,
+        &["worktree", "add", "-b", "mine", work.to_str().unwrap()],
+    );
+    gwt_core::config::BareProjectConfig {
+        bare_repo_name: "moved.git".into(),
+        remote_url: None,
+        created_at: "2026-12-31T00:00:00Z".into(),
+        migrated_from: Some("normal".into()),
+    }
+    .save(&moved)
+    .unwrap();
+    let file = temp.path().join(".codex/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let marked = |folder: &Path, level: &str| {
+        let folder = toml::Value::from(real(folder).to_str().unwrap());
+        fs::write(
+            &file,
+            format!("[projects.{folder}]\ntrust_level = \"{level}\"\n"),
+        )
+        .unwrap();
+        fs::read_to_string(&file).unwrap()
+    };
+    let codex = start(gwt_agent::AgentId::Codex, &work);
+    for (folder, level) in [
+        (moved.as_path(), "untrusted"),
+        (temp.path(), "trusted"),
+        (&project, "trusted"),
+    ] {
+        let before = marked(folder, level);
+        assert!(!tell(&codex).unwrap(), "{} {level}", folder.display());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+    marked(&moved, "trusted");
+    assert!(!tell(&start(gwt_agent::AgentId::Codex, &moved)).unwrap());
+    assert!(!tell(&start(gwt_agent::AgentId::Codex, &project)).unwrap());
+    assert!(tell(&codex).unwrap());
+    let known: toml::Value = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let known = known["projects"].as_table().unwrap();
+    assert_eq!(known.len(), 2);
+    assert_eq!(
+        known[real(&work).to_str().unwrap()]["trust_level"].as_str(),
+        Some("trusted")
+    );
+}
+
+/// agent-management FR-260: the yes that the person gave in gwt is passed on to
+/// the tool that starts, for that repository only.
+#[test]
+fn a_tool_is_told_what_the_person_trusted_in_gwt() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (project, other) = (temp.path().join("project"), temp.path().join("other"));
+    let mut works = Vec::new();
+    init_git_clone_with_origin(&project);
+    git_in(
+        temp.path(),
+        &["clone", project.to_str().unwrap(), other.to_str().unwrap()],
+    );
+    for root in [&project, &other] {
+        let work = root.with_extension("work");
+        git_in(
+            root,
+            &["worktree", "add", "-b", "mine", work.to_str().unwrap()],
+        );
+        works.push(work);
+    }
+    let tell = |agent, folder: &Path| {
+        let mut config = gwt_agent::AgentLaunchBuilder::new(agent)
+            .working_dir(folder)
+            .build();
+        config
+            .env_vars
+            .insert("HOME".into(), temp.path().display().to_string());
+        super::super::tell_tool_what_is_trusted(
+            &temp.path().join("missing.toml"),
+            &project,
+            &config,
+            Some(temp.path()),
+        )
+    };
+    let real = |path: &Path| dunce::canonicalize(path).unwrap();
+    let state = temp.path().join(".claude.json");
+    let file = temp.path().join(".codex/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let forget = || {
+        fs::write(&state, "{}").unwrap();
+        fs::write(&file, "").unwrap();
+    };
+    let nothing_said = |folder: &Path| {
+        for agent in [gwt_agent::AgentId::ClaudeCode, gwt_agent::AgentId::Codex] {
+            assert!(!tell(agent, folder).unwrap(), "{}", folder.display());
+        }
+        assert_eq!(fs::read_to_string(&state).unwrap(), "{}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    };
+
+    forget();
+    nothing_said(&works[0]);
+    gwt::project_trust::answer(&project, true, gwt::project_trust::noes_so_far()).unwrap();
+    for folder in [other.as_path(), &works[1], temp.path()] {
+        nothing_said(folder);
+    }
+
+    let place = real(&project).to_str().unwrap().replace('\\', "/");
+    for folder in [&project, &works[0]] {
+        forget();
+        assert!(tell(gwt_agent::AgentId::ClaudeCode, folder).unwrap());
+        assert!(!tell(gwt_agent::AgentId::ClaudeCode, folder).unwrap());
+        let told: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        assert_eq!(
+            told,
+            serde_json::json!({"projects": {&place: {"hasTrustDialogAccepted": true}}})
+        );
+        assert!(tell(gwt_agent::AgentId::Codex, folder).unwrap());
+        let known: toml::Value = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let known = known["projects"].as_table().unwrap();
+        assert_eq!(known.len(), 1);
+        assert_eq!(
+            known[real(folder).to_str().unwrap()]["trust_level"].as_str(),
+            Some("trusted")
+        );
+    }
+
+    let name = toml::Value::from(real(&project).to_str().unwrap());
+    let before = format!("[projects.{name}]\ntrust_level = \"untrusted\"\n");
+    fs::write(&file, &before).unwrap();
+    for folder in [&project, &works[0]] {
+        assert!(!matches!(tell(gwt_agent::AgentId::Codex, folder), Ok(true)));
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
 }
 
 #[test]
@@ -2399,7 +2855,7 @@ fn scheduler_codex_project_trust_precedes_runner_probe_and_session_creation() {
         .nth(1)
         .expect("launch worker source");
     let validate = worker
-        .find("validate_scheduler_managed_codex_worktree")
+        .find("folder_of_issue_to_trust(")
         .expect("managed provenance validation");
     let docker_prepare = worker
         .find("prepare_docker_runtime_for_launch")

@@ -731,7 +731,8 @@ fn project_prepare_open_commits_once_and_reuses_an_existing_project_key() {
 fn a_project_opens_from_the_home_folder_as_the_same_one_as_from_its_real_place() {
     let temp = tempdir().expect("tempdir");
     let place = dunce::canonicalize(temp.path()).expect("real place");
-    let (home, disk) = (place.join("home"), place.join("disk/Workspace"));
+    // `mklink` takes a `/` for the start of a switch.
+    let (home, disk) = (place.join("home"), place.join("disk").join("Workspace"));
     let project = disk.join("shop");
     fs::create_dir_all(&home).expect("home folder");
     fs::create_dir_all(&project).expect("project");
@@ -754,6 +755,7 @@ fn a_project_opens_from_the_home_folder_as_the_same_one_as_from_its_real_place()
                 accounts: None,
                 base_branch: None,
                 stopped: false,
+                trusts_files: None,
             },
             &ClientScope::Hub,
         );

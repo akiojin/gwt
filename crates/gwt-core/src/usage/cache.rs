@@ -318,10 +318,10 @@ impl TranscriptPaths {
                     .any(|id| codex::rollout_matches_session(path, id))
         };
         let now = (SystemTime::now(), Instant::now());
-        let ordered = memory.list(now, may_grow, |mut list| match provider {
-            UsageProvider::Codex => codex::rollouts_listed_by(home, &mut list),
-            UsageProvider::ClaudeCode => claude::transcripts_listed_by(home, &mut list),
-            UsageProvider::GrokBuild => grok::logs_listed_by(home, &mut list),
+        let ordered = memory.list(now, may_grow, |list| match provider {
+            UsageProvider::Codex => codex::rollouts_listed_by(home, list),
+            UsageProvider::ClaudeCode => claude::transcripts_listed_by(home, list),
+            UsageProvider::GrokBuild => grok::logs_listed_by(home, list),
             _ => Vec::new(),
         });
         let mut by_session = HashMap::new();
@@ -389,6 +389,14 @@ impl UsageCache {
     /// Look at every transcript in the next listing.
     pub fn look_at_every_transcript(&mut self) {
         self.listings.clear();
+    }
+
+    /// Look at the transcripts of the last day in the next listing. The older
+    /// ones are looked at too, but less often.
+    pub fn look_at_recent_transcripts(&mut self) {
+        for listing in self.listings.values_mut() {
+            listing.look_at_recent();
+        }
     }
 
     pub fn begin_poll(&mut self) {
@@ -543,7 +551,7 @@ impl UsageCache {
         now: UtcTimestamp,
         authenticated_at: Option<UtcTimestamp>,
     ) -> ProviderUsage {
-        self.codex_account_matching(home, now, authenticated_at, |_, _| true)
+        self.codex_account_matching(home, now, authenticated_at, None, |_, _| true)
     }
 
     /// Like [`Self::codex_account_since`], reading only what `ran` says is the
@@ -555,6 +563,7 @@ impl UsageCache {
         home: &Path,
         now: UtcTimestamp,
         authenticated_at: Option<UtcTimestamp>,
+        answered: Option<(codex::CodexAccount, UtcTimestamp)>,
         ran: impl Fn(&Path, Option<UtcTimestamp>) -> bool,
     ) -> ProviderUsage {
         codex::read_codex_account_with(home, now, authenticated_at, || {
@@ -576,6 +585,7 @@ impl UsageCache {
                         said.find(|(_, at)| at.is_none() || ran(&file.path, *at))?;
                     Some((account.clone()?, *at))
                 })
+                .chain(answered.map(|(account, at)| (account, Some(at))))
                 .collect()
         })
     }

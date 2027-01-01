@@ -1,21 +1,23 @@
 //! The Specs screen of a project (SPEC specs-screen): the project's
-//! `specs/<area>/<id>.md` files, read-only.
+//! `specs/<area>/<id>.json` files, and `.md` ones from before, read-only.
 //!
 //! The files are read as Git objects of the integration branch as it was last
 //! fetched, never from a checkout, so an agent's unfinished edit is not shown
 //! as the current spec. Nothing is fetched and nothing is stored.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 
 use gwt_git::blob::{read_blob, read_blobs_batch, regular_tree_files, TreeBlobEntry};
+use gwt_spec_links::{is_json, read_json, spec_name, Header};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     board_remote::markdown_tree::{markdown_to_tree, MarkdownBlock},
-    spec_assignments::CriterionProgress,
+    spec_assignments::{claims_of, CriterionProgress, SpecClaims},
 };
 
 const SPECS_DIRECTORY: &str = "specs/";
@@ -127,6 +129,21 @@ pub struct SpecEntry {
     pub progress: Option<CriterionProgress>,
 }
 
+/// A spec an Issue takes criteria on from, with only those criteria.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClaimedSpec {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub rules: Vec<ClaimedRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClaimedRule {
+    pub id: String,
+    pub nodes: Vec<MarkdownBlock>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpecsRefusal {
     /// The commit that was read has no such spec.
@@ -203,12 +220,12 @@ pub fn load_spec_detail(
         .as_deref()
         .zip(github)
         .and_then(|(branch, (owner, repo))| github_url(&owner, &repo, branch, &file.entry.path));
-    let progress = progress(&file.entry.path, &criteria(body));
+    let progress = progress(&file.entry.path, &criteria(&body));
     Ok(SpecDetailView {
         source: point.source,
         spec,
         url,
-        sections: detail_sections(body, &progress),
+        sections: detail_sections(&body, &progress),
     })
 }
 
@@ -236,15 +253,16 @@ fn criteria(body: &str) -> SpecCriteria {
 }
 
 /// The criteria of the specs at `paths`, as they are on the integration
-/// branch. A path with no readable spec there is left out.
+/// branch, by [`spec_name`]. A path with no readable spec there is left out.
 pub fn load_criteria(
     project_root: &Path,
     paths: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, SpecCriteria>, SpecsRefusal> {
     let point = read_point(project_root)?;
+    let names: BTreeSet<&str> = paths.iter().map(|path| spec_name(path)).collect();
     let files: Vec<SpecFile> = spec_files(&point)?
         .into_iter()
-        .filter(|file| paths.contains(&file.entry.path))
+        .filter(|file| names.contains(spec_name(&file.entry.path)))
         .collect();
     let oids: Vec<String> = files.iter().map(|file| file.entry.oid.clone()).collect();
     let contents = read_blobs_batch(&point.root, &oids).map_err(unreadable)?;
@@ -253,7 +271,52 @@ pub fn load_criteria(
         .zip(&contents)
         .filter_map(|(file, content)| {
             let (_, body) = parse_spec(file, content).ok()?;
-            Some((file.entry.path.clone(), criteria(body)))
+            Some((spec_name(&file.entry.path).to_string(), criteria(&body)))
+        })
+        .collect())
+}
+
+/// The criteria `claims` names, as the specs on the integration branch word
+/// them and in their order. What a spec does not have is left out.
+pub fn load_claimed_specs(
+    project_root: &Path,
+    claims: &SpecClaims,
+) -> Result<Vec<ClaimedSpec>, SpecsRefusal> {
+    if claims.is_empty() {
+        return Ok(Vec::new());
+    }
+    let point = read_point(project_root)?;
+    let claimed_on = |path: &str| claims_of(claims, path);
+    let files: Vec<SpecFile> = spec_files(&point)?
+        .into_iter()
+        .filter(|file| !claimed_on(&file.entry.path).is_empty())
+        .collect();
+    let oids: Vec<String> = files.iter().map(|file| file.entry.oid.clone()).collect();
+    let contents = read_blobs_batch(&point.root, &oids).map_err(unreadable)?;
+    Ok(files
+        .iter()
+        .zip(&contents)
+        .filter_map(|(file, content)| {
+            let (spec, body) = parse_spec(file, content).ok()?;
+            let claimed = claimed_on(&file.entry.path);
+            let rules = sections(&body)
+                .into_iter()
+                .filter(|(heading, _)| {
+                    heading.is_some_and(|heading| SpecSectionKind::of(heading).holds_criteria())
+                })
+                .flat_map(|(_, text)| entries(text))
+                .filter_map(|entry| {
+                    let id = entry.id.filter(|id| claimed.contains(id))?;
+                    let nodes = markdown_to_tree(&entry.text);
+                    Some(ClaimedRule { id, nodes })
+                })
+                .collect();
+            Some(ClaimedSpec {
+                id: spec.id,
+                title: spec.title,
+                status: spec.status,
+                rules,
+            })
         })
         .collect())
 }
@@ -304,19 +367,16 @@ struct SpecFile {
     stem: String,
 }
 
-/// The `specs/<area>/<name>.md` files, by path.
+/// The `specs/<area>/<name>.json` and `.md` files, by path.
 fn spec_files(point: &ReadPoint) -> Result<Vec<SpecFile>, SpecsRefusal> {
     let entries = regular_tree_files(&point.root, &point.source.commit, SPECS_DIRECTORY)
         .map_err(unreadable)?;
     Ok(entries
         .into_iter()
         .filter_map(|entry| {
-            let (area, name) = entry
-                .path
-                .strip_prefix(SPECS_DIRECTORY)?
-                .split_once('/')
-                .filter(|(_, name)| !name.contains('/'))?;
-            let (area, stem) = (area.to_string(), name.strip_suffix(".md")?.to_string());
+            let (area, _) = entry.path.strip_prefix(SPECS_DIRECTORY)?.split_once('/')?;
+            let stem = gwt_spec_links::id_of_path(&entry.path)?.to_string();
+            let area = area.to_string();
             Some(SpecFile { entry, area, stem })
         })
         .collect())
@@ -339,12 +399,39 @@ struct SpecHeader {
     supersedes_issues: Vec<u64>,
 }
 
-/// The header of a spec file and the text under it.
-fn parse_spec<'a>(file: &SpecFile, content: &'a str) -> Result<(SpecSummary, &'a str), String> {
+/// The header of a Markdown spec and the text under it.
+fn read_markdown(content: &str) -> Result<(Header, &str), String> {
     let (header, body) =
         split_header(content).ok_or("The file does not start with a spec header.")?;
     let header: SpecHeader = serde_yaml::from_str(header)
         .map_err(|error| format!("The spec header could not be read: {error}."))?;
+    let header = Header {
+        id: header.id,
+        title: header.title,
+        area: String::new(),
+        version: header.version,
+        revision: header.revision,
+        status: header.status,
+        depends_on: header.depends_on,
+        issues: header.issues,
+        supersedes_issues: header.supersedes_issues,
+    };
+    Ok((header, body))
+}
+
+/// The summary of a spec file and its text as Markdown.
+fn parse_spec<'a>(
+    file: &SpecFile,
+    content: &'a str,
+) -> Result<(SpecSummary, Cow<'a, str>), String> {
+    let (header, body) = if is_json(&file.entry.path) {
+        let (header, body) = read_json(content)
+            .map_err(|error| format!("The spec file could not be read: {error}."))?;
+        (header, Cow::Owned(body))
+    } else {
+        let (header, body) = read_markdown(content)?;
+        (header, Cow::Borrowed(body))
+    };
     if header.id != file.stem {
         return Err(format!(
             "The file name and the spec ID in its header differ ({}).",
@@ -352,7 +439,7 @@ fn parse_spec<'a>(file: &SpecFile, content: &'a str) -> Result<(SpecSummary, &'a
         ));
     }
     let numbered = |heading| {
-        section_text(body, heading).map_or(0, |text| {
+        section_text(&body, heading).map_or(0, |text| {
             entries(text)
                 .iter()
                 .filter(|entry| entry.id.is_some())
@@ -369,7 +456,7 @@ fn parse_spec<'a>(file: &SpecFile, content: &'a str) -> Result<(SpecSummary, &'a
         issues: header.issues,
         depends_on: header.depends_on,
         supersedes_issues: header.supersedes_issues,
-        purpose: section_text(body, PURPOSE_HEADING)
+        purpose: section_text(&body, PURPOSE_HEADING)
             .unwrap_or_default()
             .trim()
             .to_string(),
@@ -665,6 +752,104 @@ mod tests {
             load_spec_detail(repo, "beta", None, |_, _| BTreeMap::new()),
             Err(SpecsRefusal::Missing(message)) if message.contains("no longer in develop")
         ));
+    }
+
+    #[test]
+    fn an_issue_reads_only_the_rules_it_takes_care_of() {
+        let temp = repository();
+        let repo = temp.path();
+        write(repo, "specs/core/alpha.md", &spec("alpha", "Alpha", BODY));
+        write(repo, "specs/gui/beta.md", &spec("beta", "Beta", BODY));
+        commit(repo);
+        let read = |body: &str| {
+            load_claimed_specs(repo, &crate::spec_assignments::spec_claims(body)).unwrap()
+        };
+        let specs = read(
+            "Spec: `specs/core/alpha.md` AC-001, FR-002, FR-001, FR-404 · `specs/gone.md` FR-001",
+        );
+        let [alpha] = specs.as_slice() else {
+            panic!("only the spec that is named and there: {specs:?}");
+        };
+        assert_eq!(
+            (alpha.id.as_str(), alpha.title.as_str()),
+            ("alpha", "Alpha")
+        );
+        let rules: Vec<&str> = alpha.rules.iter().map(|rule| rule.id.as_str()).collect();
+        assert_eq!(rules, ["FR-001", "FR-002", "AC-001"], "in the spec's order");
+        assert_eq!(alpha.rules[2].nodes, markdown_to_tree("passes"));
+        // An Issue without the line asks Git nothing.
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(
+            load_claimed_specs(plain.path(), &SpecClaims::new()),
+            Ok(Vec::new())
+        );
+    }
+
+    const SAMPLE: &str = include_str!("../../../scripts/fixtures/spec-file/sample.json");
+    const SAMPLE_BODY: &str = include_str!("../../../scripts/fixtures/spec-file/sample.body.txt");
+
+    /// spec-management AC-042 and AC-044: JSON is shown as the Markdown it
+    /// stands for, and what cannot be read stays in the list with its place.
+    #[test]
+    fn json_is_shown_like_markdown_and_never_vanishes() {
+        let temp = repository();
+        let repo = temp.path();
+        write(repo, "specs/core/sample.json", SAMPLE);
+        write(
+            repo,
+            "specs/gui/beta.md",
+            &spec("beta", "Beta", SAMPLE_BODY),
+        );
+        write(repo, "specs/gui/cut.json", &SAMPLE[..600]);
+        write(
+            repo,
+            "specs/gui/typed.json",
+            &SAMPLE.replacen("\"version\": 3", "\"version\": \"3\"", 1),
+        );
+        write(repo, "specs/gui/moved.json", SAMPLE);
+        write(repo, "specs/rules.json", "{}");
+        commit(repo);
+        let view = load_specs_view(repo).unwrap();
+        let [sample, beta] = view.specs.as_slice() else {
+            panic!("{:?}", view.specs);
+        };
+        assert_eq!(
+            (sample.id.as_str(), sample.version, sample.revision),
+            ("sample", 3, 2)
+        );
+        assert_eq!(
+            (sample.issues.as_slice(), sample.requirements),
+            (&[8153][..], 7)
+        );
+        assert_eq!(
+            (beta.requirements, beta.acceptance),
+            (sample.requirements, 2)
+        );
+        let reasons: Vec<(&str, &str)> = view
+            .unreadable
+            .iter()
+            .map(|spec| (spec.path.as_str(), spec.reason.as_str()))
+            .collect();
+        assert_eq!(reasons.len(), 3, "{reasons:?}");
+        assert!(reasons[0].0 == "specs/gui/cut.json" && reasons[0].1.contains(" at line "));
+        assert!(reasons[1].1.contains("differ (sample)"), "{reasons:?}");
+        assert!(reasons[2].1.contains("\"version\" is not a whole number"));
+
+        let sections = |id: &str| {
+            load_spec_detail(repo, id, None, |_, _| BTreeMap::new())
+                .unwrap()
+                .sections
+        };
+        assert_eq!(sections("sample"), sections("beta"));
+        // An Issue may still name the file it was before.
+        for path in ["specs/core/sample.md", "specs/core/sample.json"] {
+            let body = format!("Spec: {path} FR-001");
+            let claims = crate::spec_assignments::spec_claims(&body);
+            let claimed = load_claimed_specs(repo, &claims).unwrap();
+            assert_eq!(claimed[0].rules.len(), 1, "{path}");
+            let criteria = load_criteria(repo, &BTreeSet::from([path.to_string()])).unwrap();
+            assert!(criteria["specs/core/sample"].contains_key("AC-001"));
+        }
     }
 
     #[test]

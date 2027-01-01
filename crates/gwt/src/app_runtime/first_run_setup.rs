@@ -143,7 +143,7 @@ impl AppRuntime {
         };
         let answer = |request_id: String,
                       result: Result<_, String>,
-                      (environments_chosen, runs): (bool, Option<bool>),
+                      (environments_chosen, runs, asks_trust): (bool, Option<bool>, bool),
                       (clone_parent, clone_exists): (Option<String>, bool)| {
             let (inspection, error) = match result {
                 Ok(inspection) => (Some(Box::new(inspection)), None),
@@ -153,6 +153,7 @@ impl AppRuntime {
                 request_id,
                 environments_chosen,
                 runs,
+                asks_trust,
                 inspection,
                 error,
                 clone_parent,
@@ -190,12 +191,14 @@ impl AppRuntime {
                 .map(|found| {
                     let prefs = prefs_path(&source);
                     let chosen = super::execution_environments::environments_chosen(&prefs);
-                    (found, (chosen, runs(&prefs)))
+                    let shape = found.folder.as_ref().map(|folder| folder.shape);
+                    let asks_trust = asks_trust(&source, shape, &home);
+                    (found, (chosen, runs(&prefs), asks_trust))
                 })
             });
             let (result, chosen) = match result {
                 Ok((found, chosen)) => (Ok(found), chosen),
-                Err(message) => (Err(message), (false, None)),
+                Err(message) => (Err(message), (false, None, false)),
             };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 reply_to,
@@ -208,7 +211,7 @@ impl AppRuntime {
                 answer(
                     request_id,
                     Err(error.to_string()),
-                    (false, None),
+                    (false, None, false),
                     (None, false),
                 ),
             )],
@@ -334,6 +337,32 @@ fn prefs_path(source: &ProjectSource) -> PathBuf {
     }
 }
 
+/// first-run-setup FR-052: a project is asked about once, when gwt has no record
+/// of it yet, and only once it is under Git.
+fn asks_trust(
+    source: &ProjectSource,
+    shape: Option<gwt::project_inspection::FolderShape>,
+    home: &std::path::Path,
+) -> bool {
+    if shape == Some(gwt::project_inspection::FolderShape::NoGit) {
+        return false;
+    }
+    let prefs = prefs_path(source);
+    match source {
+        ProjectSource::Github(_) => {
+            let store = prefs.ancestors().nth(2);
+            !prefs.exists() && !store.is_some_and(|store| store.join("workspace.json").exists())
+        }
+        // The one that opens, also when a folder inside it was chosen.
+        ProjectSource::Folder(folder) => crate::resolve_project_target(folder).is_ok_and(|target| {
+            let root = target.project_root;
+            !gwt::scheduler_prefs_path_for_repo_path(&root).exists()
+                && !gwt::workspace_state_path(&root).exists()
+                && gwt::project_trust::asks(&root, home)
+        }),
+    }
+}
+
 /// Whether tasks go on by themselves, for a project with a record.
 fn runs(prefs: &std::path::Path) -> Option<bool> {
     prefs.exists().then(|| {
@@ -416,5 +445,47 @@ mod tests {
             )),
         )
         .is_err());
+    }
+
+    /// first-run-setup FR-052: asked about a project that gwt never opened, once
+    /// it is under Git.
+    #[test]
+    fn only_a_new_project_under_git_is_asked_about() {
+        use gwt::project_inspection::FolderShape;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(&home);
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let folder = |name: &str| ProjectSource::Folder(project.join(name));
+        let github = ProjectSource::Github("example/desk".into());
+        let checkout = Some(FolderShape::Checkout);
+
+        assert!(asks_trust(&github, None, &home));
+        assert!(!asks_trust(&folder(""), Some(FolderShape::NoGit), &home));
+        let done = gwt_core::process::hidden_command("git")
+            .args(["init", "-q"])
+            .current_dir(&project)
+            .status();
+        assert!(done.unwrap().success());
+        for name in ["", "src"] {
+            assert!(asks_trust(&folder(name), checkout, &home), "{name}");
+        }
+
+        let root = crate::resolve_project_target(&project)
+            .unwrap()
+            .project_root;
+        for path in [
+            gwt::scheduler_prefs_path_for_repo_path(&root),
+            prefs_path(&github),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        }
+        for name in ["", "src"] {
+            assert!(!asks_trust(&folder(name), checkout, &home), "{name}");
+        }
+        assert!(!asks_trust(&github, None, &home));
     }
 }

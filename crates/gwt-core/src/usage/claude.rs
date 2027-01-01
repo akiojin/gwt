@@ -15,7 +15,7 @@ use crate::timestamp::UtcTimestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::incremental::{sort_newest_first, ListedFile};
+use super::incremental::{sort_newest_first, ListedFile, Listing};
 use super::model_context;
 use super::types::{ExtraUsage, SessionUsage, UsageProvider, UsageState, UsageWindow, WindowKind};
 
@@ -85,14 +85,16 @@ fn plan_limits(limits: &Value) -> Option<ClaudeAccount> {
             windows.push(UsageWindow::new(kind, percent as f32, resets_at));
         }
     }
-    let extra_usage = match &limits["extra_usage"] {
-        Value::Null => None,
-        extra => {
-            let mut extra = serde_json::from_value::<ExtraUsage>(extra.clone()).ok()?;
-            extra.utilization = extra.utilization.map(super::types::clamp_percent);
-            Some(extra)
-        }
-    };
+    // Credits in a shape gwt does not know take nothing from the limits.
+    // That covers one that does not say whether paid use is on: not off.
+    let extra_usage = serde_json::from_value::<Option<ExtraUsage>>(limits["extra_usage"].clone())
+        .ok()
+        .flatten()
+        .filter(|_| limits["extra_usage"]["is_enabled"].is_boolean())
+        .map(|extra| ExtraUsage {
+            utilization: extra.utilization.map(super::types::clamp_percent),
+            ..extra
+        });
     if windows.is_empty() && extra_usage.is_none() {
         return None;
     }
@@ -144,19 +146,6 @@ fn stable_account_identity(value: &Value) -> Option<String> {
     ))
 }
 
-/// Whether the file Claude Code keeps a sign-in in holds one. Only the answer
-/// leaves this function, never the sign-in.
-fn file_holds_a_sign_in(home: &Path) -> bool {
-    fs::read(home.join(".credentials.json"))
-        .ok()
-        .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
-        .is_some_and(|file| {
-            file["claudeAiOauth"]["accessToken"]
-                .as_str()
-                .is_some_and(|token| !token.is_empty())
-        })
-}
-
 /// The Keychain item Claude Code keeps its OAuth credentials in. With
 /// `CLAUDE_CONFIG_DIR` set, Claude Code suffixes the item with the first 8 hex
 /// digits of the directory's SHA-256, so every credential home has its own
@@ -173,9 +162,14 @@ pub fn claude_keychain_service(config_dir: Option<&Path>) -> String {
 
 /// When Claude Code last wrote the sign-in of `home` (`config_dir` as for
 /// [`claude_keychain_service`]). Only the date is read, never the sign-in.
+/// `file_counts` is false when Claude Code said that its file holds none.
 /// `None` when this computer does not tell it.
-pub fn sign_in_written_at(home: &Path, config_dir: Option<&Path>) -> Option<UtcTimestamp> {
-    let file = file_holds_a_sign_in(home)
+pub fn sign_in_written_at(
+    home: &Path,
+    config_dir: Option<&Path>,
+    file_counts: bool,
+) -> Option<UtcTimestamp> {
+    let file = file_counts
         .then(|| fs::metadata(home.join(".credentials.json")).ok())
         .flatten()
         .and_then(|file| file.modified().ok())
@@ -489,32 +483,18 @@ pub fn transcripts_modified_since(
 
 /// Every transcript under `~/.claude/projects/*`, newest first.
 pub(super) fn listed_transcripts(home: &Path) -> Vec<ListedFile> {
-    transcripts_listed_by(home, &mut ListedFile::of)
+    Listing::afresh(|list| transcripts_listed_by(home, list))
 }
 
 /// Every transcript as `list` answers for it, newest first.
-pub(super) fn transcripts_listed_by(
-    home: &Path,
-    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
-) -> Vec<ListedFile> {
-    let projects = home.join("projects");
+pub(super) fn transcripts_listed_by(home: &Path, list: &mut Listing) -> Vec<ListedFile> {
     let mut all = Vec::new();
-    if let Ok(dirs) = fs::read_dir(&projects) {
-        for dir in dirs.flatten() {
-            if !dir.path().is_dir() {
-                continue;
-            }
-            let Ok(files) = fs::read_dir(dir.path()) else {
-                continue;
-            };
-            for file in files.flatten() {
-                let path = file.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                all.extend(list(path, &file));
-            }
-        }
+    for folder in fs::read_dir(home.join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        list.transcripts_in(folder.path(), &mut all);
     }
     sort_newest_first(&mut all);
     all
@@ -562,12 +542,11 @@ mod tests {
     #[test]
     fn only_a_file_with_a_sign_in_tells_when_it_was_written() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(sign_in_written_at(home.path(), Some(home.path())), None);
-        let file = home.path().join(".credentials.json");
-        fs::write(&file, "{}").unwrap();
-        assert_eq!(sign_in_written_at(home.path(), Some(home.path())), None);
-        fs::write(&file, r#"{"claudeAiOauth":{"accessToken":"token"}}"#).unwrap();
-        assert!(sign_in_written_at(home.path(), Some(home.path())).is_some());
+        let written = |counts| sign_in_written_at(home.path(), Some(home.path()), counts);
+        assert_eq!(written(true), None);
+        fs::write(home.path().join(".credentials.json"), "not opened").unwrap();
+        assert_eq!(written(false), None);
+        assert!(written(true).is_some());
     }
 
     // Issue #7841 T-301: an added account's home has a Keychain item of its
@@ -660,6 +639,19 @@ mod tests {
         assert_eq!(credits.monthly_limit, Some(100.0));
         assert_eq!(credits.used_credits, Some(25.0));
         assert_eq!(credits.currency.as_deref(), Some("USD"));
+
+        // What cannot be read of them leaves the limits as they are.
+        let account = plan(
+            serde_json::json!({"limits": [{"kind": "session", "percent": 10}],
+            "extra_usage": {"is_enabled": true, "used_credits": "invalid"}}),
+        );
+        assert_eq!((account.windows.len(), account.extra_usage), (1, None));
+        // Not said is not off.
+        let account = plan(
+            serde_json::json!({"limits": [{"kind": "session", "percent": 10}],
+            "extra_usage": {"used_credits": 25, "currency": "USD"}}),
+        );
+        assert_eq!((account.windows.len(), account.extra_usage), (1, None));
     }
 
     // FR-027: none of these may replace the last good reading.
@@ -671,8 +663,7 @@ mod tests {
             serde_json::json!({"limits": null, "extra_usage": null}),
             serde_json::json!({"limits": []}),
             serde_json::json!({"limits": [{"kind": "session"}]}),
-            serde_json::json!({"limits": [{"kind": "session", "percent": 10}],
-                "extra_usage": {"is_enabled": true, "used_credits": "invalid"}}),
+            serde_json::json!({"extra_usage": {"is_enabled": true, "used_credits": "invalid"}}),
         ] {
             assert_eq!(
                 parse_usage_answer(&said(limits.clone())),

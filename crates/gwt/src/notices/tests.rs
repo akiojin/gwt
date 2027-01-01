@@ -613,6 +613,115 @@ fn tasks_that_are_not_ready_are_told_as_that_and_not_as_an_account() {
     assert_eq!(row.state, Some(NoticeState::NoAgent));
 }
 
+/// notification-toast-center FR-049: whichever is reported first, the tasks or
+/// the project, the row says what helps, and stays one row.
+#[test]
+fn without_a_free_terminal_the_row_says_that_and_not_to_check_the_accounts() {
+    let standing = |blackout: Option<&str>| NoticeSignal::Standing {
+        project_key: PROJECT.into(),
+        last_error: None,
+        blackout: blackout.map(str::to_owned),
+    };
+    let tasks = |no_terminal| NoticeSignal::Checks {
+        project_key: PROJECT.into(),
+        tasks: Some(Vec::new()),
+        asking: Vec::new(),
+        open: vec![7],
+        no_terminal,
+    };
+    let unread = NoticeSignal::Checks {
+        project_key: PROJECT.into(),
+        tasks: None,
+        asking: Vec::new(),
+        open: Vec::new(),
+        no_terminal: Some(false),
+    };
+    let down = "No implementation agent has been running for 900s";
+    let said = |list: &NoticeList| {
+        let [row] = list.rows() else {
+            panic!("one row: {:?}", list.rows());
+        };
+        (
+            row.message.contains("Close terminals"),
+            row.message.contains("accounts"),
+        )
+    };
+
+    let mut list = NoticeList::default();
+    observe(&mut list, tasks(Some(true)), 1);
+    observe(&mut list, standing(Some(down)), 2);
+    assert_eq!(said(&list), (true, false));
+    assert_eq!(list.rows()[0].details.as_deref(), Some(down));
+
+    let mut list = NoticeList::default();
+    observe(&mut list, standing(Some(down)), 1);
+    assert_eq!(said(&list), (false, true));
+    observe(&mut list, tasks(Some(true)), 2);
+    assert_eq!(said(&list), (true, false));
+
+    // gwt started again: only what it kept is left of the reason.
+    let saved = serde_json::to_vec(&list.saved()).unwrap();
+    let mut again = NoticeList::from_saved(Some(serde_json::from_slice(&saved).unwrap()));
+    observe(&mut again, standing(Some(down)), 3);
+    observe(&mut again, unread, 4);
+    assert_eq!(said(&again), (true, false), "no task was read yet");
+    observe(&mut again, tasks(Some(true)), 5);
+    observe(&mut again, tasks(None), 6);
+    assert_eq!(said(&again), (true, false), "a new start has not ended yet");
+
+    // Every account is held now: closing terminals would not help.
+    let held = "No implementation agent can launch: every launch candidate provider is held; 1 Issue(s) wait";
+    observe(&mut again, standing(Some(held)), 7);
+    assert_eq!(said(&again), (false, true));
+    observe(&mut again, standing(Some(down)), 8);
+    assert_eq!(said(&again), (true, false));
+    observe(&mut again, tasks(Some(false)), 9);
+    assert_eq!(said(&again), (false, true));
+}
+
+#[test]
+fn a_task_whose_start_found_no_terminal_tells_its_project() {
+    let told = |tasks: &[(&str, &str)]| {
+        let items = (7..)
+            .zip(tasks)
+            .map(|(number, (state, why))| {
+                serde_json::from_value(serde_json::json!({
+                    "issue": {"number": number, "title": "A task", "labels": [], "state": "open"},
+                    "state": state, "error_message": why,
+                }))
+                .unwrap()
+            })
+            .collect();
+        let event = BackendEvent::SchedulerInbox { items };
+        let key = gwt_core::repo_hash::ProjectKey::parse(PROJECT).unwrap();
+        match NoticeSignal::of(&DispatchTarget::Project(key), &event, |_| None) {
+            Some(NoticeSignal::Checks { no_terminal, .. }) => no_terminal,
+            other => panic!("{other:?}"),
+        }
+    };
+    let full = format!(
+        "PTY creation failed: failed to openpty: Device not configured [{} (511 are open): close terminals you do not use, then try again]",
+        gwt_terminal::pty::NO_TERMINAL_LEFT
+    );
+    assert_eq!(told(&[("queued", &full)]), Some(true));
+    assert_eq!(told(&[("queued", "the tool left at once")]), Some(false));
+    for over in ["merged", "needs_human", "launch_failed"] {
+        assert_eq!(
+            told(&[(over, &full)]),
+            Some(false),
+            "{over} is an old reason"
+        );
+    }
+    assert_eq!(told(&[("launching", "")]), None);
+    assert_eq!(told(&[("launching", ""), ("queued", &full)]), Some(true));
+}
+
+/// The notice knows a hold on every account by the scheduler's own words.
+#[test]
+fn the_scheduler_still_says_a_hold_on_every_account_in_the_words_the_notice_knows() {
+    assert!(include_str!("../scheduler.rs").contains(super::PROVIDERS_HELD));
+}
+
 fn checks(tasks: &[(u64, &str)]) -> NoticeSignal {
     let tasks = tasks
         .iter()
@@ -623,6 +732,7 @@ fn checks(tasks: &[(u64, &str)]) -> NoticeSignal {
         tasks: Some(tasks),
         asking: Vec::new(),
         open: Vec::new(),
+        no_terminal: Some(false),
     }
 }
 
@@ -635,6 +745,7 @@ fn a_check_that_was_told_is_not_told_again_after_a_restart() {
         tasks: None,
         asking: Vec::new(),
         open: Vec::new(),
+        no_terminal: Some(false),
     };
     let two = [(7, "Tidy the panel"), (8, "Export")];
     let mut list = NoticeList::default();
@@ -860,6 +971,7 @@ fn a_notice_about_a_task_ends_with_what_it_asked_for() {
         tasks: Some(Vec::new()),
         asking: asking.to_vec(),
         open: open.to_vec(),
+        no_terminal: Some(false),
     };
     let resolved = |list: &NoticeList, issue| {
         let row = list.rows.iter().find(|row| row.issue_number == Some(issue));
@@ -905,4 +1017,72 @@ fn a_notice_about_a_task_ends_with_what_it_asked_for() {
     let mut again = NoticeList::from_saved(Some(serde_json::from_slice(&saved).unwrap()));
     observe(&mut again, tasks(&[], &[7, 8]), 200);
     assert!(resolved(&again, 7) && !resolved(&again, 8));
+}
+
+/// notification-toast-center FR-035: the file is written once a second at most,
+/// and gwt can close before the next time.
+#[test]
+fn what_came_in_the_last_second_is_kept_when_gwt_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notices.json");
+    let mut list = NoticeList::open(path.clone());
+    // As many rows as gwt keeps for a project.
+    for number in 1..MAX_ROWS as u64 {
+        observe(&mut list, issues("info", "Merged.", Some(number)), 1);
+    }
+    list.change(open());
+    // The first of these the thread writes at once. The next has to wait.
+    std::thread::sleep(Duration::from_millis(100));
+    let first = list.rows()[0].id.clone();
+    list.apply(std::slice::from_ref(&first), NoticeAction::Read);
+    list.change(open());
+    // This one no page got yet.
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Waiting, None),
+        2,
+    );
+
+    let started = std::time::Instant::now();
+    list.keep_now();
+    let took = started.elapsed();
+
+    let kept = NoticeList::open(path.clone());
+    assert_eq!(kept.rows(), list.rows());
+    let kept = kept.rows().iter().find(|row| row.id == first);
+    assert!(!kept.unwrap().unread);
+    assert!(
+        // test-hygiene: allow-wall-clock-deadline closing must not wait for the pause of the writing thread
+        took < SAVE_INTERVAL * 3 / 4,
+        "closing waited for the pause: {took:?}"
+    );
+    // The thread has nothing left to write over it.
+    std::fs::remove_file(&path).unwrap();
+    std::thread::sleep(SAVE_INTERVAL + Duration::from_millis(200));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_gwt_that_closes_with_nothing_new_leaves_the_file_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notices.json");
+    std::fs::write(&path, "not a list").unwrap();
+    NoticeList::open(path.clone()).keep_now();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
+}
+
+#[test]
+fn what_could_not_be_written_is_written_when_gwt_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notices.json");
+    let mut list = NoticeList::open(path.clone());
+    // Nothing can be written over a folder.
+    std::fs::create_dir(&path).unwrap();
+    observe(&mut list, issues("info", "Merged.", Some(1)), 1);
+    list.change(open());
+    list.keep_now();
+    assert!(path.is_dir());
+    std::fs::remove_dir(&path).unwrap();
+    list.keep_now();
+    assert_eq!(NoticeList::open(path).rows(), list.rows());
 }

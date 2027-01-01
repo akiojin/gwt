@@ -71,6 +71,16 @@ test("AC-039: every issue is listed once, in the order a person looks", async t 
     [5, "Queued · 1"], [6, "Not queued"]]);
 });
 
+// project-per-browser-tab FR-051: the list, the navigation and the numbers say the same.
+test("a failure that nothing goes on with any more is stopped, not an error", async t => {
+  const page = await mount({ windows: [agent("broken", 9, { status: "error" })],
+    surface: { taskAsked: { of: number => ({ 2: "stopped", 3: "error", 9: "stopped" })[number] ?? null, subscribe: null } } });
+  t.after(page.close);
+  page.show([issue(2, "launch_failed", { error_message: "no such tool" }), issue(3, "agent_failed", { error_message: "it ended" }), issue(9, "agent_failed", { error_message: "it broke" })]);
+  assert.deepEqual(page.rows(), [[3, "Error"], [9, "Stopped"], [2, "Stopped"]]);
+  assert.match(page.body.querySelector('.knowledge-row[data-issue-number="2"]').textContent, /Launch failed/);
+});
+
 // FR-061, decision-queue FR-019: the navigation knows whom a waiting agent waits for.
 test("only what the person answers needs them, and a task says who stopped it", async t => {
   const asked = { 3: "paused", 4: "waiting", 5: "running", 6: "waiting" };
@@ -240,6 +250,43 @@ test("the Tasks screen says how many tasks wait for the PM's decision and since 
   show({ count: 2, since: "2026-12-25T14:00:00Z", unread: 1 });
   assert.match(note().textContent, /The Project Manager is not running, so they do not start\.$/);
   assert.equal(note().getAttribute("data-stopped"), "true");
+  // project-per-browser-tab FR-052: with "Run automatically" off, old waits are
+  // no news, and one that is new brings the line back.
+  const off = decision_waits => page.surface.applySchedulerStatus({ enabled: false, state: "disabled", active_count: 0, max_active_agents: 2, decision_waits });
+  const since = new Date(Date.now() - 9 * 864e5).toISOString();
+  off({ count: 2, since, newest: since });
+  assert.equal(note(), null);
+  off({ count: 2, since, newest: new Date(Date.now() - 60_000).toISOString() });
+  assert.match(note().textContent, /^2 tasks wait/);
+});
+
+// project-per-browser-tab FR-052.
+test("agents that ended days ago stand behind one button that opens and folds them", async t => {
+  const page = await mount({ windows: [agent("idle", undefined, { status: "idle", title: "Try a font" })],
+    surface: { taskAsked: { of: () => null, subscribe: null, past: number => number === 7, pastAgent: id => id === "idle" } } });
+  t.after(page.close);
+  page.show([]);
+  const button = () => page.action("show-past-agents"), names = () => [...page.body.querySelectorAll('[data-task-section="one-off"] .task-row__title')].map(node => node.textContent);
+  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [[], "Show 1 from more than 3 days ago", "false"]);
+  assert.doesNotMatch(page.body.textContent, /No tasks yet/, "there is work, only old");
+  const press = async () => { button().click(); await new Promise(setImmediate); };
+  await press();
+  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [["Try a font"], "Hide the older ones", "true"]);
+  await press();
+  assert.deepEqual([names(), button().getAttribute("aria-expanded")], [[], "false"]);
+});
+
+// project-per-browser-tab FR-052.
+test("a task whose agent rests since days ago is not among the active ones", async t => {
+  const page = await mount({ windows: [agent("old", 7, { status: "idle" }), agent("new", 8, { status: "idle" })],
+    surface: { taskAsked: { of: () => null, subscribe: null, past: number => number === 7, pastAgent: () => false } } });
+  t.after(page.close);
+  page.show([issue(7, "launched"), issue(8, "launched"), issue(9)]);
+  assert.deepEqual(page.rows().map(([number]) => number), [8, 9]);
+  page.action("show-past-tasks").click();
+  await new Promise(setImmediate);
+  assert.deepEqual(page.rows().map(([number]) => number), [8, 9, 7]);
+  assert.match(page.filter("active").textContent, /1/);
 });
 
 // github-identity-separation FR-053, task-conversation-screen FR-073.
@@ -616,6 +663,38 @@ test("AC-042: the detail lists every run on the issue and opens each one's termi
     [["a", "Running"], ["b", "Needs input"]]);
   rows[1].querySelector('[data-action="open-agent-terminal"]').click();
   assert.deepEqual(focused, ["b"]);
+});
+
+// FR-086, AC-086; FR-061: a spec Issue of the old form is an ordinary row.
+test("a task's details stand between its theme and its spec, in words for a task", async t => {
+  const opened = [], read = [];
+  const rules = Array.from({ length: 6 }, (_, index) => ({ id: `FR-00${index + 1}`, nodes: [{ type: "paragraph", children: [{ type: "text", text: `Rule ${index + 1}.` }] }] }));
+  const page = await mount({ surface: { openTask: () => true, openSpec: (...spec) => opened.push(spec), readSpecRules: number => read.push(number),
+    parentThemeForIssue: number => number === 1 ? { number: 90, title: "Checkout", url: "https://example.test/90", total: 2, completed: 1 } : null,
+    specsForIssue: number => number === 1 ? [{ id: "stock", title: "Stock", rules }] : [],
+  } });
+  t.after(page.close);
+  const entry = issue(1, null, { is_spec: true, labels: ["gwt-spec"] }), other = issue(2);
+  page.show([entry, other, issue(90, null, { labels: ["gwt-theme"] })]);
+  assert.deepEqual(page.rows().map(([number]) => number), [2, 1], "a theme is no task before the themes are read");
+  assert.doesNotMatch(page.body.querySelector('.knowledge-row[data-issue-number="1"]').textContent, /Spec/);
+  const pane = page.openDetail(entry, { sections: [{ title: "Acceptance Criteria", body: "- [ ] AC-1: Counted", content: { type: "acceptance", items: [{ id: "AC-1", text: "Counted", done: false }] } }] });
+  assert.equal(pane.querySelector(".issue-detail-header > :first-child").textContent, "ThemeCheckout›");
+  assert.equal(pane.querySelector('[role="progressbar"][aria-label^="Theme"]'), null, "the theme's own screen counts it");
+  assert.deepEqual([...pane.querySelectorAll(".task-talk__tabs button")].map(node => node.textContent), ["Conversation", "Terminal", "Details"]);
+  const spec = pane.querySelector(".task-spec");
+  assert.match(spec.textContent, /^Spec: Stock/);
+  assert.match(spec.previousElementSibling.textContent, /^Done when/);
+  assert.deepEqual(read, [1], "once for each task that is opened");
+  assert.match(spec.textContent, /This task takes care of these 6 rules\.FR-001Rule 1\./);
+  assert.equal(spec.querySelectorAll("div > ul > li").length, 4);
+  assert.equal(spec.querySelector("details summary").textContent, "2 more");
+  assert.equal(spec.querySelectorAll("details li").length, 2);
+  spec.querySelector('[data-open-spec="stock"]').click();
+  assert.deepEqual(opened, [["stock", 1, "Issue 1"]]);
+  const plain = page.openDetail(other);
+  assert.deepEqual([plain.querySelector(".task-spec"), plain.querySelector(".task-theme")], [null, null]);
+  assert.equal(page.action("close-issue").textContent, "Close task");
 });
 
 test("AC-043: the detail leads to Home and to the theme; nothing is sent from here", async t => {
@@ -1072,4 +1151,36 @@ test("a merged task that only the person can check needs them, and other checks 
   page.show([issue(4, "awaiting_verification", { own_checks: 2, stuck: { kind: "decision", reason } }), issue(5, "awaiting_verification")]);
   assert.deepEqual(page.rows(), [[4, "Needs you"], [5, "Stuck"]]);
   assert.match(page.body.querySelector('[data-issue-number="4"] small').textContent, /2 things are left for you to check/);
+});
+
+// operator-design-system FR-095.
+test("a task that is pressed goes to its new place after it is let go, whichever section that is in", async t => {
+  const page = await mount();
+  t.after(page.close);
+  page.show([issue(1, "launched"), issue(2, "queued", { queue_position: 1 }), issue(3)]);
+  const order = () => page.rows().map(([number]) => number), before = order();
+  const row = page.body.querySelector('[data-issue-number="3"] .knowledge-row-select');
+  row.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  page.show([issue(1, "launched"), issue(2, "queued", { queue_position: 1 }), issue(3, "agent_failed")]);
+  assert.deepEqual(order(), before);
+  window.dispatchEvent(new window.Event("pointerup"));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(order(), [3, 2, 1]);
+});
+
+test("what a press on a task does shows with the click, and does not wait for the rows", async t => {
+  const page = await mount();
+  t.after(page.close);
+  page.show([issue(1), issue(2)]);
+  page.filter("unqueued").click();
+  await new Promise(resolve => setImmediate(resolve));
+  const box = page.body.querySelector('[data-issue-number="1"] [data-action="queue-select"]');
+  box.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  window.dispatchEvent(new window.Event("pointerup"));
+  // The window hears a click first; linkedom has no way down from it.
+  window.dispatchEvent(new window.Event("click"));
+  box.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.body.querySelector('[data-issue-number="1"] [data-action="queue-select"]').checked, true);
+  assert.ok(page.body.querySelector('[data-action="bulk-clear"]'));
 });

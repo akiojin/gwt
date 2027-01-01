@@ -69,6 +69,9 @@ pub struct HomeConversationPage {
     /// Session has any; a PM's conversation is words alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub work: Vec<SessionWork>,
+    /// The question of an agent that waits for its answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asking: Option<SessionAsking>,
 }
 
 impl HomeConversationPage {
@@ -111,7 +114,8 @@ mod codex;
 pub(crate) mod recorded;
 mod session;
 pub use session::{
-    SessionStep, SessionStepKind, SessionStepName, SessionStepState, SessionWork, SessionWorkPage,
+    SessionAsking, SessionQuestion, SessionQuestionOption, SessionStep, SessionStepKind,
+    SessionStepName, SessionStepState, SessionWork, SessionWorkPage,
 };
 
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
@@ -344,6 +348,8 @@ struct CachedConversation {
     message_indices: HashMap<String, usize>,
     identity_seen: bool,
     skipped_records: bool,
+    /// See [`PmConversationReader::was_broken_off`].
+    broken_off: Option<bool>,
     work: Option<session::WorkLog>,
 }
 
@@ -384,6 +390,7 @@ impl CachedConversation {
                     &[start..end.unwrap_or(start), latest..messages.len()],
                 )
             }),
+            asking: self.work.as_ref().and_then(|work| work.asking().cloned()),
             older_messages: end.map_or_else(Vec::new, |end| messages[start..end].to_vec()),
             has_older: start > 0,
         }
@@ -412,6 +419,7 @@ fn unavailable_page(latest: PmConversationSnapshot) -> HomeConversationPage {
         older_messages: Vec::new(),
         has_older: false,
         work: Vec::new(),
+        asking: None,
     }
 }
 
@@ -446,6 +454,19 @@ impl PmConversationReader {
             })
     }
 
+    /// Whether the last turn of this session was broken off by a person, as far
+    /// as its record was read. No hook tells it.
+    pub fn was_broken_off(&mut self, session: &Session) -> bool {
+        let Some(cached) = &mut self.cached else {
+            return false;
+        };
+        if cached.broken_off.is_none() {
+            let broken_off = broken_off::in_record(&cached.path, &session.agent_id);
+            cached.broken_off = Some(broken_off);
+        }
+        cached.broken_off == Some(true)
+    }
+
     /// Call from a worker. Unchanged stores need only metadata; ordinary
     /// append reads begin at the last complete JSONL record, not at byte zero.
     pub fn read_for_session(&mut self, session: &Session) -> PmConversationSnapshot {
@@ -457,7 +478,16 @@ impl PmConversationReader {
         session: &Session,
         before: Option<&str>,
     ) -> HomeConversationPage {
-        self.read_page(session, 50, before)
+        let mut page = self.read_page(session, 50, before);
+        // The person reads what they wrote, not how the tool wrapped it. Every
+        // other reader compares it with what a hook was given.
+        let messages = page.latest.messages.iter_mut();
+        for message in messages.chain(&mut page.older_messages) {
+            if message.role == PmConversationRole::User {
+                message.text = as_written(std::mem::take(&mut message.text));
+            }
+        }
+        page
     }
 
     fn read_page(
@@ -557,6 +587,7 @@ impl PmConversationReader {
             message_indices: HashMap::new(),
             identity_seen: false,
             skipped_records: false,
+            broken_off: None,
             work: (self.with_work
                 && matches!(
                     key.agent,
@@ -581,6 +612,7 @@ impl PmConversationReader {
         match parsed {
             Ok(bytes) => {
                 cached.offset += bytes;
+                cached.broken_off = None;
                 cached.stamp = stamp;
                 #[cfg(test)]
                 {
@@ -842,6 +874,17 @@ fn scan_records(
     Ok(complete_bytes)
 }
 
+/// A message without the marks that Claude Code puts round a pasted one, and
+/// without what gwt told the PM in the same turn.
+pub(crate) fn as_written(text: String) -> String {
+    let plain = crate::overall_pm::conversation::unwrapped(&text);
+    let plain = crate::pm_registry::without_pm_deliveries(&plain);
+    if plain == text {
+        return text;
+    }
+    plain.trim().to_owned()
+}
+
 pub(crate) fn internal_prompt(text: &str) -> bool {
     if single_internal_prompt(text) {
         return true;
@@ -905,10 +948,10 @@ const CLAUDE_GOES_ON: [&str; 1] = ["Your claude.ai usage limit has reset. Contin
 
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
-        PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE, PM_DUE_WAKE_PREFIX,
-        PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX, PM_GWTD_EXECUTION_WAKE_CLAUSE,
-        PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
-        PM_STILL_WAKE_INSTRUCTION,
+        PM_AGAIN_WAKE_INSTRUCTION, PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE,
+        PM_DUE_WAKE_PREFIX, PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX,
+        PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE,
+        PM_STEERING_WAKE_CLAUSE, PM_STILL_WAKE_INSTRUCTION,
     };
     let text = text.trim();
     // Provider task completion is delivered as a user-role message, but is
@@ -967,7 +1010,7 @@ fn single_internal_prompt(text: &str) -> bool {
         let task_suffix = format!(" {PM_REQUEST_TASK_WAKE_CLAUSE}");
         let body = body.strip_suffix(&task_suffix).unwrap_or(body);
         // Keep the exact historical form readable without broadening human matching.
-        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == PM_STILL_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
+        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == PM_AGAIN_WAKE_INSTRUCTION || body == PM_STILL_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
         if let Some(names) = body
             .strip_prefix(PM_DUE_WAKE_PREFIX)
             .and_then(|body| body.strip_suffix(PM_DUE_WAKE_SUFFIX))

@@ -74,6 +74,10 @@ pub struct MachineSettingsChange {
     /// The person has read what the overall Project Manager changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overall_pm_notice_read: Option<bool>,
+    /// What the person answered to Claude Code's notice for one account
+    /// (agent-management FR-261).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass_answer: Option<crate::bypass_notice::BypassAnswer>,
 }
 
 /// How many tasks at once every way to change the number accepts.
@@ -82,6 +86,17 @@ pub(crate) fn valid_worker_count(count: usize) -> bool {
 }
 
 impl MachineSettingsChange {
+    /// Whether this is about how much runs at once and nothing else. A phone
+    /// may change that (mobile-remote-access FR-059).
+    pub fn only_tasks_at_once(&self) -> bool {
+        let asked = Self {
+            worker_count: self.worker_count,
+            lower_when_busy: self.lower_when_busy,
+            ..Self::default()
+        };
+        asked != Self::default() && *self == asked
+    }
+
     /// Whether every number is one that can be saved.
     pub fn check_numbers(&self) -> Result<(), MachineSettingsError> {
         if self
@@ -359,6 +374,10 @@ fn set_workers(change: &MachineSettingsChange) -> Result<(), MachineSettingsErro
 }
 
 fn set_speed(change: &MachineSettingsChange) -> Result<(), MachineSettingsError> {
+    if let Some(answer) = &change.bypass_answer {
+        crate::bypass_notice::answer(answer)
+            .map_err(|error| MachineSettingsError::Storage(error.to_string()))?;
+    }
     if change.overall_pm_notice_read == Some(true) {
         crate::overall_pm::notice_read()
             .map_err(|error| MachineSettingsError::Storage(error.to_string()))?;
@@ -398,12 +417,14 @@ fn snapshot(
     let workers = crate::machine_agent_settings::load().ok().flatten();
     let store = crate::execution_environments::load().unwrap_or_default();
     BackendEvent::MachineSettings {
+        only_tasks_at_once: false,
         worker_count: workers.as_ref().and_then(|policy| policy.worker_count),
         lower_when_busy: workers.is_none_or(|policy| policy.lowers_when_busy()),
         speed: store.speed.unwrap_or(TraitSpeed::Normal),
         paid_speed_allowed: store.paid_speed_allowed,
         registration_notice: store.registration_notice == Some(true),
         overall_pm_notice: crate::overall_pm::notice_waits(),
+        bypass_question: crate::bypass_notice::question(),
         earlier_personalities: crate::earlier_agents::personalities().unwrap_or_default(),
         settings_directory: crate::home_path::shown(directory),
         projects_folder_note: folder
@@ -834,6 +855,42 @@ mod tests {
             crate::overall_pm::set_enabled(true).unwrap();
             assert!(!said(serde_json::json!({})), "never a second time");
         }
+    }
+
+    /// first-run-setup FR-053: the question goes with its answer, and an
+    /// answer for an account that is not here is said to be lost.
+    #[test]
+    fn the_notice_of_claude_code_is_asked_until_it_is_answered() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        crate::execution_environments::mutate(|store| {
+            store.was_signed_in("claude");
+            Ok(())
+        })
+        .unwrap();
+        let signed_in = r#"{"oauthAccount":{"accountUuid":"fixture"}}"#;
+        std::fs::write(home.path().join(".claude.json"), signed_in).unwrap();
+        let path = home.path().join("config.toml");
+        let said = |change: serde_json::Value| {
+            let change = serde_json::from_value(change).unwrap();
+            match update_event(&path, None, &change) {
+                BackendEvent::MachineSettings {
+                    bypass_question,
+                    error,
+                    ..
+                } => (bypass_question, error),
+                other => panic!("{other:?}"),
+            }
+        };
+        let answer = |id: &str, owner: Option<String>| serde_json::json!({"bypass_answer": {"account_id": id, "owner": owner, "accept": true}});
+        let (asked, error) = said(answer("claude-9", None));
+        assert!(error.is_some());
+        let asked = asked.expect("nobody answered it");
+        assert_eq!(
+            (asked.account_id.as_str(), asked.account.as_str()),
+            ("claude", "Claude Code 1")
+        );
+        assert_eq!(said(answer("claude", asked.owner)), (None, None));
     }
 
     /// work-slots FR-016: one speed, and paying for one is a choice of its own.

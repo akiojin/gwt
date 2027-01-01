@@ -7,12 +7,23 @@
 //! the project page uses. The Hub client names a project, never a session or
 //! a window: the host resolves the rest from the project.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use super::{overall_pm::read_held, *};
-use gwt::{pm_current::WaitingQueue, pm_registry, protocol::HomePmView};
+use gwt::{
+    pm_conversation::PmConversationReader,
+    pm_current::WaitingQueue,
+    pm_registry,
+    pm_words::{Begun, PmWords},
+    protocol::HomePmView,
+};
+use gwt_core::repo_hash::ProjectKey;
 
 const NO_PM: &str =
     "No Project Manager is running for this project. Open the project, then try again.";
 const NOT_OPEN: &str = "This project is not open. Open it from Projects, then try again.";
+const UNSURE: &str = "gwt could not tell whether the PM got this. Look in the PM's terminal before you send it again.";
+const PM_CHANGED: &str = "Project Manager changed while preparing attachments.";
 const QUEUE_UNREADABLE: &str = "The decision queue could not be read.";
 
 fn home_pm(
@@ -88,10 +99,14 @@ impl AppRuntime {
             .filter_map(|tab| {
                 let pm_session = self.pm_session_for_root(&tab.project_root);
                 let pm_available = pm_session.is_some();
-                let pm_window = pm_session.and_then(|session| self.live_pm_window_id(session));
-                let pm_limit = pm_window
-                    .as_deref()
-                    .and_then(|window| self.window_quota_wait(window));
+                let pm_window = pm_session.and_then(|session| {
+                    self.live_pm_window_id(session)
+                        .or_else(|| self.pm_window_between_accounts(tab, session))
+                });
+                let pm_limit = match &pm_window {
+                    Some(window) => self.window_quota_wait(window),
+                    None => self.pm_start_waits(&tab.project_root),
+                };
                 let pm_hold = if pm_limit.is_some() {
                     None
                 } else {
@@ -100,12 +115,21 @@ impl AppRuntime {
                 let reader = self
                     .project_state_for_root(&tab.project_root)
                     .map(|state| std::sync::Arc::clone(&state.pm_conversation_reader));
+                let words = self
+                    .project_state_for_root(&tab.project_root)
+                    .map(|state| std::sync::Arc::clone(&state.pm_words));
+                let working = pm_limit.is_none()
+                    && pm_window.as_deref().is_some_and(|window| {
+                        self.window_status(window) == Some(WindowProcessStatus::Running)
+                    });
+                let session = pm_session.cloned();
                 Some((
                     self.project_key_for_tab(&tab.id)?.to_string(),
                     tab.title.clone(),
                     tab.project_root.clone(),
                     pm_available,
                     (pm_window, pm_limit, pm_hold),
+                    (words, working, session),
                     (
                         reader,
                         self.own_checks_of(&tab.project_root),
@@ -125,6 +149,7 @@ impl AppRuntime {
                         root,
                         pm_available,
                         (pm_window, pm_limit, pm_hold),
+                        (words, working, pm_session),
                         (reader, checks, asking),
                     )| {
                         let mut project = gwt::HomeProjectConversationView::from_queue(
@@ -134,6 +159,7 @@ impl AppRuntime {
                             gwt::pm_current::load_decisions_with(&root, &answers)
                                 .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
                         );
+                        gwt::pm_pictures::note(&project.project_key, &root);
                         if !in_project {
                             project.trim_for_home();
                         } else {
@@ -165,6 +191,7 @@ impl AppRuntime {
                             project.new_conversations = prefs.conversation_breaks();
                             registration
                         });
+                        let mut goes_on_from = None;
                         let conversation = reader.and_then(|reader| {
                             let registration = registration??;
                             let id = registration.session_id;
@@ -179,17 +206,58 @@ impl AppRuntime {
                                 gwt_agent::AgentStatus::Stopped
                                     | gwt_agent::AgentStatus::Interrupted
                             );
-                            Some(
-                                reader
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .read_home_page(
-                                        &session,
-                                        history.get(&project.project_key).map(String::as_str),
-                                    ),
-                            )
+                            let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
+                            // The page comes last, so that no message is
+                            // taken as read before it is on it.
+                            if let Some(words) = &words {
+                                if lock(words).has_unread() {
+                                    let said = reader.read_for_session(&session).messages;
+                                    lock(words).read_in(&session.id, &said);
+                                }
+                            }
+                            let page = reader.read_home_page(
+                                &session,
+                                history.get(&project.project_key).map(String::as_str),
+                            );
+                            // A person who breaks a turn off leaves the window
+                            // as it was.
+                            project.pm_working = working && !reader.was_broken_off(&session);
+                            if let Some(words) = &words {
+                                lock(words).read_in(&session.id, &page.latest.messages);
+                                goes_on_from = session
+                                    .carries_on()
+                                    .map(|from| (from, session.account_switches.len()));
+                            }
+                            Some(page)
                         });
                         project.conversation = conversation;
+                        if let Some(words) = words {
+                            let session = pm_session.as_deref();
+                            let ended = lock(&words).ended_sessions(session);
+                            for id in ended {
+                                // What that session read before it ended counts.
+                                let path = sessions_dir.join(format!("{id}.toml"));
+                                if let Ok(ended) = gwt_agent::Session::load(&path) {
+                                    let said = PmConversationReader::default()
+                                        .read_for_session(&ended)
+                                        .messages;
+                                    let mut words = lock(&words);
+                                    words.read_in(&id, &said);
+                                    // At a limit gwt asks the next account
+                                    // for what this one left open.
+                                    let is_next = |(from, switches): &(String, usize)| {
+                                        *from == id && *switches > ended.account_switches.len()
+                                    };
+                                    let next = goes_on_from.as_ref().is_some_and(is_next);
+                                    if let Some(to) = session.filter(|_| next) {
+                                        words.carry_over(&id, to);
+                                    }
+                                }
+                            }
+                            let words = lock(&words);
+                            project.sent = words.unread(session);
+                            project.names = words.names();
+                        }
                         project
                     },
                 )
@@ -317,6 +385,7 @@ impl AppRuntime {
             let starting = self.project_state_for_root(root).is_some_and(|state| {
                 self.starts_a_pm(state)
                     || self.pending_startup_pm_tabs.contains(&state.context.tab_id)
+                    || self.pm_waits_for_agent_update(&state.context.tab_id)
             });
             return Some(if starting {
                 PmHold::Starting
@@ -333,15 +402,23 @@ impl AppRuntime {
         }
     }
 
+    /// The window of a PM on its way to another account. It has its next session
+    /// already, and the agent of that session is not known yet.
+    fn pm_window_between_accounts(&self, tab: &ProjectTabRuntime, session: &str) -> Option<String> {
+        let window = self.project_window_of_session(self.project_key_for_tab(&tab.id)?, session)?;
+        self.pm_waits_to_resume(&window).then_some(window)
+    }
+
     /// Whether gwt goes on with this PM by itself, so that what is said
-    /// meanwhile has to be kept: no terminal takes it.
+    /// meanwhile has to be kept: no terminal takes it. On the way to another
+    /// account the terminal of the one before is gone already.
     fn pm_waits_to_resume(&self, window: &str) -> bool {
         use gwt::pm_hold::{of_waiting_window, PmHold};
         self.window_status(window) == Some(WindowProcessStatus::Waiting)
             && (self.window_quota_wait(window).is_some()
                 || matches!(
                     of_waiting_window(self.window_details.get(window).map(String::as_str)),
-                    PmHold::NoAccount { .. }
+                    PmHold::NoAccount { .. } | PmHold::Starting
                 ))
     }
 
@@ -437,6 +514,7 @@ impl AppRuntime {
                     action: request.action().to_owned(),
                     ok: false,
                     error: Some(NOT_OPEN.to_owned()),
+                    sure: None,
                     decisions: None,
                 },
             )];
@@ -477,7 +555,7 @@ impl AppRuntime {
         text: &str,
         request_id: u64,
         attachments: Vec<gwt::FileAttachment>,
-        from: Option<gwt::overall_pm::delivery::FromPhone>,
+        (name, from): (Option<String>, Option<gwt::overall_pm::delivery::FromPhone>),
     ) -> Vec<OutboundEvent> {
         if project_key.is_empty() {
             return self.home_overall_send_events(client_id, text, request_id, attachments);
@@ -485,24 +563,112 @@ impl AppRuntime {
         let Some((key, session_id)) = self.home_pm_target(project_key) else {
             return home_send_refusal(&client_id, request_id, NOT_OPEN);
         };
-        let Some(session_id) = session_id else {
-            return home_send_refusal(&client_id, request_id, NO_PM);
+        let root = self.tabs.iter().find_map(|tab| {
+            (self.project_key_for_tab(&tab.id) == Some(&key)).then_some(&tab.project_root)
+        });
+        let start_waits = root.is_some_and(|root| self.pm_start_waits(root).is_some());
+        // On the way to another account the window has its next session already,
+        // and the agent of that session is not known yet.
+        let window = session_id.as_deref().and_then(|session_id| {
+            self.live_pm_window_id(session_id)
+                .or_else(|| self.project_window_of_session(&key, session_id))
+        });
+        let state = root.and_then(|root| self.project_state_for_root(root));
+        let words = state.map(|state| std::sync::Arc::clone(&state.pm_words));
+        if let Some(words) = &words {
+            let begun = lock(words).begin(
+                name.as_deref(),
+                (client_id.clone(), request_id),
+                session_id.as_deref(),
+                text,
+                gwt_core::timestamp::UtcTimestamp::now(),
+            );
+            match begun {
+                Begun::New => {}
+                Begun::There => {
+                    self.discard_uploads(&attachments);
+                    return vec![home_send_done(&client_id, request_id)];
+                }
+                Begun::Unsure => {
+                    self.discard_uploads(&attachments);
+                    return home_send_refusal(&client_id, request_id, UNSURE);
+                }
+            }
+        }
+        let events = if session_id.is_none() && !start_waits {
+            home_send_refusal(&client_id, request_id, NO_PM)
+        } else {
+            self.pass_to_pm(
+                client_id.clone(),
+                (key, session_id, window),
+                start_waits,
+                text,
+                request_id,
+                attachments,
+                from,
+            )
         };
+        if let (Some(words), Some(why)) = (words, events.iter().find_map(refusal)) {
+            lock(&words).refused(&client_id, request_id, why);
+        }
+        events
+    }
+
+    /// Files that a phone sent for words that do not go to the PM now.
+    fn discard_uploads(&self, attachments: &[gwt::FileAttachment]) {
+        for attachment in attachments {
+            if let gwt::FileAttachment::Uploaded { upload_id, .. } = attachment {
+                if let Ok(Some(file)) = self.attachment_uploads.take(upload_id) {
+                    let _ = std::fs::remove_file(file.path);
+                }
+            }
+        }
+    }
+
+    /// The words of every project's PM, for an outcome that names only who
+    /// sent them.
+    pub(super) fn with_pm_words(&self, mut act: impl FnMut(&mut PmWords)) {
+        for state in self.project_states.values() {
+            act(&mut lock(&state.pm_words));
+        }
+    }
+
+    pub(super) fn pm_words_for_key(&self, key: &str) -> Option<Arc<Mutex<PmWords>>> {
+        let tab = self.tabs.iter().find(|tab| {
+            self.project_key_for_tab(&tab.id)
+                .is_some_and(|project| project.as_str() == key)
+        })?;
+        let state = self.project_state_for_root(&tab.project_root)?;
+        Some(Arc::clone(&state.pm_words))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pass_to_pm(
+        &mut self,
+        client_id: ClientId,
+        (key, session_id, window): (ProjectKey, Option<String>, Option<String>),
+        start_waits: bool,
+        text: &str,
+        request_id: u64,
+        attachments: Vec<gwt::FileAttachment>,
+        from: Option<gwt::overall_pm::delivery::FromPhone>,
+    ) -> Vec<OutboundEvent> {
         // What waits already goes first, so that it all comes in its order.
         if self.keeps_words_for(key.as_str())
-            || self.live_pm_window_id(&session_id).is_some_and(|window| {
+            || start_waits
+            || window.is_some_and(|window| {
                 self.window_status(&window) == Some(WindowProcessStatus::Starting)
                     || self.pm_waits_to_resume(&window)
             })
         {
             let root = self.tabs.iter().find_map(|tab| {
-                (self.project_key_for_tab(&tab.id) == Some(&key)).then_some(&tab.project_root)
+                (self.project_key_for_tab(&tab.id) == Some(&key)).then(|| tab.project_root.clone())
             });
             if let Some(root) = root {
                 return self.hold_channel_message(
                     client_id,
                     key.to_string(),
-                    pm_registry::pm_worktree_path_for_repo_path(root),
+                    pm_registry::pm_worktree_path_for_repo_path(&root),
                     request_id,
                     super::overall_pm::Said {
                         text: text.to_owned(),
@@ -512,6 +678,9 @@ impl AppRuntime {
                 );
             }
         }
+        let Some(session_id) = session_id else {
+            return home_send_refusal(&client_id, request_id, NO_PM);
+        };
         if attachments.is_empty() {
             return self.pane_send_input_for_project_events(
                 client_id,
@@ -532,7 +701,7 @@ impl AppRuntime {
             return home_send_refusal(&client_id, request_id, NO_PM);
         };
         let target = gwt::protocol::AttachmentExpectedTarget {
-            project_key: project_key.to_owned(),
+            project_key: key.to_string(),
             session_id,
             host_id: format!(
                 "{}:{}",
@@ -554,18 +723,25 @@ impl AppRuntime {
         let uploads = self.attachment_uploads.clone();
         let proxy = self.proxy.clone();
         let text = text.to_owned();
+        let words = self.pm_words_for_key(key.as_str());
         match self.blocking_tasks.try_spawn(move || {
-            match stage_home_attachments(&worktree, &uploads, &text, &attachments) {
+            let staged = stage_home_attachments(&worktree, &uploads, &text, &attachments);
+            match staged.and_then(|staged| still_from(from.as_ref(), staged)) {
                 Ok(prompt) => proxy.send(UserEvent::HomeAttachmentsReady {
                     operation: Box::new(operation),
                     request_id,
                     prompt,
                 }),
-                Err(error) => proxy.send(UserEvent::Dispatch(home_send_refusal(
-                    &operation.client_id,
-                    request_id,
-                    &error,
-                ))),
+                Err(error) => {
+                    if let Some(words) = words {
+                        lock(&words).refused(&operation.client_id, request_id, &error);
+                    }
+                    proxy.send(UserEvent::Dispatch(home_send_refusal(
+                        &operation.client_id,
+                        request_id,
+                        &error,
+                    )));
+                }
             };
         }) {
             Ok(()) => Vec::new(),
@@ -585,12 +761,14 @@ impl AppRuntime {
                 .home_pm_target(&target.project_key)
                 .is_some_and(|(_, current)| current.as_deref() == Some(target.session_id.as_str()))
         {
-            return home_send_refusal(
-                &operation.client_id,
-                request_id,
-                "Project Manager changed while preparing attachments.",
-            );
+            self.with_pm_words(|words| {
+                words.refused(&operation.client_id, request_id, PM_CHANGED);
+            });
+            return home_send_refusal(&operation.client_id, request_id, PM_CHANGED);
         }
+        self.with_pm_words(|words| {
+            words.written_as(&operation.client_id, request_id, prompt);
+        });
         self.pane_send_input_to_window_events(
             operation.client_id,
             &operation.id,
@@ -598,6 +776,33 @@ impl AppRuntime {
             Some(request_id),
         )
     }
+}
+
+fn lock(words: &Mutex<PmWords>) -> std::sync::MutexGuard<'_, PmWords> {
+    words.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn refusal(event: &OutboundEvent) -> Option<&str> {
+    match &event.event {
+        BackendEvent::PaneSendResult {
+            ok: false, error, ..
+        } => Some(error.as_deref().unwrap_or_default()),
+        _ => None,
+    }
+}
+
+/// The PM has these words already.
+pub(super) fn home_send_done(client_id: &ClientId, request_id: u64) -> OutboundEvent {
+    OutboundEvent::reply(
+        client_id,
+        BackendEvent::PaneSendResult {
+            ok: true,
+            window_id: None,
+            error: None,
+            request_id: Some(request_id),
+            message_id: None,
+        },
+    )
 }
 
 pub(super) fn home_send_refusal(
@@ -617,21 +822,64 @@ pub(super) fn home_send_refusal(
     )]
 }
 
+/// A phone's access can end while its files are copied, and then the PM gets
+/// nothing of it any more.
+fn still_from(
+    from: Option<&gwt::overall_pm::delivery::FromPhone>,
+    staged: StagedMessage,
+) -> Result<String, String> {
+    match from {
+        Some(phone) if !(phone.still_allowed)() => {
+            staged.discard();
+            Err("This phone may not send any more.".into())
+        }
+        _ => Ok(staged.prompt),
+    }
+}
+
+/// A message whose files are where its agent can read them.
+pub(super) struct StagedMessage {
+    pub(super) prompt: String,
+    files: Vec<PathBuf>,
+}
+
+impl StagedMessage {
+    pub(super) fn words(prompt: String) -> Self {
+        Self {
+            prompt,
+            files: Vec::new(),
+        }
+    }
+
+    /// Nobody gets the message, so its files do not stay either.
+    pub(super) fn discard(&self) {
+        remove_all(&self.files);
+    }
+}
+
+fn remove_all(files: &[PathBuf]) {
+    for file in files {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
 pub(super) fn stage_home_attachments(
     worktree: &Path,
     uploads: &crate::attachment_upload::AttachmentUploadStore,
     text: &str,
     files: &[gwt::FileAttachment],
-) -> Result<String, String> {
-    let paths = store_home_attachments(worktree, uploads, files)?
+) -> Result<StagedMessage, String> {
+    let (stored, paths): (Vec<_>, Vec<_>) = store_home_attachments(worktree, uploads, files)?
         .into_iter()
-        .map(|(_, agent_path)| agent_path)
-        .collect::<Vec<_>>();
-    Ok(format!(
-        "{}\n\n{}\r",
-        text.trim_end_matches('\r'),
-        super::attachments::format_file_attachment_prompt(&paths)
-    ))
+        .unzip();
+    let files = super::attachments::format_file_attachment_prompt(&paths);
+    Ok(StagedMessage {
+        prompt: match text.trim_end_matches('\r') {
+            "" => format!("{files}\r"),
+            text => format!("{text}\n\n{files}\r"),
+        },
+        files: stored.into_iter().flatten().collect(),
+    })
 }
 
 /// Save uploaded files below `worktree`. Returns where each one is, and how
@@ -669,7 +917,7 @@ pub(super) fn store_uploaded_files(
         .collect::<Result<Vec<_>, _>>()?;
     let mut paths = Vec::with_capacity(files.len());
     for (file, token) in files.iter().zip(tokens) {
-        let prepared = prepare_file_attachment(
+        let kept = prepare_file_attachment(
             worktree,
             "",
             runtime_target,
@@ -678,10 +926,18 @@ pub(super) fn store_uploaded_files(
             gwt::protocol::ContentLimits::default(),
             uploads,
         )
-        .map_err(|error| error.to_string())?;
-        save_file_attachment_with_progress(&prepared, |_, _| {})
-            .map_err(|error| error.to_string())?;
-        paths.push((prepared.storage_path, prepared.agent_path));
+        .and_then(|prepared| {
+            save_file_attachment_with_progress(&prepared, |_, _| {})?;
+            Ok(prepared)
+        });
+        match kept {
+            Ok(prepared) => paths.push((prepared.storage_path, prepared.agent_path)),
+            Err(error) => {
+                let before: Vec<_> = paths.into_iter().filter_map(|(path, _)| path).collect();
+                remove_all(&before);
+                return Err(error.to_string());
+            }
+        }
     }
     Ok(paths)
 }
@@ -689,6 +945,27 @@ pub(super) fn store_uploaded_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_whose_access_ended_sends_no_files_to_the_pm() {
+        let from = |allowed: bool| gwt::overall_pm::delivery::FromPhone {
+            device_id: "phone".into(),
+            still_allowed: Box::new(move || allowed),
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let file = temp.path().join("shot.png");
+        std::fs::write(&file, b"shot").unwrap();
+        let staged = || StagedMessage {
+            prompt: "Look".into(),
+            files: vec![file.clone()],
+        };
+        assert!(still_from(Some(&from(true)), staged()).is_ok());
+        assert!(still_from(None, staged()).is_ok(), "the computer");
+        assert!(file.exists());
+        assert!(still_from(Some(&from(false)), staged()).is_err());
+        assert!(!file.exists(), "nor do they stay");
+    }
 
     /// The PM works in `pm/runtime`, so what it is told must open from there.
     #[test]
@@ -756,6 +1033,7 @@ mod tests {
         };
         let prompt =
             stage_home_attachments(temp.path(), &uploads, "Please review\r", &[file]).unwrap();
+        let prompt = prompt.prompt;
         let path = prompt
             .strip_prefix("Please review\n\nFile: ")
             .unwrap()

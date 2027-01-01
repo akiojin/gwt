@@ -115,11 +115,6 @@ impl LaunchWizardState {
                     supports_model_input: !models.is_empty()
                         || state.current_agent_supports_freetext_model(),
                     models,
-                    model_suggestions: if state.current_agent_supports_hermes_options() {
-                        state.hermes_choices.models_for(&state.hermes_provider)
-                    } else {
-                        Vec::new()
-                    },
                     default_model,
                     reasoning_options: state.reasoning_options_view(),
                     default_reasoning: state
@@ -147,10 +142,6 @@ impl LaunchWizardState {
         let fast_mode = self.fast_mode_enabled_for_current_agent();
         // Issue #7771: the tool stage stands where the settings form was.
         let show_setup_form = show_manual_setup && !self.issue_plan_active();
-        let show_hermes_options = show_setup_form && self.current_agent_supports_hermes_options();
-        // The section holds the model alone.
-        let show_opencode_options =
-            show_setup_form && self.current_agent_is_opencode() && !self.work_model_is_chosen();
         // Nobody picks a model or its reasoning where gwt knows the tool's
         // models (Issue #9052), so the form offers neither.
         let work_model_is_chosen = self.work_model_is_chosen();
@@ -240,11 +231,6 @@ impl LaunchWizardState {
                 .then(|| super::codex_models::ultrafast_unavailable_reason(&self.model))
                 .flatten(),
             codex_speed: self.codex_speed,
-            show_hermes_options,
-            hermes_needs_setup: show_hermes_options && self.agent_needs_configuration("hermes"),
-            show_opencode_options,
-            opencode_needs_setup: show_opencode_options
-                && self.agent_needs_configuration("opencode"),
             agent_setup: self.agent_setup_view(show_setup_form),
             safety_hooks_notice: self
                 .launch_target_is_agent()
@@ -258,17 +244,6 @@ impl LaunchWizardState {
             scheduler_pool: None,
             execution_environment: None,
             issue_plan: self.issue_plan_view(),
-            hermes_provider: self.hermes_provider.clone(),
-            hermes_provider_options: self.hermes_choices.providers.clone(),
-            hermes_model_options: self.hermes_choices.models_for(&self.hermes_provider),
-            hermes_profile: self.hermes_profile.clone(),
-            hermes_profile_options: self.hermes_choices.profiles.clone(),
-            hermes_toolsets: self.hermes_toolsets.clone(),
-            hermes_toolset_options: self.hermes_choices.toolsets.clone(),
-            hermes_skills: self.hermes_skills.clone(),
-            hermes_skill_options: self.hermes_choices.skills.clone(),
-            hermes_max_turns: self.hermes_max_turns.clone(),
-            hermes_safe_mode: self.hermes_safe_mode,
             show_branch_controls: self.wizard_mode == LaunchWizardMode::Branch
                 && if self.issue_plan_active() {
                     show_runtime_confirmation
@@ -311,7 +286,10 @@ impl LaunchWizardState {
         if self.wizard_mode == LaunchWizardMode::ExistingBranch && self.branch_name.is_empty() {
             return Vec::new();
         }
-        let has_previous_settings = self.has_previous_start_settings();
+        let settings_refusal = self.last_settings_refusal();
+        let session_refusal = self.last_session_refusal();
+        let has_previous_settings =
+            self.has_previous_start_settings() && settings_refusal.is_none();
         let latest_session = self.latest_quick_start_entry().map(|(_, entry)| entry);
         let latest_live = self.latest_running_session().map(|(_, session)| session);
         let latest_session_can_continue = latest_session
@@ -366,7 +344,8 @@ impl LaunchWizardState {
                 .to_string(),
                 detail: None,
                 enabled: has_previous_settings,
-                disabled_reason: (!has_previous_settings).then(|| "None saved yet".to_string()),
+                disabled_reason: (!has_previous_settings)
+                    .then(|| settings_refusal.unwrap_or_else(|| "None saved yet".to_string())),
             },
             LaunchWizardStartMethodView {
                 kind: LaunchWizardStartMethodKind::ContinueLastSession
@@ -396,7 +375,9 @@ impl LaunchWizardState {
                     .and_then(|entry| entry.resume_session_id.as_deref())
                     .map(|resume_id| format!("Resume ID · {resume_id}")),
                 enabled: latest_session_can_continue,
-                disabled_reason: if latest_session.is_some() && !latest_session_can_continue {
+                disabled_reason: if session_refusal.is_some() {
+                    session_refusal.clone()
+                } else if latest_session.is_some() && !latest_session_can_continue {
                     Some("Not supported by agent".to_string())
                 } else if latest_session.is_none() {
                     Some("No saved session".to_string())
@@ -414,14 +395,14 @@ impl LaunchWizardState {
                 badge: "Picker".to_string(),
                 group: start_method_group(
                     LaunchWizardStartMethodKind::OpenSessionPicker,
-                    true,
+                    session_refusal.is_none(),
                     recommended_method,
                 ),
                 recommended: recommended_method == LaunchWizardStartMethodKind::OpenSessionPicker,
                 summary: "Choose a saved session".to_string(),
                 detail: Some("Opens the agent's session picker".to_string()),
-                enabled: true,
-                disabled_reason: None,
+                enabled: session_refusal.is_none(),
+                disabled_reason: session_refusal,
             });
         }
         methods.push(LaunchWizardStartMethodView {
@@ -1921,7 +1902,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
             windows_shell: None,
-            hermes: Default::default(),
         };
         let mut state = LaunchWizardState::open_start_work_with_previous_profile(
             context(branch("origin/develop"), "work/20260523-1406"),
@@ -2670,7 +2650,6 @@ mod tests {
                     docker_service: None,
                     docker_lifecycle_intent: Default::default(),
                     windows_shell: None,
-                    hermes: Default::default(),
                 },
             ))
         };
@@ -3568,7 +3547,6 @@ mod tests {
             docker_service: None,
             docker_lifecycle_intent: gwt_agent::DockerLifecycleIntent::Connect,
             windows_shell: None,
-            hermes: Default::default(),
         }
     }
 

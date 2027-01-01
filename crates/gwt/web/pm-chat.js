@@ -30,6 +30,8 @@ export function decisionItemFromQueue(item) {
     detailText: item.detail_text ?? null,
     createdAt: item.created_at ?? null,
     deferred: item.deferred_seq != null,
+    // Only on a question about the work that nobody answered for days.
+    askedDaysAgo: item.asked_days_ago ?? null,
     target: item.target || '',
     effects: item.option_effects || [],
     // gwtd asks the user to allow one exact operation.
@@ -37,6 +39,9 @@ export function decisionItemFromQueue(item) {
     // What a PM operation changed or would change, in words (decision-queue
     // FR-033). Cards from before it have only their text.
     changed: item.changed ?? null,
+    // A rule about what AI may do that waits for the user's approval
+    // (pm-agent FR-3431-R9).
+    rule: item.rule ?? null,
     // How it ended before the user took that back, the oldest first.
     earlier: item.earlier || [],
   };
@@ -59,10 +64,16 @@ export function changeLines({ effect, older = 0, changes = [] }) {
 // unknown, and the impact, as prose (design item 226).
 export function decisionMessageLines(item) {
   if (item.detailText) return [item.detailText];
+  // The question says the rule already.
+  if (item.rule) {
+    const [rule, ...rows] = item.changed?.changes[0]?.rows || [];
+    const old = item.rule.rule && rule?.before ? [`In place of: ${rule.before}`] : [];
+    return [item.question, ...old, ...rows.slice(0, -1).map(({ label, after }) => `${label}: ${after}`)];
+  }
   return [
     ...(item.changed ? changeLines(item.changed) : [item.result && item.result !== item.question ? item.result : null]),
     item.question,
-    item.recommendation ? `I recommend: ${item.recommendation}.${item.reason ? ` ${item.reason}` : ''}` : null,
+    item.recommendation ? `I recommend: ${item.recommendation}.${item.reason ? ` ${item.reason}` : ''}` : item.changed ? null : item.reason,
     item.against ? `Speaks against it: ${item.against}` : null,
     item.unknowns ? `Still unknown: ${item.unknowns}` : null,
     item.impact,

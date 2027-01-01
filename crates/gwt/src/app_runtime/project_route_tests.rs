@@ -52,6 +52,7 @@ fn route_test_runtime(
             kind: ProjectKind::NonRepo,
             project_key: None,
             opened_at: None,
+            off_list: false,
         })
         .collect();
     (runtime, recorded_events, queued_tasks)
@@ -94,6 +95,21 @@ fn project_route_for_a_known_recent_project_auto_opens_it_for_the_bound_client()
         .all(|event| !matches!(event.event, BackendEvent::ProjectNotFound { .. })));
 }
 
+/// mobile-remote-access FR-049: a project is opened on the computer only. The
+/// screens of a phone connect again by themselves, also after it was closed.
+#[test]
+fn a_phones_screen_does_not_open_a_closed_project() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let recent = temp.path().join("recent-project");
+    fs::create_dir_all(&recent).expect("recent project");
+    let key = gwt_core::paths::resolve_project_scope(&recent).hash;
+    let (runtime, _, _) = route_test_runtime(temp.path(), &[recent.as_path()]);
+    let ask = FrontendEvent::FrontendReady;
+    let passed = runtime.carry_out_screen(&key, "phone-screen-1".into(), ask, || true);
+    assert!(passed.is_none(), "{passed:?}");
+}
+
 /// project-list-screen FR-014: a closed project says that its folder is not
 /// there any more before anybody opens it.
 #[test]
@@ -130,6 +146,68 @@ fn the_list_says_which_closed_projects_lost_their_folder() {
         .map(|project| project.folder_gone)
         .collect();
     assert_eq!(marks, [false, true]);
+}
+
+/// project-list-screen FR-018: only the list changes. The entry stays with its
+/// address, and opening the project puts it back.
+#[test]
+fn a_closed_project_leaves_the_list_and_comes_back_when_it_is_opened() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (old, other) = (temp.path().join("old"), temp.path().join("other"));
+    for folder in [&old, &other] {
+        fs::create_dir_all(folder).expect("recent project");
+    }
+    let key = gwt_core::paths::resolve_project_scope(&old).hash;
+    let (mut runtime, recorded_events, queued_tasks) =
+        route_test_runtime(temp.path(), &[old.as_path(), other.as_path()]);
+    runtime.ensure_recent_project_keys();
+    drain_queued_blocking_tasks(&queued_tasks);
+    let resolved = take_recent_project_keys_resolution(&recorded_events);
+    runtime.handle_recent_project_keys_resolved(resolved);
+    let set_listed = |runtime: &mut AppRuntime, listed| {
+        runtime.handle_frontend_event_in_scope(
+            "hub".into(),
+            FrontendEvent::SetClosedProjectListed {
+                project_key: key.to_string(),
+                listed,
+            },
+            &crate::app_runtime::ClientScope::Hub,
+        )
+    };
+    let listed = |runtime: &AppRuntime| -> Vec<String> {
+        let hub = runtime.hub_state_view();
+        let titles = hub.recent_projects.iter().map(|project| &project.title);
+        titles.cloned().collect()
+    };
+
+    let answer = set_listed(&mut runtime, false);
+    assert!(
+        matches!(&answer[..], [OutboundEvent { target: DispatchTarget::Hub, event: BackendEvent::HubState { hub }, .. }]
+            if hub.recent_projects.len() == 1),
+        "{answer:?}"
+    );
+    assert_eq!(listed(&runtime), ["other"]);
+    let offered = runtime.known_projects();
+    assert!(offered.iter().all(|project| project.title != "old"));
+    let saved: Vec<_> = runtime
+        .recent_projects
+        .iter()
+        .map(|entry| serde_json::to_value(entry).expect("entry")["off_list"].clone())
+        .collect();
+    assert_eq!(saved, [serde_json::json!(true), serde_json::Value::Null]);
+
+    set_listed(&mut runtime, true);
+    assert_eq!(listed(&runtime), ["old", "other"]);
+
+    set_listed(&mut runtime, false);
+    runtime.open_project_path_events(old);
+    commit_pending_project_navigation(&mut runtime, &queued_tasks, &recorded_events);
+    assert_eq!(listed(&runtime), ["old", "other"]);
+    // An old page asks while the project is open: closing it later must not
+    // find it gone from the list.
+    set_listed(&mut runtime, false);
+    assert_eq!(listed(&runtime), ["old", "other"]);
 }
 
 #[test]

@@ -280,6 +280,38 @@ fn audit(repo: &Path, value: Value) -> io::Result<()> {
     file.sync_all()
 }
 
+/// One operation the Project Manager ran, as the record of it says.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct OperationOutcome {
+    pub event: String,
+    pub at: UtcTimestamp,
+    pub operation: String,
+    #[serde(default)]
+    pub params: Value,
+    pub permission_stage: String,
+    #[serde(default)]
+    pub after: Value,
+}
+
+/// The operations that ended after `since`, the oldest first. Reads the whole
+/// record, so it is for a rare look and not for a screen.
+pub fn outcomes_since(repo: &Path, since: UtcTimestamp) -> io::Result<Vec<OperationOutcome>> {
+    let content = match fs::read_to_string(audit_path(repo)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let ended = |outcome: &OperationOutcome| {
+        matches!(outcome.event.as_str(), "succeeded" | "failed") && outcome.at > since
+    };
+    // Other lines are approvals and starts, which have no end.
+    Ok(content
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(ended)
+        .collect())
+}
+
 /// Only call after a native human decision; no JSON caller supplies that decision.
 pub fn record_approval(
     repo: &Path,
@@ -741,6 +773,98 @@ pub fn authorize_confirmed(
             store.confirmed_settings.insert(item.id.clone(), settings);
         }
         Ok(ConfirmedAuthorization::Waiting(item.id))
+    })
+}
+
+/// One call of an operation that the user's ask-first rule holds back.
+#[derive(Debug, Clone)]
+pub struct HeldStep<'a> {
+    pub operation: &'a str,
+    pub params: &'a Value,
+    pub caller: &'a str,
+    pub waiter: crate::decision_queue::Waiter,
+    pub issue: Option<u64>,
+    pub rule: &'a crate::user_rule::Rule,
+    /// Whether this call takes the step. One that only hands it on leaves the
+    /// approval for the call that does.
+    pub takes_it: bool,
+}
+
+/// Where a [`HeldStep`] stands with the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldAnswer {
+    /// The user allowed this exact step once.
+    Allowed,
+    Waiting(String),
+    Declined(String),
+}
+
+/// Spend the user's approval of one held step, or ask for it. It adds an
+/// approval to an operation and replaces none: whatever else the operation
+/// needs is checked after it.
+pub fn ask_for_held_step(repo: &Path, step: &HeldStep<'_>) -> io::Result<HeldAnswer> {
+    use crate::decision_queue::{self as queue, OperationConfirmation};
+    let scope = OperationScope {
+        operation: step.operation.into(),
+        params_sha256: digest(&serde_json::to_vec(&canonical_value(step.params))?),
+    };
+    locked(repo, |store| {
+        match queue::operation_confirmation(repo, &scope).map_err(io::Error::other)? {
+            OperationConfirmation::Approved(id) if !store.consumed_confirmations.contains(&id) => {
+                if step.takes_it {
+                    store.consumed_confirmations.push(id.clone());
+                    audit(
+                        repo,
+                        serde_json::json!({"event":"rule_step_allowed", "at":UtcTimestamp::now(),
+                            "decision_id":id, "scope":scope, "caller_session":step.caller,
+                            "rule":step.rule.text}),
+                    )?;
+                }
+                return Ok(HeldAnswer::Allowed);
+            }
+            OperationConfirmation::Declined(id) => return Ok(HeldAnswer::Declined(id)),
+            // Whoever else wants the same step waits on the same card.
+            OperationConfirmation::Waiting(_)
+            | OperationConfirmation::Approved(_)
+            | OperationConfirmation::None => {}
+        }
+        let materials = serde_json::to_string_pretty(step.params)?;
+        if !crate::pm_change::shows_in_full(&materials) {
+            return Err(permission_denied(
+                "the step has a value that looks like a secret, so its card could not show all of it; ask in your own words with `decision.register`",
+            ));
+        }
+        let act = crate::user_rule::act_words(step.operation)
+            .ok_or_else(|| permission_denied("no rule can hold this operation"))?;
+        let mut changed = crate::pm_change::ChangeCard::new(step.operation, 0);
+        changed.effect = Some(format!("Your rule holds this back: {}", step.rule.title()));
+        changed.add(crate::pm_change::asked(
+            step.operation,
+            step.params,
+            &Value::Null,
+            None,
+            Vec::new(),
+        ));
+        let item = queue::register_rule_question(
+            repo,
+            queue::RuleQuestion {
+                scope: &scope,
+                waiter: step.waiter.clone(),
+                issue: step.issue,
+                act,
+                rule: &step.rule.text,
+                materials: &materials,
+                changed,
+            },
+        )
+        .map_err(io::Error::other)?;
+        audit(
+            repo,
+            serde_json::json!({"event":"rule_step_asked", "at":UtcTimestamp::now(),
+                "decision_id":item.id, "scope":scope, "caller_session":step.caller,
+                "rule":step.rule.text}),
+        )?;
+        Ok(HeldAnswer::Waiting(item.id))
     })
 }
 
@@ -1445,6 +1569,38 @@ mod tests {
         assert!(authorize(&repo, &changed, &authorization, Some("pm"), Value::Null).is_err());
         changed.params = serde_json::json!({"number":18,"reviewed_head_sha":"a".repeat(40)});
         assert!(authorize(&repo, &changed, &authorization, Some("pm"), Value::Null).is_err());
+    }
+
+    #[test]
+    fn only_what_ended_after_the_time_asked_for_is_an_outcome() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        let at = |text: &str| UtcTimestamp::parse_rfc3339(text).unwrap();
+        assert!(outcomes_since(&repo, at("2026-12-01T00:00:00Z"))
+            .unwrap()
+            .is_empty());
+        fs::create_dir_all(audit_path(&repo).parent().unwrap()).unwrap();
+        for (event, time) in [
+            ("succeeded", "2026-12-01T00:00:00Z"),
+            ("started", "2026-12-02T00:00:00Z"),
+            ("failed", "2026-12-02T00:00:01Z"),
+        ] {
+            let line = serde_json::json!({
+                "event":event, "at":time, "operation":"issue.close",
+                "params":{"number":7}, "permission_stage":AUTONOMOUS, "after":null,
+            });
+            audit(&repo, line).unwrap();
+        }
+        audit(
+            &repo,
+            serde_json::json!({"event":"revoked","approval_id":"a"}),
+        )
+        .unwrap();
+        let since = outcomes_since(&repo, at("2026-12-01T00:00:00Z")).unwrap();
+        assert_eq!(since.len(), 1);
+        assert_eq!(since[0].event, "failed");
+        assert_eq!(since[0].params["number"], 7);
     }
 
     #[test]

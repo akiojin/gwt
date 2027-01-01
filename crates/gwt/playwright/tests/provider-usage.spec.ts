@@ -175,16 +175,16 @@ test.describe("Accounts", () => {
     const providers = surface(page).locator("details.exec-env__providers");
     await providers.getByText("Usage of every tool").click();
     const listed = providers.locator("[data-provider]");
-    await expect(listed).toHaveCount(11);
+    await expect(listed).toHaveCount(6);
     await expect(listed.locator(".exec-env__provider-name")).toHaveText([
-      "Claude Code", "Codex", "Grok Build", "Antigravity CLI", "OpenCode", "OpenClaw", "Hermes Agent", "GitHub Copilot",
-      "Muse Code", "Qwen Code", "ZCode",
+      "Claude Code", "Codex", "Grok Build", "Antigravity CLI", "GitHub Copilot",
+      "Muse Code",
     ]);
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("CX");
     await expect(surface(page).locator('.exec-env__provider[data-provider="codex"]')).toContainText("29% used");
-    const opencode = surface(page).locator('.exec-env__provider[data-provider="opencode"]');
-    await expect(opencode).toContainText("n/a");
-    await expect(opencode).toHaveAttribute("title", /no way to read OpenCode usage; its limits are unknown/);
+    const muse = surface(page).locator('.exec-env__provider[data-provider="muse_code"]');
+    await expect(muse).toContainText("n/a");
+    await expect(muse).toHaveAttribute("title", /no way to read Muse Code usage; its limits are unknown/);
     for (const item of await listed.all()) {
       const box = await item.boundingBox();
       const area = await surface(page).boundingBox();
@@ -287,7 +287,7 @@ test.describe("Execution environment definitions", () => {
     else await page.goto(APP_URL);
   }
 
-  test("an environment is registered through a tool, shown read-only, and deleted with its projects named (AC-1, AC-3, AC-4)", async ({ page }, info) => {
+  test("an account shows the projects that use it, and one that cannot be added says why (AC-1, AC-4)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
@@ -310,52 +310,6 @@ test.describe("Execution environment definitions", () => {
     await page.screenshot({ path: info.outputPath("account-add.png"), fullPage: true });
     await surface(page).getByRole("button", { name: "← Accounts" }).click();
 
-    // Another tool takes the plan from the account's own details.
-    const shared = surface(page).getByRole("region", { name: "Other tools on this plan" });
-    await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
-    await expect(shared).toContainText("Anthropic allows a Claude plan only in its own apps.");
-    await expect(shared.getByRole("button")).toHaveCount(0);
-    await surface(page).getByRole("button", { name: "← Accounts" }).click();
-    await surface(page).getByRole("button", { name: "Details for Codex 1" }).click();
-    await shared.getByRole("button", { name: "Use this plan in Hermes Agent" }).click();
-    await expect(shared.getByRole("button", { name: "Details for Hermes Agent" })).toBeVisible();
-    await page.screenshot({ path: info.outputPath("account-shared.png"), fullPage: true });
-    await surface(page).getByRole("button", { name: "← Accounts" }).click();
-    await expect(cards).toHaveCount(2);
-    await expect(surface(page).locator('[data-account="codex"] .gwt-account__tools-used')).toHaveText("CodexHermes Agent");
-    expect(await sent(page, "add_execution_environment")).toEqual([
-      { kind: "add_execution_environment", account_id: "codex", via_tool: "hermes", name: "ChatGPT (Hermes Agent)" },
-    ]);
-    const openShared = async () => {
-      await surface(page).getByRole("button", { name: "Details for Codex 1" }).click();
-      await shared.getByRole("button", { name: "Details for Hermes Agent" }).click();
-      await expect(surface(page).getByRole("heading", { level: 1, name: "ChatGPT (Hermes Agent)" })).toBeFocused();
-    };
-
-    // Its runtime options are the tool's own: shown, never editable.
-    await openShared();
-    await expect(surface(page).getByRole("region", { name: "Runtime options" })).toHaveCount(0);
-    const settings = surface(page).getByRole("region", { name: "Current settings" });
-    await expect(settings).toContainText("zai");
-    await expect(settings).toContainText("glm-4.6");
-    await expect(settings).toContainText("reads these from its own settings file");
-    // Issue #4777: where it runs is gwt's own option, whatever the tool.
-    await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page).getByLabel("Windows shell")).toBeVisible();
-    await page.screenshot({ path: info.outputPath("environment-read-only.png"), fullPage: true });
-
-    // Once a project lists it, the confirmation names that project.
-    await surface(page).getByRole("button", { name: "← Accounts" }).click();
-    await page.evaluate(() => (window as any).__setProjectEnvironments(["codex", "codex:hermes"]));
-    await openShared();
-    await surface(page).getByRole("button", { name: "Delete", exact: true }).click();
-    const confirm = page.getByRole("dialog", { name: "Delete ChatGPT (Hermes Agent)?" });
-    await expect(confirm).toContainText("The sign-in inside Hermes Agent stays.");
-    await expect(confirm).toContainText("Taken off the list of Usage Fixture.");
-    await page.screenshot({ path: info.outputPath("environment-delete.png"), fullPage: true });
-    await confirm.getByRole("button", { name: "Delete", exact: true }).click();
-    await expect(cards).toHaveCount(2);
-    await expect(surface(page).locator('[data-account="codex"] .gwt-account__tools-used')).toHaveText("Codex");
     const overflow = await page.evaluate(() =>
       document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     expect(overflow, "no horizontal page overflow").toBe(false);
@@ -576,13 +530,8 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
       ["codex", "Codex", "CX", "cli_output", "codex"],
       ["grok_build", "Grok Build", "GB", "none", "grok"],
       ["antigravity", "Antigravity CLI", "AG", "none", "agy"],
-      ["opencode", "OpenCode", "OC", "none", "opencode"],
-      ["openclaw", "OpenClaw", "OW", "none", "openclaw"],
-      ["hermes", "Hermes Agent", "HA", "none", "hermes"],
       ["copilot", "GitHub Copilot", "GH", "none", "gh"],
       ["muse_code", "Muse Code", "MC", "none", "muse"],
-      ["qwen_code", "Qwen Code", "QC", "none", "qwen"],
-      ["zcode", "ZCode", "ZC", "none", "zcode"],
     ].map(([provider, display_name, short_label, acquisition, default_account_id]) =>
       ({ provider, display_name, short_label, acquisition, default_account_id }));
     const usageSnapshot = {
@@ -657,7 +606,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
     // Issue #7741: the execution environment definitions and this project's
     // priority list, kept the way the backend keeps them.
     const TOOL_NAMES: Record<string, string> = {
-      claude: "Claude Code", codex: "Codex", hermes: "Hermes Agent", openclaw: "OpenClaw", opencode: "OpenCode", grok: "Grok Build", agy: "Antigravity CLI",
+      claude: "Claude Code", codex: "Codex", grok: "Grok Build", agy: "Antigravity CLI",
     };
     const SERVICE_NAMES: Record<string, string> = { claude: "Claude", codex: "ChatGPT", grok: "xAI", agy: "Google" };
     const environmentState = {
@@ -685,19 +634,14 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
     };
     const environmentsView = () => {
       const environments = environmentState.environments.map(environment => {
-        const own = environment.account_id === environment.via_tool;
         const priority = environmentState.list.indexOf(environment.id);
         return {
           ...environment,
-          kind: own ? "set" : "via",
+          kind: "set",
           account_name: environmentState.accounts.find(account => account.id === environment.account_id)!.name,
           via_tool_name: TOOL_NAMES[environment.via_tool],
           tool_installed: true,
-          delete_blocked_reason: own ? "This is the tool's own sign-in. Sign out in the tool itself to remove it." : undefined,
-          runtime_read_only_reason: own ? undefined
-            : `${TOOL_NAMES[environment.via_tool]} reads these from its own settings file. Change them there.`,
-          tool_settings: own ? undefined : { path: "/home/fixture/.hermes/config.yaml",
-            values: [{ label: "Provider", value: "zai" }, { label: "Model", value: "glm-4.6" }] },
+          delete_blocked_reason: "This is the tool's own sign-in. Sign out in the tool itself to remove it.",
           projects: priority < 0 ? [] : [{ project_root: "/fixture", title: "Usage Fixture", priority: priority + 1 }],
         };
       });
@@ -715,14 +659,6 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           pool_providers: ["claude", "codex", "agy"].map(tool => ({ tool, tool_name: TOOL_NAMES[tool], service_name: SERVICE_NAMES[tool],
             blocked_reason: tool === "agy" ? "This tool is not installed. Install it first." : undefined })),
           environments,
-          via_options: environmentState.accounts.flatMap(account => ["hermes", "openclaw", "opencode"].map(tool => {
-            const taken = environmentState.environments.find(environment => environment.via_tool === tool);
-            return {
-              account_id: account.id, via_tool: tool, via_tool_name: TOOL_NAMES[tool],
-              blocked_reason: account.tool === "claude" ? "Anthropic allows a Claude plan only in its own apps." : taken ? `${TOOL_NAMES[tool]} is already registered as "${taken.name}". It uses the provider set in its own settings.`
-                : tool === "opencode" ? "OpenCode is not installed. Install it in Tool management." : undefined,
-            };
-          })),
           pm: {
             saved: environmentState.pmSaved,
             entries: environmentState.pmList.map(id => {
@@ -749,12 +685,6 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
     const answerEnvironmentRequest = (message: any): unknown => {
       switch (message?.kind) {
         case "get_execution_environments":
-          break;
-        case "add_execution_environment":
-          environmentState.environments.push({
-            id: `${message.account_id}:${message.via_tool}`, name: message.name,
-            account_id: message.account_id, via_tool: message.via_tool, runtime: {},
-          });
           break;
         case "update_execution_environment": {
           const environment = environmentState.environments.find(item => item.id === message.environment_id);
@@ -865,11 +795,6 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
         sessions,
         consumption,
       });
-    };
-    (window as any).__setProjectEnvironments = (ids: string[]) => {
-      environmentState.list = ids;
-      environmentState.saved = true;
-      socketRef?.emit(environmentsView());
     };
     (window as any).__chooseProjectAccounts = (ids: string[] | null) => {
       environmentState.chosen = ids;

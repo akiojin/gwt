@@ -55,9 +55,9 @@ dependencies = [
 
 [[package]]
 name = "ammonia"
-version = "4.2.7"
+version = "4.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46e8e86c5554732f3adf61fa85d9e5acd628c3399fce7211147b32a724532156"
+checksum = "31d30c5f6bff153d139047bcfc412b8e37a2d1430153f5bcf4d09994889bc143"
 dependencies = [
  "cssparser",
  "html5ever",
@@ -405,9 +405,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -1637,7 +1637,7 @@ dependencies = [
 
 [[package]]
 name = "gwt"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "ammonia",
  "auto-launch",
@@ -1649,6 +1649,7 @@ dependencies = [
  "dirs 7.0.0",
  "dispatch2",
  "dunce",
+ "flate2",
  "fs2",
  "futures-util",
  "gwt",
@@ -1666,6 +1667,7 @@ dependencies = [
  "gwt-spec-links",
  "gwt-terminal",
  "hex",
+ "hpke",
  "image",
  "jiff",
  "libc",
@@ -1718,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-agent"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "dunce",
  "fs2",
@@ -1746,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-ai"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -1756,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-clipboard"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "gwt-core",
  "thiserror 2.0.24",
@@ -1764,14 +1766,14 @@ dependencies = [
 
 [[package]]
 name = "gwt-compare"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "gwt-config"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "dirs 7.0.0",
  "fs2",
@@ -1788,7 +1790,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-core"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "base64 0.23.1",
  "dirs 7.0.0",
@@ -1834,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-decisions"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1842,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-docker"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "gwt-core",
  "libc",
@@ -1856,7 +1858,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-git"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "dunce",
  "gwt-core",
@@ -1873,7 +1875,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-github"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "fs2",
  "gwt-core",
@@ -1891,11 +1893,11 @@ dependencies = [
 
 [[package]]
 name = "gwt-lanes"
-version = "9.187.0"
+version = "9.188.0"
 
 [[package]]
 name = "gwt-records"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "crc32fast",
  "tempfile",
@@ -1903,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-skills"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "base64 0.23.1",
  "dunce",
@@ -1925,14 +1927,16 @@ dependencies = [
 
 [[package]]
 name = "gwt-spec-links"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
 [[package]]
 name = "gwt-terminal"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "anyhow",
  "gwt-core",
@@ -1952,7 +1956,7 @@ dependencies = [
 
 [[package]]
 name = "gwt-voice"
-version = "9.187.0"
+version = "9.188.0"
 dependencies = [
  "thiserror 2.0.24",
 ]
@@ -2000,6 +2004,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
+]
+
+[[package]]
+name = "hpke"
+version = "0.15.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b4701beb608543585b5bfe6bb8e8b3cad9ed9164146917f438d40bd02878b38"
+dependencies = [
+ "aead",
+ "aes-gcm",
+ "curve25519-dalek",
+ "getrandom 0.4.2",
+ "hkdf",
+ "hybrid-array",
+ "rand_core 0.10.1",
+ "sha2 0.11.1",
+ "subtle",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]

@@ -524,7 +524,18 @@ pub enum FrontendEvent {
     ReapOrphanDaemon {
         observation_token: String,
     },
+    /// project-list-screen FR-018: take a closed project off the list, or put
+    /// it back. Nothing of the project is deleted.
+    SetClosedProjectListed {
+        project_key: String,
+        listed: bool,
+    },
     FrontendReady,
+    /// frontend-protocol FR-089: the screens of these terminals, and nothing
+    /// else of the project. Replies with [`BackendEvent::TerminalSnapshot`].
+    LoadTerminalSnapshots {
+        ids: Vec<String>,
+    },
     ProjectClientAttention {
         visible: bool,
         focused: bool,
@@ -673,6 +684,9 @@ pub enum FrontendEvent {
         /// The person left "Moves on by itself" off: it opens stopped.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
+        /// Whether the person trusts the files of this new project, when asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trusts_files: Option<bool>,
     },
     ReopenRecentProject {
         path: String,
@@ -687,6 +701,9 @@ pub enum FrontendEvent {
         /// The person left "Moves on by itself" off: it opens stopped.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
+        /// Whether the person trusts the files of this new project, when asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trusts_files: Option<bool>,
     },
     PreviewCloseProject {
         project_key: String,
@@ -840,7 +857,8 @@ pub enum FrontendEvent {
         project_keys: Vec<String>,
         request_id: u64,
     },
-    /// The owner takes back a message of the overall PM's chat.
+    /// The owner takes back a message of the overall PM's chat, or is done with
+    /// one that did not get to a project's PM, by the name the page gave it.
     HomeMessageCancel {
         message_id: String,
         request_id: u64,
@@ -858,6 +876,12 @@ pub enum FrontendEvent {
     /// How every PM of this computer is, for Settings > PM.
     LoadPmOverview {
         request_id: u64,
+    },
+    /// How each PM did and what another tool found, for Settings > PM.
+    PmReview {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::pm_review::ReviewRequest,
     },
     /// Start the overall PM again, from Home or from Settings > PM.
     StartOverallPm {
@@ -882,6 +906,10 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(default)]
         attachments: Vec<FileAttachment>,
+        /// What the page calls the message. It is the same when it is sent
+        /// again, so that the PM gets it once.
+        #[serde(default)]
+        name: Option<String>,
     },
     /// Issue #7742: answer one waiting decision of an open project from Home.
     /// The queue belongs to the project, so no PM has to be running.
@@ -934,12 +962,14 @@ pub enum FrontendEvent {
         #[serde(flatten)]
         request: crate::repository_screen::RepositoryRequest,
     },
-    /// SPEC specs-screen: read this project's spec files, or one of them in
-    /// full when `spec` names it.
+    /// SPEC specs-screen: read this project's spec files, one of them in full
+    /// when `spec` names it, or only what the Issue `issue` takes care of.
     LoadSpecs {
         request_id: u64,
         #[serde(default)]
         spec: Option<String>,
+        #[serde(default)]
+        issue: Option<u64>,
     },
     /// docker-devcontainer-ui FR-030: read the containers of this project.
     LoadContainers {
@@ -1040,6 +1070,9 @@ pub enum FrontendEvent {
         request_id: u64,
         decision_id: String,
         answer: String,
+        /// The person was asked once more, see [`BackendEvent::DecisionResult`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sure: bool,
     },
     /// "Decide later": keep the decision waiting at the tail of the queue.
     DeferDecision {
@@ -1060,6 +1093,16 @@ pub enum FrontendEvent {
         session_id: String,
         text: String,
         /// Origin-connection correlation only; never pane access authority.
+        #[serde(default)]
+        request_id: Option<u64>,
+    },
+    /// What the person chose for the question that this agent asks in its
+    /// terminal. Answered like [`FrontendEvent::PaneSendInput`].
+    AnswerAgentQuestion {
+        session_id: String,
+        /// The question that the page shows, `SessionAsking::id`.
+        asking: String,
+        answers: Vec<crate::project_runtime::agent_question::QuestionAnswer>,
         #[serde(default)]
         request_id: Option<u64>,
     },
@@ -1764,6 +1807,9 @@ pub enum FrontendEvent {
     },
     ResumeNextPoolAccount {
         id: String,
+        /// The account the person chose, of those the view names.
+        #[serde(default)]
+        account_id: Option<String>,
     },
     PoolAccountLoginInput {
         login_id: String,
@@ -1971,7 +2017,7 @@ pub enum FrontendEvent {
     OpenServerUrl {
         url: String,
     },
-    /// Settings > Custom Agents: list every stored custom agent. Response is
+    /// Tools and accounts > Custom Agents: list every stored custom agent. Response is
     /// [`BackendEvent::CustomAgentList`].
     ListCustomAgents,
     /// SPEC #1921 L3: list supported built-ins and their cached detection state.
@@ -1980,31 +2026,50 @@ pub enum FrontendEvent {
         agent_id: String,
         action: crate::agent_maintenance::MaintenanceAction,
     },
-    SetAgentAutoUpdate {
-        enabled: bool,
+    /// The versions of a tool to choose from. Response is
+    /// [`BackendEvent::AgentVersions`].
+    ListAgentVersions {
+        agent_id: String,
     },
-    /// Settings > Custom Agents > Add from preset: enumerate built-in preset
+    /// Keep one version of a tool for the agents gwt starts; no `version`
+    /// stops keeping it.
+    KeepAgentVersion {
+        agent_id: String,
+        version: Option<String>,
+    },
+    /// Leave only the copy of a tool that its maker's own way installs.
+    UseOfficialAgent {
+        agent_id: String,
+    },
+    /// Whether gwt updates the tools by itself. With `agent_id` it is the
+    /// choice for that tool alone, and no `enabled` takes it away again.
+    SetAgentAutoUpdate {
+        #[serde(default)]
+        agent_id: Option<String>,
+        enabled: Option<bool>,
+    },
+    /// Tools and accounts > Custom Agents > Add from preset: enumerate built-in preset
     /// definitions for the picker. Response is
     /// [`BackendEvent::CustomAgentPresetList`].
     ListCustomAgentPresets,
-    /// Settings > Custom Agents > Add > Claude Code (OpenAI-compat backend):
+    /// Tools and accounts > Custom Agents > Add > Claude Code (OpenAI-compat backend):
     /// persist a new custom agent seeded from the preset payload. Response
     /// is [`BackendEvent::CustomAgentSaved`] on success or
     /// [`BackendEvent::CustomAgentError`] on failure.
     AddCustomAgentFromPreset {
         input: ClaudeCodeOpenaiCompatInput,
     },
-    /// Settings > Custom Agents > Edit: replace an existing custom agent in
+    /// Tools and accounts > Custom Agents > Edit: replace an existing custom agent in
     /// place. The agent id must match an existing entry.
     UpdateCustomAgent {
         agent: Box<CustomCodingAgent>,
     },
-    /// Settings > Custom Agents > Delete: remove the custom agent with the
+    /// Tools and accounts > Custom Agents > Delete: remove the custom agent with the
     /// given id.
     DeleteCustomAgent {
         agent_id: String,
     },
-    /// Settings > Custom Agents > Test connection: probe
+    /// Tools and accounts > Custom Agents > Test connection: probe
     /// `GET {base_url}/v1/models` with the provided api key. Response is
     /// [`BackendEvent::BackendConnectionResult`] on success or
     /// [`BackendEvent::CustomAgentError`] on failure.
@@ -2012,13 +2077,13 @@ pub enum FrontendEvent {
         base_url: String,
         api_key: String,
     },
-    /// Settings > Agent Backends (SPEC-1921 2026-05-18 amendment / FR-099):
+    /// Tools and accounts > Agent Backends (SPEC-1921 2026-05-18 amendment / FR-099):
     /// list every saved Backend Override profile for the given built-in
     /// agent. Response is [`BackendEvent::AgentBackendList`].
     ListAgentBackends {
         agent: gwt_agent::BuiltinAgentId,
     },
-    /// Settings > Agent Backends > Add: persist a new Backend Override
+    /// Tools and accounts > Agent Backends > Add: persist a new Backend Override
     /// profile under `[builtinAgents.<agent>.backends.<id>]`. Response is
     /// [`BackendEvent::AgentBackendSaved`] on success or
     /// [`BackendEvent::AgentBackendError`] on failure.
@@ -2026,20 +2091,20 @@ pub enum FrontendEvent {
         agent: gwt_agent::BuiltinAgentId,
         profile: Box<gwt_agent::AgentBackendProfile>,
     },
-    /// Settings > Agent Backends > Edit: replace an existing profile in
+    /// Tools and accounts > Agent Backends > Edit: replace an existing profile in
     /// place. The patch id must match an existing entry.
     UpdateAgentBackend {
         agent: gwt_agent::BuiltinAgentId,
         id: String,
         profile: Box<gwt_agent::AgentBackendProfile>,
     },
-    /// Settings > Agent Backends > Delete: remove the profile with the
+    /// Tools and accounts > Agent Backends > Delete: remove the profile with the
     /// given id.
     DeleteAgentBackend {
         agent: gwt_agent::BuiltinAgentId,
         id: String,
     },
-    /// Settings > Agent Backends > Test connection: same `/v1/models` probe
+    /// Tools and accounts > Agent Backends > Test connection: same `/v1/models` probe
     /// as [`FrontendEvent::TestBackendConnection`], scoped to the chosen
     /// built-in agent for future per-agent probe variation.
     TestAgentBackendConnection {
@@ -2645,6 +2710,9 @@ pub struct SideTaskView {
     pub issue_number: Option<u64>,
     pub title: String,
     pub state: SideTaskState,
+    /// It is at work, or something happened to it in the last three days. The
+    /// pages show the others only where a person looks for them.
+    pub recent: bool,
     /// When its newest agent started, in milliseconds.
     pub started_at_ms: Option<u64>,
     /// The agent window that opens it, while there is one.
@@ -2780,6 +2848,18 @@ pub struct HomeProjectConversationView {
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
+    /// The PM is in the middle of a turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pm_working: bool,
+    /// Which run of gwt knows what was said, see [`crate::pm_words::run`].
+    pub run: String,
+    /// What the person said to the PM and its conversation does not hold yet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<crate::pm_words::SentWords>,
+    /// What the pages that sent them call messages of the conversation and
+    /// words in `held`, by their id.
+    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub names: std::collections::HashMap<String, String>,
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
@@ -2832,6 +2912,10 @@ impl HomeProjectConversationView {
             pm_present: None,
             new_conversations: Vec::new(),
             held: Vec::new(),
+            pm_working: false,
+            run: crate::pm_words::run().to_owned(),
+            sent: Vec::new(),
+            names: Default::default(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
             checks: Vec::new(),
@@ -3542,7 +3626,28 @@ pub struct SupportedAgentView {
     pub available_version: Option<String>,
     pub update_check_error: Option<String>,
     pub update_available: bool,
+    /// Why the automatic update to `available_version` failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_failure: Option<String>,
     pub up_to_date: bool,
+    /// What was chosen for this tool alone; without it the tool follows the
+    /// choice for all tools (tools-and-accounts FR-039).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<bool>,
+    /// Why gwt never updates it by itself, so there is nothing to choose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update_refusal: Option<String>,
+    /// The version the agents gwt starts use, whatever is installed
+    /// (tools-and-accounts FR-040).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_version: Option<String>,
+    /// Why gwt cannot keep an earlier version of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_refusal: Option<String>,
+    /// Its copies, when there is more than one or the one there did not come
+    /// from its maker's own way (tools-and-accounts FR-041).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<crate::official_install::CopyView>,
     pub install_supported: bool,
     /// What installing it from gwt does, while it is not installed
     /// (tools-and-accounts FR-012).
@@ -3551,9 +3656,6 @@ pub struct SupportedAgentView {
     /// Node.js has to be installed first.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub needs_node: bool,
-    /// The vendor's page, for a tool gwt cannot install.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub install_page: Option<String>,
 }
 
 /// Issue #3906 AC-7 / AC-12: phases of the automatic apply announced through
@@ -3790,6 +3892,10 @@ pub struct PoolAccountProviderView {
     pub api_key: Option<crate::setup_checks::ApiKeyWay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// The tool keeps one account and it is signed in, so a new sign-in takes
+    /// its place (tools-and-accounts FR-048).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_account_here: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -3811,9 +3917,9 @@ pub struct PoolAccountSessionView {
     pub is_pm: bool,
     pub execution_account: PoolExecutionAccountView,
     pub account_switches: Vec<gwt_agent::session::AccountSwitch>,
-    /// The account it goes on with when a person asks for another one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_account_id: Option<String>,
+    /// The accounts a person can have it go on with, in the order of use.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_account_ids: Vec<String>,
     /// The task it works on, and the project that has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue_number: Option<u64>,
@@ -3909,6 +4015,9 @@ pub struct ModelServerView {
     /// Why no work can start with it, when none can.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_ready: Option<String>,
+    /// The models gwt starts work with by itself, for a key of another company.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub starts_with: Vec<String>,
 }
 
 /// What the person is told about a server before adding it.
@@ -3919,6 +4028,10 @@ pub struct ModelServerLookView {
     pub tools: Vec<ModelServerToolView>,
     /// Another computer, without encryption: a key would be readable on the way.
     pub sends_in_clear: bool,
+    /// The models gwt would start work with by itself, for a key of another
+    /// company.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub starts_with: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -4008,17 +4121,6 @@ pub struct ExecutionEnvironmentView {
     pub delete_impact: Option<PoolAccountDeletionImpact>,
 }
 
-/// One account and tool pair the Add screen offers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ExecutionEnvironmentViaOptionView {
-    pub account_id: String,
-    pub via_tool: String,
-    pub via_tool_name: String,
-    /// Why this pair cannot be registered, when it cannot.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocked_reason: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectExecutionEnvironmentView {
     pub environment_id: String,
@@ -4092,18 +4194,26 @@ pub struct ExecutionEnvironmentsView {
     /// Every account's id in the order of use, the saved model servers among
     /// them.
     pub account_order: Vec<String>,
+    /// The tools whose accounts the Project Manager uses, which the order is
+    /// for.
+    pub pm_tools: Vec<String>,
     /// The ones among them that are turned off on this computer.
     pub accounts_off: std::collections::BTreeSet<String>,
-    /// The sign-ins whose every use is billed (tools-and-accounts FR-008).
-    /// One that waits for the user's yes to that is also among `accounts_off`.
-    pub accounts_paid_by_use: std::collections::BTreeSet<String>,
+    /// The sign-ins gwt found on a key instead of a plan (tools-and-accounts
+    /// FR-008), with the end of the key or nothing. One the user did not turn
+    /// on yet is also among `accounts_off`.
+    pub accounts_found_on_a_key: std::collections::BTreeMap<String, String>,
+    /// The ones that new work uses and running work does not move to.
+    pub accounts_only_new_work_takes: std::collections::BTreeSet<String>,
+    /// The sign-ins that gwt only found (tools-and-accounts FR-051), which
+    /// wait for that yes too.
+    pub accounts_found: std::collections::BTreeSet<String>,
     pub model_servers: Vec<ModelServerView>,
     pub pool_providers: Vec<PoolAccountProviderView>,
     /// The companies whose keys can be added beside the makers of the tools.
     pub other_companies: Vec<OtherCompanyView>,
     pub active_sessions: Vec<PoolAccountSessionView>,
     pub environments: Vec<ExecutionEnvironmentView>,
-    pub via_options: Vec<ExecutionEnvironmentViaOptionView>,
     pub pm: PmExecutionEnvironmentsView,
     pub agent_priorities:
         std::collections::BTreeMap<String, crate::execution_environments::AgentEnvironmentPriority>,
@@ -4388,6 +4498,18 @@ pub enum BackendEvent {
         overall: Option<PmRow>,
         projects: Vec<PmRow>,
     },
+    /// Reply to [`FrontendEvent::PmReview`]. A check that was started answers
+    /// twice: when it starts and when it ends.
+    PmReview {
+        request_id: u64,
+        enabled: bool,
+        projects: Vec<crate::pm_review::ReviewRow>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shown: Option<Box<crate::pm_review::ShownReview>>,
+        /// Why what was asked for did not happen.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Reply to [`FrontendEvent::StartOverallPm`].
     OverallPmStart {
         request_id: u64,
@@ -4432,6 +4554,10 @@ pub enum BackendEvent {
         action: String,
         ok: bool,
         error: Option<String>,
+        /// What to ask the person once more, on a phone alone. Nothing was
+        /// recorded; the same answer with `sure` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sure: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decisions: Option<gwt_core::decision_queue::QueueSnapshot>,
     },
@@ -4671,7 +4797,8 @@ pub enum BackendEvent {
         reply: Box<crate::containers::ContainersReply>,
     },
     /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
-    /// The list, one spec in full, or why it could not be read.
+    /// The list, one spec in full, the rules of one Issue, or why it could not
+    /// be read.
     Specs {
         request_id: u64,
         view: Box<crate::project_specs::SpecsView>,
@@ -4679,6 +4806,10 @@ pub enum BackendEvent {
     SpecDetail {
         request_id: u64,
         view: Box<crate::project_specs::SpecDetailView>,
+    },
+    TaskSpecs {
+        request_id: u64,
+        specs: Vec<crate::project_specs::ClaimedSpec>,
     },
     SpecsError {
         request_id: u64,
@@ -4721,6 +4852,9 @@ pub enum BackendEvent {
         /// record of from before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         runs: Option<bool>,
+        /// Whether to ask if the person trusts the files of this project.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        asks_trust: bool,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -4759,6 +4893,10 @@ pub enum BackendEvent {
     },
     PoolAccountLoginFinished {
         login_id: String,
+        /// The account of the list that this sign-in belongs to. The new one
+        /// was not kept.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        already_added: Option<String>,
     },
     /// What a look at a local model's server found, or why there is nothing.
     ModelServerLook {
@@ -5394,6 +5532,13 @@ pub enum BackendEvent {
         auto_update: bool,
         maintenance_pending: bool,
     },
+    /// Response to [`FrontendEvent::ListAgentVersions`]: the newest first.
+    AgentVersions {
+        agent_id: String,
+        versions: Vec<crate::agent_maintenance::AgentVersion>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     SupportedAgentMaintenance {
         agent_id: String,
         pending: bool,
@@ -5552,9 +5697,17 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// The account whose Claude Code notice waits for the person's answer, or
+    /// none any more (agent-management FR-261).
+    BypassNotice {
+        question: Option<crate::bypass_notice::BypassQuestion>,
+    },
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
     MachineSettings {
+        /// It tells how much runs at once, and nothing else changed.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        only_tasks_at_once: bool,
         /// Where gwt keeps its settings, with the home directory as `~`.
         settings_directory: String,
         /// Where a new project is put now.
@@ -5589,6 +5742,9 @@ pub enum BackendEvent {
         /// Say once what the overall Project Manager changes.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         overall_pm_notice: bool,
+        /// The account whose Claude Code notice waits for the person's answer.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bypass_question: Option<crate::bypass_notice::BypassQuestion>,
         /// How agents registered earlier were told to work. New work does not
         /// get it; the person can copy it.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -5841,7 +5997,17 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "pm_review",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "projects_folder_look",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "bypass_notice",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -6743,6 +6909,7 @@ impl BackendEvent {
             BackendEvent::Today { .. } => "today",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmOverview { .. } => "pm_overview",
+            BackendEvent::PmReview { .. } => "pm_review",
             BackendEvent::OverallPmStart { .. } => "overall_pm_start",
             BackendEvent::StandingInstructions { .. } => "standing_instructions",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
@@ -6773,6 +6940,7 @@ impl BackendEvent {
             BackendEvent::Containers { .. } => "containers",
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
+            BackendEvent::TaskSpecs { .. } => "task_specs",
             BackendEvent::SpecsError { .. } => "specs_error",
             BackendEvent::ProjectMemory { .. } => "project_memory",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
@@ -6872,6 +7040,7 @@ impl BackendEvent {
             BackendEvent::UpdateApplyError { .. } => "update_apply_error",
             BackendEvent::CustomAgentList { .. } => "custom_agent_list",
             BackendEvent::SupportedAgentList { .. } => "supported_agent_list",
+            BackendEvent::AgentVersions { .. } => "agent_versions",
             BackendEvent::SupportedAgentMaintenance { .. } => "supported_agent_maintenance",
             BackendEvent::CustomAgentPresetList { .. } => "custom_agent_preset_list",
             BackendEvent::CustomAgentSaved { .. } => "custom_agent_saved",
@@ -6895,6 +7064,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::BypassNotice { .. } => "bypass_notice",
             BackendEvent::ProjectsFolderLook { .. } => "projects_folder_look",
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",
@@ -7155,6 +7325,7 @@ mod tests {
             action: "defer".into(),
             ok: true,
             error: None,
+            sure: None,
             decisions: Some(queue),
         };
         let value = serde_json::to_value(&result).unwrap();
@@ -8224,6 +8395,7 @@ mod tests {
             clone_exists: false,
             environments_chosen: false,
             runs: None,
+            asks_trust: false,
         };
         assert_eq!(reply.delivery_policy().kind, "project_inspected");
         assert_eq!(
@@ -8495,6 +8667,7 @@ mod tests {
             older_messages: snapshot.messages.clone(),
             has_older: false,
             work: Vec::new(),
+            asking: None,
         };
         let home = serde_json::to_value(page).unwrap();
         for rows in [

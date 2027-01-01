@@ -44,4 +44,5 @@ for (const signal of ["SIGTERM", "SIGHUP"]) process.once(signal, () => process.e
 const [says, choice] = level === "untrusted"
   ? ["Config, hooks, and exec policies from untrusted folders stay disabled.", "Open restricted"]
   : ["Trust this folder? Codex can read, edit, and run files here.", "Trust and continue"];
+if (level !== "trusted") log("questions.jsonl", { at: new Date().toISOString(), tool: "Codex", question: level ? says : "Trust this folder?", cwd });
 show(level === "trusted" ? prompt : `\n  Folder access\n  ${cwd}\n\n  ${says}\n\n› 1. ${choice}\n  2. Quit\n\n  enter continue · esc quit\n`);

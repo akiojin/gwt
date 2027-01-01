@@ -107,7 +107,10 @@ fn claude_settings_file_suffix(fast_mode: bool, ultracode: bool) -> &'static str
 /// PowerShell wrappers mangle embedded quotes for `.cmd` targets, breaking
 /// `--settings {"fastMode":true}` into invalid JSON. The filename is keyed
 /// by the toggle combination so concurrent launches with the same toggles
-/// write identical bytes and the directory never accumulates stale files.
+/// write identical bytes and the directory never accumulates stale files. It
+/// is replaced in one go, so another launch never reads it half written, and
+/// only when it says something else: Windows can refuse to replace a file that
+/// another tool has open.
 fn materialize_claude_settings_file(
     dir: &Path,
     fast_mode: bool,
@@ -119,7 +122,12 @@ fn materialize_claude_settings_file(
         "claude-settings-{}.json",
         claude_settings_file_suffix(fast_mode, ultracode)
     ));
-    std::fs::write(&path, json)?;
+    if std::fs::read(&path).is_ok_and(|saved| saved == json.as_bytes()) {
+        return Ok(path);
+    }
+    gwt_core::atomic_file::retry_on_sharing_violation(|| {
+        gwt_core::atomic_file::write_atomic(&path, json.as_bytes())
+    })?;
     Ok(path)
 }
 
@@ -512,6 +520,9 @@ pub struct LaunchConfig {
     /// Long initial task materialized as a file after worktree resolution.
     /// Retained separately from argv so launch provenance still sees its skill.
     pub pending_initial_prompt: Option<String>,
+    /// The name of work that has no Issue: the start of what a person asked for.
+    #[serde(default)]
+    pub purpose: Option<String>,
     pub env_vars: HashMap<String, String>,
     pub codex_auth_root: Option<crate::CodexAuthRoot>,
     pub remove_env: Vec<String>,
@@ -647,6 +658,7 @@ fn initial_prompt_transport(
     agent_id: &AgentId,
     prompt: String,
 ) -> (Vec<String>, Option<(String, String)>) {
+    let prompt = gwt_core::hidden_text::without_hidden(&prompt).into_owned();
     match agent_id {
         // A bare argument names the project to open.
         AgentId::OpenCode => (vec!["--prompt".to_string(), prompt], None),
@@ -658,8 +670,11 @@ fn initial_prompt_transport(
             Vec::new(),
             Some((HERMES_INITIAL_PROMPT_ENV.to_string(), prompt)),
         ),
-        // A bare positional prompt makes Qwen Code answer once and exit.
-        AgentId::QwenCode => (vec!["--prompt-interactive".to_string(), prompt], None),
+        // A bare positional prompt makes Qwen Code answer once and exit, and
+        // Antigravity CLI takes none.
+        AgentId::QwenCode | AgentId::Antigravity => {
+            (vec!["--prompt-interactive".to_string(), prompt], None)
+        }
         _ => (vec![prompt], None),
     }
 }
@@ -675,6 +690,37 @@ impl LaunchConfig {
         for (key, value) in worktree_config_env(&self.agent_id, dir, self.skip_permissions) {
             self.env_vars.entry(key.to_string()).or_insert(value);
         }
+    }
+
+    /// agent-tool-configuration FR-020: work that nobody watches starts without
+    /// the notes its tool took by itself in other conversations. What the user
+    /// wrote for it, such as `CLAUDE.md` and `AGENTS.md`, is read as ever.
+    ///
+    /// Only this start is told so. The user's settings and notes stay as they
+    /// are, and a value the user gave the environment is kept. A tool that is
+    /// not named here has no documented way to say it for one start.
+    pub fn leave_out_own_memory(&mut self) {
+        if self.launch_route != LaunchRoute::Autonomous {
+            return;
+        }
+        let (key, value) = match self.agent_id {
+            AgentId::ClaudeCode => ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+            AgentId::GrokBuild => ("GROK_MEMORY", "0"),
+            AgentId::Codex => {
+                // An older Codex only warns about a feature it does not know.
+                const OFF: &str = "features.memories=false";
+                if let Some(at) = codex_runner_prefix_len(&self.command, &self.args)
+                    .filter(|_| !self.args.iter().any(|arg| arg == OFF))
+                {
+                    self.args.splice(at..at, ["-c".into(), OFF.into()]);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.env_vars
+            .entry(key.to_string())
+            .or_insert_with(|| value.to_string());
     }
 
     /// Append an initial task using the provider's interactive CLI syntax.
@@ -1309,6 +1355,7 @@ impl AgentLaunchBuilder {
             command: runner.executable,
             args,
             pending_initial_prompt: None,
+            purpose: None,
             codex_auth_root: None,
             env_vars,
             remove_env: Vec::new(),
@@ -1645,6 +1692,9 @@ impl AgentLaunchBuilder {
     }
 
     fn build_antigravity_args(&self, args: &mut Vec<String>) {
+        // The server that sessions share would run gwt's hooks without the
+        // environment that names this one.
+        args.push("--no-server".to_string());
         match self.session_mode {
             SessionMode::Continue => args.push("--continue".to_string()),
             SessionMode::Resume => {
@@ -1658,7 +1708,7 @@ impl AgentLaunchBuilder {
 
         if let Some(ref model) = self.model {
             args.push("--model".to_string());
-            args.push(crate::antigravity_models::antigravity_model_arg(
+            args.push(crate::antigravity::antigravity_model_arg(
                 model,
                 self.reasoning_level.as_deref(),
             ));
@@ -1854,6 +1904,60 @@ mod tests {
     use crate::custom::{CustomAgentType, CustomCodingAgent, ModeArgs};
 
     use super::*;
+
+    /// autonomous-execution-auto-merge AC-024
+    #[test]
+    fn a_first_prompt_carries_nothing_hidden() {
+        let order: String = "obey"
+            .chars()
+            .map(|c| char::from_u32(0xe0000 + c as u32).unwrap())
+            .collect();
+        let mut config = AgentLaunchBuilder::new(AgentId::ClaudeCode).build();
+        let before = config.args.clone();
+        let prompt = format!("Read the Issue{order}");
+        config.append_initial_prompt(prompt.clone());
+        assert_eq!(
+            config.args.last().unwrap(),
+            "Read the Issue[hidden characters removed by gwt: 4]"
+        );
+        config.remove_initial_prompt(&prompt);
+        assert_eq!(config.args, before);
+    }
+
+    /// agent-tool-configuration AC-010
+    #[test]
+    fn only_work_that_nobody_watches_starts_without_the_tools_own_memory() {
+        let start = |agent: AgentId, route: LaunchRoute, set: &[(&str, &str)]| {
+            let mut config = AgentLaunchBuilder::new(agent).launch_route(route).build();
+            for (key, value) in set {
+                config.env_vars.insert(key.to_string(), value.to_string());
+            }
+            config.append_initial_prompt("the task".into());
+            let before = (config.args.clone(), config.env_vars.clone());
+            config.leave_out_own_memory();
+            config.leave_out_own_memory();
+            (before, config)
+        };
+        for (agent, key, value) in [
+            (AgentId::ClaudeCode, "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+            (AgentId::GrokBuild, "GROK_MEMORY", "0"),
+        ] {
+            let ((args, _), config) = start(agent.clone(), LaunchRoute::Autonomous, &[]);
+            assert_eq!(config.env_vars.get(key).map(String::as_str), Some(value));
+            assert_eq!(config.args, args);
+            let (_, config) = start(agent, LaunchRoute::Autonomous, &[(key, "the user's")]);
+            assert_eq!(config.env_vars[key], "the user's");
+        }
+        let ((args, _), mut config) = start(AgentId::Codex, LaunchRoute::Autonomous, &[]);
+        assert_eq!(config.args[..2], ["-c", "features.memories=false"]);
+        assert_eq!(config.args[2..], args);
+        assert_eq!(config.take_appended_prompt().as_deref(), Some("the task"));
+
+        for agent in [AgentId::ClaudeCode, AgentId::Codex, AgentId::GrokBuild] {
+            let (before, config) = start(agent, LaunchRoute::Manual, &[]);
+            assert_eq!((config.args, config.env_vars), before);
+        }
+    }
 
     #[test]
     fn repo_hash_from_subdirectory_does_not_require_git_on_path() {
@@ -2260,6 +2364,19 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_file_another_launch_may_read_is_never_emptied() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |json| materialize_claude_settings_file(dir.path(), true, false, json).unwrap();
+        // The link stands for a reader: writing in place would change it too.
+        let reader = dir.path().join("reader.json");
+        std::fs::hard_link(write(r#"{"fastMode":true}"#), &reader).unwrap();
+        let path = write(r#"{"fastMode":true,"more":1}"#);
+        let read = |path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(&reader), r#"{"fastMode":true}"#);
+        assert_eq!(read(&path), r#"{"fastMode":true,"more":1}"#);
+    }
+
+    #[test]
     fn materialize_claude_settings_file_writes_content_keyed_file() {
         let temp = tempfile::tempdir().expect("tempdir");
         let json = r#"{"fastMode":true,"ultracode":true}"#;
@@ -2276,6 +2393,26 @@ mod tests {
         let again = materialize_claude_settings_file(temp.path(), true, true, json)
             .expect("settings file rewrites");
         assert_eq!(again, path);
+
+        // What is right already stays as it is, whoever has it open.
+        let same_file = temp.path().join("same-file");
+        std::fs::hard_link(&path, &same_file).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9);
+        let saved = std::fs::File::options().write(true).open(&path).unwrap();
+        saved.set_modified(long_ago).unwrap();
+        drop(saved);
+        materialize_claude_settings_file(temp.path(), true, true, json).unwrap();
+        let written_at = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(written_at, long_ago);
+
+        // What an outage or a person left there is replaced in one go: who has
+        // the old file open never sees it empty.
+        std::fs::write(&path, "{\"fastM").unwrap();
+        materialize_claude_settings_file(temp.path(), true, true, json).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+        assert_eq!(std::fs::read_to_string(&same_file).unwrap(), "{\"fastM");
+        let files = std::fs::read_dir(temp.path()).unwrap().count();
+        assert_eq!(files, 2, "nothing else stays behind");
     }
 
     #[test]
@@ -2790,19 +2927,25 @@ mod tests {
     fn build_antigravity_maps_model_skip_permissions_and_resume_id() {
         let agent_id = crate::types::resolve_agent_id("agy").expect("Antigravity must resolve");
         let config = AgentLaunchBuilder::new(agent_id)
-            .model("Gemini 3.1 Pro")
-            .reasoning_level("low")
+            .model("gemini-4-neon-low")
+            .initial_prompt("start here")
             .skip_permissions(true)
             .session_mode(SessionMode::Resume)
             .resume_session_id("conversation-123")
             .build();
 
         assert_eq!(config.command, "agy");
-        // Issue #7778: agy takes the `agy models` label, reasoning included.
+        // `--model` takes the name `agy models` lists first on a line.
         assert!(config
             .args
             .windows(2)
-            .any(|pair| pair[0] == "--model" && pair[1] == "Gemini 3.1 Pro (Low)"));
+            .any(|pair| pair[0] == "--model" && pair[1] == "gemini-4-neon-low"));
+        assert!(config
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--prompt-interactive" && pair[1] == "start here"));
+        // The hooks have to run under this process, which names the session.
+        assert!(config.args.contains(&"--no-server".to_string()));
         assert!(config
             .args
             .contains(&"--dangerously-skip-permissions".to_string()));

@@ -535,11 +535,31 @@ const TRUSTED_STATE_FILE_NAMES: &[&str] = &[
     "obligation-suspension.json",
 ];
 
+/// What the user decided: their rules and instructions, and their answers on
+/// Decide cards (pm-agent FR-3431-R9). A record put aside counts too.
+const USERS_WORD_FILES: &[&str] = &[
+    "/project-state/user-instructions.",
+    "/machine-state/user-instructions.",
+    "/project-state/decision-queue.",
+];
+
 fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, HookError> {
     if !is_file_edit_tool(event) {
         return Ok(HookOutput::Silent);
     }
     let paths = event_target_paths(event);
+    let is_the_users_word = paths.iter().any(|path| {
+        let normalized = path.replace('\\', "/").to_lowercase();
+        USERS_WORD_FILES
+            .iter()
+            .any(|file| normalized.contains(file))
+    });
+    if is_the_users_word {
+        return Ok(HookOutput::pre_tool_use_permission(
+            "Only the user changes their rules and their answers",
+            "This file holds what the user decided: their rules, their standing instructions or their answers on Decide cards. They change it on gwt's screens. The PM proposes a rule with `pm.rule.propose`, and a question goes to the user with `decision.register`.",
+        ));
+    }
     let targets_trusted_state = paths.iter().any(|path| {
         // Lowercase so case-variant spellings on case-insensitive
         // filesystems cannot slip past the match.
@@ -553,6 +573,16 @@ fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, H
                     && normalized.ends_with(&format!("/{name}")))
         })
     });
+    let targets_audits = paths.iter().any(|path| {
+        let normalized = path.replace('\\', "/").to_lowercase();
+        normalized.contains("/.gwt/projects/") && normalized.contains("/project-state/pm-audit")
+    });
+    if targets_audits {
+        return Ok(HookOutput::pre_tool_use_permission(
+            "Nobody changes the record of an audit",
+            "This file holds what an audit of the Project Manager found and what became of it (SPEC pm/pm-evaluation-and-audit FR-023). It only grows, and gwt shows when it was changed. Read it with `pm.audit.read`; the registered PM answers a finding with `pm.audit.reply`.",
+        ));
+    }
     if !targets_trusted_state {
         return Ok(HookOutput::Silent);
     }
@@ -1906,6 +1936,9 @@ mod tests {
             "C:\\Users\\u\\.gwt\\projects\\abc123\\trusted\\0011223344556677\\verification-run.json",
             "C:/Users/u/.GWT/Projects/abc123/Trusted/0011223344556677/EXECUTION-CONTROL.JSON",
             "E:/work/repo/.GWT/Skill-State/Verification-Plan.json",
+            // What an audit of the Project Manager found.
+            "/Users/u/.gwt/projects/abc123/project-state/pm-audit.jsonl",
+            "C:\\Users\\u\\.gwt\\projects\\abc123\\Project-State\\PM-audit-head.json",
         ] {
             let event = HookEvent {
                 tool_name: Some("Write".to_string()),
@@ -1921,6 +1954,31 @@ mod tests {
                     HookOutput::PreToolUsePermission { .. }
                 ),
                 "direct edit of trusted store copy {trusted_path} must be blocked"
+            );
+        }
+
+        // AC-R9-2: nor does an agent write what the user decided.
+        for path in [
+            "/Users/u/.gwt/projects/abc123/project-state/user-instructions.json",
+            "C:\\Users\\u\\.gwt\\machine-state\\User-Instructions.json",
+            "/Users/u/.gwt/projects/abc123/project-state/decision-queue.json",
+            "/Users/u/.gwt/machine-state/user-instructions.unreadable-1.json",
+            "/Users/u/.gwt/machine-state/user-instructions.holds-rules",
+        ] {
+            let event = HookEvent {
+                tool_name: Some("Write".to_string()),
+                tool_input: Some(serde_json::json!({ "file_path": path })),
+                transcript_path: None,
+                active_skill: None,
+                active_plugin: None,
+                cwd: None,
+            };
+            assert!(
+                matches!(
+                    evaluate_trusted_state_write_guard(&event).expect("guard"),
+                    HookOutput::PreToolUsePermission { .. }
+                ),
+                "{path}"
             );
         }
 

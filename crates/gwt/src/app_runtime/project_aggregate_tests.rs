@@ -496,6 +496,55 @@ fn remote_command_owner_recovery_expires_with_reason_and_attempts() {
     println!("ISSUE7523_EVENTS={}", serde_json::to_string(&wire).unwrap());
 }
 
+/// agent-interruption-lifecycle FR-086: the answer to the last Backspace came
+/// before the screen could tell that nothing is left.
+#[cfg(unix)]
+#[test]
+fn a_draft_that_the_screen_shows_deleted_frees_a_held_wake() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let identity = runtime.runtimes[&id].owner_identity.clone();
+    let reservation = probe.pty.reserve_input_transaction().unwrap();
+    reservation.write_input(b"go on").unwrap();
+    drop(reservation);
+    runtime.terminal_input_events(&id, "\x7f");
+    drain_browser_owner_input(&mut runtime);
+    assert!(runtime.pane_has_unsent_user_input(&id));
+    runtime.retain_test_pm_wake(&id, "HELD-WAKE\r");
+    let line = "\x1b[2J\x1b[H❯ \r\n────────────\r\n  ? for shortcuts";
+    probe.pane.lock().unwrap().process_bytes(line.as_bytes());
+
+    runtime.handle_project_owner_event(
+        &context,
+        1,
+        &identity,
+        gwt::project_runtime::events::OwnerEvent::Invalidated,
+    );
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        unreachable!()
+    };
+    drain_queued_blocking_tasks(&Arc::clone(tasks));
+    let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+        unreachable!()
+    };
+    let completed = std::mem::take(&mut *recorded.lock().unwrap());
+    for event in completed {
+        if let Some(UserEvent::RemoteOwnerInventoryComplete(completion)) =
+            runtime.accept_project_completion(event)
+        {
+            runtime.handle_remote_owner_inventory_complete(*completion);
+        }
+    }
+
+    assert!(!runtime.pane_has_unsent_user_input(&id));
+    assert!(
+        queued_snapshot_requests(&runtime) > 0,
+        "the wake that waited goes out"
+    );
+}
+
 #[test]
 fn remote_command_recovery_rejects_a_successor_session() {
     let _env = env_test_lock()
@@ -650,14 +699,33 @@ fn project_aggregate_counts_hidden_agents_and_scopes_changes() {
     );
     assert!(aggregate.unread);
     assert!(runtime.refresh_project_aggregates().is_empty());
-    let tray = runtime.tray_snapshot_after_aggregate_refresh();
+}
+
+/// tray-only-browser-front-door FR-021.
+#[test]
+fn the_tray_counts_the_tasks_that_the_navigation_counts() {
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let b = runtime.project_context("b").unwrap().project_key;
+    let tray = |runtime: &mut AppRuntime| {
+        runtime.side_list_change();
+        let tray = runtime.tray_snapshot_after_aggregate_refresh();
+        let entry = tray.projects.iter().find(|entry| entry.project_key == b);
+        let entry = entry.unwrap();
+        (entry.running_count, entry.error_count, tray.has_error())
+    };
+    assert_eq!(tray(&mut runtime), (1, 0, false));
+    runtime
+        .window_pty_statuses
+        .insert("b::agent".into(), WindowProcessStatus::Error);
+    assert_eq!(tray(&mut runtime), (0, 1, true));
+    let rest = runtime.agent_rests.get_mut("b::agent").unwrap();
+    rest.since_ms = rest.since_ms.map(|at| at - 3 * 24 * 60 * 60 * 1000);
     assert_eq!(
-        tray.projects
-            .iter()
-            .find(|entry| entry.project_key == b.project_key)
-            .unwrap()
-            .error_count,
-        1
+        tray(&mut runtime),
+        (0, 0, false),
+        "it failed days ago, and nothing goes on with it"
     );
 }
 
@@ -1192,6 +1260,8 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
     let deadline = runtime
         .next_runtime_output_deadline()
         .expect("existing preview batch");
+    // Issue #8121: no screen draws the tail, so it doesn't follow each output.
+    assert!(deadline > std::time::Instant::now() + std::time::Duration::from_secs(1));
     let timing = capture_tracing_events(|| {
         assert!(runtime.flush_runtime_output_batches(deadline).iter().any(|event| matches!(&event.event, BackendEvent::TerminalPreview { text, .. } if text == "owner screen")));
     });

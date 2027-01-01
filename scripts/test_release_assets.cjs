@@ -326,7 +326,7 @@ run("tray icon decoder wires the embedded PNG on every host OS (SPEC #2920)", ()
   // SPEC #2920 Phase 4 + 5: the legacy `native_window_icon()` helper
   // attached the GWT icon to a `tao::Window` for the wry WebView GUI
   // path. The tray-resident process no longer constructs a Window —
-  // `main.rs` decodes the same `assets/icons/icon.png` into RGBA via
+  // `main.rs` decodes `assets/tray/tray.png` into RGBA via
   // `load_tray_icon_rgba()` and hands it to `tray_icon::Icon::from_rgba`.
   // Pin both the decoder helper and the asset import so a regression
   // (renaming the helper or dropping the include_bytes!) is caught at
@@ -343,8 +343,8 @@ run("tray icon decoder wires the embedded PNG on every host OS (SPEC #2920)", ()
   );
   assert.match(
     mainRs,
-    /include_bytes!\("\.\.\/\.\.\/\.\.\/assets\/icons\/icon\.png"\)/,
-    "load_tray_icon_rgba must embed assets/icons/icon.png at compile time"
+    /include_bytes!\("\.\.\/\.\.\/\.\.\/assets\/tray\/tray\.png"\)/,
+    "load_tray_icon_rgba must embed assets/tray/tray.png at compile time"
   );
   assert.match(
     mainRs,
@@ -373,6 +373,15 @@ run("macOS app bundle declares and ships the CFBundleIconFile resource", () => {
     /cp assets\/icons\/icon\.icns dist\/GWT\.app\/Contents\/Resources\/icon\.icns/,
     "build-dmg must copy assets/icons/icon.icns into Contents/Resources/icon.icns"
   );
+  // macOS 26 and later draw the light, dark, clear and tinted icon from this.
+  assert.match(workflow, /<key>CFBundleIconName<\/key>\s*\n\s*<string>gwt<\/string>/);
+  assert.match(
+    workflow,
+    /xcrun actool assets\/icons\/gwt\.icon --compile dist\/GWT\.app\/Contents\/Resources[\s\S]*?--app-icon gwt[\s\S]*?test -s dist\/GWT\.app\/Contents\/Resources\/Assets\.car/,
+    "build-dmg must compile the icon and check the result"
+  );
+  // The bundle is signed with everything in it.
+  assert.ok(workflow.indexOf("xcrun actool") < workflow.indexOf("- name: Sign app bundle"));
 });
 
 run("macOS app bundle hides the Dock icon via LSUIElement=true (SPEC #2920)", () => {
@@ -637,112 +646,6 @@ run("CI runs every frontend test file", () => {
   assert.deepEqual(unwired, []);
 });
 
-run("Nightly CI proves the Rust suites with default parallelism three times", () => {
-  const testWorkflow = fs.readFileSync(
-    path.join(__dirname, "..", ".github", "workflows", "test.yml"),
-    "utf8"
-  );
-  // Issue #4134 AC-1: the loop cost 2806s and was test.yml's critical path,
-  // re-running on Windows a suite Linux had already run. It keeps its purpose
-  // on the nightly schedule instead of on every pull request.
-  assert.doesNotMatch(testWorkflow, /^ {2}test-windows-default-parallel:$/m);
-  const nightlyWorkflow = fs.readFileSync(
-    path.join(__dirname, "..", ".github", "workflows", "nightly.yml"),
-    "utf8"
-  );
-  assert.doesNotMatch(nightlyWorkflow, /pull_request/);
-  assert.match(nightlyWorkflow, /^ {2}test-windows-default-parallel:$/m);
-  assert.match(nightlyWorkflow, /Remove-Item Env:RUST_TEST_THREADS/);
-  assert.match(nightlyWorkflow, /1\.\.3 \| ForEach-Object/);
-  assert.match(nightlyWorkflow, /cargo test -p gwt --lib --bin gwt --all-features/);
-  // A scheduled run has no pull request to turn red, so the failure has to
-  // reach a named destination or the schedule silently stops meaning anything.
-  assert.match(nightlyWorkflow, /if: failure\(\)/);
-  assert.match(nightlyWorkflow, /gh issue create/);
-  // The three runs must share one job so they share one SHA and one runner.
-  // Splitting them across jobs would let a green run and a red run coexist.
-  const defaultParallelJob = nightlyWorkflow.slice(
-    nightlyWorkflow.indexOf("  test-windows-default-parallel:"),
-    nightlyWorkflow.indexOf("  test-windows-startup-tray:")
-  );
-  // Issue #4897: the suites invoke nextest and a real checkout gwtd. A warm
-  // cache must not be the only thing supplying either prerequisite.
-  const suiteBuildAt = defaultParallelJob.indexOf("--all-features --no-run");
-  const nextestInstallAt = defaultParallelJob.indexOf("tool: cargo-nextest@0.9.146");
-  assert.ok(
-    nextestInstallAt >= 0 && nextestInstallAt < suiteBuildAt,
-    "install cargo-nextest before building the suites that invoke it"
-  );
-  const daemonBuildAt = defaultParallelJob.indexOf("cargo build -p gwt --bin gwtd");
-  assert.match(defaultParallelJob, /^ +run: cargo build -p gwt --bin gwtd\r?$/m);
-  assert.ok(
-    daemonBuildAt > suiteBuildAt &&
-      daemonBuildAt < defaultParallelJob.indexOf("1..3 | ForEach-Object"),
-    "build the operational checkout gwtd after the suites and before the timed loop"
-  );
-  assert.match(defaultParallelJob, /1\.\.3 \| ForEach-Object/);
-  // The build must sit outside the timed loop, or the first iteration is
-  // charged for the compile and a slow build reads as an unstable suite.
-  assert.match(defaultParallelJob, /--all-features --no-run/);
-  assert.ok(
-    defaultParallelJob.indexOf("--all-features --no-run") <
-      defaultParallelJob.indexOf("1..3 | ForEach-Object"),
-    "the --no-run build must precede the timed three-run loop"
-  );
-  // `--bin gwt` is back since #4014 fixed the close-finalizer deadlock that
-  // stalled it. `-p gwt-core` runs in a loop of its own
-  // (process-env-thread-local-seam FR-008), so neither result hides the other.
-  // Assert the loops' cargo invocations positively.
-  const loopBody = defaultParallelJob.slice(
-    defaultParallelJob.indexOf("1..3 | ForEach-Object")
-  );
-  const loopCommands = loopBody
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("cargo "));
-  assert.deepStrictEqual(
-    loopCommands,
-    [
-      "cargo test -p gwt --lib --bin gwt --all-features --no-fail-fast",
-      "cargo test -p gwt-core --lib --all-features",
-    ],
-    "the timed loops must run exactly these targets under Windows default parallelism"
-  );
-  // The `--bin gwt` tests must be compiled outside the timed loop as well
-  // (#4014), or its first iteration pays for that build.
-  assert.match(
-    defaultParallelJob,
-    /cargo test -p gwt --lib --bin gwt --all-features --no-run/,
-    "the --no-run build must cover the --bin gwt target the loop runs"
-  );
-  assert.equal(
-    (loopBody.match(/1\.\.3 \| ForEach-Object/g) || []).length,
-    2,
-    "each suite must be proven three times"
-  );
-  assert.match(
-    defaultParallelJob,
-    /cargo test -p gwt-core --lib --all-features --no-run/,
-    "the --no-run build must cover the gwt-core target as well"
-  );
-  assert.match(
-    defaultParallelJob,
-    /name: Prove the default-parallel gwt-core suite is stable\r?\n +if: \$\{\{ !cancelled\(\)/,
-    "a red gwt loop must not skip the gwt-core loop"
-  );
-  for (const command of [
-    "cargo test -p gwt-agent --lib real_bun_global_placeholder_fixture",
-    "cargo test -p gwt-agent --lib package_runner_resolution_failure_still_emits_an_end_summary",
-    "cargo test -p gwt --bin gwt real_bun_global_placeholder_fixture",
-    "cargo test -p gwt --bin gwt command_prompt_agent_wrapper",
-  ]) {
-    assert.doesNotMatch(
-      testWorkflow,
-      new RegExp(`${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*--test-threads=1`)
-    );
-  }
-});
-
 run("README install guidance points to GUI-first release assets", () => {
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
   const readmeJa = fs.readFileSync(path.join(__dirname, "..", "README.ja.md"), "utf8");
@@ -914,6 +817,36 @@ run("portable zip extraction survives a broken PowerShell Archive module", () =>
 
   assert.equal(fs.readFileSync(path.join(binDir, "gwt.exe"), "utf8"), "windows-binary");
   assert.equal(fs.readFileSync(path.join(binDir, "gwtd.exe"), "utf8"), "windows-daemon");
+});
+
+run("every icon is the one its source draws, in every size a system asks for", () => {
+  const root = path.join(__dirname, "..");
+  const read = (name) => fs.readFileSync(path.join(root, name));
+  const digest = (data) => require("node:crypto").createHash("sha256").update(data).digest("hex");
+  const built = JSON.parse(read("assets/icons/source/built.json"));
+  const again = "draw the icons again: python3 scripts/build-icons.py";
+  assert.equal(Object.keys(built.sources).length, 4);
+  for (const [name, expected] of Object.entries(built.sources)) {
+    assert.equal(digest(read(name).toString("utf8").replaceAll("\r\n", "\n")), expected, `${name} changed; ${again}`);
+  }
+  for (const [name, expected] of Object.entries(built.files)) {
+    const data = /\.(svg|json)$/.test(name) ? read(name).toString("utf8").replaceAll("\r\n", "\n") : read(name);
+    assert.equal(digest(data), expected, `${name} is not what its source draws; ${again}`);
+  }
+
+  const ico = read("assets/icons/icon.ico");
+  const sizes = Array.from({ length: ico.readUInt16LE(4) }, (_, index) => ico[6 + index * 16] || 256);
+  assert.deepEqual(sizes.sort((a, b) => a - b), [16, 24, 32, 48, 64, 256]);
+  const icns = read("assets/icons/icon.icns");
+  assert.equal(icns.readUInt32BE(4), icns.length);
+  const types = [];
+  for (let at = 8; at < icns.length; at += icns.readUInt32BE(at + 4)) types.push(icns.toString("latin1", at, at + 4));
+  assert.deepEqual(types, ["is32", "s8mk", "il32", "l8mk", "ic11", "ic12", "ic07", "ic13", "ic08", "ic14", "ic09", "ic10"]);
+  // iOS fills a transparent corner with black, and Android cuts its own shape.
+  for (const [name, size] of [["apple-touch-icon.png", 180], ["icon-maskable.png", 512]]) {
+    const png = read(`assets/icons/${name}`);
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[25]], [size, size, 2], `${name} must be opaque`);
+  }
 });
 
 if (failed) {

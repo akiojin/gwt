@@ -52,6 +52,7 @@ function fixture({ routeProjectKey = null } = {}) {
     closeResetCount: 0, attentionReportCount: 0,
     agentCompletionNotifier: { reset() {} },
     closeProjectController: { connectionLost() { context.closeResetCount += 1; }, reconnect() {} },
+    askedTwice: { sends() {}, lost() {} },
     projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} }, githubApps: { connectionLost() {}, reconnected() {} }, githubSignIn: { connectionLost() {} },
     projectPageMetadata: { resetConnection() {}, reportAttention() { context.attentionReportCount += 1; } },
     requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterShown: false,
@@ -69,11 +70,13 @@ function fixture({ routeProjectKey = null } = {}) {
       context.resyncCalls.push(["settings"]);
       context.send({ kind: "get_system_settings" });
     },
+    executionEnvironments: { reconnected() {} },
     projectHooks: { connected() {} },
     projectMemory: { connected() {} },
     messageStorageConnected() {},
     applyPmWindowReceiveEvent: createPmWindowModel().applyPmWindowReceiveEvent,
     appState: { tabs: [], active_tab_id: null }, hubCatalog: null,
+    signal: { aborted: false }, sinceOpened: () => 1,
     routeProjectKey, routeProjectMissing: false, routeWebSocketUrl, projectUrlPath,
     createUiStateStore,
     opened, renderRouteNotFound() {
@@ -96,7 +99,7 @@ function fixture({ routeProjectKey = null } = {}) {
       reportInputDropped() { context.droppedInputs += 1; },
       dispose() { context.overlayDisposed = true; },
     },
-    clearTimeout() {}, hubConnectionLost() {}, updateCtaController: { connectionLost() {}, gwtAnswered() {} },
+    clearTimeout() {}, hubConnectionLost() {}, updateCtaController: { connectionLost() {}, gwtAnswered() {} }, gwtAnswered() {}, pageReplaced() {},
     advisoryResyncs: [], phoneGrids: { reconnect() {} }, resyncWorkAdvisory: ids => context.advisoryResyncs.push([...ids]),
     setConnectionState(connected) { context.showConnectionStatus(connected); },
     dispatcherOptions: [],
@@ -481,7 +484,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     landedMetric: { clear() {}, request() {} }, worksHost: null,
     clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {},
     handleLaunchWizardTransportChange() {}, startByHand: { connected() {} }, markRunningBranchCleanupsInterrupted() {},
-    executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
+    executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {}, reconnected() {} },
     finishedWork: { disconnected() {} },
     requestDecisionCounts() {}, taskScreen: { connected() {} },
     projectsFolder: { connected() {}, connectionLost() {} },
@@ -652,7 +655,7 @@ test("native foreground recovery does not require an observed hidden event", () 
   const reconnects = [];
   const reports = [];
   const refresh = () => { refreshes++; };
-  const handlerSource = source.split('document.addEventListener("visibilitychange", ')[1].split("\n      });")[0] + "\n}";
+  const handlerSource = source.split('document.addEventListener("visibilitychange", ')[1].split("\n      }, { signal });")[0] + "\n}";
   const context = {
     document,
     projectViewReadiness: { visible() {} },
@@ -826,14 +829,14 @@ test("a queued startup notification ignores a route that became missing", () => 
       setTimeout() {}, clearTimeout() {}, cancelAnimationFrame() {},
       requestAnimationFrame(callback) { queued.push(callback); },
       send(message) { sent.push(message); },
-      performance: { now: () => 887.5 },
+      sinceOpened: () => 887.5,
     });
     vm.runInContext(functionSource('sendStartupAutoResumeReady'), context);
     context.sendStartupAutoResumeReady();
     context.routeProjectMissing = missing;
     queued[0]();
     assert.equal(sent.length, missing ? 0 : 1);
-    // Issue #8105: the page reports its own time since navigation with readiness.
+    // Issue #8105: the page reports the time since its project was asked for with readiness.
     if (!missing) assert.deepEqual({ ...sent[0] }, { kind: 'startup_auto_resume_ready', navigation_ms: 887.5 });
   }
 });
@@ -1183,4 +1186,55 @@ test("a press that changes what runs is refused while disconnected and never rep
   const kinds = next.sent.map(message => message.kind);
   assert.ok(kinds.includes("load_logs"));
   for (const press of [...presses, ...quiet]) assert.ok(!kinds.includes(press.kind), press.kind);
+});
+
+// project-per-browser-tab FR-048: the most dangerous mistake of a page that
+// goes from one project to the next is to act on the wrong one.
+test("a project that another one took the page from sends nothing, on no connection", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectSocket();
+  for (const socket of sockets) socket.open();
+  assert.equal(context.send({ kind: "terminal_input", id: "agent-1", data: "y" }), "sent");
+  const sent = sockets.map(socket => socket.sent.length);
+  context.signal.aborted = true;
+  for (const message of [
+    { kind: "terminal_input", id: "agent-1", data: "rm" }, { kind: "pane_send_input", id: "agent-1", text: "go" },
+    { kind: "close_window", id: "agent-1" }, { kind: "list_settings", id: "settings" },
+  ]) assert.equal(context.send(message), "unavailable", message.kind);
+  assert.deepEqual(sockets.map(socket => socket.sent.length), sent);
+  assert.equal(context.pendingMessages?.length ?? 0, 0, "and keeps nothing for a later connection");
+});
+
+// Issue #8631: every open page took the whole project again, its settings
+// included, each time an agent started, because its window got a session.
+test("a terminal that shows another session asks for its own screen only", async () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  const reports = [];
+  Object.assign(context, { queueMicrotask, requestVisiblePmReports: (...asked) => reports.push(asked) });
+  vm.runInContext(source.slice(source.indexOf("      const terminalsWithoutScreen ="),
+    source.indexOf("      function closeSocketInputHandoff()")), context);
+  context.connectSocket();
+  const project = sockets.at(-1); project.open();
+  project.sent.length = 0; reports.length = 0;
+  context.resyncCalls.length = 0;
+
+  context.requestTerminalSnapshots(["agent-1"]);
+  context.requestTerminalSnapshots(["agent-1", "pm"]);
+  await Promise.resolve();
+  const asked = project.sent.map(message => ({ kind: message.kind, ids: [...message.ids] }));
+  assert.deepEqual(asked, [{ kind: "load_terminal_snapshots", ids: ["agent-1", "pm"] }]);
+  assert.deepEqual(reports, [[true, "agent-1"], [true, "pm"]], "a PM shows its reports again");
+  assert.equal(context.resyncCalls.length, 0);
+
+  // The next connection brings every screen.
+  context.requestTerminalSnapshots(["agent-1"]);
+  project.close();
+  await Promise.resolve();
+  assert.equal(project.sent.length, 1);
+  assert.ok(!(context.pendingMessages ?? []).some(entry => entry.message?.kind === "load_terminal_snapshots"));
+});
+
+test("only a connection asks for everything", () => {
+  const callers = source.split("requestSocketSnapshots()").length - 1;
+  assert.equal(callers, 2, "its definition and the recovery of a connection");
 });

@@ -86,8 +86,8 @@ fn add_checked(
         account.name = default_name(&tool, &end);
         account.api_key_end = Some(end.clone());
         let account = account.clone();
-        // A plan goes before the keys; a key goes last.
         store.use_last(&account.id);
+        store.let_running_work_take(&account.id);
         Ok(account)
     });
     if let (Err(_), Some(id)) = (&result, &created) {
@@ -125,7 +125,6 @@ mod tests {
     use std::{cell::RefCell, collections::HashMap};
 
     use super::*;
-    use crate::execution_environments::Store;
 
     const KEY: &str = "sk-ant-fixture-000000001234";
 
@@ -156,19 +155,11 @@ mod tests {
         Ok(())
     }
 
-    fn order(store: &Store, tool: &str) -> Vec<String> {
-        store
-            .accounts
-            .iter()
-            .filter(|account| account.tool == tool)
-            .map(|account| account.id.clone())
-            .collect()
-    }
-
     #[test]
     fn an_added_key_is_an_account_whose_key_is_only_in_the_credential_store() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        crate::bypass_notice::accept_in_claude_code(home.path());
         let keys = Keys::default();
         let account = add_checked(&keys, "claude", &format!(" {KEY}\n"), taken).unwrap();
         assert_eq!(account.name, "Anthropic …1234");
@@ -198,35 +189,136 @@ mod tests {
         assert!(again.to_string().contains("Anthropic …1234"));
     }
 
+    /// The list, the Project Manager, new work and a limit have one order
+    /// (tools-and-accounts AC-023).
+    fn all_agree(expected: &[String]) {
+        let store = load().unwrap();
+        assert_eq!(store.account_order(&[]), expected, "the list");
+        let places = crate::pm_registry::project_manager_places(
+            &store,
+            "codex",
+            &std::collections::BTreeMap::new(),
+        );
+        let places: Vec<_> = places.into_iter().filter_map(|it| it.account).collect();
+        assert_eq!(places, expected, "the Project Manager");
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let first =
+            crate::usage_reading::account_to_start(&[], &store, "codex", "any", |_| 20.0, now);
+        assert_eq!(first.id, expected[0], "the first start");
+        // New work starts there too, and then with the next one each time.
+        let mut last = None;
+        for turn in expected.iter().chain(expected) {
+            let next = work_starts_with(&store, &[], last.as_deref());
+            assert_eq!(&next, turn, "new work");
+            last = Some(next);
+        }
+        let pool = store.accounts_in_order("codex").into_iter();
+        let pool: Vec<_> = pool.map(|account| account.id.clone()).collect();
+        assert_eq!(pool, expected, "what a limit goes on to");
+    }
+
+    fn work_starts_with(
+        store: &crate::execution_environments::Store,
+        rows: &[gwt_core::usage::ProviderUsage],
+        last: Option<&str>,
+    ) -> String {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        crate::usage_reading::account_for_work(rows, store, "codex", "any", |_| 20.0, last, now)
+            .id
+            .to_owned()
+    }
+
+    /// tools-and-accounts AC-023 and AC-059: a key that was on before gwt drew
+    /// gets new work only while no plan has room, also at the second start.
     #[test]
-    fn a_plan_added_later_is_used_before_the_key_unless_the_person_moved_the_key_up() {
+    fn a_key_from_before_the_update_takes_no_turn_while_a_plan_has_room() {
+        use gwt_core::usage::{ProviderUsage, UsageProvider, UsageState, UsageWindow, WindowKind};
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let keys = Keys::default();
         let key = add_checked(&keys, "codex", KEY, taken).unwrap().id;
-        let plan = mutate(|store| store.add_pool_account("codex"))
-            .unwrap()
-            .1
-            .id;
-        let (store, ()) = mutate(|store| {
-            store.register_account("claude");
+        let (_, plan) = mutate(|store| store.add_pool_account("codex")).unwrap();
+        let folder = std::path::PathBuf::from(plan.credential_home.unwrap());
+        let auth = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+        std::fs::write(folder.join("auth.json"), auth).unwrap();
+        mutate(|store| {
+            store.running_work_may_take.clear();
             Ok(())
         })
         .unwrap();
-        assert_eq!(order(&store, "codex"), [plan.as_str(), key.as_str()]);
-        let (store, ()) = mutate(|store| {
-            store.move_pool_account(&key, true)?;
-            store.add_pool_account("codex")?;
-            Ok(())
-        })
-        .unwrap();
-        let after = order(&store, "codex");
-        assert_eq!(after[..2], [key, plan]);
-        assert_eq!(after.len(), 3);
+        let used = |percent: f32| {
+            let reset = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2099-01-01T00:00:00Z");
+            [ProviderUsage {
+                pool_account_id: Some(plan.id.clone()),
+                windows: vec![UsageWindow::new(WindowKind::Weekly, percent, reset)],
+                ..ProviderUsage::degraded(UsageProvider::Codex, UsageState::Ok)
+            }]
+        };
+        let store = load().unwrap();
+        for last in [None, Some(plan.id.as_str()), Some(key.as_str())] {
+            assert_eq!(work_starts_with(&store, &used(10.0), last), plan.id);
+            assert_eq!(work_starts_with(&store, &used(90.0), last), key);
+        }
+        for on in [false, true] {
+            crate::execution_environments::set_account_used(&key, on).unwrap();
+        }
+        let store = load().unwrap();
+        let after_the_plan = work_starts_with(&store, &used(10.0), Some(&plan.id));
+        assert_eq!(after_the_plan, key, "it takes its turn");
     }
 
     #[test]
-    fn a_plan_added_later_goes_before_the_keys_in_the_order_across_tools_too() {
+    fn a_plan_added_later_comes_before_the_keys_until_the_person_orders_them() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let keys = Keys::default();
+        let key = add_checked(&keys, "codex", KEY, taken).unwrap().id;
+        let add_plan = || {
+            let (_, plan) = mutate(|store| store.add_pool_account("codex")).unwrap();
+            let home = std::path::PathBuf::from(plan.credential_home.unwrap());
+            let auth = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+            std::fs::write(home.join("auth.json"), auth).unwrap();
+            plan.id
+        };
+        let plan = add_plan();
+        let other = add_checked(&keys, "codex", "sk-fixture-0000000005678", taken);
+        let all = [plan.clone(), key.clone(), other.unwrap().id];
+        all_agree(&all);
+
+        // Once the person ordered them, a new one comes last whatever it is.
+        let mut moved = all.to_vec();
+        moved.rotate_left(1);
+        crate::execution_environments::set_account_order(&moved).unwrap();
+        moved.push(add_plan());
+        all_agree(&moved);
+    }
+
+    /// The sign-in of the tool itself can be a key too, and the person can turn
+    /// it on after a plan is there.
+    #[test]
+    fn a_key_the_tool_is_signed_in_with_comes_after_the_plan_once_it_is_on() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let sign_in = |folder: &std::path::Path, auth: &str| {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("auth.json"), auth).unwrap();
+        };
+        let key = r#"{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}"#;
+        sign_in(&home.path().join(".codex"), key);
+        let (_, plan) = mutate(|store| {
+            store.register_account("codex");
+            store.add_pool_account("codex")
+        })
+        .unwrap();
+        let plan_home = plan.credential_home.unwrap();
+        let tokens = r#"{"tokens":{"refresh_token":"fixture"}}"#;
+        sign_in(std::path::Path::new(&plan_home), tokens);
+        crate::execution_environments::set_account_used("codex", true).unwrap();
+        all_agree(&[plan.id, "codex".to_owned()]);
+    }
+
+    #[test]
+    fn an_account_added_later_comes_last_in_the_order_across_tools_too() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let keys = Keys::default();
@@ -241,11 +333,11 @@ mod tests {
         let (store, plan) = mutate(|store| store.add_pool_account("codex")).unwrap();
         assert_eq!(
             store.account_order(&[]),
-            [first.id, plan.id, key.clone()],
-            "whatever is billed comes last"
+            [first.id, key.clone(), plan.id],
+            "a key has its place like any other account"
         );
         let mut moved = store.account_order(&[]);
-        moved.rotate_right(1);
+        moved.rotate_left(1);
         let (store, _) = mutate(|store| {
             store.set_account_order(&moved, &[])?;
             store.add_pool_account("codex")

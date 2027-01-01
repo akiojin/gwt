@@ -75,7 +75,7 @@ test("this computer and this project have a screen each, and a link leads to the
   document.addEventListener("settings:section-changed", event => selected.push(event.detail.section));
   body.querySelector("[data-settings-switch]").click();
   assert.deepEqual(at(), ["machine", "general"]);
-  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends"]);
+  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system"]);
   assert.match(body.querySelector(".settings-toolbar").textContent, /^gwt settingsThese apply to every project on this computer\. Project settings$/);
   openTab(body, "metrics");
   open({ section: "team" });
@@ -97,15 +97,21 @@ test("without a project there is no way to project settings", () => {
   assert.equal(body.querySelector('[data-settings-switch], [data-settings-link="issues"], [data-settings-place]'), null);
 });
 
-test("the folder of the project is copied whole, and the button says whether it was", async () => {
+test("the folder of the project is copied whole, and the button says whether it was", async context => {
   const copied = [], answers = [true, false];
   const { body, show } = createSettings({ copyText: async text => { copied.push(text); return answers.shift(); } });
   show(body);
   const copy = body.querySelector('[aria-label="Copy the folder of this project"]');
-  for (const said of ["Copied", "Not copied"]) {
+  // A failure stays to be read; the next press asks again.
+  const turn = async () => { for (let left = 5; left; left -= 1) await new Promise(resolve => setImmediate(resolve)); };
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [said, later] of [["Copied", "Copy"], ["Not copied", "Not copied"]]) {
     copy.click();
-    await settle();
+    await turn();
     assert.equal(copy.textContent, said);
+    context.mock.timers.tick(2000);
+    await turn();
+    assert.equal(copy.textContent, later);
   }
   assert.deepEqual(copied, ["/projects/A", "/projects/A"]);
 });
@@ -205,9 +211,11 @@ test("the wait for a merge and the corrections are read and changed for one proj
   assert.equal(limit("fix-rounds").value, "5");
   sent.length = 0;
   choose(limit("merge-wait"), "1440");
-  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", change: { merge_wait_minutes: 1440 } });
+  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", merge_wait_minutes: 1440 });
+  const reads = readFileSync(new URL("../../tests/scheduler_protocol_test.rs", import.meta.url), "utf8");
+  assert.ok(reads.includes(JSON.stringify(sent.at(-1))), "gwt reads it as it is sent");
   enterNumber(limit("fix-rounds"), "0");
-  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", change: { fix_rounds: 0 } });
+  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_delivery_limits", fix_rounds: 0 });
   enterNumber(limit("fix-rounds"), "-1");
   enterNumber(limit("fix-rounds"), "");
   assert.equal(sent.length, 2, "what is no count is not sent");

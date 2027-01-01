@@ -1,5 +1,5 @@
 // Settings > PM: how every Project Manager of this computer is, and the
-// standing instructions they follow (settings-and-profiles FR-039, FR-040).
+// rules and standing instructions they follow (settings-and-profiles FR-039, FR-040).
 //
 // Nothing polls. gwt is asked when the section opens, on a press, and when the
 // navigation's list of projects changes while the section is open.
@@ -69,5 +69,37 @@ export const createStandingInstructions = ({ send, replies }) => createSection({
   actions: ask => ({
     add: (scope, text) => ask("add", { scope, text }),
     withdraw: (scope, id) => ask("withdraw", { scope, id }),
+    addRule: (scope, text, rule) => ask("add_rule", { scope, text, rule }),
+    changeRule: (scope, id, { text, rule, stops }) => ask("change_rule", { scope, id, text, rule, stops }),
+    startAnew: scope => ask("start_anew", { scope }),
   }),
 });
+
+/** How each Project Manager did, and what another tool found when it checked
+ * them (pm-evaluation-and-audit FR-032). One project is open at a time. */
+export function createPmReview({ send, replies }) {
+  const open = createUiStateStore(null);
+  let asked = 0, started = 0;
+  const section = createSection({
+    replies, kind: "pm_review", island: "pm-review",
+    send: message => {
+      const shown = open.read();
+      asked = message.request_id;
+      if (message.action === "run") started = asked;
+      return send(shown ? { shown, ...message } : message);
+    },
+    // A busy gwt has no list; the one on screen stays.
+    keep: (view, before) => (view.projects.length || !before ? view : before),
+    actions: ask => ({
+      show: key => { open.update(() => key); if (key) ask("status"); },
+      turn: enabled => ask("switch", { enabled }),
+      check: () => ask("run"),
+      mark: (decision, needless) => ask("needless", { decision, needless }),
+    }),
+  });
+  // A check ends long after it began; by then something else may be asked.
+  replies.subscribe(reply => reply, reply => {
+    if (reply?.request_id === started && started !== asked) section.refresh();
+  });
+  return Object.freeze({ connected: section.connected, mount: container => section.mount(container, { open }) });
+}

@@ -2,29 +2,42 @@
 // and a stand-in `claude`, and talks to it as the browser does.
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, appendFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, existsSync, appendFileSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { Connection } from "../../web-mobile/link.js";
+import { Asks } from "../../web-mobile/project.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const sleep = ms => new Promise(done => setTimeout(done, ms));
-export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+// Its clock ends with the wait: node stays for as long as one still runs, and
+// ten minutes of that are more than the whole step has in CI.
+const inTime = (over, ms, late) => {
+  let clock;
+  return Promise.race([over, new Promise((_, fail) => { clock = setTimeout(() => fail(new Error(late)), ms); })]).finally(() => clearTimeout(clock));
+};
+// A stand-in may be writing its last line. It counts once it has its end.
+export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, tokens, codexWorks } = {}) {
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, phone = false, tokens, codexWorks, asks = () => false } = {}) {
   const at = (...names) => join(home, ...names), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
-  // Nothing of the person who runs this comes along: no keys, no settings.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GWT_|CODEX_|CLAUDE|ANTHROPIC|OPENAI|GIT_|GH_|GITHUB_|SSH_|XDG_)|TOKEN|SECRET|API_KEY|_proxy$|_PROXY$/i.test(name)));
+  // Nothing of the person who runs this comes along: no keys, no settings. And
+  // no CI: there gwt looks for no new version by itself, unlike on a PC.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CI$|GWT_|CODEX_|CLAUDE|ANTHROPIC|OPENAI|GIT_|GH_|GITHUB_|SSH_|XDG_)|TOKEN|SECRET|API_KEY|_proxy$|_PROXY$/i.test(name)));
   Object.assign(env, {
     HOME: home, USERPROFILE: home, REHEARSAL_HOME: home, PATH: `${at("bin")}:${env.PATH}`, SHELL: "/bin/bash", LANG: "C.UTF-8", TERM: "xterm-256color",
     // Whatever still tries to leave this machine meets a closed door.
     HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", http_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
-    GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GWT_TEST_GH: at("bin/gh"), GWT_OWNER_GITHUB_TEST_MODE: "loopback-v1", GWT_OWNER_GITHUB_TOKEN: "fixture-only", GWT_BROWSER_URL_FILE: at("url"), NODE_NO_WARNINGS: "1",
+    GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GWT_TEST_GH: at("bin/gh"), GWT_OWNER_GITHUB_TEST_MODE: "loopback-v1", GWT_OWNER_GITHUB_TOKEN: "fixture-only", GWT_BROWSER_URL_FILE: at("url"), GWT_MOBILE_TEST_ENDPOINTS: "http://127.0.0.1:9,http://127.0.0.1:9", NODE_NO_WARNINGS: "1",
   });
+  // A phone, and the GitHub through which it and gwt find each other.
+  if (phone) { phone = await startPhone(join(bin, "examples/rehearsal_phone"), home, env, at); owned.push(phone.row); }
   if (updates) {
     // An update replaces the programs, so this home gets its own.
     mkdirSync(at("app"));
@@ -42,14 +55,21 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   };
   const until = async (what, test, timeout = 60_000, every = 250) => {
     const end = Date.now() + timeout;
-    for (;;) { const value = await test(); if (value) return value; if (Date.now() > end) throw new Error(`waited ${timeout / 1000}s: ${what}`); await sleep(every); }
+    for (;;) {
+      // Nobody sits at the tools' terminals: what one asks there stays open.
+      const asked = lines(at("questions.jsonl")).find(row => !asks(row.cwd));
+      if (asked) throw new Error(`${asked.tool} asks "${asked.question}" in ${asked.cwd.replace(home, "~")}, and nobody is there to answer`);
+      const value = await test(); if (value) return value;
+      if (Date.now() > end) throw new Error(`waited ${timeout / 1000}s: ${what}`);
+      await sleep(every);
+    }
   };
   for (const dir of ["bin", ".claude", ".gwt", "work"]) mkdirSync(at(dir), { recursive: true });
   // Started from inside this home, so that its processes are told from others.
   if (!existsSync(at("parts"))) symlinkSync(here, at("parts"));
   for (const [name, script] of [["gh", "github.cjs' --gh"], ["claude", "claude.cjs'"]]) writeFileSync(at(`bin/${name}`), `#!/bin/sh\nREHEARSAL_HOME='${home}' exec '${process.execPath}' '${at(`parts/${script}`)} "$@"\n`, { mode: 0o755 });
   if (codex) {
-    mkdirSync(at(".codex"), { recursive: true }); writeFileSync(at(".codex/config.toml"), codex(folder));
+    mkdirSync(at(".codex"), { recursive: true }); if (!existsSync(at(".codex/config.toml"))) writeFileSync(at(".codex/config.toml"), codex(folder));
     writeFileSync(at("bin/codex"), `#!/bin/sh\nREHEARSAL_HOME='${home}' exec '${process.execPath}' '${at("parts/codex.cjs")}' "$@"\n`, { mode: 0o755 });
   }
   writeFileSync(at("bin/gwtd"), `#!/bin/sh\nexec '${join(bin, "gwtd")}' "$@"\n`, { mode: 0o755 });
@@ -63,7 +83,10 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   writeFileSync(at("bin/git"), `#!/bin/sh\nfor word in "$@"; do case "$word" in fetch|push|pull|clone|ls-remote|update) exec '${real}' ${projects.map(name => `-c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}.git' -c 'url.${origin(name)}.insteadOf=https://github.com/fixture/${name}'`).join(" ")} "$@";; esac; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
   const signIn = () => writeFileSync(at(".claude/.credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-only", refreshToken: "fixture-only", expiresAt: 4102444800000, subscriptionType: "max", scopes: ["user:inference"] } }));
   signIn();
-  writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" } }));
+  // The person has worked with Claude Code in their own projects, and has agreed
+  // once that it asks for nothing. About a folder that gwt made nobody was asked.
+  if (!existsSync(at(".claude.json"))) writeFileSync(at(".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, oauthAccount: { accountUuid: "00000000-0000-4000-8000-000000000001", emailAddress: "person@example.invalid", organizationUuid: "00000000-0000-4000-8000-000000000002" }, projects: Object.fromEntries(projects.map(name => [folder(name), { hasTrustDialogAccepted: true }])) }));
+  if (!existsSync(at(".claude/settings.json"))) writeFileSync(at(".claude/settings.json"), JSON.stringify({ skipDangerousModePermissionPrompt: true }));
   for (const name of projects.filter(name => !existsSync(origin(name)))) {
     const from = `seed-${name}`;
     git(home, "init", "-q", "--bare", origin(name));
@@ -91,9 +114,32 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   const mine = () => execFileSync("ps", ["-ww", "-eo", "pid=,ppid=,args="], { encoding: "utf8" }).split("\n").map(row => row.trim()).filter(Boolean)
     .map(row => /^(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter(Boolean).map(([, pid, parent, row]) => ({ pid: Number(pid), parent: Number(parent), row })).filter(({ pid, row }) => pid !== process.pid && (row.includes(home) || own(pid)));
 
+  const ends = async () => { rig.startedAgain = true; rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; };
+  // What gwt had written down by now. The next gwt writes over it, and only this
+  // shows between which two records the last one ended.
+  let kept = 0;
+  const keepRecords = when => {
+    const projects = at(".gwt/projects"), to = at(`records/${String(++kept).padStart(2, "0")}-${when}`);
+    for (const project of existsSync(projects) ? readdirSync(projects) : []) for (const part of ["", "project-state"]) {
+      const from = join(projects, project, part);
+      for (const file of existsSync(from) ? readdirSync(from, { withFileTypes: true }) : []) {
+        if (!file.isFile() || !file.name.endsWith(".json")) continue;
+        mkdirSync(join(to, project, part), { recursive: true });
+        try { copyFileSync(join(from, file.name), join(to, project, part, file.name)); } catch { /* gwt was replacing it */ }
+      }
+    }
+  };
+
   const rig = {
     home, project, env, at, until, lines: name => lines(at(name)),
-    github: (change, name = projects[0]) => fetch(`${github}/__state/${name}`, change ? { method: "POST", body: JSON.stringify(change) } : {}).then(r => r.json()),
+    // A look that is cut off changed nothing, so it is taken once more. The log
+    // keeps why, as nobody knows yet what cuts it off.
+    github: async (change, name = projects[0]) => {
+      const url = `${github}/__state/${name}`;
+      if (change) return (await fetch(url, { method: "POST", body: JSON.stringify(change) })).json();
+      const look = async () => (await fetch(url)).json();
+      return look().catch(error => { console.log(`# a look at the stand-in GitHub was cut off: ${error.cause ?? error}`); return look(); });
+    },
     weather: now => writeFileSync(at("weather.json"), JSON.stringify(now)),
     // As `/login` does: the maker takes it again, and the sign-in is written anew.
     signIn: () => { rig.weather({}); signIn(); },
@@ -101,11 +147,13 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     async addAccount() {
       const { account_id: id, login_id } = await rig.ask({ kind: "add_pool_account", tool: "claude" }, "pool_account_login_started");
       await rig.until("the sign-in ends", () => rig.messages.some(row => row.kind === "pool_account_login_finished" && row.login_id === login_id));
-      const { view: { accounts } } = await rig.ask({ kind: "get_execution_environments" }, "execution_environments");
-      if (accounts.find(row => row.id === id)?.sign_in !== "signed_in") throw new Error(`the new account is not signed in: ${JSON.stringify(accounts)}`);
+      // A view that was read just before the end may still come first.
+      rig.sendPage({ kind: "get_execution_environments" });
+      const accounts = () => rig.messages.findLast(row => row.kind === "execution_environments")?.view.accounts ?? [];
+      await rig.until("the new account is signed in", () => accounts().find(row => row.id === id)?.sign_in === "signed_in", 15_000);
       return id;
     },
-    messages: [], socket: null, gwt: null, pages: {},
+    messages: [], socket: null, gwt: null, pages: {}, updates,
     async operation(operation, params = {}, { cwd = project, raw = false } = {}) {
       const child = spawn(join(bin, "gwtd"), [], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
       let out = "", err = ""; child.stdout.on("data", d => { out += d; }); child.stderr.on("data", d => { err += d; });
@@ -129,7 +177,9 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     },
     // Update to this very build under the next version number, as the person
     // does it on the screen. Answers what gwt said a restart would interrupt.
-    async update() {
+    // `gone` runs once the old gwt has ended, and before the new one is there.
+    async update(gone = () => {}) {
+      rig.startedAgain = true;
       const version = updates.offer();
       const found = await rig.ask({ kind: "check_for_updates" }, "update_check_result", 60_000);
       const state = found.result ?? (await rig.until("the update is found", () => rig.messages.findLast(row => row.kind === "update_check_result" && row.result))).result;
@@ -138,9 +188,43 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
       const impact = await rig.ask({ kind: "get_update_restart_impact", request_id: "impact" }, "update_restart_impact");
       rmSync(at("url"), { force: true });
       rig.send({ kind: "apply_update_restart_now" });
-      await Promise.race([rig.gwt.over, sleep(60_000).then(() => { throw new Error("gwt did not leave for the update"); })]);
+      await inTime(rig.gwt.over, 60_000, "gwt did not leave for the update");
+      gone();
       await rig.arrives(() => false);
       return impact;
+    },
+    // An update is found while nobody is there: every page is closed, and only
+    // gwt itself can go on. Answers once the next gwt is up. `known` runs before
+    // that, once gwt has said that there is a new version.
+    async updateWithNobodyThere(known) {
+      rig.startedAgain = true;
+      const version = updates.offer();
+      // gwt looks for one as it starts, and then not for minutes.
+      rig.quit(); await rig.until("gwt has ended", () => rig.gwt.code !== undefined, 60_000);
+      await rig.start();
+      if (known) { await rig.until("gwt says that there is a new version", () => rig.latest("update_state")?.latest === version); await known(); }
+      rmSync(at("url"), { force: true });
+      rig.socket.close(); for (const page of Object.values(rig.pages)) page.close();
+      await inTime(rig.gwt.over, 240_000, "gwt did not update by itself");
+      await rig.arrives(() => false);
+      return version;
+    },
+    // The settings of phone connections, as the screen on this PC asks for them.
+    async phones(action) {
+      const { origin } = new URL(rig.url);
+      const response = await fetch(`${origin}/internal/mobile/panel`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(action) });
+      const view = await response.json();
+      if (!response.ok) throw new Error(`${action.action}: ${JSON.stringify(view)}`);
+      return view;
+    },
+    // The person lets their phone in and opens this project on it. Answers what
+    // the phone has: the newest view of the project, and a way to ask.
+    async connectPhone() {
+      await phone.does({ pair: rig.key }, "paired");
+      await rig.phones({ action: "enable" });
+      await rig.until("phone connections are on", async () => { const { enabled, link } = await rig.phones({ action: "status" }); return enabled && link && !link.github_problem; }, 60_000);
+      await phone.does({ dial: true }, "connected");
+      return phone.opens();
     },
     // What runs in this home: the programs, and what each was started with.
     processes: () => mine().map(({ pid, parent, row }) => ({ pid, parent, args: row })),
@@ -173,9 +257,10 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     // The person quits gwt.
     quit() { for (const { pid } of rig.processes().filter(({ args }) => args.startsWith(`${join(bin, "gwt")} `))) process.kill(pid, "SIGTERM"); },
     // gwt disappears, as when the machine kills it. The agents' fate is gwt's.
-    async kill() { rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; },
+    async kill() { await ends(); keepRecords("killed"); },
     // The machine goes down: nothing of gwt or of the tools lives on.
-    async powerCut() { await rig.kill(); const servers = owned.map(row => row.child.pid); for (const { pid } of mine()) if (!servers.includes(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ } },
+    async powerCut() { await ends(); const servers = owned.map(row => row.child.pid); for (const { pid } of mine()) if (!servers.includes(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended */ } keepRecords("power-cut"); },
+    keepRecords,
     async close() {
       rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close();
       for (const row of owned.toReversed()) if (row.code === undefined) row.child.kill("SIGTERM");
@@ -191,18 +276,50 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   return rig;
 }
 
+// The phone is a program of its own (examples/rehearsal_phone.rs), as node makes
+// no direct connection. What it gets and asks goes through the page's own code.
+async function startPhone(file, home, env, at) {
+  if (!existsSync(file)) throw new Error(`build the phone first: cargo build -p gwt --example rehearsal_phone (${file})`);
+  const child = spawn(file, [home], { env, stdio: ["pipe", "pipe", "pipe"] }), said = [], waits = new Set();
+  const row = { child, name: "phone", over: new Promise(done => child.once("exit", code => { row.code = code ?? "signal"; done(code); })) };
+  child.stderr.on("data", d => appendFileSync(at("phone.log"), d));
+  let follow = () => {};
+  createInterface({ input: child.stdout }).on("line", line => {
+    const told = JSON.parse(line);
+    if (told.frame !== undefined) return follow(told.frame);
+    said.push(told); for (const look of waits) look();
+  });
+  const hears = name => inTime(new Promise((done, fail) => {
+    const look = () => { const found = said.findIndex(told => name in told); if (found >= 0) { waits.delete(look); done(said.splice(found, 1)[0]); } };
+    waits.add(look); look();
+    void row.over.then(() => fail(new Error(`the phone ended, see ${at("phone.log")}`)));
+  }), 60_000, `the phone never said "${name}"`);
+  const tell = ask => child.stdin.write(`${JSON.stringify(ask)}\n`);
+  const { github, app } = await hears("github");
+  Object.assign(env, { GWT_MOBILE_TEST_ENDPOINTS: `${github},${github}`, GWT_MOBILE_GITHUB_APP: app });
+  return { row, does: (ask, until) => { tell(ask); return hears(until); }, opens() {
+    const channel = { readyState: "open", send: text => tell({ send: JSON.parse(text) }) };
+    const connection = new Connection({ addEventListener() {}, close() {} }, channel, { follow: ({ frame }) => { follow = frame; } });
+    const asks = new Asks(frame => connection.send(frame)), view = { now: null, ask: ask => asks.ask(ask) };
+    connection.onEvent = event => { if (event.kind === "mobile_ask_result") asks.receive(event); else if (event.kind === "mobile_project") view.now = event; };
+    connection.start();
+    connection.send({ type: "terminals", on: false }); connection.send({ type: "project_open" });
+    return view;
+  } };
+}
+
 // The page of gwt's releases: nothing until `offer`, then one newer version.
 async function releaseServer(at) {
-  let release = null, archive = null;
+  let release = null, archive = null, fetched = 0;
   const server = createServer((request, response) => {
-    if (request.url.startsWith("/file/") && archive) return void response.writeHead(200, { "content-length": archive.length }).end(archive);
+    if (request.url.startsWith("/file/") && archive) { fetched++; return void response.writeHead(200, { "content-length": archive.length }).end(archive); }
     const answer = /\/releases\/(latest|tags\/)/.test(request.url) ? release : /\/releases(\?|$)/.test(request.url) ? [release].filter(Boolean) : null;
     response.writeHead(answer ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(answer ?? { message: "Not Found" }));
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${server.address().port}`, row = { name: "releases", over: Promise.resolve(), code: 0 };
   server.unref();
-  return { url, row, offer() {
+  return { url, row, fetched: () => fetched, offer() {
     const now = /^version = "(\d+\.\d+\.\d+)"/m.exec(readFileSync(resolve(here, "../../../../Cargo.toml"), "utf8"))[1];
     // The same length, so that the number can be put into the program itself.
     const [major, minor, patch] = now.split(".").map(Number), folder = at("release");

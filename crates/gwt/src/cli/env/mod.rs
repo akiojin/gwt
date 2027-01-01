@@ -121,6 +121,18 @@ pub trait CliEnv {
         &mut self,
         number: u64,
     ) -> io::Result<gwt_git::pr_status::PrCompletionSnapshot>;
+    /// What the commit `head` hides from a review. `base` is a branch or a
+    /// commit of this project's repository.
+    fn hidden_in_change(
+        &mut self,
+        base: &str,
+        head: &str,
+    ) -> io::Result<gwt_core::hidden_text::HiddenInChange>;
+    /// The branch of an open pull request, and what it hides from a review.
+    fn hidden_in_pr(
+        &mut self,
+        number: u64,
+    ) -> io::Result<(String, gwt_core::hidden_text::HiddenInChange)>;
     /// Arm GitHub auto-merge for an already authorized and reviewed head.
     fn enable_pr_auto_merge(
         &mut self,

@@ -1,5 +1,6 @@
 //! gwt-skills: Embedded skill bundling, distribution, and hooks management for gwt.
 
+mod antigravity_plugin;
 pub mod asset_io;
 pub mod assets;
 mod codex_config_edit;
@@ -30,6 +31,7 @@ pub mod registry;
 pub mod settings_local;
 pub mod validate;
 
+pub use antigravity_plugin::generate_antigravity_plugin;
 pub use asset_io::{AssetIoError, AssetRoute};
 pub use codex_home::{
     codex_env_key, codex_home_for_worktree, codex_provider_id,
@@ -37,7 +39,7 @@ pub use codex_home::{
     CodexHomeConfig, DEFAULT_WIRE_API, RESERVED_PROVIDER_IDS,
 };
 pub use codex_hook_trust::{
-    codex_hook_trust_key_path, collect_codex_managed_hook_trust_entries,
+    codex_hook_trust_key_path, codex_project_is_trusted, collect_codex_managed_hook_trust_entries,
     collect_codex_managed_hook_trust_entries_for_mode,
     inspect_codex_managed_hook_trust_for_mode_with_expected_bin, register_codex_managed_hook_trust,
     register_codex_managed_hook_trust_for_mode,
@@ -71,17 +73,15 @@ pub use hooks::{
     restore_from_backup, Hook, HooksConfig, HooksError,
 };
 pub use provider_hooks::{
-    generate_hermes_hooks, generate_openclaw_hooks, generate_opencode_hooks, hermes_is_configured,
-    hermes_is_configured_global, hermes_launch_choices, hermes_launch_choices_global,
-    hermes_provider_choices, hermes_source_home, opencode_is_configured,
-    opencode_is_configured_global, HermesLaunchChoices,
+    generate_hermes_hooks, generate_openclaw_hooks, generate_opencode_hooks, hermes_source_home,
 };
 pub use registry::{EmbeddedSkill, RegistryError, SkillRegistry};
 pub use settings_local::{
     build_output_owner_root, claude_stop_hooks, codex_hooks_paths_for_codex_discovery,
     decode_powershell_encoded_command, generate_codex_hooks, generate_codex_hooks_for_mode,
     generate_settings_local, managed_hook_config_has_user_content,
-    managed_hook_config_is_git_tracked, CodexHookDiscoveryMode, CANONICAL_HOOK_BIN,
+    managed_hook_config_is_git_tracked, set_codex_start_context_limit, CodexHookDiscoveryMode,
+    CANONICAL_HOOK_BIN, CODEX_START_CONTEXT_LIMIT,
 };
 
 #[cfg(test)]

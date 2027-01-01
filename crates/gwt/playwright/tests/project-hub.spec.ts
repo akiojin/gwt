@@ -130,7 +130,16 @@ test("live isolated Hub opens a manual path and acknowledges an already-open Pro
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.locator("[data-open-input]").fill(projectRoot!);
       await page.locator("[data-open-submit]").click();
-      await page.locator("[data-open-start]").click({ timeout: 60_000 });
+      // first-run-setup FR-052: asked the first time only, and nothing opens before the answer.
+      const start = page.locator("[data-open-start]");
+      await expect(start).toBeVisible({ timeout: 60_000 });
+      const trust = page.locator("[data-open-trust]");
+      if (await trust.count()) {
+        expect(round).toBe(1);
+        await expect(start).toBeDisabled();
+        await trust.getByRole("radio", { name: /Not now/ }).check();
+      }
+      await start.click();
       await expect.poll(() => openedEvents).toBeGreaterThanOrEqual(round);
       await expect(page).toHaveURL(/\/p\/[a-f0-9]+(\?|$)/);
       await expect(page.locator("#close-project-button")).toBeVisible();
@@ -448,11 +457,26 @@ test.describe("Project Hub and routes", () => {
     await expect(menu).toBeHidden();
     await expect(name).toBeFocused();
     await name.click();
-    await menu.locator(`[data-switch-project="${projectB.project_key}"]`).click();
-    await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}\\?view=chat$`));
+    // The next project opens in this page, which takes the screen off the
+    // address once it has read it (project-per-browser-tab FR-047).
+    await page.evaluate(() => { (window as any).__samePage = true; });
+    const beta = menu.locator(`[data-switch-project="${projectB.project_key}"]`);
+    await expect(beta).toHaveAttribute("href", `/p/${projectB.project_key}?view=chat`);
+    await beta.click();
+    await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}(\\?view=chat)?$`));
     await page.setViewportSize({ width: 1280, height: 900 });
     await expect(name).toBeHidden();
-    await expect(page.locator(".app-head__project .app-head__project-name")).toHaveText("Beta");
+    const shownName = page.locator(".app-head__project .app-head__project-name");
+    await expect(shownName).toHaveText("Beta");
+    const current = page.locator('a[data-side-project][aria-current="page"]');
+    await expect(current).toHaveAttribute("data-side-project", projectB.project_key);
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/p/${projectA.project_key}`));
+    await expect(shownName).toHaveText("Alpha");
+    await expect(current).toHaveAttribute("data-side-project", projectA.project_key);
+    await page.goForward();
+    await expect(shownName).toHaveText("Beta");
+    expect(await page.evaluate(() => (window as any).__samePage), "nothing was loaded again").toBe(true);
     expect(errors).toEqual([]);
   });
 
@@ -607,16 +631,67 @@ test.describe("Project Hub and routes", () => {
     await expect(open).toHaveAttribute("data-open-step", "check");
     const asked = await page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "inspect_project").at(-1));
     expect(asked.path).toBe("E:\\repos\\alpha");
-    await page.evaluate(request_id => (window as any).__gwtHubReply({ kind: "project_inspected", request_id, environments_chosen: true, inspection: {
+    await page.evaluate(request_id => (window as any).__gwtHubReply({ kind: "project_inspected", request_id, environments_chosen: true, asks_trust: true, inspection: {
       repository: "example/alpha", can_write: true, base_branch: "main", required_checks: 1, force_push_refused: true, instructions: [],
       issues: { open: 0, more: false, outside: 0, unconfirmed: 0 }, folder: { shape: "worktree" },
     } }), asked.request_id);
     await expect(open.getByRole("heading", { name: "alpha is ready to start" })).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("open-folder-ready.png") });
+    await expect(open.locator("[data-open-start]")).toBeDisabled();
+    await page.screenshot({ path: testInfo.outputPath("open-folder-asks.png"), fullPage: true });
+    await open.getByRole("radiogroup", { name: "Do you trust the files in this project?" }).getByRole("radio", { name: /^Trust/ }).check();
+    await page.screenshot({ path: testInfo.outputPath("open-folder-ready.png"), fullPage: true });
     await open.locator("[data-open-start]").click();
     const request_id = await page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "reopen_recent_project").at(-1).request_id);
     await page.evaluate(({ request_id, project }) => (window as any).__gwtHubReply({ ...project, kind: "project_opened", request_id }), { request_id, project: projectA });
-    await expect(page).toHaveURL(/\/p\/0123456789abcdef\?view=chat$/);
+    // The project's page takes the screen off the address once it has read it.
+    await expect(page).toHaveURL(/\/p\/0123456789abcdef(\?view=chat)?$/);
+    await expect(page.locator(".app-head__project .app-head__project-name")).toHaveText("Alpha");
+    expect(errors).toEqual([]);
+  });
+
+  test("Home and a project take turns on the same page, and the navigation is never empty", async ({ page }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+    await installEmbeddedRoutes(page);
+    await installRouteBackend(page);
+    await page.goto(HUB_URL);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.evaluate(event => (window as any).__gwtHubReply(event), { kind: "side_list", full: true, tasks: [], removed: [], pm: "running",
+      projects: [projectA, projectB].map(project => ({ project_key: project.project_key, title: project.title,
+        running: 0, error: false, pm_error: false, disconnected: false, next: [] })) });
+    const row = (project: typeof projectA) => page.locator(`a[data-side-project="${project.project_key}"]`);
+    await expect(row(projectB)).toBeVisible();
+    await page.evaluate(() => {
+      const seen = (window as any).__rows = { fewest: Infinity };
+      const look = () => {
+        seen.fewest = Math.min(seen.fewest, document.querySelectorAll("a[data-side-project]").length);
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    const name = page.locator(".app-head__project .app-head__project-name");
+    const home = page.locator('.app-side__main [data-destination="home"]');
+    await row(projectA).click();
+    await expect(name).toHaveText("Alpha");
+    await expect(page.locator("[data-hub]")).toHaveCount(0);
+    await home.click();
+    await expect(page.locator("[data-hub]")).toBeVisible();
+    await expect(page).toHaveURL(HUB_URL);
+    await expect(page).toHaveTitle("gwt — Home");
+    await expect(page.locator("#app")).toHaveCount(0);
+    await row(projectB).click();
+    await expect(name).toHaveText("Beta");
+    await page.goBack();
+    await expect(page.locator("[data-hub]")).toBeVisible();
+    await page.goBack();
+    await expect(name).toHaveText("Alpha");
+    await page.goForward();
+    await expect(page.locator("[data-hub]")).toBeVisible();
+    // The watch above is gone once a page is loaded anew.
+    expect(await page.evaluate(() => (window as any).__rows?.fewest)).toBe(2);
+    const open = await page.evaluate(() => (window as any).__gwtRouteSockets.filter((socket: any) => socket.readyState < 2).map((socket: any) => socket.projectKey));
+    expect(open, "Home holds its own connection and no project's").toEqual([null]);
     expect(errors).toEqual([]);
   });
 
@@ -645,6 +720,42 @@ test.describe("Project Hub and routes", () => {
     await page.screenshot({ path: testInfo.outputPath("hub.png") });
     await page.locator('[data-hub-action="open-project"]').click();
     await expect(page.locator("[data-open-project]")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  // project-list-screen FR-018.
+  test("a closed project leaves the list and Undo brings it back", async ({ page }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+    await installEmbeddedRoutes(page);
+    await installRouteBackend(page);
+    const old = { title: "a-shop-with-a-rather-long-folder-name", path: "/Users/e2e/secret/shop", kind: "git", project_key: "00000000000000aa", opened_at: "2026-11-20T01:00:00Z", folder_gone: true };
+    const beta = { ...projectB, path: "/Users/e2e/secret/beta", opened_at: "2026-12-20T01:00:00Z" };
+    const say = (recent_projects: unknown[]) => page.evaluate(hub => (window as any).__gwtHubReply({ kind: "hub_state", hub }),
+      { app_version: "9.9.9", projects: [projectA], recent_projects, orphan_daemons: [] });
+    const asked = () => page.evaluate(() => (window as any).__gwtSent.map((entry: any) => entry.message).filter((message: any) => message.kind === "set_closed_project_listed"));
+    const row = page.locator(`[data-project-row="${old.project_key}"]`), undo = page.getByRole("button", { name: `Undo: put ${old.title} back on this list` });
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(HUB_PROJECTS_URL);
+      await expect(page.locator('[data-hub-list="open"] a.gwt-hub__project')).toHaveCount(2);
+      await say([old, beta]);
+      await page.screenshot({ path: testInfo.outputPath(`closed-projects-${width}.png`) });
+      await row.getByRole("button", { name: `Take ${old.title} off the list` }).click();
+      await expect.poll(asked).toEqual([{ kind: "set_closed_project_listed", project_key: old.project_key, listed: false }]);
+      await say([beta]);
+      await expect(row).toHaveCount(0);
+      await expect(undo).toBeFocused();
+      await expect(page.locator('[data-hub-list="recent"] > li')).toHaveCount(2);
+      await page.screenshot({ path: testInfo.outputPath(`closed-project-off-the-list-${width}.png`) });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await undo.click();
+      await say([old, beta]);
+      await expect(undo).toHaveCount(0);
+      await expect(row.locator("a.gwt-hub__project")).toBeFocused();
+      expect((await asked()).at(-1)).toEqual({ kind: "set_closed_project_listed", project_key: old.project_key, listed: true });
+    }
     expect(errors).toEqual([]);
   });
 
@@ -890,7 +1001,6 @@ test.describe("shared header and footer", () => {
           environments: [{ id: "codex", name: "Codex 1", kind: "set", account_id: "codex", account_name: "Codex 1",
             via_tool: "codex", via_tool_name: "Codex", runtime: {}, tool_installed: true, projects: [] }],
           pm: { saved: false, entries: [{ environment_id: "codex" }] },
-          via_options: [],
         } });
         // SPEC #7347: the backend lists each provider with its default account.
         (window as any).__gwtHubReply({ kind: "provider_usage",
@@ -964,6 +1074,38 @@ test.describe("shared header and footer", () => {
     await expect.poll(() => page.evaluate(() => (window as any).__gwtSent.filter((sent: any) =>
       sent.message.kind === "update_machine_settings").map((sent: any) => sent.message.overall_pm_notice_read))).toEqual([true]);
     await say(false);
+    await expect(notice).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  // first-run-setup AC-041: Claude Code's notice, asked once for an account.
+  test("the notice of Claude Code is asked on Home for one account at a time", async ({ page }, testInfo) => {
+    const errors = await openRoute(page, testInfo, "/");
+    const settings = { kind: "machine_settings", settings_directory: "~/.gwt", terminal_shells: [], measurement_enabled: true, measurement_retention_days: 30, lower_when_busy: true };
+    const say = (account_id: string | null) => page.evaluate(event => (window as any).__gwtHubReply(event),
+      { ...settings, bypass_question: account_id ? { account_id, account: `Claude Code (${account_id}@example.com)` } : undefined });
+    await say("claude");
+    const notice = page.getByRole("region", { name: "Let Claude Code run without asking first?" });
+    await expect(notice).toContainText("Account: Claude Code (claude@example.com)");
+    await expect(notice.getByRole("link")).toHaveAttribute("href", "https://code.claude.com/docs/en/security");
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      const path = testInfo.outputPath(`bypass-notice-${width}.png`);
+      await page.screenshot({ path });
+      await testInfo.attach(`bypass-notice-${width}`, { path, contentType: "image/png" });
+    }
+    await notice.getByRole("button", { name: "Yes, for this account", exact: true }).click();
+    await say("claude-2");
+    await expect(notice).toContainText("Account: Claude Code (claude-2@example.com)");
+    // It opens for a press a moment after it took the place of the other one.
+    const no = notice.getByRole("button", { name: "No, ask me in the terminal", exact: true });
+    await expect(no).toBeEnabled();
+    await no.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__gwtSent.filter((sent: any) =>
+      sent.message.bypass_answer).map((sent: any) => sent.message.bypass_answer))).toEqual([
+      { account_id: "claude", accept: true }, { account_id: "claude-2", accept: false }]);
+    await say(null);
     await expect(notice).toHaveCount(0);
     expect(errors).toEqual([]);
   });

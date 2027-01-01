@@ -10,7 +10,7 @@ import { createGuide } from "./guide.js";
 import { createLogsSurface } from "./logs-surface.js";
 import { createNotificationSettings } from "./notification-settings.js";
 import { createPhoneConnection } from "./phone-connection.js";
-import { createPmOverview, createStandingInstructions } from "./pm-overview.js";
+import { createPmOverview, createPmReview, createStandingInstructions } from "./pm-overview.js";
 import { copyText, createDetachedIslandContainer } from "./react/islands.js";
 import { createReleaseNotesWindow } from "./release-notes-window.js";
 import { createSettingsSurface } from "./settings-surface.js";
@@ -23,7 +23,7 @@ const LOGS_ID = "machine-logs";
 
 export function createHubMachineScreens({
   // `events` holds what gwt said last, whatever it is about.
-  document, window, send, events, side, themeManager, projectsFolder, githubApps, openEnvironments, openHome, showSettings, showUpdates, showLogs,
+  document, window, signal, send, events, side, themeManager, projectsFolder, githubApps, openEnvironments, openHome, showSettings, showUpdates, showLogs,
   onVersion = () => {}, sideChanges = () => () => {},
 }) {
   const version = { current: null, latest: null };
@@ -35,11 +35,11 @@ export function createHubMachineScreens({
 
   const { applyBugReportEvent, ...bug } = createBugReport({ document, send });
   const guide = createGuide({ document });
-  const developerReplies = createUiStateStore(null), pmReplies = createUiStateStore(null), pmStarts = createUiStateStore(null), standingReplies = createUiStateStore(null);
+  const developerReplies = createUiStateStore(null), pmReplies = createUiStateStore(null), pmReviews = createUiStateStore(null), pmStarts = createUiStateStore(null), standingReplies = createUiStateStore(null);
   const notifications = createNotificationSettings({ window, send });
   const { handleUpdateState, handleUpdateAutoApply, handleUpdateProgress, handleUpdateApplyError, handleUpdateReady, handleUpdateDownloadStatus,
     handleUpdateApplyPendingPersisted, handleUpdateSettings, handleUpdateCheckResult, handleUpdateRestartImpact, ...updateController } = createUpdateCtaController({
-    document, send, setVersionState,
+    document, signal, send, setVersionState,
     // Home says it on the navigation; the screen itself has the buttons.
     showNotice: false,
     showLog: () => openLogs(),
@@ -56,9 +56,9 @@ export function createHubMachineScreens({
   const pmOverview = createPmOverview({ send, replies: pmReplies, starts: pmStarts, projectKey: null, changes: sideChanges, open: { home: openHome } });
   const settingsBody = createDetachedIslandContainer(document);
   const settings = createSettingsSurface({
-    document, machineOnly: true, send, focusWindowLocally: () => {}, activeProjectTab: () => null,
+    document, signal, machineOnly: true, send, focusWindowLocally: () => {}, activeProjectTab: () => null,
     focusOrSpawnPreset: () => showSettings(),
-    onOpenTools: () => openEnvironments("tools"),
+    onOpenTools: openEnvironments,
     onOpenAccounts: () => openEnvironments("environments"),
     onOpenLogs: () => openLogs(),
     commands: { "open-guide": guide.open, "report-bug": () => bug.open() },
@@ -69,6 +69,7 @@ export function createHubMachineScreens({
     sideStore: side,
     developerMode: createDeveloperMode({ send, replies: developerReplies }),
     pmOverview,
+    pmReview: createPmReview({ send, replies: pmReviews }),
     standingInstructions: createStandingInstructions({ send, replies: standingReplies }),
     phoneConnection: createPhoneConnection({ window, project: () => null }),
   });
@@ -119,16 +120,14 @@ export function createHubMachineScreens({
     autostart_error: settings.applyAutostartError,
     setup_checks: settings.applySetupChecks,
     first_run_setup_error: settings.applySetupChecks,
-    ...Object.fromEntries(["custom_agent_list", "custom_agent_saved", "custom_agent_deleted", "custom_agent_error", "backend_connection_result"]
-      .map(kind => [kind, settings.applyCustomAgentsReceiveEvent])),
-    ...Object.fromEntries(["agent_backend_list", "agent_backend_saved", "agent_backend_deleted", "agent_backend_error"]
-      .map(kind => [kind, settings.applyAgentBackendsReceiveEvent])),
     supported_agent_list: settings.applySupportedAgentList,
     supported_agent_maintenance: settings.applySupportedAgentMaintenance,
+    agent_versions: settings.applyAgentVersions,
     notification_settings: notifications.applySettings,
     native_notification_permission: ({ state }) => notifications.applyNativePermission(state),
     developer_mode: event => developerReplies.update(() => event),
     pm_overview: event => pmReplies.update(() => event),
+    pm_review: event => pmReviews.update(() => event),
     overall_pm_start: event => pmStarts.update(() => event),
     standing_instructions: event => standingReplies.update(() => event),
     ...Object.fromEntries(["log_entries", "log_entry_appended", "log_error", "logs_export"].map(kind => [kind, logs.applyLogsReceiveEvent])),

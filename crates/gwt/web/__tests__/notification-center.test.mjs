@@ -81,6 +81,9 @@ test("mount builds the screen with its history log region", () => {
   const screen = document.getElementById("notification-center");
   assert.ok(screen, "the screen is mounted");
   assert.equal(screen.getAttribute("aria-labelledby"), "notification-center-title");
+  // A double press on Dismiss never takes the next notice while it slides up
+  // (operator-design-system FR-094): a notice that is gone does not come back.
+  assert.ok(screen.hasAttribute("data-settle"));
   assert.equal(center.element().hidden, true, "not shown until the page places it");
   assert.equal(document.querySelector(".op-drawer, .op-drawer-backdrop, [aria-modal]"), null, "nothing covers the other screens");
   const log = screen.querySelector(".notification-center__list");
@@ -600,7 +603,7 @@ test("AC-031: a row shows its project and issue, and expands only when there is 
   assert.equal(generic.querySelector(".notification-center__message"), null);
 });
 
-test("AC-028: rows stand under their day, newest day first, and a repeat moves to its latest day", () => {
+test("AC-028: rows stand under their day, newest day first, and a repeat moves to its latest day", async () => {
   let clock = new Date(2026, 11, 20, 12);
   const { document, center } = setup({ now: () => clock });
   center.record({ kind: "a", title: "old" });
@@ -610,6 +613,8 @@ test("AC-028: rows stand under their day, newest day first, and a repeat moves t
   clock = new Date(2026, 11, 24, 0, 1);
   center.record({ kind: "a", title: "repeated" });
   center.record({ kind: "a", title: "new" });
+  click(document, document.querySelector("[data-notices-earlier]"));
+  await new Promise(setImmediate);
   const days = [...document.querySelectorAll(".notification-center__day")].map(day => [
     day.getAttribute("aria-label"), day.querySelector(".notification-center__day-title span").textContent,
     [...day.querySelectorAll(".notification-center__title")].map(title => title.textContent)]);
@@ -893,4 +898,39 @@ test("Issue #8700 expanding original reports does not activate the jump or count
   assert.ok(details.textContent.includes("<b>first</b>"));
   assert.equal(details.querySelector("b"), null);
   assert.ok(!details.textContent.includes("status"));
+});
+
+test("the history of a project is kept when another project takes over the page, and it hears no other tab after that", () => {
+  const store = new Map(), KEY = "0123456789abcdef";
+  const page = Object.assign(new EventTarget(), { localStorage: fakeWindow(store).localStorage, setTimeout: () => 1, clearTimeout() {} });
+  const left = new AbortController();
+  const { center } = setup({ storage: createNotificationStorage({ window: page, projectKey: KEY, signal: left.signal }) });
+  center.record({ kind: "attention", title: "kept", category: "decision" });
+  assert.equal(store.size, 0, "a row waits for its save");
+  left.abort();
+  assert.equal(store.size, 1);
+  const next = reload(fakeWindow(store));
+  assert.deepEqual(next.center.read().rows.map(row => row.title), ["kept"]);
+  const saved = [...store.values()][0];
+  page.dispatchEvent(new Event("pagehide"));
+  page.dispatchEvent(Object.assign(new Event("storage"), { key: [...store.keys()][0], newValue: "[]" }));
+  assert.equal([...store.values()][0], saved);
+});
+
+// FR-048.
+test("a notice that grew old leaves the count, and opening it by its key brings it into view", () => {
+  let clock = new Date(2026, 11, 20, 12);
+  const { document, center } = setup({ now: () => clock });
+  const told = [];
+  center.onUnreadChange(count => told.push(count));
+  center.recordError({ key: "scan", message: "It failed" });
+  assert.deepEqual([center.unreadCount(), told.at(-1)], [1, 1]);
+  clock = new Date(2026, 11, 25, 12);
+  assert.equal(center.unreadCount(), 0);
+  center.setHost(document.body);
+  assert.equal(told.at(-1), 0, "the bell says the same as the screen");
+  assert.equal(items(document).length, 0);
+  assert.equal(center.open("scan"), true);
+  assert.equal(items(document).length, 1);
+  assert.equal(center.read().rows[0].count, 1, "nothing failed again");
 });

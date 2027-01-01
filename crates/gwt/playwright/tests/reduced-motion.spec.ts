@@ -13,8 +13,8 @@ test.describe("prefers-reduced-motion", () => {
     const dot = page.locator(".op-status-strip__live-dot");
     await expect(dot).toBeVisible();
     const animation = await dot.evaluate((el) => getComputedStyle(el).animationName);
-    // op-live-pulse should be replaced with `none` when reduced-motion is on
-    // because tokens.css sets --motion-pulse to 0 and CSS uses the variable.
+    // The dot stands still. --motion-pulse itself stays, for the fade that the
+    // phone's page shows instead of movement.
     expect(["none", "op-live-pulse"]).toContain(animation);
   });
 });

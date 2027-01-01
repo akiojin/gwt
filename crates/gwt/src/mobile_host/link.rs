@@ -53,6 +53,7 @@ use tokio::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+const PORT_TAKEN: &str = "Another program on this computer uses this port.";
 const LINK_FILE: &str = "link.json";
 const KEY_FILE: &str = "host-key.p8";
 /// The fixed port, while the person uses one. Apart from the link file, so
@@ -60,6 +61,9 @@ const KEY_FILE: &str = "host-key.p8";
 const PORT_FILE: &str = "udp-port.json";
 /// When each phone was last connected. Only shown; nothing is decided by it.
 const SEEN_FILE: &str = "last-connected.json";
+/// Stands there while the person wants phone connections on. It lets nobody
+/// in: only the phones on the saved list come back, each with its own key.
+const ON_FILE: &str = "turned-on.json";
 /// What gwt knows of the keys it has to withdraw. Holds no key.
 const REFUSED_FILE: &str = "refused-keys.json";
 /// So often in a row GitHub may refuse one key before gwt stops asking.
@@ -73,6 +77,9 @@ const PORTS: std::ops::Range<u16> = 20_000..32_000;
 /// a day without any phone.
 const PAIRING_WAIT: Duration = Duration::from_secs(2);
 const USUAL_WAIT: Duration = Duration::from_secs(5);
+/// So long a phone that was put away is awaited as closely as a new one: it
+/// comes back many times a day, and its person waits for it.
+const COMES_BACK: u64 = 10 * 60;
 const QUIET_WAIT: Duration = Duration::from_secs(15);
 const QUIET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// With little allowance left, gwt's own work goes first.
@@ -253,6 +260,14 @@ struct Stored {
     withdrawn: Vec<Withdrawn>,
 }
 
+impl Stored {
+    fn has_key_to_withdraw(&self, held: &[Slot]) -> bool {
+        self.withdrawn
+            .iter()
+            .any(|entry| entry.token.is_some() && !held.contains(&entry.slot))
+    }
+}
+
 /// What the PC shows of the pairing it has open.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
@@ -350,6 +365,9 @@ pub struct Link {
     key: HostKey,
     binding: HostBinding,
     stored: Mutex<Stored>,
+    /// Held while `stored` goes to the disk, so that of two saves at once the
+    /// older one never comes last.
+    saving: Mutex<()>,
     key_notes: Mutex<KeyNotes>,
     /// The entry of a key whose pairing goes on. It is on the list only in
     /// case gwt ends before the key is a phone's.
@@ -385,10 +403,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// Create the private directories this feature owns. An existing one is only
-/// checked, never repaired.
+/// Create the private directories `names` of one feature, one in the other.
+/// An existing one is only checked, never repaired.
 #[cfg(any(unix, windows))]
-fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
+pub(crate) fn private_directory(
+    home: &Path,
+    names: &[&str],
+) -> Result<std::path::PathBuf, StoreError> {
     #[cfg(unix)]
     fn create(path: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::DirBuilderExt as _;
@@ -399,7 +420,7 @@ fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
 
     let mut path = home.join(".gwt");
     std::fs::create_dir_all(&path)?;
-    for name in ["mobile", "host"] {
+    for name in names {
         path.push(name);
         match create(&path) {
             Ok(()) => {}
@@ -412,11 +433,15 @@ fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn private_directory(_: &Path) -> Result<std::path::PathBuf, StoreError> {
+pub(crate) fn private_directory(_: &Path, _: &[&str]) -> Result<std::path::PathBuf, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
 
-fn write_private(store: &LockedDirectory, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn write_private(
+    store: &LockedDirectory,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), StoreError> {
     let directory = store.checked_path()?;
     // Created with mode 0600 on Unix and with the access list of the private
     // directory on Windows, before any data is written.
@@ -430,7 +455,7 @@ fn write_private(store: &LockedDirectory, name: &str, bytes: &[u8]) -> Result<()
     Ok(())
 }
 
-fn read_optional(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
+pub(crate) fn read_optional(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -440,13 +465,54 @@ fn read_optional(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> 
 
 /// Whether phone connections were ever turned on here.
 pub(super) fn was_used(home: &Path) -> bool {
-    home.join(".gwt/mobile/host").join(LINK_FILE).is_file()
+    host_directory(home).join(LINK_FILE).is_file()
+}
+
+/// Whether the person left phone connections on.
+pub(super) fn was_left_on(directory: &Path) -> Result<bool, StoreError> {
+    let path = directory.join(ON_FILE);
+    Ok(read_optional(&path)?.is_some_and(|bytes| bytes.as_slice() == b"true"))
+}
+
+/// Phone connections stay off after a restart. Works on storage that takes
+/// nothing new, and while another gwt holds it.
+pub(super) fn forget_on(directory: &Path) -> std::io::Result<()> {
+    let gone = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    };
+    std::fs::remove_file(directory.join(ON_FILE)).or_else(gone)?;
+    // Also when it was gone already: the last try may have failed right here.
+    #[cfg(unix)]
+    std::fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .or_else(gone)?;
+    Ok(())
+}
+
+pub(super) fn host_directory(home: &Path) -> std::path::PathBuf {
+    home.join(".gwt/mobile/host")
 }
 
 impl Link {
+    /// Phone connections come back by themselves after a restart.
+    pub(super) fn keep_on(&self) -> Result<(), StoreError> {
+        write_private(&self.store, ON_FILE, b"true")
+    }
+
+    /// Say at once that the fixed port is taken, not only once a phone calls.
+    /// gwt keeps the number: the person's router lets that one through.
+    pub(super) fn look_at_port(&self) {
+        let is_taken = self.udp.port().is_some_and(|port| {
+            std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
+        });
+        locked(&self.status).udp_port_problem = is_taken.then(|| PORT_TAKEN.to_owned());
+    }
+
     /// Load or first create this PC's identity. Makes no network call.
     pub(super) fn open(home: &Path, setup: LinkSetup) -> Result<Opened, LinkError> {
-        let directory = private_directory(home)?;
+        let directory = private_directory(home, &["mobile", "host"])?;
         if has_repository_marker(&directory)? {
             return Err(StoreError::UnsafeStorage.into());
         }
@@ -537,6 +603,7 @@ impl Link {
             key,
             binding,
             stored: Mutex::new(stored),
+            saving: Mutex::new(()),
             key_notes: Mutex::new(key_notes),
             held: Mutex::default(),
             preparing: Arc::default(),
@@ -624,7 +691,7 @@ impl Link {
         create_repository: bool,
         now: u64,
     ) -> Result<(), LinkError> {
-        if locked(&self.key_notes).remove_all {
+        if self.still_removes_all() {
             return Err(LinkError::RemovingKeys);
         }
         if let Some(until) = self.pairing_waits() {
@@ -757,6 +824,17 @@ impl Link {
         });
     }
 
+    /// Whether a phone left a moment ago.
+    fn awaits_one_back(&self) -> bool {
+        let now = self.setup.github_waits.now();
+        locked(&self.presence).phones.values().any(|phone| {
+            phone.connected == 0
+                && (phone.last)
+                    .and_then(|last| now.checked_sub(last))
+                    .is_some_and(|away| away < COMES_BACK)
+        })
+    }
+
     /// Phone connections are turned off, which cuts every phone off.
     fn all_left(&self, now: u64) {
         self.note_presence(now, |presence| {
@@ -843,6 +921,7 @@ impl Link {
     }
 
     fn save(&self) -> Result<(), LinkError> {
+        let _saving = locked(&self.saving);
         let bytes = Zeroizing::new(
             serde_json::to_vec(&*locked(&self.stored)).map_err(|_| LinkError::InvalidSettings)?,
         );
@@ -1053,6 +1132,21 @@ impl Link {
         locked(&self.key_notes).remove_all
     }
 
+    /// Like `removes_all`, but takes note when the last key is gone.
+    fn still_removes_all(&self) -> bool {
+        if !self.removes_all() {
+            return false;
+        }
+        // Kept locked, so that no key the person wants gone comes in between.
+        let held = locked(&self.held);
+        let stored = locked(&self.stored);
+        let left = stored.has_key_to_withdraw(&held);
+        if !left {
+            self.note_keys(|notes| notes.remove_all = false);
+        }
+        left
+    }
+
     /// Whether another computer's phone has an open mailbox. Such a phone could
     /// not come back without its key.
     async fn others_have_phones(&self, github: &GitHub) -> Result<bool, GitHubError> {
@@ -1156,14 +1250,16 @@ impl Link {
     /// computers still use. The access here has ended before this.
     pub(super) fn remove_all_keys(&self) -> Result<(), LinkError> {
         self.withdraw_unapproved();
-        let keys = self.withdrawn().iter().any(|entry| entry.token.is_some());
+        // Kept locked, so that the last key does not go in between.
+        let held = locked(&self.held);
+        let stored = locked(&self.stored);
         let mut notes = locked(&self.key_notes);
         let mut next = notes.clone();
-        next.remove_all = keys;
+        next.remove_all = stored.has_key_to_withdraw(&held);
         next.unused.clear();
         self.save_notes(&next)?;
         *notes = next;
-        drop(notes);
+        drop((notes, stored, held));
         self.wake.notify_one();
         Ok(())
     }
@@ -1221,9 +1317,7 @@ impl Link {
                 Err(error) => problem = problem.and(Err(error)),
             }
         }
-        if self.removes_all() && self.withdrawn().iter().all(|entry| entry.token.is_none()) {
-            self.note_keys(|notes| notes.remove_all = false);
-        }
+        self.still_removes_all();
         problem
     }
 
@@ -1792,7 +1886,7 @@ impl Runner {
         }
         let repository = locked(&self.link.stored).repository.clone();
         let [pairing_wait, usual_wait] = self.link.setup.waits;
-        let mut wait = if self.open.is_some() {
+        let mut wait = if self.open.is_some() || self.link.awaits_one_back() {
             pairing_wait
         } else if self.last_use.elapsed() >= QUIET_AFTER {
             QUIET_WAIT
@@ -1906,8 +2000,7 @@ impl Runner {
             if let Some(error) = &problem {
                 tracing::warn!(%error, "mobile connection without its fixed port");
             }
-            locked(&self.link.status).udp_port_problem =
-                problem.map(|_| "Another program on this computer uses this port.".to_owned());
+            locked(&self.link.status).udp_port_problem = problem.map(|_| PORT_TAKEN.to_owned());
             let candidates = sockets.candidates(&self.link.setup.stun).await;
             Handshake::begin(
                 self.link.binding.clone(),
@@ -2258,4 +2351,94 @@ async fn new_key(
         return Err(stopped(error));
     }
     Ok((held, key.token))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(home: &Path) -> Arc<Link> {
+        let app = MobileApp {
+            client_id: "Iv1.test".into(),
+            slug: "test".into(),
+            page_origin: "https://page.example".into(),
+        };
+        let setup = LinkSetup::new(
+            app,
+            Arc::new(|| None),
+            Arc::new(|| {}),
+            GitHubWaits::new(|| 1_800_000_000),
+        );
+        Link::open(home, setup).unwrap().link
+    }
+
+    fn ended(token: Option<&str>) -> Withdrawn {
+        Withdrawn {
+            slot: new_key_slot(),
+            token: token.map(|token| Token(Zeroizing::new(token.to_owned()))),
+        }
+    }
+
+    /// The person allows a phone while gwt tidies up behind it.
+    #[test]
+    fn what_two_save_at_once_is_all_on_the_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let link = link(home.path());
+        let start = std::sync::Barrier::new(2);
+        for round in 1..=50 {
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        start.wait();
+                        locked(&link.stored).withdrawn.push(ended(None));
+                        link.save().unwrap();
+                    });
+                }
+            });
+            let path = home.path().join(".gwt/mobile/host").join(LINK_FILE);
+            let kept: Stored = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(kept.withdrawn.len(), 2 * round, "the older one came last");
+        }
+    }
+
+    #[test]
+    fn a_phone_that_was_just_put_away_is_awaited_for_a_while() {
+        let home = tempfile::tempdir().unwrap();
+        let link = link(home.path());
+        let now = 1_800_000_000;
+        locked(&link.stored).phones.push(Phone {
+            slot: new_key_slot(),
+            token: Token(Zeroizing::new("key".into())),
+            device_id: Some("one".into()),
+        });
+        assert!(!link.awaits_one_back(), "no phone was here");
+        link.joined("one", now);
+        assert!(!link.awaits_one_back());
+        link.left("one", now);
+        assert!(link.awaits_one_back());
+        link.joined("one", now);
+        link.left("one", now - COMES_BACK);
+        assert!(!link.awaits_one_back());
+    }
+
+    #[test]
+    fn a_qr_code_can_be_asked_for_as_soon_as_no_key_is_left() {
+        let home = tempfile::tempdir().unwrap();
+        let link = link(home.path());
+        let project = ProjectKey::parse("0123456789abcdef").unwrap();
+        let pair = || link.pair(project.clone(), true, 0);
+        locked(&link.stored).withdrawn.push(ended(Some("key")));
+        link.remove_all_keys().unwrap();
+        assert!(matches!(pair(), Err(LinkError::RemovingKeys)));
+        assert_eq!(link.status().keys_left, 1);
+
+        // GitHub took it. That it was the last one is noted a moment later, or
+        // never if it went just before the person asked for this.
+        let slot = locked(&link.stored).withdrawn[0].slot;
+        assert!(link.key_is_gone(slot));
+        assert_eq!(link.status().revocations_left, 0);
+        pair().unwrap();
+        // The key of the next phone is not one of those the person meant.
+        assert!(!locked(&link.key_notes).remove_all);
+    }
 }

@@ -12,6 +12,79 @@ use super::*;
 /// first ones of all projects together.
 const NEXT: usize = 3;
 
+/// How long something that ended is shown without being asked for
+/// (project-per-browser-tab FR-052). `web/recent.js` has the same time for what
+/// is no task.
+pub(super) const RECENT_MS: u64 = 3 * 24 * 60 * 60 * 1000;
+
+/// Whether an agent worked when the list was read last, and when it came to
+/// rest after that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentRest {
+    works: bool,
+    pub(crate) since_ms: Option<u64>,
+    /// The Session it was of. Another one in the same window has its own time.
+    session_id: Option<String>,
+    record: RestRecord,
+}
+
+/// An agent that rested before this gwt saw it work: the record of its Session
+/// says since when. It is read once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestRecord {
+    ToRead,
+    Asked,
+    /// Its time is known, or nobody can say it.
+    Settled,
+}
+
+impl AgentRest {
+    fn after(before: Option<&Self>, works: bool, session_id: Option<&str>, now_ms: u64) -> Self {
+        let (since_ms, record) = match before {
+            _ if works => (None, RestRecord::Settled),
+            Some(before) if before.works => (Some(now_ms), RestRecord::Settled),
+            Some(before) if session_id.is_none() || before.session_id.as_deref() == session_id => {
+                return before.clone()
+            }
+            // Until the record of another Session answers, the old time holds.
+            before => (
+                before.and_then(|before| before.since_ms),
+                match session_id {
+                    Some(_) => RestRecord::ToRead,
+                    None => RestRecord::Settled,
+                },
+            ),
+        };
+        Self {
+            works,
+            since_ms,
+            session_id: session_id.map(str::to_string),
+            record,
+        }
+    }
+}
+
+/// When the agent of a Session worked last, by its record.
+fn worked_last(sessions_dir: &Path, session_id: &str) -> Option<u64> {
+    let session =
+        gwt_agent::Session::load(&sessions_dir.join(format!("{session_id}.toml"))).ok()?;
+    let last = [
+        Some(session.last_activity_at),
+        session.last_hook_event_at,
+        session.last_completed_stop_at,
+    ];
+    let last = last.into_iter().flatten().max()?;
+    u64::try_from(last.timestamp_millis()).ok()
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(gwt_core::timestamp::UtcTimestamp::now().timestamp_millis()).unwrap_or(0)
+}
+
+fn is_recent(at_ms: Option<u64>, now_ms: u64) -> bool {
+    at_ms.is_some_and(|at| at.saturating_add(RECENT_MS) > now_ms)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SideList {
     projects: Vec<SideProjectView>,
@@ -39,11 +112,26 @@ fn stopped_on_purpose(item: &gwt::SchedulerInboxItem) -> bool {
         .is_some_and(|reason| reason.starts_with("stopped: "))
 }
 
+/// The window of an earlier Project Manager, which no record names any more:
+/// it worked on the branch that only a Project Manager has.
+fn was_a_pm(window: &gwt::PersistedWindowState) -> bool {
+    [Some(&window.title), window.dynamic_title_detail.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|name| name == gwt::pm_registry::PM_WORKTREE_BRANCH)
+}
+
 /// What an Issue without an agent waits for, when it needs a look.
 fn held_state(item: &gwt::SchedulerInboxItem) -> Option<SideTaskState> {
     match item.state {
         _ if item.own_checks > 0 => Some(SideTaskState::Waiting),
-        MonitorInboxState::NeedsHuman if stopped_on_purpose(item) => Some(SideTaskState::Stopped),
+        MonitorInboxState::NeedsHuman
+        | MonitorInboxState::LaunchFailed
+        | MonitorInboxState::AgentFailed
+            if stopped_on_purpose(item) =>
+        {
+            Some(SideTaskState::Stopped)
+        }
         // gwt gave it up. The Project Manager looks at it first, and the person
         // only once a question is registered (decision-queue FR-019).
         MonitorInboxState::NeedsHuman => Some(SideTaskState::Paused),
@@ -52,6 +140,30 @@ fn held_state(item: &gwt::SchedulerInboxItem) -> Option<SideTaskState> {
         }
         _ => None,
     }
+}
+
+/// What a task at rest is told as. A failure, or a task that gwt gave up, asks
+/// for a look while it is new, or while the project starts tasks by itself and
+/// gwt or its Project Manager goes on with it. After that it only stands still,
+/// like one that somebody stopped (project-per-browser-tab FR-051).
+fn at_rest(state: SideTaskState, held: bool, starts_tasks: bool, recent: bool) -> SideTaskState {
+    match state {
+        SideTaskState::Error | SideTaskState::Paused if !recent && !(held && starts_tasks) => {
+            SideTaskState::Stopped
+        }
+        state => state,
+    }
+}
+
+/// What the rules above need to know of a row beside what it shows.
+#[derive(Default)]
+struct RowFacts {
+    /// An agent of it runs, waits or is ready for more.
+    live: bool,
+    /// The queue holds it: it failed or was given up.
+    held: bool,
+    /// Something happened to it lately.
+    recent: bool,
 }
 
 impl SideList {
@@ -297,13 +409,60 @@ impl AppRuntime {
     /// The change since the last one, for every page: each has a Hub connection
     /// of its own. Runs with the aggregates' paced refresh, so it adds no timer.
     pub(super) fn side_list_change(&mut self) -> Option<OutboundEvent> {
-        let now = self.side_list();
+        let (now, rests) = self.read_side_list(now_ms());
+        self.agent_rests = rests;
+        self.ask_records_for_rests();
         let change = match &self.sent_side_list {
             Some(before) => now.since(before),
             None => Some(now.whole()),
         }?;
         self.sent_side_list = Some(now);
         Some(OutboundEvent::hub(change))
+    }
+
+    /// Read on a worker when the agents at rest since before this gwt started
+    /// worked last: what failed an hour before a restart is still new.
+    fn ask_records_for_rests(&mut self) {
+        let asked = (self.agent_rests.iter_mut())
+            .filter(|(_, rest)| rest.record == RestRecord::ToRead)
+            .filter_map(|(id, rest)| {
+                rest.record = RestRecord::Asked;
+                Some((id.clone(), rest.session_id.clone()?))
+            })
+            .collect::<Vec<_>>();
+        if asked.is_empty() {
+            return;
+        }
+        let sessions_dir = self.sessions_dir.clone();
+        let proxy = self.proxy.clone();
+        let _ = self.blocking_tasks.try_spawn_reading(move || {
+            let since = (asked.into_iter())
+                .filter_map(|(id, session)| {
+                    let at = worked_last(&sessions_dir, &session)?;
+                    Some((id, (session, at)))
+                })
+                .collect::<HashMap<_, _>>();
+            if !since.is_empty() {
+                proxy.send(UserEvent::AgentRestsRead(since));
+            }
+        });
+    }
+
+    /// The records answered. An agent that worked meanwhile has its own time,
+    /// and so has another Session.
+    pub(crate) fn agent_rests_read(
+        &mut self,
+        since: HashMap<String, (String, u64)>,
+    ) -> Vec<OutboundEvent> {
+        for (id, (session, at)) in since {
+            if let Some(rest) = self.agent_rests.get_mut(&id) {
+                if rest.record == RestRecord::Asked && rest.session_id.as_ref() == Some(&session) {
+                    rest.record = RestRecord::Settled;
+                    rest.since_ms = Some(at);
+                }
+            }
+        }
+        self.side_list_change().into_iter().collect()
     }
 
     /// The whole list for a page that just connected: the one the others have,
@@ -314,6 +473,34 @@ impl AppRuntime {
         }
         let list = self.sent_side_list.as_ref().expect("the list was just set");
         OutboundEvent::reply(client_id, list.whole())
+    }
+
+    /// The tasks at work and the failures of each project, as the navigation
+    /// counts them, for the menu of the tray. The notification pass renewed the
+    /// list earlier in the same turn of the event loop.
+    pub(super) fn side_list_counts(&self) -> HashMap<String, (usize, usize)> {
+        let read;
+        let list = match &self.sent_side_list {
+            Some(list) => list,
+            None => {
+                read = self.side_list();
+                &read
+            }
+        };
+        let failed = |project: &SideProjectView| {
+            let tasks = list.tasks.iter().filter(|task| {
+                task.project_key == project.project_key && task.state == SideTaskState::Error
+            });
+            tasks.count() + usize::from(project.pm_error)
+        };
+        (list.projects.iter())
+            .map(|project| {
+                (
+                    project.project_key.clone(),
+                    (project.running, failed(project)),
+                )
+            })
+            .collect()
     }
 
     /// The tasks of one open project, for its phone.
@@ -327,6 +514,12 @@ impl AppRuntime {
     }
 
     fn side_list(&self) -> SideList {
+        self.read_side_list(now_ms()).0
+    }
+
+    /// The list, and when each agent it saw came to rest.
+    fn read_side_list(&self, now_ms: u64) -> (SideList, HashMap<String, AgentRest>) {
+        let mut rests = HashMap::with_capacity(self.agent_rests.len());
         let mut list = SideList {
             pm: self.overall_pm_now().map(|(state, window)| {
                 let limit = window.is_some_and(|window| self.window_quota_wait(&window).is_some());
@@ -361,6 +554,8 @@ impl AppRuntime {
             }
             let decided = self.waiting_decisions.tasks.get(&tab.project_root);
             let mut rows = HashMap::new();
+            let mut facts: Vec<RowFacts> = Vec::new();
+            let (starts_tasks, ends) = self.queue_and_ends(tab);
             let mut places = 0;
             let mut limits = Vec::new();
             for window in &tab.workspace.persisted().windows {
@@ -371,6 +566,10 @@ impl AppRuntime {
                 let status = status_of(&id).unwrap_or(window.status);
                 if self.window_is_pm(&tab.project_root, &id, window) {
                     pm_error |= status == WindowProcessStatus::Error;
+                    continue;
+                }
+                // After the PM of now: it runs on the same branch.
+                if was_a_pm(window) {
                     continue;
                 }
                 // The scheduler gives the place of a reviewer that is done to
@@ -387,10 +586,26 @@ impl AppRuntime {
                 }
                 let state = state_of(status, || self.window_asks_the_person(&id));
                 let started = window.runtime_started_at_ms;
+                let works = matches!(
+                    status,
+                    WindowProcessStatus::Running
+                        | WindowProcessStatus::Starting
+                        | WindowProcessStatus::Waiting
+                );
+                let rest = AgentRest::after(
+                    self.agent_rests.get(&id),
+                    works,
+                    window.session_id.as_deref(),
+                    now_ms,
+                );
+                let recent = works || is_recent(rest.since_ms.max(started), now_ms);
+                rests.insert(id.clone(), rest);
+                let live = works || state == SideTaskState::Idle;
                 let number = window.linked_issue_number;
                 let issue = number.and_then(|number| issues.get(&number));
-                // The agent of a task that landed ended; nothing was stopped.
-                if state == SideTaskState::Stopped
+                // The agent of a task that landed ended; nothing was stopped,
+                // and how the agent ended says nothing about the task.
+                if matches!(state, SideTaskState::Stopped | SideTaskState::Error)
                     && issue.is_some_and(|item| {
                         use MonitorInboxState::{Merged, Released};
                         matches!(item.state, Merged | Released)
@@ -400,6 +615,9 @@ impl AppRuntime {
                 }
                 if let Some(row) = number.and_then(|number| rows.get(&number)) {
                     let task: &mut SideTaskView = &mut list.tasks[*row];
+                    let own: &mut RowFacts = &mut facts[*row - first];
+                    own.live |= live;
+                    own.recent |= recent;
                     // Two agents at rest: the later one says how the task
                     // ended. One stopped earlier said "stopped" for good.
                     let rests =
@@ -419,6 +637,11 @@ impl AppRuntime {
                 if let Some(number) = number {
                     rows.insert(number, list.tasks.len());
                 }
+                facts.push(RowFacts {
+                    live,
+                    held: false,
+                    recent,
+                });
                 list.tasks.push(SideTaskView {
                     id: match number {
                         Some(number) => format!("{key}:{number}"),
@@ -434,22 +657,42 @@ impl AppRuntime {
                             .unwrap_or_else(|| window.title.clone()),
                     },
                     state,
+                    recent,
                     started_at_ms: started,
                     window_id: Some(id),
                 });
             }
+            let ended_lately = |item: &gwt::SchedulerInboxItem| {
+                is_recent(ends.get(&item.issue.number).copied(), now_ms)
+            };
             for item in inbox {
                 let Some(state) = held_state(item) else {
                     continue;
                 };
                 if let Some(row) = rows.get(&item.issue.number) {
-                    // gwt gave it up, and the window of its agent stays open.
+                    // The queue knows how the task stands, and the window of
+                    // its agent stays open: a stop also ends the agent, which
+                    // then reads as an error.
                     let task = &mut list.tasks[*row];
-                    if state == SideTaskState::Paused && task.state > state {
+                    let own: &mut RowFacts = &mut facts[*row - first];
+                    own.held = state != SideTaskState::Stopped;
+                    own.recent |= ended_lately(item);
+                    let failed = task.state == SideTaskState::Error && !own.live;
+                    let says_more = match state {
+                        SideTaskState::Paused => task.state > state || failed,
+                        SideTaskState::Stopped => failed,
+                        _ => false,
+                    };
+                    if says_more {
                         task.state = state;
                     }
                     continue;
                 }
+                facts.push(RowFacts {
+                    live: false,
+                    held: state != SideTaskState::Stopped,
+                    recent: ended_lately(item),
+                });
                 rows.insert(item.issue.number, list.tasks.len());
                 list.tasks.push(SideTaskView {
                     id: format!("{key}:{}", item.issue.number),
@@ -457,14 +700,23 @@ impl AppRuntime {
                     issue_number: Some(item.issue.number),
                     title: item.issue.title.clone(),
                     state,
+                    recent: false,
                     started_at_ms: None,
                     window_id: None,
                 });
+            }
+            for (task, own) in list.tasks[first..].iter_mut().zip(&facts) {
+                if !own.live {
+                    task.state = at_rest(task.state, own.held, starts_tasks, own.recent);
+                }
+                let rests = matches!(task.state, SideTaskState::Stopped | SideTaskState::Idle);
+                task.recent = own.recent || !rests;
             }
             // A decision waits for the person whatever the agent does meanwhile.
             for number in decided.into_iter().flatten() {
                 if let Some(row) = rows.get(number) {
                     list.tasks[*row].state = SideTaskState::Waiting;
+                    list.tasks[*row].recent = true;
                     continue;
                 }
                 let Some(item) = issues.get(number) else {
@@ -476,6 +728,7 @@ impl AppRuntime {
                     issue_number: Some(*number),
                     title: item.issue.title.clone(),
                     state: SideTaskState::Waiting,
+                    recent: true,
                     started_at_ms: None,
                     window_id: None,
                 });
@@ -508,7 +761,34 @@ impl AppRuntime {
                 next,
             });
         }
-        list
+        (list, rests)
+    }
+
+    /// Whether this project starts tasks by itself, and when each of its tasks
+    /// was stopped or failed last. Reads no file: what is not known yet is no.
+    fn queue_and_ends(&self, tab: &ProjectTabRuntime) -> (bool, HashMap<u64, u64>) {
+        let status = self
+            .project_state_for_tab(&tab.id)
+            .map(|state| state.scheduler_status_cache.borrow());
+        let Some(status) = status.as_deref().and_then(Option::as_ref) else {
+            return Default::default();
+        };
+        let stops = (status.task_stops.iter()).map(|stop| (stop.issue_number, stop.at.as_deref()));
+        let failures = (status.autonomous_issues.iter()).map(|issue| {
+            let last = issue.tries.last();
+            (issue.issue_number, last.map(|one| one.failed_at.as_str()))
+        });
+        let mut ends = HashMap::new();
+        for (issue, at) in stops.chain(failures) {
+            let at = at
+                .and_then(gwt_core::timestamp::UtcTimestamp::parse_rfc3339)
+                .and_then(|at| u64::try_from(at.timestamp_millis()).ok());
+            if let Some(at) = at {
+                let last = ends.entry(issue).or_insert(at);
+                *last = at.max(*last);
+            }
+        }
+        (status.enabled, ends)
     }
 
     /// The first tasks in this project's line, while it starts tasks by

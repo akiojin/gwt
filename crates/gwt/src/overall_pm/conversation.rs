@@ -463,14 +463,36 @@ fn opening(text: &str) -> String {
     }
 }
 
-/// A project's PM put the current request under a theme.
-pub fn note_theme(key: &str, theme: u64) -> io::Result<()> {
+/// A project's PM put what the owner asked in `original` under a theme. It
+/// shows beside the message that says so, which need not be the current one:
+/// a turn can hold several requests, and one can wait for its theme.
+pub fn note_theme(key: &str, theme: u64, original: &str) -> io::Result<()> {
+    let conversation = record::conversation()?;
+    let original = normalized(original);
+    let newest = conversation.messages.iter().rev().find(|message| {
+        message.sent_to.iter().any(|sent| sent.project == key)
+            && normalized(&message.delivered()) == original
+    });
     with_lock(|| {
-        let turn = read_turn(key)?;
-        let ids = if turn.messages.is_empty() {
-            turn.answered
-        } else {
-            turn.messages
+        let ids = match newest {
+            Some(message) => vec![message.id.clone()],
+            // A provider can join several messages into one.
+            None => {
+                let turn = read_turn(key)?;
+                let ids = if turn.messages.is_empty() {
+                    turn.answered
+                } else {
+                    turn.messages
+                };
+                let original = unwrapped(&original);
+                let holds = |id: &String| {
+                    conversation.message(id).is_some_and(|message| {
+                        let words = normalized(&message.delivered());
+                        delivery::without_lines(&original, &words).is_some()
+                    })
+                };
+                ids.into_iter().filter(holds).collect()
+            }
         };
         for id in ids {
             record::append(&Line::Theme {
@@ -627,7 +649,7 @@ pub(super) fn normalized(text: &str) -> String {
 }
 
 /// `text` with every paste wrapper replaced by what was pasted.
-pub(super) fn unwrapped(text: &str) -> String {
+pub(crate) fn unwrapped(text: &str) -> String {
     let mut plain = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("<pasted_content id=\"") {
@@ -661,6 +683,20 @@ pub fn overall_turn_is_from_owner(session_id: &str) -> bool {
     home_key()
         .and_then(|key| read_turn(&key))
         .is_ok_and(|turn| turn.session_id == session_id && !turn.messages.is_empty())
+}
+
+/// Whether `text` is one of the owner messages this session's turn answers.
+pub fn overall_turn_has_owner_words(session_id: &str, text: &str) -> io::Result<bool> {
+    let turn = read_turn(&home_key()?)?;
+    if turn.session_id != session_id {
+        return Ok(false);
+    }
+    let conversation = record::conversation()?;
+    Ok(turn
+        .messages
+        .iter()
+        .filter_map(|id| conversation.message(id))
+        .any(|message| same_words(&message.text, text)))
 }
 
 /// This PM began on owner messages it was handed.

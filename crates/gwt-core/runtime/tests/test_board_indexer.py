@@ -19,6 +19,26 @@ import chroma_index_runner as runner
 class BoardIndexerTests(unittest.TestCase):
     REPO_HASH = "abc1234567890def"
 
+    def test_questions_to_another_person_stay_out_of_the_index(self):
+        kept = {"id": "plain", "body": "ordinary"}
+        entries = [
+            kept,
+            {"id": "asked", "body": "held", "person_question": {"question_id": "asked", "to": "sota"}},
+            {"id": "typed", "body": "typed on GitHub", "parent_id": "asked"},
+            {"id": "again", "body": "under it", "parent_id": "typed"},
+            {"id": "reply", "body": "ordinary reply", "parent_id": "plain"},
+        ]
+        self.assertEqual(runner._without_question_threads(entries), [kept, entries[-1]])
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            events = home / ".gwt" / "projects" / self.REPO_HASH / "coordination" / "events"
+            events.mkdir(parents=True)
+            (events / "one.jsonl").write_text("".join(json.dumps({"entry": entry}) + "\n" for entry in entries), encoding="utf-8")
+            (events.parent / "events.manifest.json").write_text(json.dumps({"segments": [{"file": "one.jsonl"}]}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=False):
+                documents, _ = runner._load_board_documents(self.REPO_HASH, None)
+        self.assertEqual([entry["id"] for entry in documents], ["plain", "reply"])
+
     def test_background_incremental_yields_after_one_record_and_resumes(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

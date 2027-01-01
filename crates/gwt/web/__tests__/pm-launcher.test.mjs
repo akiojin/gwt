@@ -44,6 +44,7 @@ test("Issue #3823: PM titles use only their own typed operation activity", () =>
   // Issue #7922 AC-4: a PM whose periodic wake has not arrived for several
   // intervals says so instead of repeating its last operation.
   assert.equal(title({ ...foreign, pm_activity: "stalled" }), "Project Manager — Not receiving wakes");
+  assert.equal(title({ ...foreign, pm_activity: "words_wait" }), "Project Manager — Send or clear the text in its terminal");
   assert.equal(title({ ...foreign, pm_activity: "Other agent's failure", agent_name: null }), "Project Manager — Starting");
   assert.equal(title({ ...foreign, pm_activity: "reconciling", status: "idle" }),
     title({ ...foreign, pm_activity: "reconciling", status: "running" }), "runtime state belongs to badges");
@@ -98,7 +99,7 @@ test("AC-11: opening an Issue never returns PM auxiliary Settings as its detail 
 test("#8519: the header owns PM navigation without a duplicate launcher", () => {
   assert.equal(doc().querySelector("#op-pm-entry, #canvas-pm-launcher"), null);
   assert.doesNotMatch(componentsCss, /\.canvas-pm-launcher|\.op-rail__pm-dot/);
-  assert.match(appJs, /pm: \(\) => window\.location\.assign\(HUB_URL_PATH\)/);
+  assert.match(appJs, /pm: \(\) => openPage\(HUB_URL_PATH\)/);
 });
 
 test("FR-020: PM の role トークンは両テーマに定義され raw color を使わない", () => {
