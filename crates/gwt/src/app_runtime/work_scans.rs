@@ -1890,11 +1890,17 @@ mod tests {
             thread::sleep(Duration::from_millis(100));
         }
 
-        // Taken away, and there again: noticed from then on.
+        // Taken away, and there again: noticed from then on. Where the word of
+        // the removal comes only after a look, the next look covers it.
         fs::remove_dir_all(&below).unwrap();
         fs::create_dir_all(&below).unwrap();
         inputs.observe_roots(&repo, &[one.clone(), two.clone()]);
-        assert!(change(&below) > Some(covered));
+        while change(&below) <= Some(covered) {
+            // test-hygiene: allow-wall-clock-deadline Real OS delivery liveness bound, not a latency or ordering assertion.
+            assert!(Instant::now() < deadline, "the new folder is not noticed");
+            thread::sleep(Duration::from_millis(100));
+            inputs.observe_roots(&repo, &[one.clone(), two.clone()]);
+        }
 
         list(&[&one, &two]);
         inputs.observe_roots(&repo, &[one, two]).expect("watch");

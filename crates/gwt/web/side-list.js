@@ -1,3 +1,5 @@
+import { knownToolName } from "./agent-avatar.js";
+import { conditionsOf, heightOf, houseOf, sizeOf, workerOf } from "./site-work.js";
 import { formatClockTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { projectDisplayName } from "./project-page-metadata.js";
@@ -25,6 +27,26 @@ const isPutAway = task => isOld(task) || (task.state === "stopped" && task.issue
 const TASKS_SHOWN = 8;
 // The first tasks in line of all projects together (project-list-screen FR-009).
 const NEXT_SHOWN = 3;
+// The agents that stand on Home, and what they do there.
+const PARTY_SHOWN = 4, AT_WORK = ["waiting", "error", "running"];
+
+// The street of one project, or of all: who works, then what was finished last.
+const BUILT_SHOWN = 16;
+function townOf(rows, projects, now) {
+  const team = rows.filter(row => row.windowId && row.tool && AT_WORK.includes(row.state));
+  const latest = projects.flatMap(project => (project.town?.latest ?? []).map(task => ({ ...task, key: project.project_key })))
+    .sort((a, b) => Date.parse(b.landed_at) - Date.parse(a.landed_at));
+  const total = projects.reduce((sum, project) => sum + (project.town?.total ?? 0), 0), today = new Date(now).toDateString(), isToday = task => new Date(task.landed_at).toDateString() === today;
+  if (!team.length && !total) return null;
+  return {
+    count: team.length, members: team.toSorted((a, b) => (b.state === "running") - (a.state === "running")).slice(0, PARTY_SHOWN), total, size: sizeOf(total),
+    today: projects.reduce((sum, project) => sum + (project.town?.today ?? 0), 0),
+    // Lights are on in what was finished today.
+    built: latest.slice(0, BUILT_SHOWN).map(task => ({ id: `${task.key}:${task.issue_number}`, number: task.issue_number, title: `#${task.issue_number} ${task.title}`,
+      url: projectSessionUrlPath(task.key, { issue: task.issue_number }), house: houseOf({ number: task.issue_number, title: task.title, labels: task.labels ?? [] }, 5, { lit: isToday(task) }) })),
+    url: projects.length === 1 ? `${projectUrlPath(projects[0].project_key)}?view=issues` : null,
+  };
+}
 
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -118,7 +140,10 @@ function sideView({ list, waiting, currentKey, open }) {
       const title = task.issue_number == null ? task.title : `#${task.issue_number} ${task.title}`;
       return {
         id: task.id, projectKey: task.project_key, project: project?.name ?? "", icon: project?.icon ?? "", wideIcon: project?.wideIcon ?? false, picture: project?.picture ?? null,
-        issue: task.issue_number ?? null, windowId: task.window_id ?? null, title, name: task.title,
+        issue: task.issue_number ?? null, windowId: task.window_id ?? null, title, name: task.title, tool: knownToolName(task.agent_id),
+        // Its building and who works on it (task-site).
+        worker: workerOf(task.state, { record: task.record, commits: task.commits ?? null }),
+        house: houseOf({ number: task.issue_number, title: task.title, labels: task.labels ?? [] }, heightOf({ state: task.state, conditions: conditionsOf(task.record), commits: task.commits ?? null, phase: task.record?.phase })),
         // Its mark is the one of a task that is stuck.
         state: task.state === "paused" ? "stopped" : task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),
@@ -163,7 +188,9 @@ function sideView({ list, waiting, currentKey, open }) {
     // What its row says: the questions, once they are counted, and its trouble.
     ...(Number.isSafeInteger(waiting[currentKey]) && { waiting: projects.find(project => project.current)?.needs ?? Math.max(0, waiting[currentKey]) }),
     asking: ownIn("waiting"), trouble: projects.some(project => project.current && project.trouble) } : null;
-  return { loaded: list.loaded, counts, own, projects, tasks: shown, more, old, next, pm: list.pm };
+  const now = Date.now(), party = townOf(rows, list.projects, now);
+  const town = currentKey ? townOf(rows.filter(row => row.projectKey === currentKey), list.projects.filter(project => project.project_key === currentKey), now) : null;
+  return { loaded: list.loaded, counts, own, projects, tasks: shown, more, old, next, pm: list.pm, party, town };
 }
 
 export function createSideList({ currentKey: firstKey = null } = {}) {
@@ -197,6 +224,10 @@ export function createSideList({ currentKey: firstKey = null } = {}) {
     taskInWindow(windowId) {
       const { tasks, more, old } = store.read();
       return [...tasks, ...more, ...old].find(task => task.windowId === windowId) ?? null;
+    },
+    taskOf(projectKey, issue) {
+      const { tasks, more, old } = store.read();
+      return [...tasks, ...more, ...old].find(task => task.projectKey === projectKey && task.issue === issue) ?? null;
     },
     // Another project has taken over the page: only the marks of what is in view
     // move, and the rows stay as they are.

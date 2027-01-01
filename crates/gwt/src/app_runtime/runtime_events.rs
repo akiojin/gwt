@@ -810,7 +810,10 @@ impl AppRuntime {
             return Vec::new();
         };
         if force_status || before != Some(composed) {
-            self.status_events(window_id.to_string(), composed, None)
+            // A wait keeps its reason: the page drops one that is not told.
+            let waits = composed == WindowProcessStatus::Waiting;
+            let detail = self.window_details.get(window_id).filter(|_| waits);
+            self.status_events(window_id.to_string(), composed, detail.cloned())
         } else {
             Vec::new()
         }

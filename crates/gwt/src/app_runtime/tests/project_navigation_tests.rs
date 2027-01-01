@@ -1540,7 +1540,7 @@ fn app_runtime_runtime_status_uses_lightweight_events_for_non_structural_status(
     );
     assert!(matches!(
         &events[0].event,
-        BackendEvent::WindowState { window_id: id, state }
+        BackendEvent::WindowState { window_id: id, state, .. }
             if id == &window_id && *state == WindowProcessStatus::Error
     ));
     assert!(

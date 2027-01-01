@@ -257,7 +257,9 @@ impl NoticeSignal {
                     .map(|item| item.issue.number)
                     .collect(),
             }),
-            BackendEvent::WindowState { window_id, state } => Some(Self::Window {
+            BackendEvent::WindowState {
+                window_id, state, ..
+            } => Some(Self::Window {
                 project_key: project_key?,
                 window_id: window_id.clone(),
                 status: *state,

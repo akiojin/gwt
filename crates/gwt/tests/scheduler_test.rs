@@ -2894,6 +2894,7 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         review_passed: None,
         review_basis: None,
         review_stands: false,
+        review_tally: Default::default(),
         corrected_delivery: None,
         wait: None,
         wait_control: None,

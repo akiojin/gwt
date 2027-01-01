@@ -29,6 +29,13 @@ if (argv.includes("--help") || argv.includes("-h")) { console.log("Usage: claude
 if (argv[0] === "auth") {
   const signedIn = !weather().signedOut;
   if (argv[1] === "login") {
+    // Without a browser on this computer a person brings the code from another.
+    if (process.env.BROWSER === "true") {
+      process.stdout.write(`If your browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&state=${"s".repeat(300)}\n\nPaste code here if prompted > `);
+      let typed = ""; const part = Buffer.alloc(256);
+      while (!typed.includes("\n")) typed += part.toString("utf8", 0, fs.readSync(0, part));
+      if (typed.trim() !== "one-time") process.exit(1);
+    }
     // Every folder is another person's sign-in.
     fs.writeFileSync(path.join(config, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-only", refreshToken: "fixture-only", expiresAt: 4102444800000, subscriptionType: "max", scopes: ["user:inference"] } }));
     fs.writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR ? config : HOME, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: randomUUID(), emailAddress: "second@example.invalid", organizationUuid: randomUUID() } }));

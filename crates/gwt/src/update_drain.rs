@@ -11,7 +11,11 @@
 //!   from being retried automatically.
 
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use crate::persistence::WindowState;
 
@@ -23,6 +27,28 @@ pub const QUIESCENCE_REQUIRED_TICKS: u32 = 2;
 /// AC-9: default for `AutonomousTuning::update_drain_notify_after_secs`.
 pub const DEFAULT_UPDATE_DRAIN_NOTIFY_AFTER_SECS: u64 = 1800;
 
+/// Which task of which project an update waits for, as far as gwt knows. The
+/// screens name it by this and never by a folder of the computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedWork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Only to a phone of another project: nothing else of it is told there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
+}
+
+/// The folder an agent works in, and what it works on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorktreeObservation {
+    pub path: std::path::PathBuf,
+    pub work: BlockedWork,
+}
+
 /// One agent pane as the drain sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneObservation {
@@ -32,6 +58,7 @@ pub struct PaneObservation {
     pub state: WindowState,
     /// The always-on PM pane: restored after the restart, never a blocker.
     pub resident_pm: bool,
+    pub work: BlockedWork,
 }
 
 /// Everything [`update_quiescence`] looks at, collected by the caller.
@@ -41,7 +68,7 @@ pub struct UpdateQuiescenceSnapshot {
     /// Issue numbers with a pending `AcquireClaim` effect.
     pub pending_acquire_claims: Vec<u64>,
     /// Tracked worktrees whose Execution Control Record is `Active`.
-    pub active_executions: Vec<String>,
+    pub active_executions: Vec<WorktreeObservation>,
     /// Verification leases held by this gwt process tree.
     pub held_verification_leases: Vec<String>,
 }
@@ -54,16 +81,30 @@ pub enum UpdateBlocker {
         window_id: String,
         label: String,
         state: WindowState,
+        #[serde(flatten)]
+        work: BlockedWork,
     },
     PendingAcquireClaim {
         issue_number: u64,
     },
     ActiveExecution {
         worktree: String,
+        #[serde(flatten)]
+        work: BlockedWork,
     },
     HeldVerificationLease {
         lease_id: String,
     },
+}
+
+impl UpdateBlocker {
+    /// The task it works on, where gwt knows one.
+    pub fn task(&self) -> Option<u64> {
+        match self {
+            Self::ActivePane { work, .. } | Self::ActiveExecution { work, .. } => work.issue_number,
+            Self::PendingAcquireClaim { .. } | Self::HeldVerificationLease { .. } => None,
+        }
+    }
 }
 
 impl fmt::Display for UpdateBlocker {
@@ -73,6 +114,7 @@ impl fmt::Display for UpdateBlocker {
                 window_id,
                 label,
                 state,
+                ..
             } => {
                 let state = match state {
                     WindowState::Starting => "starting",
@@ -90,7 +132,7 @@ impl fmt::Display for UpdateBlocker {
             Self::PendingAcquireClaim { issue_number } => {
                 write!(f, "pending claim for #{issue_number}")
             }
-            Self::ActiveExecution { worktree } => write!(f, "execution active in {worktree}"),
+            Self::ActiveExecution { worktree, .. } => write!(f, "execution active in {worktree}"),
             Self::HeldVerificationLease { lease_id } => {
                 write!(f, "verification lease {lease_id}")
             }
@@ -149,6 +191,7 @@ pub fn update_quiescence(snapshot: &UpdateQuiescenceSnapshot) -> Result<(), Vec<
                 window_id: pane.window_id.clone(),
                 label: pane.label.clone(),
                 state: pane.state,
+                work: pane.work.clone(),
             });
         }
     }
@@ -157,9 +200,10 @@ pub fn update_quiescence(snapshot: &UpdateQuiescenceSnapshot) -> Result<(), Vec<
             issue_number: *issue_number,
         }
     }));
-    blockers.extend(snapshot.active_executions.iter().map(|worktree| {
+    blockers.extend(snapshot.active_executions.iter().map(|active| {
         UpdateBlocker::ActiveExecution {
-            worktree: worktree.clone(),
+            worktree: active.path.to_string_lossy().into_owned(),
+            work: active.work.clone(),
         }
     }));
     blockers.extend(snapshot.held_verification_leases.iter().map(|lease_id| {
@@ -172,6 +216,57 @@ pub fn update_quiescence(snapshot: &UpdateQuiescenceSnapshot) -> Result<(), Vec<
     } else {
         Err(blockers)
     }
+}
+
+/// For how long nobody may have worked on an Active execution before it no
+/// longer keeps an update waiting. An agent between two turns is back sooner.
+pub const QUIET_EXECUTION_SECS: u64 = 10 * 60;
+
+/// The same while something of the agent is still open: a command it left
+/// running, or a question to the person. A server can run on for days, and so
+/// can a question, so this ends too.
+pub const OPEN_EXECUTION_SECS: u64 = 2 * 60 * 60;
+
+/// The most that one look adds. The time a computer slept is not time in which
+/// an agent had nothing to do.
+const LONGEST_LOOK_SECS: u64 = 60;
+
+/// For how long nobody has worked on an execution. An agent that waits at a
+/// limit or for a review, or that was stopped, leaves its execution Active for
+/// the time it goes on, which can be days away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuietExecutions {
+    looked_at: Option<u64>,
+    quiet_secs: BTreeMap<PathBuf, u64>,
+}
+
+impl QuietExecutions {
+    /// One look at the worktrees of all agents: `true` for one in which an
+    /// agent works or starts.
+    pub fn observe(&mut self, now_secs: u64, worktrees: &BTreeMap<PathBuf, bool>) {
+        let passed = self
+            .looked_at
+            .replace(now_secs)
+            .map_or(0, |at| now_secs.saturating_sub(at).min(LONGEST_LOOK_SECS));
+        self.quiet_secs = worktrees
+            .iter()
+            .filter(|(_, busy)| !**busy)
+            .map(|(path, _)| {
+                let before = self.quiet_secs.get(path);
+                (path.clone(), before.map_or(0, |secs| secs + passed))
+            })
+            .collect();
+    }
+
+    pub fn quiet_secs(&self, worktree: &Path) -> u64 {
+        self.quiet_secs.get(worktree).copied().unwrap_or(0)
+    }
+}
+
+/// Whether an Active execution keeps an update waiting. `is_open` is asked only
+/// where it decides.
+pub fn execution_holds_update(quiet_secs: u64, is_open: impl FnOnce() -> bool) -> bool {
+    quiet_secs < QUIET_EXECUTION_SECS || (quiet_secs < OPEN_EXECUTION_SECS && is_open())
 }
 
 /// What one drain tick concluded.
@@ -425,12 +520,20 @@ mod tests {
     use super::*;
     use crate::persistence::WindowState;
 
+    fn of_task(number: u64) -> BlockedWork {
+        BlockedWork {
+            issue_number: Some(number),
+            ..Default::default()
+        }
+    }
+
     fn pane(window_id: &str, state: WindowState) -> PaneObservation {
         PaneObservation {
             window_id: window_id.to_string(),
             label: format!("work/{window_id}"),
             state,
             resident_pm: false,
+            work: Default::default(),
         }
     }
 
@@ -475,14 +578,46 @@ mod tests {
                     window_id: "a".to_string(),
                     label: "work/a".to_string(),
                     state: WindowState::Running,
+                    work: Default::default(),
                 },
                 UpdateBlocker::ActivePane {
                     window_id: "b".to_string(),
                     label: "work/b".to_string(),
                     state: WindowState::Starting,
+                    work: Default::default(),
                 },
             ])
         );
+    }
+
+    #[test]
+    fn only_time_without_work_in_a_row_counts_as_quiet() {
+        let mut quiet = QuietExecutions::default();
+        let path = PathBuf::from("/work/a");
+        let mut at = |secs, busy| {
+            quiet.observe(secs, &BTreeMap::from([(path.clone(), busy)]));
+            quiet.quiet_secs(&path)
+        };
+        assert_eq!(at(0, false), 0);
+        assert_eq!(at(15, false), 15);
+        assert_eq!(at(30, true), 0, "it works again");
+        assert_eq!(at(45, false), 0);
+        assert_eq!(at(60, false), 15);
+        assert_eq!(at(9_000, false), 75, "the computer slept");
+        assert_eq!(at(100, false), 75, "the clock was set back");
+        assert_eq!(at(115, false), 90);
+        quiet.observe(130, &BTreeMap::new());
+        assert_eq!(quiet.quiet_secs(&path), 0, "its window was closed");
+    }
+
+    #[test]
+    fn an_execution_nobody_works_on_holds_an_update_for_a_time_only() {
+        let never_asked = || -> bool { panic!("this does not decide") };
+        assert!(execution_holds_update(599, never_asked));
+        assert!(!execution_holds_update(600, || false));
+        assert!(execution_holds_update(600, || true));
+        assert!(execution_holds_update(7_199, || true));
+        assert!(!execution_holds_update(7_200, never_asked));
     }
 
     #[test]
@@ -505,7 +640,10 @@ mod tests {
         let snapshot = UpdateQuiescenceSnapshot {
             panes: Vec::new(),
             pending_acquire_claims: vec![3906],
-            active_executions: vec!["/w/issue-3906".to_string()],
+            active_executions: vec![WorktreeObservation {
+                path: "/w/issue-3906".into(),
+                work: of_task(3906),
+            }],
             held_verification_leases: vec!["repo--verification--abc".to_string()],
         };
         assert_eq!(
@@ -514,6 +652,7 @@ mod tests {
                 UpdateBlocker::PendingAcquireClaim { issue_number: 3906 },
                 UpdateBlocker::ActiveExecution {
                     worktree: "/w/issue-3906".to_string(),
+                    work: of_task(3906),
                 },
                 UpdateBlocker::HeldVerificationLease {
                     lease_id: "repo--verification--abc".to_string(),
@@ -532,6 +671,7 @@ mod tests {
                     window_id: "w1".to_string(),
                     label: "work/issue-1".to_string(),
                     state: WindowState::Running,
+                    work: Default::default(),
                 },
                 "pane work/issue-1 (running)",
             ),
@@ -540,6 +680,7 @@ mod tests {
                     window_id: "w2".to_string(),
                     label: "work/issue-2".to_string(),
                     state: WindowState::Starting,
+                    work: Default::default(),
                 },
                 "pane work/issue-2 (starting)",
             ),
@@ -550,6 +691,7 @@ mod tests {
             (
                 UpdateBlocker::ActiveExecution {
                     worktree: "/w/issue-42".to_string(),
+                    work: of_task(42),
                 },
                 "execution active in /w/issue-42",
             ),
@@ -572,6 +714,7 @@ mod tests {
             window_id: "tab-1::agent-3".to_string(),
             label: "  ".to_string(),
             state: WindowState::Running,
+            work: Default::default(),
         };
         assert_eq!(blocker.to_string(), "pane tab-1::agent-3 (running)");
     }

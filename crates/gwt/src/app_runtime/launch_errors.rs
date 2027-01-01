@@ -379,6 +379,7 @@ impl AppRuntime {
                 BackendEvent::WindowState {
                     window_id: window_id.clone(),
                     state: status,
+                    detail: detail.clone(),
                 },
             ),
             OutboundEvent::project(

@@ -36,6 +36,7 @@ export function createReleaseNotesWindow({
   overviewActions = {},
   // The running version as the page knows it before the notes arrive.
   getVersions = () => ({ current: null, latest: null }),
+  phone = false,
   scheduleFrame,
 } = {}) {
   if (!document) {
@@ -68,14 +69,17 @@ export function createReleaseNotesWindow({
 
   const actions = {
     ...overviewActions,
+    // gwt's own log is on the computer.
+    ...(phone && { openLog: null }),
     toggle,
-    apply(version) {
+    // `sure`: the person was asked about an older version, and said yes.
+    apply(version, { sure = false } = {}) {
       try {
         beginUpdateDownloading(version);
       } catch {
         // A UI hint, not a hard dependency: the backend pipeline still runs.
       }
-      send({ kind: "apply_update_to_version", version });
+      send({ kind: "apply_update_to_version", version, ...(sure && { sure }) });
     },
   };
 

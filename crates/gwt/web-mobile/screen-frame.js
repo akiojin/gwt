@@ -19,9 +19,21 @@ const AWAY_MS = 30_000;
 const AGAIN_MOST = 3;
 const AGAIN_MS = 60_000;
 
+/// What may open from the computer's screens, in a window of its own: GitHub,
+/// and where the makers of the agents sign a person in and show their plan.
+/// The text of a sign-in comes from a program, so its links are held to these.
+const OPENS = new Set([
+  "github.com",
+  "claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com",
+  "auth.openai.com", "chatgpt.com",
+  "accounts.x.ai", "x.ai",
+  "accounts.google.com",
+]);
+
 const WHY = {
   computer: `Do this on ${THERE}.`,
   later: `This is not on the phone yet. Do it on ${THERE}.`,
+  sure: "Nothing was done. Choose it once more, and say yes when you are asked.",
 };
 /// What a computer could not send, by the kind of its event.
 const LONG = {
@@ -334,10 +346,10 @@ export class ScreenFrame {
     }
   }
 
-  /// Only GitHub's own pages open from here, in a window of their own.
+  /// Only the pages of [`OPENS`] open from here, in a window of their own.
   follow(address) {
     const url = URL.canParse(address) ? new URL(address) : null;
-    if (url?.protocol === "https:" && url.host === "github.com" && !url.username) this.open(url.href, "_blank", "noopener");
+    if (url?.protocol === "https:" && OPENS.has(url.host) && !url.username) this.open(url.href, "_blank", "noopener");
     else this.say(`Open this link on ${THERE}.`);
   }
 

@@ -23,7 +23,7 @@ fn answer_from_screen(
     root: std::path::PathBuf,
     (client_id, id, request_id): (String, String, u64),
     decision: String,
-    text: Option<String>,
+    (text, sure): (Option<String>, bool),
     still_allowed: impl Fn() -> bool,
 ) {
     let waiting = gwt::pm_current::load_decisions(&root);
@@ -32,7 +32,7 @@ fn answer_from_screen(
         Some(_) => (text, "answer"),
         None => (None, "defer"),
     };
-    let request = match answer_to(&decision, asked, items.unwrap_or_default()) {
+    let request = match answer_to(&decision, asked, sure, items.unwrap_or_default()) {
         Ok(MobileDeed::Answer { text, .. }) => DecisionRequest::Answer(text),
         Ok(_) => DecisionRequest::Defer,
         Err(refusal) => {
@@ -45,6 +45,10 @@ fn answer_from_screen(
                     action: action.to_owned(),
                     ok: false,
                     error: Some(refusal.to_string()),
+                    sure: match refusal {
+                        MobileRefusal::NotSure(why) => Some(why.to_owned()),
+                        _ => None,
+                    },
                     decisions: waiting,
                 },
             )]));
@@ -217,7 +221,10 @@ impl AppRuntime {
 
     /// What a page of this computer's screens asked from a phone, as the
     /// request of a page of that project. `None` once the access ended.
-    pub(crate) fn mobile_screen_event(&self, request: MobileScreenRequest) -> Option<UserEvent> {
+    pub(crate) fn mobile_screen_event(
+        &mut self,
+        request: MobileScreenRequest,
+    ) -> Option<UserEvent> {
         let MobileScreenRequest {
             access,
             client_id,
@@ -227,6 +234,16 @@ impl AppRuntime {
         if !access.is_open(&authority, now()) {
             return None;
         }
+        let device_id = access.device_id();
+        let name = authority
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .devices()
+            .iter()
+            .find(|device| device.id() == device_id)
+            .map(|device| device.name().to_owned())?;
+        let page = super::execution_environments::PhonePage { device_id, name };
+        self.phone_pages.asked(&client_id, page);
         let still_allowed = {
             let access = access.clone();
             move || access.is_open(&authority, now())
@@ -244,18 +261,19 @@ impl AppRuntime {
         // A page of the computer opens its project when it connects. A phone
         // opens none, and a closed one stays closed.
         let root = self.mobile_project_root(project)?;
-        let (id, request_id, decision, text) = match event {
+        let (id, request_id, decision, answer) = match event {
             FrontendEvent::AnswerDecision {
                 id,
                 request_id,
                 decision_id,
                 answer,
-            } => (id, request_id, decision_id, Some(answer)),
+                sure,
+            } => (id, request_id, decision_id, (Some(answer), sure)),
             FrontendEvent::DeferDecision {
                 id,
                 request_id,
                 decision_id,
-            } => (id, request_id, decision_id, None),
+            } => (id, request_id, decision_id, (None, false)),
             event => {
                 return Some(UserEvent::Frontend {
                     client_id,
@@ -274,7 +292,7 @@ impl AppRuntime {
                 root,
                 (client_id, id, request_id),
                 decision,
-                text,
+                answer,
                 still_allowed,
             );
         });

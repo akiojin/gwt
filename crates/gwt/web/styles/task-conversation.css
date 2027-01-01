@@ -96,7 +96,7 @@
 .task-talk__stop legend { padding: 0 0 var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
 .task-talk__stop label { display: flex; gap: var(--space-2); cursor: pointer; }
 .task-talk__stop input[type="radio"] { flex: none; margin: var(--space-1) 0 0; }
-.task-talk__reason { box-sizing: border-box; min-width: 0; min-height: 30px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-field); font: inherit; }
+.task-talk__reason { box-sizing: border-box; min-width: 0; min-height: 30px; padding: 0 var(--space-3); border: 2px solid var(--color-border-strong); border-radius: 0; color: var(--color-text); background: var(--color-field); font: inherit; }
 :is(.task-talk__stop, .task-talk__stalled, .task-talk__paused, .task-talk__stopped, .task-talk__answered, .task-talk__composer) small { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
 .task-talk__stopped,
 .task-talk__answered { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
@@ -442,4 +442,31 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-talk__list > [data-item] > .task-talk__fold { margin-inline-start: 0; }
   .task-talk__line { min-height: 36px; }
   .task-checks__answers { grid-column: 2 / -1; }
+}
+/* On a phone what is said and asked comes first: one line for the task, one for
+   its views, and what it runs on stands in the session's details. */
+.task-talk__facts > .task-talk__glance { display: none; }
+@container (max-width: 600px) {
+  .task-talk__head { gap: var(--space-1); padding-block: var(--space-1); }
+  .task-talk__head [data-action="back"] { padding-inline: var(--space-1); }
+  .task-talk__head [data-action="back"] > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .task-talk__head h1 { flex: 1 1 50%; }
+  .task-talk__tabs { flex: 1 1 12rem; }
+  .settings-segment.task-talk__tabs button { flex: 1 1 auto; min-width: 0; padding-inline: var(--space-1); }
+  .task-talk__head > :is([data-action="facts"], [data-action="stop"]) { order: 10; padding-inline: 6px; }
+  .task-talk > .task-talk__glance,
+  .task-talk[data-asks] > .task-talk__progress { display: none; }
+  .task-talk__facts > .task-talk__glance { display: flex; padding: 0 0 var(--space-3); margin-bottom: var(--space-3); }
+  .task-talk__progress { padding-block: var(--space-1); }
+  .task-talk__progress dd { -webkit-line-clamp: 1; line-clamp: 1; }
+  .task-talk__list { gap: var(--space-3); padding-block: var(--space-3) var(--space-4); }
+  .task-talk__question { gap: var(--space-2); padding: var(--space-3); }
+  /* What speaks for and against it is read after the answers to choose from. */
+  .task-talk__question .need-card__body > .need-facts { order: 1; }
+  /* One line to write in, until there is more to write. */
+  .task-talk__composer { grid-template-columns: auto minmax(0, 1fr) auto; margin-block: var(--space-1) var(--space-2); padding: var(--space-1); }
+  .task-talk__composer > :is(textarea, .task-files__attach, [type="submit"]) { grid-row: 2; align-self: end; margin-block: 0; }
+  .task-talk__composer textarea { grid-column: 2; padding-block: 10px; }
+  .task-talk__composer textarea::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task-talk__composer > [type="submit"] { grid-column: 3; }
 }

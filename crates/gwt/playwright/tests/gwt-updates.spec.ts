@@ -163,6 +163,65 @@ test("an update names the tasks it waits for, and a press opens one", async ({ p
   expect(errors).toEqual([]);
 });
 
+// mobile-remote-access FR-071 (AC-081). Both colours are pictured here, since a
+// develop pull request runs this file in the dark project alone.
+for (const theme of ["dark", "light"]) {
+  test(`on a phone in ${theme}, the update dialog keeps its buttons however many tasks it waits for`, async ({ page }, info) => {
+    const { errors, host, screen, kinds } = await openProject(page, theme);
+    const shoot = async (name: string) => {
+      const path = info.outputPath(`gwt-updates-phone-${name}-${theme}.png`);
+      await page.screenshot({ path });
+      await info.attach(`gwt-updates-phone-${name}-${theme}`, { path, contentType: "image/png" });
+    };
+    const title = (issue: number) => `Keep the saved values when page ${issue} moves to another place`;
+    const blocking = Array.from({ length: 24 }, (_, index) => ({ kind: "active_execution", worktree: `/a/long/way/to/the/folder/of/issue-${8100 + index}`,
+      project_key: APP_PROJECT_KEY, issue_number: 8100 + index, title: title(8100 + index) }));
+    const drain = (rows: object[]) => host.send({ kind: "issue_monitor_status", status: { enabled: true, autonomous_mode: false, state: "update_drain",
+      update_drain: { version: "9.62.0", since: CHECKED_AT, reason: "auto", blocking: rows } } });
+    drain(blocking);
+    await expect(screen.locator(".gwt-updates__waiting-row")).toHaveCount(24);
+    await page.setViewportSize({ width: 390, height: 664 });
+    await shoot("screen");
+
+    await screen.locator("[data-updates-apply]").click();
+    const modal = page.locator("#update-modal");
+    await expect(modal).toHaveAttribute("data-variant", "anyway");
+    const rows = modal.locator(".update-modal__waiting li");
+    await expect(rows).toHaveCount(24);
+    await expect(rows.first()).toContainText(`#8100 ${title(8100)}`);
+    await expect(modal).not.toContainText("/a/long/way");
+    const keeps = async () => {
+      for (const part of ["#update-modal-title", "[data-update-modal-stop-waiting]", "[data-update-modal-restart-now]"]) {
+        await expect(modal.locator(part)).toBeInViewport({ ratio: 0.99 });
+      }
+    };
+    await keeps();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), "nothing scrolls sideways").toBeLessThanOrEqual(0);
+    await shoot("dialog-many");
+    // The last one is read with the buttons still there.
+    await rows.last().scrollIntoViewIfNeeded();
+    await expect(rows.last()).toBeInViewport({ ratio: 0.9 });
+    await keeps();
+    await shoot("dialog-many-last");
+
+    // An open dialog follows what is left.
+    drain(blocking.slice(0, 2));
+    await expect(rows).toHaveCount(2);
+    await shoot("dialog-two");
+
+    await modal.locator("[data-update-modal-restart-now]").click();
+    // The screen behind the dialog asks the same question for itself.
+    const asked = () => kinds("get_update_restart_impact").map(({ request_id }) => String(request_id)).filter(id => id.startsWith("update-restart-"));
+    await expect.poll(() => asked().length).toBe(1);
+    expect(kinds("apply_update_restart_now"), "a restart asks first").toEqual([]);
+    host.send({ kind: "update_restart_impact", request_id: asked()[0], issue_numbers: [8100, 8101],
+      blocking: [8100, 8101].map(issue => ({ kind: "active_pane", window_id: `tab-1::agent-${issue}`, label: `#${issue}`, state: "running" })) });
+    await expect(modal.locator("[data-update-modal-confirm-restart]")).toBeInViewport({ ratio: 0.99 });
+    await shoot("dialog-sure");
+    expect(errors).toEqual([]);
+  });
+}
+
 test("a downgrade is confirmed before anything is requested", async ({ page }, info) => {
   const theme = info.project.name.includes("light") ? "light" : "dark";
   const { errors, screen, kinds } = await openProject(page, theme);

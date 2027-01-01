@@ -164,6 +164,9 @@ struct RowFacts {
     held: bool,
     /// Something happened to it lately.
     recent: bool,
+    /// The agent whose commits count: one at work before one at rest, and of
+    /// two the later one.
+    counted: Option<(bool, Option<u64>)>,
 }
 
 impl SideList {
@@ -602,6 +605,11 @@ impl AppRuntime {
                 rests.insert(id.clone(), rest);
                 let live = works || state == SideTaskState::Idle;
                 let number = window.linked_issue_number;
+                // A reviewer reads the work and commits nothing of its own.
+                let commits_itself = !self.scheduler_review_dispatch_windows.contains(&id);
+                let own_commits = (window.session_id.as_deref())
+                    .filter(|_| commits_itself)
+                    .and_then(|session| self.task_sites.commits_of(key, session));
                 let issue = number.and_then(|number| issues.get(&number));
                 // The agent of a task that landed ended; nothing was stopped,
                 // and how the agent ended says nothing about the task.
@@ -630,8 +638,14 @@ impl AppRuntime {
                     if speaks {
                         task.state = state;
                         task.window_id = Some(id);
+                        task.agent_id = window.agent_id.clone();
                     }
                     task.started_at_ms = task.started_at_ms.max(started);
+                    // What is not known of this one is not told of another.
+                    let turn = Some((works, started));
+                    if commits_itself && turn > own.counted {
+                        (task.commits, own.counted) = (own_commits, turn);
+                    }
                     continue;
                 }
                 if let Some(number) = number {
@@ -641,6 +655,7 @@ impl AppRuntime {
                     live,
                     held: false,
                     recent,
+                    counted: commits_itself.then_some((works, started)),
                 });
                 list.tasks.push(SideTaskView {
                     id: match number {
@@ -660,6 +675,10 @@ impl AppRuntime {
                     recent,
                     started_at_ms: started,
                     window_id: Some(id),
+                    agent_id: window.agent_id.clone(),
+                    labels: Vec::new(),
+                    commits: own_commits,
+                    record: None,
                 });
             }
             let ended_lately = |item: &gwt::SchedulerInboxItem| {
@@ -692,6 +711,7 @@ impl AppRuntime {
                     live: false,
                     held: state != SideTaskState::Stopped,
                     recent: ended_lately(item),
+                    counted: None,
                 });
                 rows.insert(item.issue.number, list.tasks.len());
                 list.tasks.push(SideTaskView {
@@ -703,6 +723,10 @@ impl AppRuntime {
                     recent: false,
                     started_at_ms: None,
                     window_id: None,
+                    agent_id: None,
+                    labels: Vec::new(),
+                    commits: None,
+                    record: None,
                 });
             }
             for (task, own) in list.tasks[first..].iter_mut().zip(&facts) {
@@ -722,6 +746,7 @@ impl AppRuntime {
                 let Some(item) = issues.get(number) else {
                     continue;
                 };
+                rows.insert(*number, list.tasks.len());
                 list.tasks.push(SideTaskView {
                     id: format!("{key}:{number}"),
                     project_key: key.to_string(),
@@ -731,7 +756,38 @@ impl AppRuntime {
                     recent: true,
                     started_at_ms: None,
                     window_id: None,
+                    agent_id: None,
+                    labels: Vec::new(),
+                    commits: None,
+                    record: None,
                 });
+            }
+            for task in &mut list.tasks[first..] {
+                if !task.recent {
+                    task.commits = None;
+                    continue;
+                }
+                let issue = task.issue_number.and_then(|number| issues.get(&number));
+                if let Some(item) = issue {
+                    task.labels.clone_from(&item.issue.labels);
+                    // After the change is in, the scheduler keeps no more of the
+                    // task, while its agent still puts things in order.
+                    use MonitorInboxState::{Merged, Released};
+                    if matches!(item.state, Merged | Released) {
+                        task.record = Some(Box::new(task_sites::landed()));
+                    }
+                }
+            }
+            let status = state.map(|state| state.scheduler_status_cache.borrow());
+            let status = status.as_deref().and_then(Option::as_ref);
+            for issue in status.map_or(&[][..], |status| &status.autonomous_issues) {
+                let row = rows.get(&issue.issue_number);
+                if let Some(task) = row
+                    .map(|row| &mut list.tasks[*row])
+                    .filter(|task| task.recent)
+                {
+                    task.record = Some(Box::new(task_sites::record_of(issue)));
+                }
             }
             let next = self.next_in_line(tab, inbox, &list.tasks[first..]);
             let tasks = &list.tasks[first..];
@@ -759,6 +815,7 @@ impl AppRuntime {
                     .and_then(|state| state.project_owner_health.as_ref())
                     .is_some_and(|health| health.state == ProjectOwnerHealthState::Wedged),
                 next,
+                town: self.task_sites.town_of(&tab.project_root),
             });
         }
         (list, rests)

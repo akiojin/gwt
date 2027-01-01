@@ -170,6 +170,17 @@ test("what is too long for the phone is named once, until the person goes on", a
   assert.equal(shown.length, 1);
 });
 
+// mobile-remote-access AC-088.
+test("the pages where the makers sign a person in open, and none that looks like one", async () => {
+  const { page, opened, note, start } = phone();
+  await start();
+  const good = ["https://claude.ai/oauth/authorize?code=true", "https://claude.com/cai/oauth/authorize", "https://platform.claude.com/oauth/code", "https://auth.openai.com/codex/device",
+    "https://accounts.x.ai/oauth2/device?user_code=ABCD-1234", "https://accounts.google.com/o/oauth2/auth", "https://github.com/login"];
+  for (const link of [...good, "https://claude.ai.evil.example/", "https://evil.example/claude.ai", "https://x@claude.ai/", "http://claude.ai/", "https://claude.ai:8443/", "https://openai.com/"]) page({ link });
+  await until(() => /Open this link on/.test(note()));
+  assert.deepEqual(opened, good);
+});
+
 test("what a page in the frame wants is looked at first", async () => {
   const { page, opened, note, start, shown } = phone();
   await start();

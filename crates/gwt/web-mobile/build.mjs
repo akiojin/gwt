@@ -26,6 +26,9 @@ const SHARED = {
   "terminal-wheel-scroll.js": path.join(here, "../web/terminal-wheel-scroll.js"),
   "vendor/xterm.css": path.join(here, "../web/vendor/xterm/xterm.css"),
   "vendor/tokens.css": path.join(here, "../web/styles/tokens.css"),
+  "vendor/site-motions.css": path.join(here, "../web/styles/site-motions.css"),
+  "vendor/site.css": path.join(here, "../web/styles/site.css"),
+  "vendor/people.png": path.join(here, "../web/site/people.png"),
 };
 
 /// The frame has no origin, so no file is its `'self'`: its one script stands in
@@ -53,6 +56,10 @@ export async function build(target) {
   const moved = xterm.replace('"../../terminal-output-buffer.js"', '"../terminal-output-buffer.js"');
   if (moved === xterm) throw new Error("xterm.mjs no longer asks for terminal-output-buffer.js");
   files.set("vendor/xterm.mjs", moved);
+  // The PM's face: its picture lies beside the style sheet that shows it.
+  const site = files.get("vendor/site.css").toString("utf8"), beside = site.replaceAll('"/site/people.png"', '"people.png"');
+  if (beside === site) throw new Error("site.css no longer asks for people.png");
+  files.set("vendor/site.css", beside);
   files.set("screen.html", await screenPage());
   const html = await readFile(path.join(here, "index.html"), "utf8");
   const hash = createHash("sha256").update(html);
