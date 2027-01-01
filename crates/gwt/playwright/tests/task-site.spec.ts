@@ -130,6 +130,13 @@ for (const [name, viewport] of Object.entries(SIZES)) {
       await expect(words).toHaveText("Fixing what failed");
       await expect(site).not.toHaveAttribute("data-event", /.*/);
       await page.evaluate(() => (window as any).__site.ask());
+      if (viewport.width <= 600) {
+        // FR-024: what is asked before a stop has the room of the picture.
+        await page.getByRole("button", { name: "Stop…", exact: true }).click();
+        await expect(site).toBeHidden();
+        await page.locator(".task-talk__stop").getByRole("button", { name: "Keep running", exact: true }).click();
+        await expect(site).toBeVisible();
+      }
       await expect(words).toHaveText("Waits for your answer");
       await expect(site).toHaveAttribute("data-asks", "true");
       await fits(page);
