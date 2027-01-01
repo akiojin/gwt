@@ -367,8 +367,9 @@ struct Heard {
     /// Where the failures are that Codex tells of apart from its messages. The
     /// chat shows them. To every other reader the turn still has no answer.
     failures: HashSet<usize>,
-    /// Where the newest turn begins: behind the last words of a person or of
-    /// gwt, also of those that no reader is shown.
+    /// Where the newest turn begins: behind the last thing that was given to
+    /// the PM. That is the words of a person, of gwt or of the tool, also those
+    /// that no reader is shown.
     turn: usize,
 }
 
@@ -525,12 +526,14 @@ impl PmConversationReader {
         as_the_person_wrote(self.read_page(session, 50, before))
     }
 
-    /// What ended the newest turn of a PM: its last words after those of a
-    /// person or of gwt. None when it said nothing, or only something on the
-    /// way (FR-073). The same marks tell that as in the chat.
-    pub fn read_answer_of_the_turn(&mut self, session: &Session) -> Option<String> {
+    /// What ended the newest turn of a PM: its last words after what was given
+    /// to it last. None when it said nothing, or only something on the way
+    /// (FR-073). The same marks tell that as in the chat.
+    pub(crate) fn read_answer_of_the_turn(&mut self, session: &Session) -> Option<String> {
         self.read_page(session, 1, None);
         let cached = self.cached.as_ref().filter(|cached| cached.identity_seen)?;
+        // A reader with work hears of no marks and of no turn.
+        debug_assert!(cached.work.is_none());
         let heard = &cached.heard;
         let messages = cached.snapshot.messages.iter().enumerate();
         (messages.skip(heard.turn).rev())
@@ -942,6 +945,15 @@ fn scan_records(
                 (recorded::message(&value, &key.id)?, false)
             }
         };
+        let given = match key.agent {
+            AgentId::ClaudeCode => claude::is_input(&value),
+            AgentId::Codex => codex::is_input(&value),
+            _ => false,
+        };
+        // Words that a reader is shown get their place below.
+        if given && message.is_none() {
+            heard.turn = snapshot.messages.len();
+        }
         let failure = match key.agent {
             AgentId::Codex => codex::failure(&value),
             _ => None,

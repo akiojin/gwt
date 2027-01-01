@@ -39,6 +39,13 @@ pub(super) fn is_context(text: &str) -> bool {
         .any(|(start, end)| text.starts_with(start) && text.ends_with(end))
 }
 
+/// Whether something was given to the PM here: the words of a person, of gwt
+/// or of the tool. What the PM says next is of a new piece of its work.
+pub(super) fn is_input(value: &Value) -> bool {
+    let payload = &value["payload"];
+    value["type"] == "response_item" && payload["type"] == "message" && payload["role"] == "user"
+}
+
 /// Whether the PM goes on working after these words.
 pub(super) fn goes_on(value: &Value) -> bool {
     let payload = &value["payload"];

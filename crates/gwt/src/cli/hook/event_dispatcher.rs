@@ -3930,8 +3930,12 @@ mod tests {
         enum Mark {
             OnTheWay,
             Ends,
-            None,
+            Unmarked,
+            /// The tool itself says that the turn failed.
             Failure,
+            /// The tool writes it in the person's place: the word that a task
+            /// in the background is done, or a hook that lets the PM go on.
+            OfTheTool,
         }
         use Mark::*;
         let _env_lock = crate::env_test_lock()
@@ -3982,12 +3986,15 @@ mod tests {
                     match mark {
                         OnTheWay | Failure => message["stop_reason"] = "tool_use".into(),
                         Ends => message["stop_reason"] = "end_turn".into(),
-                        None => {}
+                        Unmarked | OfTheTool => {}
                     }
                     let mut line = serde_json::json!({"type": role, "uuid": format!("m{at}"),
                         "sessionId": "conversation", "cwd": cwd, "message": message});
                     if mark == Failure {
                         line["isApiErrorMessage"] = true.into();
+                    }
+                    if mark == OfTheTool {
+                        line["origin"] = serde_json::json!({"kind": "task-notification"});
                     }
                     line
                 } else if mark == Failure {
@@ -3996,12 +4003,16 @@ mod tests {
                         "error": {"message": text}}})
                 } else {
                     let kind = if role == "user" { "input_text" } else { "output_text" };
+                    let text = match mark {
+                        OfTheTool => format!("<hook_prompt hook_run_id=\"run-{at}\">{text}</hook_prompt>"),
+                        _ => text.to_owned(),
+                    };
                     let mut payload = serde_json::json!({"type": "message", "role": role,
                         "id": format!("m{at}"), "content": [{"type": kind, "text": text}]});
                     match mark {
                         OnTheWay => payload["phase"] = "commentary".into(),
                         Ends => payload["phase"] = "final_answer".into(),
-                        None | Failure => {}
+                        Unmarked | Failure | OfTheTool => {}
                     }
                     serde_json::json!({"type": "response_item", "payload": payload})
                 };
@@ -4037,35 +4048,58 @@ mod tests {
             let tool = format!("{agent:?}");
 
             // An answer ends the turn: it is read from the record.
-            write("user", "Is it out?", None);
+            write("user", "Is it out?", Unmarked);
             write("assistant", "I look at the release.", OnTheWay);
             write("assistant", "It is out.", Ends);
             assert_eq!(ends(nothing()), ["It is out."], "{tool}");
             // Only words on the way: neither they nor the answer before reach Home.
-            write("user", "And the next one?", None);
+            write("user", "And the next one?", Unmarked);
             write("assistant", "I look at the next one.", OnTheWay);
             assert_eq!(ends(nothing()), none, "{tool}");
-            write("user", "And the one after it?", None);
+            write("user", "And the one after it?", Unmarked);
             write("assistant", "I look at that one.", OnTheWay);
             assert_eq!(ends(null()), none, "{tool}");
             // A round without news. gwt woke the PM, and nobody sees that prompt.
-            write("user", "Is it still out?", None);
+            write("user", "Is it still out?", Unmarked);
             write("assistant", "Yes, it is.", Ends);
             assert_eq!(ends(nothing()), ["Yes, it is."], "{tool}");
-            write("user", &round, None);
+            write("user", &round, Unmarked);
             write("assistant", "I compare the records.", OnTheWay);
             write("assistant", SILENT, Ends);
             assert_eq!(ends(nothing()), none, "{tool}");
-            write("user", &round, None);
+            write("user", &round, Unmarked);
             write("assistant", "I compare the records.", OnTheWay);
             write("assistant", SILENT, Ends);
             assert_eq!(ends(serde_json::json!({"last_assistant_message": SILENT})), none);
-            write("user", &round, None);
+            write("user", &round, Unmarked);
             write("assistant", "I compare the records.", OnTheWay);
             assert_eq!(ends(null()), none, "{tool}");
+            write("user", &round, Unmarked);
+            write("assistant", "I compare the records.", OnTheWay);
+            write("assistant", SILENT, Ends);
+            assert_eq!(ends(null()), none, "{tool}");
+            // The tool lets the PM go on after its answer, and nobody sees with
+            // which words. What it says then is on the way.
+            write("user", "Start the build.", Unmarked);
+            write("assistant", "Started. I tell you when it is done.", Ends);
+            assert_eq!(
+                ends(nothing()),
+                ["Started. I tell you when it is done."],
+                "{tool}"
+            );
+            write("user", "The task in the background is done.", OfTheTool);
+            write("assistant", "I look at the result.", OnTheWay);
+            assert_eq!(ends(null()), none, "{tool}");
+            write("user", "Go on.", OfTheTool);
+            write("assistant", "I look at the result.", OnTheWay);
+            write("assistant", SILENT, Ends);
+            assert_eq!(ends(nothing()), none, "{tool}");
+            write("user", "Go on.", OfTheTool);
+            write("assistant", "The build failed.", Ends);
+            assert_eq!(ends(nothing()), ["The build failed."], "{tool}");
 
             // What the hook hands over stays the answer, whatever the record says.
-            write("user", "What now?", None);
+            write("user", "What now?", Unmarked);
             write("assistant", "I look at it.", OnTheWay);
             assert_eq!(
                 ends(serde_json::json!({"last_assistant_message": "Handed over."})),
@@ -4073,25 +4107,25 @@ mod tests {
             );
             // A question with choices, and the same words as on the way, when they end the turn.
             let choices = "Which one?\n1. Wait (Recommended)\n2. Ship it";
-            write("user", "Go on.", None);
+            write("user", "Go on.", Unmarked);
             write("assistant", "I look at the release.", OnTheWay);
             write("assistant", choices, Ends);
             assert_eq!(ends(nothing()), [choices], "{tool}");
-            write("user", "Go on.", None);
+            write("user", "Go on.", Unmarked);
             write("assistant", "I look at the release.", Ends);
             assert_eq!(ends(nothing()), ["I look at the release."], "{tool}");
             // A warning that ends the turn.
-            write("user", "Go on.", None);
+            write("user", "Go on.", Unmarked);
             write("assistant", "The release failed.", Ends);
             assert_eq!(ends(nothing()), ["The release failed."], "{tool}");
             // An older record has no mark: its words are an answer, as before.
-            write("user", "Go on.", None);
-            write("assistant", "Done, without a mark.", None);
+            write("user", "Go on.", Unmarked);
+            write("assistant", "Done, without a mark.", Unmarked);
             assert_eq!(ends(nothing()), ["Done, without a mark."], "{tool}");
             // What the tool itself says of a failure. Claude Code writes it as a
             // message, and it goes to Home as before. Codex writes it only at the
             // end of the turn, and Home got nothing of it before either.
-            write("user", "Go on.", None);
+            write("user", "Go on.", Unmarked);
             write("assistant", "I look at it.", OnTheWay);
             write("assistant", "API Error: 529 Overloaded", Failure);
             let failed = ends(nothing());

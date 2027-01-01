@@ -65,6 +65,13 @@ pub(super) fn message(
     }))
 }
 
+/// Whether something was given to the PM here: the words of a person, of gwt
+/// or of the tool, or what a tool answered. What the PM says next is of a new
+/// piece of its work.
+pub(super) fn is_input(value: &Value) -> bool {
+    value["type"] == "user" && value["isSidechain"].as_bool() != Some(true)
+}
+
 /// Whether the PM goes on working after these words: they came with a call of a
 /// tool. What Claude Code itself says of a failure is never that.
 pub(super) fn goes_on(value: &Value) -> bool {
