@@ -35,6 +35,7 @@ const ROOT_MODULES = new Set([
   "terminal-widths.js",
   // Issue #7648 — Execution environments island host imported by app.js.
   "execution-environments.js",
+  "login-text.js",
   // Issue #7740 — shared header and footer imported by app.js, hub-app.js and frontend-route.js.
   "app-chrome.js",
   // Issue #7639 — Home conversation host imported by hub-app.js.

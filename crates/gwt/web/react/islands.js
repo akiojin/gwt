@@ -176,6 +176,44 @@ function reasoningName(step) {
 }
 });
 
+define("../web/login-text.js", (module, require) => {
+var login_text_exports = {};
+__export(login_text_exports, {
+  readLogin: () => readLogin,
+  terminalText: () => terminalText
+});
+module.exports = __toCommonJS(login_text_exports);
+function terminalText(buffer) {
+  const lines = [];
+  for (let index = 0; index < buffer.length; index += 1) {
+    const line = buffer.getLine(index);
+    const text = line.translateToString(true);
+    if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  return lines.join("\n").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+const ADDRESS = /https:\/\/[^\s"'<>│|]+/g;
+const CODE = /(?<![\w-])[A-Z0-9]{4}-[A-Z0-9]{4,5}(?![\w-])/;
+function readLogin(text, typed = []) {
+  const shown = typed.reduce((all, words) => all.replaceAll(words, "••••"), text || "");
+  const parts = [];
+  const links = [];
+  let at = 0;
+  for (const found of shown.matchAll(ADDRESS)) {
+    const href = found[0].replace(/[).,;:\]]+$/, "");
+    if (!URL.canParse(href)) continue;
+    const { host } = new URL(href);
+    parts.push({ text: shown.slice(at, found.index) }, { text: href.length > 60 ? `${host}/…` : href, href });
+    at = found.index + href.length;
+    if (!links.some((link) => link.href === href)) links.push({ href, host });
+  }
+  parts.push({ text: shown.slice(at) });
+  const code = parts.filter((part) => !part.href).map((part) => part.text.match(CODE)?.[0]).find(Boolean) || null;
+  return { parts: parts.filter((part) => part.text), links, code };
+}
+});
+
 define("../web/recent.js", (module, require) => {
 var recent_exports = {};
 __export(recent_exports, {
@@ -4226,6 +4264,7 @@ var import_react = require("react");
 var import_react_dom = require("react-dom");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
+var import_PhoneLogin = require("src/surfaces/PhoneLogin.jsx");
 function AccountDialog({ title, initialFocus, onDismiss, terminal = false, children }) {
   const titleId = (0, import_react.useId)();
   const root = (0, import_react.useRef)(null);
@@ -4365,27 +4404,27 @@ function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
   ] });
 }
 const LOGIN_HELP = { agy: "Open the link it shows, sign in to Google and paste the code here. Then choose your plan by its number." };
-function AccountLogin({ login, row, already, error, onMount, onClose }) {
+function AccountLogin({ login, row, already, error, onMount, onClose, onPhone = false, onAnswer, onCopy }) {
   const terminal = (0, import_react.useRef)(null);
-  (0, import_react.useEffect)(() => onMount(terminal.current, login.id), [login.id, onMount]);
-  let status = LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
+  (0, import_react.useEffect)(() => terminal.current ? onMount(terminal.current, login.id) : void 0, [login.id, onMount]);
+  let status = onPhone ? login.away ? "Connecting to the computer again…" : login.text ? "" : "Starting the sign-in…" : LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
   if (login.finished) {
-    status = error ? "The terminal has closed." : login.checking ? "Checking sign-in…" : already ? `You already have this account: ${already.title}. Nothing was added.` : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
+    status = error ? onPhone ? "The sign-in has ended." : "The terminal has closed." : login.checking ? "Checking sign-in…" : already ? `You already have this account: ${already.title}. Nothing was added.` : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     AccountDialog,
     {
       title: row ? `Sign in to ${row.title}` : "Sign in",
       terminal: true,
-      initialFocus: "[data-account-close-login]",
+      initialFocus: onPhone ? "[data-phone-login]" : "[data-account-close-login]",
       onDismiss: onClose,
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__login-terminal", "data-account-login-terminal": true, ref: terminal }),
+          onPhone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_PhoneLogin.PhoneLogin, { login, tool: row?.tool, onSend: onAnswer, onCopy }, login.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__login-terminal", "data-account-login-terminal": true, ref: terminal }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", className: "exec-env__hint", children: status }),
           error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: error }) : null
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-footer", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-account-close-login": true, onClick: onClose, children: login.finished ? "Done" : "Close terminal" }) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-footer", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-account-close-login": true, onClick: onClose, children: login.finished ? "Done" : onPhone ? "Stop signing in" : "Close terminal" }) })
       ]
     }
   );
@@ -6649,6 +6688,7 @@ function DeveloperMode({ store, actions }) {
 define("src/surfaces/ExecutionEnvironmentForms.jsx", (module, require) => {
 var ExecutionEnvironmentForms_exports = {};
 __export(ExecutionEnvironmentForms_exports, {
+  AddedOnPhone: () => AddedOnPhone,
   EnvironmentName: () => EnvironmentName,
   EnvironmentRuntime: () => EnvironmentRuntime,
   LaterProjects: () => LaterProjects,
@@ -6658,12 +6698,23 @@ __export(ExecutionEnvironmentForms_exports, {
 module.exports = __toCommonJS(ExecutionEnvironmentForms_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
+var import_time_labels = require("src/surfaces/time-labels.js");
 function LaterProjects({ projects }) {
   if (!projects.length) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__hint exec-env__later", "data-later-projects": true, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: projects.length === 1 ? "1 project will use it as soon as you add it:" : `${projects.length} projects will use it as soon as you add it:` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: project.url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: project.url, target: "_blank", rel: "noopener", children: project.title }) : project.title }, project.id)) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "What a project uses is set in its settings." })
+  ] });
+}
+function AddedOnPhone({ added }) {
+  if (!added) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "exec-env__hint", "data-added-on-phone": true, children: [
+    "Added from the phone “",
+    added.phone,
+    "” on ",
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: added.at, children: (0, import_time_labels.localTimeLabel)(added.at) }),
+    "."
   ] });
 }
 function EnvironmentName({ name, automatic = null, onSave }) {
@@ -6847,7 +6898,7 @@ function SettingsProblem({ tool, problem, saving, onCheckAgain }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dl", { className: "exec-env__facts", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "File" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: problem.path }) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: problem.path ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: problem.path }) : "On the computer" })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "What is wrong" }),
@@ -6932,6 +6983,7 @@ function Detail({ model, row, headingRef, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { "data-used-by": true, children: environment.projects.map((project) => project.title).join(", ") })
         ] }) : null
       ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.AddedOnPhone, { added: place?.addedOnPhone }),
       account ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
         account.canSignIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: model.saving, onClick: () => onSignIn(row), children: account.replacesSignIn ? "Sign in with another account" : account.signedIn ? "Sign in again" : "Sign in" }) : null,
         place?.planPage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: place.planPage, target: "_blank", rel: "noopener noreferrer", "data-plan-page": true, children: place.kind === "api_key" ? "See its cost" : "Open the plan's page" }) : null
@@ -7032,7 +7084,9 @@ function ExecutionEnvironments({
   onDeletePoolAccount = nothing,
   onResumeNextPoolAccount = nothing,
   onMountLoginTerminal = nothing,
-  onCloseLogin = nothing
+  onCloseLogin = nothing,
+  onPhone = false,
+  onAnswerLogin = nothing
 }) {
   const model = (0, import_useStoreSelector.useStoreSelector)(store, selectModel, { frame: true }) || {};
   const view = model.view || { name: "environments", key: null };
@@ -7091,7 +7145,7 @@ function ExecutionEnvironments({
       onSignIn: (id) => signIn(rows.find((item) => item.id === id)),
       rows
     } }),
-    login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountLogin, { login, row: rows.find((item) => item.id === login.accountId), already: rows.find((item) => item.id === login.alreadyAdded), error: model.error, onMount: onMountLoginTerminal, onClose: onCloseLogin }) : target && dialog.kind === "copilot" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountLogin, { login, row: rows.find((item) => item.id === login.accountId), already: rows.find((item) => item.id === login.alreadyAdded), error: model.error, onMount: onMountLoginTerminal, onClose: onCloseLogin, onPhone, onAnswer: onAnswerLogin, onCopy }) : target && dialog.kind === "copilot" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       import_AccountPool.CopilotSignIn,
       {
         row: target,
@@ -10904,6 +10958,7 @@ function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange, child
           ] })
         ] })
       ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.AddedOnPhone, { added: server.added_on_phone }),
       entering ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "gwt-env__name", "aria-label": "API key", onSubmit: (event) => {
         event.preventDefault();
         const key = event.currentTarget.querySelector('[name="key"]').value.trim();
@@ -13262,6 +13317,60 @@ function PhoneConnection({ store, actions }) {
       view.resuming ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Resuming, { resuming: view.resuming, actions }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
       (view.devices.length > 0 || view.link.revocations_left > 0 || view.link.keys_resting > 0 || view.link.keys_unconfirmed > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, presence: view.presence, link: view.link, now, actions })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connections, { view, qr, now, actions })
+  ] });
+}
+});
+
+define("src/surfaces/PhoneLogin.jsx", (module, require) => {
+var PhoneLogin_exports = {};
+__export(PhoneLogin_exports, {
+  PhoneLogin: () => PhoneLogin
+});
+module.exports = __toCommonJS(PhoneLogin_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_login_text = require("../web/login-text.js");
+const STEPS = {
+  claude: "Open the sign-in page and sign in. Copy the code it shows, come back and send it here.",
+  codex: "Open the sign-in page, sign in and enter the code below there.",
+  grok: "Open the sign-in page, sign in and check that it shows the same code.",
+  agy: "Open the sign-in page and sign in to Google. Copy the code it shows, come back and send it here. Then send the number of your plan."
+};
+const OTHERWISE = {
+  codex: "If ChatGPT refuses the code, turn on sign-in with a device code in ChatGPT under Settings > Security. For a work account, its admin has to allow it. Without it, add an API key instead, or sign in on the computer."
+};
+function PhoneLogin({ login, tool, onSend, onCopy }) {
+  const { parts, links, code } = (0, import_login_text.readLogin)(login.text, login.typed);
+  const waiting = login.finished || login.away;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__phone-login", "data-phone-login": true, tabIndex: -1, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: STEPS[tool] || "Follow what the sign-in says." }),
+    links.map((link, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: index ? "wizard-button" : "wizard-button primary", href: link.href, target: "_blank", rel: "noopener noreferrer", "data-sign-in-page": true, children: index ? `Open ${link.host}` : `Open the sign-in page (${link.host})` }, link.href)),
+    code ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "exec-env__phone-code", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Code" }),
+      " ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { "data-sign-in-code": true, children: code }),
+      " ",
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: () => onCopy(code), children: "Copy" })
+    ] }) : null,
+    login.finished ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { "aria-label": "Answer the sign-in", onSubmit: (event) => {
+      event.preventDefault();
+      if (waiting) return;
+      const answer = event.currentTarget.querySelector('[name="answer"]').value;
+      event.currentTarget.reset();
+      onSend(answer.trim());
+    }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "exec-env__field", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Code or answer" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "text", name: "answer", autoComplete: "off", autoCapitalize: "none", autoCorrect: "off", spellCheck: false, enterKeyHint: "send" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "Send it empty to press Enter." })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: waiting, children: "Send" })
+    ] }),
+    OTHERWISE[tool] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", "data-otherwise": true, children: OTHERWISE[tool] }) : null,
+    login.finished ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "You can leave this page to sign in. gwt waits for you for 15 minutes." }),
+    login.text ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "exec-env__phone-said", open: !links.length || tool === "agy", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What the sign-in says" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { children: parts.map((part, index) => part.href ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: part.href, target: "_blank", rel: "noopener noreferrer", children: part.text }, index) : part.text) })
+    ] }) : null
   ] });
 }
 });

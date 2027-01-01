@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { BY_HAND, CHOSEN_ONLY, CompanyUse, ModelPicker, ServerTools, unlistedBy } from "./AddAccount.jsx";
-import { EnvironmentName } from "./ExecutionEnvironmentForms.jsx";
+import { AddedOnPhone, EnvironmentName } from "./ExecutionEnvironmentForms.jsx";
 
 // The details of one local model (tools-and-accounts FR-015 to FR-018), or of
 // a key of another company (FR-034), which has no address and keeps its key.
@@ -33,6 +33,7 @@ export function LocalModel({ row, model, headingRef, onNavigate, onUse, onChange
             </dd>
           </div>
         </dl>
+        <AddedOnPhone added={server.added_on_phone} />
         {entering ? (
           <form className="gwt-env__name" aria-label="API key" onSubmit={event => {
             event.preventDefault();
