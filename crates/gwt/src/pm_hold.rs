@@ -76,7 +76,7 @@ pub fn of_waiting_window(detail: Option<&str>) -> PmHold {
             detail: rest.replacen(')', ".", 1).replace("..", "."),
         },
         None => PmHold::Asking {
-            detail: detail.map(str::to_owned),
+            detail: detail.map(shown),
         },
     }
 }
@@ -107,6 +107,35 @@ pub fn asked_of_the_person(detail: Option<&str>) -> Option<Option<String>> {
 pub fn goes_on_without_its_process(detail: Option<&str>) -> bool {
     asked_of_the_person(detail).is_none()
         || !matches!(of_waiting_window(detail), PmHold::Asking { .. })
+}
+
+/// What a window that waits says, for a person to read. A question stays as it
+/// is. Of a failure of the tool the reason stays, and no secret.
+pub fn shown(detail: &str) -> String {
+    // `describe_provider_api_error`
+    const CUT: usize = 160;
+    const NEAR: usize = 8;
+    const ENDS: &str = " \u{2014} the turn ended";
+    if !["Provider API error", "Turn stopped"]
+        .iter()
+        .any(|begins| detail.starts_with(begins))
+    {
+        return detail.to_owned();
+    }
+    let (why, rest) = match detail.rfind(ENDS) {
+        Some(at) => detail.split_at(at),
+        None => (detail, ""),
+    };
+    // The reason stands after the tool and the status. A long one was cut, and
+    // what is left of its last word can be a part of a secret that nothing
+    // tells any more. The cut also takes dots and dashes from its end, so a
+    // reason that comes close to the limit counts as cut.
+    let reason = why.split_once(": ").map_or(why, |(_, reason)| reason);
+    let why = match why.rsplit_once(char::is_whitespace) {
+        Some((whole, _)) if reason.chars().count() + NEAR > CUT => format!("{whole} \u{2026}"),
+        _ => why.to_owned(),
+    };
+    crate::pm_conversation::masked_failure(&why) + rest
 }
 
 #[cfg(test)]
@@ -147,5 +176,27 @@ mod tests {
         ] {
             assert_eq!(of_waiting_window(detail), hold, "{detail:?}");
         }
+    }
+
+    /// Only a reason that was cut loses its last word. The name of the tool
+    /// and the status in front of it are no part of its length.
+    #[test]
+    fn a_reason_that_was_not_cut_keeps_its_last_word() {
+        const HEAD: &str = "Provider API error (claude) HTTP 529: ";
+        const ENDS: &str =
+            " \u{2014} the turn ended and the pane cannot resume until a person clears the cause.";
+        let whole = format!("529 the service is busy{} try again later", " and".repeat(22));
+        assert_eq!(whole.chars().count(), 127);
+        let told = format!("{HEAD}{whole}{ENDS}");
+        assert!(format!("{HEAD}{whole}").chars().count() > 160);
+        assert_eq!(shown(&told), told);
+        // The tool cuts at 160 characters, here in the middle of a word.
+        let cut = format!("529 the service is busy{} unfinishedwo", " and".repeat(31));
+        assert_eq!(cut.chars().count(), 160);
+        let kept = cut.rsplit_once(' ').unwrap().0;
+        assert_eq!(
+            shown(&format!("{HEAD}{cut}{ENDS}")),
+            format!("{HEAD}{kept} \u{2026}{ENDS}")
+        );
     }
 }

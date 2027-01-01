@@ -215,7 +215,7 @@ impl AppRuntime {
                                     lock(words).read_in(&session.id, &said);
                                 }
                             }
-                            let page = reader.read_home_page(
+                            let page = reader.read_chat_page(
                                 &session,
                                 history.get(&project.project_key).map(String::as_str),
                             );

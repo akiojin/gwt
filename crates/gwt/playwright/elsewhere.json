@@ -107,6 +107,9 @@
     "pm-terminal-rendering.spec.ts": [
       "real PTY receives one input and converges with the visible terminal grid"
     ],
+    "pm-conversation-live.spec.ts": [
+      "the chat with a PM (live backend) › shows its answers and not what it says while it works"
+    ],
     "pm-update-settings-live.spec.ts": [
       "Issue #4249 PM update settings › scoped CLI changes persist and reload in System Settings"
     ],
