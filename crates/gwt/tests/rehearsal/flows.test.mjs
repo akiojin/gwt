@@ -2,6 +2,7 @@
 // and GitHub are stand-ins: no account, no key and no network is used.
 //
 //   cargo build -p gwt --bin gwt --bin gwtd
+//   cargo build -p gwt --example rehearsal_phone
 //   node --test crates/gwt/tests/rehearsal/flows.test.mjs
 //
 // GWT_REHEARSAL_BIN names the folder of another build.
@@ -695,6 +696,39 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       await rig.start(); await sleep(3_000);
       const view = await rig.phones({ action: "status" });
       assert.deepEqual([view.enabled, view.resuming], [false, null]);
+    });
+  }));
+
+  // mobile-remote-access FR-065. The PC's screen and its PM take no part in the
+  // answer: only what the person presses on the phone lets gwt act.
+  test("the person is away and lets gwt download its update from the phone", () => walk({ pace: 12, updates: true, phone: true }, async (rig, step) => {
+    const answers = () => rig.lines("typed.jsonl").filter(row => isPm(row.cwd) && /^Answer to /.test(row.text));
+    const runs = () => rig.lines("update-downloads.jsonl");
+    let phone, version, question;
+    await step("the phone shows the project, and nothing waits", async () => {
+      phone = await rig.connectPhone();
+      await rig.until("the project on the phone", () => phone.now);
+      assert.deepEqual(phone.now.questions, []);
+    });
+    await step("the phone asks the PM for the new version, and gets the question with all it means", async () => {
+      version = rig.updates.offer();
+      const found = await rig.ask({ kind: "check_for_updates" }, "update_check_result");
+      if (!found.result) await rig.until("the update is found", () => rig.messages.findLast(row => row.kind === "update_check_result" && row.result));
+      await phone.ask({ ask: "tell", text: `Please get gwt ${version}.` });
+      question = await rig.until("the question on the phone", () => phone.now.questions[0], 120_000);
+      const words = JSON.stringify(question);
+      assert.ok(words.includes(version) && words.includes("You asked for the newest version."), words);
+      assert.deepEqual([question.sure, question.on_computer], [undefined, false], "a download can be thrown away, so one press is enough");
+      assert.deepEqual([runs().map(row => row.performed), rig.updates.fetched()], [[false], 0], "nothing has happened before the answer");
+    });
+    await step("one press on the phone lets gwt download it, once", async () => {
+      await phone.ask({ ask: "choose", question: question.id, option: 0 });
+      await assert.rejects(phone.ask({ ask: "choose", question: question.id, option: 0 }), /no longer waits/);
+      await rig.until("the download", () => rig.updates.fetched(), 120_000);
+      await rig.until("the PM's second call", () => runs().length > 1);
+      await rig.until("nothing waits on the phone", () => phone.now.questions.length === 0);
+      await sleep(3_000);
+      assert.deepEqual([answers().length, runs().map(row => row.performed), rig.updates.fetched()], [1, [false, true], 1]);
     });
   }));
 

@@ -157,6 +157,9 @@ export class ProjectScreen {
     this.composing = false;
     this.missed = false;
     this.seen = [];
+    // The question that is asked once more, and those whose details are open.
+    this.twice = null;
+    this.unfoldedMore = new Set();
     this.pmTakesFiles = false;
     // The page may show no picture that is not its own, so none has a preview
     // here: see `pictures.js`.
@@ -777,6 +780,7 @@ export class ProjectScreen {
     for (const words of view.problem ? [] : [this.kept.answers, this.kept.notes]) {
       for (const id of words.keys()) if (id !== "message" && !open.has(id)) words.delete(id);
     }
+    if (!view.problem && !open.has(this.twice)) this.twice = null;
     const all = this.inTurn(view.questions.filter(({ later }) => !this.brief || !later));
     const shown = this.brief && !this.unfolded ? all.slice(0, 1) : all;
     const order = JSON.stringify(shown.map(({ id }) => id));
@@ -822,21 +826,36 @@ export class ProjectScreen {
     return button;
   }
 
-  card({ id, question, why, issue, at, options, later, on_computer: onComputer }) {
+  /// `sure` is what to ask once more before the first option goes, as nobody can
+  /// take that one back. `more` stands behind Details. An earlier gwt has
+  /// neither, and takes some answers only on the computer.
+  card({ id, question, why, issue, at, options, later, sure, more = [], on_computer: onComputer }) {
     const { element } = this;
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
     const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
     const body = [element("h2", {}, ...this.written(question)), element("small", {}, about)];
     if (why) body.push(element("p", {}, ...this.written(why)));
+    if (more.length) body.push(this.details(id, more));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
-    if (onComputer) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
+    if (onComputer && !sure) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
     else {
       const button = (label, act, className = "") => {
         const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));
         node.onclick = act;
         return node;
       };
+      const choose = option => this.run(id, { ask: "choose", question: id, option, ...(sure && option === 0 && { sure: true }) });
+      if (this.twice === id && sure) {
+        const answer = act => () => {
+          this.twice = null;
+          act();
+        };
+        const ask = element("div", { className: "twice", role: "group", ariaLabel: "Are you sure?" },
+          element("h3", {}, "Are you sure?"), element("p", {}, sure),
+          button(options[0].label, answer(() => choose(0)), "danger"), button("Cancel", answer(() => this.drawQuestions())));
+        return this.framed([...body, ask], busy);
+      }
       const choices = options.map(({ label, effect, recommended }, option) =>
         button(
           [
@@ -844,7 +863,7 @@ export class ProjectScreen {
             ...(recommended ? [element("span", { className: "pill" }, "Recommended")] : []),
             ...(effect ? [element("small", {}, ...this.written(effect))] : []),
           ],
-          () => this.run(id, { ask: "choose", question: id, option }),
+          () => (sure && option === 0 ? this.askTwice(id) : choose(option)),
           "choice",
         ),
       );
@@ -857,9 +876,31 @@ export class ProjectScreen {
       if (!later) others.push(button("Decide later", () => this.run(id, { ask: "later", question: id }), "quiet"));
       if (others.length) body.push(element("div", { className: "others" }, ...others));
     }
-    const card = element("article", { className: "card" }, ...body);
+    return this.framed(body, busy);
+  }
+
+  framed(body, busy) {
+    const card = this.element("article", { className: "card" }, ...body);
     card.setAttribute("aria-busy", String(busy));
     return card;
+  }
+
+  /// The second press of a double tap does not answer what comes up here.
+  askTwice(id) {
+    endConversion(this.questions);
+    this.composing = false;
+    this.twice = id;
+    this.drawQuestions();
+    moved();
+    this.questions.querySelector(".twice")?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  details(id, more) {
+    const { element } = this;
+    const facts = more.flatMap(({ label, text }) => [element("dt", {}, label), element("dd", {}, text)]);
+    const node = element("details", { className: "more", open: this.unfoldedMore.has(id) }, element("summary", {}, "Details"), element("dl", {}, ...facts));
+    node.ontoggle = () => this.unfoldedMore[node.open ? "add" : "delete"](id);
+    return node;
   }
 
   write(id) {

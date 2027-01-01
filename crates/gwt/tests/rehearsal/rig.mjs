@@ -6,7 +6,10 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyF
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { Connection } from "../../web-mobile/link.js";
+import { Asks } from "../../web-mobile/project.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -20,7 +23,7 @@ const inTime = (over, ms, late) => {
 export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, tokens, codexWorks, asks = () => false } = {}) {
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, phone = false, tokens, codexWorks, asks = () => false } = {}) {
   const at = (...names) => join(home, ...names), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
@@ -33,6 +36,8 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", http_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
     GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", GWT_TEST_GH: at("bin/gh"), GWT_OWNER_GITHUB_TEST_MODE: "loopback-v1", GWT_OWNER_GITHUB_TOKEN: "fixture-only", GWT_BROWSER_URL_FILE: at("url"), GWT_MOBILE_TEST_ENDPOINTS: "http://127.0.0.1:9,http://127.0.0.1:9", NODE_NO_WARNINGS: "1",
   });
+  // A phone, and the GitHub through which it and gwt find each other.
+  if (phone) { phone = await startPhone(join(bin, "examples/rehearsal_phone"), home, env, at); owned.push(phone.row); }
   if (updates) {
     // An update replaces the programs, so this home gets its own.
     mkdirSync(at("app"));
@@ -148,7 +153,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
       await rig.until("the new account is signed in", () => accounts().find(row => row.id === id)?.sign_in === "signed_in", 15_000);
       return id;
     },
-    messages: [], socket: null, gwt: null, pages: {},
+    messages: [], socket: null, gwt: null, pages: {}, updates,
     async operation(operation, params = {}, { cwd = project, raw = false } = {}) {
       const child = spawn(join(bin, "gwtd"), [], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
       let out = "", err = ""; child.stdout.on("data", d => { out += d; }); child.stderr.on("data", d => { err += d; });
@@ -210,6 +215,15 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
       if (!response.ok) throw new Error(`${action.action}: ${JSON.stringify(view)}`);
       return view;
     },
+    // The person lets their phone in and opens this project on it. Answers what
+    // the phone has: the newest view of the project, and a way to ask.
+    async connectPhone() {
+      await phone.does({ pair: rig.key }, "paired");
+      await rig.phones({ action: "enable" });
+      await rig.until("phone connections are on", async () => { const { enabled, link } = await rig.phones({ action: "status" }); return enabled && link && !link.github_problem; }, 60_000);
+      await phone.does({ dial: true }, "connected");
+      return phone.opens();
+    },
     // What runs in this home: the programs, and what each was started with.
     processes: () => mine().map(({ pid, parent, row }) => ({ pid, parent, args: row })),
     // Without a key the page of all projects, with one the page of a project.
@@ -260,18 +274,50 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   return rig;
 }
 
+// The phone is a program of its own (examples/rehearsal_phone.rs), as node makes
+// no direct connection. What it gets and asks goes through the page's own code.
+async function startPhone(file, home, env, at) {
+  if (!existsSync(file)) throw new Error(`build the phone first: cargo build -p gwt --example rehearsal_phone (${file})`);
+  const child = spawn(file, [home], { env, stdio: ["pipe", "pipe", "pipe"] }), said = [], waits = new Set();
+  const row = { child, name: "phone", over: new Promise(done => child.once("exit", code => { row.code = code ?? "signal"; done(code); })) };
+  child.stderr.on("data", d => appendFileSync(at("phone.log"), d));
+  let follow = () => {};
+  createInterface({ input: child.stdout }).on("line", line => {
+    const told = JSON.parse(line);
+    if (told.frame !== undefined) return follow(told.frame);
+    said.push(told); for (const look of waits) look();
+  });
+  const hears = name => inTime(new Promise((done, fail) => {
+    const look = () => { const found = said.findIndex(told => name in told); if (found >= 0) { waits.delete(look); done(said.splice(found, 1)[0]); } };
+    waits.add(look); look();
+    void row.over.then(() => fail(new Error(`the phone ended, see ${at("phone.log")}`)));
+  }), 60_000, `the phone never said "${name}"`);
+  const tell = ask => child.stdin.write(`${JSON.stringify(ask)}\n`);
+  const { github, app } = await hears("github");
+  Object.assign(env, { GWT_MOBILE_TEST_ENDPOINTS: `${github},${github}`, GWT_MOBILE_GITHUB_APP: app });
+  return { row, does: (ask, until) => { tell(ask); return hears(until); }, opens() {
+    const channel = { readyState: "open", send: text => tell({ send: JSON.parse(text) }) };
+    const connection = new Connection({ addEventListener() {}, close() {} }, channel, { follow: ({ frame }) => { follow = frame; } });
+    const asks = new Asks(frame => connection.send(frame)), view = { now: null, ask: ask => asks.ask(ask) };
+    connection.onEvent = event => { if (event.kind === "mobile_ask_result") asks.receive(event); else if (event.kind === "mobile_project") view.now = event; };
+    connection.start();
+    connection.send({ type: "terminals", on: false }); connection.send({ type: "project_open" });
+    return view;
+  } };
+}
+
 // The page of gwt's releases: nothing until `offer`, then one newer version.
 async function releaseServer(at) {
-  let release = null, archive = null;
+  let release = null, archive = null, fetched = 0;
   const server = createServer((request, response) => {
-    if (request.url.startsWith("/file/") && archive) return void response.writeHead(200, { "content-length": archive.length }).end(archive);
+    if (request.url.startsWith("/file/") && archive) { fetched++; return void response.writeHead(200, { "content-length": archive.length }).end(archive); }
     const answer = /\/releases\/(latest|tags\/)/.test(request.url) ? release : /\/releases(\?|$)/.test(request.url) ? [release].filter(Boolean) : null;
     response.writeHead(answer ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(answer ?? { message: "Not Found" }));
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${server.address().port}`, row = { name: "releases", over: Promise.resolve(), code: 0 };
   server.unref();
-  return { url, row, offer() {
+  return { url, row, fetched: () => fetched, offer() {
     const now = /^version = "(\d+\.\d+\.\d+)"/m.exec(readFileSync(resolve(here, "../../../../Cargo.toml"), "utf8"))[1];
     // The same length, so that the number can be put into the program itself.
     const [major, minor, patch] = now.split(".").map(Number), folder = at("release");

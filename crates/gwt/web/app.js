@@ -69,6 +69,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         workClosePendingKey,
       } from "/launch-pending-controller.js";
       import { createConfirmSheet } from "/confirm-sheet.js";
+      import { createAskedTwice } from "/asked-twice.js";
       import { createStartByHand } from "/start-by-hand.js";
       import { createConnectionOverlay, NOT_SENT, whileDisconnected } from "/connection-overlay.js";
       import { createChatNotices, githubStopOf, noticeMark } from "/chat-notices.js";
@@ -273,6 +274,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // Issue #7740: the shared header's destinations. A later slice adds a
       // screen by adding its row to /app-chrome.js and its handler here.
       const confirmSheet = createConfirmSheet({ document });
+      const askTwiceModel = createUiStateStore(null);
+      const askedTwice = createAskedTwice({ asks: askTwiceModel, send, ask: confirmSheet.ask, tell: event => receive(event) });
       const footerInfo = createFooterInfo({ document,
         onVersion: () => releaseNotesWindow.open(versionState.latest || versionState.current || null) });
       const appChrome = pageChrome.show({
@@ -998,6 +1001,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function send(message) {
         if (signal.aborted) return "unavailable";
+        askedTwice.sends(message);
         const liveInputHandoff = (message.kind === "terminal_input" || message.kind === "pane_send_input")
           && socket?.readyState !== WebSocket.OPEN
           && socketInputHandoff?.projectKey === activeProjectKey()
@@ -1238,6 +1242,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!connected) {
           executionEnvironments.connectionLost();
           finishedWork.disconnected();
+          askedTwice.lost();
           projectsFolder.connectionLost();
         } else {
           // The chat tells of the chosen accounts that nothing can start with
@@ -5167,6 +5172,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "pm_request_task":
           case "pane_send_result":
           case "decision_result": {
+            if (event.sure) { askTwiceModel.update(() => event); break; }
             applyPmWindowReceiveEvent(event);
             if (["pane_send_result", "decision_result"].includes(event.kind)) taskReplyModel.update(() => event);
             break;

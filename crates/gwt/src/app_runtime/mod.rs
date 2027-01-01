@@ -13545,6 +13545,7 @@ impl AppRuntime {
                     action: "home".into(),
                     ok: false,
                     error: Some("Answer this from Home.".into()),
+                    sure: None,
                     decisions: None,
                 },
             )],
@@ -13982,6 +13983,8 @@ impl AppRuntime {
                 request_id,
                 decision_id,
                 answer,
+                // Only a phone is asked once more.
+                sure: _,
             } => self.decision_events(
                 context,
                 client_id,
