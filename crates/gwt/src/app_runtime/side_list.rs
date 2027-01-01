@@ -2,8 +2,9 @@
 //! (project-per-browser-tab FR-043, FR-044).
 
 use gwt::{
-    overall_pm::home::PmState, project_pictures, protocol::ProjectOwnerHealthState,
-    MonitorInboxState, SideNextView, SidePmState, SideProjectView, SideTaskState, SideTaskView,
+    mobile_project::MobileTask, overall_pm::home::PmState, project_pictures,
+    protocol::ProjectOwnerHealthState, MonitorInboxState, SideNextView, SidePmState,
+    SideProjectView, SideTaskState, SideTaskView,
 };
 
 use super::*;
@@ -16,6 +17,16 @@ const NEXT: usize = 3;
 /// (project-per-browser-tab FR-052). `web/recent.js` has the same time for what
 /// is no task.
 pub(super) const RECENT_MS: u64 = 3 * 24 * 60 * 60 * 1000;
+
+/// How many tasks of one project the list on a phone holds.
+const PHONE_TASKS: usize = 20;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct PhoneProject {
+    pub(super) mark: Option<String>,
+    pub(super) running: usize,
+    pub(super) tasks: Vec<MobileTask>,
+}
 
 /// Whether an agent worked when the list was read last, and when it came to
 /// rest after that.
@@ -499,6 +510,31 @@ impl AppRuntime {
                     project.project_key.clone(),
                     (project.running, failed(project)),
                 )
+            })
+            .collect()
+    }
+
+    /// What the list of projects on a phone says about each open project.
+    pub(super) fn phone_projects(&self) -> HashMap<String, PhoneProject> {
+        let read;
+        let list = match &self.sent_side_list {
+            Some(list) => list,
+            None => {
+                read = self.side_list();
+                &read
+            }
+        };
+        (list.projects.iter())
+            .map(|project| {
+                let tasks = (list.tasks.iter())
+                    .filter(|task| task.recent && task.project_key == project.project_key)
+                    .take(PHONE_TASKS);
+                let row = PhoneProject {
+                    mark: project.mark.clone(),
+                    running: project.running,
+                    tasks: tasks.map(MobileTask::from).collect(),
+                };
+                (project.project_key.clone(), row)
             })
             .collect()
     }

@@ -1841,8 +1841,8 @@ async fn a_phone_goes_from_one_project_to_another_on_one_connection() {
     assert_eq!(
         list,
         json!({"kind": "projects", "all": true, "projects": [
-            {"key": PROJECT, "name": "Kitchen garden", "waiting": 0},
-            {"key": SECOND_PROJECT, "name": "Greenhouse", "waiting": 2},
+            {"key": PROJECT, "name": "Kitchen garden", "running": 0, "tasks": [], "waiting": 0},
+            {"key": SECOND_PROJECT, "name": "Greenhouse", "running": 0, "tasks": [], "waiting": 2},
         ]})
     );
 

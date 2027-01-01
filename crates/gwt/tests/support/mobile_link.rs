@@ -806,6 +806,9 @@ fn runtime_event(event: TransportEvent, hub: &ClientHub, now: fn() -> u64) {
             let rows = open.map(|(key, name, waiting)| MobileProjectRow {
                 key: key.into(),
                 name: name.into(),
+                mark: None,
+                running: 0,
+                tasks: Vec::new(),
                 waiting: Some(waiting),
             });
             let _ = reply.try_send(rows.into());

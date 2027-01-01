@@ -73,6 +73,14 @@ pub struct MobileProjects {
 pub struct MobileProjectRow {
     pub key: String,
     pub name: String,
+    /// The letters a person chose for it. The phone makes its own without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// Its tasks at work.
+    pub running: usize,
+    /// Its tasks at work and of the last days, as the navigation of the
+    /// computer lists them.
+    pub tasks: Vec<MobileTask>,
     /// How many questions wait for the person. `None`: they could not be read.
     pub waiting: Option<usize>,
 }
@@ -214,6 +222,17 @@ pub struct MobileTask {
     pub state: SideTaskState,
     /// The terminal to open, while the task has one.
     pub window: Option<String>,
+}
+
+impl From<&SideTaskView> for MobileTask {
+    fn from(task: &SideTaskView) -> Self {
+        Self {
+            issue: task.issue_number,
+            title: task.title.clone(),
+            state: task.state,
+            window: task.window_id.clone(),
+        }
+    }
 }
 
 /// A file on its way to an agent, by the name gwt gave it when all of it had
@@ -655,12 +674,7 @@ impl MobileProjectView {
             tasks: tasks
                 .iter()
                 .filter(|task| task.project_key == project.as_str())
-                .map(|task| MobileTask {
-                    issue: task.issue_number,
-                    title: task.title.clone(),
-                    state: task.state,
-                    window: task.window_id.clone(),
-                })
+                .map(MobileTask::from)
                 .collect(),
             pm_window: view.pm_window_id.clone(),
             pm_asks: match (&view.pm_hold, &view.pm_window_id) {

@@ -169,18 +169,23 @@ impl AppRuntime {
                 Vec::new()
             }
             MobileProjectRequest::Projects { reply } => {
+                let listed = self.phone_projects();
                 let open: Vec<_> = self
                     .listed_tabs()
                     .filter_map(|tab| {
                         let key = self.project_key_for_tab(&tab.id)?.to_string();
-                        Some((key, tab.title.clone(), tab.project_root.clone()))
+                        let row = listed.get(&key).cloned().unwrap_or_default();
+                        Some((key, tab.title.clone(), tab.project_root.clone(), row))
                     })
                     .collect();
                 // A read that cannot start leaves the phone what it has.
                 let _ = self.blocking_tasks.try_spawn_reading(move || {
-                    let rows = open.into_iter().map(|(key, name, root)| MobileProjectRow {
+                    let rows = open.into_iter().map(|(key, name, root, row)| MobileProjectRow {
                         key,
                         name: name.chars().take(PROJECT_NAME_CHARS).collect(),
+                        mark: row.mark,
+                        running: row.running,
+                        tasks: row.tasks,
                         waiting: gwt::pm_current::load_decisions(&root)
                             .map(|queue| waiting_now(&queue.items)),
                     });
