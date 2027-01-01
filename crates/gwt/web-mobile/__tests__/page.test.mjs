@@ -314,7 +314,7 @@ async function open(projects, { all = true, closed = [] } = {}) {
   const pc = await aComputer({
     hears(peer, frame) {
       if (frame.type === "project_open") {
-        peer.says({ kind: "computer", name: "7th", os: "macos", quiet: true, screens: [], pm_files: true, pm_once: true });
+        peer.says({ kind: "computer", name: "Studio", os: "macos", quiet: true, screens: [], pm_files: true, pm_once: true });
         peer.tells({ kind: "mobile_project", pm: { state: "ready" }, messages: [{ id: "1", pm: true, text: `Talk of ${at.project}`, tree: [], at: null, waits: false }], questions: [], problem: null, tasks: [], pm_window: null, pm_asks: null, working: false, run: "run" });
       }
       if (frame.type === "projects_open") list(peer);
@@ -344,7 +344,7 @@ const until = async (what, met) => {
 // mobile-remote-access AC-082
 test("one computer shows all its projects, and the page goes from one to the other", async t => {
   const { pc, at } = await open(PROJECTS);
-  const stored = { ...pc.stored, hostName: "7th", expiresAt: LATER, quiet: true };
+  const stored = { ...pc.stored, hostName: "Studio", expiresAt: LATER, quiet: true };
   const { page, storage, press } = await phone([[`computer:${placeOf(stored)}`, stored]], undefined, pc);
   const talk = () => page.querySelector(".talk")?.textContent ?? "";
   const toggle = () => page.querySelector(".switch");
@@ -377,7 +377,7 @@ test("one computer shows all its projects, and the page goes from one to the oth
 
 test("a project that is not open on the computer changes nothing here", async t => {
   const { pc, at } = await open(PROJECTS, { closed: [SECOND] });
-  const stored = { ...pc.stored, hostName: "7th", expiresAt: LATER, projectNow: SECOND };
+  const stored = { ...pc.stored, hostName: "Studio", expiresAt: LATER, projectNow: SECOND };
   const { page } = await phone([[`computer:${placeOf(stored)}`, stored]], undefined, pc);
   t.after(() => pc.peer().close());
   // It was in use last, and the page goes to the one that is there.
@@ -393,7 +393,7 @@ test("a project that is not open on the computer changes nothing here", async t 
 // mobile-remote-access AC-083
 test("a phone that was allowed one project says how to get the others", async t => {
   const { pc } = await open(PROJECTS, { all: false });
-  const stored = { ...pc.stored, hostName: "7th", expiresAt: LATER };
+  const stored = { ...pc.stored, hostName: "Studio", expiresAt: LATER };
   const { page } = await phone([[`computer:${placeOf(stored)}`, stored]], undefined, pc);
   t.after(() => pc.peer().close());
   await until("the page shows the project", () => page.querySelector(".switch"));
@@ -404,18 +404,18 @@ test("a phone that was allowed one project says how to get the others", async t 
 });
 
 test("a computer with all its projects is one line, whatever was allowed there before", async () => {
-  const whole = { all: true, hostName: "7th" };
+  const whole = { all: true, hostName: "Studio" };
   const { page, press, rows, storage } = await phone([
-    entry("7th", "garden", { hostName: "7th" }),
-    entry("7th", "greenhouse", { ...whole, expiresAt: LATER + 1 }),
-    entry("7th", "shed", whole),
-    entry("6th", "garden"),
-    entry("6th", "shed"),
+    entry("Studio", "garden", { hostName: "Studio" }),
+    entry("Studio", "greenhouse", { ...whole, expiresAt: LATER + 1 }),
+    entry("Studio", "shed", whole),
+    entry("Attic", "garden"),
+    entry("Attic", "shed"),
   ]);
-  assert.deepEqual(rows().map(([name, project]) => [name, project]), [["6th", "garden"], ["6th", "shed"], ["7th", "greenhouse"]]);
-  await press("Edit 7th (greenhouse)");
+  assert.deepEqual(rows().map(([name, project]) => [name, project]), [["Attic", "garden"], ["Attic", "shed"], ["Studio", "greenhouse"]]);
+  await press("Edit Studio (greenhouse)");
   await press("Remove from this phone");
   await press("Remove");
   assert.equal(rows().length, 2, page.textContent);
-  assert.ok(![...storage.kept.keys()].some(key => key.includes("7th")), "nothing of it stays");
+  assert.ok(![...storage.kept.keys()].some(key => key.includes("Studio")), "nothing of it stays");
 });
