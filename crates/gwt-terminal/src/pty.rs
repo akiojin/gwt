@@ -857,6 +857,8 @@ pub struct PtyHandle {
     /// The text that gwt typed last, for the Enter after it.
     typed_text: Mutex<TypedText>,
     awaits_typed_text: AtomicBool,
+    /// What the input line shows before its cursor, whoever typed it.
+    words_before_cursor: Mutex<WordsBeforeCursor>,
     /// Apart from `input_state`, which a protected write may hold: whoever
     /// reads the screen must never wait for it.
     menu_open: AtomicBool,
@@ -1382,6 +1384,7 @@ impl PtyHandle {
             usage_credits_choice: AtomicBool::new(false),
             typed_text: Mutex::default(),
             awaits_typed_text: AtomicBool::new(false),
+            words_before_cursor: Mutex::default(),
             menu_open: AtomicBool::new(false),
             choice_open: AtomicBool::new(false),
             points_at_a_choice: AtomicBool::new(false),
@@ -1429,12 +1432,25 @@ impl PtyHandle {
         self.awaits_typed_text.load(Ordering::Acquire)
     }
 
-    pub(crate) fn look_for_typed_text(&self, screen: &str, cols: u16) {
+    pub(crate) fn look_for_typed_text(&self, screen: &vt100::Screen) {
         if let Ok(mut typed) = self.typed_text.lock() {
-            typed.look(screen, cols);
+            let before = (!screen.hide_cursor()).then(|| {
+                let (row, col) = screen.cursor_position();
+                screen.contents_between(0, 0, row, col)
+            });
+            typed.look(&screen.contents(), screen.size().1, before.as_deref());
             if typed.is_over() {
                 self.awaits_typed_text.store(false, Ordering::Release);
             }
+        }
+    }
+
+    pub(crate) fn set_words_before_cursor(&self, words: String) {
+        if let Ok(mut shown) = self.words_before_cursor.lock() {
+            if !(shown.words.is_empty() && words.is_empty()) {
+                shown.seen_at = Some(std::time::Instant::now());
+            }
+            shown.words = words;
         }
     }
 
@@ -1585,7 +1601,11 @@ impl PtyHandle {
                 details: details.into(),
             })
         };
-        let length = match left_behind() {
+        let left = match left_behind() {
+            LeftBehind::Nothing => self.wait_for_an_empty_line(next),
+            left => left,
+        };
+        let length = match left {
             LeftBehind::Nothing => return Ok(false),
             LeftBehind::Same => return Ok(true),
             LeftBehind::Mixed => return waits(WORDS_WAIT),
@@ -1627,6 +1647,33 @@ impl PtyHandle {
             std::thread::sleep(Duration::from_millis(20));
         }
         waits(WORDS_WAIT)
+    }
+
+    /// Words that gwt knows nothing of can stand there too: somebody typed them
+    /// before this gwt opened, or types right now. They stay where they are, and
+    /// go out with nothing of gwt. What was sent just now leaves in a moment. If
+    /// it does not, its Enter was lost, and it goes first with another.
+    fn wait_for_an_empty_line(&self, next: &[u8]) -> LeftBehind {
+        let until = std::time::Instant::now() + LEFT_TEXT_GOES_WITHIN;
+        loop {
+            let words = {
+                let shown = self.words_before_cursor.lock();
+                let Some(shown) = shown.ok().filter(|shown| shown.may_stand_there()) else {
+                    return LeftBehind::Nothing;
+                };
+                shown.words.clone()
+            };
+            if std::time::Instant::now() >= until {
+                let typed = self.typed_text.lock().ok();
+                let left = typed.filter(|typed| !typed.is_over() && typed.is_shown_by(&words));
+                return match left {
+                    Some(typed) if typed.is_same(next) => LeftBehind::Same,
+                    Some(_) => LeftBehind::Wake,
+                    None => LeftBehind::Mixed,
+                };
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Note what gwt is about to type, at the moment it is typed.
@@ -3115,6 +3162,23 @@ pub const CREDITS_ARE_ASKED_FOR: &str = "the agent is asking whether to use usag
 
 /// How long a tool may take to draw that a text is gone.
 const LEFT_TEXT_GOES_WITHIN: Duration = Duration::from_secs(1);
+
+/// What the input line shows before its cursor.
+#[derive(Default)]
+struct WordsBeforeCursor {
+    words: String,
+    /// The last screen that showed any, or the one after it.
+    seen_at: Option<std::time::Instant>,
+}
+
+impl WordsBeforeCursor {
+    /// A tool draws its screen in pieces, and between two of them the cursor can
+    /// be anywhere. So the line is empty once it looked so for a moment.
+    fn may_stand_there(&self) -> bool {
+        const A_MOMENT: Duration = Duration::from_millis(100);
+        !self.words.is_empty() || self.seen_at.is_some_and(|at| at.elapsed() < A_MOMENT)
+    }
+}
 
 /// Why gwt types nothing while the screen takes the keys for a choice.
 pub const A_CHOICE_IS_OPEN: &str =

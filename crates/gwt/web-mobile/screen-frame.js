@@ -4,7 +4,7 @@
 // decides about each kind of request. What it wants of this page is looked at
 // here, and never becomes a part of this page.
 
-import { THERE } from "./device.js";
+import { HERE, THERE } from "./device.js";
 import { Uploads } from "./uploads.js";
 
 const NAME = "gwt-screens";
@@ -22,8 +22,28 @@ const AGAIN_MS = 60_000;
 const WHY = {
   computer: `Do this on ${THERE}.`,
   later: `This is not on the phone yet. Do it on ${THERE}.`,
-  too_long: "This is too long for the phone.",
 };
+/// What a computer could not send, by the kind of its event.
+const LONG = {
+  active_work_projection: "The list of work is",
+  active_work_projection_patch: "The list of work is",
+  agent_roster: "The agent history is",
+  finished_work: "The list of finished tasks is",
+  issue_monitor_inbox: "The list of tasks is",
+  issue_monitor_status: "The list of tasks is",
+  knowledge_detail: "This task is",
+  knowledge_entries: "The list of tasks is",
+  knowledge_search_results: "The list of tasks is",
+  repository: "What you opened is",
+  session_history: "This conversation is",
+  session_work: "This conversation is",
+  spec_detail: "This spec is",
+  specs: "The list of specs is",
+  task_notes: "The notes on this task are",
+};
+const tooLong = kind => kind
+  ? `${LONG[kind] ?? "Something on this screen is"} too long for this ${HERE}. Look at it on ${THERE}.`
+  : `What you sent is too long for this ${HERE}. Make it shorter, or send it on ${THERE}.`;
 
 const bytesFrom = text => Uint8Array.from(atob(text), character => character.charCodeAt(0));
 const hexOf = async bytes => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -103,6 +123,8 @@ export class ScreenFrame {
     this.sending = new Map();
     // What was unpacked first is told first.
     this.turn = Promise.resolve();
+    // What was too long since the person came to what they look at.
+    this.told = new Set();
     this.note = element("p", { className: "note screen-note", role: "status", hidden: true });
     host.append(this.note);
   }
@@ -140,12 +162,23 @@ export class ScreenFrame {
 
   /// One of the screens, at once or when the pages are there.
   choose(screen) {
+    this.moved();
     this.chosen = screen;
     if (this.running) this.port.postMessage({ screen });
   }
 
+  /// One task of the project, which the pages open by their address.
+  openTask(issue) {
+    this.at = `/p/${this.project}?issue=${issue}`;
+    this.chosen = null;
+    if (!this.loaded) return;
+    this.drop();
+    this.draw(this.loaded);
+  }
+
   /// They look at something else, often only for a moment.
   away(after = AWAY_MS) {
+    this.moved();
     clearTimeout(this.leaving);
     // A file that is on its way arrives first.
     if (this.shown) this.leaving = setTimeout(() => this.sending.size ? this.away(after) : this.rest(), after);
@@ -220,6 +253,7 @@ export class ScreenFrame {
     if (url?.pathname !== `/p/${this.project}`) return this.say(WHY.later);
     this.at = url.pathname + url.search;
     this.chosen = null;
+    this.moved();
     this.again();
   }
 
@@ -274,8 +308,10 @@ export class ScreenFrame {
       this.running = true;
       if (this.chosen) this.choose(this.chosen);
       this.started();
-    } else if (this.screens.includes(shows)) this.shows(shows);
-    else if (upload) this.upload(id, upload, name);
+    } else if (this.screens.includes(shows)) {
+      this.moved();
+      this.shows(shows);
+    } else if (upload) this.upload(id, upload, name);
     else if (takeBack) this.takeBack(takeBack);
     else if (connect) {
       this.wanted = true;
@@ -314,7 +350,8 @@ export class ScreenFrame {
     } else if (event.type === "screen_closed") {
       this.close();
     } else if (event.type === "screen_refused") {
-      this.say(WHY[event.why] ?? WHY.later);
+      if (event.why === "too_long") this.sayTooLong(event.kind);
+      else this.say(WHY[event.why] ?? WHY.later);
     } else if (event.type === "screen_files") {
       this.hash = event.hash;
       if (event.same) this.files?.resolve({ hash: event.hash });
@@ -336,6 +373,21 @@ export class ScreenFrame {
     const { port } = this;
     const text = whole.gzip ? unpacked(whole.bytes) : new TextDecoder().decode(whole.bytes);
     this.turn = this.turn.then(async () => port?.postMessage({ text: await text })).catch(() => port?.postMessage({ closed: true }));
+  }
+
+  /// The computer sends some lists again and again. A person who stays hears
+  /// once that one of them does not come.
+  sayTooLong(kind) {
+    if (kind && this.told.has(kind)) return;
+    this.told.add(kind);
+    this.say(tooLong(kind));
+  }
+
+  /// They look at something else, so what was said about the last is over.
+  moved() {
+    clearTimeout(this.saying);
+    this.note.hidden = true;
+    this.told.clear();
   }
 
   say(words) {

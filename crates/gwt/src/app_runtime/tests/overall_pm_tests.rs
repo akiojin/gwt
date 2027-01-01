@@ -1447,3 +1447,143 @@ fn every_page_hears_what_the_overall_pm_is_doing() {
     runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Waiting;
     assert_eq!(pm(&mut runtime).unwrap(), "limit");
 }
+
+/// pm-conversation-home FR-072, AC-074: a message that was sent while the PM is
+/// in the middle of a turn stays in every chat that is opened meanwhile, until
+/// the PM's own conversation holds it, and reaches the PM once.
+#[test]
+fn what_was_sent_stays_until_the_pm_read_it() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let claude = temp.path().join("claude");
+    let _claude = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &claude);
+    let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let mut session = probe.session.clone().unwrap();
+    session.agent_id = gwt_agent::AgentId::ClaudeCode;
+    session.agent_session_id = Some("conversation".into());
+    session.save(&runtime.sessions_dir).unwrap();
+    let pm = |runtime: &mut AppRuntime, id: &str| {
+        let state = runtime.project_state_mut(&context).unwrap();
+        (state.pm_sessions).insert(context.project_root.clone(), id.to_owned());
+    };
+    pm(&mut runtime, &session.id);
+    let is = |runtime: &mut AppRuntime, status| {
+        runtime.runtimes.get_mut(&window).unwrap().status = status;
+    };
+    let transcript = claude.join("projects/project/conversation.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let cwd = session.worktree_path.display().to_string();
+    let record = |id: &str, kind: &str, content: serde_json::Value| {
+        use std::io::Write;
+        let line = serde_json::json!({"uuid": id, "sessionId": "conversation", "cwd": cwd,
+            "type": kind, "isSidechain": false, "userType": "external",
+            "timestamp": gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+            "message": {"role": kind, "content": content}});
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        writeln!(file, "{line}").unwrap();
+    };
+    record("u0", "user", serde_json::json!("Go on"));
+    let key = context.project_key.to_string();
+    let send = |runtime: &mut AppRuntime, name: &str, text: &str| {
+        hub(
+            runtime,
+            serde_json::json!({"kind": "home_pm_send", "project_key": key,
+                "text": format!("{text}\r"), "request_id": 5, "name": name}),
+        )
+        .remove(0)
+    };
+    // Each read is a page that was just opened.
+    let chat = |runtime: &mut AppRuntime| {
+        let load = serde_json::json!({"kind": "load_home_conversation", "request_id": 1});
+        hub(runtime, load).remove(0)["projects"][0].clone()
+    };
+    let sent = |chat: &serde_json::Value| -> Vec<(String, String)> {
+        let of = |words: &serde_json::Value, part: &str| words[part].as_str().unwrap().to_owned();
+        (chat["sent"].as_array().into_iter().flatten())
+            .map(|words| (of(words, "id"), of(words, "state")))
+            .collect()
+    };
+    let both = |state: &str| ["a", "b"].map(|name| (name.to_owned(), state.to_owned()));
+
+    is(&mut runtime, WindowProcessStatus::Running);
+    for name in ["a", "b", "a"] {
+        // The third is the first one again, as from a phone that heard nothing.
+        assert_eq!(send(&mut runtime, name, "Look here")["ok"], true);
+    }
+    for _ in 0..2 {
+        let shown = chat(&mut runtime);
+        assert_eq!(sent(&shown), both("arrived"));
+        assert_eq!(shown["pm_working"], true);
+    }
+    // The PM takes up the first one.
+    record("u1", "user", serde_json::json!("Look here"));
+    let shown = chat(&mut runtime);
+    assert_eq!(sent(&shown), both("arrived")[1..]);
+    assert_eq!(shown["names"], serde_json::json!({"u1": "a"}));
+    assert_eq!(send(&mut runtime, "a", "Look here")["ok"], true);
+    assert_eq!(sent(&chat(&mut runtime)).len(), 1);
+
+    // It ends before it read the second one, which can go once more.
+    is(&mut runtime, WindowProcessStatus::Idle);
+    assert!(chat(&mut runtime).get("pm_working").is_none());
+    pm(&mut runtime, "another-session");
+    assert_eq!(sent(&chat(&mut runtime)), both("lost")[1..]);
+    pm(&mut runtime, &session.id);
+    record("u2", "user", serde_json::json!("Look here"));
+    let shown = chat(&mut runtime);
+    assert!(sent(&shown).is_empty());
+    assert_eq!(shown["names"], serde_json::json!({"u1": "a", "u2": "b"}));
+
+    // At the limit another account goes on, and gwt asks it once more by itself.
+    assert_eq!(send(&mut runtime, "c", "And this")["ok"], true);
+    let mut next = session.clone();
+    next.id = "next-session".into();
+    next.restore_source_session_id = Some(session.id.clone());
+    next.account_switches.push(gwt_agent::AccountSwitch {
+        from: "one".into(),
+        to: "two".into(),
+        reason: gwt_agent::AccountSwitchReason::RateLimit,
+        at: gwt_core::timestamp::UtcTimestamp::now(),
+    });
+    next.save(&runtime.sessions_dir).unwrap();
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&context.project_root);
+    let mut registration = gwt::pm_registry::load_pm_prefs(&prefs)
+        .unwrap()
+        .registration
+        .unwrap();
+    registration.session_id = next.id.clone();
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    pm(&mut runtime, &next.id);
+    let arrived = [("c".to_owned(), "arrived".to_owned())];
+    for _ in 0..2 {
+        assert_eq!(sent(&chat(&mut runtime)), arrived);
+    }
+
+    // One that was refused stays for whoever opens a page next, until the
+    // person is done with it.
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pm_sessions
+        .clear();
+    assert_eq!(send(&mut runtime, "d", "No one is here")["ok"], false);
+    let shown = chat(&mut runtime);
+    let refused = shown["sent"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&refused["id"], &refused["state"]),
+        (&"d".into(), &"refused".into())
+    );
+    assert!(refused["why"]
+        .as_str()
+        .unwrap()
+        .contains("No Project Manager"));
+    let done =
+        serde_json::json!({"kind": "home_message_cancel", "message_id": "d", "request_id": 6});
+    assert_eq!(hub(&mut runtime, done).remove(0)["ok"], true);
+    assert!(sent(&chat(&mut runtime)).iter().all(|(id, _)| id != "d"));
+}

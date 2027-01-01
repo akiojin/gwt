@@ -11,6 +11,8 @@ const SHARED: Record<string, string> = {
   "vendor/xterm.css": "web/vendor/xterm/xterm.css",
   "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
   "composer-files.js": "web/composer-files.js",
+  "outbox.js": "web/outbox.js",
+  "markdown-tree.js": "web-react/src/hosts/markdown-tree.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
@@ -155,9 +157,10 @@ async function serveKnown(page: Page, atDesk = false) {
         const phone = (window.phone ??= { sent: [], connects: 0, without: null });
         phone.connects += 1;
         if (phone.connect === "wait") return new Promise(() => {});
-        if (phone.connect === "ended") throw new LinkFailure("ended");
+        if (["ended", "computer"].includes(phone.connect)) throw new LinkFailure(phone.connect);
         const channel = { readyState: "open", send: text => phone.sent.push(JSON.parse(text)), close() {} };
         const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
+        phone.peer = peer;
         phone.turn = state => {
           peer.connectionState = state;
           peer.dispatchEvent(new Event("connectionstatechange"));
@@ -374,6 +377,69 @@ test("the last screen stays while a lost connection comes back", async ({ page }
   await expect(rowsText).toHaveCount(0);
 });
 
+// mobile-remote-access FR-062, AC-067
+test("a connection that died without a word is noticed and made anew by itself", async ({ page }) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  const asked = await page.evaluate(() => (window as any).phone.sent.filter(({ type }: any) => /^terminal_watch$|^project_open$/.test(type)));
+  expect(asked[0].type, "only what is on the screen is sent, from the start").toBe("terminal_watch");
+  expect(asked.filter(({ type }: any) => type === "terminal_watch").at(-1)).toEqual({ type: "terminal_watch", window: "w1" });
+
+  // The browser goes on saying "connected", and not one byte arrives.
+  await page.evaluate(() => {
+    const still = new Map([["pair", { id: "pair", type: "candidate-pair", bytesReceived: 5 }]]);
+    (window as any).phone.peer.getStats = async () => still;
+  });
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeVisible({ timeout: 12_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).phone.connects), { timeout: 12_000 }).toBe(2);
+  await expect(page.getByText("Reconnecting. This may be old.")).toBeHidden();
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+});
+
+// mobile-remote-access FR-064, AC-069
+test("an update of gwt is no fault, and nobody has to press anything", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.clock.install();
+  await page.goto(`${ORIGIN}/`);
+  const rowsText = page.locator(".xterm-rows");
+  const connects = () => page.evaluate(() => (window as any).phone.connects);
+  await expect(rowsText).toContainText("ready for you");
+  await page.evaluate(() => (window as any).phone.receive({ type: "updating", on: true }));
+  const updating = page.getByText("gwt is updating on the computer. This page connects again by itself.");
+  await expect(updating).toBeVisible();
+  const shot = info.outputPath("phone-updating-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-updating-390", { path: shot, contentType: "image/png" });
+
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(60_000);
+  await expect.poll(connects, "it goes on asking").toBeGreaterThan(5);
+  await expect(updating).toBeVisible();
+  await expect(rowsText, "the last screen can be read meanwhile").toContainText("ready for you");
+  await expect(page.getByRole("heading", { name: /Connecting|did not answer/ })).toHaveCount(0);
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(6_000);
+  await expect(updating).toBeHidden();
+  await expect(rowsText).toContainText("ready for you");
+
+  // One that ends without a word is asked again by itself, too.
+  await page.evaluate(() => {
+    (window as any).phone.connect = "computer";
+    (window as any).phone.turn("failed");
+  });
+  await page.clock.runFor(30_000);
+  await expect(page.getByRole("heading", { name: /did not answer/ })).toBeVisible();
+  await page.evaluate(() => { (window as any).phone.connect = null; });
+  await page.clock.runFor(61_000);
+  await expect(rowsText).toContainText("ready for you");
+});
+
 // mobile-remote-access FR-042, AC-042
 test("a connection that breaks again and again is made anew less and less often", async ({ page }, info) => {
   await serveKnown(page);
@@ -534,6 +600,7 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
     const upload = ({ name, size }: File) => new Promise(resolve => name === "shot.png" && resolve({ upload_id: "u1", filename: name, size }));
     const screen = new ProjectScreen(element, { ask, upload, kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
     document.getElementById("page")!.replaceChildren(screen.node);
+    screen.follows(true);
     screen.receive(view);
     screen.offer([{ id: "specs", name: "Specs" }], true);
     Object.assign(window, { asked });

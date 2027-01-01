@@ -383,7 +383,8 @@ fn a_message_waits_while_the_screen_asks_a_question() {
         data: b"2".to_vec(),
     }))
     .expect("the terminal still answers it");
-    show("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
+    // Its cursor stands before the hint.
+    show("\x1b[2J\x1b[H› Ask Codex to do anything\x1b[3G".as_bytes());
     say("Please go on\r").expect("the composer takes messages again");
 }
 

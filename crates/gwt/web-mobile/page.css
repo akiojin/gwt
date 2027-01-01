@@ -103,7 +103,8 @@ input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); b
 .camera video { width: 100%; max-height: 65dvh; aspect-ratio: 3 / 4; border-radius: var(--radius-lg); background: var(--color-canvas-dark); object-fit: cover; }
 
 .session-head { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-1) var(--space-3) var(--space-1) 0; }
-.session-head .back { flex: none; width: 48px; padding: 0; font-size: 28px; font-weight: 400; line-height: 1; }
+.session-head .back { display: flex; flex: none; gap: var(--space-1); align-items: center; padding: 0 var(--space-2) 0 var(--space-3); font-size: 15px; font-weight: 400; }
+.session-head .back i { font-size: 28px; font-style: normal; line-height: 1; }
 .session-title { flex: 1; min-width: 0; font-size: 15px; }
 .session-title, .session-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-title small { display: block; color: var(--color-text-muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }

@@ -642,6 +642,7 @@ fn a_phone_reads_and_answers_only_its_own_project() {
             MobileAsk::Tell {
                 text: "Hi".into(),
                 files: Vec::new(),
+                name: None,
             },
             "No Project Manager",
         ),

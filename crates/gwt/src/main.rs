@@ -2921,6 +2921,10 @@ enum UserEvent {
     MobileProject(gwt::mobile_project::MobileProjectRequest),
     /// The person answered this PC's own window for one waiting phone.
     MobilePhoneAnswer(String, Result<bool, String>),
+    /// Turn phone connections on again that were on when gwt ended.
+    MobileResume {
+        is_start: bool,
+    },
     MobilePanel(
         gwt::mobile_host::panel::PanelAction,
         tokio::sync::mpsc::Sender<Result<gwt::mobile_host::panel::PanelView, String>>,
@@ -4147,6 +4151,7 @@ mod tests {
             text: "Approve it".to_string(),
             request_id: 2,
             attachments: Vec::new(),
+            name: None,
         }));
         // Issue #7731: the first-run setup is read and saved from the Hub.
         assert!(hub_frontend_event_allowed(
@@ -12519,6 +12524,7 @@ fn main() -> std::io::Result<()> {
     )
     .expect("embedded server");
     debug_assert_eq!(server.bound_port(), prepared_port);
+    let _ = proxy.send_event(UserEvent::MobileResume { is_start: true });
     if let gwt::cli::tray::port::StablePortOutcome::Replaced { previous } = stable_port_outcome {
         tracing::warn!(
             saved_port = previous.get(),
@@ -12582,7 +12588,7 @@ fn main() -> std::io::Result<()> {
                 tracing::warn!(%error, "whether agents were registered here is not known yet");
             }
             loop {
-                std::thread::sleep(gwt::agent_capacity::CAPACITY_TICK_INTERVAL);
+                gwt::agent_capacity::wait_for_next_look();
                 // The number of this computer and its places (work-slots FR-007).
                 // While a project cannot be read it is tried again each minute.
                 if settle_at <= std::time::Instant::now() {
@@ -13242,6 +13248,15 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobilePanel(action, reply)) => {
                 let _ = reply.try_send(app.mobile_panel(action, &server.mobile_sessions()));
+            }
+            Event::UserEvent(UserEvent::MobileResume { is_start }) => {
+                if app.resume_phone_connection(&server.mobile_sessions(), is_start) {
+                    let proxy = proxy.clone();
+                    drop(runtime.handle().spawn(async move {
+                        tokio::time::sleep(gwt::mobile_host::RESUME_WAIT).await;
+                        let _ = proxy.send_event(UserEvent::MobileResume { is_start: false });
+                    }));
+                }
             }
             Event::UserEvent(UserEvent::MobilePhoneAnswer(request_id, answer)) => {
                 app.mobile_phone_answer(&request_id, answer);
@@ -14196,6 +14211,7 @@ fn main() -> std::io::Result<()> {
                     "pending_applying",
                     "graceful apply commit started",
                 );
+                clients.set_updating(true);
                 let marker = gwt_core::update::UpdateResumeMarker {
                     from_version: env!("CARGO_PKG_VERSION").to_string(),
                     to_version: manifest.version.clone(),
@@ -14251,6 +14267,7 @@ fn main() -> std::io::Result<()> {
                     Err(message) => {
                         update_apply_admission.failed();
                         app.agent_maintenance.app_update_committing = false;
+                        clients.set_updating(false);
                         app.daemon_supervisor.set_update_in_progress(false);
                         board_daemon_subscribers.sync(app, proxy.clone());
                         app.record_update_apply_observation(

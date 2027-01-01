@@ -1309,6 +1309,8 @@ pub struct ClientHub {
     /// The project pages of late, newest last. How something ended still
     /// belongs to the project when the page that asked for it is gone.
     late_pages: Arc<Mutex<VecDeque<(String, gwt_core::repo_hash::ProjectKey)>>>,
+    /// gwt is about to end for an update and starts again.
+    updating: Arc<tokio::sync::watch::Sender<bool>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1446,6 +1448,16 @@ fn target_selects(
 }
 
 impl ClientHub {
+    /// Connected phones hear it, as they lose their connection by it
+    /// (mobile-remote-access FR-064).
+    pub fn set_updating(&self, updating: bool) {
+        self.updating.send_replace(updating);
+    }
+
+    pub(crate) fn updating(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.updating.subscribe()
+    }
+
     #[doc(hidden)]
     pub fn capture_project_binding(&self, client_id: &str) -> Option<ClientProjectBinding> {
         let clients = self.clients.lock().ok()?;
@@ -1888,6 +1900,11 @@ impl ClientHub {
     }
 
     pub fn dispatch(&self, events: Vec<OutboundEvent>) {
+        // The event loop asks several times for each thing that happens, mostly
+        // with nothing to send (Issue #8121).
+        if events.is_empty() {
+            return;
+        }
         // Snapshot queue handles under a short-lived lock so serialization
         // and per-client enqueue work happen outside the registry mutex. This
         // keeps register/unregister responsive even when the broadcast batch

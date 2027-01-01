@@ -2866,6 +2866,7 @@ mod tests {
             "device_id": device_id,
             "name": "Phone",
             "project": PROJECT,
+            "added_at": approved.devices()[0].issued_at(),
             "expires_at": approved.devices()[0].expires_at(),
             "revoked": false,
         }]);

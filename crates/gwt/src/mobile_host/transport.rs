@@ -2141,6 +2141,7 @@ mod tests {
                 "kind": "computer", "name": name, "os": std::env::consts::OS, "quiet": true,
                 "screens": crate::mobile_screen::SCREENS,
                 "pm_files": true,
+                "pm_once": true,
             })
         );
         let Some(MobileProjectRequest::View {
@@ -2157,8 +2158,11 @@ mod tests {
             questions: Vec::new(),
             problem: None,
             tasks: Vec::new(),
-            pm_window: None,
+            pm_window: Some(LIVE_PANE.into()),
             pm_asks: None,
+            working: false,
+            run: "run".into(),
+            talk_problem: None,
         };
         reply.try_send(view.clone()).unwrap();
         let frame = next().await;
@@ -2188,6 +2192,7 @@ mod tests {
             MobileAsk::Tell {
                 text: "Hi".into(),
                 files: Vec::new(),
+                name: None,
             }
         );
         assert!(request.access.is_open(&authorization, LIVE_NOW));
@@ -2210,6 +2215,42 @@ mod tests {
             json!({"kind": "mobile_ask_result", "id": 7, "error": "No PM"})
         );
 
+        // mobile-remote-access AC-061: each turn of the PM that begins or ends is
+        // in the talk without the wait for the next regular view.
+        let turns = 4;
+        let began = std::time::Instant::now();
+        for turn in 0..turns {
+            let shown = MobileProjectView {
+                working: turn % 2 == 0,
+                ..view.clone()
+            };
+            hub.dispatch(vec![OutboundEvent::project(
+                project.clone(),
+                BackendEvent::TerminalStatus {
+                    id: LIVE_PANE.into(),
+                    status: crate::WindowProcessStatus::Running,
+                    detail: None,
+                    error_code: None,
+                    retryable: None,
+                },
+            )]);
+            let Some(MobileProjectRequest::View { reply, .. }) = requested.recv().await else {
+                panic!("no view was asked for");
+            };
+            reply.try_send(shown.clone()).unwrap();
+            let frame = next().await;
+            let sent = STANDARD
+                .decode(frame["data_base64"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&sent).unwrap(),
+                serde_json::to_value(&shown).unwrap()
+            );
+        }
+        let regular = crate::mobile_transport::VIEW_INTERVAL * turns;
+        // test-hygiene: allow-wall-clock-deadline Regular views alone take four full intervals; this must be well below.
+        assert!(began.elapsed() < regular * 3 / 4);
+
         authorization.write().unwrap().revoke(&device_id).unwrap();
         assert!(!request.access.is_open(&authorization, LIVE_NOW));
         driver.await.unwrap();
@@ -2221,7 +2262,7 @@ mod tests {
         use serde_json::Value;
 
         use crate::{
-            mobile_transport::drive_peer,
+            mobile_transport::{drive_peer, MobileScreens},
             persistence::{default_workspace_state, ProjectKind},
             project_transport::OutboundEvent,
             protocol::{AppStateView, BackendEvent, ProjectTabView, WorkspaceView},
@@ -2299,17 +2340,25 @@ mod tests {
         };
 
         let first = asked.recv().await.unwrap();
-        assert!(first.screens);
+        assert_eq!(first.screens, MobileScreens::All);
         first.reply.try_send(tab(1)).unwrap();
         assert_eq!(windows().await, 1);
 
         changed();
         let list = asked.recv().await.unwrap();
-        assert!(!list.screens, "a changed list needs no screens");
+        assert_eq!(
+            list.screens,
+            MobileScreens::Of(Vec::new()),
+            "a changed list needs no screens"
+        );
         list.reply.try_send(tab(2)).unwrap();
         assert_eq!(windows().await, 2);
-        // The new window has a screen of its own to send.
-        assert!(asked.recv().await.unwrap().screens);
+        // The new window has a screen of its own to send, and only that goes.
+        let opened = default_workspace_state().windows[1].id.clone();
+        assert_eq!(
+            asked.recv().await.unwrap().screens,
+            MobileScreens::Of(vec![opened])
+        );
 
         stop.send(true).unwrap();
         driver.await.unwrap();
@@ -2321,7 +2370,9 @@ mod tests {
         use serde_json::{json, Value};
 
         use crate::{
-            mobile_transport::drive_peer, project_transport::OutboundEvent, protocol::BackendEvent,
+            mobile_transport::{drive_peer, MobileScreens},
+            project_transport::OutboundEvent,
+            protocol::BackendEvent,
         };
 
         let mut live = live_session().await;
@@ -2373,9 +2424,36 @@ mod tests {
         assert!(asked.try_recv().is_err(), "no screen was asked for");
 
         write(json!({"type": "terminals", "on": true}));
-        assert!(asked.recv().await.unwrap().screens);
+        assert_eq!(asked.recv().await.unwrap().screens, MobileScreens::All);
         output("c2hvd24=");
         assert_eq!(next().await["data_base64"], "c2hvd24=");
+
+        // FR-062: a page that says which one it shows gets that one alone.
+        write(json!({"type": "terminal_watch", "window": null}));
+        assert_eq!(
+            asked.recv().await.unwrap().screens,
+            MobileScreens::Of(Vec::new())
+        );
+        output("dW5zZWVu");
+        write(json!({"type": "snapshot_resync"}));
+        assert_eq!(
+            asked.recv().await.unwrap().screens,
+            MobileScreens::Of(Vec::new()),
+            "nor when it asks for all of it again"
+        );
+        write(json!({"type": "terminal_watch", "window": LIVE_PANE}));
+        assert_eq!(
+            asked.recv().await.unwrap().screens,
+            MobileScreens::Of(vec![LIVE_PANE.into()])
+        );
+        output("c2Vlbg==");
+        assert_eq!(next().await["data_base64"], "c2Vlbg==");
+
+        // FR-064: the phone hears why its connection is about to end.
+        for on in [true, false] {
+            hub.set_updating(on);
+            assert_eq!(next().await, json!({"type": "updating", "on": on}));
+        }
 
         stop.send(true).unwrap();
         driver.await.unwrap();
