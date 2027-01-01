@@ -411,7 +411,10 @@ impl CachedConversation {
         }
         HomeConversationPage {
             latest: snapshot,
+            // A reader with work hears of no words said meanwhile and of no
+            // failure, so every place here is also a place among `all`.
             work: self.work.as_ref().map_or_else(Vec::new, |work| {
+                debug_assert_eq!(messages.len(), all.len());
                 work.entries(
                     all,
                     &[start..end.unwrap_or(start), latest..messages.len()],
