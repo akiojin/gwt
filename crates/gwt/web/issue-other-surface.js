@@ -661,9 +661,7 @@ function displayedWorkAgents(agents) {
 }
 
 function displayedWorkAgentIdentity(agent, index) {
-  if (agent?.agent_name) {
-    return agent.session_id ? `session:${agent.session_id}` : `name:${agent.agent_name}`;
-  }
+  if (agent?.session_id && agent.agent_name) return `session:${agent.session_id}`;
   const raw = String(agent?.agent_id || agent?.display_name || "").trim();
   if (!raw) return `session:${agent?.session_id || index}`;
 
@@ -879,7 +877,7 @@ function workView(work, remoteOnly, isPending) {
     // Of each agent only the newest conversation.
     agents: shown.map(agent => {
       const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
-      return { name: agent.agent_name ? `${agent.agent_name} (${agent.display_name || "Agent"})` : "",
+      return { name: shown.length > 1 ? agent.display_name || "" : "",
         session: sessions.length ? sessionView(agent, sessions.find(session => session?.is_active) || sessions.at(-1), isPending) : null };
     }),
     counted: agents.length,

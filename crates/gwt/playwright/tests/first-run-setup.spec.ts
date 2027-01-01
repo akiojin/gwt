@@ -116,23 +116,22 @@ test.describe("First-run setup", () => {
     await expect(setup.locator("[data-setup-tool]")).toHaveText("Claude Code 1Registered");
     await setup.getByRole("button", { name: "Next — Project Manager" }).click();
 
-    // The ledger is empty, so the Project Manager is a new agent and needs a name.
+    // Its name and icon are for later, in Settings: nothing is asked here.
     const next = setup.getByRole("button", { name: "Next — Project" });
     await expect(setup.getByRole("radio")).toHaveCount(0);
     await expect(setup).not.toContainText("team member");
-    await expect(next).toBeDisabled();
-    await expect(setup.locator("[data-setup-reason]")).toHaveText("Next becomes available once the new agent has a name.");
-    await setup.getByRole("textbox", { name: "Name of the new agent" }).fill("Aoi");
-    await expect(setup.locator("[data-setup-reason]")).toHaveCount(0);
+    await expect(setup.getByRole("textbox")).toHaveCount(0);
+    await expect(setup.locator("[data-setup-pm]")).toContainText("You can give it a name and an icon later in Settings.");
+    await expect(next).toBeEnabled();
     await next.click();
     await expect(setup.getByRole("heading", { level: 2, name: "Open a project" })).toBeVisible();
-    expect(await page.evaluate(() => (window as any).__setupSent)).toEqual([{ kind: "save_first_run_setup", pm_name: "Aoi" }]);
+    expect(await page.evaluate(() => (window as any).__setupSent)).toEqual([{ kind: "save_first_run_setup", pm_name: "Project Manager" }]);
 
     // A project is optional.
     await setup.getByRole("button", { name: "Next — Done" }).click();
     await expect(setup.getByRole("heading", { level: 2, name: "You are ready" })).toBeVisible();
     await expect(setup).toContainText("1 tool registered.");
-    await expect(setup).toContainText("Aoi serves as Project Manager.");
+    await expect(setup).toContainText("The Project Manager starts when a project opens, and you talk to it on Home.");
     await setup.getByRole("button", { name: "Go to Home" }).click();
     await expect(page.locator("[data-home]")).toBeVisible();
     await expect(setup).toBeHidden();
@@ -172,7 +171,7 @@ test.describe("First-run setup", () => {
     await expect(setup).toContainText("Every step stays available from Settings.");
     await expect(setup).not.toContainText(/first launch|only (at|on|during|shown)/i);
 
-    await expect(setup.locator("[data-setup-pm]")).toContainText("Ren");
+    await expect(setup.locator("[data-setup-pm]")).toContainText("Project Manager");
     await expect(setup.getByRole("radio")).toHaveCount(0);
     await expect(setup.getByRole("textbox")).toHaveCount(0);
     await setup.getByRole("button", { name: "Next — Project" }).click();
@@ -180,7 +179,7 @@ test.describe("First-run setup", () => {
     expect(await page.evaluate(() => (window as any).__setupSent)).toEqual([]);
     await expect(setup.locator("header > [data-setup-back]:first-child")).toBeInViewport();
     await setup.getByRole("button", { name: "Back" }).click();
-    await expect(setup.locator("[data-setup-pm]")).toContainText("Ren");
+    await expect(setup.locator("[data-setup-pm]")).toContainText("Project Manager");
     expect(errors).toEqual([]);
   });
 

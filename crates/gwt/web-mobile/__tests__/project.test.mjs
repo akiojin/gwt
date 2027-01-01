@@ -58,6 +58,24 @@ function open(options = {}) {
   return { screen, asked, press, settle };
 }
 
+test("the name and icon that the PM got on the computer stand over the talk, with its role", () => {
+  const { screen } = open();
+  const whom = () => document.querySelector(".pm-who");
+  screen.receive(view());
+  assert.equal(whom().hidden, true, "an earlier gwt sends none");
+  screen.receive(view({ pm_look: { name: "" } }));
+  assert.equal(whom().hidden, true);
+  screen.receive(view({ pm_look: { name: "Test Pilot", drawing: "fox" } }));
+  assert.equal(whom().hidden, false);
+  assert.equal(whom().textContent, "🦊Test PilotPM");
+  assert.equal(document.querySelector(".said:not(.mine) .who").textContent, "Test Pilot, PM: ");
+  // A picture that cannot be drawn leaves the letter.
+  screen.receive(view({ pm_look: { name: "Test Pilot", picture: "AAAA" } }));
+  assert.equal(whom().querySelector(".pm-face").textContent, "T");
+  screen.receive(view({ pm_look: { name: "" } }));
+  assert.equal(whom().hidden, true);
+});
+
 test("the talk is drawn as text, and the count says what waits", () => {
   const { screen } = open();
   assert.deepEqual([...screen.log.querySelectorAll(".words")].map(node => node.textContent), [
@@ -82,6 +100,27 @@ test("the PM shows its face where it begins to speak, and waves once", () => {
   screen.receive({ ...talk, messages: talk.messages.map(message => ({ ...message, about: "Task #7" })) });
   assert.equal(faces()[3].firstChild.dataset.told, undefined, "it was drawn anew");
   assert.ok(screen.node.querySelector(".card .pm-face"), "the one who asks is the PM");
+});
+
+// mobile-remote-access FR-074, AC-090
+test("the chosen face and name stand wherever the PM speaks, and go again", () => {
+  const talk = view({ questions: [question()], working: true });
+  const { screen } = open({ view: talk });
+  const places = () => [".said.by-pm .pm-face", ".card .pm-face"].flatMap(where => [...screen.node.querySelectorAll(where)]);
+  const faces = () => places().map(node => node.querySelector(".site-person") ? "foreman" : node.textContent);
+  const name = () => screen.said.querySelector(".pm-name").textContent;
+  const all = face => places().map(() => face);
+  assert.ok(places().length >= 3, "the talk, what it thinks and the card");
+  assert.deepEqual([faces(), name()], [all("foreman"), "PM"], "an earlier gwt sends none");
+  screen.receive({ ...talk, pm_look: { name: "Test Pilot", drawing: "fox" } });
+  assert.deepEqual([faces(), name()], [all("🦊"), "Test Pilot PM"]);
+  const drawn = screen.said.firstChild;
+  screen.receive({ ...talk, pm_look: { name: "Test Pilot", drawing: "fox" } });
+  assert.equal(screen.said.firstChild, drawn, "what is as before is not drawn anew");
+  screen.receive({ ...talk, pm_look: { name: "Other", color: 3 } });
+  assert.deepEqual([faces(), name()], [all("O"), "Other PM"]);
+  screen.receive({ ...talk, pm_look: { name: "" } });
+  assert.deepEqual([faces(), name()], [all("foreman"), "PM"]);
 });
 
 /// What stands in the talk of the person's own: the words, what became of them

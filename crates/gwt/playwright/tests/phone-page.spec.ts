@@ -15,6 +15,7 @@ const SHARED: Record<string, string> = {
   "composer-files.js": "web/composer-files.js",
   "outbox.js": "web/outbox.js",
   "markdown-tree.js": "web-react/src/hosts/markdown-tree.js",
+  "pm-look.js": "web/pm-look.js",
   "terminal-output-buffer.js": "web/terminal-output-buffer.js",
   "terminal-copy-shortcut.js": "web/terminal-copy-shortcut.js",
   "terminal-input-commit.js": "web/terminal-input-commit.js",
@@ -656,6 +657,34 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
 
   await expect(page.getByText("The PM has reached its usage limit until")).toBeVisible();
   await shoot("pm");
+  // mobile-remote-access FR-074, AC-090: the face and name that the PM got.
+  const look = (pm_look?: object) => page.evaluate(view => (window as any).project.receive(view), { ...VIEW, pm: { state: "ready" }, working: true, pm_look });
+  const talk = page.getByRole("region", { name: "PM", exact: true }), whom = talk.locator(".pm-who"), faces = talk.locator(".said.by-pm .pm-face");
+  await look();
+  await expect(whom).toBeHidden();
+  await expect(faces.locator('.site-person[data-trade="foreman"]')).toHaveCount(3);
+  await shoot("pm-foreman");
+  await look({ name: "A name as long as gwt lets a person give", drawing: "fox" });
+  await expect(whom).toContainText("🦊A name as long as gwt lets a person givePM");
+  await expect(faces).toHaveText(["🦊", "🦊", "🦊"]);
+  await shoot("pm-drawing");
+  expect(await whom.locator("small").evaluate(node => node.offsetHeight / parseFloat(getComputedStyle(node).fontSize)), "the role stays on one line at 320px").toBeLessThan(2);
+  const png = await page.evaluate(() => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 64, height: 64 }), pen = canvas.getContext("2d")!;
+    pen.fillStyle = "teal";
+    pen.fillRect(0, 0, 64, 64);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  await look({ name: "Test Pilot", picture: png });
+  await expect(faces.locator("canvas")).toHaveCount(3);
+  await shoot("pm-picture");
+  await look({ name: "Test Pilot", color: 3 });
+  await expect(faces).toHaveText(["T", "T", "T"]);
+  await shoot("pm-letter");
+  await look({ name: "" });
+  await expect(whom).toBeHidden();
+  await expect(faces.locator('.site-person[data-trade="foreman"]')).toHaveCount(3);
+  await page.evaluate(view => (window as any).project.receive(view), VIEW);
   // mobile-remote-access FR-054, AC-059
   await expect(page.getByRole("button", { name: "Attach photos or files" })).toBeInViewport({ ratio: 1 });
   const long = "A recording of the whole screen with a name that is much longer than a phone is wide.mov";

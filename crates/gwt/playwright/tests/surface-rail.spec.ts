@@ -813,12 +813,12 @@ test.describe("Surface rail", () => {
     await page.reload();
     const agents = '.project-screens [data-surface="agents"]';
     await chooseInNavigation(page, agents);
-    await expect(page.getByRole("tab", { name: "Team", exact: true })).toBeVisible();
-    await expect(page.getByRole("tab", { name: "Past", exact: true })).toBeVisible();
+    const history = page.getByRole("region", { name: "Agent history", exact: true });
+    await expect(history).toBeVisible();
     await page.setViewportSize({ width: 400, height: 700 });
     await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
     await chooseInNavigation(page, agents);
-    await expect(page.getByRole("tab", { name: "Team", exact: true })).toBeVisible();
+    await expect(history).toBeVisible();
     expect(errors).toEqual([]);
   });
 

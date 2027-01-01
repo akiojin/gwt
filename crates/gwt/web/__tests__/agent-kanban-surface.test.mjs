@@ -143,9 +143,9 @@ test("Kanban keeps terminal hosts on title updates and releases controls on disp
   surface.mount(body, windows[0]);
   const host = body.querySelector('[data-window-id="agent-1"] .terminal-root');
   assert.ok(host);
-  windows[1].agent_name = "Lyra";
+  windows[1].title = "Draw the list";
   surface.mount(body, windows[0]);
-  assert.equal(body.querySelector('[data-window-id="agent-1"] .agent-kanban-card-title').textContent, "Lyra");
+  assert.equal(body.querySelector('[data-window-id="agent-1"] .agent-kanban-card-title').textContent, "Draw the list");
   assert.equal(mounts.length, 3);
   assert.equal(body.querySelector('[data-window-id="agent-1"] .terminal-root'), host);
   windows[1].session_id = "replacement";
@@ -214,19 +214,19 @@ test("Agent Kanban card messages preserve board, lane, and order without saved c
   });
 });
 
-test("Agent Kanban uses assigned identity as the primary card label", () => {
+test("an Agent Kanban card is told by its work and its tool, never by a name", () => {
   const fixture = createFixture();
   const workspace = { windows: sampleWindows() };
   workspace.windows[1].agent_name = "Lumen";
   const surface = createAgentKanbanSurface({
     activeWorkspace: () => workspace,
-    windowDisplayTitle: data => data.agent_name ? `${data.agent_name} — ${data.title}` : data.title,
+    windowDisplayTitle: data => data.title,
     windowRoleBadgeLabel: data => data.agent_id || "Agent",
   });
   surface.mount(fixture.body, workspace.windows[0]);
   const card = fixture.body.querySelector('[data-window-id="agent-1"]');
-  assert.equal(card.querySelector(".agent-kanban-card-title").textContent, "Lumen");
-  assert.match(card.querySelector(".agent-kanban-card-meta").textContent, /Implement UI/);
+  assert.equal(card.querySelector(".agent-kanban-card-title").textContent, "Implement UI");
+  assert.doesNotMatch(card.textContent, /Lumen/);
   assert.match(card.querySelector(".agent-kanban-card-meta").textContent, /codex/);
   const unnamed = fixture.body.querySelector('[data-window-id="agent-2"]');
   assert.equal(unnamed.querySelector(".agent-kanban-card-title").textContent, workspace.windows[2].title);

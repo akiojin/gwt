@@ -46,8 +46,8 @@ function townOf(rows, projects, now) {
 
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-function withChange(list, { full, projects = [], tasks = [], removed = [], pm = null }) {
-  if (full) return { loaded: true, projects, tasks, pm };
+function withChange(list, { full, projects = [], tasks = [], removed = [], pm = null, pm_look: pmLook = null }) {
+  if (full) return { loaded: true, projects, tasks, pm, pmLook };
   if (!list.loaded) return list;
   const changedProjects = new Map(projects.map(project => [project.project_key, project]));
   const changedTasks = new Map(tasks.map(task => [task.id, task]));
@@ -61,7 +61,7 @@ function withChange(list, { full, projects = [], tasks = [], removed = [], pm = 
     loaded: true,
     projects: list.projects.map(project => changedProjects.get(project.project_key) ?? project),
     tasks: [...kept, ...changedTasks.values()],
-    pm,
+    pm, pmLook,
   };
 }
 
@@ -186,12 +186,12 @@ function sideView({ list, waiting, currentKey, open }) {
     asking: ownIn("waiting"), trouble: projects.some(project => project.current && project.trouble) } : null;
   const now = Date.now(), party = townOf(rows, list.projects, now);
   const town = currentKey ? townOf(rows.filter(row => row.projectKey === currentKey), list.projects.filter(project => project.project_key === currentKey), now) : null;
-  return { loaded: list.loaded, counts, own, projects, tasks: shown, more, old, next, pm: list.pm, party, town };
+  return { loaded: list.loaded, counts, own, projects, tasks: shown, more, old, next, pm: list.pm, pmLook: list.pmLook, party, town };
 }
 
 export function createSideList({ currentKey: firstKey = null } = {}) {
   let currentKey = firstKey;
-  let list = { loaded: false, projects: [], tasks: [], pm: null };
+  let list = { loaded: false, projects: [], tasks: [], pm: null, pmLook: null };
   let waiting = {}, open = null;
   const store = createUiStateStore(sideView({ list, waiting, currentKey, open }));
   const draw = () => store.update(() => sideView({ list, waiting, currentKey, open }));

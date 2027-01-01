@@ -10,6 +10,7 @@ import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } fro
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
+import { pmFace } from "./pm-look.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -71,9 +72,9 @@ function signOf(path) {
   return svg;
 }
 
-/// The PM's face, drawn by the same style sheet as on the computer
-/// (task-site). It repeats what the words say, so nobody hears it.
-export function pmFace(element, stance = "still", told) {
+/// The PM's face until a person chooses one, drawn by the same style sheet as on
+/// the computer (task-site). It repeats what the words say, so nobody hears it.
+function foreman(element, stance = "still", told) {
   const person = element("span", { className: "site-person" });
   Object.assign(person.dataset, { trade: "foreman", does: stance === "still" ? "wait" : "work", ...(told && { told: "waves" }) });
   const window = element("span", { className: "site-window pm-face" }, person);
@@ -92,6 +93,22 @@ const ANSWER_MS = 30_000;
 /// How a file in the work folder names what was uploaded.
 const uploadOf = place => place.match(/^[0-9a-f]{32}(?=-)/)?.[0];
 const refusal = message => Object.assign(new Error(message), { refused: true });
+
+/// The PM's picture, which the computer sends as a PNG in Base64. The page may
+/// show no picture that is not its own, so it is drawn from its bytes. Whatever
+/// cannot be drawn leaves the letter that stands there.
+async function drawPicture(element, decoded, face) {
+  try {
+    const picture = await decoded;
+    const canvas = element("canvas", { width: picture.width, height: picture.height });
+    canvas.getContext("2d").drawImage(picture, 0, 0);
+    face.replaceChildren(canvas);
+  } catch {}
+}
+async function decode(png) {
+  const bytes = Uint8Array.from(atob(png), letter => letter.charCodeAt(0));
+  return createImageBitmap(new Blob([bytes], { type: "image/png" }));
+}
 
 /// The asks on their way to the PC. Each settles once: by the PC's own word, or
 /// unsure when that word never came.
@@ -223,9 +240,10 @@ export class ProjectScreen {
     const { element } = this;
     // Apart from the messages, which are drawn anew: it goes on moving.
     this.thinks = element("p", { className: "thinks", role: "status" });
-    this.thinking = element("div", { className: "said by-pm", hidden: true }, pmFace(element, "watch"), this.thinks);
+    this.thinking = element("div", { className: "said by-pm", hidden: true }, this.face("watch"), this.thinks);
     this.said = element("div", { className: "lines" });
     this.log = element("div", { className: "talk", tabIndex: -1 }, this.said, this.thinking);
+    this.whom = element("p", { className: "pm-who", hidden: true });
     this.pm = element("p", { className: "note", role: "status", hidden: true });
     this.asks = element("section", { className: "pm-asks", ariaLabel: "The PM waits for you", hidden: true });
     this.older = element("p", { className: "note", hidden: true });
@@ -270,7 +288,7 @@ export class ProjectScreen {
     // The terminals draw themselves in here.
     this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
     this.panes = {
-      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, this.files, form)),
+      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.whom, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, this.files, form)),
       questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
       tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
       terminal: this.terminal,
@@ -483,10 +501,41 @@ export class ProjectScreen {
     this.log.scrollTop = this.log.scrollHeight;
   }
 
+  /// The name and icon a person gave the PM on the computer, with its role
+  /// beside it. Without them the tab says who this is.
+  drawWhom(look) {
+    const { element } = this;
+    const key = JSON.stringify(look ?? null);
+    if (this.whomShown === key) return;
+    this.whomShown = key;
+    this.whom.hidden = Boolean(pmFace(look).foreman);
+    this.whom.replaceChildren(this.face(), element("b", {}, look?.name || "PM"), ...(look?.name ? [element("small", {}, "PM")] : []));
+    // What was drawn before shows the earlier face and name.
+    this.once.clear();
+    this.thinking.firstChild.replaceWith(this.face("watch"));
+  }
+
+  /// The face of the PM: the chosen one (work-slots FR-002), or the foreman.
+  face(stance, told) {
+    const { element } = this;
+    const { foreman: isForeman, glyph, color, imageUrl: png } = pmFace(this.view?.pm_look);
+    if (isForeman) return foreman(element, stance, told);
+    const face = element("span", { className: "pm-face pm-chosen" }, glyph);
+    face.setAttribute("aria-hidden", "true");
+    if (color) face.dataset.pmColor = color;
+    if (png) {
+      // One picture for every place that shows it.
+      if (this.picture?.png !== png) this.picture = { png, decoded: decode(png) };
+      drawPicture(element, this.picture.decoded, face);
+    }
+    return face;
+  }
+
   /// The messages, then those that are still on their way from this phone.
   drawTalk() {
     const { element, view, log } = this;
     const { items } = this.kept.outbox;
+    this.drawWhom(view.pm_look);
     const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     // One that both have is drawn once. What this phone knows of it is newer.
     const messages = view.messages.map((message, index) => {
@@ -546,7 +595,8 @@ export class ProjectScreen {
       // Told once: a message is drawn anew when its time reads otherwise.
       const isNew = this.now() - new Date(at) < NEW_MS && !this.pointed.has(id);
       if (isNew) this.pointed.add(id);
-      const face = begins ? [pmFace(element, "still", isNew), element("p", { className: "about pm-name" }, this.view.pm.name ?? "PM")] : [];
+      const { name } = this.view.pm_look ?? {};
+      const face = begins ? [this.face("still", isNew), element("p", { className: "about pm-name" }, name || "PM", ...(name ? [" ", element("small", {}, "PM")] : []))] : [];
       return element("div", { className: "said by-pm" }, ...face, ...head, said, ...this.when(at, time));
     }
     const { text: words, files, places } = withoutFiles(text) ?? { text, files: [], places: [] };
@@ -681,7 +731,7 @@ export class ProjectScreen {
   }
 
   block(...parts) {
-    return this.element("div", { className: "words drawn" }, this.who("PM: "), ...parts);
+    return this.element("div", { className: "words drawn" }, this.who(this.view.pm_look?.name ? `${this.view.pm_look.name}, PM: ` : "PM: "), ...parts);
   }
 
   /// Words with each "#42" as a button to that task, where the computer has a
@@ -854,7 +904,7 @@ export class ProjectScreen {
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
     const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
-    const body = [element("div", { className: "asked" }, pmFace(element, "question"), element("div", {}, element("h2", {}, ...(exact ? [question] : this.written(question))), element("small", {}, about)))];
+    const body = [element("div", { className: "asked" }, this.face("question"), element("div", {}, element("h2", {}, ...(exact ? [question] : this.written(question))), element("small", {}, about)))];
     if (why) body.push(exact ? element("p", {}, why) : element("p", {}, ...this.written(why)));
     if (more.length) body.push(this.details(id, more));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));

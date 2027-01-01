@@ -1,18 +1,19 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_PROJECT_KEY, APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { historyRow } from "./_helpers/agent-history";
 import { chooseInNavigation } from "./_helpers/navigation";
 
-// Issue #7649 (SPEC #7007 T-031): agent history and planned assignments.
+// Issue #7649 (SPEC #7007 T-031): the history of the work in a project.
 //
 // Drives the embedded frontend against a WebSocket stub that answers the
 // roster and assignment plan reads.
-//   - AC-1: the project's agents screen lists every member's sessions, the
-//     Project Manager's included, with environment, model, reasoning, result
-//   - AC-2: planned assignments are the assignment plan that was read
-//   - agents are not registered or edited here
+//   - AC-1: one row for each time a tool worked here, the Project Manager's
+//     included, with its task, tool, model, time and result
+//   - AC-2: what comes next for work that runs is the assignment plan that was read
+//   - an agent has no name and no face here (work-slots FR-003, FR-020)
 const errors = new WeakMap<Page, string[]>();
 
-test.describe("Agent history and planned assignments", () => {
+test.describe("Agent history", () => {
   // Times follow the reader's own clock, so the reader's timezone is fixed here.
   test.use({ timezoneId: "UTC" });
 
@@ -37,73 +38,98 @@ test.describe("Agent history and planned assignments", () => {
   const rail = (page: Page) => page.locator('.project-screens [data-surface="agents"]');
   const surface = (page: Page) => page.locator(".split-pane .agents-surface");
 
-  test("AC-1/AC-2: the rail's Agent history lists every member's history and the assignment plan", async ({ page }) => {
+  const row = (page: Page, session: string) => historyRow(surface(page), session);
+  const told = (page: Page, session: string) => row(page, session).locator(".agent-history__task, .agent-history__tool, .agent-history__period, .agent-history__result");
+
+  test("AC-1/AC-2: the rail's Agent history tells each session by its task, newest first, with what comes next", async ({ page }) => {
     await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await expect(surface(page).locator("h2")).toHaveText("Agent history");
     await expect(rail(page)).toHaveText("Agent history");
     await expect(page.locator(".project-screens [data-surface=pm], #op-pm-settings-button")).toHaveCount(0);
-    await expect(surface(page).locator('input, .roster-row [data-action], [data-assignment-project=other]')).toHaveCount(0);
+    await expect(surface(page).locator("input, select, table, img, [role=tab]")).toHaveCount(0);
     await expect(rail(page)).toHaveAttribute("aria-current", "page");
     await expect(page.locator('[data-destination="agents"]')).toHaveCount(0);
 
-    const history = surface(page).getByRole("table", { name: "Agent history" });
-    await expect(history.locator("thead th")).toHaveText(
-      ["Agent", "Task", "Tool and account", "Model", "Reasoning", "Result", "Started"]);
-    const rows = history.locator("tbody tr");
-    await expect(rows).toHaveCount(4);
-    // Newest first, across members.
-    await expect(rows.nth(0).locator("td")).toHaveText(
-      ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "High", "Waiting for input", "2026-11-20 10:00"]);
-    // The Project Manager's row is listed. A model saved on its environment is
-    // not the session's own (Issue #4777 AC-HIST1), and it is never a dash.
-    await expect(rows.nth(1)).toHaveAttribute("data-role", "pm");
-    await expect(rows.nth(1).locator("td")).toHaveText(
-      ["HikariPM", "Project Manager", "Claude pool", "Tool default", "Tool default", "Running", "2026-11-20 09:00"]);
-    await expect(rows.nth(2).locator("td")).toHaveText(
-      ["Oda", "#7047", "Codex (not one of this project's tools)", "Tool default", "Tool default", "Stopped", "2026-11-19 10:00"]);
-    await expect(rows.nth(3)).toHaveAttribute("data-session-id", "moved");
-    await expect(history).toBeVisible();
+    const rows = surface(page).getByRole("list", { name: "Agent history" }).locator(".agent-history__row");
+    await expect(rows).toHaveCount(5);
+    expect(await rows.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.sessionId!.split(":")[0])))
+      .toEqual(["s1", "pm-1", "s0", "moved", "gone"]);
+    await expect(told(page, "s1")).toHaveText(
+      ["#7048 Shared state model", "Implementation · Codex · gpt-6.2", "Since 2026-11-20 10:00", "Working"]);
+    // A model saved on the tool's environment is not the session's own
+    // (Issue #4777 AC-HIST1), and it is never a dash.
+    await expect(told(page, "pm-1")).toHaveText(
+      ["Project Manager", "Claude Code · Tool default", "Started 2026-11-20 09:00", "Not running now"]);
+    await expect(told(page, "s0")).toHaveText(
+      ["#7047", "Implementation · Codex · Tool default", "2026-11-19 10:00 – 2026-11-19 12:00", "Stopped"]);
+    await expect(told(page, "gone")).toHaveText(
+      ["#7001 Read the queue", "Implementation · Codex · Tool default", "Started 2026-11-17 10:00", "Stopped"]);
+    await expect(surface(page).getByText("3 older records are kept on this computer and not listed here.")).toBeVisible();
 
-    const plans = surface(page).getByRole("list", { name: "Planned assignments" }).locator("li");
-    await expect(plans.locator("strong")).toHaveText(["Oda → #5561", "Oda → #5562", "Himeno → #7016"]);
-    await expect(plans.locator(".roster-plan-reason")).toHaveText(["Queue order", "Assigned by you", "Same SPEC continuation"]);
+    // A name from an old record stands in the details of its row, and only there.
+    const outside = surface(page).locator(".agent-history__row > :not(.agent-history__details)");
+    for (const name of ["Sample One", "Sample Two"]) await expect(outside.filter({ hasText: name })).toHaveCount(0);
+    await expect(surface(page)).not.toContainText("Sample Three");
+    await expect(row(page, "s0").locator(".agent-history__details")).toBeHidden();
+    await row(page, "s0").locator('[data-action="details"]').click();
+    await expect(row(page, "s0").locator(".agent-history__details dt")).toHaveText(["Tool and account", "Thinking", "Name in the old record"]);
+    await expect(row(page, "s0").locator(".agent-history__details dd")).toHaveText(["Codex (not one of this project's tools)", "Tool default", "Sample One"]);
 
+    await row(page, "s1").locator('[data-action="details"]').click();
+    await expect(row(page, "s1").locator(".agent-history__details dd").first()).toHaveText("Codex pool");
+    const next = row(page, "s1").locator(".agent-history__next li");
+    await expect(next.locator("strong")).toHaveText(["#5561", "#5562"]);
+    await expect(next.locator("span")).toHaveText(["Queue order", "Assigned by you"]);
+    await expect(surface(page).locator(".agent-history__next")).toHaveCount(1);
     // A changed plan replaces the list.
-    await page.evaluate(() => window.__emitSchedule([{ agent_member_id: "m2", issues: [{ issue_number: 5561, reason: "assigned_by_you" }], empty_reason: null }]));
-    await expect(plans.locator("strong")).toHaveText(["Himeno → #5561"]);
+    await page.evaluate(() => window.__emitSchedule([{ agent_member_id: "m1", issues: [{ issue_number: 7016, reason: "same_spec_continuation" }], empty_reason: null }]));
+    await expect(next.locator("strong")).toHaveText(["#7016"]);
+    await expect(next.locator("span")).toHaveText(["Same SPEC continuation"]);
+  });
+
+  // work-slots FR-002: of the agents only the Project Manager has a name and an icon.
+  test("the Project Manager's row shows the name and the icon it was given", async ({ page }, info) => {
+    await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
+    await page.evaluate(() => window.__emit({ kind: "side_list", full: true, removed: [], projects: [], tasks: [], pm: null, pm_look: { name: "Test Pilot", drawing: "fox" } }));
+    await expect(told(page, "pm-1").first()).toHaveText("🦊Test Pilot (Alpha PM)");
+    await expect(surface(page).locator(".gwt-home__face")).toHaveCount(1);
+    await page.screenshot({ path: info.outputPath("history-pm-chosen.png") });
+    await page.evaluate(() => window.__emit({ kind: "side_list", full: true, removed: [], projects: [], tasks: [], pm: null, pm_look: { name: "" } }));
+    await expect(told(page, "pm-1").first()).toHaveText("Project Manager");
+    await expect(surface(page).locator('.gwt-home__face .site-person[data-trade="foreman"]')).toBeVisible();
+    await row(page, "s0").locator('[data-action="details"]').click();
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: info.outputPath(`history-pm-${width}.png`) });
+    }
   });
 
   // Issue #4777 AC-HO1/AC-HO2.
-  test("the history and Past name their project and repository, and separate another repository's issues", async ({ page }, info) => {
+  test("the history names its project and repository, and separates another repository's issues", async ({ page }, info) => {
     await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-    const history = surface(page).locator(".agent-history");
-    await expect(history.locator("[data-history-scope]")).toHaveText("Project Alpha · acme/alpha");
-    const earlier = history.locator('tr[data-session-id="moved"] td').nth(1);
+    const scope = surface(page).locator("[data-history-scope]");
+    await expect(scope).toHaveText("Project Alpha · acme/alpha");
+    const earlier = row(page, "moved").locator(".agent-history__task");
     await expect(earlier).toHaveText("#7048 (another repository) Earlier model");
     await expect(earlier.getByRole("button")).toHaveCount(0);
-    await expect(history.locator('tr[data-session-id="s1"]').getByRole("button", { name: "#7048 Shared state model" })).toBeVisible();
+    await expect(row(page, "s1").getByRole("button", { name: "#7048 Shared state model" })).toBeVisible();
     await page.screenshot({ path: info.outputPath("history-scope.png") });
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 900 });
-      await expect(history.locator("[data-history-scope]")).toBeVisible();
+      await expect(scope).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
-      const box = await history.locator("[data-history-scope]").boundingBox();
+      const box = await scope.boundingBox();
       expect(box!.x + box!.width).toBeLessThanOrEqual(width);
     }
-    await history.locator("[data-history-scope]").scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("history-scope-400.png") });
-    await surface(page).getByRole("tab", { name: "Past" }).click();
-    const past = surface(page).locator(".roster-past");
-    await expect(past.locator("[data-history-scope]")).toHaveText("Project Alpha · acme/alpha");
-    await expect(past.locator('td[data-label="Tasks"]')).toHaveText("#7048, #7048 (another repository)");
-    await page.screenshot({ path: info.outputPath("past-scope-400.png") });
   });
 });
 
 async function installRosterBackend(page: Page) {
   await page.addInitScript(projectKey => {
     const session = (session_id, role, provider, started_at, extra = {}) => ({
-      session_id, role, provider, name: null, model: null, reasoning: null, environment: null, environment_model: null,
+      session_id, role, provider, name: "Sample One", model: null, reasoning: null, environment: null, environment_model: null,
       issue_number: null, title: null, result: "Stopped", started_at, ended_at: null, ...extra,
     });
     const member = (agent_member_id, name, extra = {}) => ({
@@ -114,21 +140,20 @@ async function installRosterBackend(page: Page) {
     const roster = {
       project_key: projectKey, revision: 3, revision_decimal: "3", capacity: 2, total_enabled: 3, recommended_capacity: 6,
       project_name: "Alpha", repository: "acme/alpha",
-      past_contributors: [{ session_id: "s1", name: "Oda", kind: "implementation", issue_numbers: [7048], other_repository_issue_numbers: [7048],
+      past_contributors: [{ session_id: "s1", name: "Sample One", kind: "implementation", issue_numbers: [7048], other_repository_issue_numbers: [7048],
         first_posted_at: "2026-11-18T10:00:00Z", last_posted_at: "2026-11-20T10:00:00Z", post_count: 2 }], past_complete: true, by_session: {}, error: null,
+      earlier_history: [session("gone", "implementation", "codex", "2026-11-17T10:00:00Z", { issue_number: 7001, title: "Read the queue" })], earlier_unlisted: 3,
       members: [
-        member("pm", "Hikari", { agent_id: "claude", provider: "claude", pm_eligible: true, pm_project_key: projectKey, history: [
-          session("pm-1", "pm", "claude", "2026-11-20T09:00:00Z", { environment: "Claude pool", environment_model: "claude-opus", result: "Running" }),
+        member("pm", "Sample Two", { agent_id: "claude", provider: "claude", pm_eligible: true, pm_project_key: projectKey, history: [
+          session("pm-1", "pm", "claude", "2026-11-20T09:00:00Z", { name: "Sample Two", environment: "Claude pool", environment_model: "claude-opus", result: "Running" }),
         ] }),
-        member("m1", "Oda", { history: [
+        member("m1", "Sample One", { history: [
           session("s1", "implementation", "codex", "2026-11-20T10:00:00Z", { model: "gpt-6.2", reasoning: "high", environment: "Codex pool",
             issue_number: 7048, title: "Shared state model", result: "WaitingInput" }),
           session("s0", "implementation", "codex", "2026-11-19T10:00:00Z", { issue_number: 7047, ended_at: "2026-11-19T12:00:00Z" }),
           session("moved", "implementation", "codex", "2026-11-18T10:00:00Z", { issue_number: 7048, title: "Earlier model", other_repository: true }),
         ] }),
-        member("m2", "Himeno", { active_assignments: [
-          { project_key: "other", project_name: "Beta", session_id: "other-1", issue_number: 42, state: "Waiting" },
-        ] }),
+        member("m2", "Sample Three"),
       ],
     };
     let scheduleRevision = 7;
@@ -158,10 +183,14 @@ async function installRosterBackend(page: Page) {
           this.emit({ kind: "workspace_state", workspace: {
             app_version: "playwright",
             tabs: [{ id: "tab-1", title: "History Fixture", project_root: "/fixture", project_key: projectKey, kind: "git",
-              workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] } }],
+              workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ id: "agent-1", title: "Shared state model", preset: "agent", agent_id: "codex",
+                session_id: "s1", agent_name: "Sample One", linked_issue_number: 7048, geometry: { x: 0, y: 0, width: 560, height: 340 }, geometry_revision: 0, z_index: 1,
+                status: "running", minimized: false, maximized: false, pre_maximize_geometry: null, persist: true, purpose_title: null, dynamic_title: null, dynamic_title_detail: null }] } }],
             active_tab_id: "tab-1",
             recent_projects: [],
           } });
+          this.emit({ kind: "local_agent_activity", activity: { project_key: projectKey, host_id: "fixture-host", observed_at: "2026-11-20T10:05:00Z",
+            agents: [{ window_id: "agent-1", session_id: "s1", runtime_incarnation: 1, issue_number: 7048, is_pm: false }] } });
         }, 0);
       }
 
@@ -186,6 +215,7 @@ async function installRosterBackend(page: Page) {
       }
     }
     window.WebSocket = FixtureWebSocket;
+    window.__emit = event => socketRef.emit(event);
     window.__emitSchedule = members => { plan = members; socketRef.emit(schedule(plan)); };
   }, APP_PROJECT_KEY);
 }

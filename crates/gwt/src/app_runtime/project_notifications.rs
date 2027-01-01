@@ -266,6 +266,12 @@ impl AppRuntime {
         }
         let now = UtcTimestamp::now();
         let mut notices = std::mem::take(&mut self.notices);
+        let pms: std::collections::HashMap<&str, String> = (self.tabs.iter())
+            .map(|tab| {
+                let name = gwt::pm_look::called(self.pm_look(), &tab.title);
+                (tab.id.as_str(), name)
+            })
+            .collect();
         for signal in signals {
             notices.observe(signal, now, |window_id| {
                 let address = self.window_lookup.get(window_id)?;
@@ -274,10 +280,15 @@ impl AppRuntime {
                     .workspace
                     .window(&address.raw_id)
                     .filter(|window| window.preset.is_agent_terminal())?;
+                let is_pm = self.window_is_pm(&tab.project_root, window_id, window);
+                let pm = is_pm.then(|| pms.get(tab.id.as_str())).flatten();
                 Some(NoticeAgent {
-                    name: window.purpose_title.as_deref().unwrap_or(&window.title),
+                    name: match pm {
+                        Some(name) => name,
+                        None => window.purpose_title.as_deref().unwrap_or(&window.title),
+                    },
                     issue_number: window.linked_issue_number,
-                    is_pm: self.window_is_pm(&tab.project_root, window_id, window),
+                    is_pm,
                     session_id: window.session_id.as_deref(),
                 })
             });

@@ -14,6 +14,9 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 //   screen says why.
 // - Project Manager: a dedicated member is created before the first project.
 
+// The ledger keeps a name for everyone. The role is not a name a person gave.
+const PM_ROLE = "Project Manager";
+
 const SETUP_STEPS = Object.freeze(["welcome", "tools", "pm", "project", "done"]);
 export const firstRunSetupUrlPath = step => `/?view=setup&step=${step}`;
 
@@ -29,7 +32,7 @@ const COPY = {
     group: "What you will set up",
     rows: [
       { title: "A tool (required)", detail: "At least one agent tool is registered, so agents can run on this computer." },
-      { title: "The Project Manager (required)", detail: "Name the dedicated Project Manager for this computer." },
+      { title: "The Project Manager (required)", detail: "It takes what you ask for and gives it to the agents. You can name it later in Settings." },
       { title: "A project (optional)", detail: "Open your first project now, or any time later." },
     ],
     next: "Start — Tools",
@@ -49,12 +52,9 @@ const COPY = {
     title: "Project Manager",
     lead: "One dedicated Project Manager serves every project on this computer.",
     row: "Project Manager",
-    rowDetail: "Enter a name for the Project Manager.",
-    name: "Name of the new agent",
-    namePlaceholder: "Name",
+    rowDetail: "It takes what you ask for and gives it to the agents. You can give it a name and an icon later in Settings.",
     next: "Next — Project",
     saving: "Saving…",
-    needName: "Next becomes available once the new agent has a name.",
   },
   project: {
     title: "Open a project",
@@ -68,7 +68,7 @@ const COPY = {
     title: "You are ready",
     lead: "Setup is complete. The Project Manager starts when a project opens, and you talk to it on Home.",
     tools: count => `${count} tool${count === 1 ? "" : "s"} registered.`,
-    pm: name => `${name} serves as Project Manager.`,
+    pm: "It is ready for your first request.",
     project: "Open one any time with Open a project, under Projects at the left.",
     doneBadge: "Done",
     laterBadge: "Any time",
@@ -78,7 +78,7 @@ const COPY = {
 
 const EMPTY_STATE = Object.freeze({
   step: "welcome", loaded: false, connected: false, view: null, error: "",
-  name: "", pending: null,
+  pending: null,
 });
 
 function installedTools(state) {
@@ -96,10 +96,9 @@ function reachable(state, step) {
   return step;
 }
 
-// Retain the draft name until a save succeeds.
 function withSnapshot(state, view) {
   const saved = state.pending === "save" && Boolean(view.pm);
-  const next = { ...state, loaded: true, view, error: "", pending: null, name: saved ? "" : state.name };
+  const next = { ...state, loaded: true, view, error: "", pending: null };
   // A saved Project Manager opens the step after it.
   next.step = reachable(next, saved && state.step === "pm" ? "project" : state.step);
   return next;
@@ -111,9 +110,6 @@ function firstRunSetupView(state) {
   const toolRegistered = installedTools(state).length > 0;
   const reached = state.step;
   const index = SETUP_STEPS.indexOf(reached);
-  const name = state.name.trim();
-  const pm = state.view?.pm;
-  const chosen = Boolean(pm || name);
   return {
     heading: COPY.heading,
     lead: COPY.lead,
@@ -138,20 +134,15 @@ function firstRunSetupView(state) {
     },
     pm: {
       ...COPY.pm,
-      rowDetail: pm?.name || COPY.pm.rowDetail,
-      naming: !pm,
-      nameValue: state.name,
-      nameMax: state.view?.name_max_chars || 40,
-      canSave: chosen && !state.pending && state.connected,
+      canSave: !state.pending && state.connected,
       next: state.pending === "save" ? COPY.pm.saving : COPY.pm.next,
-      reason: chosen ? "" : COPY.pm.needName,
     },
     project: COPY.project,
     done: {
       title: COPY.done.title, lead: COPY.done.lead, home: COPY.done.home,
       rows: [
         { title: COPY.steps.tools, detail: COPY.done.tools(installedTools(state).length), badge: COPY.done.doneBadge, state: "done" },
-        { title: COPY.steps.pm, detail: COPY.done.pm(state.view?.pm?.name || ""), badge: COPY.done.doneBadge, state: "done" },
+        { title: COPY.steps.pm, detail: COPY.done.pm, badge: COPY.done.doneBadge, state: "done" },
         { title: COPY.steps.project, detail: COPY.done.project, badge: COPY.done.laterBadge, state: "later" },
       ],
     },
@@ -183,12 +174,11 @@ export function createFirstRunSetup({ document, send, onAddProject, onHome, onRe
     actions: {
       goTo,
       retry: () => request(true),
-      rename: name => set({ name, error: "" }),
       save: () => {
         const current = state.read();
         if (!model.read().pm.canSave) return;
         if (current.view.pm) return goTo("project");
-        const message = { kind: "save_first_run_setup", pm_name: current.name.trim() };
+        const message = { kind: "save_first_run_setup", pm_name: PM_ROLE };
         if (send(message) === "unavailable") return;
         set({ pending: "save", error: "" });
       },

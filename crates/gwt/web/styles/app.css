@@ -2951,6 +2951,108 @@ a.wizard-button:not([hidden]) {
   overflow-wrap: anywhere;
 }
 
+.pm-look__now {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pm-look__now small {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.pm-look__open {
+  margin: 0;
+  padding: 0 14px 14px;
+}
+
+.pm-look__choices {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+}
+
+.settings-row:has(+ .pm-look__open) {
+  box-shadow: none;
+}
+
+.pm-look__open:not(:has(+ .pm-look__problem:not(:empty))),
+.pm-look__problem {
+  box-shadow: 0 1px 0 var(--color-border);
+}
+
+/* The faces line up with the words above them, not their pressed ring. */
+.pm-look__open [role="group"]:has(> .pm-look__choice) {
+  margin-left: -6px;
+}
+
+.pm-look__choice {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px;
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  background: none;
+}
+
+.pm-look__choice[aria-pressed="true"] {
+  border-color: var(--color-text-strong);
+}
+
+.pm-look__problem {
+  margin: 0;
+  padding: 0 14px 11px;
+  color: var(--color-state-blocked);
+}
+
+.pm-look__problem:empty {
+  display: none;
+}
+
+.pm-crop {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  align-items: center;
+}
+
+.pm-crop__stage {
+  position: relative;
+  flex-shrink: 0;
+  width: 160px;
+  height: 160px;
+  overflow: hidden;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-elevated);
+  cursor: grab;
+  touch-action: none;
+}
+
+.pm-crop__stage:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.pm-crop__stage img {
+  position: absolute;
+  max-width: none;
+  user-select: none;
+}
+
+.pm-crop__side {
+  display: grid;
+  flex: 1 1 200px;
+  max-width: 320px;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .settings-mark-choice[aria-pressed="true"] {
   border-color: var(--color-text-strong);
   background: var(--color-surface-elevated);
@@ -7185,7 +7287,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 }
 
 .gwt-setup__title:focus-visible,
-.gwt-setup__name:focus-visible,
 .gwt-setup__entry:focus-visible,
 .gwt-setup__choice:focus-within {
   outline: 2px solid var(--color-focus-ring);
@@ -7335,16 +7436,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   accent-color: var(--color-accent);
 }
 
-.gwt-setup__name {
-  flex: 1 1 100%;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--color-field);
-  color: var(--color-text);
-  font: inherit;
-}
-
 .gwt-setup__entries {
   display: flex;
   flex-direction: column;
@@ -7412,8 +7503,9 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   justify-content: center;
   width: 2rem;
   height: 2rem;
+  overflow: hidden;
   border: 1.5px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--color-text-strong);
   font-family: var(--font-body);
@@ -7427,7 +7519,18 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   color: var(--color-canvas);
 }
 
-.gwt-home__face > .agent-avatar-image { border-radius: inherit; }
+.gwt-home__face > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+.home-screen .gwt-home__face[data-pm-drawing] { border-color: var(--color-border-strong); background: var(--color-surface); }
+:is(.gwt-home__face, .home-screen .gwt-home__face)[data-pm-picture] { border-color: transparent; background: none; }
+:is(.gwt-home__face, .home-screen .gwt-home__face)[data-pm-color] { border-color: transparent; background: var(--pm-color); color: var(--color-canvas); }
+
+[data-pm-color="1"] { --pm-color: var(--agent-claude); }
+[data-pm-color="2"] { --pm-color: var(--agent-codex); }
+[data-pm-color="3"] { --pm-color: var(--agent-hermes); }
+[data-pm-color="4"] { --pm-color: var(--agent-opencode); }
+[data-pm-color="5"] { --pm-color: var(--agent-copilot); }
+[data-pm-color="6"] { --pm-color: var(--agent-custom); }
 
 .gwt-home__msg > .gwt-home__face {
   width: 22px;
@@ -9182,5 +9285,7 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
   :root[data-theme] .app-foot { border-top: 2px solid CanvasText; }
 }
 
-/* The face of the PM is a window on the building site (site.css). */
-.gwt-home__msg > .gwt-home__face, .gwt-home__head > .gwt-home__face, .home-screen .gwt-home__face { width: 40px; height: 40px; border: 0; border-radius: 0; background: none; overflow: hidden; }
+/* The face of the PM is a window on the building site (site.css), until a
+   person chooses one (work-slots FR-002). Both are as large. */
+.gwt-home__msg > .gwt-home__face, .gwt-home__head > .gwt-home__face { width: 40px; height: 40px; font-size: var(--type-md); }
+.gwt-home__face.gwt-home__face[data-pm-foreman] { width: 40px; height: 40px; border: 0; border-radius: 0; background: none; }

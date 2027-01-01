@@ -27,6 +27,7 @@ use crate::{
     mobile_sure::{before_the_yes, option_of},
     pm_conversation::{PmConversationAvailability, PmConversationMessage, PmConversationRole},
     pm_hold::PmHold,
+    pm_look::PmLookView,
     pm_words::{PmWords, SentState},
     HomeProjectConversationView, SideTaskState, SideTaskView,
 };
@@ -41,6 +42,8 @@ const SENT_CHARS: usize = 8_000;
 #[serde(tag = "kind", rename = "mobile_project")]
 pub struct MobileProjectView {
     pub pm: MobilePm,
+    /// What the PM is called and drawn as; its picture is in it.
+    pub pm_look: PmLookView,
     pub messages: Vec<MobileMessage>,
     pub questions: Vec<MobileQuestion>,
     /// Why the questions could not be read; then the list may be incomplete.
@@ -611,12 +614,14 @@ impl MobileProjectView {
         project: &ProjectKey,
         view: &HomeProjectConversationView,
         tasks: &[SideTaskView],
+        pm_look: PmLookView,
     ) -> Option<Self> {
         if view.project_key != project.as_str() {
             return None;
         }
         Some(Self {
             pm: pm_state(view),
+            pm_look,
             messages: talk(view).into_iter().chain(unread(view)).collect(),
             working: view.pm_working,
             run: view.run.clone(),
@@ -820,7 +825,7 @@ mod tests {
                 access_ended,
             })
             .into();
-        let seen = MobileProjectView::new(&project, &view, &[]).unwrap();
+        let seen = MobileProjectView::new(&project, &view, &[], Default::default()).unwrap();
         let ids: Vec<_> = seen.messages.iter().map(|said| said.id.as_str()).collect();
         assert_eq!(ids, ["h1"], "what is not sent waits for nobody");
         assert!(seen.messages[0].waits && !seen.messages[0].pm);
@@ -831,7 +836,7 @@ mod tests {
         let project = ProjectKey::parse(PROJECT).unwrap();
         let mut view = view(Vec::new());
         assert_eq!(
-            MobileProjectView::new(&project, &view, &[])
+            MobileProjectView::new(&project, &view, &[], Default::default())
                 .unwrap()
                 .pm_asks,
             None
@@ -850,8 +855,10 @@ mod tests {
             given("early", "user", "2026-12-26T08:00:00Z"),
         ]))
         .unwrap();
-        let seen =
-            serde_json::to_value(MobileProjectView::new(&project, &view, &[]).unwrap()).unwrap();
+        let seen = serde_json::to_value(
+            MobileProjectView::new(&project, &view, &[], Default::default()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             seen["pm_asks"],
             json!({"window": "a::pm", "detail": "Approval needed"})
@@ -870,8 +877,11 @@ mod tests {
         let project = ProjectKey::parse(PROJECT).unwrap();
         let other = ProjectKey::parse("fedcba9876543210").unwrap();
         let tasks = [task(PROJECT, 1), task(other.as_str(), 2)];
-        assert!(MobileProjectView::new(&other, &view(Vec::new()), &tasks).is_none());
-        let seen = MobileProjectView::new(&project, &view(Vec::new()), &tasks).unwrap();
+        assert!(
+            MobileProjectView::new(&other, &view(Vec::new()), &tasks, Default::default()).is_none()
+        );
+        let seen = MobileProjectView::new(&project, &view(Vec::new()), &tasks, Default::default())
+            .unwrap();
         assert_eq!(seen.pm, MobilePm::Stopped { reason: None });
         assert_eq!(seen.tasks.len(), 1);
         assert_eq!(seen.tasks[0].issue, Some(1));
@@ -894,7 +904,7 @@ mod tests {
                         "rows": [{"label": "Update gwt by itself", "before": "Off", "after": "On"}]}]}}),
             ),
         ];
-        let seen = MobileProjectView::new(&project, &view(items), &[]).unwrap();
+        let seen = MobileProjectView::new(&project, &view(items), &[], Default::default()).unwrap();
         let sent = serde_json::to_value(&seen).unwrap();
         assert_eq!(sent["kind"], "mobile_project");
         assert_eq!(
@@ -957,7 +967,9 @@ mod tests {
     fn a_question_that_lets_gwt_act_is_answered_on_a_phone() {
         let project = ProjectKey::parse(PROJECT).unwrap();
         let waiting = [approval("update.download", json!({"version": "9.188.0"}))];
-        let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();
+        let seen =
+            MobileProjectView::new(&project, &view(waiting.to_vec()), &[], Default::default())
+                .unwrap();
         let shown = &seen.questions[0];
         assert!(shown.exact && !shown.on_computer && shown.sure.is_none());
         assert_eq!(
@@ -1016,7 +1028,9 @@ mod tests {
             ),
         ] {
             let waiting = [card];
-            let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();
+            let seen =
+                MobileProjectView::new(&project, &view(waiting.to_vec()), &[], Default::default())
+                    .unwrap();
             let why = seen.questions[0].sure.expect("it is asked once more");
             assert!(seen.questions[0].on_computer, "for an earlier page");
             let refused = Err(MobileRefusal::NotSure(why));
@@ -1078,7 +1092,8 @@ mod tests {
             json!({"kind": "pm_decision", "materials": text, "recommendation": null,
                 "confirms": {"operation": "issue.monitor.outside_issue", "params_sha256": "0"}}),
         )];
-        let seen = MobileProjectView::new(&project, &view(waiting), &[]).unwrap();
+        let seen =
+            MobileProjectView::new(&project, &view(waiting), &[], Default::default()).unwrap();
         let shown = &seen.questions[0];
         assert!(shown.why.contains(text), "{}", shown.why);
         assert!(shown.exact && shown.on_computer && shown.sure.is_none());
@@ -1097,10 +1112,14 @@ mod tests {
             )]
         };
         let project = ProjectKey::parse(PROJECT).unwrap();
-        let shown = MobileProjectView::new(&project, &view(card(1).to_vec()), &[]).unwrap();
+        let shown =
+            MobileProjectView::new(&project, &view(card(1).to_vec()), &[], Default::default())
+                .unwrap();
         let keep = json!({"ask": "choose", "question": shown.questions[0].id, "option": 0});
         assert!(ask(keep.clone()).admit(&card(1)).is_ok());
-        let two = MobileProjectView::new(&project, &view(card(2).to_vec()), &[]).unwrap();
+        let two =
+            MobileProjectView::new(&project, &view(card(2).to_vec()), &[], Default::default())
+                .unwrap();
         assert!(two.questions[0].on_computer, "an earlier page shows one");
         assert_eq!(ask(keep).admit(&card(2)), Err(MobileRefusal::Gone));
     }
@@ -1114,7 +1133,9 @@ mod tests {
         let again = [item("name", json!({"earlier": [end]}))];
         let project = ProjectKey::parse(PROJECT).unwrap();
         let shown = |waiting: &[DecisionItem]| {
-            let seen = MobileProjectView::new(&project, &view(waiting.to_vec()), &[]).unwrap();
+            let seen =
+                MobileProjectView::new(&project, &view(waiting.to_vec()), &[], Default::default())
+                    .unwrap();
             seen.questions[0].id.clone()
         };
         let (old, new) = (shown(&before), shown(&again));

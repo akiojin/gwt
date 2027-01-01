@@ -15,7 +15,6 @@ use gwt::{
     pm_current::WaitingQueue,
     pm_registry,
     pm_words::{Begun, PmWords},
-    protocol::HomePmView,
 };
 use gwt_core::repo_hash::ProjectKey;
 
@@ -25,16 +24,6 @@ const NOT_OPEN: &str = "This project is not open. Open it from Projects, then tr
 const UNSURE: &str = "gwt could not tell whether the PM got this. Look in the PM's terminal before you send it again.";
 const PM_CHANGED: &str = "Project Manager changed while preparing attachments.";
 const QUEUE_UNREADABLE: &str = "The decision queue could not be read.";
-
-fn home_pm(
-    open_projects: &[gwt_core::repo_hash::ProjectKey],
-) -> std::io::Result<Option<HomePmView>> {
-    let designation = gwt::first_run_setup::load_designation()?;
-    let roster = gwt::agent_registry::SessionMemberSnapshot::load()?;
-    Ok(roster
-        .home_pm(designation, open_projects)
-        .map(|(name, avatar)| HomePmView { name, avatar }))
-}
 
 impl AppRuntime {
     /// Read the decisions every open project's PM is waiting on. A project's
@@ -92,9 +81,7 @@ impl AppRuntime {
             None => self.overall_home_request(all_before),
         };
         let in_project = only.is_some();
-        let open_projects: Vec<_> = tabs()
-            .filter_map(|tab| self.project_key_for_tab(&tab.id).cloned())
-            .collect();
+        let look = gwt::pm_look::view(self.pm_look());
         let projects: Vec<_> = tabs()
             .filter_map(|tab| {
                 let pm_session = self.pm_session_for_root(&tab.project_root);
@@ -266,7 +253,7 @@ impl AppRuntime {
             let all = overall.map(|request| Box::new(request.read(&mut projects)));
             reply(BackendEvent::HomeConversation {
                 request_id,
-                pm: home_pm(&open_projects).ok(),
+                pm: Some(look),
                 projects,
                 all,
             });

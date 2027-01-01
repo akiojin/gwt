@@ -222,7 +222,7 @@ export function createAgentKanbanSurface({
     const collapsed = Boolean(windowData.placement?.collapsed);
     const title = windowData.is_pm
       ? windowDisplayTitle?.(windowData) || "Project Manager"
-      : String(windowData.agent_name || "").trim() || windowDisplayTitle?.(windowData)
+      : windowDisplayTitle?.(windowData)
         || windowData.title || windowData.branch || windowData.agent_id || "Agent";
     const provider = windowRoleBadgeLabel?.(windowData) || windowData.agent_id || "Agent";
     const purpose = windowData.dynamic_title || windowData.purpose_title || windowData.title || "";

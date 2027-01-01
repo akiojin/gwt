@@ -2892,6 +2892,7 @@ pub struct AppRuntime {
     pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
     pub(crate) automatic_update_watch: gwt::update_settings::AutomaticUpdateWatch,
     pub(crate) project_marks: std::cell::OnceCell<side_list::ProjectMarks>,
+    pub(crate) pm_look: std::cell::OnceCell<gwt_config::pm_look::PmLook>,
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
     /// The GitHub limit the pages were last told about.
     pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
@@ -6084,6 +6085,7 @@ impl AppRuntime {
             update_hours: Default::default(),
             automatic_update_watch: Default::default(),
             project_marks: Default::default(),
+            pm_look: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             github_sign_in: Default::default(),
@@ -13377,6 +13379,9 @@ impl AppRuntime {
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))
             }
+            FrontendEvent::SetPmLook { name, icon } => {
+                self.set_pm_look_events(&client_id, name.as_deref(), icon)
+            }
             FrontendEvent::GetAutostartStatus => self.autostart_status_events(client_id),
             FrontendEvent::UpdateAutostart { enabled } => {
                 self.autostart_update_events(client_id, enabled)
@@ -15218,6 +15223,9 @@ impl AppRuntime {
             }
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))
+            }
+            FrontendEvent::SetPmLook { name, icon } => {
+                self.set_pm_look_events(&client_id, name.as_deref(), icon)
             }
             FrontendEvent::GetAutostartStatus => self.autostart_status_events(client_id),
             FrontendEvent::UpdateAutostart { enabled } => {

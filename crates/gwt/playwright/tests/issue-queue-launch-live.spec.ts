@@ -7,6 +7,7 @@ import { printFixtureState, startIssueQueueLaunchFixture } from "./_helpers/issu
 import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/live-gwt";
 import { operationOutput, readOperationOutput } from "./_helpers/operation-envelope.mjs";
 import { openAgent } from "./_helpers/agent-entry";
+import { historyRow, openHistory } from "./_helpers/agent-history";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { openTaskIssue, setRunAutomatically, showTasks } from "./_helpers/tasks-screen";
 
@@ -331,13 +332,6 @@ test.describe("Issue queue real backend launch", () => {
     };
     const preferences = async () => JSON.parse((await fixture.monitorPreferencesBytes()).toString());
     const intent = async (operation: string) => (await preferences()).agent_switch_intents?.[operation];
-    const openPlans = async (memberId: string) => {
-      await chooseInNavigation(current, '.project-screens [data-surface="agents"]');
-      const agents = current.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface");
-      await agents.locator(`.roster-row[data-member-id="${memberId}"]`).click();
-      return agents.locator(".roster-plans");
-    };
     capture(current);
     try {
       expect(fixture.targetIssueNumber).toBe(44);
@@ -375,8 +369,7 @@ test.describe("Issue queue real backend launch", () => {
       const member = roster.members.find((member: any) => member.assignment?.session_id === source.gwt_session_id);
       expect(member).toBeTruthy();
       const sourceAssignment = member.assignment;
-      let plans = await openPlans(member.agent_member_id);
-      await plans.getByRole("button", { name: "Refresh plans", exact: true }).click();
+      let plans = await openHistory(current, source.gwt_session_id!);
       const change = plans.locator('[data-action="switch-next"]');
       await expect(change).toBeEnabled();
       await change.click();
@@ -389,7 +382,7 @@ test.describe("Issue queue real backend launch", () => {
       const observedPids = /Observed worktree PIDs: \[([\d, ]*)\]/.exec(saved.reason)![1]
         .split(",").map((value: string) => Number(value.trim()));
       expect(observedPids).toContain(ready.pid);
-      await expect(plans.locator(".roster-switch-status")).toContainText("Observed worktree PIDs:");
+      await expect(plans.locator(".agent-history__switches")).toContainText("Observed worktree PIDs:");
       const duplicate = await request({ kind: "agent_switch", action: { kind: "request", ...saved.request } }, "agent_switch");
       expect(duplicate.snapshot.intents.filter((value: any) => value.operation_id === operation)).toHaveLength(1);
       expect((await readCanonicalRoster(current)).members.find((value: any) => value.agent_member_id === member.agent_member_id).assignment).toEqual(sourceAssignment);
@@ -419,8 +412,7 @@ test.describe("Issue queue real backend launch", () => {
       capture(current);
       await current.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
       await gotoLiveGwt(current, fixture.url, { enableTestBridge: true });
-      plans = await openPlans(member.agent_member_id);
-      await plans.getByRole("button", { name: "Refresh plans", exact: true }).click();
+      plans = await openHistory(current);
       await expect.poll(async () => (await intent(pending))?.stage, { timeout: 45_000 }).toBe("cancelled");
       expect((await preferences()).monitor_runtime_stop_requests || []).toEqual([]);
       await expect.poll(async () => (await fixture.launches()).length, { timeout: 45_000 }).toBe(2);
@@ -439,7 +431,7 @@ test.describe("Issue queue real backend launch", () => {
       const retainedWork = (await fixture.workItems()).work_items.find((work: any) => work.id === unfinishedWork.id);
       expect(retainedWork).toBeTruthy();
       expect(retainedWork.status_category).not.toMatch(/done|blocked/);
-      await expect(plans.locator(".roster-switch-status")).toContainText(/cancelled|Cancelled/);
+      await expect(plans.locator('[data-action="cancel-switch"]')).toHaveCount(0);
       await info.attach(`agent-switch-restarted-${theme}`, { body: await current.screenshot(), contentType: "image/png" });
       expect(errors).toEqual([]);
     } finally {
@@ -742,12 +734,7 @@ test.describe("Issue queue real backend launch", () => {
         expect(observation.inbox.find((row: any) => row.issue_number === 43)).toMatchObject({
           claim_id: replacement.claim, launched_window_id: replacement.confirmation.window_id });
       };
-      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-      const agents = page.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface");
-      await agents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
-      const plans = agents.locator(".roster-plans");
-      await plans.getByRole("button", { name: "Refresh plans", exact: true }).click();
+      const plans = await openHistory(page, source.gwt_session_id!);
       await expect(plans.locator('[data-action="switch-next"]')).toBeEnabled();
       const refreshDraft = afterAck === "refresh draft";
       const refreshSubmit = afterAck === "refresh submit" || afterAck === "reserved submit";
@@ -886,7 +873,7 @@ with lock_path.open('r+') as lock:
         await expect.poll(async () => (await fixture.actorEvents()).filter((entry: any) => entry.stage === "raw_successor").length,
           { timeout: 30_000 }).toBe(2);
         await assertRetained();
-        await expect(plans.locator(".roster-switch-status")).toContainText(reason);
+        await expect(plans.locator(".agent-history__switches")).toContainText(reason);
         await info.attach("reserved-body-input-proof", { body: JSON.stringify({ held, pending, proof, saved,
           failed: (await preferences()).agent_switch_intents[pending.request.operation_id] }), contentType: "application/json" });
         await info.attach(`reserved-body-input-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
@@ -1375,7 +1362,7 @@ request.catch(() => {});
         expect(work.status_category).not.toMatch(/done|blocked/);
         const unsaved = fixture.savedSource(source.cwd);
         expect(unsaved.porcelain).not.toContain("checkpoint-source.txt");
-        await expect(plans.locator(".roster-switch-status")).toContainText(refreshDraft
+        await expect(plans.locator(".agent-history__switches")).toContainText(refreshDraft
           ? /Waiting for the current turn (?:and input to settle|to finish)/ : "Waiting for the current turn to finish");
         await info.attach("pre-request-draft-held", { body: JSON.stringify({ pending, work, unsaved }), contentType: "application/json" });
         await info.attach(`pre-request-draft-held-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
@@ -1523,11 +1510,9 @@ request.catch(() => {});
         expect(resumedNormal.current_hook_event).toMatchObject({ event: "Stop", outcome: "normal" });
         expect((await fixture.actorEvents()).some((entry: any) => entry.stage === "normal_n2_started"
           && entry.operation === waiting.operation)).toBe(false);
-        await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-        const resumedAgents = page.getByRole("region", { name: "Main pane", exact: true })
-          .locator(".agents-surface");
-        await resumedAgents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
-        await expect(resumedAgents.locator(".roster-switch-status")).toContainText(/cancelled|Cancelled/);
+        const resumedAgents = await openHistory(page);
+        await expect(historyRow(resumedAgents, restored.gwt_session_id!)).toHaveCount(1);
+        await expect(resumedAgents.locator('[data-action="cancel-switch"]')).toHaveCount(0);
         expect((await fixture.actorEvents()).filter((entry: any) => entry.stage === "actor_failed")).toEqual([]);
         await info.attach("post-ack-restart-preserved", { body: JSON.stringify({ acknowledged, cancelled, restored,
           assignment, checkpoint, saved, resumedNormal }), contentType: "application/json" });
@@ -1636,7 +1621,7 @@ request.catch(() => {});
           await observeSubmittedProbe();
           await assertSourceKept();
         }
-        await expect(plans.locator(".roster-switch-status")).toContainText(reason);
+        await expect(plans.locator(".agent-history__switches")).toContainText(reason);
         expect((await fixture.actorEvents()).filter((entry: any) => entry.stage === "actor_failed")).toEqual([]);
         await info.attach(`post-ack-${lateDraft ? "stop-refresh-draft" : draft ? "draft" : "input"}-preserved-source`, { body: JSON.stringify({ acknowledged,
           accepted, subsequentStop, failed: (await preferences()).agent_switch_intents[waiting.operation], checkpoint }),
@@ -1683,7 +1668,7 @@ request.catch(() => {});
           summary: `Saved source checkpoint ${waiting.operation}`, status_category: "idle",
         })]));
         expect(work.board_refs).toContain(acknowledged.checkpoint.board_entry_id);
-        await expect(plans.locator(".roster-switch-status")).toContainText(reason);
+        await expect(plans.locator(".agent-history__switches")).toContainText(reason);
         expect((await fixture.actorEvents()).filter((entry: any) => entry.stage === "actor_failed")).toEqual([]);
         await info.attach("post-ack-source-edit-preserved", { body: JSON.stringify({ acknowledged, failed, saved }),
           contentType: "application/json" });
@@ -1699,7 +1684,10 @@ request.catch(() => {});
         const reason = targetRemoved
           ? "The current assignment or next plan changed. Current work is kept; refresh plans."
           : "Cancelled before stopping the current Session";
-        const visibleReason = targetRemoved ? reason : "Switch cancelled";
+        // A switch that failed says why; one that was cancelled leaves the list.
+        const settledOnScreen = () => targetRemoved
+          ? expect(plans.locator(".agent-history__switches")).toContainText(reason)
+          : expect(plans.locator('[data-action="cancel-switch"]')).toHaveCount(0);
         if (lateCancel) {
           await fixture.targetRefreshGate.arm();
           await releaseNormalStop(waiting.operation);
@@ -1732,7 +1720,7 @@ request.catch(() => {});
         }
         await expect.poll(async () => (await preferences()).agent_switch_intents[waiting.operation])
           .toMatchObject({ stage, reason });
-        await expect(plans.locator(".roster-switch-status")).toContainText(visibleReason);
+        await settledOnScreen();
         const cancelledBeforeRelease = (await preferences()).agent_switch_intents[waiting.operation];
         if (lateCancel) {
           await fixture.targetRefreshGate.release();
@@ -1775,7 +1763,7 @@ request.catch(() => {});
           summary: `Saved source checkpoint ${waiting.operation}`, status_category: "idle",
         })]));
         expect(work.board_refs).toContain(acknowledged.checkpoint.board_entry_id);
-        await expect(plans.locator(".roster-switch-status")).toContainText(visibleReason);
+        await settledOnScreen();
         if (lateCancel) expect((await preferences()).agent_switch_intents[waiting.operation]).toEqual(cancelledBeforeRelease);
         expect((await fixture.actorEvents()).filter((entry: any) => entry.stage === "actor_failed")).toEqual([]);
         await info.attach(targetRemoved ? "post-ack-target-removal-preserved-source" : lateCancel ? "stop-refresh-cancellation-preserved-source" : "post-ack-cancellation-preserved-source", { body: JSON.stringify({ acknowledged, cancelled, saved }),
@@ -1842,14 +1830,14 @@ request.catch(() => {});
           const work = (await fixture.workItems()).work_items.find((value: any) => value.id === acknowledged.checkpoint.work_id);
           expect(work).toMatchObject({ owner: "Issue #43", status_category: "idle" });
           expect(work.board_refs).toContain(acknowledged.checkpoint.board_entry_id);
-          await expect(plans.locator(".roster-switch-status")).toContainText("Waiting for background work");
+          await expect(plans.locator(".agent-history__switches")).toContainText("Waiting for background work");
           await info.attach("post-ack-worktree-job-held", { body: JSON.stringify({ ready, held, checkpoint }), contentType: "application/json" });
           await info.attach(`post-ack-worktree-job-held-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
           if (afterAck === "cancel pending job") {
             await plans.getByRole("button", { name: "Cancel switch", exact: true }).click();
             await expect.poll(async () => (await preferences()).agent_switch_intents[waiting.operation])
               .toMatchObject({ stage: "cancelled", reason: "Cancelled before stopping the current Session" });
-            await expect(plans.locator(".roster-switch-status")).toContainText("Switch cancelled");
+            await expect(plans.locator('[data-action="cancel-switch"]')).toHaveCount(0);
           }
           job.stdin!.end();
           await expect.poll(() => job!.exitCode, { timeout: 5_000 }).toBe(0);
@@ -1884,7 +1872,7 @@ request.catch(() => {});
             const work = (await fixture.workItems()).work_items.find((value: any) => value.id === acknowledged.checkpoint.work_id);
             expect(work).toMatchObject({ owner: "Issue #43", status_category: "idle" });
             expect(work.board_refs).toContain(acknowledged.checkpoint.board_entry_id);
-            await expect(plans.locator(".roster-switch-status")).toContainText("Switch cancelled");
+            await expect(plans.locator('[data-action="cancel-switch"]')).toHaveCount(0);
             expect((await fixture.actorEvents()).filter((entry: any) => entry.stage === "actor_failed")).toEqual([]);
             await info.attach("post-ack-job-cancellation-preserved", { body: JSON.stringify({ ready, cancelled, checkpoint,
               previousScan, lastScan: prefs.last_scan_at }), contentType: "application/json" });
@@ -1974,7 +1962,9 @@ request.catch(() => {});
           expect(checkpoint.head).toBe(ack.head);
           expect(checkpoint.remoteHead).toBe(ack.head);
           expect(checkpoint.porcelain).toBe("");
-          await expect(plans.locator(".roster-switch-status")).toContainText("Switch completed");
+          // A finished switch leaves the list; the next task's session is a row.
+          await expect(plans.locator(".agent-history__switches")).toHaveCount(0);
+          await expect(historyRow(plans, target.gwt_session_id!)).toHaveCount(1);
           const targetClaimId = finalPreferences.launch_confirmations?.[44]?.claim_id;
           if (macOsSwitch) {
             expect(targetClaimId).toEqual(expect.any(String));
@@ -2047,7 +2037,7 @@ request.catch(() => {});
     expect(errors).toEqual([]);
   });
 
-  test("T20a UI reassigned schedule survives GUI restart and force requeue with live Busy and Works", async ({ page }, info) => {
+  test("T20a a reassigned schedule survives GUI restart and force requeue with live Busy and Works", async ({ page }, info) => {
     // Setup, GUI restart and two bounded launches reached proof collection at
     // 242s on Windows. Budget their aggregate plus cleanup; retain phase limits.
     test.setTimeout(420_000);
@@ -2080,14 +2070,6 @@ request.catch(() => {});
     };
     const owner = (snapshot: any) => snapshot.members.find((member: any) =>
       member.issues.some((issue: any) => issue.issue_number === fixture.issueNumber));
-    const openMemberPlans = async (memberId: string) => {
-      await chooseInNavigation(current, '.project-screens [data-surface="agents"]');
-      const main = current.getByRole("region", { name: "Main pane", exact: true });
-      await expect(main).toHaveAttribute("data-surface", "agents");
-      const agents = main.locator(".agents-surface");
-      await agents.locator(`.roster-row[data-member-id="${memberId}"]`).click();
-      return agents.locator(".roster-plans");
-    };
     capture(current);
     try {
       await current.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
@@ -2145,7 +2127,7 @@ request.catch(() => {});
       expect(sourceSave.project_store.hash).not.toBe(primaryScope.project_store.hash);
       expect(JSON.parse(sourceSave.output).launch_profiles).toContainEqual(expect.objectContaining(sourceProfile));
       // The core save advances the shared settings CAS, so obtain a fresh plan
-      // before exercising the existing UI reassignment transaction.
+      // before exercising the reassignment the page can ask for.
       observed = schedule();
       expect(owner(observed).agent_member_id).toBe(source.agent_member_id);
       const reassignment = {
@@ -2156,15 +2138,10 @@ request.catch(() => {});
         expected_queue_revision: observed.queue_revision,
         expected_schedule_revision: observed.schedule_revision,
       };
-      const sourcePlans = await openMemberPlans(source.agent_member_id);
-      const queuedPlan = sourcePlans.locator(`.roster-plan[data-issue-number="${fixture.issueNumber}"]`);
-      await expect(queuedPlan).toBeVisible();
-      await queuedPlan.getByRole("combobox", { name: `Assign issue #${fixture.issueNumber} to member`, exact: true })
-        .selectOption(target.agent_member_id);
-      await queuedPlan.getByRole("button", { name: `Reassign issue #${fixture.issueNumber}`, exact: true }).click();
-      const targetPlans = await openMemberPlans(target.agent_member_id);
-      await expect(targetPlans.locator(`.roster-plan[data-issue-number="${fixture.issueNumber}"] .roster-plan-reason`))
-        .toHaveText("Assigned by you");
+      const reassigned = await request({ kind: "agent_schedule", action: { kind: "reassign", ...reassignment } }, "agent_schedule");
+      expect(reassigned.kind, reassigned.message).toBe("agent_schedule");
+      // No screen lists the agents; the history still opens beside the change.
+      await openHistory(current);
       const saved = schedule();
       expect(owner(saved)).toMatchObject({ agent_member_id: target.agent_member_id,
         issues: [{ issue_number: fixture.issueNumber, reason: "assigned_by_you" }] });
@@ -2199,11 +2176,7 @@ request.catch(() => {});
       await gotoLiveGwt(current, fixture.url, { enableTestBridge: true });
       await expect(current.locator("html")).toHaveAttribute("data-theme", theme);
       expect(owner(schedule()), "fresh GUI retains the reassigned member").toEqual(owner(saved));
-      const restoredPlans = await openMemberPlans(target.agent_member_id);
-      await expect(restoredPlans.locator(`.roster-plan[data-issue-number="${fixture.issueNumber}"] .roster-plan-reason`))
-        .toHaveText("Assigned by you");
-      await expect(current.getByRole("region", { name: "Main pane", exact: true }).locator('.roster-row[aria-selected="true"] h3'))
-        .toHaveText(target.name);
+      await openHistory(current);
       expect(await fixture.launches(), "disabled Issues stays idle across restart").toEqual([]);
       await info.attach(`agent-schedule-ui-restored-${theme}`, { body: await current.screenshot(), contentType: "image/png" });
       await sendLiveGwtEvent(current, { kind: "set_issue_monitor_enabled", enabled: true });
@@ -2238,9 +2211,9 @@ request.catch(() => {});
         expect(actual.error).toBeFalsy();
         expect(actual.members.find((member: any) => member.agent_member_id === memberId)?.assignment)
           .toMatchObject({ session_id: sessionId, issue_number: fixture.issueNumber });
-        await openMemberPlans(memberId);
-        const main = current.getByRole("region", { name: "Main pane", exact: true });
-        await expect(main.locator(`.roster-row[data-member-id="${memberId}"] .roster-current`)).toContainText("Working");
+        const working = historyRow(await openHistory(current), sessionId);
+        await expect(working.locator(".agent-history__result")).toHaveText("Working");
+        await expect(working.locator(".agent-history__task")).toContainText(`#${fixture.issueNumber}`);
         await openAgent(current, agent.window_id);
         return { activity, agent, memberId };
       };
@@ -2336,7 +2309,7 @@ request.catch(() => {});
         shared_profile_source: { project_key: sourceSave.project_store.hash, profile: sourceProfile },
         primary_project_key: primaryScope.project_store.hash, primary_target: primaryTarget,
         requeued, immediate, successor, successorObservation }, null, 2), contentType: "application/json" });
-      expect(errors, "zero console/page errors across UI reassignment, GUI restart and real launch").toEqual([]);
+      expect(errors, "zero console/page errors across the reassignment, GUI restart and real launch").toEqual([]);
     } finally {
       try { await current.close(); } finally { await fixture.stop(); }
     }
@@ -2633,17 +2606,15 @@ request.catch(() => {});
       expect(selected).toBeTruthy();
       const selectedLaunch = launches.find(launch => launch.gwt_session_id === selected.assignment.session_id)!;
       const otherLaunch = launches.find(launch => launch.gwt_session_id !== selected.assignment.session_id)!;
-      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-      const agents = page.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface");
-      await agents.locator(`.roster-row[data-member-id="${automatic.agent_member_id}"]`).click();
-      const plan = agents.locator('.roster-plan[data-issue-number="45"]');
-      await plan.getByRole("combobox", { name: "Assign issue #45 to member", exact: true }).selectOption(selected.agent_member_id);
-      await plan.getByRole("button", { name: "Reassign issue #45", exact: true }).click();
+      const reassigned = await request({ kind: "agent_schedule", action: { kind: "reassign", issue_number: 45,
+        source_member_id: automatic.agent_member_id, target_member_id: selected.agent_member_id,
+        expected_roster_revision: schedule.roster_revision, expected_queue_revision: schedule.queue_revision,
+        expected_schedule_revision: schedule.schedule_revision } }, "agent_schedule");
+      expect(reassigned.kind, reassigned.message).toBe("agent_schedule");
       await expect.poll(reservation).toMatchObject({ agent_member_id: selected.agent_member_id, reason: "assigned_by_you" });
       const fixed = await reservation();
-      await agents.locator(`.roster-row[data-member-id="${selected.agent_member_id}"]`).click();
-      await expect(agents.locator('.roster-plan[data-issue-number="45"] .roster-plan-reason')).toHaveText("Assigned by you");
+      const history = await openHistory(page, selectedLaunch.gwt_session_id!);
+      await expect(historyRow(history, selectedLaunch.gwt_session_id!).locator('.agent-history__next li[data-issue-number="45"]')).toContainText("Assigned by you");
       await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
 
       const otherWindow = (await activity()).agents.find((agent: any) => agent.session_id === otherLaunch.gwt_session_id).window_id;
@@ -3189,13 +3160,8 @@ request.catch(() => {});
       expect(await workerIssues()).toEqual([sourceIssue, otherIssue]);
       expect(await assignments(projectKey)).toEqual([]);
       expect(fixture.processAlive(other.pid)).toBe(true);
-      await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
-      const agents = page.getByRole("region", { name: "Main pane", exact: true })
-        .locator(".agents-surface");
-      await agents.locator(`.roster-row[data-member-id="${member.agent_member_id}"]`).click();
-      const progress = agents.locator(".roster-switch-status");
-      const refresh = agents.getByRole("button", { name: "Refresh plans", exact: true });
-      await refresh.click();
+      const agents = await openHistory(page);
+      const progress = agents.locator(".agent-history__switches [role=status]");
       await expect(progress).toHaveText("#43 · Slot returned. Waiting to resume…", { timeout: 30_000 });
       await expect(progress).not.toContainText("Next issue");
       await expect(agents.getByRole("button", { name: "Continue saved work", exact: true })).toHaveCount(0);
@@ -3229,8 +3195,9 @@ request.catch(() => {});
       expect(await resumeEvents()).toHaveLength(1);
       expect((await fixture.actorEvents()).filter((event: any) => event.stage === "checkpoint_acked")).toHaveLength(1);
       expect((await fixture.actorEvents()).filter((event: any) => event.stage === "actor_failed")).toEqual([]);
-      await refresh.click();
-      await expect(progress).toContainText("#43 · Saved work resumed", { timeout: 30_000 });
+      await openHistory(page);
+      await expect(progress).toHaveCount(0, { timeout: 30_000 });
+      await expect(historyRow(agents, resumed.gwt_session_id!)).toHaveCount(1);
       await info.attach(`shared-save-return-completed-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
       await info.attach("shared-save-return-evidence", { body: JSON.stringify({ source, other, resumed, ack, checkpoint,
         intent: await savedIntent(), launches: await workerIssues() }, null, 2), contentType: "application/json" });

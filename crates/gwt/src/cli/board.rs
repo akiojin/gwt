@@ -1280,7 +1280,7 @@ fn format_author(entry: &BoardEntry) -> String {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let author = entry.author_display_name();
+    let author = entry.author.clone();
     match (branch, session) {
         (Some(branch), Some(session)) => {
             format!("{} @ {} / {}", author, branch, session)
@@ -3698,7 +3698,7 @@ mod tests {
     }
 
     #[test]
-    fn board_author_format_prefers_the_captured_agent_name() {
+    fn board_author_format_says_the_tool_and_no_recorded_name() {
         let entry = BoardEntry::new(
             AuthorKind::Agent,
             "Codex",
@@ -3710,7 +3710,7 @@ mod tests {
             vec![],
         )
         .with_origin_agent_name("ミオ");
-        assert_eq!(format_author(&entry), "ミオ (Codex)");
+        assert_eq!(format_author(&entry), "Codex");
     }
 
     #[test]

@@ -4472,6 +4472,8 @@ mod tests {
                         capacity: 0,
                         total_enabled: 0,
                         recommended_capacity: None,
+                        earlier_history: Vec::new(),
+                        earlier_unlisted: 0,
                         past_contributors: vec![crate::AgentPastContributorView {
                             session_id: "test-session".into(),
                             name: "日本語🫧".repeat(64),
@@ -4481,6 +4483,7 @@ mod tests {
                             first_posted_at: None,
                             last_posted_at: None,
                             post_count: Some(0),
+                            recorded: false,
                         }],
                         past_complete: true,
                         by_session: Default::default(),

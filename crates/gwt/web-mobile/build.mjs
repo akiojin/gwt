@@ -20,6 +20,7 @@ const SHARED = {
   "outbox.js": path.join(here, "../web/outbox.js"),
   "composer-files.js": path.join(here, "../web/composer-files.js"),
   "markdown-tree.js": path.join(here, "../web-react/src/hosts/markdown-tree.js"),
+  "pm-look.js": path.join(here, "../web/pm-look.js"),
   "terminal-output-buffer.js": path.join(here, "../web/terminal-output-buffer.js"),
   "terminal-copy-shortcut.js": path.join(here, "../web/terminal-copy-shortcut.js"),
   "terminal-input-commit.js": path.join(here, "../web/terminal-input-commit.js"),

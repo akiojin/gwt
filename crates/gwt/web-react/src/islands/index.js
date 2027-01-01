@@ -2,6 +2,7 @@ import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { AgentKanban } from "../surfaces/AgentKanban.jsx";
 import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
+import { PmLook } from "../surfaces/PmLook.jsx";
 import { PmOverview } from "../surfaces/PmOverview.jsx";
 import { PmReview } from "../surfaces/PmReview.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
@@ -156,6 +157,7 @@ const islands = Object.freeze({
   "developer-mode": DeveloperMode,
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
+  "pm-look": PmLook,
   "pm-overview": PmOverview,
   "pm-review": PmReview,
   "project-cleanup": ProjectCleanup,

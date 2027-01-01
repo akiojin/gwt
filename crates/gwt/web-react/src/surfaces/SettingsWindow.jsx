@@ -17,6 +17,7 @@ const GROUPS = [
   { scope: "machine", screen: "machine", sections: [
     ["general", "General", SettingsGeneral],
     ["pm", "PM", ({ active, mounts }) => <>
+      <MountPoint mount={mounts.pmLook} active={active} />
       <MountPoint mount={mounts.pmOverview} active={active} />
       <MountPoint mount={mounts.pmReview} active={active} />
       <MountPoint mount={mounts.projectManager} />

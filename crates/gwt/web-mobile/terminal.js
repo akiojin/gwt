@@ -55,7 +55,7 @@ const same = (a, b) => Boolean(a && b) && a.cols === b.cols && a.rows === b.rows
 /// a program that never wrote anything.
 const isBlank = bytes =>
   bytes.length < 256 && !new TextDecoder().decode(bytes).replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|[ -/]*[0-~])/g, "").trim();
-const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.agent_name || pane.title;
+const titleOf = pane => pane.purpose_title || pane.dynamic_title || pane.title;
 /// What an earlier gwt calls the window of a PM.
 const PM_BRANCH = "pm/resident";
 /// A list on a phone breaks a long name over many lines, so it is cut to one.

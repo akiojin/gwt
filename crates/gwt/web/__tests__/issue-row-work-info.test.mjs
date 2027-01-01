@@ -298,7 +298,7 @@ test("app.js feeds the Issue surface from the shared Work projection and helpers
 });
 
 
-test("Issue detail keeps the recorded agent name with provider context", async (t) => {
+test("Issue detail says the tool and never a name from an old record", async (t) => {
   const fixture = await makeFixture();
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671)]);
@@ -309,5 +309,5 @@ test("Issue detail keeps the recorded agent name with provider context", async (
     detail: { number: 3671, title: "Issue #3671", state: "open", sections: [],
       related_works: [{ title: "Implementation", agents: [{ session_id: "session-1",
         agent_name: "ミオ", display_name: "Codex", agent_id: "codex", sessions: [] }] }] } });
-  assert.equal(fixture.body.querySelector(".knowledge-related-agent-name").textContent, "ミオ (Codex)");
+  assert.equal(fixture.body.querySelector(".knowledge-related-agent-name").textContent, "Codex");
 });

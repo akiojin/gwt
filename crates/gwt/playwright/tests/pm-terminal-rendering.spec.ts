@@ -1099,7 +1099,7 @@ exit 67
     expect(ownedGuiPid).toBeGreaterThan(0);
     await page.setViewportSize({ width: 400, height: 1000 });
     await gotoLiveGwt(page, fixture.url, { enableTestBridge: true });
-    await openLiveDedicatedPm(page, "Owned Codex PM");
+    await openLiveDedicatedPm(page);
     const pmSettings = async () => ({
       ...JSON.parse(await readFile(join(home, ".gwt/machine-state/pm-settings.json"), "utf8")).settings,
       paused: JSON.parse(await readFile(join(preferences, "agents.json"), "utf8")).settings.paused,

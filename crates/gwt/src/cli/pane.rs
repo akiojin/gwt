@@ -2535,17 +2535,6 @@ fn render_pane_list_with_sessions(windows: &[PersistedWindowState], sessions_dir
             .as_deref()
             .or(window.purpose_title.as_deref())
             .unwrap_or(&window.title);
-        let assigned_name = window.agent_name.as_deref().filter(|_| !window.is_pm);
-        let title = assigned_name.map_or_else(
-            || current_title.to_string(),
-            |name| {
-                if current_title.is_empty() {
-                    name.to_string()
-                } else {
-                    format!("{name} — {current_title}")
-                }
-            },
-        );
         out.push_str(&format!(
             "{}\t{}\t{}\t{}",
             window.id,
@@ -2554,7 +2543,7 @@ fn render_pane_list_with_sessions(windows: &[PersistedWindowState], sessions_dir
                 .agent_id
                 .as_deref()
                 .unwrap_or_else(|| preset_label(window.preset)),
-            title
+            current_title
         ));
         let mut review_dispatch = false;
         if let Some(session) = window.session_id.as_deref().and_then(|id| {
@@ -2578,9 +2567,6 @@ fn render_pane_list_with_sessions(windows: &[PersistedWindowState], sessions_dir
             ));
         } else {
             out.push_str("\torigin=unknown");
-        }
-        if let Some(name) = assigned_name {
-            out.push_str(&format!("\tagent_name={name}"));
         }
         out.push_str(if window.is_pm {
             "\trole=pm\n"
@@ -3615,7 +3601,7 @@ mod tests {
     }
 
     #[test]
-    fn pane_name_list_exposes_assigned_name_before_current_purpose() {
+    fn pane_list_says_what_a_pane_does_and_not_the_name_an_agent_once_had() {
         let mut pane = window("tab::agent", WindowPreset::Codex, Some("codex"));
         pane.purpose_title = Some("Resolve queue delay".to_string());
         pane.dynamic_title = Some("Investigating lease contention".to_string());
@@ -3625,12 +3611,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let output = render_pane_list_with_sessions(&[pane], temp.path());
         assert!(
-            output.starts_with(
-                "tab::agent\trunning\tcodex\tAster — Investigating lease contention\t"
-            ),
+            output.starts_with("tab::agent\trunning\tcodex\tInvestigating lease contention\t"),
             "{output}"
         );
-        assert!(output.contains("\tagent_name=Aster\t"), "{output}");
+        assert!(!output.contains("Aster"), "{output}");
     }
 
     #[test]

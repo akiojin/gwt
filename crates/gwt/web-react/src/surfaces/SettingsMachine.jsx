@@ -27,8 +27,8 @@ function WorkerNote({ machine, issues, projectRoot }) {
   return <p className="settings-help settings-row-reason" data-machine-setting="workers-note" hidden={!note}>{note}</p>;
 }
 
-const EarlierText = ({ name, text, onCopy }) => <li><b>{name}</b><p>{text}</p>
-  <SettingsCopy text={text} onCopy={onCopy} aria-label={`Copy the text of ${name}`} /></li>;
+const EarlierText = ({ label, text, onCopy }) => <li><b>{label}</b><p>{text}</p>
+  <SettingsCopy text={text} onCopy={onCopy} aria-label={`Copy ${label}`} /></li>;
 
 // How much runs at once. A phone has these two of the whole computer
 // (mobile-remote-access FR-059).
@@ -140,7 +140,7 @@ export function SettingsWork({ id, project, stores, actions }) {
     <div className="settings-earlier" data-machine-setting="earlier-personalities" hidden={!texts.length}>
       <h3 className="settings-card-title">Written for your agents earlier</h3>
       <Help>gwt no longer registers agents and does not pass these texts to new tasks. To keep a rule, copy it to the project&apos;s AGENTS.md or CLAUDE.md.</Help>
-      <ul>{texts.map(({ name, text }, index) => <EarlierText key={`${index}:${name}`} name={name} text={text} onCopy={actions.copyText} />)}</ul>
+      <ul>{texts.map(({ text }, index) => <EarlierText key={index} label={`Text ${index + 1}`} text={text} onCopy={actions.copyText} />)}</ul>
     </div>
   </>;
 }

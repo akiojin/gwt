@@ -200,6 +200,8 @@ function createHubApp({ document: doc, window: win, signal, open, gwtAnswered = 
       else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
     },
   });
+  const selectPmLook = state => state.pmLook;
+  side.subscribe(selectPmLook, home.setPmLook);
   const githubSignIn = createGithubSignIn({
     document: doc, send, onProblem: problem => notices.setGithubSignIn(problem),
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),

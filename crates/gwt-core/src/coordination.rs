@@ -521,20 +521,6 @@ pub struct BoardEntry {
 }
 
 impl BoardEntry {
-    pub fn author_display_name(&self) -> String {
-        let name = self
-            .origin_agent_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty());
-        match name {
-            Some(name) if self.author_kind == AuthorKind::Agent => {
-                format!("{name} ({})", self.author)
-            }
-            _ => self.author.clone(),
-        }
-    }
-
     pub fn with_origin_agent_name(mut self, value: impl Into<String>) -> Self {
         self.origin_agent_name = trimmed_or_none(Some(value.into()));
         self

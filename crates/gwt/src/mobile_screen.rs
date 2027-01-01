@@ -228,6 +228,7 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         | F::SetSchedulerEnabled { .. } | F::UpdateUserHooks { .. }
         | F::BugReport { .. } | F::DeveloperMode { .. } | F::OwnMachines { .. }
         | F::SetProjectMark { .. }
+        | F::SetPmLook { .. }
         | F::SetProjectEnvironmentSet { .. } | F::AddExecutionEnvironment { .. }
         // How a tool runs says also whether it asks before it acts.
         | F::UpdateExecutionEnvironment { .. }
@@ -538,7 +539,7 @@ pub fn for_phone(event: &BackendEvent, project: &ProjectKey) -> ForPhone {
         | B::BugReport { .. } | B::DeveloperMode { .. } | B::Team { .. } | B::OwnMachines { .. }
         | B::SystemSettings { .. }
         | B::ProjectsFolderLook { .. } | B::BypassNotice { .. }
-        | B::ProjectMark { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
+        | B::ProjectMark { .. } | B::PmLook { .. } | B::ProjectPictures { .. } | B::BoardAuthStatus { .. } | B::ProjectBoardConfig { .. }
         | B::SystemSettingsUpdated { .. } | B::AutostartStatus { .. }
         | B::AutostartError { .. } | B::UiTraceSaved { .. } | B::UiTraceError { .. } => ForPhone::Held,
     }

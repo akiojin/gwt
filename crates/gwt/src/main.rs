@@ -2820,6 +2820,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::FindProjectFolders
             | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
+            | FrontendEvent::SetPmLook { .. }
             | FrontendEvent::GetNotificationSettings
             | FrontendEvent::MarkNotices { .. }
             | FrontendEvent::UpdateNotificationSettings { .. }
@@ -6654,6 +6655,7 @@ mod tests {
             update_hours: Default::default(),
             automatic_update_watch: Default::default(),
             project_marks: Default::default(),
+            pm_look: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             github_sign_in: Default::default(),

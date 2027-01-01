@@ -60,6 +60,8 @@ const ROOT_MODULES = new Set([
   "needs-you.js",
   "chat-notices.js",
   "pm-notices.js",
+  "pm-look.js",
+  "pm-look-settings.js",
   "pm-reply.js",
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.

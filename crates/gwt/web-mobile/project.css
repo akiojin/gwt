@@ -11,6 +11,18 @@
 .tabs button:focus-visible { outline-offset: -3px; }
 .count { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--color-state-needs-input); color: var(--color-surface); font-size: 12px; line-height: 20px; text-align: center; }
 
+.pm-who { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
+.pm-who small { flex-shrink: 0; color: var(--color-text-muted); }
+/* The face a person chose. As large as the foreman, which stands for none. */
+.pm-chosen { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; overflow: hidden; width: 40px; height: 40px; background: var(--color-surface-elevated); color: var(--color-text-strong); font-size: 18px; font-weight: 600; }
+.pm-chosen canvas { width: 100%; height: 100%; }
+.pm-chosen[data-pm-color] { background: var(--pm-color); color: var(--color-canvas); }
+[data-pm-color="1"] { --pm-color: var(--agent-claude); }
+[data-pm-color="2"] { --pm-color: var(--agent-codex); }
+[data-pm-color="3"] { --pm-color: var(--agent-hermes); }
+[data-pm-color="4"] { --pm-color: var(--agent-opencode); }
+[data-pm-color="5"] { --pm-color: var(--agent-copilot); }
+[data-pm-color="6"] { --pm-color: var(--agent-custom); }
 .talk { position: relative; display: flex; flex: 1; flex-direction: column; gap: var(--space-3); overflow-y: auto; padding: var(--space-4); outline: none; }
 .said { display: flex; flex-direction: column; align-items: flex-start; align-self: flex-start; max-width: 86%; }
 .said.mine { align-items: flex-end; align-self: flex-end; }
@@ -124,7 +136,9 @@
 .pm-face { position: absolute; left: 0; top: 0; }
 .pm-name { padding: 0; color: var(--color-text-strong); font-weight: 600; line-height: 1.3; }
 .asked { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: var(--space-3); align-items: start; }
-.asked .pm-face { position: relative; }
+:is(.asked, .pm-who) .pm-face { position: relative; }
+.pm-who .pm-chosen { width: 28px; height: 28px; font-size: 14px; }
+.pm-name small { color: var(--color-text-muted); font-weight: 400; }
 .dots i { border-radius: 0; }
 
 /* No round corner, and a dot gone from each corner of a box of its own. */

@@ -66,7 +66,7 @@ test("AC-1: the setup opens again on the step a Settings link names and never cl
   assert.match(text(), /Every step stays available from Settings\./);
   assert.doesNotMatch(text(), /only (at|on|during|shown)|first launch/i);
   assert.equal(setup().querySelectorAll('input[type="radio"]').length, 0);
-  assert.match(setup().querySelector("[data-setup-pm]").textContent, /Aoi/);
+  assert.match(setup().querySelector("[data-setup-pm]").textContent, /Project Manager/);
 });
 
 test("Issue #8704 setup leads with Back only on the steps that can return", () => {
@@ -124,9 +124,6 @@ test("setup refresh cannot race a PM save or overwrite its confirmed snapshot", 
   assert.equal(socket.sent.filter(message => message.refresh).length, 1);
   socket.deliver(snapshot());
   next().click();
-  const name = setup().querySelector("[data-setup-pm-name]");
-  name.value = "Aoi";
-  name.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
   assert.equal(next().disabled, false);
   setup().querySelector("form").dispatchEvent(new document.defaultView.Event("submit", { bubbles: true, cancelable: true }));
   assert.equal(socket.sent.at(-1).kind, "save_first_run_setup");
@@ -135,10 +132,10 @@ test("setup refresh cannot race a PM save or overwrite its confirmed snapshot", 
   socket.deliver(snapshot());
   assert.equal(setup().dataset.setupStep, "project");
   next().click();
-  assert.match(setup().textContent, /Aoi serves as Project Manager/);
+  assert.match(setup().textContent, /The Project Manager starts when a project opens/);
 });
 
-test("AC-3: a new machine finishes with a registered tool and a named Project Manager", () => {
+test("AC-3: a new machine finishes with a registered tool and a Project Manager, and asks for no name", () => {
   const { socket, setup, next, document } = fixture();
   socket.deliver(snapshot({ needs_setup: true }));
   next().click();
@@ -147,14 +144,10 @@ test("AC-3: a new machine finishes with a registered tool and a named Project Ma
   // Nobody is in the ledger, so the Project Manager is a new agent.
   assert.equal(setup().querySelectorAll('input[type="radio"]').length, 0);
   assert.doesNotMatch(setup().textContent, /team member/, "gwt makes its own slots for work and does not speak of them");
-  assert.equal(next().disabled, true);
-  assert.equal(setup().querySelector("[data-setup-reason]").textContent, "Next becomes available once the new agent has a name.");
-  const name = setup().querySelector("[data-setup-pm-name]");
-  name.value = " Aoi ";
-  name.dispatchEvent(new (document.defaultView.Event)("input", { bubbles: true }));
+  assert.equal(setup().querySelectorAll("input").length, 0, "its name and icon are for later, in Settings");
   assert.equal(next().disabled, false);
   setup().querySelector("form").dispatchEvent(new (document.defaultView.Event)("submit", { bubbles: true, cancelable: true }));
-  assert.deepEqual(socket.sent.at(-1), { kind: "save_first_run_setup", pm_name: "Aoi" });
+  assert.deepEqual(socket.sent.at(-1), { kind: "save_first_run_setup", pm_name: "Project Manager" });
 
   // A refusal keeps the step and says why.
   socket.deliver({ kind: "first_run_setup_error", message: "Register a tool before choosing the Project Manager." });
@@ -168,7 +161,7 @@ test("AC-3: a new machine finishes with a registered tool and a named Project Ma
   assert.equal(setup().dataset.setupStep, "done");
   assert.equal(setup().querySelectorAll("[data-setup-back]").length, 0);
   assert.match(setup().textContent, /1 tool registered\./);
-  assert.match(setup().textContent, /Aoi serves as Project Manager\./);
+  assert.match(setup().textContent, /The Project Manager starts when a project opens/);
   setup().querySelector("[data-setup-home]").click();
   assert.equal(document.querySelector("[data-hub]").dataset.hubView, "home");
 });

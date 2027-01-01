@@ -3702,8 +3702,8 @@ test("Work detail keeps named windows distinct even when their provider matches"
   const fixture = createFixture();
   createSurface(fixture, projection).renderInto(fixture.body, fixture.windowData.id);
   assert.equal(fixture.body.querySelectorAll(".workspace-detail-session").length, 2);
-  assert.match(fixture.body.textContent, /ミオ \(Codex\)/);
-  assert.match(fixture.body.textContent, /ハヤテ \(Codex\)/);
+  assert.match(fixture.body.textContent, /Codex/);
+  assert.doesNotMatch(fixture.body.textContent, /ミオ|ハヤテ/, "an agent is told by its tool");
 });
 
 test("Work detail retains separate sessions and Resume actions with the same assigned name", () => {
