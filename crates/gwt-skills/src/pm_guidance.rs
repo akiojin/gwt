@@ -2140,11 +2140,11 @@ same profile to try again.
   the whole Codex account, and never buys anything; waiting costs nothing.
 - Only when they choose to check, call `provider.reset` with
   `provider:"codex"` and the `window_id` of a Codex window on this machine, as
-  `pane.list` gives it. First tell the user that gwt opens a confirmation on
-  the computer it runs on, and that nothing is used until they press the
-  button there. No choice in the conversation, standing instruction or
-  autonomous mode replaces that press. The call waits for it, so run it as a
-  background task and go on with the cycle.
+  `pane.list` gives it. The call waits for a press, so run it as a background
+  task and go on with the cycle. In the text that ends that turn, tell the
+  user that gwt has opened a confirmation on the computer it runs on, and that
+  nothing is used until they press the button there. No choice in the
+  conversation, standing instruction or autonomous mode replaces that press.
 - `status:"completed"` has already released the hold: tell the user that Codex
   works again, and never call `scheduler.quota_hold.clear` for it. On
   `status:"failed"` the hold stays: tell the user the `reason`, wait for the
@@ -5676,6 +5676,8 @@ mod tests {
             "`provider.reset.proposals` once for it",
             "never buys anything",
             "Only when they choose to check, call `provider.reset`",
+            // The chat shows no word said before a call (pm-conversation-home FR-073).
+            "In the text that ends that turn, tell the user that gwt has opened a confirmation",
             "nothing is used until they press the button there",
             "autonomous mode replaces that press",
             "never call `scheduler.quota_hold.clear` for it",
