@@ -4097,6 +4097,11 @@ mod tests {
             write("user", "Go on.", OfTheTool);
             write("assistant", "The build failed.", Ends);
             assert_eq!(ends(nothing()), ["The build failed."], "{tool}");
+            // A line as it is, for what `write` has no mark for.
+            let put = |line: &str| {
+                let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+                writeln!(out, "{line}").unwrap();
+            };
             if claude {
                 // Claude Code also writes such a word as a command that waited.
                 let waited = serde_json::json!({"type": "attachment", "uuid": "waited",
@@ -4104,12 +4109,44 @@ mod tests {
                     "attachment": {"type": "queued_command", "commandMode": "prompt",
                         "prompt": "<task-notification>done</task-notification>",
                         "origin": {"kind": "task-notification"}}});
-                let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
-                writeln!(out, "{waited}").unwrap();
-                drop(out);
+                put(&waited.to_string());
                 write("assistant", "I look at the result.", OnTheWay);
                 assert_eq!(ends(null()), none);
+                // And a hook that lets the PM go on, as a word nobody is shown.
+                write("user", "Is the build done?", Unmarked);
+                write("assistant", "The build is done.", Ends);
+                assert_eq!(ends(nothing()), ["The build is done."]);
+                let feedback = serde_json::json!({"type": "user", "uuid": "feedback",
+                    "isMeta": true, "message": {"role": "user",
+                        "content": "Stop hook feedback:\nRun one more round."}});
+                put(&feedback.to_string());
+                write("assistant", "I run one more round.", OnTheWay);
+                assert_eq!(ends(null()), none);
             }
+            // A record that cannot be read may have given something to the PM.
+            write("user", "Is the release done?", Unmarked);
+            write("assistant", "The release is done.", Ends);
+            assert_eq!(ends(nothing()), ["The release is done."], "{tool}");
+            put("{\"type\": \"user\", cut off");
+            assert_eq!(ends(null()), none, "{tool}");
+            // What a tool answers is no new turn. An older record has no mark, so
+            // the words before the call of the tool are an answer, as before.
+            write("user", "Go on.", Unmarked);
+            write("assistant", "Done, before a tool without a mark.", Unmarked);
+            put(&if claude {
+                serde_json::json!({"type": "user", "uuid": "result", "sessionId": "conversation",
+                    "cwd": cwd, "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "call", "content": "ok"}]}})
+            } else {
+                serde_json::json!({"type": "response_item", "payload": {
+                    "type": "function_call_output", "call_id": "call", "output": "ok"}})
+            }
+            .to_string());
+            assert_eq!(
+                ends(null()),
+                ["Done, before a tool without a mark."],
+                "{tool}"
+            );
             // Something is given to the PM behind its answer, and the hook hands
             // none. The record does not tell whether that answer already went to
             // Home at an earlier end of the turn, so it is not written on a guess.

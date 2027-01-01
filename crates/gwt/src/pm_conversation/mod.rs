@@ -891,6 +891,8 @@ fn scan_records(
             }
             complete_bytes += record_bytes;
             *skipped_records = true;
+            // It may have given something to the PM.
+            heard.turn = snapshot.messages.len();
             continue;
         }
         // Keep the byte position before a partial final record. A later append
@@ -904,6 +906,7 @@ fn scan_records(
         }
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&buffer) else {
             *skipped_records = true;
+            heard.turn = snapshot.messages.len();
             continue;
         };
         if let Some((work, start)) = work.as_mut() {
