@@ -194,7 +194,7 @@ fn stop_answers_for_a_window_nothing_runs_behind() {
 
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::WindowState { window_id: id, state }
+        BackendEvent::WindowState { window_id: id, state, .. }
             if id == &window_id && *state == WindowProcessStatus::Error
     )));
 }

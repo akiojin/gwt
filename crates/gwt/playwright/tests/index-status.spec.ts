@@ -178,7 +178,9 @@ test("live backend replays fresh index health after reconnect and completes offl
             return { shown, attemptedCreate: (window as any).__capturedIndexActivation };
           } finally { (window as any).__captureIndexActivation = false; }
         });
-        expect(activation).toEqual({ shown: "Frame result", attemptedCreate: null });
+        // The click opens the memory that is shown, not the Board post that came after it.
+        expect(activation).toEqual({ shown: "Frame result",
+          attemptedCreate: expect.objectContaining({ kind: "create_window", preset: "settings" }) });
         await expect(reconnected.root.locator(".index-detail-title")).toHaveText("Unseen Board");
       }
     }

@@ -964,6 +964,7 @@ impl AppRuntime {
         now: gwt_core::timestamp::UtcTimestamp,
     ) {
         let Some(gwt_core::update::UpdateState::Available {
+            current,
             latest,
             asset_url: Some(_),
             ..
@@ -971,6 +972,14 @@ impl AppRuntime {
         else {
             return;
         };
+        if !gwt_core::update::pending_version_is_newer(latest, current) {
+            // An older release that the person picked is theirs to start again.
+            gwt_core::update::log_update_event(
+                "auto_apply_skipped",
+                &[("version", latest), ("reason", "not_newer")],
+            );
+            return;
+        }
         if gwt_core::update::load_pending_update_manifest()
             .is_some_and(|manifest| manifest.version == *latest)
         {
@@ -982,8 +991,11 @@ impl AppRuntime {
         }
         // The settings are read here anyway, a few times an hour.
         self.update_hours.learn(gwt::update_settings::hours());
-        let skipped = self
-            .automatic_update_skip_reason()
+        let reason = self.automatic_update_skip_reason();
+        self.automatic_update_watch.switched_on(reason.is_none());
+        let called_off = self.automatic_update_watch.is_called_off(latest);
+        let skipped = reason
+            .or_else(|| called_off.then_some("called_off"))
             .or_else(|| (!self.update_hours.is_open(now)).then_some("outside_update_hours"));
         if let Some(reason) = skipped {
             gwt_core::update::log_update_event(
@@ -1139,6 +1151,11 @@ impl AppRuntime {
         client_id: &str,
         enabled: bool,
     ) -> Vec<OutboundEvent> {
+        // The PM may have switched them on a moment ago, which the next look
+        // still has to see.
+        if !self.automatic_updates_enabled() {
+            self.automatic_update_watch.switched_on(false);
+        }
         if let Err(error) = gwt::update_settings::set(Some(enabled)) {
             return vec![OutboundEvent::reply(
                 client_id,
@@ -1152,22 +1169,11 @@ impl AppRuntime {
             if !enabled {
                 if let Some((prefs, drain)) = self.project_auto_update_drain(&context) {
                     if drain.automatic.unwrap_or(prefs.autonomous_mode) {
-                        events.extend(
-                            self.release_update_auto_apply_for_project(
-                                &context,
-                                &drain.version,
-                                &prefs.config_token(),
-                            )
-                            .unwrap_or_else(|error| {
-                                self.scheduler_control_error_events(
-                                    Some(&context.project_root),
-                                    None,
-                                    error,
-                                    "update-drain",
-                                    None,
-                                )
-                            }),
-                        );
+                        events.extend(self.set_automatic_update_aside_events(
+                            &context,
+                            &drain.version,
+                            &prefs.config_token(),
+                        ));
                     }
                 }
             }
@@ -1187,6 +1193,9 @@ impl AppRuntime {
                 self.update_settings_event(Some(&context.project_root)),
             ));
         }
+        events.extend(
+            self.automatic_updates_switched_on_events(gwt_core::timestamp::UtcTimestamp::now()),
+        );
         events.push(OutboundEvent::hub(self.update_settings_event(None)));
         let path = gwt_core::paths::gwt_config_path();
         events.push(OutboundEvent::broadcast(gwt::system_settings::get_event(
@@ -1259,6 +1268,7 @@ impl AppRuntime {
         let Some(version) = requested.or_else(|| active.clone()) else {
             return Vec::new();
         };
+        self.automatic_update_watch.call_off(&version);
         self.pending_update_version_resolutions
             .retain(|(_, resolving_version), _| *resolving_version != version);
         if self.update_download_retry.as_ref().is_some_and(|(state, _)| {
@@ -1463,9 +1473,7 @@ impl AppRuntime {
                     snapshot.held_verification_leases = lease_ids.clone();
                     issue_numbers.extend(snapshot.pending_acquire_claims.iter().copied());
                     for worktree in &snapshot.active_executions {
-                        if let Ok(Some(record)) =
-                            gwt::cli::execution_state::load(Path::new(worktree))
-                        {
+                        if let Ok(Some(record)) = gwt::cli::execution_state::load(&worktree.path) {
                             issue_numbers.insert(record.owner_number);
                         }
                     }

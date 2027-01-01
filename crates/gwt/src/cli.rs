@@ -26,7 +26,7 @@ pub(crate) mod discussion;
 mod env;
 mod error_mapping;
 pub mod execution_state;
-mod feedback;
+pub(crate) mod feedback;
 mod feedback_owner_bootstrap;
 #[cfg(any(windows, test))]
 mod feedback_supervisor;

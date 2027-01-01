@@ -128,8 +128,9 @@ input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); b
 .away :is(.pane, .list) button:not(.quiet) { border-color: var(--color-border); background: var(--color-surface-elevated); }
 @media (prefers-reduced-motion: reduce) { .notice i { border-color: var(--color-state-active); animation: glow var(--motion-pulse) ease-in-out infinite; } }
 .session-foot { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-3) var(--space-3); }
-.keys { display: flex; gap: var(--space-2); overflow-x: auto; }
-.keys button { flex: none; min-width: 48px; min-height: 44px; padding: 0 var(--space-3); font-size: 14px; }
+/* All of them are seen at once, also on the smallest phone: none is cut at the edge. */
+.keys { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.keys button { flex: 1 1 auto; min-width: 44px; min-height: 44px; padding: 0 2px; font-size: 14px; white-space: nowrap; }
 .typing { display: flex; gap: var(--space-2); }
 .typing button { flex: none; }
 

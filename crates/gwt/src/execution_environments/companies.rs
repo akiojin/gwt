@@ -289,6 +289,7 @@ impl Store {
             self.accounts.push(Account {
                 // The key is that of the server, not one of a tool's maker.
                 api_key_end: None,
+                added_on_phone: None,
                 id: server.id,
                 tool: tool.to_owned(),
                 name: server.name,

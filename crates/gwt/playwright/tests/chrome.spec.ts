@@ -67,7 +67,7 @@ test.describe("mobile project chrome", () => {
       const more = page.locator('[data-destination="tab-more"]');
       await more.tap();
       await expect(page.locator(".workspace-tools")).toBeVisible();
-      await reachable(page.locator(".workspace-tools :is(.app-head__item, .op-theme-toggle__option)"), 12);
+      await reachable(page.locator(".workspace-tools :is(.app-head__item, .op-theme-toggle__option)"), 11);
       const other = theme === "dark" ? "light" : "dark";
       await page.locator(`[data-theme-value="${other}"]`).tap();
       await expect(page.locator("html")).toHaveAttribute("data-theme", other);
@@ -90,20 +90,27 @@ test.describe("mobile project chrome", () => {
     })), diagnostic);
     const notice = page.locator(".workspace-state-notice");
     await expect(notice).toBeVisible();
-    const noticeBounds = await notice.boundingBox();
-    for (const control of await page.locator(".project-actions > button, .project-screens__tab").all()) {
+    const noticeBounds = (await notice.boundingBox())!;
+    for (const control of await page.locator(".project-actions > button").all()) {
       const bounds = await control.boundingBox();
-      expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(noticeBounds!.y);
+      expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(noticeBounds.y);
     }
-    expect((await page.locator(".surface-area").boundingBox())!.height).toBeGreaterThan(0);
-    const detail = notice.locator("span");
-    await expect(detail).toHaveText(`${diagnostic.path}: ${diagnostic.message}`);
-    const retry = notice.getByRole("button", { name: "Retry" });
+    // The notice has a row of its own between the header and the project's tabs.
+    const screens = (await page.locator(".project-screens").boundingBox())!;
+    const surface = (await page.locator(".surface-area").boundingBox())!;
+    expect(screens.y).toBeCloseTo(noticeBounds.y + noticeBounds.height, 0);
+    expect(surface.y).toBeCloseTo(screens.y + screens.height, 0);
+    expect(surface.height).toBeGreaterThan(0);
+    // The words scroll in the notice, and the button beside them stays.
+    await notice.locator("summary").click();
+    await expect(notice.locator("details p")).toHaveText(diagnostic.message);
+    await expect(notice.locator("details code")).toHaveText(diagnostic.path);
+    const retry = notice.getByRole("button", { name: "Try again" });
     await expect(retry).toBeInViewport({ ratio: 1 });
     const retryBounds = await retry.boundingBox();
-    const scrolled = await detail.evaluate(element => {
+    const scrolled = await notice.locator(":scope > div").evaluate(element => {
       element.scrollTop = element.scrollHeight;
-      const text = element.firstChild!;
+      const text = element.querySelector("details code")!.firstChild!;
       const range = document.createRange();
       range.setStart(text, text.textContent!.length - 1);
       range.setEnd(text, text.textContent!.length);
@@ -120,7 +127,7 @@ test.describe("mobile project chrome", () => {
     await expect(notice).toHaveCount(0);
     await page.setViewportSize({ width: 1360, height: 900 });
     await expect(page.locator(".project-bar")).toHaveCSS("height", "52px");
-    await expect(page.locator(".op-theme-toggle")).toHaveCSS("height", "22px");
+    await expect(page.locator(".op-theme-toggle")).toHaveCSS("height", "24px");
     // The three themes fit the narrower navigation as well.
     await page.setViewportSize({ width: 900, height: 900 });
     const side = (await page.locator(".workspace-tools").boundingBox())!, light = (await page.locator('[data-theme-value="light"]').boundingBox())!;
@@ -150,7 +157,7 @@ test.describe("Operator chrome smoke", () => {
       await expect(page.locator(`.project-screens [data-surface="${surface}"]`)).toBeVisible();
     }
     await page.locator("[data-project-more]").click();
-    for (const surface of ["logs", "index", "profile"]) {
+    for (const surface of ["agents", "index", "logs", "settings"]) {
       await expect(page.locator(`#project-more [data-surface="${surface}"]`)).toBeVisible();
     }
   });

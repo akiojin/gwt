@@ -10,6 +10,7 @@ import { dateAndClock } from "../time-format.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const componentsCss = readFileSync(resolve(here, "../styles/components.css"), "utf8");
+const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
 
 const cards = new WeakMap();
 function showUsage(surface, container, provider) {
@@ -32,14 +33,7 @@ function usageCard(surface, document, provider) {
 }
 
 test("Usage severity styles use Operator tokens without raw color fallbacks", () => {
-  assert.match(
-    componentsCss,
-    /\.op-usage-bar__fill\[data-severity="warning"\]\s*\{[^}]*background:\s*var\(--color-state-needs-input\);/s,
-  );
-  assert.match(
-    componentsCss,
-    /\.op-usage-bar__fill\[data-severity="danger"\]\s*\{[^}]*background:\s*var\(--color-state-blocked\);/s,
-  );
+  assert.match(appCss, /\.cells:is\(\[data-severity="warning"\], \[data-severity="danger"\]\) \{ --top: var\(--px-red-light\); --body: var\(--px-red\); \}/);
   assert.doesNotMatch(componentsCss, /op-strip-usage/, "the status-strip usage cell is gone");
   assert.doesNotMatch(componentsCss, /\.op-usage-hover/, "the usage hover popover is gone");
 });
@@ -196,10 +190,14 @@ test("Account card bars use the same 80 and 95 percent severity boundaries", asy
     });
 
     assert.deepEqual(
-      [...usageCard(surface, document, "codex").querySelectorAll(".op-usage-bar__fill")].map(
+      [...usageCard(surface, document, "codex").querySelectorAll(".cells")].map(
         (fill) => fill.dataset.severity,
       ),
       ["normal", "normal", "warning", "warning", "warning", "danger"],
+    );
+    assert.deepEqual(
+      [...usageCard(surface, document, "codex").querySelectorAll(".cells")].map(cells => cells.querySelectorAll("i[data-full]").length),
+      [8, 8, 8, 9, 9, 9], "the last cell is for what is used up",
     );
 
     surface.applyProviderUsageUi({
@@ -215,7 +213,7 @@ test("Account card bars use the same 80 and 95 percent severity boundaries", asy
       sessions: [],
     });
     const limited = usageCard(surface, document, "codex");
-    assert.equal(limited.querySelector(".op-usage-bar__fill").dataset.severity, "danger");
+    assert.equal(limited.querySelector(".cells").dataset.severity, "danger");
     assert.match(limited.textContent, /Limit reached/);
   } finally {
     globalThis.document = previousDocument;
@@ -348,8 +346,8 @@ test("Claude account card labels Fable weekly with its reported usage and reset"
     const row = usageCard(surface, document, "claude_code").querySelector(".op-usage-win");
     assert.equal(row.querySelector(".op-usage-win__lbl").textContent, "Fable weekly");
     assert.equal(row.querySelector(".op-usage-win__pct").textContent, "0%");
-    assert.equal(row.querySelector(".op-usage-bar__fill").style.width, "0%");
-    assert.equal(row.querySelector(".op-usage-bar__fill").dataset.severity, "normal");
+    assert.equal(row.querySelectorAll(".cells i[data-full]").length, 0);
+    assert.equal(row.querySelector(".cells").dataset.severity, "normal");
     assert.equal(document.querySelector(".op-usage-card__limit").textContent, "Limit reached");
     assert.equal(row.querySelector(".op-usage-win__reset").textContent,
       `↻ ${dateAndClock(resetsAt)}`);
@@ -358,7 +356,7 @@ test("Claude account card labels Fable weekly with its reported usage and reset"
         { kind: "opus_weekly", used_percent: "invalid" }] }], sessions: [], consumption: [] });
     usageCard(surface, document, "claude_code");
     assert.deepEqual([...document.querySelectorAll(".op-usage-win__pct")].map(el => el.textContent), ["—", "—"]);
-    assert.equal(document.querySelectorAll(".op-usage-bar").length, 0);
+    assert.equal(document.querySelectorAll(".cells").length, 0);
     assert.match(document.querySelector(".op-usage-card").textContent, /stale 7m/);
   } finally {
     Object.assign(globalThis, previous);
@@ -390,7 +388,7 @@ test("Claude usage credits are shown in their currency, and missing values as mi
     assert.ok(credits, "enabled usage credits should be visible");
     assert.equal(credits.querySelector(".op-usage-win__lbl").textContent, "Usage credits");
     assert.equal(credits.querySelector(".op-usage-win__pct").textContent, "25%");
-    assert.equal(credits.querySelector(".op-usage-bar__fill").style.width, "25%");
+    assert.equal(credits.querySelectorAll(".cells i[data-full]").length, 3, "a quarter shows in the third cell");
     assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "24.50 / 100.00 USD");
 
     applyExtraUsage({ is_enabled: true, used_credits: 0, monthly_limit: null,
@@ -398,7 +396,7 @@ test("Claude usage credits are shown in their currency, and missing values as mi
     credits = document.querySelector('[data-usage-credits="true"]');
     assert.equal(credits.querySelector(".op-usage-win__reset").textContent, "0.00 / — USD");
     assert.equal(credits.querySelector(".op-usage-win__pct").textContent, "—");
-    assert.equal(credits.querySelector(".op-usage-bar"), null);
+    assert.equal(credits.querySelector(".cells"), null);
 
     applyExtraUsage({ is_enabled: true, used_credits: null, monthly_limit: null,
       utilization: null, currency: null, disabled_reason: null });

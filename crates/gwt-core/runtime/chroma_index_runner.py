@@ -208,6 +208,35 @@ def _refresh_budget_exhausted() -> bool:
     return int(time.time() * 1000) >= deadline_ms
 
 
+# A cold model took 43 seconds to load on a Windows PC in daily use.
+MODEL_LOAD_ROOM_SECONDS = 45
+# The next background file refresh of this process loads the model first.
+_LOAD_MODEL_FIRST = False
+
+
+class _ModelLoadPostponed(Exception):
+    """A cold model load would not fit into what is left of this refresh."""
+
+
+def _postpone_cold_model_load(revision: Optional[str]) -> None:
+    """End this background refresh instead of starting a load that it cannot end.
+
+    gwt kills a refresh that overruns, and the load with it, so the next one
+    would find the same cold model and get no further either. A resident worker
+    that ends in time stays, and its next refresh begins with the load.
+    """
+    global _LOAD_MODEL_FIRST
+    if _SEARCH_WORKER_QOS != "background" or revision in (_MODEL_CACHE or {}):
+        return
+    try:
+        left = int(os.environ["GWT_INDEX_REFRESH_YIELD_AT_MS"]) / 1000 - time.time()
+    except (KeyError, ValueError):
+        return
+    if left < MODEL_LOAD_ROOM_SECONDS:
+        _LOAD_MODEL_FIRST = True
+        raise _ModelLoadPostponed("no time left to load the embedding model")
+
+
 HEAVY_PROGRESS_FILENAME = "heavy.progress.json"
 
 
@@ -2256,6 +2285,18 @@ def _make_chroma_collection_repairing(db_path: Path, collection_name: str):
         return _make_chroma_collection(db_path, collection_name)
 
 
+def _forget_failed_chroma_store(store: Path) -> None:
+    """Let a store be opened again whose opening failed.
+
+    Chroma registers a System before native startup. A failed constructor
+    leaves that exact path cached without bindings; release only this broken
+    store, never the process-wide cache.
+    """
+    with contextlib.suppress(Exception):
+        from chromadb.api.shared_system_client import SharedSystemClient
+        SharedSystemClient._release_system(_chroma_store_path(store))
+
+
 def _reset_chroma_store(db_path: Path) -> None:
     db_path.mkdir(parents=True, exist_ok=True)
     for child in db_path.iterdir():
@@ -3578,6 +3619,7 @@ def _resolve_record_vector_batch(
                 hits += 1
         if missing:
             model_inputs = [inputs[index] for index in missing]
+            _postpone_cold_model_load(FILE_INDEX_V2_MODEL_REVISION)
             encoded = _get_embedding_model(FILE_INDEX_V2_MODEL_REVISION).encode(
                 model_inputs
             )
@@ -4155,9 +4197,15 @@ def _materialize_file_artifact_pair(
                 batch_records = records[start:stop]
                 batch_started = time.monotonic()
                 unresolved = [index for index in range(start, stop) if index not in inherited]
-                resolved, batch_computed, batch_hits = _resolve_record_vector_batch(
-                    [records[index] for index in unresolved], [identities[index] for index in unresolved], descriptor, cas_root
-                ) if unresolved else ([], 0, 0)
+                try:
+                    resolved, batch_computed, batch_hits = _resolve_record_vector_batch(
+                        [records[index] for index in unresolved], [identities[index] for index in unresolved], descriptor, cas_root
+                    ) if unresolved else ([], 0, 0)
+                except _ModelLoadPostponed:
+                    for client, _ in opened.values():
+                        _close_chroma_client(client)
+                    opened.clear()
+                    return computed, hits, True
                 vectors = {index: vector for index, vector in zip(unresolved, resolved)}
                 batch_hits += len(batch_records) - len(unresolved)
                 computed += batch_computed
@@ -5252,9 +5300,7 @@ def _issue_pool_kept_open(db_path: Path) -> Iterator[None]:
         except Exception:
             # An unreadable pool is reported by the step that needs it. A failed
             # constructor leaves the path cached; a later repair needs it gone.
-            with contextlib.suppress(Exception):
-                from chromadb.api.shared_system_client import SharedSystemClient
-                SharedSystemClient._release_system(_chroma_store_path(pool))
+            _forget_failed_chroma_store(pool)
     try:
         yield
     finally:
@@ -5556,12 +5602,7 @@ def _open_issue_pool_for_build(db_path: Path, repair: bool):
                     _read_issue_membership(generation)
                 elif not (generation / "chroma.sqlite3").is_file():
                     raise ValueError("unknown retained Issue generation")
-            from chromadb.api.shared_system_client import SharedSystemClient
-            # Chroma registers a System before native startup. A failed
-            # constructor leaves that exact path cached without bindings;
-            # release only this broken store, never the process-wide cache.
-            with contextlib.suppress(Exception):
-                SharedSystemClient._release_system(_chroma_store_path(pool))
+            _forget_failed_chroma_store(pool)
             quarantine = pool.with_name(f".store.quarantine-{time.time_ns()}")
             _replace_staging_generation(pool, quarantine)
             _fsync_directory(pool.parent)
@@ -5958,7 +5999,7 @@ def _file_index_v2_yielded_result(
         "ok": True,
         "scope": scope,
         "yielded": True,
-        "budget_exhausted": _refresh_budget_exhausted(),
+        "budget_exhausted": _LOAD_MODEL_FIRST or _refresh_budget_exhausted(),
         "resumable": True,
         "published": False,
         "requested_embeddings": requested,
@@ -8095,7 +8136,119 @@ def _build_discussion_records(
     return records
 
 
+def _store_answers_a_search(store: Path, scope: str) -> bool:
+    """Whether a store still loads its vectors. Waits out a passing lock."""
+    for last in (False, False, True):
+        client = None
+        try:
+            client, collection = _open_chroma_collection(store, _scope_collection_name(scope))
+            if collection.count():
+                vector = collection.get(limit=1, include=["embeddings"])["embeddings"][0]
+                collection.query(query_embeddings=[[float(value) for value in vector]], n_results=1)
+            return True
+        except IndexStorePathError:
+            return True  # No new store would fare better in this place.
+        except Exception:
+            if client is None:
+                _forget_failed_chroma_store(store)
+            if last:
+                return False
+        finally:
+            if client is not None:
+                _close_chroma_client(client)
+        time.sleep(0.5)
+    return False
+
+
+def _new_store_works(db_path: Path, scope: str) -> bool:
+    """Whether the fault is in one store, and not in Chroma, the disk or the memory."""
+    trial = db_path.with_name(f".{db_path.name}.trial-{os.getpid()}-{time.time_ns()}")
+    try:
+        client, collection = _make_chroma_collection(trial, _scope_collection_name(scope))
+        try:
+            collection.upsert(ids=["trial"], embeddings=[[1.0, 0.0]], documents=["trial"])
+        finally:
+            _close_chroma_client(client)
+        return _store_answers_a_search(trial, scope)
+    except Exception:
+        return False
+    finally:
+        shutil.rmtree(trial, ignore_errors=True)
+
+
+# A store that is unreadable again so soon after it was made new has a fault that
+# another new one would have too.
+STORE_RESET_REST_SECONDS = 24 * 60 * 60
+
+
+def _heal_repo_store(repo_hash: str, scope: str, db_root: Optional[Path]) -> str:
+    """Empty a repo-scoped store that no search can read any more.
+
+    An incremental update can only add to such a store, so it failed the same
+    way for ever. Everything in it is made again from its source. Returns
+    "readable", "emptied", or "unreadable" for a store that had to stay.
+    """
+    db_path = resolve_db_path(repo_hash, None, scope, db_root=db_root)
+    store = resolve_active_store(db_path)
+    if not (store / "chroma.sqlite3").is_file():
+        return "readable"
+    emptied_at = db_path.with_name(f".{db_path.name}.emptied")
+    with acquire_lock(db_path, exclusive=True):
+        if _store_answers_a_search(store, scope):
+            return "readable"
+        with contextlib.suppress(OSError):
+            if 0 <= time.time() - emptied_at.stat().st_mtime < STORE_RESET_REST_SECONDS:
+                return "unreadable"
+        if not _new_store_works(db_path, scope):
+            return "unreadable"
+        emptied_at.write_text("", encoding="utf-8")
+        # Windows refuses to delete the files until the last reader let go.
+        deadline = time.monotonic() + 5
+        while True:
+            _reset_chroma_store(store)
+            if all(child.name == LOCK_FILENAME for child in store.iterdir()):
+                return "emptied"
+            if time.monotonic() >= deadline:
+                return "unreadable"
+            time.sleep(0.2)
+
+
 def _index_repo_records_v2(
+    repo_hash: str,
+    scope: str,
+    records: List[Dict[str, Any]],
+    new_entries: List[Dict[str, Any]],
+    mode: str,
+    db_root: Optional[Path],
+    project_root: Optional[str],
+    qos: str,
+) -> dict:
+    """Apply document differences, to a new store if the old one is unreadable.
+
+    The update itself reads no vectors when nothing changed, so it can succeed
+    on a store that no search can use. That is looked at after it, too.
+    """
+    arguments = (repo_hash, scope, records, new_entries, mode, db_root, project_root, qos)
+    if mode != "incremental":
+        return _update_repo_records_v2(*arguments)
+    try:
+        result = _update_repo_records_v2(*arguments)
+    except Exception:
+        if _heal_repo_store(repo_hash, scope, db_root) != "emptied":
+            raise
+        return _update_repo_records_v2(*arguments)
+    if result.get("yielded"):
+        return result
+    state = _heal_repo_store(repo_hash, scope, db_root)
+    if state == "emptied":
+        return _update_repo_records_v2(*arguments)
+    if state == "unreadable" and result.get("ok"):
+        return {"ok": False, "scope": scope, "error_code": "BUILD_VERIFY_FAILED",
+                "error": f"no search can read the {scope} index", "retryable": True}
+    return result
+
+
+def _update_repo_records_v2(
     repo_hash: str,
     scope: str,
     records: List[Dict[str, Any]],
@@ -12088,9 +12241,19 @@ def _index_action_payload(action: str, arguments: Dict[str, Any]) -> Dict[str, A
             **common, respect_ttl=arguments.get("respect_ttl", False),
             repair=arguments.get("repair", False),
         )
+    scope = arguments.get("scope") or ("files-docs" if action == "index-files-docs" else "files")
+    global _LOAD_MODEL_FIRST
+    if _LOAD_MODEL_FIRST:
+        _LOAD_MODEL_FIRST = False
+        if FILE_INDEX_V2_MODEL_REVISION not in (_MODEL_CACHE or {}):
+            _get_embedding_model(FILE_INDEX_V2_MODEL_REVISION)
+            if "GWT_INDEX_REFRESH_YIELD_AT_MS" in os.environ:
+                # Reading the project again may not fit after the load. This
+                # process keeps the model, so the next refresh has all its time.
+                return {**_file_index_v2_yielded_result(scope, 0, 0, 0), "budget_exhausted": True}
     return action_index_files_v2(
         **common, worktree_hash=arguments.get("worktree_hash") or "",
-        scope=arguments.get("scope") or ("files-docs" if action == "index-files-docs" else "files"),
+        scope=scope,
         file_index_protocol=arguments.get("file_index_protocol", "legacy"),
     )
 

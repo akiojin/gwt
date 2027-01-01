@@ -397,7 +397,7 @@ export function accountColumn(view, rows, usage = []) {
       id, kind: account.key_end ? "api_key" : "sign_in",
       maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named,
       detail: [named ? who : "", outside.has(id) ? note(id) : lastResorts.has(id) ? LAST_RESORT_IN_THE_LIST : ""].filter(Boolean).join(" · "),
-      note: note(id),
+      note: note(id), addedOnPhone: account.added_on_phone || null,
       tools: toolsOf(view, account), usage: row.usage, state: row.state,
       canSignIn: row.state.kind === "signed_out" && Boolean(row.account?.canSignIn), signInTool: account.tool,
       planPage: found[id] != null ? null : PLAN_PAGES[account.tool]?.[account.key_end ? "api_key" : "sign_in"] || null,
@@ -605,6 +605,7 @@ const FORMER_VIEWS = { accounts: "environments", account: "detail", edit: "detai
 export function createExecutionEnvironments({
   document, projectUrl = null, taskUrl = null, usageModel, supportedAgents, getAccountUsage,
   toolActions, onSetUsageCollection, openLoginTerminal, loginEventModel, definitionsModel = null, projectHooks = null, agentTools = null, send = () => {}, scheduleFrame,
+  phone = null, openLoginText = null,
 }) {
   let definitions = null;
   let login = null;
@@ -627,7 +628,8 @@ export function createExecutionEnvironments({
     const projects = (definitions?.project_accounts || []).map(project => ({
       id: project.project_key, title: project.title, same: project.same, accounts: project.accounts,
       later: project.takes_later, signInsOnly: Boolean(project.sign_ins_only),
-      url: projectUrl ? `${projectUrl(project.project_key)}?view=project-settings` : null,
+      // The phone's settings of a project have no accounts in them.
+      url: projectUrl && !phone ? `${projectUrl(project.project_key)}?view=project-settings` : null,
     }));
     return {
       loaded: definitions != null,
@@ -658,6 +660,8 @@ export function createExecutionEnvironments({
   function open(requested = "environments", key = null) {
     const name = FORMER_VIEWS[requested] || requested;
     if (!VIEWS.has(name)) return;
+    // The phone says itself that these are on the computer.
+    if (phone && TOOL_VIEWS.includes(name)) return void phone.mayShow("tools");
     closeLogin(false);
     afterSave = null;
     if (AGENT_TOOL_VIEWS.includes(name)) agentTools?.request();
@@ -711,14 +715,24 @@ export function createExecutionEnvironments({
   function applyLoginEvent(event) {
     if (event.kind === "pool_account_login_started") {
       if (container.hidden) {
-        send({ kind: "close_pool_account_login", login_id: event.login_id });
+        // A phone that comes back to it asks again once this screen is open.
+        if (!phone) send({ kind: "close_pool_account_login", login_id: event.login_id });
         return;
       }
-      login = { id: event.login_id, chunks: [], terminal: null };
+      const typed = login?.id === event.login_id ? login.typed : [];
+      if (phone) login?.terminal?.dispose();
+      login = { id: event.login_id, chunks: [], terminal: null, typed };
+      if (phone && openLoginText) {
+        const current = login;
+        login.terminal = openLoginText(text => {
+          if (login === current) model.update(state => ({ ...state, login: { ...state.login, text, typed: [...typed] } }));
+        });
+      }
       model.update(state => ({
         ...state, error: null, saving: false, view: state.view.name === "add" ? { name: "environments", key: null } : state.view,
-        login: { id: event.login_id, accountId: event.account_id, finished: false },
+        login: { id: event.login_id, accountId: event.account_id, finished: false, ...(phone && { text: "", typed }) },
       }));
+      if (event.said_base64) login.terminal?.appendOutput(event.said_base64);
       return;
     }
     if (event.login_id !== login?.id) return;
@@ -726,7 +740,7 @@ export function createExecutionEnvironments({
       if (login.terminal) login.terminal.appendOutput(event.data_base64);
       else login.chunks.push(event.data_base64);
     } else if (event.kind === "pool_account_login_finished") {
-      model.update(state => ({ ...state, login: { ...state.login, finished: true, checking: true, alreadyAdded: event.already_added } }));
+      model.update(state => ({ ...state, login: { ...state.login, finished: true, away: false, checking: true, alreadyAdded: event.already_added } }));
       reload();
     }
   }
@@ -744,9 +758,24 @@ export function createExecutionEnvironments({
       current.terminal = null;
     };
   }
+  // What a person at a phone answers, as the terminal would send it. Enter
+  // comes by itself: some tools take both at once for a pasted text.
+  function answerLogin(words) {
+    const current = login;
+    if (!current) return;
+    const type = data => {
+      if (login === current && !model.read().login?.finished) send({ kind: "pool_account_login_input", login_id: current.id, data });
+    };
+    if (!words) return type("\r");
+    // A number chooses from a list. Anything longer is not shown again.
+    if (words.length > 3) current.typed.push(words);
+    type(words);
+    setTimeout(() => type("\r"), 100);
+  }
   function closeLogin(refresh = true) {
     if (!login) return;
     const { id } = login;
+    if (phone) login.terminal?.dispose();
     login = null;
     const finished = model.read().login?.finished;
     model.update(state => ({ ...state, login: null }));
@@ -784,7 +813,7 @@ export function createExecutionEnvironments({
     onAutoUpdate: (enabled, id = null) => supportedAgents.send({ kind: "set_agent_auto_update", ...(id && { agent_id: id }), enabled }),
     onCheckAgain: () => request({ kind: "get_execution_environments" }),
     onUpdate: (id, change) => request({ kind: "update_execution_environment", environment_id: id, ...change }),
-    onDelete: id => request({ kind: "delete_execution_environment", environment_id: id }, { name: "environments", key: null }),
+    onDelete: id => request({ kind: "delete_execution_environment", environment_id: id, sure: true }, { name: "environments", key: null }),
     onMove: (id, to) => {
       const message = moveRequest(model.read().column, id, to);
       if (!message) return;
@@ -804,7 +833,7 @@ export function createExecutionEnvironments({
     },
     onForgetLook: () => { if (model.read().look) model.update(state => ({ ...state, look: null })); },
     onAddServer: input => request({ kind: "model_server", action: { kind: "add", ...input } }, { name: "environments", key: null }),
-    onChangeServer: action => request({ kind: "model_server", action }, action.kind === "delete" ? { name: "environments", key: null } : null),
+    onChangeServer: action => request({ kind: "model_server", action, ...(action.kind === "delete" && { sure: true }) }, action.kind === "delete" ? { name: "environments", key: null } : null),
     onUseForPm: (id, used) => {
       const { rows } = model.read();
       const row = rows.find(item => item.id === id);
@@ -819,11 +848,12 @@ export function createExecutionEnvironments({
       else if (row) request({ kind: "update_execution_environment", environment_id: row.environment.id, name });
     },
     onAddPoolAccount: tool => request({ kind: "add_pool_account", tool }),
-    onSignInPoolAccount: account_id => request({ kind: "sign_in_pool_account", account_id }),
+    // Where it signs out the account that is here, the person was asked.
+    onSignInPoolAccount: account_id => request({ kind: "sign_in_pool_account", account_id, sure: true }),
     onSaveCopilotAccount: (account_id, login, token) => request({ kind: "save_copilot_account", account_id, login, token }),
-    onDeletePoolAccount: account_id => request({ kind: "delete_pool_account", account_id }, { name: "environments", key: null }),
+    onDeletePoolAccount: account_id => request({ kind: "delete_pool_account", account_id, sure: true }, { name: "environments", key: null }),
     onResumeNextPoolAccount: (id, account_id) => request({ kind: "resume_next_pool_account", id, account_id }),
-    onMountLoginTerminal: mountLoginTerminal, onCloseLogin: () => closeLogin(),
+    onMountLoginTerminal: mountLoginTerminal, onCloseLogin: () => closeLogin(), onPhone: Boolean(phone), onAnswerLogin: answerLogin,
   });
   function dispose() {
     closeLogin(false);
@@ -840,9 +870,17 @@ export function createExecutionEnvironments({
   // An answer that was on its way when the connection dropped never comes.
   function reconnected() {
     if (AGENT_TOOL_VIEWS.includes(model.read().view.name)) agentTools?.request();
+    // The answer brings all that the sign-in said, or that it is over.
+    if (phone && login && !model.read().login?.finished) send({ kind: "pool_account_login_input", login_id: login.id, data: "" });
   }
   function connectionLost() {
     loginEventModel?.update(() => null);
+    // A person at a phone leaves this page to sign in on another, and the
+    // computer waits for them.
+    if (phone && login) {
+      pending = false;
+      return void model.update(state => ({ ...state, login: { ...state.login, away: !state.login.finished } }));
+    }
     if (login || pending) {
       const message = login
         ? "The login terminal closed when the connection was lost."
