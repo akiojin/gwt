@@ -44,9 +44,9 @@ binary/source hashes rather than claiming an identical fleet workload.
 ## Reproduction and interpretation
 
 Build this checkout's `gwt` and `gwtd`, then run
-`pwsh -NoProfile -File scripts/diagnostics/issue-5597-browser-check.ps1 --headed`.
+`pwsh -NoProfile -File scripts/diagnostics/issue-5597-browser-check.ps1`.
 Canonical verification passes the same command through `verify.run`, selecting
-it in `headed_e2e_commands` so gwtd supplies headed Chromium and its reporter.
+it in `headed_e2e_commands` so gwtd supplies its reporter for the headless run.
 
 The harness uses a fresh HOME, disables PM auto-start and Issues
 launches, checks managed-hook convergence and cleans up its exact owned PID.

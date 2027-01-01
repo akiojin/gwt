@@ -87,7 +87,7 @@ $artifacts = Join-Path $repoRoot ('crates/gwt/playwright/test-results/startup-co
 try {
   Push-Location $repoRoot
   try {
-    # Forward canonical verify.run's --headed / reporter arguments unchanged.
+    # Forward canonical verify.run's --trace=on / reporter arguments unchanged.
     & $node $cli test --config crates/gwt/playwright/playwright.config.ts --workers=1 --output $artifacts crates/gwt/playwright/tests/startup-common-dir.spec.ts @PlaywrightArguments
     $exitCode = $LASTEXITCODE
   } finally { Pop-Location }

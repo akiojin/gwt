@@ -12,17 +12,21 @@ export interface NativePage {
   goto(url: string): Promise<void>;
 }
 
-/** The measured target never receives Playwright's focus emulation. */
+/**
+ * The measured target never receives Playwright's focus emulation.
+ *
+ * Issue #9937: the browser is headless, as every Playwright browser here. It is
+ * the full Chromium, which keeps real windows and tabs without a display: a tab
+ * behind another is hidden, unfocused and throttled as on a screen. The
+ * headless shell shows every page at once and cannot measure that.
+ */
 export async function withNativeHiddenPage<T, A>(
   browserType: BrowserType, info: TestInfo, prepare: (page: NativePage) => Promise<void>,
   observe: (arg: A) => T | Promise<T>, arg: A,
   /** Runs after the measured page natively returns to the foreground. */
   restored?: (page: NativePage) => Promise<void>,
 ): Promise<T> {
-  if (info.project.use.headless !== false) {
-    throw new Error("Native window checks require an explicit headed run");
-  }
-  const server = await browserType.launchServer({ headless: info.project.use.headless,
+  const server = await browserType.launchServer({ headless: true, channel: process.env.GWT_PLAYWRIGHT_CHROMIUM_CHANNEL || "chromium",
     args: ["--remote-debugging-port=0", owner], ignoreDefaultArgs: [
       "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
       "--disable-backgrounding-occluded-windows",
@@ -51,6 +55,11 @@ export async function withNativeHiddenPage<T, A>(
       return true;
     }, { timeout: 10_000, message: "owned Chromium publishes its loopback CDP endpoint" }).toBe(true);
     native = await NativeCdp.connect(endpoint);
+    // What the running browser says, not what it was asked for.
+    const { userAgent } = await native.send("Browser.getVersion");
+    await info.attach("native-chromium-mode.json", { contentType: "application/json",
+      body: JSON.stringify({ measured_headless: /\bHeadlessChrome\//.test(userAgent), userAgent }) });
+    expect(userAgent, "the owned Chromium runs headless").toMatch(/\bHeadlessChrome\//);
     const main = await native.send("Target.createTarget", { url: "about:blank", newWindow: true, background: false });
     const { sessionId } = await native.send("Target.attachToTarget", { targetId: main.targetId, flatten: true });
     const send = (method: string, params = {}) => native!.send(method, params, sessionId);

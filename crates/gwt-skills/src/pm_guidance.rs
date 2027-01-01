@@ -2962,7 +2962,7 @@ only when the row is `READY_TO_PROMOTE` again.
 The `deferred_user_verification` field is diagnostic, not an owner request.
 User Verification Result is optional unless the owner explicitly requests
 a human check. A missing, pending, or legacy deferred field alone does not
-create that request. `Agent Visual Check` and measured headed evidence cover
+create that request. `Agent Visual Check` and measured browser evidence cover
 UI quality. Promote an existing Draft that satisfies the machine checks with
 `pr.ready`; evidence belonging to another session does not by itself refuse
 the registered PM. The target head, required CI, and review gates still apply.
@@ -3220,7 +3220,7 @@ that then stalls the Issues scan and every agent's PR handoff.
 ## Heavy verification serialization
 
 Only canonical `verify.run` acquires the host-wide lease, in-process for
-its own run. Ordinary builds, TDD, lint and coverage, direct headed browser
+its own run. Ordinary builds, TDD, lint and coverage, direct browser
 checks, and pre-push checks do not require a verification lease.
 Do not ask agents to acquire a manual lease for these operations.
 <!-- gwt only -->
@@ -3243,10 +3243,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   registered plan/context mismatches still require `verify.plan`.
   Resume references the immutable predecessor by record id/content hash, keeps
   the original start timestamp (`started_at`), and copies measured per-command
-  headed/nextest/admission evidence. Run outstanding Light commands first,
+  browser/nextest/admission evidence. Run outstanding Light commands first,
   preserve Heavy commands' original relative order, and keep artifact restoration last.
   The full registered local matrix must pass before `Overall: PASS` or Ready.
-  Local UI verification includes the required headed Chromium evidence in
+  Local UI verification includes the required measured Chromium evidence in
   dark/light. Protected CI may collect that evidence after Ready; its exact-head
   check must pass before merge.
   Use the reported holder and wait reason to arbitrate a
@@ -5843,7 +5843,7 @@ mod tests {
             "Light commands first",
             "artifact restoration last",
             "Overall: PASS",
-            "required headed Chromium evidence",
+            "required measured Chromium evidence",
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }

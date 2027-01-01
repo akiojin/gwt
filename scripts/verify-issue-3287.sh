@@ -337,7 +337,7 @@ fi
 
 # Keep the runner on the real HOME so its pinned browser cache is available.
 # Only the owned checkout process receives CHECK_HOME. Extra arguments include
-# canonical verify.run's --headed and embedded reporter.
+# canonical verify.run's --trace=on and embedded reporter.
 if [ -n "${GWT_PLAYWRIGHT_LIVE_SPEC:-}" ]; then
   CHECK_SPECS=("$GWT_PLAYWRIGHT_LIVE_SPEC")
 else
