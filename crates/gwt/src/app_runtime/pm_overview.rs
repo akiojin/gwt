@@ -102,7 +102,7 @@ impl AppRuntime {
             .and_then(|session| self.live_pm_window_id(session));
         let detail = |id: &str| {
             let detail = self.window_details.get(id)?.trim();
-            (!detail.is_empty()).then(|| detail.to_string())
+            (!detail.is_empty()).then(|| gwt::pm_hold::shown(detail))
         };
         let mut row = PmRow {
             project_key: state.context.project_key.to_string(),

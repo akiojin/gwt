@@ -920,6 +920,9 @@ fn scan_records(
         let Some(mut message) = message.or(failure) else {
             continue;
         };
+        if failed || (key.agent == AgentId::ClaudeCode && claude::is_failure(&value)) {
+            message.text = masked_failure(&message.text);
+        }
         if message.role == PmConversationRole::User && internal_prompt(&message.text) {
             continue;
         }
@@ -950,6 +953,18 @@ fn scan_records(
         }
     }
     Ok(complete_bytes)
+}
+
+/// What a tool says of its own failure, without the credentials, mail addresses
+/// and folders of a person that an address or a reply in it can carry. The
+/// reason stays (pm-conversation-home FR-074).
+pub fn masked_failure(text: &str) -> String {
+    static ADDRESS_USER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let user = ADDRESS_USER.get_or_init(|| {
+        regex::Regex::new(r#"(://)[^\s/"'<>]+@"#).expect("the user of an address")
+    });
+    let text = user.replace_all(text, "${1}[REDACTED]@");
+    gwt_core::feedback::mask_shared_text(&text, Path::new(""))
 }
 
 /// A message without the marks that Claude Code puts round a pasted one, and

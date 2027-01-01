@@ -1104,3 +1104,304 @@ fn every_chat_shows_the_answers_of_a_pm_and_not_its_work() {
         assert_eq!(worked.count(), 13);
     }
 }
+
+/// Runs `check` with a PM on each tool whose window waits or works as `now`
+/// says.
+fn with_a_pm_on_each_tool(check: impl Fn(&mut Talk)) {
+    for agent in [gwt_agent::AgentId::ClaudeCode, gwt_agent::AgentId::Codex] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let native = temp.path().join("native");
+        let _claude = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native);
+        let _codex = ScopedEnvOverride::set("CODEX_HOME", &native);
+        let mut talk = Talk::new(agent, temp.path(), &native);
+        let mut active = sample_active_agent_session("tab-1", "tab-1::pm");
+        active.session_id = "pm-session".into();
+        (talk.runtime.active_agent_sessions).insert("tab-1::pm".into(), active);
+        check(&mut talk);
+    }
+}
+
+impl Talk {
+    /// What the window of the PM tells of itself. Nothing: the PM works.
+    fn now(&mut self, waits: Option<&str>) {
+        let status = match waits {
+            Some(_) => WindowProcessStatus::Waiting,
+            None => WindowProcessStatus::Running,
+        };
+        self.runtime.set_window_status("tab-1", "pm", status);
+        (self.runtime.window_hook_states).insert("tab-1::pm".into(), status);
+        let details = &mut self.runtime.window_details;
+        match waits {
+            Some(detail) => details.insert("tab-1::pm".into(), detail.into()),
+            None => details.remove("tab-1::pm"),
+        };
+    }
+
+    /// The notice beside the chat, on Home and on the phone.
+    fn notice(&mut self) -> (String, String) {
+        let [_, home, phone] = self.pages();
+        let home = match &home["pm_limit"] {
+            serde_json::Value::Null => home["pm_hold"]["why"].as_str().unwrap_or("none").into(),
+            _ => "limit".into(),
+        };
+        let phone = match &phone["pm_asks"] {
+            serde_json::Value::Null => phone["pm"]["state"].as_str().unwrap().into(),
+            _ => "asking".into(),
+        };
+        (home, phone)
+    }
+}
+
+/// What a failure can carry, and the part of it that nobody may read. Every
+/// value is made up. None stands for a real account, key or person.
+fn made_up_secrets() -> Vec<(&'static str, String, &'static str)> {
+    const KEY: &str = "FAKE0123456789abcdefFAKE";
+    let about = |name, told: String, hidden| (name, told, hidden);
+    vec![
+        about("bearer", format!("Authorization: Bearer {KEY}"), KEY),
+        about("key by its shape", format!("bad key sk-{KEY}"), KEY),
+        about("key by its name", format!("OPENAI_API_KEY={KEY}"), KEY),
+        about(
+            "password in an address",
+            format!("https://x:{KEY}@example.test/v1"),
+            KEY,
+        ),
+        about(
+            "token in an address",
+            format!("https://example.test/v1?token={KEY}"),
+            KEY,
+        ),
+        about(
+            "token in JSON",
+            format!(r#"{{"access_token":"{KEY}"}}"#),
+            KEY,
+        ),
+        about("mail", "of someone@example.test".into(), "someone"),
+        about("Mac", "/Users/someone/.codex/auth.json".into(), "someone"),
+        about("Linux", "/home/someone/.codex/auth.json".into(), "someone"),
+        about(
+            "Windows",
+            r"C:\Users\someone\.codex\auth.json".into(),
+            "someone",
+        ),
+        // The name in an address, with a password and without one.
+        about(
+            "name and password",
+            format!("https://someone:{KEY}@example.test/v1"),
+            "someone",
+        ),
+        about("name", "ssh://someone@example.test/v1".into(), "someone"),
+        about(
+            "name on a host",
+            "http://someone@localhost:80/v1".into(),
+            "someone",
+        ),
+    ]
+}
+
+/// pm-conversation-home AC-078.
+#[test]
+fn a_failure_in_the_chats_tells_no_secret_and_no_place_of_a_person() {
+    const WHY: &str = "stream disconnected";
+    let leaks = std::cell::RefCell::new(Vec::new());
+    with_a_pm_on_each_tool(|talk| {
+        let agent = talk.session.agent_id.clone();
+        for (name, told, hidden) in made_up_secrets() {
+            talk.fails(&format!("{WHY}: {told}. Try again"));
+            for (at, page) in ["window", "Home", "phone"].iter().zip(talk.pages()) {
+                let list = (page.get("messages")).or(page["conversation"].get("messages"));
+                let last = list.unwrap().as_array().unwrap().last().unwrap();
+                let text = last["text"].as_str().unwrap();
+                assert!(text.starts_with(&format!("Error: {WHY}: ")), "{text}");
+                if page.to_string().contains(hidden) {
+                    leaks.borrow_mut().push(format!("{agent:?}: {at}: {name}"));
+                }
+            }
+            // No other reader gets it either.
+            let all = gwt::pm_conversation::read_for_session(&talk.session).messages;
+            if all.iter().any(|message| message.text.contains(hidden)) {
+                (leaks.borrow_mut()).push(format!("{agent:?}: other readers: {name}"));
+            }
+        }
+    });
+    let leaks = leaks.into_inner();
+    assert!(
+        leaks.is_empty(),
+        "{} leaks:\n{}",
+        leaks.len(),
+        leaks.join("\n")
+    );
+}
+
+/// Only what the tool says of its failure is masked, and its reason stays.
+#[test]
+fn the_reason_of_a_failure_and_the_talk_itself_stay_as_they_are() {
+    with_a_pm_on_each_tool(|talk| {
+        let mut expected = Vec::new();
+        for why in [
+            "stream disconnected before completion",
+            "You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.",
+            "Your access token could not be refreshed. Please log out and sign in again.",
+            "unexpected status 401 Unauthorized, url: https://example.test/v1/responses",
+            "max_output_tokens: 4096 is too large. See crates/gwt/src/lib.rs",
+        ] {
+            talk.fails(why);
+            expected.push(format!("Error: {why}"));
+        }
+        for (_, told, _) in made_up_secrets() {
+            let warning = format!("The release failed: {told}");
+            talk.answers(&warning);
+            expected.push(warning);
+        }
+        assert_eq!(talk.shown(), expected);
+        talk.hears("Look at /Users/someone/notes.md");
+        let [window, ..] = talk.pages();
+        let last = window["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["text"], "Look at /Users/someone/notes.md");
+    });
+}
+
+/// The same reason, as the PM's screen tells it beside the chat.
+#[test]
+fn a_notice_that_the_pm_waits_tells_no_secret_and_no_place_of_a_person() {
+    use gwt_core::usage::{describe_provider_api_error, detect_provider_api_error};
+    let leaks = std::cell::RefCell::new(Vec::new());
+    with_a_pm_on_each_tool(|talk| {
+        let agent = talk.session.agent_id.clone();
+        for (name, told, hidden) in made_up_secrets() {
+            // A long reason is cut, here in the middle of what nobody may read.
+            let cut = 160 - "500 stream disconnected: ".len() - told.find(hidden).unwrap() - 5;
+            for filler in ["", &"long ".repeat(cut / 5)] {
+                let said = format!("API Error: 500 stream disconnected: {filler}{told}");
+                let error = detect_provider_api_error(&said).unwrap();
+                let detail = describe_provider_api_error(&error, Some("codex"));
+                talk.now(Some(&detail));
+                let [_, home, phone] = talk.pages();
+                let row = {
+                    let tab = talk.runtime.listed_tabs().next().unwrap();
+                    talk.runtime.pm_row(tab).unwrap().0.detail.unwrap()
+                };
+                let shown = [
+                    ("Home", home["pm_hold"]["detail"].as_str().unwrap()),
+                    ("phone", phone["pm_asks"]["detail"].as_str().unwrap()),
+                    ("settings", row.as_str()),
+                ];
+                for (at, shown) in shown {
+                    let why = "Provider API error (codex) HTTP 500: 500 stream disconnected: ";
+                    assert!(shown.starts_with(why), "{shown}");
+                    if shown.contains(&hidden[..4]) {
+                        let long = filler.len();
+                        (leaks.borrow_mut()).push(format!("{agent:?}: {at}: {name} {long}"));
+                    }
+                }
+            }
+        }
+        // What is asked there is no failure. The person has to read all of it.
+        let asks = "Allow `cat /Users/someone/notes.md`?";
+        talk.now(Some(asks));
+        let [_, home, phone] = talk.pages();
+        assert_eq!(home["pm_hold"]["detail"], asks);
+        assert_eq!(phone["pm_asks"]["detail"], asks);
+    });
+    let leaks = leaks.into_inner();
+    assert!(
+        leaks.is_empty(),
+        "{} leaks:\n{}",
+        leaks.len(),
+        leaks.join("\n")
+    );
+}
+
+/// The notice beside the chat and the line in it come from two places: the
+/// PM's screen and its tool's record. Both stand there only while it waits.
+#[test]
+fn a_failure_stands_beside_a_notice_only_while_the_pm_waits() {
+    use gwt_core::usage::*;
+    let limit = describe_provider_limit_notice(
+        &ProviderLimitNotice {
+            provider: None,
+            resets_at: None,
+        },
+        Some("Codex"),
+    );
+    let signed_out = gwt::scheduler::provider_reauthentication_required_message("codex");
+    let crowd = detect_provider_api_error("API Error: 529 Overloaded.").unwrap();
+    let crowd = describe_provider_api_error(&crowd, Some("codex"));
+    with_a_pm_on_each_tool(|talk| {
+        talk.now(None);
+        talk.fails("made-up reason");
+        let line = ["Error: made-up reason"];
+        for (waits, home, phone) in [
+            (None, "none", "ready"),
+            (Some(limit.as_str()), "limit", "limit"),
+            (Some(signed_out.as_str()), "signed_out", "signed_out"),
+            (
+                Some("Resuming with another account"),
+                "starting",
+                "starting",
+            ),
+            (
+                Some("Waiting to resume (no signed-in account for this tool)"),
+                "no_account",
+                "no_account",
+            ),
+            (Some(crowd.as_str()), "asking", "asking"),
+            (None, "none", "ready"),
+        ] {
+            talk.now(waits);
+            assert_eq!(talk.shown(), line, "{waits:?}");
+            assert_eq!(talk.notice(), (home.into(), phone.into()), "{waits:?}");
+        }
+    });
+    // Which words of a tool raise the notice.
+    let now = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-08-17T00:00:00Z").unwrap();
+    for (screen, limit, sign_in) in [
+        ("■ You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.", true, false),
+        ("You've hit your weekly limit · resets Aug 20 at 6am (Asia/Tokyo)\n/usage-credits to finish what you're working on.", true, false),
+        ("■ Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.", false, true),
+        ("Login expired · Please run /login", false, true),
+        ("■ unexpected status 401 Unauthorized: made-up reason", false, false),
+        ("■ stream disconnected before completion: made-up reason", false, false),
+    ] {
+        assert_eq!(detect_provider_limit_notice(screen, now).is_some(), limit, "{screen}");
+        assert_eq!(limit_notice::detect_provider_auth_notice(screen).is_some(), sign_in, "{screen}");
+    }
+}
+
+#[test]
+fn two_warnings_in_a_row_both_stay() {
+    const WARNING: &str = "The release failed.";
+    const LOST: &str = "Error: stream disconnected";
+    with_a_pm_on_each_tool(|talk| {
+        let limit = "Codex usage limit reached \u{2014} reset time unknown";
+        for waits in [None, Some(limit), None] {
+            talk.now(waits);
+            for _ in 0..2 {
+                talk.round();
+                talk.works(WORKING, NOTED);
+                talk.answers(WARNING);
+            }
+            for _ in 0..2 {
+                talk.round();
+                talk.fails("stream disconnected");
+            }
+            let shown = talk.shown();
+            assert_eq!(shown[shown.len() - 4..], [WARNING, WARNING, LOST, LOST]);
+        }
+        let before = talk.pages();
+        for _ in 0..8 {
+            talk.round();
+            talk.works(WORKING, NOTED);
+            talk.answers("[gwt] Reports only");
+        }
+        assert_eq!(talk.pages(), before, "rounds without news add nothing");
+        assert_eq!(talk.shown().len(), 12);
+        // The record that ends one turn, read twice, is one failure.
+        let all = fs::read_to_string(&talk.file).unwrap();
+        let mut ends = all.lines().rev();
+        let last = (ends.find(|line| line.contains("stream disconnected"))).unwrap();
+        fs::write(&talk.file, format!("{all}{last}\n")).unwrap();
+        assert_eq!(talk.shown().len(), 12);
+    });
+}

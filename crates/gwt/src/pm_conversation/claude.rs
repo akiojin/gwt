@@ -68,7 +68,12 @@ pub(super) fn message(
 /// Whether the PM goes on working after these words: they came with a call of a
 /// tool. What Claude Code itself says of a failure is never that.
 pub(super) fn goes_on(value: &Value) -> bool {
-    value["message"]["stop_reason"] == "tool_use" && value["isApiErrorMessage"] != true
+    value["message"]["stop_reason"] == "tool_use" && !is_failure(value)
+}
+
+/// Whether Claude Code itself says here that the turn failed.
+pub(super) fn is_failure(value: &Value) -> bool {
+    value["isApiErrorMessage"] == true
 }
 
 fn verify_identity(value: &Value, id: &str, cwd: &Path) -> Result<(), &'static str> {

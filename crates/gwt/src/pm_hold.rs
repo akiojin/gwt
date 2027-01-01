@@ -76,9 +76,34 @@ pub fn of_waiting_window(detail: Option<&str>) -> PmHold {
             detail: rest.replacen(')', ".", 1).replace("..", "."),
         },
         None => PmHold::Asking {
-            detail: detail.map(str::to_owned),
+            detail: detail.map(shown),
         },
     }
+}
+
+/// What a window that waits says, for a person to read. A question stays as it
+/// is. Of a failure of the tool the reason stays, and no secret.
+pub fn shown(detail: &str) -> String {
+    // `describe_provider_api_error`
+    const CUT: usize = 160;
+    const ENDS: &str = " \u{2014} the turn ended";
+    if !["Provider API error", "Turn stopped"]
+        .iter()
+        .any(|begins| detail.starts_with(begins))
+    {
+        return detail.to_owned();
+    }
+    let (why, rest) = match detail.rfind(ENDS) {
+        Some(at) => detail.split_at(at),
+        None => (detail, ""),
+    };
+    // A long reason was cut. What is left of its last word can be a part of a
+    // secret that nothing tells any more.
+    let why = match why.rsplit_once(char::is_whitespace) {
+        Some((whole, _)) if why.chars().count() > CUT => format!("{whole} \u{2026}"),
+        _ => why.to_owned(),
+    };
+    crate::pm_conversation::masked_failure(&why) + rest
 }
 
 #[cfg(test)]
