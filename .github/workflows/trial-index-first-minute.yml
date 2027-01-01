@@ -1,0 +1,32 @@
+name: Trial index first minute (never merged)
+on:
+  push:
+    branches: [claude/trial-index-first-minute]
+permissions:
+  contents: read
+concurrency:
+  group: trial-index-first-minute
+  cancel-in-progress: true
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: The tools gwt installs
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then python -m pip install torch --index-url https://download.pytorch.org/whl/cpu; fi
+          python -m pip install -r crates/gwt-core/runtime/project_index_requirements.txt
+      - name: Measure
+        shell: bash
+        env:
+          HF_HOME: ${{ runner.temp }}/hf
+        run: python -u .github/bench/first_minute.py
