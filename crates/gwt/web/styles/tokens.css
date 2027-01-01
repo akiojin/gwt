@@ -1,8 +1,7 @@
 /* Operator Design System — shared palette and layout for the v4 GUI.
- * Both palettes follow mock-full-refresh-v4.html: neutral surfaces, blue for
- * actions, green for running, amber for people. The mock's faintest text and
- * lines and its translucent fills are darkened or flattened to opaque values,
- * so text keeps WCAG AA on every surface it sits on.
+ * Both palettes are a building site, by night and by day: the teal of the roofs
+ * for actions, green for running, the yellow of the tape for people. Every colour
+ * is dark or light enough that text keeps WCAG AA on every surface it sits on.
  */
 
 :root {
@@ -56,64 +55,64 @@
 
 :root[data-theme="dark"] {
   /* The page, what stands beside and below it, a card on it, and what floats
-     above it (mock v4 canvas / rail / surface / raised). */
-  --color-canvas: #0d0e10;
-  --color-rail: #0d0e10;
-  --color-surface: #141518;
-  --color-raised: #1b1c20;
+     above it. */
+  --color-canvas: #141a2e;
+  --color-rail: #10152a;
+  --color-surface: #271d22;
+  --color-raised: #2e2227;
   /* The mark of the chosen one, on --color-surface-elevated. */
-  --color-thumb: #33343b;
-  --color-surface-elevated: #1b1c20;
-  /* What a person writes into: a hollow in a card and in the page (mock v4 inset). */
-  --color-field: #0a0b0c;
+  --color-thumb: #5a3428;
+  --color-surface-elevated: #3a2a2a;
+  /* What a person writes into: a hollow in a card and in the page. */
+  --color-field: #130f18;
   --color-overlay: var(--color-scrim);
-  --color-scrim: rgba(0, 0, 0, 0.55);
+  --color-scrim: rgba(16, 10, 20, 0.72);
 
-  --color-text: #ededef;
-  --color-text-strong: #fafafa;
-  --color-text-muted: #a0a0a8;
-  /* Times, counts and the line under a name: one step below muted (mock v4 ink-3). */
-  --color-text-faint: #8b8b95;
-  --color-text-disabled: #8a8a94;
+  --color-text: #eadcc4;
+  --color-text-strong: #fcf1d8;
+  --color-text-muted: #cbb899;
+  /* Times, counts and the line under a name: one step below muted. */
+  --color-text-faint: #b8a488;
+  --color-text-disabled: #b8a488;
 
-  --color-display-fg: #ededef;
+  --color-display-fg: #eadcc4;
 
-  --color-status-strip-bg: #0d0e10;
-  --color-status-strip-fg: #ededef;
-  --color-status-strip-divider: #292a2e;
+  --color-status-strip-bg: #10152a;
+  --color-status-strip-fg: #eadcc4;
+  --color-status-strip-divider: #4a3430;
 
-  --color-button-bg: #5e9bff;
-  --color-button-bg-hover: #7fb0ff;
-  --color-button-fg: #0b1220;
+  --color-button-bg: #187570;
+  --color-button-bg-hover: #147f79;
+  --color-button-fg: #fff;
   --color-danger-button-fg: #1f0c0d;
   --color-danger-button-bg-hover: #ff8a8b;
-  --color-button-border: #3a3b41;
+  --color-button-border: #6b4838;
 
-  --color-border: #292a2e;
-  --color-border-strong: #3a3b41;
-  --color-focus-ring: #5e9bff;
+  --color-border: #4a3430;
+  --color-border-strong: #6b4838;
+  --color-focus-ring: #5fd0c0;
 
-  --color-link: #7fb0ff;
-  --color-link-hover: #a5c8ff;
+  --color-link: #5fd0c0;
+  --color-link-hover: #94e4d8;
 
-  --color-accent: #5e9bff;
-  --color-success-soft: #17251f;
-  --color-accent-soft: #1d2534;
-  --color-warning: #e8a33d;
-  --color-warning-soft: #29221a;
-  --color-danger-soft: #2a1d20;
-  --color-info: #7fb0ff;
-  --color-info-soft: #1d2534;
-  --color-neutral-soft: #1f2024;
+  --color-accent: #5fd0c0;
+  --color-success-soft: #26301c;
+  --color-accent-soft: #153430;
+  --color-warning: #ffc93c;
+  --color-warning-soft: #3a2c14;
+  --color-danger-soft: #4a1a18;
+  --color-info: #5fd0c0;
+  --color-info-soft: #153430;
+  --color-neutral-soft: #3a2c2b;
 
-  --color-state-active: #4cc38a;
-  --color-state-idle: #a0a0a8;
-  --color-state-blocked: #f0686a;
-  --color-state-done: #94a3b8;
-  --color-state-needs-input: #e8a33d;
+  --color-state-active: #a9d266;
+  --color-state-idle: #b8a488;
+  --color-state-blocked: #ff8f75;
+  --color-state-done: #c9b79c;
+  --color-state-needs-input: #ffc93c;
   --color-state-remote: #a78bfa;
-  --color-state-success: #4cc38a;
-  --color-role-pm: #5e9bff;
+  --color-state-success: #a9d266;
+  --color-role-pm: #5fd0c0;
 
   --agent-claude: #fbbf24;
   --agent-codex: #76cbbc;
@@ -123,10 +122,10 @@
   --agent-custom: #a1a8b3;
 
   /* Shadow */
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.22);
-  --shadow-2: 0 10px 30px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.22);
+  --shadow-1: none;
+  --shadow-2: 0 4px 0 #0c0812;
   /* A card on the page. */
-  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.26);
+  --shadow-card: none;
 
   /* Layout primitives */
   --space-0-5: 2px;
@@ -140,11 +139,11 @@
   --space-10: 40px;
   --space-12: 48px;
   --space-16: 64px;
-  --radius-xs: 4px;
-  --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
-  --radius-pill: 999px;
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-pill: 0px;
   /* Buttons and chips (operator-design-system FR-054). */
   --radius-control: var(--radius-pill);
 
@@ -157,67 +156,96 @@
   --motion-curve: cubic-bezier(0.2, 0.8, 0.2, 1);
   /* Goes a little past its place and comes back: a knob, a mark. */
   --motion-spring: cubic-bezier(0.3, 1.4, 0.6, 1);
+
+  /* What the building site is made of: timber, brick, brass, the teal of the
+     roofs, and the tape that says it is a person's turn. The colours are those
+     of the pictures (operator-design-system FR-097). */
+  --px-field: #130f18;
+  --px-step: #170d12;
+  --px-card: #271d22;
+  --px-lift: #4b312a;
+  --px-lift-light: #6d4836;
+  --px-line: #4f3831;
+  --px-line-strong: #7d5440;
+  --px-outline: #0c0812;
+  --px-timber: #8d3d2b;
+  --px-timber-light: #c5622f;
+  --px-brass: #f8d796;
+  --px-brick: #c5622f;
+  --px-brick-light: #ec8c2b;
+  --px-teal-light: #1da690;
+  --px-teal-dark: #0d3f3c;
+  --px-flag: #ec8c2b;
+  --px-knob: #f9e9b5;
+  --px-off: #85705f;
+  --px-red: #8f2a1c;
+  --px-red-light: #f0785a;
+  --px-tape: #fabd0e;
+  --px-tape-dark: #26071b;
+  --px-mine: #153430;
+  --px-mine-line: #187570;
+  --px-tape-row: repeating-linear-gradient(90deg, var(--px-tape) 0 8px, var(--px-tape-dark) 8px 16px);
 }
 
 :root[data-theme="light"] {
-  /* The mock's #fafafa and #f4f4f5, darkened until a white card is told apart
-     from the page (operator-design-system FR-054). */
-  --color-canvas: #f3f3f4;
-  --color-rail: #ededef;
-  --color-surface: #ffffff;
-  --color-raised: #ffffff;
-  --color-thumb: #ffffff;
-  --color-surface-elevated: #ebebed;
-  /* What a person writes into: a hollow in a card (mock v4 inset). */
-  --color-field: #f4f4f5;
+  /* Pale stone, dark enough that a card of paper is told apart from the page
+     (operator-design-system FR-054). */
+  --color-canvas: #efe6d3;
+  --color-rail: #e6d9bf;
+  --color-surface: #fffaf0;
+  --color-raised: #fffaf0;
+  --color-thumb: #dfc698;
+  --color-surface-elevated: #ebdabb;
+  /* What a person writes into: a hollow in a card. */
+  --color-field: #fffefb;
   --color-overlay: var(--color-scrim);
-  --color-scrim: rgba(20, 22, 26, 0.45);
+  --color-scrim: rgba(44, 16, 10, 0.45);
 
-  --color-text: #18181b;
-  --color-text-strong: #18181b;
-  --color-text-muted: #55555e;
-  /* Times, counts and the line under a name: one step below muted (mock v4 ink-3). */
-  --color-text-faint: #696972;
-  --color-text-disabled: #6b6b74;
+  --color-text: #3a2620;
+  --color-text-strong: #22100d;
+  --color-text-muted: #5f4738;
+  /* Times, counts and the line under a name: one step below muted. */
+  --color-text-faint: #664e3f;
+  --color-text-disabled: #664e3f;
 
-  --color-display-fg: #18181b;
+  --color-display-fg: #3a2620;
 
-  --color-status-strip-bg: #ededef;
-  --color-status-strip-fg: #18181b;
-  --color-status-strip-divider: #dadade;
+  --color-status-strip-bg: #e6d9bf;
+  --color-status-strip-fg: #3a2620;
+  --color-status-strip-divider: #cfb98f;
 
-  --color-button-bg: #1f6feb;
-  --color-button-bg-hover: #1a5fd0;
-  --color-button-fg: #ffffff;
+  --color-button-bg: #176b66;
+  --color-button-bg-hover: #1a7671;
+  --color-button-fg: #fff;
   --color-danger-button-fg: #ffffff;
   --color-danger-button-bg-hover: #9b1c22;
-  --color-button-border: #c9c9cf;
+  --color-button-border: #a9835a;
 
-  --color-border: #dadade;
-  --color-border-strong: #c9c9cf;
-  --color-focus-ring: #1f6feb;
+  --color-border: #d3bf98;
+  --color-border-strong: #a9835a;
+  --color-focus-ring: #0d5a55;
 
-  --color-link: #1a5fd0;
-  --color-link-hover: #174fae;
+  --color-link: #0d5a55;
+  --color-link-hover: #083f3b;
 
-  --color-accent: #1a5fd0;
-  --color-success-soft: #e5f3ec;
-  --color-accent-soft: #e8f0fd;
-  --color-warning: #8a5000;
-  --color-warning-soft: #fbf3e3;
-  --color-danger-soft: #fbecec;
-  --color-info: #1a5fd0;
-  --color-info-soft: #e8f0fd;
-  --color-neutral-soft: #ececee;
+  --color-accent: #0d5a55;
+  --color-success-soft: #e3ebcb;
+  --color-accent-soft: #d6ebe4;
+  --color-warning: #7a4700;
+  --color-warning-soft: #fbe9bd;
+  --color-danger-soft: #f8dcd0;
+  --color-info: #0d5a55;
+  --color-info-soft: #d6ebe4;
+  --color-neutral-soft: #ebdabb;
 
-  --color-state-active: #157347;
-  --color-state-idle: #55555e;
-  --color-state-blocked: #c0262d;
-  --color-state-done: #4b5563;
-  --color-state-needs-input: #8a5000;
+  --color-state-active: #425a10;
+  --color-state-idle: #664e3f;
+  --color-state-blocked: #a02414;
+  --color-state-done: #664e3f;
+  --color-state-needs-input: #7a4700;
   --color-state-remote: #6d28d9;
-  --color-state-success: #157347;
-  --color-role-pm: #1a5fd0;
+  --color-state-success: #425a10;
+  --color-role-pm: #0d5a55;
 
   --agent-claude: #92400e;
   --agent-codex: #0b5a53;
@@ -227,10 +255,10 @@
   --agent-custom: #4b5563;
 
   /* Shadow */
-  --shadow-1: 0 1px 2px rgba(20, 26, 38, 0.05);
-  --shadow-2: 0 10px 30px rgba(20, 26, 38, 0.10), 0 2px 6px rgba(20, 26, 38, 0.06);
+  --shadow-1: none;
+  --shadow-2: 0 4px 0 #cfb98f;
   /* A card on the page. */
-  --shadow-card: 0 4px 14px rgba(20, 26, 38, 0.07);
+  --shadow-card: none;
 
   /* Layout primitives — match dark for parity */
   --space-0-5: 2px;
@@ -244,11 +272,11 @@
   --space-10: 40px;
   --space-12: 48px;
   --space-16: 64px;
-  --radius-xs: 4px;
-  --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
-  --radius-pill: 999px;
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-pill: 0px;
   /* Buttons and chips (operator-design-system FR-054). */
   --radius-control: var(--radius-pill);
 
@@ -261,6 +289,35 @@
   --motion-curve: cubic-bezier(0.2, 0.8, 0.2, 1);
   /* Goes a little past its place and comes back: a knob, a mark. */
   --motion-spring: cubic-bezier(0.3, 1.4, 0.6, 1);
+
+  /* What the building site is made of: timber, brick, brass, the teal of the
+     roofs, and the tape that says it is a person's turn. The colours are those
+     of the pictures (operator-design-system FR-097). */
+  --px-field: #fffefb;
+  --px-step: #b98e5f;
+  --px-card: #fffaf0;
+  --px-lift: #ecd3a4;
+  --px-lift-light: #fbeccb;
+  --px-line: #cbb084;
+  --px-line-strong: #9f7048;
+  --px-outline: #5c2023;
+  --px-timber: #c5622f;
+  --px-timber-light: #f8a735;
+  --px-brass: #f9e9b5;
+  --px-brick: #b64f2f;
+  --px-brick-light: #db803f;
+  --px-teal-light: #1da690;
+  --px-teal-dark: #0a4643;
+  --px-flag: #c5622f;
+  --px-knob: #fffefb;
+  --px-off: #836a58;
+  --px-red: #8f2a1c;
+  --px-red-light: #c5432c;
+  --px-tape: #fabd0e;
+  --px-tape-dark: #26071b;
+  --px-mine: #d6ebe4;
+  --px-mine-line: #5a9a90;
+  --px-tape-row: repeating-linear-gradient(90deg, var(--px-tape) 0 8px, var(--px-tape-dark) 8px 16px);
 }
 
 /* prefers-reduced-motion: reduce — Living Telemetry / intro fall back to static */

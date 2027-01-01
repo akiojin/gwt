@@ -673,18 +673,6 @@ li[data-state="current"] > .update-modal__step-mark {
   border-bottom: 1px solid var(--color-border);
 }
 
-.app-side__logo {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  background: var(--color-text-strong);
-  color: var(--color-rail);
-  font: 600 var(--type-xs)/1 var(--font-mono);
-}
-
 .app-side__head .app-head__device {
   margin-inline-start: auto;
   padding: 1px 6px;
@@ -969,9 +957,6 @@ li[data-state="current"] > .update-modal__step-mark {
 .task-mark[data-state="waiting"] { color: var(--color-state-needs-input); }
 .task-mark[data-state="error"] { color: var(--color-state-blocked); }
 .task-mark[data-state="running"] { color: var(--color-state-active); }
-.task-mark .task-mark__solid { fill: currentColor; stroke: none; }
-.task-mark__cut { stroke: var(--color-surface); }
-.task-mark__track { opacity: 0.3; }
 
 /* Only a running task's mark turns, whole and slowly. useTurningMark.js sets
    data-turning while the mark is in sight and gives it the angle of the clock.
@@ -1444,14 +1429,6 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .task-section__head > .task-tally:last-child { padding-right: var(--space-2); }
 
-/* How far something is (components/ProgressRing.jsx). It fills as work ends. */
-.progress-ring { display: inline-grid; flex: none; width: 20px; height: 20px; color: var(--color-button-bg); }
-.progress-ring[data-done] { color: var(--color-state-success); }
-.progress-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); fill: none; stroke: currentColor; stroke-width: 2.6; }
-.progress-ring__track { stroke: var(--color-border-strong); }
-.progress-ring__fill { stroke-linecap: round; transition: stroke-dashoffset var(--motion-slow) var(--motion-curve), stroke var(--motion-medium) var(--motion-curve); }
-.progress-ring[data-at-once] .progress-ring__fill, .op-usage-bar__fill[data-at-once] { transition: none; }
-.progress-ring__fill[data-empty] { stroke-linecap: butt; }
 
 /* Digits that changed roll to their new value (components/RollingNumber.jsx).
    At rest a number is plain text, so nothing here runs. */
@@ -6043,28 +6020,6 @@ button.workspace-board-ref:focus-visible {
   text-align: right;
 }
 
-.op-usage-bar {
-  height: 8px;
-  border-radius: 999px;
-  background: var(--color-surface);
-  overflow: hidden;
-}
-
-.op-usage-bar__fill {
-  height: 100%;
-  border-radius: inherit;
-  background: var(--color-accent);
-  transition: width var(--motion-slow) var(--motion-curve), background-color var(--motion-medium) var(--motion-curve);
-}
-
-.op-usage-bar__fill[data-severity="warning"] {
-  background: var(--color-state-needs-input);
-}
-
-.op-usage-bar__fill[data-severity="danger"] {
-  background: var(--color-state-blocked);
-}
-
 .op-usage-chart {
   display: flex;
   align-items: flex-end;
@@ -6364,9 +6319,7 @@ button.workspace-board-ref:focus-visible {
 .project-themes__group h2 { margin: var(--space-1) 0 0; font-size: var(--type-xs); color: var(--color-text-muted); font-weight: 600; }
 .project-themes__group > p { margin: 0; }
 .project-themes__progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
-.project-themes button.project-themes__danger:not(:disabled) { color: var(--color-state-blocked); }
 .modal-body .project-themes__error { margin-top: var(--space-2); }
-.project-themes button.project-themes__primary:not(:disabled) { border-color: var(--color-accent); color: var(--color-text-strong); }
 .project-themes__purpose { white-space: pre-line; font-size: var(--type-sm); line-height: 1.8; max-width: 72ch; }
 .project-themes__conditions { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding-left: var(--space-4); }
 .project-themes__conditions > li { padding-left: var(--space-1); }
