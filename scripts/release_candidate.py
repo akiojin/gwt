@@ -3,8 +3,8 @@
 
 The release-flow spec (Issue #8213). A develop push publishes a
 release candidate `vX.Y.Z-rc.N`: `X.Y.Z` is the version the next formal
-release would get from the commits since the latest formal tag
-(`compute_release_version.py`, `bump=auto`), and `N` counts the candidates of
+release would get from the commits since the latest formal tag, or from the
+version the owner decided (`compute_release_version.py`, `bump=auto`), and `N` counts the candidates of
 that version. A formal release is the promotion of the newest published
 candidate, so `Prepare Release` refuses to run until it covers develop. A run
 that stopped after tagging leaves a tag without a release; such a tag uses up
@@ -109,7 +109,9 @@ def changes_distribution(paths: Sequence[str]) -> bool:
     return bool(paths) and not specs_only(paths)
 
 
-def plan_next(cargo_toml: str, runner: crv.CommandRunner) -> dict[str, str]:
+def plan_next(
+    cargo_toml: str, runner: crv.CommandRunner, declared: str | None = None
+) -> dict[str, str]:
     """Decide the candidate this develop push publishes, or why it publishes none."""
     formal_tag = crv.latest_version_tag(runner)
     formal = crv.parse_tag(formal_tag) or (0, 0, 0)
@@ -124,7 +126,7 @@ def plan_next(cargo_toml: str, runner: crv.CommandRunner) -> dict[str, str]:
     if crv.count_commits(commit_range, runner) == 0:
         return {"skip": f"no commits since {formal_tag}"}
     subjects, body = crv.gather_commits(commit_range, runner)
-    base_text = crv.resolve_version(formal_tag, subjects, body, "auto")
+    base_text = crv.resolve_version(formal_tag, subjects, body, "auto", declared)
     base = crv.parse_tag(f"v{base_text}")
 
     cycle = candidates_after(formal, runner)
@@ -182,7 +184,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "next":
             cargo_toml = (Path(__file__).resolve().parents[1] / "Cargo.toml").read_text(encoding="utf-8")
-            for key, value in plan_next(cargo_toml, runner).items():
+            for key, value in plan_next(cargo_toml, runner, crv.read_declared_version()).items():
                 print(f"{key}={value}")
         else:
             print(promotable(args.version, args.ref, runner))
