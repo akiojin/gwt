@@ -4097,6 +4097,26 @@ mod tests {
             write("user", "Go on.", OfTheTool);
             write("assistant", "The build failed.", Ends);
             assert_eq!(ends(nothing()), ["The build failed."], "{tool}");
+            if claude {
+                // Claude Code also writes such a word as a command that waited.
+                let waited = serde_json::json!({"type": "attachment", "uuid": "waited",
+                    "sessionId": "conversation", "cwd": cwd, "isSidechain": false,
+                    "attachment": {"type": "queued_command", "commandMode": "prompt",
+                        "prompt": "<task-notification>done</task-notification>",
+                        "origin": {"kind": "task-notification"}}});
+                let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+                writeln!(out, "{waited}").unwrap();
+                drop(out);
+                write("assistant", "I look at the result.", OnTheWay);
+                assert_eq!(ends(null()), none);
+            }
+            // Something is given to the PM behind its answer, and the hook hands
+            // none. The record does not tell whether that answer already went to
+            // Home at an earlier end of the turn, so it is not written on a guess.
+            write("user", "Is it done?", Unmarked);
+            write("assistant", "It is done.", Ends);
+            write("user", &round, Unmarked);
+            assert_eq!(ends(null()), none, "{tool}");
 
             // What the hook hands over stays the answer, whatever the record says.
             write("user", "What now?", Unmarked);
