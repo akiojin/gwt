@@ -5885,10 +5885,16 @@ mod tests {
         let queue = || queue_due_issue_refresh(&broker, &repo, &index_root, &repo_hash).unwrap();
         queue();
         assert_eq!(due(&broker), Some(first));
-        let claim = broker
-            .claim_next_where(|target| *target == issues)
-            .unwrap()
-            .expect("the Issues get their turn");
+        // The rest after the turn of the files is as long as that turn was.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let claim = loop {
+            let claim = broker.claim_next_where(|target| *target == issues).unwrap();
+            if let Some(claim) = claim {
+                break claim;
+            }
+            assert!(Instant::now() < deadline, "the Issues get their turn");
+            std::thread::sleep(Duration::from_millis(5));
+        };
         claim.fail("no luck").unwrap();
         queue();
         assert_eq!(due(&broker), None, "the rest after a failure stands");
