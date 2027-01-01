@@ -101,6 +101,12 @@ fn names_a_file(word: &str) -> bool {
         })
 }
 
+/// Whether the next word of `rest` is a later part of the same folder.
+fn goes_on_as_a_folder(rest: &str) -> bool {
+    (words(rest).next())
+        .is_some_and(|(_, word)| word.contains(is_separator) && !begins_another(word))
+}
+
 /// Where the folder surely is over, whatever its name: `: `, `:10`, `; `, `, `,
 /// a quote, the end of a Japanese sentence, or where the text was cut.
 fn surely_over(text: &str) -> usize {
@@ -109,7 +115,9 @@ fn surely_over(text: &str) -> usize {
         let next = chars.peek().map(|(_, next)| *next);
         let over = match c {
             ':' => next.is_none_or(|next| next.is_whitespace() || next.is_ascii_digit()),
-            ';' | ',' => next.is_none_or(char::is_whitespace),
+            ';' => next.is_none_or(char::is_whitespace),
+            // `Last, First/…`: the folder goes on behind the comma.
+            ',' => next.is_none_or(char::is_whitespace) && !goes_on_as_a_folder(&text[at + 1..]),
             // The name can have one: O'Hara.
             '\'' | '’' => !next.is_some_and(char::is_alphanumeric),
             '"' | '`' | '“' | '”' | '「' | '」' | '『' | '』' | '。' | '、' | '：' | '；' | '…' => {
@@ -425,6 +433,23 @@ mod tests {
             ("/Users/ a/x.json", "*"),
             ("/Users/ ", "* "),
             ("/Users/", "*"),
+        ]);
+    }
+
+    /// `Last, First` is a name of a person's folder on Windows. The comma ends
+    /// nothing where the next word is a later part of the same folder.
+    #[test]
+    fn a_comma_in_a_name_ends_no_folder_that_goes_on_behind_it() {
+        check(&[
+            (
+                r"C:\Users\Smith, John\.codex\auth.json: Access is denied. (os error 5)",
+                "*: Access is denied. (os error 5)",
+            ),
+            ("open /Users/Smith, John/x.json: denied", "open *: denied"),
+            ("/home/Smith, John/notes and more/x.toml, try again", "*, try again"),
+            // What comes after this comma is the sentence.
+            ("cannot read /Users/Foo Bar/x.toml, try again", "cannot read *, try again"),
+            ("/Users/Foo Bar, see https://example.test/help", "*, see https://example.test/help"),
         ]);
     }
 
