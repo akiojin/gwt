@@ -461,7 +461,8 @@ try {
       windows ? ['/d','/s','/c',hook.command] : ['-c',hook.command],
       {input, stdio:['pipe','ignore','inherit'], timeout:60000, windowsHide:true, windowsVerbatimArguments:windows});
     startupEvent('session_start_hook_returned',{exit_status:result.status,signal:result.signal,error_code:result.error?.code ?? null});
-    if (result.error || result.status !== 0) throw new Error('SessionStart hook failed: ' + (result.error?.message || result.status));
+    // A hook may end before it has read its input (EPIPE). How it ended counts.
+    if (result.status !== 0) throw new Error('SessionStart hook failed: ' + (result.status ?? result.error?.message));
   }
 } catch (error) { startupEvent('session_start_failed'); console.error('GWT_FAKE_PROVIDER_HOOK_ERROR ' + error.message); process.exit(1); }
 startupEvent('session_start_returned');
