@@ -10060,6 +10060,29 @@ impl AppRuntime {
         })
     }
 
+    // During restore the source Session carries the Issue and launch route
+    // until launch preparation attaches the new Session (#4804).
+    fn task_session_id<'a>(
+        &'a self,
+        id: &str,
+        window: &'a gwt::PersistedWindowState,
+    ) -> Option<&'a str> {
+        window.session_id.as_deref().or_else(|| {
+            self.restore_launch_windows.get(id).and_then(Option::as_deref)
+        })
+    }
+
+    fn task_issue_number(
+        window: &gwt::PersistedWindowState,
+        pending: Option<&LaunchFeedbackContext>,
+        session_issue: impl FnOnce() -> Option<u64>,
+    ) -> Option<u64> {
+        pending
+            .and_then(|context| context.scheduler_issue_number)
+            .or(window.linked_issue_number)
+            .or_else(session_issue)
+    }
+
     fn scheduler_window_snapshot_with_session_metadata(
         &self,
         project_tab_id: &str,
@@ -10099,23 +10122,11 @@ impl AppRuntime {
                             // Binding the placeholder would prevent exact deferral.
                             return None;
                         }
-                        let (session_issue, monitor_owned) = window
-                            .session_id
-                            .as_deref()
-                            // Issue #4804: a restored pane has no new Session
-                            // until launch preparation applies, but its source
-                            // carries the Issue and autonomous launch route.
-                            .or_else(|| {
-                                self.restore_launch_windows
-                                    .get(&window_id)
-                                    .and_then(Option::as_deref)
-                            })
+                        let (session_issue, monitor_owned) = self
+                            .task_session_id(&window_id, window)
                             .map(session_metadata)
                             .unwrap_or_default();
-                        let issue_number = pending
-                            .and_then(|context| context.scheduler_issue_number)
-                            .or(window.linked_issue_number)
-                            .or(session_issue);
+                        let issue_number = Self::task_issue_number(window, pending, || session_issue);
                         Some(gwt::SchedulerWindowObservation {
                             monitor_owned: pending
                                 .is_some_and(|context| context.scheduler_issue_number.is_some())

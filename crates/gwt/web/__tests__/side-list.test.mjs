@@ -136,6 +136,10 @@ test("a task's row names it and its address opens it", () => {
   assert.equal(row.title, "#42 Faster start");
   assert.equal(row.project, "gwt");
   assert.equal(row.url, `/p/${A}?issue=42&window=tab%3A%3Aagent`);
+  side.receive(change([], [task(`${A}:42`, "paused", { issue_number: 42, window_id: "tab::limit", agent_id: "codex" })]));
+  const [paused] = side.store.read().tasks;
+  assert.equal(paused.tool, "Codex");
+  assert.equal(paused.url, `/p/${A}?issue=42&window=tab%3A%3Alimit`);
 });
 
 test("a project shows its waiting decisions, but not an unknown count or one it cannot reach", () => {

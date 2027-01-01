@@ -124,6 +124,7 @@ fn told_by(standing: &TaskStanding<'_>) -> Option<SideTaskState> {
 struct IssueWork<'a> {
     agents: Vec<TaskAgent<'a>>,
     row: Option<usize>,
+    row_live: bool,
     /// Count commits from the active writer first, then the latest writer.
     counted: Option<(bool, Option<u64>)>,
 }
@@ -536,17 +537,38 @@ impl AppRuntime {
         tasks
     }
 
+    // The event loop must never wait for the session ledger.
+    fn side_task_number(
+        &self,
+        tab: &ProjectTabRuntime,
+        id: &str,
+        window: &gwt::PersistedWindowState,
+    ) -> Option<u64> {
+        let pending = self.scheduler_pending_feedback_for_window(id, &tab.project_root);
+        if pending.is_some_and(|context| context.pending_review_dispatch.is_some())
+            && window.session_id.is_none()
+        {
+            return None;
+        }
+        Self::task_issue_number(window, pending, || {
+            self.task_session_id(id, window)
+                .and_then(|session| self.launch_wizard_cache.ready_session_by_id(session))
+                .and_then(|session| session.linked_issue_number)
+        })
+    }
+
     /// The tasks whose agent ended with an error and that the queue does not
     /// have, so that only the Issue tells whether they are over.
     pub(super) fn failures_out_of_the_queue(&self, tab: &ProjectTabRuntime) -> HashSet<u64> {
         let windows = &tab.workspace.persisted().windows;
-        let failed = |window: &&gwt::PersistedWindowState| {
+        let failed = |window: &gwt::PersistedWindowState| {
             let id = combined_window_id(&tab.id, &window.id);
-            self.window_status(&id).unwrap_or(window.status) == WindowProcessStatus::Error
+            if self.window_status(&id).unwrap_or(window.status) != WindowProcessStatus::Error {
+                return None;
+            }
+            self.side_task_number(tab, &id, window)
         };
-        let mut numbers: HashSet<_> = (windows.iter().filter(failed))
-            .filter_map(|window| window.linked_issue_number)
-            .collect();
+        let mut numbers: HashSet<_> = windows.iter().filter_map(failed).collect();
         if let Some(state) = self.project_state_for_tab(&tab.id) {
             for item in state
                 .scheduler_inbox_cache
@@ -700,7 +722,7 @@ impl AppRuntime {
                 let rested = rest.since_ms.max(started);
                 let recent = works || is_recent(rested, now_ms);
                 rests.insert(id.clone(), rest);
-                let number = window.linked_issue_number;
+                let number = self.side_task_number(tab, &id, window);
                 // A reviewer reads the work and commits nothing of its own.
                 let commits_itself = !self.scheduler_review_dispatch_windows.contains(&id);
                 let own_commits = (window.session_id.as_deref())
@@ -710,7 +732,8 @@ impl AppRuntime {
                 let mut state = state;
                 let agent = self.task_agent(&id, status, rested, now_ms);
                 // The window of one without a process is a record.
-                if works && !agent.live {
+                let live = agent.live;
+                if works && !live {
                     state = SideTaskState::Stopped;
                 }
                 let mut work = number.map(|number| works_on.entry(number).or_default());
@@ -724,7 +747,7 @@ impl AppRuntime {
                 {
                     continue;
                 }
-                if let Some(IssueWork { row: Some(row), counted, .. }) = &mut work {
+                if let Some(IssueWork { row: Some(row), row_live, counted, .. }) = &mut work {
                     let row = *row;
                     let task: &mut SideTaskView = &mut list.tasks[row];
                     task.recent |= recent;
@@ -732,12 +755,15 @@ impl AppRuntime {
                     // ended. One stopped earlier said "stopped" for good.
                     let rests =
                         |state| matches!(state, SideTaskState::Stopped | SideTaskState::Idle);
-                    let speaks = if rests(state) && rests(task.state) {
+                    let speaks = if live != *row_live {
+                        live
+                    } else if rests(state) && rests(task.state) {
                         started > task.started_at_ms
                     } else {
                         state < task.state
                     };
                     if speaks {
+                        *row_live = live;
                         task.state = state;
                         task.window_id = Some(id);
                         task.agent_id = window.agent_id.clone();
@@ -753,6 +779,7 @@ impl AppRuntime {
                 match work {
                     Some(work) => {
                         work.row = Some(list.tasks.len());
+                        work.row_live = live;
                         work.counted = commits_itself.then_some((works, started));
                     }
                     None if !recent && state != SideTaskState::Idle => {
