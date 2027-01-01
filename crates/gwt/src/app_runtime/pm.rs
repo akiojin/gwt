@@ -490,7 +490,7 @@ fn pm_launch_refusal_is_transient(detail: &str) -> bool {
 }
 
 /// Why a PM that moves to another account has to wait.
-const THE_LAST_PM_STILL_RUNS: &str = "The program of the last Project Manager is still running. gwt looks again by itself and starts the Project Manager once it has ended.";
+const THE_LAST_PM_STILL_RUNS: &str = "The program of the last Project Manager is still running. The Project Manager can start once it has ended.";
 
 /// After a crash of gwt, what the last PM had started can outlive it for a
 /// moment, or its older window is looked at first. The next look finds the
@@ -987,12 +987,7 @@ impl AppRuntime {
                     project_root = %project_root.display(),
                     "the tool of the last Project Manager still runs; looking again later"
                 );
-                self.look_again_for_the_pm_place(&context, prefs);
-                Self::record_pm_start_block(
-                    project_root,
-                    pm_registry::PmStartBlockKind::LaunchFailed,
-                    THE_LAST_PM_STILL_RUNS.to_string(),
-                );
+                self.wait_for_the_last_pm_to_end(&context, prefs);
                 if let Some(deadline) = self
                     .project_state_for_root_mut(project_root)
                     .and_then(|state| state.startup_pm_wait_until.as_mut())
@@ -1061,6 +1056,32 @@ impl AppRuntime {
                     &registration.session_id,
                 )
         })
+    }
+
+    fn wait_for_the_last_pm_to_end(
+        &mut self,
+        context: &super::ProjectContext,
+        prefs: &pm_registry::PmPrefs,
+    ) {
+        self.look_again_for_the_pm_place(context, prefs);
+        // A reason from before would stay in its place.
+        Self::clear_pm_start_block(&context.project_root);
+        Self::record_pm_start_block(
+            &context.project_root,
+            pm_registry::PmStartBlockKind::LaunchFailed,
+            THE_LAST_PM_STILL_RUNS.to_string(),
+        );
+    }
+
+    /// Nobody waits for it any more.
+    fn forget_that_the_last_pm_runs(project_root: &Path) {
+        let prefs = pm_registry::pm_prefs_path_for_repo_path(project_root);
+        let block = pm_registry::load_pm_prefs(&prefs)
+            .ok()
+            .and_then(|prefs| prefs.start_block);
+        if block.is_some_and(|block| block.reason == THE_LAST_PM_STILL_RUNS) {
+            Self::clear_pm_start_block(project_root);
+        }
     }
 
     fn pm_window_left_open(&self, tab_id: &str, prefs: &pm_registry::PmPrefs) -> Option<String> {
@@ -1167,6 +1188,7 @@ impl AppRuntime {
                 .retain(|tab| *tab != context.tab_id);
             self.pending_startup_pm_tabs
                 .retain(|tab| *tab != context.tab_id);
+            Self::forget_that_the_last_pm_runs(&context.project_root);
         }
     }
 
@@ -1642,6 +1664,7 @@ impl AppRuntime {
                     state.pm_to_bring_back = None;
                     state.pm_place_looks = Default::default();
                 }
+                Self::forget_that_the_last_pm_runs(&root);
                 continue;
             }
             if self.pending_startup_pm_tabs.contains(&tab_id) {
@@ -2052,6 +2075,7 @@ impl AppRuntime {
         }
         if let Some(state) = self.project_state_mut(context).filter(|_| !enabled) {
             state.pm_to_bring_back = None;
+            Self::forget_that_the_last_pm_runs(&project_root);
         }
         self.pm_status_broadcast_events(context)
     }
@@ -2304,7 +2328,11 @@ impl AppRuntime {
         let registration = match pm_registry::load_pm_prefs(&prefs_path) {
             // Its successor would be refused, with the conversation given up.
             Ok(prefs) if self.the_last_pm_still_runs(&prefs) => {
-                return refuse(THE_LAST_PM_STILL_RUNS)
+                let waits = self.pending_pm_launch_retry_tabs.contains(&tab_id);
+                if !new_conversation && !waits {
+                    self.wait_for_the_last_pm_to_end(context, &prefs);
+                }
+                return refuse(THE_LAST_PM_STILL_RUNS);
             }
             Ok(prefs) => prefs.registration,
             Err(error) => {

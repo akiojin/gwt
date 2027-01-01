@@ -1417,6 +1417,17 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     runtime.retry_transient_pm_launch_failures();
     assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
     runtime.pending_startup_pm_tabs.clear();
+    // Whoever does not want it any more is not told that it waits.
+    runtime.set_pm_auto_start_events(&context, false);
+    assert!(told().is_none());
+    assert!(!starts(&mut runtime));
+    // Asked for by hand, it comes as soon as it can, whatever the setting says.
+    runtime.retry_transient_pm_launch_failures();
+    runtime.pending_startup_pm_tabs.clear();
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+    runtime.restart_pm(&context, false).unwrap_err();
+    assert!(told().is_some());
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
     fs::remove_file(&sidecar).unwrap();
     assert!(starts(&mut runtime));
     assert!(told().is_none());
