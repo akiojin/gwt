@@ -149,7 +149,7 @@ test.describe.serial("Codex and Claude speed settings (live backend)", () => {
     await selectWizardAgent(page, "codex");
     await expect.poll(() => latestWizardView(page)).toMatchObject({
       selected_agent_id: "codex", selected_model: "gpt-6-sol",
-      selected_reasoning: "medium", codex_speed: "ultrafast",
+      selected_reasoning: "high", codex_speed: "ultrafast",
     });
     await expect(speed.locator('[data-value="ultrafast"]')).toHaveAttribute("aria-checked", "true");
   });
