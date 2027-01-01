@@ -103,6 +103,103 @@ class BoardIndexerTests(unittest.TestCase):
                 finally:
                     client.close()
 
+    def test_background_update_replaces_a_store_that_no_search_can_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self._write_board_history(home)
+            db_root = home / "index"
+
+            def update():
+                return runner.action_index_board_v2(
+                    self.REPO_HASH, None, mode="incremental", db_root=db_root, qos="background")
+
+            with mock.patch.dict(os.environ, {"HOME": str(home), "GWT_INDEX_FAKE_EMBEDDING": "1"}, clear=False):
+                self.assertTrue(runner.action_index_board_v2(self.REPO_HASH, None, db_root=db_root)["ok"])
+                db_path = runner.resolve_db_path(self.REPO_HASH, None, "board", db_root)
+                store = runner.resolve_active_store(db_path)
+
+                # A store that opens but whose vectors cannot be loaded.
+                open_collection = runner._make_chroma_collection
+                broken = mock.Mock()
+                broken.get.side_effect = RuntimeError("hnsw segment could not be loaded")
+                calls = []
+
+                def first_is_broken(path, name):
+                    calls.append(path)
+                    return (mock.Mock(), broken) if len(calls) == 1 else open_collection(path, name)
+
+                with mock.patch.object(runner, "_make_chroma_collection", side_effect=first_is_broken), \
+                        mock.patch.object(runner, "_new_store_works", return_value=True), \
+                        mock.patch.object(runner, "_store_answers_a_search", side_effect=[False, True]):
+                    healed = update()
+                self.assertTrue(healed["ok"], healed)
+                self.assertEqual(healed["indexed"], 2, "every post is made again")
+                self.assertEqual(len(calls), 2)
+                self.assertTrue(runner._store_answers_a_search(store, "board"))
+
+                # A store that does not even open.
+                for child in store.iterdir():
+                    if child.is_dir():
+                        shutil.rmtree(child)
+                (store / "chroma.sqlite3").write_bytes(b"not a SQLite database")
+                with self.assertRaises(Exception):
+                    update()  # Made new only just now: another new one would not help.
+                emptied = db_path.with_name(".board.emptied")
+                long_ago = time.time() - runner.STORE_RESET_REST_SECONDS - 60
+                os.utime(emptied, (long_ago, long_ago))
+                healed = update()
+                self.assertTrue(healed["ok"], healed)
+                self.assertEqual(runner._scope_document_count(db_path, "board"), (True, 2))
+
+    def test_background_update_without_changes_still_replaces_an_unreadable_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self._write_board_history(home)
+            db_root = home / "index"
+            with mock.patch.dict(os.environ, {"HOME": str(home), "GWT_INDEX_FAKE_EMBEDDING": "1"}, clear=False):
+                self.assertTrue(runner.action_index_board_v2(self.REPO_HASH, None, db_root=db_root)["ok"])
+                with mock.patch.object(runner, "_new_store_works", return_value=True), \
+                        mock.patch.object(runner, "_store_answers_a_search", return_value=False):
+                    healed = runner.action_index_board_v2(
+                        self.REPO_HASH, None, mode="incremental", db_root=db_root, qos="background")
+                self.assertTrue(healed["ok"], healed)
+                self.assertEqual(healed["indexed"], 2, "every post is made again")
+                with mock.patch.object(runner, "_store_answers_a_search", return_value=False):
+                    kept = runner.action_index_board_v2(
+                        self.REPO_HASH, None, mode="incremental", db_root=db_root, qos="background")
+                self.assertFalse(kept["ok"], "an index that no search can read is not done")
+
+    def test_store_is_kept_when_no_store_works_on_this_computer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self._write_board_history(home)
+            db_root = home / "index"
+            with mock.patch.dict(os.environ, {"HOME": str(home), "GWT_INDEX_FAKE_EMBEDDING": "1"}, clear=False):
+                self.assertTrue(runner.action_index_board_v2(self.REPO_HASH, None, db_root=db_root)["ok"])
+                db_path = runner.resolve_db_path(self.REPO_HASH, None, "board", db_root)
+                self.assertTrue(runner._new_store_works(db_path, "board"))
+                # A damaged Chroma: the store itself is fine.
+                with mock.patch.dict(sys.modules, {"chromadb": None}):
+                    self.assertEqual(runner._heal_repo_store(self.REPO_HASH, "board", db_root), "unreadable")
+                self.assertEqual(runner._scope_document_count(db_path, "board"), (True, 2))
+                self.assertEqual(list(db_path.parent.glob(".board.trial-*")), [])
+
+    def test_failed_background_update_keeps_a_store_that_searches_can_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self._write_board_history(home)
+            db_root = home / "index"
+            with mock.patch.dict(os.environ, {"HOME": str(home), "GWT_INDEX_FAKE_EMBEDDING": "1"}, clear=False):
+                self.assertTrue(runner.action_index_board_v2(self.REPO_HASH, None, db_root=db_root)["ok"])
+                db_path = runner.resolve_db_path(self.REPO_HASH, None, "board", db_root)
+                full_disk = mock.Mock()
+                full_disk.get.side_effect = OSError("no space left on device")
+                with mock.patch.object(runner, "_make_chroma_collection", return_value=(mock.Mock(), full_disk)):
+                    failed = runner.action_index_board_v2(
+                        self.REPO_HASH, None, mode="incremental", db_root=db_root, qos="background")
+                self.assertEqual(failed["error_code"], "BUILD_VERIFY_FAILED", failed)
+                self.assertEqual(runner._scope_document_count(db_path, "board"), (True, 2))
+
     def test_full_build_with_dropped_upserts_does_not_publish_or_advance_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

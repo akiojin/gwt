@@ -49,6 +49,17 @@ pub const DEFAULT_REFRESH_QUIET_PERIOD: Duration = Duration::from_secs(30);
 /// to 50% + 30s / observation window (at most 55% over ten minutes).
 pub const DEFAULT_REFRESH_CLAIM_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long an input that failed waits before gwt tries it once more by
+/// itself: after the first failure, the second, and so on. The last one stands
+/// for all later failures. A failure can pass (a slow disk, a lock) or be
+/// fixed by a newer gwt, and nobody should have to notice and repair it.
+const FAILED_INPUT_WAITS: [Duration; 4] = [
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(60 * 60),
+    Duration::from_secs(6 * 60 * 60),
+    Duration::from_secs(24 * 60 * 60),
+];
+
 const BROKER_DIR_NAME: &str = "refresh-broker";
 const TARGETS_DIR_NAME: &str = "targets";
 const HOST_OWNER_LOCK_NAME: &str = "refresh.owner.lock";
@@ -275,7 +286,8 @@ pub struct RefreshIntent {
 #[serde(rename_all = "kebab-case")]
 pub enum RefreshTargetState {
     /// Background intent waiting for its quiet deadline. No deadline means
-    /// the failed input is stopped until a source change or urgent request.
+    /// the input failed and rests for [`FAILED_INPUT_WAITS`], unless its
+    /// source changes or an urgent request comes first.
     Quiet,
     /// Runnable now (promoted or quiet deadline reached).
     Queued,
@@ -347,7 +359,17 @@ struct TargetRecord {
     resource_class: RefreshResourceClass,
     completed_epoch: Option<u64>,
     last_error: Option<String>,
+    /// The failures in a row of this input. Records written by an older gwt
+    /// have none, also for an input that had failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<FailedInput>,
     updated_at_millis: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct FailedInput {
+    times: u32,
+    at_millis: u64,
 }
 
 /// Read-only projection of one target record.
@@ -603,6 +625,7 @@ impl RefreshBroker {
             resource_class: intent.resource_class,
             completed_epoch: None,
             last_error: None,
+            failed: None,
             updated_at_millis: now,
         }
     }
@@ -648,6 +671,9 @@ impl RefreshBroker {
                     // stopped input requires an actual source change, not a
                     // replay with a newer epoch.
                     record.quiet_deadline_millis = Some(now.saturating_add(self.quiet_millis()));
+                    if source_changed {
+                        record.failed = None;
+                    }
                 }
             }
             RefreshTargetState::Queued => {}
@@ -768,11 +794,7 @@ impl RefreshBroker {
         candidates.sort_by(|(left_stem, left), (right_stem, right)| {
             priority_rank(left.priority)
                 .cmp(&priority_rank(right.priority))
-                .then_with(|| {
-                    left.quiet_deadline_millis
-                        .unwrap_or(0)
-                        .cmp(&right.quiet_deadline_millis.unwrap_or(0))
-                })
+                .then_with(|| due_millis(left).cmp(&due_millis(right)))
                 .then_with(|| left.updated_at_millis.cmp(&right.updated_at_millis))
                 .then_with(|| left_stem.cmp(right_stem))
         });
@@ -1027,12 +1049,31 @@ fn more_urgent(left: JobPriority, right: JobPriority) -> JobPriority {
 fn is_claimable(record: &TargetRecord, now: u64) -> bool {
     match record.state {
         RefreshTargetState::Queued => true,
-        RefreshTargetState::Quiet => record
-            .quiet_deadline_millis
-            .is_some_and(|deadline| deadline <= now),
+        RefreshTargetState::Quiet => due_millis(record) <= now,
         RefreshTargetState::Running | RefreshTargetState::DirtyDuringRun => true,
         RefreshTargetState::Ready => false,
     }
+}
+
+/// When a waiting record may be claimed.
+fn due_millis(record: &TargetRecord) -> u64 {
+    match record.state {
+        RefreshTargetState::Quiet => record
+            .quiet_deadline_millis
+            .unwrap_or_else(|| failed_input_rests_until(record)),
+        _ => 0,
+    }
+}
+
+fn failed_input_rests_until(record: &TargetRecord) -> u64 {
+    let failed = record.failed.unwrap_or(FailedInput {
+        times: 1,
+        at_millis: record.updated_at_millis,
+    });
+    let later = (failed.times.max(1) as usize - 1).min(FAILED_INPUT_WAITS.len() - 1);
+    failed
+        .at_millis
+        .saturating_add(FAILED_INPUT_WAITS[later].as_millis() as u64)
 }
 
 /// When the next background claim may start. A rest is as long as the claim it
@@ -1094,6 +1135,11 @@ impl RefreshClaim {
         &self.intent.target
     }
 
+    /// The broker this claim is from, to queue other work while it is held.
+    pub fn broker(&self) -> BrokerResult<RefreshBroker> {
+        RefreshBroker::open_with_clock(&self.root, self.quiet_period, self.clock.clone())
+    }
+
     /// Mark the claimed epoch complete. A newer epoch that arrived during
     /// the run becomes the single retained follow-up.
     pub fn complete(mut self) -> BrokerResult<()> {
@@ -1109,9 +1155,9 @@ impl RefreshClaim {
         })
     }
 
-    /// Stop automatic retries of this failed input, retaining the diagnostic.
-    /// A changed source or explicit request restores admission. A newer input
-    /// already submitted during this claim remains eligible.
+    /// Let this failed input rest for [`FAILED_INPUT_WAITS`], retaining the
+    /// diagnostic. A changed source or explicit request restores admission at
+    /// once. A newer input already submitted during this claim remains eligible.
     pub fn fail(mut self, message: impl Into<String>) -> BrokerResult<()> {
         self.settle(ClaimSettlement::Pending {
             error: Some(message.into()),
@@ -1160,6 +1206,7 @@ impl RefreshClaim {
                 ClaimSettlement::Complete => {
                     record.completed_epoch = Some(running_epoch);
                     record.last_error = None;
+                    record.failed = None;
                     let follow_up =
                         record.follow_up_required || record.desired_epoch > running_epoch;
                     if follow_up {
@@ -1180,14 +1227,24 @@ impl RefreshClaim {
                 }
                 ClaimSettlement::Pending { error, retry } => {
                     record.last_error = error;
+                    let same_input = record.desired_snapshot == self.intent.desired_snapshot;
+                    if !same_input {
+                        record.failed = None;
+                    } else if !retry {
+                        record.failed = Some(FailedInput {
+                            times: record
+                                .failed
+                                .map_or(1, |failed| failed.times.saturating_add(1)),
+                            at_millis: now,
+                        });
+                    }
                     if is_urgent(record.priority) {
                         record.state = RefreshTargetState::Queued;
                         record.quiet_deadline_millis = None;
                     } else {
                         record.state = RefreshTargetState::Quiet;
-                        record.quiet_deadline_millis = (retry
-                            || record.desired_snapshot != self.intent.desired_snapshot)
-                            .then_some(now.saturating_add(quiet_millis));
+                        record.quiet_deadline_millis =
+                            (retry || !same_input).then_some(now.saturating_add(quiet_millis));
                     }
                 }
             }
@@ -1581,7 +1638,123 @@ mod tests {
     }
 
     #[test]
-    fn failed_run_stops_unchanged_input_until_source_change_or_explicit_request() {
+    fn failed_input_is_tried_again_after_longer_and_longer_waits() {
+        const MINUTE: u64 = 60_000;
+        const HOUR: u64 = 60 * MINUTE;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let broker = RefreshBroker::open_with_clock(
+            tmp.path().join("broker"),
+            Duration::ZERO,
+            clock.clone(),
+        )
+        .expect("open");
+        let target = RefreshTarget::base("repo", [RefreshScope::Files, RefreshScope::FilesDocs]);
+        broker
+            .submit(intent(target.clone(), 1, JobPriority::Background))
+            .expect("submit");
+        let mut now = 10_000;
+        for wait in [
+            10 * MINUTE,
+            HOUR,
+            6 * HOUR,
+            24 * HOUR,
+            24 * HOUR, // never more often, and never given up
+        ] {
+            let claim = broker.claim_next().expect("claim").expect("claimable");
+            claim.fail("no luck").expect("fail");
+            clock.store(now + wait - 1, Ordering::SeqCst);
+            assert!(broker.claim_next().expect("resting").is_none(), "{wait}");
+            now += wait;
+            clock.store(now, Ordering::SeqCst);
+        }
+        // Work that only stays pending does not: the input has not got through.
+        let claim = broker.claim_next().expect("claim").expect("claimable");
+        claim.defer().expect("defer");
+        let claim = broker.claim_next().expect("claim").expect("claimable");
+        claim.fail("no luck").expect("fail");
+        clock.store(now + HOUR, Ordering::SeqCst);
+        assert!(broker.claim_next().expect("resting").is_none());
+        now += 24 * HOUR;
+        clock.store(now, Ordering::SeqCst);
+        // A success starts the count over.
+        let claim = broker.claim_next().expect("claim").expect("claimable");
+        claim.complete().expect("complete");
+        broker
+            .submit(intent(target, 2, JobPriority::Background))
+            .expect("submit");
+        let claim = broker.claim_next().expect("claim").expect("claimable");
+        claim.fail("no luck").expect("fail");
+        clock.store(now + 10 * MINUTE, Ordering::SeqCst);
+        assert!(broker.claim_next().expect("claim").is_some());
+    }
+
+    #[test]
+    fn input_that_failed_takes_its_turn_when_its_rest_ends() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let broker = RefreshBroker::open_with_clock(
+            tmp.path().join("broker"),
+            Duration::ZERO,
+            clock.clone(),
+        )
+        .expect("open");
+        let failed = RefreshTarget::base("repo", [RefreshScope::Board]);
+        broker
+            .submit(intent(failed.clone(), 1, JobPriority::Background))
+            .expect("submit");
+        let claim = broker.claim_next().expect("claim").expect("claimable");
+        claim.fail("no luck").expect("fail");
+        let rested = 10_000 + 10 * 60_000;
+        let mut order = Vec::new();
+        for (scope, at) in [
+            (RefreshScope::Works, rested - 1),
+            (RefreshScope::Memory, rested + 1),
+        ] {
+            clock.store(at, Ordering::SeqCst);
+            let target = RefreshTarget::base("repo", [scope]);
+            broker
+                .submit(intent(target.clone(), 2, JobPriority::Background))
+                .expect("submit");
+            order.push(target);
+        }
+        order.insert(1, failed);
+        for expected in order {
+            let claim = broker.claim_next().expect("claim").expect("claimable");
+            assert_eq!(claim.target(), &expected);
+            claim.complete().expect("complete");
+        }
+    }
+
+    #[test]
+    fn input_an_older_gwt_gave_up_on_is_tried_again() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let root = tmp.path().join("broker");
+        let broker =
+            RefreshBroker::open_with_clock(&root, Duration::ZERO, clock.clone()).expect("open");
+        let target = RefreshTarget::base("repo", [RefreshScope::Board]);
+        broker
+            .submit(intent(target.clone(), 1, JobPriority::Background))
+            .expect("submit");
+        let claim = broker.claim_next().expect("claim").expect("claimable");
+        claim.fail("index could not be read").expect("fail");
+        let path = broker.record_path(&target.file_stem());
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("record")).expect("json");
+        record
+            .as_object_mut()
+            .expect("object")
+            .remove("failed")
+            .expect("the count is written");
+        fs::write(&path, serde_json::to_vec(&record).expect("json")).expect("old record");
+        clock.store(10_000 + 10 * 60_000, Ordering::SeqCst);
+        let broker = RefreshBroker::open_with_clock(&root, Duration::ZERO, clock).expect("reopen");
+        assert!(broker.claim_next().expect("claim").is_some());
+    }
+
+    #[test]
+    fn failed_run_rests_unchanged_input_until_source_change_or_explicit_request() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let clock = Arc::new(AtomicU64::new(10_000));
         let broker = RefreshBroker::open_with_clock(
@@ -1604,14 +1777,11 @@ mod tests {
         assert_eq!(state.completed_epoch(), None);
         assert_eq!(state.last_error(), Some("runner exploded"));
         assert!(broker.claim_next().expect("claim during rest").is_none());
-        clock.store(86_412_000, Ordering::SeqCst);
+        clock.store(600_000, Ordering::SeqCst);
         let broker =
             RefreshBroker::open_with_clock(tmp.path().join("broker"), Duration::ZERO, clock)
                 .expect("reopen");
-        assert!(broker
-            .claim_next()
-            .expect("unchanged after a day")
-            .is_none());
+        assert!(broker.claim_next().expect("unchanged restart").is_none());
         let mut replay = intent(target.clone(), 2, JobPriority::Background);
         replay.desired_snapshot = "snapshot-1".to_string();
         broker.submit(replay).expect("same input with newer epoch");
