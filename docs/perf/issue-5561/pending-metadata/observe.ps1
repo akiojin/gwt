@@ -34,7 +34,7 @@ try {
         $previous[$key]=[Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $settings[$key])
     }
-    & (Join-Path $checkout 'scripts/verify-runtime-memory-budget.ps1') --headed
+    & (Join-Path $checkout 'scripts/verify-runtime-memory-budget.ps1')
     $result=$LASTEXITCODE
 } finally {
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key]) }

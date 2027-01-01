@@ -6,6 +6,7 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
+import { measuredHeadless } from "../browser-guard.cjs";
 
 const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const home = process.env.GWT_PLAYWRIGHT_CHECK_HOME;
@@ -69,7 +70,7 @@ test("isolated GUI keeps PM diagnostic volume bounded", async ({ page }, info) =
   expect(matchingLines).toBeLessThanOrEqual(350 * elapsedMs / 1000 / 100);
   expect(errors).toEqual([]);
   const evidence = { theme, started_at: startedAt, ended_at: endedAt, elapsed_ms: elapsedMs,
-    measured_ten_minutes: elapsedMs >= 600_000, headed: info.project.use.headless === false, console_page_errors: errors,
+    measured_ten_minutes: elapsedMs >= 600_000, measured_headless: await measuredHeadless(page.context().browser()!), console_page_errors: errors,
     inspected_lines: inspectedLines, pm_refresh_lines: matchingLines, diagnostic_bytes: bytes,
     baseline_lines_per_second: 350, maximum_fraction: 0.01,
     scenario: "isolated idle GUI; PM auto-start and Issues disabled",

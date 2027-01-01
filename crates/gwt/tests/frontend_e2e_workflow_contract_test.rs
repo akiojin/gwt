@@ -73,7 +73,7 @@ fn frontend_step(name: &str) -> String {
 
 const INSTALLER: &str = "scripts/install-playwright-browsers.sh";
 const VERSION_FILE: &str = "scripts/playwright-version.txt";
-const HEADED_WEBVIEW_STEP: &str = "Measure headed WebView E2E";
+const HEADED_WEBVIEW_STEP: &str = "Measure headless WebView E2E";
 
 // ---------------------------------------------------------------------------
 // Workflow contracts
@@ -157,10 +157,16 @@ fn frontend_unit_files_run_with_bounded_concurrency_on_the_host() {
 fn the_frontend_job_runs_the_embedded_e2e_suite() {
     let step = frontend_step(HEADED_WEBVIEW_STEP);
     assert!(
-        step.contains("xvfb-run -a bash scripts/run-visual-tests.sh")
-            && step.contains("--workers=1 --retries=0 --headed")
+        step.contains("bash scripts/run-visual-tests.sh")
+            && step.contains("--workers=1 --retries=0")
             && step.contains("headed_e2e_reporter.cjs"),
-        "the frontend job must give the whole headed suite exclusive use of the display"
+        "the frontend job must run the whole suite with the measuring reporter"
+    );
+    // Issue #9937: the suite is headless. It gets no display at all, so a
+    // browser that asked for a window could not start.
+    assert!(
+        !step.contains("--headed") && !step.contains("xvfb-run"),
+        "the frontend job must not give its browsers a display:\n{step}"
     );
 }
 
@@ -191,10 +197,24 @@ fn what_the_browser_suite_skips_is_named_and_runs_with_the_real_gwt() {
         })
         .expect("the job runs what elsewhere.json names under live");
     assert!(step["if"].is_null() && step["continue-on-error"].is_null());
-    assert!(step["run"].as_str().unwrap().contains(&format!(
-        "--shard=${{{{ matrix.half }}}}/{} -- --headed",
+    let run = step["run"].as_str().unwrap();
+    assert!(run.contains(&format!(
+        "--shard=${{{{ matrix.half }}}}/{}",
         halves.len()
     )));
+    // Issue #9937: gwt gets its display; the browser is headless, and the
+    // reporter that measures it decides this step too.
+    assert!(!run.contains("--headed"));
+    for required in [
+        "-- \\\n  --reporter=\"$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs\"",
+        "assert.equal(report.status, \"passed\"); assert.equal(report.failed, 0); assert.equal(report.headed_launches ?? 0, 0); assert.ok(report.chromium_dark_passed > 0);",
+    ] {
+        assert!(run.contains(required), "missing `{required}`:\n{run}");
+    }
+    assert_eq!(
+        step["env"]["GWT_HEADED_E2E_REPORT"],
+        "${{ runner.temp }}/linux-live-gwt-${{ matrix.half }}.json"
+    );
     // What the list says another check runs, that check does choose.
     let list: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(repo_root().join("crates/gwt/playwright/elsewhere.json")).unwrap(),
@@ -232,9 +252,9 @@ fn what_the_browser_suite_skips_is_named_and_runs_with_the_real_gwt() {
 }
 
 /// Issue #5170: the two runs overlap, each in its own container. Each
-/// container starts its own Xvfb, so a single worker still owns its display.
+/// container runs one worker, headless and without a display (Issue #9937).
 #[test]
-fn the_embedded_e2e_themes_overlap_on_separate_displays() {
+fn the_embedded_e2e_themes_overlap_in_separate_containers() {
     let step = frontend_step(HEADED_WEBVIEW_STEP);
     assert_eq!(
         step.matches("docker run --rm").count(),
@@ -249,7 +269,7 @@ fn the_embedded_e2e_themes_overlap_on_separate_displays() {
         "for run in $BROWSER_RUNS; do",
         "IFS=: read -r theme shard spec <<<\"$run\"",
         "run-visual-tests.sh ${spec:+\"$spec\"} \\",
-        "--project=\"chromium-$theme\" --shard=\"$shard\" --workers=1 --retries=0 --headed",
+        "--project=\"chromium-$theme\" --shard=\"$shard\" --workers=1 --retries=0 \\",
         "GWT_HEADED_E2E_REPORT=\"/workspace/$evidence/report-$name.json\"",
         "--output=\"/workspace/$evidence/browser/$name\"",
         // Both runs finish before either result fails the step, so the

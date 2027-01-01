@@ -83,8 +83,8 @@
 
 - `node docs/perf/issue-5538/verify-post-change.mjs` — 固定commitの正規化ソース、234点の8窓 / PID / receipt、30完全区間、順位、headed 両テーマ、cleanup を再計算。
 - `node docs/perf/issue-5538/verify-fleet-baseline.mjs` — 過去の実負荷 baseline だけを独立再計算。
-- 実測の再実行: `pwsh -NoProfile -File scripts/verify-issue-5538.ps1 -Fleet --headed --trace=on`。
-- 短時間の GUI 確認: `pwsh -NoProfile -File scripts/verify-issue-5538.ps1 --headed`。
+- 実測の再実行: `pwsh -NoProfile -File scripts/verify-issue-5538.ps1 -Fleet --trace=on`。
+- 短時間の GUI 確認: `pwsh -NoProfile -File scripts/verify-issue-5538.ps1`。
 
 source が進んだ shallow checkout で固定commitが無い場合は、`git fetch origin 500d2847fb2f62ba772ffdf6dc1ddde8968cf5af` 後に再計算する。
 

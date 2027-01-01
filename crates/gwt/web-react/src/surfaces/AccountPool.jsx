@@ -2,7 +2,7 @@ import { SheetClose } from "../components/SheetClose.jsx";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
-import { focusElement } from "../hosts/focus.js";
+import { focusElement, focusWithoutScroll } from "../hosts/focus.js";
 import { PhoneLogin } from "./PhoneLogin.jsx";
 
 function AccountDialog({ title, initialFocus, onDismiss, terminal = false, children }) {
@@ -15,7 +15,8 @@ function AccountDialog({ title, initialFocus, onDismiss, terminal = false, child
     const document = dialog.ownerDocument;
     const previous = document.activeElement;
     const release = createFocusTrap(dialog, { document });
-    focusElement(dialog.querySelector(initialFocus));
+    // It is read from its top, also where the button is further down.
+    focusWithoutScroll(dialog.querySelector(initialFocus));
     const onKeyDown = event => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
@@ -164,18 +165,18 @@ export function AccountLogin({ login, row, already, error, onMount, onClose, onP
         : already ? `You already have this account: ${already.title}. Nothing was added.`
         : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
-  // On a phone the button to stop is below the link, and focus would scroll to it.
+  const ends = onPhone && login.finished;
   return (
     <AccountDialog title={row ? `Sign in to ${row.title}` : "Sign in"} terminal
       initialFocus={onPhone ? "[data-phone-login]" : "[data-account-close-login]"} onDismiss={onClose}>
       <div className="modal-body">
-        {onPhone ? <PhoneLogin key={login.id} login={login} tool={row?.tool} onSend={onAnswer} onCopy={onCopy} />
+        {onPhone ? <PhoneLogin key={login.id} login={login} tool={row?.tool} failed={Boolean(error) || (!login.checking && !already && !row?.account?.signedIn)} onSend={onAnswer} onCopy={onCopy} />
           : <div className="exec-env__login-terminal" data-account-login-terminal ref={terminal} />}
-        <p role="status" className="exec-env__hint">{status}</p>
+        <p role="status" className={ends ? "exec-env__phone-end" : "exec-env__hint"}>{status}</p>
         {error ? <p className="exec-env__error" role="alert">{error}</p> : null}
       </div>
       <div className="modal-footer">
-        <button type="button" className="text-button" data-account-close-login onClick={onClose}>{login.finished ? "Done" : onPhone ? "Stop signing in" : "Close terminal"}</button>
+        <button type="button" className={ends ? "wizard-button primary" : "text-button"} data-account-close-login onClick={onClose}>{login.finished ? "Done" : onPhone ? "Stop signing in" : "Close terminal"}</button>
       </div>
     </AccountDialog>
   );
