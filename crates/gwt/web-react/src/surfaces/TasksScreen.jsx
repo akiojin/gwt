@@ -236,26 +236,31 @@ function NotResumed({ view, actions }) {
   );
 }
 
+const LoneAgents = ({ agents, actions }) => agents.map(agent => (
+  <div key={agent.id} className="knowledge-row" role="listitem" data-window-id={agent.id}>
+    <button type="button" className="knowledge-row-select" onClick={() => actions.openLoneAgent(agent.id)}>
+      <TaskMark state={agent.mark} />
+      <span className="task-row__text">
+        <span className="task-row__title">{agent.title}</span>
+        <small>{agent.meta.map(part => <span key={part}>{part}</span>)}</small>
+      </span>
+      <span className="task-row__state">{agent.state}</span>
+    </button>
+  </div>
+));
+
 function LooseWork({ loose, actions }) {
+  const { agents, stopped } = loose;
   return (
     <>
-      {loose.agents.length || loose.past ? (
+      {agents.length || stopped ? (
         <section className="task-section" data-task-section="one-off" aria-label={COPY.oneOff}>
           <div className="task-section__head"><h2>{COPY.oneOff}</h2></div>
           <div className="task-rows" role="list" aria-label={COPY.oneOff}>
-            {loose.agents.map(agent => (
-              <div key={agent.id} className="knowledge-row" role="listitem" data-window-id={agent.id}>
-                <button type="button" className="knowledge-row-select" onClick={() => actions.openLoneAgent(agent.id)}>
-                  <TaskMark state={agent.mark} />
-                  <span className="task-row__text">
-                    <span className="task-row__title">{agent.title}</span>
-                    <small>{agent.meta.map(part => <span key={part}>{part}</span>)}</small>
-                  </span>
-                  <span className="task-row__state">{agent.state}</span>
-                </button>
-              </div>
-            ))}
-            <PastButton of={loose} action="show-past-agents" onShow={shown => actions.show("pastAgents", shown)} />
+            <LoneAgents agents={agents} actions={actions} />
+            {stopped ? <button type="button" className="task-more" data-action="show-stopped-agents" aria-expanded={stopped.open}
+              onClick={() => actions.show("stoppedAgents", stopped.open ? 0 : 1)}><Chevron open={stopped.open} />{stopped.label}</button> : null}
+            {stopped ? <LoneAgents agents={stopped.agents} actions={actions} /> : null}
           </div>
         </section>
       ) : null}

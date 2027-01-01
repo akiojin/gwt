@@ -6,12 +6,13 @@
 // Usage:
 //   GWT_PLAYWRIGHT_NODE_MODULES=<dir> node p01-startup.mjs <gwtd> <out.jsonl> <n> <open-delay-ms> \
 //     <label>=<gwt binary> [<label>=<gwt binary> ...]
-// P01_HEADED=1 runs a headed Chromium. P01_SCREENSHOT_DIR keeps one PNG per label and theme.
+// The Chromium is headless; P01_HEADED is refused (Issue #9937). P01_SCREENSHOT_DIR keeps one PNG per label and theme.
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
+import guard from "../../../crates/gwt/playwright/browser-guard.cjs";
 
 const [gwtd, outFile, nArg, delayArg, ...binaryArgs] = process.argv.slice(2);
 const n = Number(nArg);
@@ -125,7 +126,8 @@ async function once(browser, label, gwt, index) {
   console.log(JSON.stringify(result));
 }
 
-const browser = await chromium.launch({ headless: process.env.P01_HEADED !== "1" });
+guard.headlessOnly(chromium);
+const browser = await chromium.launch({ headless: true });
 try {
   for (let index = 1; index <= n; index++) {
     for (const [label, gwt] of binaries) await once(browser, label, gwt, index);

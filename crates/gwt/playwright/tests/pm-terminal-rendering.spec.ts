@@ -182,7 +182,6 @@ test("Issue #7558 PM execution log stays in its window when the transport is rep
 // The reported trigger itself: a real hidden page returning to the foreground
 // replaces the transport through the trusted visibilitychange.
 test("Issue #7558 PM execution log survives a native page hide and return after another screen was shown", async ({ page, playwright }, info) => {
-  test.skip(info.project.use.headless !== false, "requires native foreground and background windows");
   test.setTimeout(60_000);
   await page.goto("about:blank");
   const theme = info.project.name.includes("light") ? "light" : "dark";

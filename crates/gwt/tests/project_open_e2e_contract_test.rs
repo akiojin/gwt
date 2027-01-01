@@ -94,48 +94,52 @@ fn playwright_config_does_not_claim_unused_visual_snapshots() {
 }
 
 #[test]
-fn playwright_defaults_to_headless_for_local_runs() {
+fn playwright_is_headless_on_every_route() {
     let config = read("crates/gwt/playwright/playwright.config.ts");
     let runner = read("scripts/run-visual-tests.sh");
+    let workflow = read(".github/workflows/test.yml");
 
     assert!(
         config.contains("headless: true")
             && !config.contains("headless: false")
             && !runner
                 .lines()
+                .chain(workflow.lines())
                 .filter(|line| !line.trim_start().starts_with('#'))
                 .any(|line| line.contains("--headed")),
-        "local Playwright runs must leave headed mode to the caller (#7855, #8636)"
+        "no Playwright run selects headed mode, in CI or on a workstation (#7855, #8636, #9937)"
+    );
+    // Issue #9937: a request for a window is refused before a browser starts,
+    // and every browser start is made headless.
+    assert!(
+        config.contains("refuseWindow(process.argv, process.env);")
+            && config.contains("headlessOnly(browserType)")
+            && config.contains("process.env.PLAYWRIGHT_HTML_OPEN = \"never\";"),
+        "the Playwright config must refuse window requests and keep the HTML report closed"
     );
 }
 
 #[test]
-fn explicitly_headed_chromium_opens_off_screen_without_minimizing() {
+fn no_window_is_moved_off_screen_or_minimized_in_place_of_headless() {
     let config = read("crates/gwt/playwright/playwright.config.ts");
     let options = read("crates/gwt/playwright/launch-options.cjs");
 
     assert!(
-        config.contains("launchOptions: desktop")
-            && config.contains("./launch-options.cjs")
-            && options.contains("--window-position=-32000,-32000")
-            && options
-                .split(';')
-                .any(|statement| statement.contains("exports.desktop")
-                    && statement.contains("offscreen")),
-        "explicitly headed Chromium must use the off-screen desktop launch options (#6977)"
+        config.contains("launchOptions: desktop") && config.contains("./launch-options.cjs"),
+        "every project keeps the shared launch options and their owner marker"
     );
-    assert!(
-        !config.contains("--start-minimized") && !options.contains("--start-minimized"),
-        "a minimized window reports document.visibilityState hidden and breaks focus specs (#6977)"
-    );
-    // macOS clamps --window-position back onto the display, where the real
-    // cursor and other workers' windows deliver native mouse events (#7755).
-    assert!(
-        config.contains("process.platform === \"darwin\"")
-            && config.contains("options?.headless !== false")
-            && config.contains("Browser.setWindowBounds"),
-        "headed Chromium on macOS must be moved off the display after launch (#7755)"
-    );
+    // Issue #9937: a window that is off the screen, minimized or on a virtual
+    // display is still a window (#6977, #7755 hid one; nothing opens one now).
+    for hidden_window in [
+        "--window-position",
+        "--start-minimized",
+        "Browser.setWindowBounds",
+    ] {
+        assert!(
+            !config.contains(hidden_window) && !options.contains(hidden_window),
+            "`{hidden_window}` hides a window; Playwright runs headless only"
+        );
+    }
 }
 
 #[test]
@@ -155,8 +159,8 @@ fn frontend_ci_runs_the_project_open_browser_spec() {
         "the frontend CI job must execute every non-skipped Playwright spec"
     );
     assert!(
-        frontend_job.contains("--headed"),
-        "WebView CI must explicitly select headed mode for visual evidence (#7855)"
+        !frontend_job.contains("--headed") && !frontend_job.contains("xvfb-run"),
+        "WebView CI measures its visual evidence headless, without a display (#9937)"
     );
     assert!(
         !runner.contains("playwright/snapshots"),
