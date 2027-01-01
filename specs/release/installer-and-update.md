@@ -2,7 +2,7 @@
 id: installer-and-update
 title: インストーラとアップデート — 配布 asset 契約・自動更新・更新 CTA・プラットフォーム別 installer
 area: release
-version: 21
+version: 22
 revision: 1
 status: current
 depends_on:
@@ -325,7 +325,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-110**: A stopped Session's Active execution must reach the existing exact generation reaper during update drain, independently of Monitor enablement. Retain leases, restore protection and live/unknown holder refusal; do not infer process death from a diagnostic pane alone.（原典 Issue #7072 の節の箇条 1。元は ID なし、転記時に付番）
 - **FR-111**: Retained Error/Stopped Monitor panes without a physical runtime must not consume max_active after stop. Preserve their diagnostic visibility and duplicate-pane protection; actual process census continues to reserve capacity.（原典 Issue #7072 の節の箇条 2。元は ID なし、転記時に付番）
 - **FR-112**: Long-running drain exposes all blockers and the existing Apply now anyway / Stop waiting recovery actions in the GUI.（原典 Issue #7072 の節の箇条 3。元は ID なし、転記時に付番）
-- **FR-113**: Primary execution owner: Issue #7526. Preserve the existing automatic drain decision: Running/Starting panes, pending claims, tracked Active execution generations and descendant verification leases are blockers. Idle/Waiting alone is not a blocker; CI/auto-merge waiting does not settle an Active execution. Two consecutive quiescent ticks and the existing 60-second grace precede automatic apply. The 1800-second duration only paces notices and never forces apply. Explicit Restart now is a separate user-requested apply path. Incident logs on 2026-11-17 at 05:05:28Z record restart_now_requested/apply_update_restart_now, not an automatic drain timeout.（原典 Issue #7526 の節の第 1 段落。元は ID なし、転記時に付番）
+- **FR-113**: Primary execution owner: Issue #7526. Preserve the existing automatic drain decision: Running/Starting panes, pending claims, tracked Active execution generations (for as long as FR-126 says) and descendant verification leases are blockers. Idle/Waiting alone is not a blocker; CI/auto-merge waiting does not settle an Active execution. Two consecutive quiescent ticks and the existing 60-second grace precede automatic apply. The 1800-second duration only paces notices and never forces apply. Explicit Restart now is a separate user-requested apply path. Incident logs on 2026-11-17 at 05:05:28Z record restart_now_requested/apply_update_restart_now, not an automatic drain timeout.（原典 Issue #7526 の節の第 1 段落。元は ID なし、転記時に付番）
 - **FR-114**: After any update restart, saved terminal Work retains its existing fresh-Session requirement. A stopped exact runtime proof must not erase independently verified death of that proof's PID/start-time host. With no live or uncertain process, Monitor releases or requeues the obsolete launch using the existing settlement policy, regardless of provider and without an operator stop/requeue. Keep live/unknown successor protection, registration grace, manual holds and retry budgets. A restored physical pane replaces its old reservation and counts once; real duplicate processes still consume separate capacity.（原典 Issue #7526 の節の第 2 段落。元は ID なし、転記時に付番）
 - **FR-115**: host death is retained even when exact runtime classification is terminal. With no live/uncertain process and after registration grace, reaper Interrupted releases its old reservation and queues unfinished work without consuming attempts. RecoveryExhausted releases capacity without repeating the closed old-session recovery loop. Prefs remain a union; the commit path reapplies current execution evidence before publishing capacity.（原典 Issue #7526 recovery detail。元は ID なし、転記時に付番）
 - **FR-116**: 更新再起動で同じ実行 Session が新しい window ID に復元された場合、Monitor は旧予約を新しい pane と重複計上しない。復元されなかった運用中の担当が複数件ある場合、旧 holder の終了と現在の作業プロセスの不在を確認したスキャンで予約を返却し、再起動可能にする。実機でのリリース後確認は Issue #7614 の AC-4 に記録する。（原典 Issue #7614 の節。元は ID なし、転記時に付番）
@@ -340,6 +340,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-122**: 通常権限の自動適用は `/quiet /norestart`、昇格を許可する更新経路は `/passive` を維持し、いずれも完了ダイアログへの操作を要求しない。（原典 Issue #3019 の節の箇条 2。元は ID なし、転記時に付番）
 - **FR-124**（アプリのアイコン、2026-12-30）: gwt のアイコンは、左の丸から右の2つの丸へ分かれる枝と、その間の短い線とする。背景（`#3a3178`）、枝（`#8ab8ff`）、短い線（`#d0b0ff`）の単色の面だけで描き、グラデーション、影、光、縁の線は使わない。すべての場所の画像は `assets/icons/source/` の元の絵から `scripts/build-icons.py` が作り、元の絵だけを変えて画像を作り直していない時は検査が失敗しなければならない。32px 以下は、同じ形で線と丸を太くした絵を使う。Mac は、1024 の中の 824 の枠に入れた `icon.icns` と、macOS 26 以降の明るい、暗い、透明、色付きの見え方のための Icon Composer のファイル（リリースの時に `Assets.car` へ変える）の両方を同梱する。スマホのホーム画面には、角まで塗った画像を渡す。
 - **FR-125**: 同じ版の発見は 1 回しか伝えないので、伝えた時に自動の更新を始められなかった版は、始められるようになった時に取得を始める。始められるようになるのは、自動の更新をオンにした時（画面からでも、PM が gwtd で変えた時でも）と、Work without asking のプロジェクトができた時である。設定の変更には 15 秒、プロジェクトの変更には次の確認（FR-035）までに気付く。取得の途中と、取得の失敗の後に待っている間は、二重に始めない。取得が済んでいて保留のない自動の版は、FR-113 の drain から続ける。drain の途中でオフにした版も、オンにし直すと drain に戻る。時間の外（FR-RC6）では、時間が始まるまで待つ。人が取得か適用を取り消した版は、次に gwt を開くまで、オンにし直しても始めない（FR-037）。今の版より古い版は、人が選んで取得に失敗した物でも、自分からは始めない。
+- **FR-126**（FR-113 の例外、2027-01-01）: Active な実行が更新を待たせるのは、その作業の場所で担当が働いている間と、最後に働いてから 10 分までとする。働いているとは、担当のプロセスがあって画面が実行中か起動中である時、担当を始めている・開き直している途中の時、そのプロジェクトとの接続が切れていて様子が分からない時をいう。上限の終わりやレビューを待つ担当、人が止めた担当は、実行を Active のまま何日も持つことがあり、再起動で失う物が無い。担当が裏で動かし続けている物がある時（動いているツール、後から始めたプロセス、読めない事実、コンテナーの担当。見分け方は agent-seat-and-conversation FR-039 のうち、プロセスの事実と同じ）と、人の答えを待つ画面が出ている時は、再起動で途切れる物があるので 2 時間まで待たせる。サーバーや返事の無い質問は何日も続き得るので、それより長くは待たせない。コンピューターが眠っていた時間は数えない。実行の記録は変えず、担当は再起動の後も同じタスクを持つ。働いている担当を更新が止めないこと（FR-RC2）、始まるところのタスク、検証の lease の扱いは変えない。`Restart now` の前の表示は、これまでどおり Active な実行をすべて数える。
 
 ### RC チャンネルを前提にした自動更新（オーナー指示 2026-12-05、実施の前倒し 2026-12-10、Issue #8213）
 
@@ -349,7 +350,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **FR-RC2**: 更新の適用は、実行中の作業とセッションを妨げないタイミングに限る。（Issue #8213）
 - **FR-RC3**: 保留中の更新は、その更新を取得した実行ファイルを起動した場合に限り、起動時に適用する。別の実行ファイルを起動した場合は、その実行ファイルをそのまま起動し、保留中の更新を適用も破棄もしない。どの実行ファイルが取得したかの記録が無い保留中の更新は、起動時に適用しない。FR-062 と FR-100 の起動時の適用は、この条件を満たす場合に限る。所属の検証と記録は FR-119 と同じ定めである。（Issue #8213 の背景：2026-12-05、保留中の更新の起動時適用が、計測用のバイナリの起動を置き換え、計測が 2 回成立しなかった）
 - **FR-RC4**: 更新の確認は、チャンネルに従う。RC チャンネルは、公開済みのリリース（プレリリースを含み、ドラフトを除く）のうち版番号が最も新しいものを候補にする。正式チャンネルは、最新の正式リリースだけを候補にする。チャンネルは、設定 `update_channel`（`rc` または `stable`）があればそれに従い、無ければ起動している版に従う（RC の版は RC チャンネル、正式の版は正式チャンネル）。知らない値の設定は無視する。設定ファイルがあるのに読めないときは、正式チャンネルとして扱う。前の確認の控えにプレリリースが残っていても、正式チャンネルでは候補にせず、取り直す。（Issue #8213、FR-RC1 の具体化。全利用者の既定を RC チャンネルにするかは未整理の点）
-- **FR-RC5**: FR-RC2 の「妨げないタイミング」は、次のとおりとする。自動の再起動は、FR-113 の drain が静止を確かめた後（実行中・起動中の画面、保留中の claim、Active な実行、検証の lease が無い観測が 2 回続き、猶予を経た後）にだけ始まる。利用者が再起動を明示して選んだ場合（`Restart now`、`Apply now anyway`）は、影響の表示（FR-108 系の確認）を経た利用者の選択として扱う。起動時の適用は、その gwt がまだ作業を始めていない時点で行う。（Issue #8213、FR-RC2 の具体化）
+- **FR-RC5**: FR-RC2 の「妨げないタイミング」は、次のとおりとする。自動の再起動は、FR-113 の drain が静止を確かめた後（実行中・起動中の画面、保留中の claim、更新を待たせる Active な実行（FR-126）、検証の lease が無い観測が 2 回続き、猶予を経た後）にだけ始まる。利用者が再起動を明示して選んだ場合（`Restart now`、`Apply now anyway`）は、影響の表示（FR-108 系の確認）を経た利用者の選択として扱う。起動時の適用は、その gwt がまだ作業を始めていない時点で行う。（Issue #8213、FR-RC2 の具体化）
 - **FR-RC6**: 自動の更新をする時間を、端末ごとに選べる。選べるのは、いつでも（`any`、初めの値）と、夜だけ（`night`、その端末の時刻で 23:00〜6:00）。保存先は設定ファイルの `update_hours`。夜だけの時、時間の外では、自動の取得、新しいタスクを止めること（FR-113 の drain）、適用、起動の時の自動の適用のどれも始めない。6:00 までに適用できなかった更新は、取得した物を残したまま drain を解き、次の 23:00 に続ける。人が押した更新と、次に開いた時に当てると人が決めた更新は、時間に関わらず進む。端末の時間帯が分からない時と、知らない値の時は、いつでもとして扱う。（2026-12-26、全体のモックの「更新する時間」）
 - **FR-RC7**: 更新が成功したら、次に開いた画面で、新しい版の番号を 1 回だけ知らせる。1 日より前の更新は知らせない。更新の前に、止まる物の数を「担当」「始まるところのタスク」「終わった作業の検査」のように普通の言葉で出し、中の言葉（claim、verification lease、execution）は出さない。
 
@@ -537,6 +538,7 @@ gwt の配布と更新の契約を定義する。対象は、GitHub Releases の
 - **AC-125**: Mac の署名で、時刻の印が2回返らず3回目に返ると、署名が済む。3回とも返らない時、ほかの理由で断られた時、印の無い署名ができた時は、公開の前に失敗する。（検証方法：`release_workflow_contract_test` の `sign` の試験。本物の Mac では、次の RC の実行で確かめる）（FR-022）
 - **AC-126**: `assets/icons/source/` の絵、または `scripts/build-icons.py` だけを変えて画像を作り直さずに検査を流すと、作り直す命令を示して失敗する。Mac の配布物には `icon.icns` と `Assets.car` の両方が入っている（FR-124）。
 - **AC-127**: 自動の更新がオフの時に新しい版が見つかり、その後にオンにすると、gwt を開き直さなくても、その版の取得が 1 回始まり、画面を開いていなくても更新が済む。画面、PM、プロジェクトの設定のどれで変えても同じである。取得が済んで担当を待っていた版は、オフにすると待つのをやめ、オンにし直すとまた待つ。人が取り消した版は、どちらも始まらない。（検証方法：`a_known_release_is_downloaded_once_automatic_updates_are_switched_on`、`a_downloaded_update_goes_on_once_automatic_updates_are_switched_on_again` と、通しの試験の「a new version is known, then automatic updates are switched on」）（FR-125）
+- **AC-128**: 更新の待ちの間、上限を待っていてプロセスの無い担当と、応答を終えて手の空いた担当は、どちらも 10 分までは更新を待たせ、その後は待たせずに更新が当たる。裏で命令が動いている担当と、人の答えを待つ担当は 10 分を過ぎても待たせ、2 時間で待たせなくなる。働いている担当がいる間は、いつまでも更新は当たらない。どの担当の実行も Active のまま残る。（検証方法：`an_update_does_not_wait_for_an_agent_that_does_not_work`、`only_time_without_work_in_a_row_counts_as_quiet`、`an_execution_nobody_works_on_holds_an_update_for_a_time_only`）（FR-126）
 
 ## 非機能要件
 
@@ -588,3 +590,4 @@ macOS authorization helper の legacy fallback は、frontend が `apply_update_
 - v19 r1（2026-12-29）：意味追加。Mac の署名で、Apple の時刻の印が返らない時だけ合計3回まで試し、印が付いていることを確かめる定め（FR-022、AC-125）を加えた。印が1回返らなかっただけで、約30分の組み立てごと失敗した RC があったためである。
 - v20 r1（2026-12-30）：意味変更。アプリのアイコンを、枝と短い線の単色の絵に替え、すべての大きさを1つの元の絵から作る定めと、macOS 26 以降の見え方の定めを加えた（FR-124、AC-126）。FR-027 から、旧 Tauri のアイコンを復元する定めを外した。
 - v21 r1（2027-01-01、#8213）：意味変更。知らせた後で自動の更新をオンにした版も、自分で取得を始める定め（FR-125、AC-127）を加えた。同じ版は 1 回しか伝えないので、伝えた時にオフだと、後でオンにしても、次の版か開き直しまで何も始まらなかった。
+- v22 r1（2027-01-01、#8213）：意味変更。働いていない担当の Active な実行は、10 分（裏で動く物や人への質問が残る時は 2 時間）で更新を待たせなくなる定め（FR-126、AC-128）を加え、FR-113 と FR-RC5 から指した。上限やレビューを待つ担当がいると、誰も働いていないのに更新が始まらず、その間は新しいタスクも始まらなかったためである。

@@ -11,7 +11,11 @@
 //!   from being retried automatically.
 
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use crate::persistence::WindowState;
 
@@ -172,6 +176,57 @@ pub fn update_quiescence(snapshot: &UpdateQuiescenceSnapshot) -> Result<(), Vec<
     } else {
         Err(blockers)
     }
+}
+
+/// For how long nobody may have worked on an Active execution before it no
+/// longer keeps an update waiting. An agent between two turns is back sooner.
+pub const QUIET_EXECUTION_SECS: u64 = 10 * 60;
+
+/// The same while something of the agent is still open: a command it left
+/// running, or a question to the person. A server can run on for days, and so
+/// can a question, so this ends too.
+pub const OPEN_EXECUTION_SECS: u64 = 2 * 60 * 60;
+
+/// The most that one look adds. The time a computer slept is not time in which
+/// an agent had nothing to do.
+const LONGEST_LOOK_SECS: u64 = 60;
+
+/// For how long nobody has worked on an execution. An agent that waits at a
+/// limit or for a review, or that was stopped, leaves its execution Active for
+/// the time it goes on, which can be days away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuietExecutions {
+    looked_at: Option<u64>,
+    quiet_secs: BTreeMap<PathBuf, u64>,
+}
+
+impl QuietExecutions {
+    /// One look at the worktrees of all agents: `true` for one in which an
+    /// agent works or starts.
+    pub fn observe(&mut self, now_secs: u64, worktrees: &BTreeMap<PathBuf, bool>) {
+        let passed = self
+            .looked_at
+            .replace(now_secs)
+            .map_or(0, |at| now_secs.saturating_sub(at).min(LONGEST_LOOK_SECS));
+        self.quiet_secs = worktrees
+            .iter()
+            .filter(|(_, busy)| !**busy)
+            .map(|(path, _)| {
+                let before = self.quiet_secs.get(path);
+                (path.clone(), before.map_or(0, |secs| secs + passed))
+            })
+            .collect();
+    }
+
+    pub fn quiet_secs(&self, worktree: &Path) -> u64 {
+        self.quiet_secs.get(worktree).copied().unwrap_or(0)
+    }
+}
+
+/// Whether an Active execution keeps an update waiting. `is_open` is asked only
+/// where it decides.
+pub fn execution_holds_update(quiet_secs: u64, is_open: impl FnOnce() -> bool) -> bool {
+    quiet_secs < QUIET_EXECUTION_SECS || (quiet_secs < OPEN_EXECUTION_SECS && is_open())
 }
 
 /// What one drain tick concluded.
@@ -483,6 +538,36 @@ mod tests {
                 },
             ])
         );
+    }
+
+    #[test]
+    fn only_time_without_work_in_a_row_counts_as_quiet() {
+        let mut quiet = QuietExecutions::default();
+        let path = PathBuf::from("/work/a");
+        let mut at = |secs, busy| {
+            quiet.observe(secs, &BTreeMap::from([(path.clone(), busy)]));
+            quiet.quiet_secs(&path)
+        };
+        assert_eq!(at(0, false), 0);
+        assert_eq!(at(15, false), 15);
+        assert_eq!(at(30, true), 0, "it works again");
+        assert_eq!(at(45, false), 0);
+        assert_eq!(at(60, false), 15);
+        assert_eq!(at(9_000, false), 75, "the computer slept");
+        assert_eq!(at(100, false), 75, "the clock was set back");
+        assert_eq!(at(115, false), 90);
+        quiet.observe(130, &BTreeMap::new());
+        assert_eq!(quiet.quiet_secs(&path), 0, "its window was closed");
+    }
+
+    #[test]
+    fn an_execution_nobody_works_on_holds_an_update_for_a_time_only() {
+        let never_asked = || -> bool { panic!("this does not decide") };
+        assert!(execution_holds_update(599, never_asked));
+        assert!(!execution_holds_update(600, || false));
+        assert!(execution_holds_update(600, || true));
+        assert!(execution_holds_update(7_199, || true));
+        assert!(!execution_holds_update(7_200, never_asked));
     }
 
     #[test]
