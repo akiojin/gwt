@@ -73,6 +73,18 @@ async function part(api, text, takesOver = false) {
   }
   // Not what gwt or the tool itself typed.
   if (!/^\[gwt\]|^Your claude\.ai usage limit has reset/.test(text)) { api.asked = text; api.question = false; }
+  // What only the person may allow. gwt asks them, and tells it their answer.
+  const wanted = /^Please get gwt (\S+)\./.exec(text)?.[1];
+  const allowed = /^Answer to ".*" \(operation `update\.download`/.test(text);
+  if (wanted || allowed) {
+    api.version = wanted ?? api.version;
+    if (wanted) await api.gwtd("pm.theme.record", { decision: "none", original: text, reason: "A step on this computer" });
+    const done = await api.gwtd("update.download", { version: api.version, reason: "You asked for the newest version." });
+    api.log("update-downloads.jsonl", { at: new Date().toISOString(), ...done });
+    api.question = true;
+    api.say(done.performed ? "gwt downloads it now." : "I asked you under Needs you whether gwt may download it.");
+    return;
+  }
   if (/^Please make it say goodbye in three ways/.test(text)) {
     const theme = await api.gwtd("pm.theme.record", { decision: "create", original: text, title: "Three ways to say goodbye", summary: "The program says goodbye in three ways.", done_when: ["Each way is there"] });
     await api.gwtd("issue.spec.list");

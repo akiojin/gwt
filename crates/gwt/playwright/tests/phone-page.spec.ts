@@ -55,6 +55,25 @@ const VIEW = {
   ],
 };
 
+/// Two questions that let gwt act: one press for what can be undone, and one
+/// more for what cannot.
+const DECIDE = [
+  { label: "Approve", effect: "run it once", recommended: false },
+  { label: "Decline", effect: "do not run it", recommended: false },
+];
+const ACTS = [
+  {
+    id: "update", question: "Allow the PM to download the update?", why: "gwt downloads gwt 9.190.0 and does not install it yet.\n\nWhere: gwt on this computer\n\nYou asked for the newest version.", issue: null,
+    at: "2026-12-26T08:55:00Z", later: false, exact: true, on_computer: false, options: DECIDE,
+    more: [{ label: "Exact request", text: 'update.download {"version":"9.190.0"}' }, { label: "Impact", text: "A download that is not installed can be thrown away." }],
+  },
+  {
+    id: "theme", question: "Allow the PM to delete the theme “A guide for new people”?", why: "gwt deletes theme #12 for good. Its tasks stay.\n\nWhere: this project\n\nNobody has worked on it since spring.", issue: null,
+    at: "2026-12-26T08:50:00Z", later: false, exact: true, on_computer: true, sure: "It can delete something, and gwt cannot bring that back.", options: DECIDE,
+    more: [{ label: "Exact request", text: 'pm.theme.delete {"number":12}' }],
+  },
+];
+
 /// The browser of the tests has a mouse, and the page then takes it for a
 /// computer. Here it is a phone, unless a test says otherwise.
 async function serve(page: Page, script = "", atDesk = false) {
@@ -616,7 +635,7 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
     screen.follows(true);
     screen.receive(view);
     screen.offer([{ id: "specs", name: "Specs" }], true);
-    Object.assign(window, { asked });
+    Object.assign(window, { asked, project: screen });
   }, VIEW);
 
   const tabs = page.getByRole("navigation", { name: "Screens" });
@@ -657,6 +676,31 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await shoot("questions");
   await page.getByRole("button", { name: "Settings" }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked)).toEqual([{ ask: "choose", question: "name", option: 0 }]);
+
+  // mobile-remote-access FR-065, AC-070
+  await page.evaluate(view => (window as any).project.receive(view), { ...VIEW, questions: ACTS });
+  await expect(page.getByText("gwt 9.190.0")).toBeVisible();
+  await shoot("acts");
+  const risky = page.locator("article", { hasText: "theme #12" });
+  await risky.getByText("Details").click();
+  await shoot("acts-details");
+  // A list that just changed takes no press for a moment, as the finger may
+  // have been on its way to what stood there before.
+  await page.waitForTimeout(800);
+  await risky.getByRole("button", { name: /^Approve/ }).click();
+  const twice = page.getByRole("group", { name: "Are you sure?" });
+  await expect(twice).toContainText("gwt cannot bring that back");
+  await shoot("acts-sure");
+  await page.waitForTimeout(800);
+  await twice.getByRole("button", { name: "Cancel" }).click();
+  await expect(twice).toBeHidden();
+  const choices = () => page.evaluate(() => (window as unknown as { asked: object[] }).asked.slice(1));
+  expect(await choices()).toEqual([]);
+  await page.waitForTimeout(800);
+  await risky.getByRole("button", { name: /^Approve/ }).click();
+  await page.waitForTimeout(800);
+  await twice.getByRole("button", { name: "Approve" }).click();
+  await expect.poll(choices).toEqual([{ ask: "choose", question: "theme", option: 0, sure: true }]);
 
   await tabs.getByRole("button", { name: "Tasks" }).click();
   await expect(page.locator(".pane > .tasks > li > .task")).toHaveCount(2);

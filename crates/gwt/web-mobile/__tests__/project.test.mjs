@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
-import { Asks, ProjectScreen, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
+import { Asks, ProjectScreen, justMoved, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
 
 const NOW = new Date(2026, 11, 26, 18, 0);
 const at = (hour, day = 26) => new Date(2026, 11, day, hour, 5).toISOString();
@@ -528,7 +528,55 @@ test("a question is answered by its option, in own words, or put off", async () 
   assert.equal(screen.kept.answers.size, 0);
 });
 
-test("what makes gwt act is answered on the computer", () => {
+// mobile-remote-access FR-065
+test("what nobody can take back is asked once more, and only then sent", async () => {
+  const sure = "gwt cannot bring that back.";
+  const more = [{ label: "Exact request", text: "- <b>number</b>: 7" }];
+  const risky = question({ why: "Theme: #7\nWhere: This project in gwt", sure, more, exact: true, on_computer: true });
+  const { screen, asked, press, settle } = open({ view: view({ questions: [risky] }) });
+  const buttons = () => [...screen.questions.querySelectorAll("button")].map(button => button.textContent);
+  assert.match(screen.questions.textContent, /Theme: #7\nWhere: This project in gwt/);
+  assert.equal(screen.questions.querySelector("dd").textContent, "- <b>number</b>: 7", "the exact request can be read here");
+  assert.doesNotMatch(screen.questions.textContent, /on your computer/);
+  press("Keep");
+  assert.equal(asked.length, 0);
+  assert.ok(justMoved(), "the second press of a double tap does not count");
+  assert.match(screen.questions.textContent, /Are you sure\?gwt cannot bring that back\./);
+  assert.deepEqual(buttons(), ["Keep", "Cancel"]);
+  screen.receive(view({ questions: [risky] }));
+  assert.deepEqual(buttons(), ["Keep", "Cancel"], "a new view does not take the question away");
+  press("Cancel");
+  assert.equal(asked.length, 0);
+  press("Keep");
+  press("Keep");
+  assert.equal(asked[0].ask.sure, true);
+  asked[0].resolve();
+  await settle();
+  // Every other answer changes nothing, so one press is enough.
+  press("Rename");
+  assert.deepEqual(asked.map(({ ask }) => ask), [
+    { ask: "choose", question: "q1", option: 0, sure: true },
+    { ask: "choose", question: "q1", option: 1 },
+  ]);
+  // Another question is not asked in the place of one that is gone.
+  asked[1].resolve();
+  await settle();
+  press("Keep");
+  screen.receive(view({ questions: [question({ id: "q2" })] }));
+  assert.doesNotMatch(screen.questions.textContent, /Are you sure/);
+});
+
+test("what a yes allows is shown to the letter, and an address is not hidden", () => {
+  const why = "Post this: [the log](https://example.com/secret) **now**";
+  for (const [exact, links] of [[true, 0], [false, 1]]) {
+    const { screen } = open({ view: view({ questions: [question({ why, exact, on_computer: exact })] }) });
+    assert.equal(screen.questions.querySelectorAll("a").length, links);
+    assert.equal(screen.questions.textContent.includes(why), exact);
+    assert.ok(screen.questions.querySelector(".choice"), "the phone answers it");
+  }
+});
+
+test("an earlier gwt takes what makes it act only on the computer", () => {
   const { screen } = open({ view: view({ questions: [question({ on_computer: true })], problem: "unreadable" }) });
   assert.equal(screen.questions.querySelectorAll("button, textarea").length, 0);
   assert.match(screen.questions.textContent, /Answer this one on your computer/);
