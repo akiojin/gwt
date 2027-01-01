@@ -42,6 +42,8 @@ const gwtd = path.join(root, "target", "debug", `gwtd${suffix}`);
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.GWT_PLAYWRIGHT_NODE_MODULES
   ? path.join(process.env.GWT_PLAYWRIGHT_NODE_MODULES, "playwright") : "playwright");
+// Issue #9937: the measurement never opens a browser window, PWDEBUG included.
+require(path.join(root, "crates/gwt/playwright/browser-guard.cjs")).headlessOnly(chromium);
 const timeoutMs = Number(values["timeout-seconds"]) * 1000;
 if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("Invalid timeout");
 await mkdir(path.dirname(out), { recursive: true });

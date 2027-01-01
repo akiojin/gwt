@@ -19,7 +19,21 @@ if (process.env.GWT_HEADED_E2E_REPORT && entry && entry !== ".." &&
     const paths = [process.env.GWT_HEADED_E2E_MODULE_ROOT, path.dirname(process.argv[1] || process.cwd()), process.cwd()].filter(Boolean);
     const { chromium } = require(require.resolve("playwright-core", { paths }));
     const { test } = require(require.resolve("playwright/test", { paths }));
-    const instrumentContext = (context, browser) => {
+    // Issue #9937: the running browser says which mode it is in. Its options
+    // only say what was asked for, and PWDEBUG changes the mode after them. A
+    // context cannot override this user agent. No answer supplies no proof.
+    const measure = async open => {
+      let session;
+      try {
+        session = await open();
+        return /\bHeadlessChrome\//.test((await session.send("Browser.getVersion")).userAgent);
+      } catch {
+        return undefined;
+      } finally {
+        try { await session?.detach(); } catch { /* The browser closed first. */ }
+      }
+    };
+    const instrumentContext = (context, mode) => {
       const newPage = context.newPage;
       context.newPage = async function (...args) {
         const page = await newPage.apply(this, args);
@@ -27,7 +41,7 @@ if (process.env.GWT_HEADED_E2E_REPORT && entry && entry !== ".." &&
           const info = test.info();
           append({
             testId: info.testId, retry: info.retry,
-            browserName: "chromium", headless: browser?._options?.headless,
+            browserName: "chromium", headless: await mode(page),
             colorScheme: context._options?.colorScheme,
           });
         } catch { /* No current test or unreadable measurement supplies no proof. */ }
@@ -38,13 +52,12 @@ if (process.env.GWT_HEADED_E2E_REPORT && entry && entry !== ".." &&
     const launch = chromium.launch;
     chromium.launch = async function (...args) {
       const browser = await launch.apply(this, args);
-      // These are the merged options of the browser that actually launched.
-      // An omitted/unknown headless value supplies no headed proof.
+      const asked = measure(() => browser.newBrowserCDPSession());
       for (const method of ["newContext", "_newContextForReuse"]) {
         if (typeof browser[method] !== "function") continue;
         const original = browser[method];
         browser[method] = async function (...options) {
-          return instrumentContext(await original.apply(this, options), browser);
+          return instrumentContext(await original.apply(this, options), () => asked);
         };
       }
       return browser;
@@ -52,7 +65,9 @@ if (process.env.GWT_HEADED_E2E_REPORT && entry && entry !== ".." &&
     const persistent = chromium.launchPersistentContext;
     chromium.launchPersistentContext = async function (...args) {
       const context = await persistent.apply(this, args);
-      return instrumentContext(context, context.browser());
+      let asked;
+      return instrumentContext(context, page => asked ??= measure(() =>
+        context.browser()?.newBrowserCDPSession() ?? context.newCDPSession(page)));
     };
   } catch (error) {
     append({ error: `worker measurement unavailable (${error.code || error.name})` });

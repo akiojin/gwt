@@ -28,9 +28,10 @@ exports.chromium = { launch: async () => ({ newPage: async () => page, close() {
 function measure(developerMode) {
   const root = mkdtempSync(path.join(tmpdir(), "measure-startup-"));
   try {
-    for (const folder of ["scripts", "target/debug", "modules/playwright", "home"]) mkdirSync(path.join(root, folder), { recursive: true });
+    for (const folder of ["scripts", "target/debug", "modules/playwright", "home", "crates/gwt/playwright"]) mkdirSync(path.join(root, folder), { recursive: true });
     const script = path.join(root, "scripts/measure-startup.mjs");
     copyFileSync(fileURLToPath(new URL("./measure-startup.mjs", import.meta.url)), script);
+    copyFileSync(fileURLToPath(new URL("../crates/gwt/playwright/browser-guard.cjs", import.meta.url)), path.join(root, "crates/gwt/playwright/browser-guard.cjs"));
     for (const [name, source] of [["gwt", GWT], ["gwtd", GWTD]]) {
       writeFileSync(path.join(root, "target/debug", name), source);
       chmodSync(path.join(root, "target/debug", name), 0o755);

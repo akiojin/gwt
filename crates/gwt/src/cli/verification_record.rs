@@ -5186,6 +5186,31 @@ where
             .to_string()
             .into());
     }
+    // Issue #9937: in the gwt repository browser evidence is headless only. A
+    // nominated command that asks for a window is refused by name before
+    // anything starts. Another project's tests are that project's to decide.
+    let headless_only = is_gwt_checkout(worktree);
+    for command in options
+        .headed_e2e_commands
+        .iter()
+        .filter(|_| headless_only)
+    {
+        let (assignments, args) = take_env_assignments(split_command_line(command)?)?;
+        let variable = |name: &str| {
+            assignments
+                .iter()
+                .rev()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .or_else(|| gwt_core::env::var(name).ok())
+        };
+        if let Some(switch) = headed_e2e::window_request(&args, variable) {
+            return Err(format!(
+                "verify.run refused `{command}`: {switch} asks Playwright for a browser window, and browser evidence is headless only. Remove {switch} and rerun the full matrix."
+            )
+            .into());
+        }
+    }
     let (effective_commands, restoration_start, restoration_by_command) =
         matrix_with_gwtd_restoration(worktree, commands)?;
     let commands = effective_commands.as_slice();
@@ -5582,7 +5607,7 @@ where
         let capture = options
             .headed_e2e_commands
             .contains(command)
-            .then(headed_e2e::Capture::new)
+            .then(|| headed_e2e::Capture::new(headless_only))
             .transpose()
             .map_err(|error| format!("failed to prepare headed E2E reporter: {error}"))?;
         let (_, args) = take_env_assignments(split_command_line(command)?)?;
@@ -5700,6 +5725,7 @@ where
                     "missing"
                 }
                 .to_string(),
+                headed_launches: 0,
                 artifacts: Vec::new(),
             })
         });
@@ -5783,7 +5809,7 @@ where
             if visual_passed {
                 "pass"
             } else {
-                "fail(headed Chromium dark/light execution evidence missing or failing)"
+                "fail(measured Chromium dark/light execution evidence missing or failing)"
             }
         ));
     }
@@ -7665,7 +7691,7 @@ pub(super) fn autonomous_confirmation_refusal(
          Generated launch instructions, hooks, and Board messages are not human verification. \
          Record `n/a (autonomous)` and a separate `Agent Visual Check`, then retry \
          `verify.run` or `pr.create` / `pr.edit` with the corrected result. \
-         Fresh passing automated verification and, for UI work, measured headed E2E \
+         Fresh passing automated verification and, for UI work, measured browser E2E \
          evidence permit Ready and CI auto-merge.\n"
     ))
 }
@@ -9105,7 +9131,7 @@ pub(crate) mod tests {
             "@{label=$Label; data=$Data; enabled=$Enabled.IsPresent; args=$Remaining} | ConvertTo-Json -Compress | Set-Content -Encoding utf8 argv.json\n",
             "'日本語' | node -e \"process.stdin.pipe(require('fs').createWriteStream('stdin.txt'))\"\n"
         )).unwrap();
-        let capture = headed_e2e::Capture::new().unwrap();
+        let capture = headed_e2e::Capture::new(true).unwrap();
         for shell in ["pwsh", "powershell"] {
             let reporter = r"--reporter=list,C:\日本語 path\reporter.cjs";
             let command = format!(
@@ -10031,7 +10057,7 @@ pub(crate) mod tests {
     #[test]
     fn a_delegated_headed_command_carries_the_same_reporter_the_in_process_one_does() {
         let dir = tempfile::tempdir().unwrap();
-        let capture = headed_e2e::Capture::new().unwrap();
+        let capture = headed_e2e::Capture::new(true).unwrap();
         let args = vec!["bunx".to_string(), "playwright".to_string()];
         let request = delegated_spawn_request(
             dir.path(),
@@ -10156,6 +10182,89 @@ pub(crate) mod tests {
             ),
             EvidenceStatus::Failing,
             "adjudication must not waive missing browser evidence"
+        );
+    }
+
+    /// Issue #9937 AC-2: in the gwt repository a nominated browser command
+    /// that asks for a window is refused by name before any command of the
+    /// matrix starts. Another project's command is not gwtd's to refuse.
+    #[test]
+    #[cfg(unix)]
+    fn a_nominated_command_that_asks_for_a_window_is_refused_before_anything_starts() {
+        let gwt = tempfile::tempdir().unwrap();
+        fs::create_dir_all(gwt.path().join("crates/gwt")).unwrap();
+        fs::write(
+            gwt.path().join("Cargo.toml"),
+            "[workspace]\nmembers=['crates/gwt']\n",
+        )
+        .unwrap();
+        fs::write(
+            gwt.path().join("crates/gwt/Cargo.toml"),
+            "[package]\nname='gwt'\n[features]\ntest-gh-guard=[]\n[[bin]]\nname='gwtd'\npath='src/bin/gwtd.rs'\n",
+        )
+        .unwrap();
+        assert!(is_gwt_checkout(gwt.path()));
+        let marker = gwt.path().join("started");
+        // `--` keeps what follows a file name for every `touch`.
+        let touch = format!("touch -- {}", marker.display());
+        let run = |worktree: &Path, commands: &[String], nominated: &[String]| {
+            run_verification_inner(
+                worktree,
+                "sess-window",
+                commands,
+                None,
+                &[],
+                RunOptions {
+                    user_verification_result: None,
+                    headed_e2e_commands: nominated,
+                    ..RunOptions::default()
+                },
+                || {},
+            )
+        };
+        for (command, switch) in [
+            (format!("{touch} --headed"), "--headed"),
+            (format!("{touch} --debug"), "--debug"),
+            (format!("{touch} --ui"), "--ui"),
+            (format!("PWDEBUG=1 {touch}"), "PWDEBUG"),
+            (format!("GWT_HEADED_E2E=1 {touch}"), "GWT_HEADED_E2E"),
+        ] {
+            let commands = vec![touch.clone(), command];
+            let error = run(gwt.path(), &commands, &commands[1..])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(switch) && error.contains("headless only"),
+                "{error}"
+            );
+            assert!(!marker.exists(), "no command may start: {error}");
+            assert!(load(gwt.path()).unwrap().is_none(), "no record is written");
+        }
+        // The variable of the Session counts as the one of the command does.
+        {
+            let commands = vec![touch.clone()];
+            let _session = ScopedEnvOverride::set("GWT_HEADED_E2E", "1");
+            let error = run(gwt.path(), &commands, &commands)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("GWT_HEADED_E2E"), "{error}");
+            assert!(!marker.exists());
+        }
+        // Outside the gwt repository the same nomination starts: the mode of
+        // another project's tests is that project's to decide.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let started = elsewhere.path().join("started");
+        // The shell takes the file as `$0` and ignores what verify.run adds.
+        let commands = vec![format!(
+            "sh -c 'touch \"$0\"' {} --headed",
+            started.display()
+        )];
+        let (record, transcript) = run(elsewhere.path(), &commands, &commands).unwrap();
+        assert_eq!(record.commands[0].exit_code, 0, "{transcript}");
+        assert!(started.exists());
+        assert!(
+            !record.all_passed,
+            "a run without a report is still no evidence: {transcript}"
         );
     }
 

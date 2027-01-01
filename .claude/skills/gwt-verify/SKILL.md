@@ -14,7 +14,7 @@ Register verify.plan and execute the complete matrix through verify.run. Report 
 ## References
 
 - When selecting scope, mode, CI correspondence, and launch route: [contract modes](references/contract-modes.md).
-- For isolated headed UI verification and dark/light assertions: [agent visual](references/agent-visual.md).
+- For isolated browser UI verification, dark/light assertions, and the browser mode: [agent visual](references/agent-visual.md).
 - When deriving and running the verification plan: [execution](references/execution.md).
 - When recording commands, acceptance evidence, and results: [evidence](references/evidence.md).
 - Only when the owner explicitly requests user verification in a manual launch: [handoff](references/handoff.md).
