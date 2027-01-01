@@ -3,7 +3,7 @@ id: agent-windows-tabs-split
 title: エージェント窓を自由配置キャンバスからタブ／分割へ（Works / Agents 面の分離と共通名簿化を含む）
 area: gui
 version: 38
-revision: 2
+revision: 3
 status: current
 depends_on:
   - issue-kanban-queue-surface
@@ -318,7 +318,7 @@ supersedes_issues:
 
 - **AC-091**: 既存AC-7/T-6の最終移行として、起動・project切替復元、settings:open、focusOrSpawnPreset、frameWindow、通知/リンク遷移をrailの単一/2面hostに統一する。旧座標・viewport・groupは表示に使用せず保存データ互換性を保つ。world grid/stage/minimap/pan/zoom/窓drag/resize/ungroupをDOM/JS/CSSから撤去。Settings/Board/Issuesを初期focusにした旧データ復元と各入口をdark/light実headed Chromium、console/page errorゼロで検証する。Issue #5595のAC-1〜5が本sliceの受け入れ基準。（元は ID なし、転記時に付番。原典「Issue #5595: キャンバス撤去の受け入れ補足」の本文）
 - **AC-092**: IssuesからSettingsへ移動して戻る場合、Issues/Settingsを同時にsplitする場合、旧Settings-Issues状態をreload/restoreする場合のいずれも、選択中の面・見出し・内容が一致する。単にSettingsの見出しを隠す変更は独立化の完了としない。Kanbanと設定の既存モデル・保存操作・project分離を保持する。（元は ID なし、転記時に付番。原典「Requirements / Acceptance Scenarios」の本文）
-- **AC-093**: Windows実環境追加受入（コメント6410707340）: 旧AC19/20/35のfixture/過去証跡は保持するが、v9.145.0/Windowsの欠測原因を解消した証拠として流用しない。T21.6c/d/eは実環境計測・根因修復・再検証まで未完了。unknown/partialを0にせず、対象agentを黙って除外せず、native conversation重複を二重計上しない。（元は ID なし、転記時に付番。原典「T25 approved UX integration / 6410787337」の「Windows実環境追加受入」の段落）
+- **AC-093**: Windows実環境追加受入（コメント6410707340）: 旧AC19/20/35のfixture/過去証跡は保持するが、v9.145.0/Windowsの欠測原因を解消した証拠として流用しない。T21.6c/d/eは実環境計測・根因修復・再検証まで未完了。unknown/partialを0にせず、対象agentを黙って除外せず、native conversation重複を二重計上しない。（元は ID なし、転記時に付番。原典「T25 approved UX integration / 6410787337」の「Windows実環境追加受入」の段落）（一部廃止、2027-01-02 に明記：T21.6d/e のうち、Works の画面の合計とグラフだけを測る部分は対象外とする。その画面は 2026-12-25 のオーナー決定で無くした（FR-007）。合計を出す今の画面の要件は、specs/gui/issue-window-sole-work-surface.md FR-066、specs/gui/task-conversation-screen.md FR-022、specs/gui/project-list-screen.md FR-010、specs/usage/provider-usage-and-rate-limits.md FR-024 が持つ。unknown/partial を 0 にしないことと、同じ会話を二重に数えないことは、今も有効。Windows の実データでの測定は、していない）
 - **AC-094**: User scenario: In Agents, identify the PM role and its exact assigned project, edit its tool/model/reasoning through the same editor component and shared view model used for implementation Agents, then distinguish the configured profile from the currently running profile. Return to the project PM surface for conversation/status. Change projects and verify that edits affect only the selected exact role/member/project.（元は ID なし、転記時に付番。原典「T-27 addendum: PM launch editing in Agents (PM Board ruling, 2026-10-31)」の「User scenario:」の段落）（一部置き換え、2026-12-27 に明記：PM のツール、モデル、推論を編集する欄は無い（今の値と次の値を見分けられること、会話と状態をプロジェクトの PM の画面で見ることは有効）。specs/monitor/agent-presets.md FR-032、specs/monitor/launch-resolver.md FR-025）
 - **AC-095**: source==targetのno-opは従来のCAS/source/pin/in-flight/enabled/local検証と無変更readbackを保持し、新しい静的保存拒否を追加しない。その成功は起動可能性を意味せず、旧不適合の理由は既存launch_exclusionから取得する。不変性は既存の正常preflightで初期化済みcanonical prefs/registryに対する再割当actionの前後を同じ境界で比較する。初期import/mirror replayの仕組み・既存条件は変更しない。（元は ID なし、転記時に付番。原典「受け入れ基準（PA-1〜5との対応。全件未実装）」のAC の後の段落）（廃止、2026-12-27 に明記：担当替えの操作は持たず、担当を名指しした依頼では課題を積むだけにするので、同じ担当への付け替えという場合が無い。specs/core/work-slots.md FR-015）
 - **AC-096**: 実装時は既存関連testのbaseline後、PA回帰の意図したRED→最小GREEN→既存module確認を行う。候補コマンドは plan のvalidation節に示す。今回のplanningでは実行しない。各コマンドは対象test実行件数・exit0を確認し、0件選択をPASSにしない。通常のfresh verify.plan/verify.run・レビュー・必須CI/スコープ別coverage・auto-merge・base包含を別途満たすまで配送を認定しない。（元は ID なし、転記時に付番。原典「Success Criteria / Verification」の本文）
@@ -401,3 +401,4 @@ AC-3 / AC-4 の改訂（2026-10-05、PM 裁定）: 正本 spec と PM の plan �
 - v36 r2（2026-12-26、#4777）：AC-085（添付）に、画面と Windows で確かめたことと、残りを書いた。意味は変えていない。
 - v38 r1（2026-12-26、#7007）：意味変更。このプロジェクトで一度も働いていない担当を、履歴の一覧に出さないことにした（FR-023・AC-028・AC-140）。担当の登録をなくすオーナー決定（specs/core/work-slots.md FR-001・FR-027）による。保存された記録は消さない。
 - v38 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 20 件に、置き換えの印を付けた（廃止 9 件：AC-005、AC-051、AC-078、AC-079、AS-PA1、AS-PA2、AS-PA3、AS-PA4、AC-095。一部置き換え 11 件：AC-026、AC-033、AC-046、AC-060、AC-074、AC-077、AC-080、AC-4777-WR-4、AC-094、AC-099、AC-100）。文面は変えていない。
+- v38 r3（2027-01-02、#4777）：意味を変えない整理。AC-093 のうち、無くした Works の画面だけを測る部分を対象外と明記した（PM 裁定 2027-01-02）。
