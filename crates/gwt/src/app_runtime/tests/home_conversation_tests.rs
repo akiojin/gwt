@@ -737,88 +737,347 @@ fn the_menu_bar_counts_the_waiting_decisions_with_no_page_open() {
     )));
 }
 
-/// pm-conversation-home AC-077: the PM's window, Home and the phone show the
-/// same of a PM on either tool.
-#[test]
-fn every_chat_shows_the_answers_of_a_pm_and_not_its_work() {
-    use gwt_agent::AgentId;
-    const WARNING: &str = "The release failed. I check it.";
-    for agent in [AgentId::ClaudeCode, AgentId::Codex] {
-        let temp = tempdir().unwrap();
-        let _home = ScopedGwtHome::set(temp.path());
-        let native = temp.path().join("native");
-        let _claude = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native);
-        let _codex = ScopedEnvOverride::set("CODEX_HOME", &native);
-        let (mut runtime, recorded, tasks, key) = home_runtime(temp.path());
-        let is_claude = agent == AgentId::ClaudeCode;
-        let line = |id: &str, role: &str, text: &str, goes_on: bool| {
-            if is_claude {
-                serde_json::json!({"type": role, "uuid": id, "sessionId": "talk", "cwd": temp.path(),
-                    "message": {"role": role, "content": [{"type": "text", "text": text}],
-                        "stop_reason": if goes_on { "tool_use" } else { "end_turn" }}})
-            } else {
-                let kind = if role == "user" { "input_text" } else { "output_text" };
-                serde_json::json!({"type": "response_item", "payload": {"type": "message",
-                    "id": id, "role": role, "content": [{"type": kind, "text": text}],
-                    "phase": if goes_on { "commentary" } else { "final_answer" }}})
-            }
-        };
-        let records = [
-            serde_json::json!({"type": "session_meta",
-                "payload": {"id": "talk", "cwd": temp.path()}}),
-            line("1", "user", "Is it out?", false),
-            line("2", "assistant", "I check it.", true),
-            line("3", "assistant", WARNING, false),
-        ];
-        let file = native.join(if is_claude {
-            "projects/project/talk.jsonl"
-        } else {
-            "sessions/2026/12/31/rollout-2026-12-31T00-00-00-talk.jsonl"
-        });
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, records.map(|record| format!("{record}\n")).concat()).unwrap();
-        let mut session = gwt_agent::Session::new(temp.path(), "pm", agent.clone());
+/// A PM whose talk grows in its tool's own record, and the three chats that
+/// show it, each asked as its page asks.
+struct Talk {
+    runtime: AppRuntime,
+    recorded: Arc<Mutex<Vec<UserEvent>>>,
+    tasks: BlockingTestTaskQueue,
+    key: gwt_core::repo_hash::ProjectKey,
+    session: gwt_agent::Session,
+    file: PathBuf,
+    written: usize,
+    /// The queue takes the real time, so what follows an answer is later.
+    year: u32,
+}
+
+impl Talk {
+    /// `native` is where both tools keep their records.
+    fn new(agent: gwt_agent::AgentId, root: &Path, native: &Path) -> Self {
+        let mut tab = sample_project_tab_with_window_at(
+            "tab-1",
+            "pm",
+            root.into(),
+            WindowPreset::Agent,
+            WindowProcessStatus::Running,
+        );
+        let mut windows = tab.workspace.persisted().clone();
+        windows.windows[0].session_id = Some("pm-session".into());
+        tab.workspace = WindowRegistry::from_persisted(windows);
+        let (mut runtime, recorded) = sample_runtime_with_events(root, vec![tab], Some("tab-1"));
+        let (spawner, tasks) = BlockingTaskSpawner::queued();
+        runtime.blocking_tasks = spawner;
+        let context = runtime.test_context();
+        (runtime.project_state_mut(&context).unwrap().pm_sessions)
+            .insert(root.into(), "pm-session".into());
+        let mut session = gwt_agent::Session::new(root, "pm", agent.clone());
         session.id = "pm-session".into();
         session.agent_session_id = Some("talk".into());
         session.save(&runtime.sessions_dir).unwrap();
         gwt::pm_registry::save_pm_prefs(
-            &gwt::pm_registry::pm_prefs_path_for_repo_path(temp.path()),
+            &gwt::pm_registry::pm_prefs_path_for_repo_path(root),
             &gwt::pm_registry::PmPrefs {
-                registration: Some(pm_registration_fixture("pm-session", temp.path())),
+                registration: Some(pm_registration_fixture("pm-session", root)),
                 ..Default::default()
             },
         )
         .unwrap();
+        let file = native.join(match agent {
+            gwt_agent::AgentId::ClaudeCode => "projects/project/talk.jsonl",
+            _ => "sessions/2026/12/31/rollout-2026-12-31T00-00-00-talk.jsonl",
+        });
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut talk = Self {
+            runtime,
+            recorded,
+            tasks,
+            key: context.project_key,
+            session,
+            file,
+            written: 0,
+            year: 2026,
+        };
+        talk.write(serde_json::json!({"type": "session_meta",
+            "payload": {"id": "talk", "cwd": root}}));
+        talk
+    }
 
-        hub_event(
-            &mut runtime,
-            serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
-        );
-        for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+    fn is_claude(&self) -> bool {
+        self.session.agent_id == gwt_agent::AgentId::ClaudeCode
+    }
+
+    fn write(&mut self, mut record: serde_json::Value) {
+        use std::io::Write as _;
+        self.written += 1;
+        let (minute, second) = (self.written / 60, self.written % 60);
+        record["timestamp"] = format!("{}-01-01T01:{minute:02}:{second:02}Z", self.year).into();
+        let mut file = (fs::OpenOptions::new().create(true).append(true))
+            .open(&self.file)
+            .unwrap();
+        writeln!(file, "{record}").unwrap();
+    }
+
+    fn says(&mut self, role: &str, blocks: serde_json::Value, ends: bool) {
+        let id = format!("record-{}", self.written);
+        let record = if self.is_claude() {
+            serde_json::json!({"type": role, "uuid": id, "sessionId": "talk",
+                "cwd": self.session.worktree_path, "message": {"role": role, "content": blocks,
+                    "stop_reason": if ends { "end_turn" } else { "tool_use" }}})
+        } else {
+            serde_json::json!({"type": "response_item", "payload": {"type": "message", "id": id,
+                "role": role, "content": blocks,
+                "phase": if ends { "final_answer" } else { "commentary" }}})
+        };
+        self.write(record);
+    }
+
+    fn hears(&mut self, text: &str) {
+        let kind = if self.is_claude() {
+            "text"
+        } else {
+            "input_text"
+        };
+        let blocks = serde_json::json!([{"type": kind, "text": text}]);
+        self.says("user", blocks, true);
+    }
+
+    fn answers(&mut self, text: &str) {
+        let kind = if self.is_claude() {
+            "text"
+        } else {
+            "output_text"
+        };
+        let blocks = serde_json::json!([{"type": kind, "text": text}]);
+        self.says("assistant", blocks, true);
+    }
+
+    /// It says `text` and writes `note` down with a tool.
+    fn works(&mut self, text: &str, note: &str) {
+        let kind = if self.is_claude() {
+            "text"
+        } else {
+            "output_text"
+        };
+        let blocks = serde_json::json!([{"type": kind, "text": text}]);
+        self.says("assistant", blocks, false);
+        if self.is_claude() {
+            let call = serde_json::json!([{"type": "tool_use", "id": "call", "name": "Bash",
+                "input": {"command": note}}]);
+            self.says("assistant", call, false);
+            let result = serde_json::json!([{"type": "tool_result", "tool_use_id": "call",
+                "content": note}]);
+            self.says("user", result, true);
+        } else {
+            self.write(serde_json::json!({"type": "response_item", "payload": {
+                "type": "function_call", "call_id": "call", "name": "shell", "arguments": note}}));
+            self.write(serde_json::json!({"type": "response_item", "payload": {
+                "type": "function_call_output", "call_id": "call", "output": note}}));
+            self.write(serde_json::json!({"type": "event_msg", "payload": {
+                "type": "agent_message", "message": text}}));
+        }
+    }
+
+    /// A round that gwt wakes the PM for.
+    fn round(&mut self) {
+        use gwt::pm_registry::*;
+        self.hears(&format!(
+            "{PM_STILL_WAKE_INSTRUCTION} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} {PM_CYCLE_REPORTING_CLAUSE}"
+        ));
+    }
+
+    /// The events that came of what a page asked.
+    fn come(&mut self) -> Vec<UserEvent> {
+        for task in std::mem::take(&mut *self.tasks.lock().unwrap()) {
             task();
         }
-        let projects = std::mem::take(&mut *recorded.lock().unwrap())
-            .into_iter()
+        std::mem::take(&mut *self.recorded.lock().unwrap())
+    }
+
+    /// What the PM's window, Home and the phone get, as it is sent to them.
+    fn pages(&mut self) -> [serde_json::Value; 3] {
+        let context = self.runtime.test_context();
+        let asked =
+            self.runtime
+                .load_pm_conversation_events(&context, "window".into(), "tab-1::pm");
+        assert!(asked.is_empty());
+        let window = (self.come().into_iter())
+            .find_map(|event| match into_recorded_project_payload(event) {
+                UserEvent::PmConversationLoaded { snapshot, .. } => Some(snapshot),
+                _ => None,
+            })
+            .expect("the window's conversation");
+        hub_event(
+            &mut self.runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+        );
+        let home = (self.come().into_iter())
             .filter_map(|event| match event {
                 UserEvent::Dispatch(events) => Some(events),
                 _ => None,
             })
             .flatten()
             .find_map(|event| match event.event {
-                BackendEvent::HomeConversation { projects, .. } => Some(projects),
+                BackendEvent::HomeConversation { mut projects, .. } => Some(projects.remove(0)),
                 _ => None,
             })
-            .expect("the conversation");
-        let on_home: Vec<_> = (projects[0].conversation.iter())
-            .flat_map(|page| &page.latest.messages)
-            .map(|message| message.text.as_str())
-            .collect();
-        assert_eq!(on_home, ["Is it out?", WARNING], "{agent:?}");
-        let key = gwt_core::repo_hash::ProjectKey::parse(&key).unwrap();
-        let phone = gwt::mobile_project::MobileProjectView::new(&key, &projects[0], &[]).unwrap();
-        let on_phone: Vec<_> = (phone.messages.iter())
-            .map(|message| message.text.as_str())
-            .collect();
-        assert_eq!(on_phone, on_home, "{agent:?}");
+            .expect("Home's conversation");
+        let (reply, mut phone) = tokio::sync::mpsc::channel(1);
+        let project = self.key.clone();
+        let request = gwt::mobile_project::MobileProjectRequest::View { project, reply };
+        assert!(self.runtime.mobile_project_events(request).is_empty());
+        self.come();
+        let phone = phone.try_recv().expect("the phone's view");
+        [
+            serde_json::to_value(window).unwrap(),
+            serde_json::to_value(home).unwrap(),
+            serde_json::to_value(phone).unwrap(),
+        ]
+    }
+
+    /// What the PM says in every chat now. They show the same, the person's
+    /// words too, and carry nothing of the work in any field.
+    fn shown(&mut self) -> Vec<String> {
+        let pages = self.pages();
+        for page in &pages {
+            for hidden in [WORKING, NOTED, "Reports only", "[gwt"] {
+                assert!(!page.to_string().contains(hidden), "{hidden}: {page}");
+            }
+        }
+        let [window, home, phone] = pages;
+        let said = |messages: &serde_json::Value| -> Vec<(String, bool, String)> {
+            (messages.as_array().unwrap().iter())
+                .map(|message| {
+                    let pm = message["role"] == "assistant" || message["pm"] == true;
+                    let word = |field: &str| message[field].as_str().unwrap().to_owned();
+                    (word("id"), pm, word("text"))
+                })
+                .collect()
+        };
+        let window = said(&window["messages"]);
+        assert_eq!(said(&home["conversation"]["messages"]), window);
+        // The phone gets the person's answers to questions in the same list.
+        let mut phone = said(&phone["messages"]);
+        phone.retain(|(id, ..)| !id.starts_with("answer:"));
+        assert_eq!(phone, window);
+        // One that starts to read now finds the same.
+        let anew = gwt::pm_conversation::PmConversationReader::default().read_chat(&self.session);
+        assert_eq!(
+            said(&serde_json::to_value(anew).unwrap()["messages"]),
+            window
+        );
+        let of_the_pm = window.into_iter().filter(|(_, pm, _)| *pm);
+        of_the_pm.map(|(.., text)| text).collect()
+    }
+}
+
+const WORKING: &str = "I compare the records.";
+const NOTED: &str = "Applied 2a024c2a-14ad-44b8-b653-0ee257e5ebd6";
+
+/// pm-conversation-home AC-077: the PM's window, Home and the phone show the
+/// same of a PM on either tool, while its talk grows.
+#[test]
+fn every_chat_shows_the_answers_of_a_pm_and_not_its_work() {
+    use gwt_core::decision_queue as queue;
+    const WARNING: &str = "The release **failed**. I check it.";
+    const CHOICES: &str = "Which one?\n\n1. Wait for the fix (Recommended)\n2. Ship it today";
+    for agent in [gwt_agent::AgentId::ClaudeCode, gwt_agent::AgentId::Codex] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let native = temp.path().join("native");
+        let _claude = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &native);
+        let _codex = ScopedEnvOverride::set("CODEX_HOME", &native);
+        let mut talk = Talk::new(agent, temp.path(), &native);
+
+        // Words that the phone sent are in its list once, before and after the
+        // PM has read them.
+        let context = talk.runtime.test_context();
+        let words = Arc::clone(&talk.runtime.project_state(&context).unwrap().pm_words);
+        let sender = ("phone".to_owned(), 1);
+        let at = gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-01-01T00:00:00Z").unwrap();
+        let mut sent = words.lock().unwrap();
+        sent.begin(Some("name-1"), sender, Some("pm-session"), "Is it out?", at);
+        sent.arrived("phone", 1);
+        drop(sent);
+        let [.., phone] = talk.pages();
+        assert_eq!(phone["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(phone["messages"][0]["sent"], "arrived");
+        talk.hears("Is it out?");
+        talk.works(WORKING, NOTED);
+        assert!(talk.shown().is_empty(), "it still works");
+        let [.., phone] = talk.pages();
+        assert_eq!(phone["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(phone["messages"][0]["sent"], "read");
+        assert_eq!(phone["messages"][0]["name"], "name-1");
+        talk.answers(WARNING);
+        let mut expected = vec![WARNING];
+        assert_eq!(talk.shown(), expected);
+
+        // Rounds without news change nothing of what is sent.
+        let before = talk.pages();
+        for _ in 0..8 {
+            talk.round();
+            talk.works(WORKING, NOTED);
+            talk.answers("[gwt] Reports only");
+            assert_eq!(talk.pages(), before);
+        }
+
+        // The same failure in the next round is news of its own.
+        talk.round();
+        talk.works(WORKING, NOTED);
+        talk.answers(WARNING);
+        talk.round();
+        talk.works(WORKING, NOTED);
+        talk.answers(CHOICES);
+        expected.extend([WARNING, CHOICES]);
+        assert_eq!(talk.shown(), expected);
+
+        // The choice also waits as a card. Its answer stands in the phone's
+        // talk once, where it was given, and not as a word of the PM.
+        let asked = queue::register(
+            temp.path(),
+            &queue::Registration {
+                issue: None,
+                kind: Some("product".into()),
+                target: Some("release".into()),
+                question: Some("Which one?".into()),
+                materials: Some("The fix takes a day.".into()),
+                options: vec!["Wait for the fix".into(), "Ship it today".into()],
+                option_effects: Vec::new(),
+                recommendation: Some("Wait for the fix".into()),
+                against: Some("None found".into()),
+                unknowns: Some("None".into()),
+                reason: None,
+                session_id: Some("pm-session".into()),
+                from_pm: true,
+                ask_for_the_whole: false,
+            },
+        )
+        .unwrap();
+        let [_, home, phone] = talk.pages();
+        assert_eq!(home["decisions"][0]["question"], "Which one?");
+        assert_eq!(phone["questions"][0]["question"], "Which one?");
+        assert_eq!(phone["questions"][0]["options"][0]["recommended"], true);
+        let by = queue::AnsweredBy::User;
+        queue::answer(temp.path(), &asked.item.id, "1. Wait for the fix", by).unwrap();
+        let notice = queue::pending_deliveries(temp.path()).unwrap();
+        talk.year = 2099;
+        talk.hears(&notice[0].message);
+        talk.works(WORKING, NOTED);
+        talk.answers("I wait for the fix.");
+        expected.push("I wait for the fix.");
+        assert_eq!(talk.shown(), expected);
+        let [.., phone] = talk.pages();
+        let messages = phone["messages"].as_array().unwrap();
+        let is_answer = |message: &serde_json::Value| message["about"] == "Which one?";
+        assert_eq!(messages.iter().filter(|said| is_answer(said)).count(), 1);
+        let place = messages.iter().position(is_answer).unwrap();
+        assert_eq!(messages[place - 1]["text"], CHOICES);
+        assert_eq!(messages[place]["text"], "Wait for the fix");
+        assert_eq!(messages.last().unwrap()["text"], "I wait for the fix.");
+
+        // Whoever looks for what happened still finds the work.
+        let all = gwt::pm_conversation::read_for_session(&talk.session).messages;
+        let worked = all.iter().filter(|message| message.text == WORKING);
+        assert_eq!(worked.count(), 12);
     }
 }
