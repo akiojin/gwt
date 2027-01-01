@@ -4289,7 +4289,7 @@ function AccountDialog({ title, initialFocus, onDismiss, terminal = false, child
     const document2 = dialog.ownerDocument;
     const previous = document2.activeElement;
     const release = (0, import_createFocusTrap.createFocusTrap)(dialog, { document: document2 });
-    (0, import_focus.focusElement)(dialog.querySelector(initialFocus));
+    (0, import_focus.focusWithoutScroll)(dialog.querySelector(initialFocus));
     const onKeyDown = (event) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
@@ -4425,6 +4425,7 @@ function AccountLogin({ login, row, already, error, onMount, onClose, onPhone = 
   if (login.finished) {
     status = error ? onPhone ? "The sign-in has ended." : "The terminal has closed." : login.checking ? "Checking sign-in…" : already ? `You already have this account: ${already.title}. Nothing was added.` : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
+  const ends = onPhone && login.finished;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     AccountDialog,
     {
@@ -4434,11 +4435,11 @@ function AccountLogin({ login, row, already, error, onMount, onClose, onPhone = 
       onDismiss: onClose,
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
-          onPhone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_PhoneLogin.PhoneLogin, { login, tool: row?.tool, onSend: onAnswer, onCopy }, login.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__login-terminal", "data-account-login-terminal": true, ref: terminal }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", className: "exec-env__hint", children: status }),
+          onPhone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_PhoneLogin.PhoneLogin, { login, tool: row?.tool, failed: Boolean(error) || !login.checking && !already && !row?.account?.signedIn, onSend: onAnswer, onCopy }, login.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__login-terminal", "data-account-login-terminal": true, ref: terminal }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", className: ends ? "exec-env__phone-end" : "exec-env__hint", children: status }),
           error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__error", role: "alert", children: error }) : null
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-footer", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-account-close-login": true, onClick: onClose, children: login.finished ? "Done" : onPhone ? "Stop signing in" : "Close terminal" }) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-footer", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: ends ? "wizard-button primary" : "text-button", "data-account-close-login": true, onClick: onClose, children: login.finished ? "Done" : onPhone ? "Stop signing in" : "Close terminal" }) })
       ]
     }
   );
@@ -13331,9 +13332,19 @@ const STEPS = {
 const OTHERWISE = {
   codex: "If ChatGPT refuses the code, turn on sign-in with a device code in ChatGPT under Settings > Security. For a work account, its admin has to allow it. Without it, add an API key instead, or sign in on the computer."
 };
-function PhoneLogin({ login, tool, onSend, onCopy }) {
+function PhoneLogin({ login, tool, failed = false, onSend, onCopy }) {
   const { parts, links, code } = (0, import_login_text.readLogin)(login.text, login.typed);
-  const waiting = login.finished || login.away;
+  const said = login.text ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "exec-env__phone-said", open: login.finished ? failed : !links.length || tool === "agy", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What the sign-in says" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { children: parts.map((part, index) => part.href ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: part.href, target: "_blank", rel: "noopener noreferrer", children: part.text }, index) : part.text) })
+  ] }) : null;
+  const otherwise = OTHERWISE[tool] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", "data-otherwise": true, children: OTHERWISE[tool] }) : null;
+  if (login.finished) {
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__phone-login", "data-phone-login": true, tabIndex: -1, children: failed ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      otherwise,
+      said
+    ] }) : null });
+  }
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__phone-login", "data-phone-login": true, tabIndex: -1, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: STEPS[tool] || "Follow what the sign-in says." }),
     links.map((link, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: index ? "wizard-button" : "wizard-button primary", href: link.href, target: "_blank", rel: "noopener noreferrer", "data-sign-in-page": true, children: index ? `Open ${link.host}` : `Open the sign-in page (${link.host})` }, link.href)),
@@ -13344,9 +13355,9 @@ function PhoneLogin({ login, tool, onSend, onCopy }) {
       " ",
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: () => onCopy(code), children: "Copy" })
     ] }) : null,
-    login.finished ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { "aria-label": "Answer the sign-in", onSubmit: (event) => {
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { "aria-label": "Answer the sign-in", onSubmit: (event) => {
       event.preventDefault();
-      if (waiting) return;
+      if (login.away) return;
       const answer = event.currentTarget.querySelector('[name="answer"]').value;
       event.currentTarget.reset();
       onSend(answer.trim());
@@ -13356,14 +13367,11 @@ function PhoneLogin({ login, tool, onSend, onCopy }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "text", name: "answer", autoComplete: "off", autoCapitalize: "none", autoCorrect: "off", spellCheck: false, enterKeyHint: "send" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "Send it empty to press Enter." })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: waiting, children: "Send" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: login.away, children: "Send" })
     ] }),
-    OTHERWISE[tool] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", "data-otherwise": true, children: OTHERWISE[tool] }) : null,
-    login.finished ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "You can leave this page to sign in. gwt waits for you for 15 minutes." }),
-    login.text ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "exec-env__phone-said", open: !links.length || tool === "agy", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What the sign-in says" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { children: parts.map((part, index) => part.href ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: part.href, target: "_blank", rel: "noopener noreferrer", children: part.text }, index) : part.text) })
-    ] }) : null
+    otherwise,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "You can leave this page to sign in. gwt waits for you for 15 minutes." }),
+    said
   ] });
 }
 });
@@ -20898,20 +20906,36 @@ function NotResumed({ view, actions }) {
     ] })
   ] });
 }
+const LoneAgents = ({ agents, actions }) => agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-row", role: "listitem", "data-window-id": agent.id, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", onClick: () => actions.openLoneAgent(agent.id), children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: agent.mark }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__title", children: agent.title }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: agent.meta.map((part) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: part }, part)) })
+  ] }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: agent.state })
+] }) }, agent.id));
 function LooseWork({ loose, actions }) {
+  const { agents, stopped } = loose;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    loose.agents.length || loose.past ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "one-off", "aria-label": COPY.oneOff, children: [
+    agents.length || stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "one-off", "aria-label": COPY.oneOff, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-section__head", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: COPY.oneOff }) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-rows", role: "list", "aria-label": COPY.oneOff, children: [
-        loose.agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-row", role: "listitem", "data-window-id": agent.id, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "knowledge-row-select", onClick: () => actions.openLoneAgent(agent.id), children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: agent.mark }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__title", children: agent.title }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: agent.meta.map((part) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: part }, part)) })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", children: agent.state })
-        ] }) }, agent.id)),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PastButton, { of: loose, action: "show-past-agents", onShow: (shown) => actions.show("pastAgents", shown) })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoneAgents, { agents, actions }),
+        stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+          "button",
+          {
+            type: "button",
+            className: "task-more",
+            "data-action": "show-stopped-agents",
+            "aria-expanded": stopped.open,
+            onClick: () => actions.show("stoppedAgents", stopped.open ? 0 : 1),
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: stopped.open }),
+              stopped.label
+            ]
+          }
+        ) : null,
+        stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoneAgents, { agents: stopped.agents, actions }) : null
       ] })
     ] }) : null,
     loose.terminals.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "terminals", "aria-label": COPY.terminals, children: [

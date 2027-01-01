@@ -94,6 +94,7 @@ for (const theme of ["dark", "light"]) {
     await expect(dialog.locator("[data-sign-in-page]")).toHaveAttribute("href", "https://auth.openai.com/codex/device");
     await expect(dialog.locator("[data-sign-in-code]")).toHaveText("ABCD-12345");
     await expect(dialog.locator("[data-account-login-terminal]"), "no terminal on a phone").toHaveCount(0);
+    await expect(dialog.getByText("Open the sign-in page, sign in and enter the code below there.")).toBeInViewport({ ratio: 0.99 });
     await expect(dialog.locator("[data-sign-in-page]")).toBeInViewport({ ratio: 0.99 });
     await expect(dialog.locator("[data-sign-in-code]")).toBeInViewport({ ratio: 0.99 });
     await shoot("sign-in");
@@ -104,6 +105,8 @@ for (const theme of ["dark", "light"]) {
     send({ kind: "pool_account_login_finished", login_id: "l1" });
     await expect(dialog.getByRole("button", { name: "Done", exact: true })).toBeVisible();
     await expect(dialog.getByRole("textbox")).toHaveCount(0);
+    await expect(dialog.getByRole("status")).toHaveText("Signed in");
+    await expect(dialog.locator("[data-sign-in-page], [data-sign-in-code]"), "nothing is left to press but Done").toHaveCount(0);
     await shoot("signed-in");
     expect(errors).toEqual([]);
   });

@@ -260,18 +260,21 @@ test("the Tasks screen says how many tasks wait for the PM's decision and since 
   assert.match(note().textContent, /^2 tasks wait/);
 });
 
-// project-per-browser-tab FR-052.
-test("agents that ended days ago stand behind one button that opens and folds them", async t => {
-  const page = await mount({ windows: [agent("idle", undefined, { status: "idle", title: "Try a font" })],
-    surface: { taskAsked: { subscribe: null, past: number => number === 7, pastAgent: id => id === "idle" } } });
+// project-per-browser-tab FR-052, issue-window-sole-work-surface FR-067.
+test("one-off agents that stopped, or ended days ago, stand behind one button that opens and folds them", async t => {
+  const works = [{ id: "w", agents: [], works: [{ id: "w-1", agents: [{ session_id: "s-1", sessions: [{ started_at: new Date(2026, 0, 2, 14, 2).toISOString() }] }] }] }];
+  const page = await mount({ windows: [agent("idle", undefined, { status: "idle", title: "Try a font" }), agent("stopped", undefined, { status: "stopped", title: "Codex", session_id: "s-1" }),
+    agent("pm", undefined, { status: "stopped", title: "pm/resident" })],
+    surface: { getActiveWorkProjection: () => ({ active_works: works }), taskAsked: { subscribe: null, past: number => number === 7, pastAgent: id => id === "idle" } } });
   t.after(page.close);
   page.show([]);
-  const button = () => page.action("show-past-agents"), names = () => [...page.body.querySelectorAll('[data-task-section="one-off"] .task-row__title')].map(node => node.textContent);
-  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [[], "Show 1 from more than 3 days ago", "false"]);
+  const button = () => page.action("show-stopped-agents"), names = () => [...page.body.querySelectorAll('[data-task-section="one-off"] .task-row__title')].map(node => node.textContent);
+  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [[], "Not running, 2", "false"]);
   assert.doesNotMatch(page.body.textContent, /No tasks yet/, "there is work, only old");
   const press = async () => { button().click(); await new Promise(setImmediate); };
   await press();
-  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [["Try a font"], "Hide the older ones", "true"]);
+  assert.deepEqual([names(), button().textContent, button().getAttribute("aria-expanded")], [["Try a font", "Codex"], "Not running, 2", "true"]);
+  assert.match(page.body.querySelector('[data-window-id="stopped"]').textContent, /Started Jan 2(, 2026)?, 14:02/);
   await press();
   assert.deepEqual([names(), button().getAttribute("aria-expanded")], [[], "false"]);
 });

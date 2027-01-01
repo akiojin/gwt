@@ -245,6 +245,37 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
+  // issue-window-sole-work-surface FR-067.
+  for (const theme of ["dark", "light"]) {
+    test(`in ${theme}, what stopped without a task is one line, and an earlier PM is none`, async ({ page }, info) => {
+      const errors = captureBrowserErrors(page);
+      await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page, true, false, "stopped-agents");
+      await page.goto(surfaceAppUrl);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await openTasks(page);
+      const list = page.getByRole("list", { name: "One-off tasks", exact: true }), line = list.locator('[data-action="show-stopped-agents"]');
+      await expect(line).toHaveText("Stopped, 12");
+      await expect(list).not.toContainText("pm/resident");
+      const rows = list.locator('[data-window-id^="stopped-"]');
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect(rows).toHaveCount(0);
+        await line.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: info.outputPath(`tasks-stopped-${width}-${theme}.png`) });
+        await line.click();
+        await expect(rows).toHaveCount(12);
+        await expect(rows.first()).toContainText(/Started Dec 30, (2026, )?14:01/);
+        await rows.nth(3).scrollIntoViewIfNeeded();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `nothing scrolls sideways at ${width}px`).toBeLessThanOrEqual(0);
+        await page.screenshot({ path: info.outputPath(`tasks-stopped-open-${width}-${theme}.png`) });
+        await line.click();
+      }
+      expect(errors).toEqual([]);
+    });
+  }
+
   for (const id of ["pm-window", "shell-window"]) {
     test(`fixed ${id} has no destructive canvas chrome after restoration`, async ({ page }, testInfo) => {
       const errors = captureBrowserErrors(page);
@@ -1398,6 +1429,14 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
     if (focusedId === "shell-window") {
       windows.push(surfaceWindow(focusedId, { preset: "shell", status: "running", minimized: true,
         tab_group_id: "retired-group", tab_group_active: false }));
+    }
+    if (focusedId === "stopped-agents") {
+      // What stopped without a task, and the windows of two earlier PMs.
+      for (let n = 1; n <= 12; n += 1) {
+        windows.push(surfaceWindow(`stopped-${n}`, { title: "", preset: "claude", agent_id: "claude", session_id: `session-stopped-${n}`,
+          status: "stopped", runtime_started_at_ms: new Date(2026, 11, 30, 14, n).getTime() }));
+      }
+      for (const n of [1, 2]) windows.push(surfaceWindow(`old-pm-${n}`, { title: "pm/resident", preset: "claude", agent_id: "claude", status: "stopped" }));
     }
     if (focusedId === "legacy-issues-window") {
       windows.push(surfaceWindow(focusedId, { preset: "issue", title: "Issues" }));

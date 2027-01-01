@@ -1,7 +1,7 @@
 // What the Tasks screen shows (issue-window-sole-work-surface FR-059 to FR-064).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { looseWork, notResumedView, runNote, selectionView, tasksView, askedView } from "../tasks-view.js";
+import { PM_BRANCH, looseWork, notResumedView, runNote, selectionView, tasksView, askedView } from "../tasks-view.js";
 
 const task = (number, group = "backlog", extra = {}) => ({ number, title: `Task ${number}`, group, position: null, idle: false,
   movable: ["queued", "backlog"].includes(group), who: [], reason: "", notes: [], pills: [], ...extra });
@@ -109,17 +109,43 @@ test("work without an issue stands under the whole list: agents by title and too
   ];
   const at = options => looseWork({ windows, issueOf: data => data.linked_issue_number, toolOf: data => data.preset === "codex" ? "Codex" : "Claude Code", ...options });
   assert.deepEqual(at({}), {
-    past: 0, pastShown: false,
+    stopped: null,
     agents: [{ id: "hand", mark: "running", state: "Running", title: "Try the new parser", meta: ["Claude Code", "work/try"] },
       { id: "rest", mark: "idle", state: "Idle", title: "Codex", meta: ["Codex"] }],
     terminals: [{ id: "sh", title: "Shell", meta: "develop" }],
   });
-  assert.deepEqual(at({ filter: "active" }), { agents: at({}).agents.slice(0, 1), past: 0, pastShown: false, terminals: [] });
-  for (const options of [{ query: "parser" }, { filter: "waiting" }, { filter: "finished" }]) assert.deepEqual(at(options), { agents: [], past: 0, pastShown: false, terminals: [] });
+  assert.deepEqual(at({ filter: "active" }), { agents: at({}).agents.slice(0, 1), stopped: null, terminals: [] });
+  for (const filter of ["waiting", "finished"]) assert.deepEqual(at({ filter }), { agents: [], stopped: null, terminals: [] });
   // project-per-browser-tab FR-052: what works is never of the past.
   const old = { isPastAgent: () => true };
-  assert.deepEqual([at(old).agents.map(agent => agent.id), at(old).past], [["hand"], 1]);
-  assert.deepEqual([at({ ...old, all: true }).agents.length, at({ ...old, all: true }).past], [2, 1]);
+  assert.deepEqual([at(old).agents.map(agent => agent.id), at(old).stopped], [["hand"], { label: "Not running, 1", open: false, agents: [] }]);
+  assert.deepEqual(at({ ...old, all: true }).stopped.agents.map(agent => agent.id), ["rest"]);
+});
+
+// issue-window-sole-work-surface FR-067.
+test("no Project Manager stands among the tasks, and what stopped is one line that says when each began", () => {
+  const stopped = (id, more) => ({ id, preset: "agent", status: "stopped", title: "Claude Code", ...more });
+  const windows = [
+    { id: "pm", preset: "agent", is_pm: true, status: "running" },
+    // Another conversation took its place, or its title was made from the branch.
+    stopped("earlier", { title: PM_BRANCH }), stopped("failed", { title: "Codex", dynamic_title_detail: PM_BRANCH, status: "error" }),
+    { id: "hand", preset: "agent", purpose_title: "Try the new parser", status: "running" },
+    stopped("one"), stopped("two", { status: "interrupted" }), stopped("lost"),
+    stopped("fonts", { purpose_title: "Try a font", branch: "work/fonts" }),
+  ];
+  const began = { one: new Date(2026, 11, 30, 14, 2).getTime(), two: new Date(2026, 11, 31, 9, 5).toISOString(), fonts: 1 };
+  const at = options => looseWork({ windows, issueOf: () => null, toolOf: () => "Claude Code", startedOf: data => began[data.id] ?? null, ...options });
+  const names = ({ agents }) => agents.map(({ title, meta }) => [title, ...meta]);
+  assert.deepEqual([names(at({})), at({}).stopped], [[["Try the new parser", "Claude Code"]], { label: "Stopped, 4", open: false, agents: [] }]);
+  const open = at({ all: true }).stopped;
+  assert.equal(open.open, true);
+  assert.deepEqual(names(open).map(row => row.join(" | ").replace(", 2026", "")), ["Claude Code | Started Dec 30, 14:02", "Claude Code | Started Dec 31, 09:05", "Claude Code | Claude Code", "Try a font | Claude Code | work/fonts"]);
+  assert.equal(at({ filter: "active" }).stopped, null);
+  // A search finds them, and still no Project Manager.
+  assert.deepEqual(names(at({ query: "FONT" })), [["Try a font", "Claude Code", "work/fonts"]]);
+  assert.deepEqual(at({ query: "resident" }).agents, []);
+  const left = ["earlier", "fonts"].map(id => ({ session_id: id, reason: "too_old", message: "why" }));
+  assert.deepEqual(notResumedView({ left, tasks: [], windows: windows.map(data => ({ ...data, session_id: data.id })), issueOf: () => null }).rows.map(row => row.title), ["Try a font"]);
 });
 
 test("agents that did not go on are one line for each task, with only the ways on that fit (FR-077)", () => {
