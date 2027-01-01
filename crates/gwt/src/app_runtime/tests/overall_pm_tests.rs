@@ -1207,6 +1207,16 @@ fn a_pm_its_limit_stopped_goes_on_with_another_contract() {
 /// launch-resolver FR-039, AC-036.
 #[test]
 fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
+    a_pm_comes_back_where_there_is_room(true);
+}
+
+/// The same where gwt starts no PM by itself: it was open, so it comes back.
+#[test]
+fn a_pm_that_was_open_comes_back_where_there_is_room() {
+    a_pm_comes_back_where_there_is_room(false);
+}
+
+fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     use gwt_core::usage::{account_limits, LimitObservation, UsageProvider};
     let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let temp = tempdir().unwrap();
@@ -1251,7 +1261,7 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     persisted.windows.push(window);
     persisted.next_z_index = 2;
     let mut tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
-    tab.workspace = WindowRegistry::from_persisted(persisted);
+    tab.workspace = WindowRegistry::from_persisted(persisted.clone());
     let (mut runtime, _raised) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, _tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
@@ -1268,6 +1278,7 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
     let registration = pm_registration_fixture(&session.id, &worktree);
     gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    gwt::pm_registry::set_pm_auto_start(&repo, auto_start).unwrap();
     let registered = || {
         let prefs = gwt::pm_registry::load_pm_prefs(&prefs).unwrap();
         prefs
@@ -1327,7 +1338,8 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     assert_eq!(hub(&mut runtime, said).remove(0)["ok"], true);
     assert_eq!(shown(&mut runtime)["held"][0]["text"], "Are you there?");
 
-    // A person got it going another way, and stopped it again.
+    // A person got it going another way, and stopped it again. Only the setting
+    // starts it after that.
     let window = "tab-1::agent-1";
     let mut active = sample_active_agent_session("tab-1", window);
     active.session_id = session.id.clone();
@@ -1343,6 +1355,24 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
         "nobody waits any more"
     );
     assert!(!starts(&mut runtime));
+    assert_eq!(runtime.pm_start_waits(&repo).is_some(), auto_start);
+    if !auto_start {
+        // It was open once more when gwt closed, and the person closes it.
+        runtime.restore_open_project_windows("tab-1");
+        assert_eq!(restored(&mut runtime), (false, true));
+        assert!(!starts(&mut runtime));
+        assert!(runtime.pm_start_waits(&repo).is_some());
+        runtime.close_window_events(window);
+        assert!(!starts(&mut runtime));
+        assert!(runtime.pm_start_waits(&repo).is_none());
+
+        // And once more, and it stays.
+        runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+        runtime.rebuild_window_lookup();
+        runtime.restore_open_project_windows("tab-1");
+        assert_eq!(restored(&mut runtime), (false, true));
+        assert!(!starts(&mut runtime));
+    }
 
     // Asked again, it waits on, until another account has room.
     runtime.retry_transient_pm_launch_failures();
@@ -1367,6 +1397,8 @@ fn a_pm_is_not_started_on_an_account_that_is_at_its_limit() {
     assert_eq!(place.account, Some(second.id.clone()));
     assert_eq!(shown(&mut runtime)["held"][0]["text"], "Are you there?");
     assert!(shown(&mut runtime).get("pm_limit").is_none());
+    let state = runtime.project_state(&context).unwrap();
+    assert!(state.pm_to_bring_back.is_none());
 }
 
 #[test]

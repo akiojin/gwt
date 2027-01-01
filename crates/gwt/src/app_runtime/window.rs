@@ -565,6 +565,7 @@ impl AppRuntime {
                 .then_some(PeerPaneCloseReply { client_id })
         });
         let closed = self.closed_window(id);
+        self.keep_closed_pm_away(&context, id);
         if !close_window_from_workspace(
             &mut self.tabs,
             &mut self.window_lookup,

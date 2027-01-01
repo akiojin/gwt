@@ -3721,6 +3721,7 @@ fn a_failed_pm_launch_is_reported_as_a_restartable_pm_start_block() {
 /// non-transient refusal keeps waiting for the operator.
 #[test]
 fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3736,6 +3737,8 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
         WindowProcessStatus::Running,
     );
     let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
     let context = runtime.project_context("tab-1").expect("project context");
 
     assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", "the launch was refused"));
@@ -3758,6 +3761,51 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
         runtime.retry_transient_pm_launch_failures();
         assert_eq!(runtime.pending_startup_pm_tabs, vec!["tab-1".to_string()]);
     }
+
+    // What a crash left behind ends by itself. The first look comes at once,
+    // the later ones less often.
+    let left = "Registered PM conversation retains live or unknown runtime evidence";
+    let taken = "The saved Session worktree already has a live or pending owner pane";
+    runtime.pending_startup_pm_tabs.clear();
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
+    assert!(
+        !runtime.pm_place_is_still_taken(&context, left),
+        "it is told"
+    );
+    runtime.retry_transient_pm_launch_failures();
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+    runtime.pending_startup_pm_tabs.clear();
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", taken));
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    assert!(
+        runtime.pm_place_is_still_taken(&context, taken),
+        "told once"
+    );
+    // The person closed its window meanwhile.
+    runtime.keep_closed_pm_away(&context, "tab-1::other");
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    runtime.keep_closed_pm_away(&context, "tab-1::pm");
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+
+    // It also comes back where gwt starts no Project Manager by itself.
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let registration = pm_registration_fixture("pm-1", &repo);
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
+    let state = runtime.project_state(&context).unwrap();
+    assert_eq!(state.pm_to_bring_back.as_deref(), Some("pm-1"));
+    runtime.keep_closed_pm_away(&context, "tab-1::pm");
+    let state = runtime.project_state(&context).unwrap();
+    assert_eq!(state.pm_to_bring_back, None);
+
+    // A start by hand takes the place of the one that waits.
+    assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", left));
+    assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+    runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Explicit);
+    assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
+    runtime.set_pm_auto_start_events(&context, false);
 
     // A closed tab is not retried.
     runtime.pending_startup_pm_tabs.clear();

@@ -584,6 +584,76 @@ fn remote_command_recovery_rejects_a_successor_session() {
     );
 }
 
+fn queued_owner_inventory(
+    runtime: &mut AppRuntime,
+    context: &ProjectContext,
+) -> crate::app_runtime::RemoteOwnerInventoryComplete {
+    runtime.queue_owner_inventory(context, Some(1), None, None);
+    let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
+        panic!("queued fixture")
+    };
+    drain_queued_blocking_tasks(&Arc::clone(tasks));
+    let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+        panic!("stub fixture")
+    };
+    let completed = std::mem::take(&mut *recorded.lock().unwrap());
+    completed
+        .into_iter()
+        .find_map(|event| match event {
+            UserEvent::RemoteOwnerInventoryComplete(completion) => Some(*completion),
+            _ => None,
+        })
+        .expect("inventory completion")
+}
+
+/// The owner says that a pane ended to those that listen. A gwt that was not
+/// connected at that moment finds out from what the owner still holds.
+#[test]
+fn a_pane_that_ended_while_nobody_listened_does_not_stay_running() {
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, id) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+
+    let running = queued_owner_inventory(&mut runtime, &context);
+    assert!(running.ended.is_empty(), "it still runs");
+    runtime.handle_remote_owner_inventory_complete(running);
+    assert!(!runtime.runtimes[&id].exit_confirmed);
+
+    let before = queued_owner_inventory(&mut runtime, &context);
+    let owner = project_owner_fixture(&mut runtime, &id);
+    owner_fixture_block_on(
+        owner.command(gwt::project_runtime::events::OwnerCommand::Close {
+            id: probe.id.clone(),
+            incarnation: probe.incarnation,
+        }),
+    )
+    .unwrap();
+
+    // What was read before it ended does not bring back a pane that is gone.
+    let window = runtime.runtimes.get_mut(&id).unwrap();
+    window.closed = true;
+    runtime.active_agent_sessions.remove(&id);
+    assert!(runtime
+        .handle_remote_owner_inventory_complete(before)
+        .is_empty());
+    assert!(!runtime.active_agent_sessions.contains_key(&id));
+    runtime.runtimes.get_mut(&id).unwrap().closed = false;
+
+    let ended = queued_owner_inventory(&mut runtime, &context);
+    assert_eq!(ended.ended.len(), 1);
+    let events = runtime.handle_remote_owner_inventory_complete(ended.clone());
+    assert!(!events.is_empty());
+    assert!(!runtime.runtimes.contains_key(&id), "a closed pane leaves");
+    assert!(!runtime.active_agent_sessions.contains_key(&id));
+    assert!(runtime
+        .handle_remote_owner_inventory_complete(ended)
+        .is_empty());
+}
+
 fn finish_remote_command_recovery(runtime: &mut AppRuntime) -> Vec<OutboundEvent> {
     let BlockingTaskSpawner::Queued(tasks) = &runtime.blocking_tasks else {
         panic!("queued fixture")

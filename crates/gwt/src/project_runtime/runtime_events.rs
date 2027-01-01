@@ -8,6 +8,9 @@ use crate as gwt;
 
 pub const AGENT_ERROR_TAIL_MAX_CHARS: usize = 240;
 const EXACT_RESUME_FAILURE_SIGNATURE: &str = "No conversation found with session ID";
+/// How Codex says the same: no saved session, or one whose record is gone.
+const CODEX_RESUME_FAILURE_SIGNATURE: &str = "No saved session found with ID";
+const CODEX_RECORD_GONE: &str = "no rollout found for thread id";
 const EXACT_RESUME_FAILED: &str = "Exact session restore failed. The agent no longer has this conversation; use Continue work to start a new conversation with handoff context.";
 
 /// Whether an agent ended because its tool does not have the conversation any
@@ -307,6 +310,13 @@ fn tagged_agent_error_detail(
     if let Some(named) = gwt_agent::missing_launcher_binary_detail(tail) {
         return (Some(named), RecognizedActionable);
     }
+    // Codex names the path of the record first, so this comes before the cut.
+    if tail.contains(EXACT_RESUME_FAILURE_SIGNATURE)
+        || tail.contains(CODEX_RESUME_FAILURE_SIGNATURE)
+        || tail.contains(RESUME_WRITER_CONFLICT_PREFIX) && tail.contains(CODEX_RECORD_GONE)
+    {
+        return (Some(EXACT_RESUME_FAILED.to_string()), RecognizedActionable);
+    }
     let tail: String = if tail.chars().count() > AGENT_ERROR_TAIL_MAX_CHARS {
         let mut truncated: String = tail.chars().take(AGENT_ERROR_TAIL_MAX_CHARS).collect();
         truncated.push('…');
@@ -314,9 +324,6 @@ fn tagged_agent_error_detail(
     } else {
         tail.to_string()
     };
-    if tail.contains(EXACT_RESUME_FAILURE_SIGNATURE) {
-        return (Some(EXACT_RESUME_FAILED.to_string()), RecognizedActionable);
-    }
     let detail = match base {
         Some(base) if !base.is_empty() => Some(format!("{base} — last output: {tail}")),
         _ => Some(format!("Agent exited — last output: {tail}")),
@@ -2900,6 +2907,28 @@ mod tests {
             input(super::EXACT_RESUME_FAILURE_SIGNATURE),
         );
         assert!(recognized.ordinary_error_detail.is_none());
+    }
+
+    /// pm-agent AS-PM-RESTART-FAST-EXIT. The words are those of Codex's own source.
+    #[test]
+    fn both_tools_say_that_a_conversation_is_gone() {
+        let id = "019da1a1-bed9-7a43-88a2-b49d43915021";
+        let path = format!("/home/person/{}/rollout-{id}.jsonl", "long/".repeat(50));
+        for said in [
+            format!("No conversation found with session ID: {id}"),
+            format!("ERROR: No saved session found with ID {id}. Run `codex resume` without an ID to choose from existing sessions."),
+            format!("Error: Failed to resume session from {path}: thread/resume failed during TUI bootstrap: thread/resume failed: no rollout found for thread id {id}"),
+        ] {
+            let detail = super::compose_agent_error_detail(Some("Process exited with status 1".into()), Some(&said));
+            assert!(super::conversation_is_gone(detail.as_deref()), "{said}");
+        }
+        for said in [
+            format!("no rollout found for thread id {id}"),
+            format!("Error: Failed to resume session from {path}: thread/resume failed during TUI bootstrap: thread {id} already has an active writer (code -32600)"),
+        ] {
+            let detail = super::compose_agent_error_detail(None, Some(&said));
+            assert!(!super::conversation_is_gone(detail.as_deref()), "{said}");
+        }
     }
 
     #[test]

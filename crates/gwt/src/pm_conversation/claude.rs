@@ -1,4 +1,6 @@
 use super::{same_path, PmConversationMessage, PmConversationRole};
+use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::usage::{detect_provider_limit_notice, TurnFailure, UsageProvider};
 use serde_json::Value;
 use std::path::Path;
 
@@ -49,6 +51,9 @@ pub(super) fn message(
     if text.trim().is_empty() {
         return Ok(None);
     }
+    if value["isApiErrorMessage"].as_bool() == Some(true) && tells_a_limit(value, &text) {
+        return Ok(None);
+    }
     let uuid = value["uuid"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -87,6 +92,21 @@ pub(super) fn goes_on(value: &Value) -> bool {
 /// Whether Claude Code itself says here that the turn failed.
 pub(super) fn is_failure(value: &Value) -> bool {
     value["isApiErrorMessage"] == true
+}
+
+/// Claude Code writes its refusal at a usage limit as an answer. The PM did not
+/// say it, and gwt shows the limit and its end by itself. Only what gwt reads as
+/// a limit counts: the reason of any other refusal stands nowhere else.
+fn tells_a_limit(value: &Value, text: &str) -> bool {
+    let cause = value["error"].as_str().unwrap_or_default();
+    let said_at = value["timestamp"].as_str();
+    let said_at = said_at.and_then(UtcTimestamp::parse_rfc3339);
+    TurnFailure::new(cause, Some(text))
+        .plan_limit
+        .and_then(|words| {
+            detect_provider_limit_notice(&words, said_at.unwrap_or_else(UtcTimestamp::now))
+        })
+        .is_some_and(|notice| notice.provider == Some(UsageProvider::ClaudeCode))
 }
 
 fn verify_identity(value: &Value, id: &str, cwd: &Path) -> Result<(), &'static str> {

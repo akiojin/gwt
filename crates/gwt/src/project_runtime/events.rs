@@ -520,6 +520,15 @@ pub enum OwnerEvent {
     Invalidated,
 }
 
+/// What the owner said when a pane ended. It reaches those that listen at that
+/// moment; a GUI that was not connected reads it with the panes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnerEndedPane {
+    pub id: String,
+    pub incarnation: u64,
+    pub events: Vec<OwnerEvent>,
+}
+
 /// Wire projection of an exact, uncancelled manual operation that made no OS
 /// spawn attempt. The owner's cached raw Err remains the operation's result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
