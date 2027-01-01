@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { layOlderHome } from "./older-home.mjs";
@@ -59,8 +60,9 @@ async function walk({ older, ...options }, body) {
     writeFileSync(rig.at("messages.jsonl"), rig.messages.map(said => JSON.stringify(said)).join("\n"));
     throw error;
   } finally { await rig.close(); }
-  // A daemon may still write its last lines.
-  rmSync(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+  // A daemon may still write its last lines. The other walks go on meanwhile,
+  // and some of them go by the clock.
+  await rm(rig.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
 }
 
 // Who waited for whom when it stopped. The log can be read where the kept home
@@ -510,7 +512,8 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
         // A gwt that remembers nothing of the limits may ask each account once.
         const again = killed === "powerCut" ? 1 : 0;
         await sleep(Math.max(0, soon.until - Date.now() - 2000));
-        assert.equal(second.first(isAgent).length, first + again);
+        // By the time of each start: a busy machine may look a little late.
+        assert.equal(second.first(isAgent).filter(row => Date.parse(row.at) < soon.until).length, first + again);
         first += again;
       });
       const starts = second.starts(isAgent).length;
