@@ -185,6 +185,23 @@ pub fn login_command(account: &crate::execution_environments::Account) -> io::Re
     })
 }
 
+/// The same for a person at a paired phone: nothing may need the browser of
+/// this computer, and none opens here (mobile-remote-access FR-073).
+pub fn phone_login_command(
+    account: &crate::execution_environments::Account,
+) -> io::Result<AccountLogin> {
+    let mut login = login_command(account)?;
+    // Its own way sends the browser back to this computer.
+    if resolve_agent_id(&account.tool) == Some(AgentId::Codex) {
+        login.args.push("--device-auth".into());
+    }
+    // A tool that would open the page by itself runs this in its place.
+    if cfg!(unix) {
+        login.env.insert("BROWSER".into(), "true".into());
+    }
+    Ok(login)
+}
+
 /// Sign `tool` in the way it does on its own, without an account home of
 /// gwt's.
 pub fn own_login_command(tool: &str) -> io::Result<AccountLogin> {
@@ -197,6 +214,7 @@ pub fn own_login_command(tool: &str) -> io::Result<AccountLogin> {
         origin: None,
         sign_in_identity: None,
         api_key_end: None,
+        added_on_phone: None,
     })
 }
 
@@ -2432,6 +2450,17 @@ mod tests {
             assert_eq!(login.env.get(key), account.credential_home.as_ref());
             assert!(login.remove_env.iter().any(|key| key == override_key));
             assert!(pool_sign_in(&account).is_none());
+
+            // mobile-remote-access AC-086: no way back to this computer's
+            // browser, and none opens on it.
+            let login = phone_login_command(&account).unwrap();
+            let on_phone: &[&str] = match tool {
+                "codex" => &["login", "--device-auth"],
+                _ => args,
+            };
+            assert_eq!(login.args, on_phone);
+            let browser = login.env.get("BROWSER").map(String::as_str);
+            assert_eq!(browser, cfg!(unix).then_some("true"));
         }
     }
 
@@ -2612,6 +2641,7 @@ mod tests {
             origin: None,
             sign_in_identity: None,
             api_key_end: None,
+            added_on_phone: None,
         };
         assert!(!is_billed_by_api_key(&account("codex")), "not signed in");
         for (auth, billed) in [

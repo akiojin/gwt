@@ -741,7 +741,7 @@ test("the history lists every update, and goes back from the one in use", () => 
   assert.match(q("[data-downgrade-stops-automatic]").textContent, /Automatic updates turn off/);
   q(".release-notes-downgrade-confirm__confirm").click();
   assert.deepEqual(kinds("set_auto_apply_updates"), [{ kind: "set_auto_apply_updates", enabled: false }]);
-  assert.deepEqual(kinds("apply_update_to_version"), [{ kind: "apply_update_to_version", version: "9.36.0" }]);
+  assert.deepEqual(kinds("apply_update_to_version"), [{ kind: "apply_update_to_version", version: "9.36.0", sure: true }]);
 });
 
 // FR-015: candidates of one version differ only after its number.
@@ -755,7 +755,7 @@ test("a candidate goes back to the one before it, and a release to its candidate
     assert.equal(qa("[data-updates-go-back]").length, 1);
     q("[data-updates-go-back]").click();
     q(".release-notes-downgrade-confirm__confirm").click();
-    assert.deepEqual(kinds("apply_update_to_version"), [{ kind: "apply_update_to_version", version: from_version }]);
+    assert.deepEqual(kinds("apply_update_to_version"), [{ kind: "apply_update_to_version", version: from_version, sure: true }]);
   }
 });
 

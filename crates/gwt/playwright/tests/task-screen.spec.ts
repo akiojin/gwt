@@ -128,6 +128,9 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const question = screen.locator("[data-question=d1]");
       await expect(question).toContainText("Should a finished command keep its tab?");
       await expect(question).toBeInViewport();
+      // The question and what can be answered are seen without a scroll (FR-090).
+      await expect(question.getByRole("heading")).toBeInViewport({ ratio: 1 });
+      await expect(question.getByRole("button", { name: "Close it after ten minutes" })).toBeInViewport({ ratio: 1 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-screen-notes");
       await notes.first().getByRole("button").first().click();
@@ -288,8 +291,8 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const back = held.getByRole("button", { name: "Putting it back…" });
       await expect(back).toBeDisabled();
       // It is still the button that was pressed, not a grey one.
-      expect(await back.evaluate(node => { const style = getComputedStyle(node); return [style.backgroundColor, style.transitionProperty]; }))
-        .toEqual([await held.evaluate(() => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = "var(--color-button-bg)"; const color = getComputedStyle(probe).color; probe.remove(); return color; }), "transform"]);
+      expect(await back.evaluate(node => { const style = getComputedStyle(node); return [style.getPropertyValue("--fill").trim(), style.transitionProperty]; }))
+        .toEqual([await held.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--color-button-bg").trim()), "none"]);
       await photo(page, info, "task-putting-back");
       expect((await sent(page)).filter(message => message.kind === "issue_monitor_requeue")).toEqual([{ kind: "issue_monitor_requeue", issue_number: 8231 }]);
     });

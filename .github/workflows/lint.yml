@@ -245,7 +245,7 @@ jobs:
       # The Windows test runner is plain Node.js, so its own tests do not have
       # to wait for the Windows jobs of the release candidate.
       - name: Test the audit of closed Issues and the browser and Windows test runners
-        run: node --test scripts/audit-closed-acceptance.test.mjs scripts/run-visual-tests.test.cjs scripts/ci-windows-tests.test.mjs
+        run: node --test scripts/audit-closed-acceptance.test.mjs scripts/run-visual-tests.test.cjs scripts/live-visual-run.test.mjs scripts/ci-windows-tests.test.mjs
       - name: Validate SKILL.md frontmatter
         run: bash scripts/validate-skill-frontmatter.sh
       # specs/core/spec-management.md AC-001 / AC-002: the format and

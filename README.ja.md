@@ -464,8 +464,9 @@ gwt の開発元も持ちません。
   そこを通るのは署名付きの接続の合図だけで、コード、会話、端末の文字は通りません。
 - それ以外は、スマートフォンと PC の間で直接、暗号化して送ります（WebRTC）。中継は
   しないため、つながらない回線があります。その時は理由を表示します。
-- 端末の許可、サインイン、更新、gwt の設定、gwt に操作や公開をさせる質問への答えは、
-  PC で行います。
+- プロジェクトの質問には、gwt に操作をさせる物も含めて、全部スマートフォンで答えられます。
+  許可したスマートフォンを開ける人なら、誰でも答えられます。取り消せない物は 2 回聞きます。
+- 端末の許可、サインイン、gwt の設定は、PC で行います。
 
 **スマートフォンの実機では、まだ確認していません**。`--bind` は待受アドレスを変更する
 だけで、これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
@@ -2902,19 +2903,19 @@ package / target の選択範囲を広げる指定は Heavy のままです。
 診断されたコマンドを修正してから行列全体を再実行してください。
 既存の markdownlint・スコープ付き Cargo の分類は従来どおりです。
 unknown コマンド、script wrapper、coverage を生成する `coverage-summary.mjs`、Cargo build・
-広範囲の test、headed Playwright は Heavy のままです。
+広範囲の test、Playwright の実行は Heavy のままです。
 `actionlint -shellcheck` / `-pyflakes` の上書き指定も任意の wrapper を起動できるため Heavy です。
 bounded command は時間切れ時に加え、通常終了時にも子孫プロセスを回収します。
 Node reader も実効 `NODE_OPTIONS` が空でない場合は、任意 module を preload できるため Heavy です。
 明示的な `NODE_OPTIONS=` は継承オプションを無効にし、Light 分類を維持します。
 
-再試行には同じ要求行列全体と headed E2E の指定を渡します。`verify.run` は、owner・session・
+再試行には同じ要求行列全体とブラウザ E2E の指定を渡します。`verify.run` は、owner・session・
 execution authority・plan content hash・source fingerprint・要求コマンドが完全一致し、
 先行コマンドがすべて signal なしで成功した、有効な admission-deferred 記録だけを自動再開します。
 失敗・強制終了・クラッシュ・不一致などの記録では新しく実行し、登録 plan の不一致は
 引き続き `verify.plan` の再登録が必要です。再開した証跡は不変の先行記録を id/hash で参照し、
-元の開始時刻とコマンドごとの headed E2E・nextest・admission 証跡を保持します。
-行列全体と必要な headed Chromium の dark/light 証跡が成功するまでは Overall PASS や Ready にはなりません。
+元の開始時刻とコマンドごとのブラウザ E2E・nextest・admission 証跡を保持します。
+行列全体と必要な Chromium の dark/light の実測証跡が成功するまでは Overall PASS や Ready にはなりません。
 独立した worktree とビルド directory の Heavy Cargo コマンドは、上限付きの
 ホスト共通 pool を利用します。既定容量は論理 CPU 8 個あたり 1 slot と
 メモリ 16 GiB あたり 1 slot の小さい方で、最低 1、最大 4 です。
@@ -2986,7 +2987,7 @@ GUI や端末での認証入力が必要になった場合、入力を待たず�
 再確認してから回収します。実行中の workload は保護されるため、自分の試行は上記の取消を使います。
 
 初回の `cargo build -p gwt --bin gwtd`、通常の Cargo build、TDD テスト、
-lint、coverage、直接の headed browser 確認、pre-push 確認は verification
+lint、coverage、直接の browser 確認、pre-push 確認は verification
 lease なしでそのまま実行します。完了判定には引き続き canonical な検証証跡が
 必要です。
 
@@ -3040,7 +3041,7 @@ runner は同時に 1 本）し、検証とは互いに待ち合いません。
 
 ### 性能検証の実行環境
 
-canonical な headed E2E コマンドは計測環境も記録します。ブラウザ以外の性能検証は、
+canonical なブラウザ E2E コマンドは計測環境も記録します。ブラウザ以外の性能検証は、
 `verify.plan` と `verify.run` のコマンド項目にコマンド単位の環境変数
 `GWT_VERIFY_PERFORMANCE=1` を付けます。別途起動した GUI を測る場合は、
 `GWT_VERIFY_TARGET_PIDS=1234` も指定します（複数の PID はカンマ区切り）。

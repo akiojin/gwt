@@ -3695,6 +3695,7 @@ fn app_runtime_update_drain_blocking_lists_running_agent_panes_and_pending_claim
                 window_id: "tab-1::agent-1".to_string(),
                 label: "Repo: Sample".to_string(),
                 state: WindowProcessStatus::Starting,
+                work: runtime.work_in_window("tab-1::agent-1"),
             },
             gwt::update_drain::UpdateBlocker::PendingAcquireClaim { issue_number: 42 },
         ]
@@ -3936,6 +3937,7 @@ fn app_runtime_manual_update_click_with_running_agent_enters_drain_instead_of_ap
             window_id: "tab-1::agent-1".to_string(),
             label: "Repo: Sample".to_string(),
             state: WindowProcessStatus::Starting,
+            work: runtime.work_in_window("tab-1::agent-1"),
         }],
         "the status names what the click is waiting for"
     );
@@ -4524,6 +4526,190 @@ fn an_automatic_update_waits_for_the_next_update_hours() {
     assert_eq!(downloads(), 1);
 }
 
+/// installer-and-update FR-125: a release is announced once, and then automatic
+/// updates are switched on: on a screen, by the PM from a process of its own, or
+/// by letting a project work without asking.
+#[test]
+fn a_known_release_is_downloaded_once_automatic_updates_are_switched_on() {
+    for by in ["screen", "pm", "pm, then screen", "project"] {
+        let temp = tempdir().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_repo_with_initial_commit(&repo);
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+        let asks_first = |asks_first: bool| {
+            let prefs = gwt::SchedulerPrefs {
+                enabled: true,
+                autonomous_mode: !asks_first,
+                ..Default::default()
+            };
+            gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+        };
+        asks_first(by == "project");
+        gwt::update_settings::set(Some(by == "project")).unwrap();
+        let tab = sample_project_tab("tab-0", "Repo", repo.clone(), ProjectKind::Git, &[]);
+        let (mut runtime, sent) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-0"));
+        let downloads = || {
+            let sent = sent.lock().unwrap();
+            let asks = sent.iter().map(recorded_project_payload);
+            asks.filter(|event| matches!(event, UserEvent::ApplyUpdateStart { .. }))
+                .count()
+        };
+        let switch = |runtime: &mut AppRuntime, on: bool| {
+            match by {
+                "screen" => {
+                    runtime.set_global_auto_apply_updates_events("client", on);
+                }
+                "pm" => {
+                    gwt::update_settings::set(Some(on)).unwrap();
+                }
+                "project" => asks_first(!on),
+                _ => {
+                    gwt::update_settings::set(Some(on)).unwrap();
+                    runtime.set_global_auto_apply_updates_events("client", on);
+                }
+            }
+            // What gwt does by itself: a look every 15 seconds and the next poll.
+            runtime.update_drain_tick_events_and_drain_at(now);
+            if by == "project" {
+                runtime.automatic_updates_switched_on_events(now);
+            }
+        };
+        let known = |latest: &str| gwt_core::update::UpdateState::Available {
+            current: "9.0.0".into(),
+            latest: latest.into(),
+            release_url: "https://example.invalid/release".into(),
+            asset_url: Some("https://example.invalid/gwt.tar.gz".into()),
+            checked_at: now,
+        };
+        // An older release that the person picked, and that failed, is theirs.
+        runtime.pending_update = Some(known("8.0.0"));
+        runtime.update_drain_tick_events_and_drain_at(now);
+        switch(&mut runtime, true);
+        assert_eq!(downloads(), 0, "{by}: gwt goes back to no older release");
+        switch(&mut runtime, false);
+
+        runtime.pending_update = Some(known("99.1.0"));
+        runtime.start_automatic_update_download_at(now);
+        runtime.update_drain_tick_events_and_drain_at(now);
+        assert_eq!(downloads(), 0, "{by}: nothing begins while they are off");
+
+        switch(&mut runtime, true);
+        assert_eq!(downloads(), 1, "{by}: the known release is downloaded");
+        runtime.update_drain_tick_events_and_drain_at(now);
+        runtime.automatic_updates_switched_on_events(now);
+        assert_eq!(downloads(), 1, "{by}: and only once");
+
+        // What the person stopped stays off for this version.
+        runtime.cancel_update_download(None);
+        switch(&mut runtime, false);
+        switch(&mut runtime, true);
+        assert_eq!(downloads(), 1, "{by}: a download the person stopped");
+    }
+}
+
+/// installer-and-update FR-125: a downloaded update that was waiting for the
+/// tasks goes on waiting once automatic updates are switched off and on again.
+/// One the person called off does not.
+#[test]
+fn a_downloaded_update_goes_on_once_automatic_updates_are_switched_on_again() {
+    for by in ["screen", "pm", "project"] {
+        let temp = tempdir().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_repo_with_initial_commit(&repo);
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+        gwt::save_scheduler_prefs(
+            &prefs_path,
+            &gwt::SchedulerPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let payload = temp.path().join("gwt");
+        fs::write(&payload, "payload").unwrap();
+        gwt_core::update::persist_pending_update_manifest(
+            &gwt_core::update::PendingUpdateManifest {
+                version: "99.0.0".into(),
+                asset_url: "https://example.invalid/gwt.tar.gz".into(),
+                payload: gwt_core::update::PreparedPayload::PortableBinary { path: payload },
+                downloaded_at: "2026-09-06T23:30:00Z".into(),
+                origin: gwt_core::update::PendingUpdateOrigin::Automatic,
+                auto_apply_deferred: false,
+                target_exe: None,
+            },
+        )
+        .unwrap();
+        gwt::update_settings::set(Some(true)).unwrap();
+        // A task at work keeps the update waiting once it is held.
+        let tab = sample_project_tab_with_window_at(
+            "tab-0",
+            "agent-1",
+            repo.clone(),
+            WindowPreset::Agent,
+            WindowProcessStatus::Running,
+        );
+        let (mut runtime, _) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-0"));
+        runtime.rebuild_window_lookup();
+        let _control_budget = insert_monitored_update_pane(&mut runtime, "tab-0::agent-1");
+        let held = || {
+            gwt::load_scheduler_prefs(&prefs_path)
+                .unwrap()
+                .update_drain
+                .is_some()
+        };
+
+        let switch = |runtime: &mut AppRuntime, on: bool| {
+            match by {
+                "screen" => {
+                    runtime.set_global_auto_apply_updates_events("client", on);
+                }
+                "pm" => {
+                    gwt::update_settings::set(Some(on)).unwrap();
+                }
+                _ => {
+                    let mut prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
+                    prefs.autonomous_mode = on;
+                    gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+                }
+            }
+            // What gwt does by itself: a look every 15 seconds and the next poll.
+            runtime.update_drain_tick_events_and_drain_at(now);
+            if by == "project" {
+                runtime.update_drain_tick_events_and_drain_at(now);
+                if on {
+                    runtime.automatic_updates_switched_on_events(now);
+                }
+            }
+        };
+        switch(&mut runtime, false);
+        assert!(!held(), "{by}");
+        switch(&mut runtime, true);
+        assert!(held(), "{by}: the update waits for the task at work");
+        switch(&mut runtime, false);
+        assert!(
+            !held(),
+            "{by}: nothing waits for an update that is switched off"
+        );
+        switch(&mut runtime, true);
+        assert!(held(), "{by}: and it waits again");
+        runtime.cancel_update_auto_apply_events();
+        // Closing the project forgets what it knew, not what the person said.
+        for state in runtime.project_states.values_mut() {
+            state.update_auto_apply = Default::default();
+        }
+        switch(&mut runtime, false);
+        switch(&mut runtime, true);
+        assert!(!held(), "{by}: the person called this version off");
+    }
+}
+
 /// installer-and-update FR-RC6: the hours that begin start nothing the person
 /// switched off or called off for this version.
 #[test]
@@ -4689,6 +4875,186 @@ fn issue_7072_update_drain_reaps_stopped_holder_without_monitor_scan() {
         )),
         "stopped execution and error window must allow graceful update apply"
     );
+}
+
+/// installer-and-update FR-126: an agent that waits keeps its task, and may do
+/// so for days. Only one that works, or left work going, keeps an update
+/// waiting.
+#[test]
+fn an_update_does_not_wait_for_an_agent_that_does_not_work() {
+    let id = "tab-1::agent-1";
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Agent {
+        AtALimit,
+        AtALimitWithItsProcess,
+        WaitsForAReview,
+        LeftACommandRunning,
+        AsksThePerson,
+        Works,
+    }
+    use Agent::*;
+    for agent in [
+        AtALimit,
+        AtALimitWithItsProcess,
+        WaitsForAReview,
+        LeftACommandRunning,
+        AsksThePerson,
+        Works,
+    ] {
+        // A shell of the agent stands for the command.
+        if agent == LeftACommandRunning && cfg!(windows) {
+            continue;
+        }
+        let temp = tempdir().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path());
+        let repo = temp.path().join("repo");
+        init_git_clone_with_origin(&repo);
+        let worktree = temp.path().join("owner");
+        let path = worktree.to_str().unwrap();
+        run_git(&repo, &["worktree", "add", "-b", "work/owner", path]);
+        let tab = sample_project_tab_with_window_at(
+            "tab-1",
+            "agent-1",
+            repo.clone(),
+            WindowPreset::Agent,
+            WindowProcessStatus::Waiting,
+        );
+        let (mut runtime, events) =
+            sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+        runtime.rebuild_window_lookup();
+        let session_id = "waiting-holder";
+        seed_defunct_active_owner(
+            &runtime.sessions_dir,
+            &repo,
+            &worktree,
+            "work/owner",
+            gwt::cli::execution_state::ExecutionOwnerKey {
+                kind: gwt::cli::execution_state::ExecutionOwnerKind::Issue,
+                number: 7072,
+            },
+            session_id,
+            gwt_agent::AgentStatus::Idle,
+        );
+        let with_process = agent != AtALimit;
+        if with_process {
+            if agent == LeftACommandRunning {
+                let script = "sh -c 'sleep 600; :' & wait";
+                insert_test_pane_runtime_with_command(
+                    &mut runtime,
+                    id,
+                    "sh".into(),
+                    vec!["-c".into(), script.into()],
+                    80,
+                    24,
+                );
+            } else {
+                insert_test_pane_runtime(&mut runtime, id);
+            }
+            let status = match agent {
+                Works => WindowProcessStatus::Running,
+                AsksThePerson | AtALimitWithItsProcess => WindowProcessStatus::Waiting,
+                _ => WindowProcessStatus::Idle,
+            };
+            runtime.window_hook_states.insert(id.into(), status);
+            runtime.runtimes.get_mut(id).unwrap().status = status;
+            let session =
+                gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{session_id}.toml")))
+                    .unwrap();
+            let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+                .unwrap()
+                .unwrap();
+            let pid = std::process::id();
+            let started_at = gwt::process::host_process_start_time(pid).unwrap();
+            let mut state = gwt_agent::SessionRuntimeState::for_execution_process(
+                gwt_agent::AgentStatus::Idle,
+                &identity,
+                pid.into(),
+                started_at,
+                pid,
+                started_at,
+            );
+            state.active_tool_calls = Some(Default::default());
+            state
+                .save(&gwt_agent::runtime_state_path(
+                    &runtime.sessions_dir,
+                    session_id,
+                ))
+                .unwrap();
+        }
+        if matches!(agent, AtALimit | AtALimitWithItsProcess) {
+            let saved = serde_json::from_value(serde_json::json!({
+                "windows": [{
+                    "id": "agent-1", "title": "Codex", "preset": "agent",
+                    "geometry": {"x": 0.0, "y": 0.0, "width": 600.0, "height": 400.0},
+                    "z_index": 1, "status": "waiting", "session_id": session_id,
+                    "at_limit": true,
+                }],
+                "next_z_index": 2,
+            }))
+            .unwrap();
+            gwt::save_workspace_state(&gwt::persistence::workspace_state_path(&worktree), &saved)
+                .unwrap();
+        }
+        let mut active = sample_active_agent_session("tab-1", id);
+        active.session_id = session_id.into();
+        active.worktree_path = worktree.clone();
+        runtime.active_agent_sessions.insert(id.into(), active);
+        let since = gwt_core::timestamp::UtcTimestamp::now();
+        gwt::save_scheduler_prefs(
+            &gwt::scheduler_prefs_path_for_repo_path(&repo),
+            &gwt::SchedulerPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                update_drain: Some(gwt::SchedulerUpdateDrain {
+                    version: "99.0.0".into(),
+                    since: since.to_rfc3339(),
+                    reason: gwt::SchedulerUpdateDrainReason::Auto,
+                    automatic: Some(false),
+                    blocking: Vec::new(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut applied_by = |secs: i64| {
+            runtime.update_drain_tick_events_and_drain_at(since + time::Duration::seconds(secs));
+            let events = events.lock().unwrap();
+            let applied = events.iter().any(|event| {
+                matches!(
+                    recorded_project_payload(event),
+                    UserEvent::ApplyUpdateDrained { .. }
+                )
+            });
+            applied
+        };
+        for minute in 0..10 {
+            assert!(!applied_by(minute * 60), "{agent:?} may go on any moment");
+        }
+        applied_by(600);
+        applied_by(615);
+        assert_eq!(
+            applied_by(675),
+            matches!(agent, AtALimit | AtALimitWithItsProcess | WaitsForAReview),
+            "{agent:?}"
+        );
+        if matches!(agent, LeftACommandRunning | AsksThePerson) {
+            for minute in 12..=121 {
+                assert!(!applied_by(minute * 60), "{agent:?} has something open");
+            }
+            assert!(applied_by(7_335), "{agent:?} holds no update for ever");
+        }
+        assert_eq!(
+            gwt::cli::execution_state::load(&worktree)
+                .unwrap()
+                .unwrap()
+                .status,
+            gwt::cli::execution_state::ExecutionControlStatus::Active,
+            "{agent:?} keeps its task for the time after the restart"
+        );
+        if with_process {
+            close_test_owner_runtime(&mut runtime, id);
+        }
+    }
 }
 
 #[test]

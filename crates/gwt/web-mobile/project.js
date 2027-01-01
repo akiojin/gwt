@@ -71,6 +71,18 @@ function signOf(path) {
   return svg;
 }
 
+/// The PM's face, drawn by the same style sheet as on the computer
+/// (task-site). It repeats what the words say, so nobody hears it.
+export function pmFace(element, stance = "still", told) {
+  const person = element("span", { className: "site-person" });
+  Object.assign(person.dataset, { trade: "foreman", does: stance === "still" ? "wait" : "work", ...(told && { told: "waves" }) });
+  const window = element("span", { className: "site-window pm-face" }, person);
+  window.setAttribute("aria-hidden", "true");
+  return window;
+}
+/// How long a message is new enough to be pointed at.
+const NEW_MS = 5000;
+
 /// As a person clears an input line with it: at once, in lines too, and without
 /// stopping the work or ending the tool, as Ctrl+C can do.
 const BACKSPACE = "\x7f";
@@ -151,12 +163,17 @@ export class ProjectScreen {
     this.windows = [];
     // The messages as they were drawn last, by their ids.
     this.once = new Map();
+    // The messages at which the PM has waved.
+    this.pointed = new Set();
     this.busy = new Set();
     // The messages for which the PM's input line is being cleared.
     this.clears = new Set();
     this.composing = false;
     this.missed = false;
     this.seen = [];
+    // The question that is asked once more, and those whose details are open.
+    this.twice = null;
+    this.unfoldedMore = new Set();
     this.pmTakesFiles = false;
     // The page may show no picture that is not its own, so none has a preview
     // here: see `pictures.js`.
@@ -206,7 +223,7 @@ export class ProjectScreen {
     const { element } = this;
     // Apart from the messages, which are drawn anew: it goes on moving.
     this.thinks = element("p", { className: "thinks", role: "status" });
-    this.thinking = element("div", { className: "said", hidden: true }, this.thinks);
+    this.thinking = element("div", { className: "said by-pm", hidden: true }, pmFace(element, "watch"), this.thinks);
     this.said = element("div", { className: "lines" });
     this.log = element("div", { className: "talk", tabIndex: -1 }, this.said, this.thinking);
     this.pm = element("p", { className: "note", role: "status", hidden: true });
@@ -472,9 +489,10 @@ export class ProjectScreen {
     const { items } = this.kept.outbox;
     const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     // One that both have is drawn once. What this phone knows of it is newer.
-    const messages = view.messages.map(message => {
+    const messages = view.messages.map((message, index) => {
       const item = items.find(({ seen }) => seen === message.id);
-      return item ? { item } : message;
+      // The PM shows its face where it begins to speak.
+      return item ? { item } : { ...message, begins: message.pm && !view.messages[index - 1]?.pm };
     });
     messages.push(...items.filter(item => !messages.some(message => message.item === item)).map(item => ({ item })));
     const asks = this.pmAsks(view);
@@ -518,14 +536,18 @@ export class ProjectScreen {
   /// One message with its time, and beside it what became of it.
   drawMessage(message) {
     if (message.item) return this.drawOwn(message.item);
-    const { pm, text, tree, about, at, waits, sent } = message;
+    const { id, pm, begins, text, tree, about, at, waits, sent } = message;
     const { element } = this;
     const time = [timeLabel(at, this.now()), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
     const head = about ? [element("p", { className: "about" }, about)] : [];
     if (pm) {
       // Plain words come without a tree, and an earlier gwt sends none at all.
       const said = this.block(...renderMarkdownTree(tree?.length ? tree : treeOf(text), this.maker()));
-      return element("div", { className: "said" }, ...head, said, ...this.when(at, time));
+      // Told once: a message is drawn anew when its time reads otherwise.
+      const isNew = this.now() - new Date(at) < NEW_MS && !this.pointed.has(id);
+      if (isNew) this.pointed.add(id);
+      const face = begins ? [pmFace(element, "still", isNew), element("p", { className: "about pm-name" }, this.view.pm.name ?? "PM")] : [];
+      return element("div", { className: "said by-pm" }, ...face, ...head, said, ...this.when(at, time));
     }
     const { text: words, files, places } = withoutFiles(text) ?? { text, files: [], places: [] };
     // An earlier gwt only sends what the PM read, or what waits for it.
@@ -777,6 +799,7 @@ export class ProjectScreen {
     for (const words of view.problem ? [] : [this.kept.answers, this.kept.notes]) {
       for (const id of words.keys()) if (id !== "message" && !open.has(id)) words.delete(id);
     }
+    if (!view.problem && !open.has(this.twice)) this.twice = null;
     const all = this.inTurn(view.questions.filter(({ later }) => !this.brief || !later));
     const shown = this.brief && !this.unfolded ? all.slice(0, 1) : all;
     const order = JSON.stringify(shown.map(({ id }) => id));
@@ -822,21 +845,37 @@ export class ProjectScreen {
     return button;
   }
 
-  card({ id, question, why, issue, at, options, later, on_computer: onComputer }) {
+  /// `sure` is what to ask once more before the first option goes, as nobody can
+  /// take that one back. `more` stands behind Details. What is `exact` says what
+  /// a yes allows, so it is shown to the letter. An earlier gwt has none of
+  /// these, and takes some answers only on the computer.
+  card({ id, question, why, issue, at, options, later, sure, more = [], exact, on_computer: onComputer }) {
     const { element } = this;
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
     const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
-    const body = [element("h2", {}, ...this.written(question)), element("small", {}, about)];
-    if (why) body.push(element("p", {}, ...this.written(why)));
+    const body = [element("div", { className: "asked" }, pmFace(element, "question"), element("div", {}, element("h2", {}, ...(exact ? [question] : this.written(question))), element("small", {}, about)))];
+    if (why) body.push(exact ? element("p", {}, why) : element("p", {}, ...this.written(why)));
+    if (more.length) body.push(this.details(id, more));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
-    if (onComputer) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
+    if (onComputer && exact === undefined) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
     else {
       const button = (label, act, className = "") => {
         const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));
         node.onclick = act;
         return node;
       };
+      const choose = option => this.run(id, { ask: "choose", question: id, option, ...(sure && option === 0 && { sure: true }) });
+      if (this.twice === id && sure) {
+        const answer = act => () => {
+          this.twice = null;
+          act();
+        };
+        const ask = element("div", { className: "twice", role: "group", ariaLabel: "Are you sure?" },
+          element("h3", {}, "Are you sure?"), element("p", {}, sure),
+          button(options[0].label, answer(() => choose(0)), "danger"), button("Cancel", answer(() => this.drawQuestions())));
+        return this.framed([...body, ask], busy);
+      }
       const choices = options.map(({ label, effect, recommended }, option) =>
         button(
           [
@@ -844,7 +883,7 @@ export class ProjectScreen {
             ...(recommended ? [element("span", { className: "pill" }, "Recommended")] : []),
             ...(effect ? [element("small", {}, ...this.written(effect))] : []),
           ],
-          () => this.run(id, { ask: "choose", question: id, option }),
+          () => (sure && option === 0 ? this.askTwice(id) : choose(option)),
           "choice",
         ),
       );
@@ -857,9 +896,31 @@ export class ProjectScreen {
       if (!later) others.push(button("Decide later", () => this.run(id, { ask: "later", question: id }), "quiet"));
       if (others.length) body.push(element("div", { className: "others" }, ...others));
     }
-    const card = element("article", { className: "card" }, ...body);
+    return this.framed(body, busy);
+  }
+
+  framed(body, busy) {
+    const card = this.element("article", { className: "card" }, ...body);
     card.setAttribute("aria-busy", String(busy));
     return card;
+  }
+
+  /// The second press of a double tap does not answer what comes up here.
+  askTwice(id) {
+    endConversion(this.questions);
+    this.composing = false;
+    this.twice = id;
+    this.drawQuestions();
+    moved();
+    this.questions.querySelector(".twice")?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  details(id, more) {
+    const { element } = this;
+    const facts = more.flatMap(({ label, text }) => [element("dt", {}, label), element("dd", {}, text)]);
+    const node = element("details", { className: "more", open: this.unfoldedMore.has(id) }, element("summary", {}, "Details"), element("dl", {}, ...facts));
+    node.ontoggle = () => this.unfoldedMore[node.open ? "add" : "delete"](id);
+    return node;
   }
 
   write(id) {

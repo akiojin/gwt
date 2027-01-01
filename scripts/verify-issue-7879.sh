@@ -231,7 +231,7 @@ fi
 
 # Keep the runner on the real HOME so its pinned browser cache is available.
 # Only the owned checkout process receives CHECK_HOME. Extra arguments include
-# canonical verify.run's --headed and embedded reporter.
+# canonical verify.run's --trace=on and embedded reporter.
 GWT_PLAYWRIGHT_BASE_URL="$CHECK_URL" GWT_PLAYWRIGHT_CHECK_HOME="$CHECK_HOME" \
   GWT_PLAYWRIGHT_PROJECT_ROOT="$REPO_ROOT" \
   bash "$REPO_ROOT/scripts/run-visual-tests.sh" \

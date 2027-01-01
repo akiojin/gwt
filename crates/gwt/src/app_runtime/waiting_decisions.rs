@@ -39,7 +39,9 @@ impl AppRuntime {
         let scan = self.waiting_decisions.asked;
         let proxy = self.proxy.clone();
         let before = self.waiting_decisions.tasks.clone();
+        let looks = Arc::clone(&self.task_sites.looks);
         let _ = self.blocking_tasks.try_spawn_reading(move || {
+            let projects: Vec<_> = roots.keys().cloned().collect();
             if gwt::overall_pm::enabled() {
                 roots.entry(gwt::overall_pm::home_root()).or_default();
             }
@@ -62,6 +64,8 @@ impl AppRuntime {
                 waiting,
                 tasks,
             });
+            // The same look finds what was finished since (task-site FR-020).
+            looks.look(&projects, |towns| proxy.send(UserEvent::TownsRead(towns)));
         });
     }
 

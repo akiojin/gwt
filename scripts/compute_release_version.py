@@ -17,6 +17,7 @@ import argparse
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import Callable, Sequence
 
 CommandRunner = Callable[[Sequence[str]], str]
@@ -29,12 +30,17 @@ CommandRunner = Callable[[Sequence[str]], str]
 #
 # Issue #4373: the marker is *reported* (`breaking_commits`) but never decides
 # the version. Agents kept writing the footer and the major version climbed
-# to v9 without a human decision, so a major release is reachable only through
-# an explicit `--bump major` from the person who triggers the release.
+# to v9 without a human decision, so a major release is reachable only where the
+# owner asked for it: an explicit `--bump major`, or `DECLARED_VERSION_FILE`.
 BREAKING_RE = re.compile(r"(^[a-z]+(\(.+\))?!:|^BREAKING[ -]CHANGE[ :])", re.MULTILINE)
 FEAT_RE = re.compile(r"^feat(\(.+\))?[!:]")
 FIX_RE = re.compile(r"^fix(\(.+\))?[!:]")
 VERSION_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+
+# The version that the owner decided for the next formal release, when it is not
+# the one the commits give: one `X.Y.Z` line. Its release candidates carry it
+# from the first one. Once that version is out, the file has no effect.
+DECLARED_VERSION_FILE = Path(__file__).resolve().parents[1] / ".github" / "next-release-version"
 
 VALID_BUMPS = ("auto", "patch", "minor", "major")
 
@@ -101,23 +107,40 @@ def next_version(prev: tuple[int, int, int], level: str) -> str:
     raise ReleaseVersionError(f"unknown bump level: {level}")
 
 
+def read_declared_version(path: Path = DECLARED_VERSION_FILE) -> str | None:
+    """The decided `X.Y.Z` of the next formal release, or None without the file."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    if parse_tag(f"v{text}") is None:
+        raise ReleaseVersionError(f"{path.name} must hold one X.Y.Z version, not {text!r}")
+    return text
+
+
 def resolve_version(
     prev_tag: str | None,
     subjects: Sequence[str],
     combined_body: str,
     bump: str,
+    declared: str | None = None,
 ) -> str:
     """Resolve the next version string from inputs.
 
     ``bump=auto`` classifies from commits and never emits a major bump: a
     breaking marker caps at minor. A major release requires the person who
-    triggers the release to pass ``--bump major`` explicitly (Issue #4373).
+    triggers the release to pass ``--bump major`` explicitly (Issue #4373), or
+    the owner's decision in ``declared``, which raises ``auto`` but never lowers
+    it.
     """
     if bump not in VALID_BUMPS:
         raise ReleaseVersionError(f"invalid bump: {bump} (expected one of {', '.join(VALID_BUMPS)})")
     prev = parse_tag(prev_tag) or (0, 0, 0)
     level = classify_bump(subjects, combined_body) if bump == "auto" else bump
-    return next_version(prev, level)
+    version = next_version(prev, level)
+    if bump != "auto" or declared is None:
+        return version
+    return max(version, declared, key=lambda text: parse_tag(f"v{text}") or (0, 0, 0))
 
 
 def latest_version_tag(runner: CommandRunner) -> str | None:
@@ -219,7 +242,7 @@ def compute(
             f"no new commits in range {commit_range}; nothing to release"
         )
     subjects, body = gather_commits(commit_range, runner)
-    return resolve_version(prev_tag, subjects, body, bump)
+    return resolve_version(prev_tag, subjects, body, bump, read_declared_version())
 
 
 def main(argv: Sequence[str] | None = None) -> int:

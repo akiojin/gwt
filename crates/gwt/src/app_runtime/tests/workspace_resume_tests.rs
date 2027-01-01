@@ -1185,6 +1185,46 @@ fn startup_restore_update_marker_1500_sessions_bounds_git_spawns() {
     assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
 }
 
+/// Every Session this computer ever saved is read on the first start after an
+/// update. Most of their worktrees are gone, and those cannot come back.
+#[test]
+fn startup_restore_after_an_update_asks_git_nothing_about_gone_worktrees() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-repo", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-repo"));
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    runtime.update_resume_tab_ids.insert("tab-repo".to_string());
+    fs::create_dir_all(&runtime.sessions_dir).unwrap();
+    for index in 0..300 {
+        let gone = match index % 2 {
+            0 => temp.path().join(format!("gone-{index}")),
+            _ => repo.join("work").join(format!("gone-{index}")),
+        };
+        let mut session = gwt_agent::Session::new(&gone, "history", gwt_agent::AgentId::Codex);
+        session.id = format!("gone-{index}");
+        session.last_activity_at =
+            gwt_core::timestamp::UtcTimestamp::now() - time::Duration::days(3);
+        if index % 3 == 0 {
+            session.linked_issue_number = Some(index as u64 + 1);
+            session.launch_route = gwt_agent::LaunchRoute::Autonomous;
+        }
+        fs::write(
+            runtime.sessions_dir.join(format!("{}.toml", session.id)),
+            toml::to_string(&session).unwrap(),
+        )
+        .unwrap();
+    }
+    let before = gwt_core::process::thread_git_spawn_count();
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    let spawns = gwt_core::process::thread_git_spawn_count() - before;
+    assert!(spawns <= 5, "{spawns} Git processes; budget is 5");
+    assert!(runtime.pending_startup_auto_resume_sessions.is_empty());
+}
+
 #[test]
 fn app_runtime_startup_auto_resume_includes_legacy_non_stopped_sessions() {
     let _env_lock = env_test_lock()

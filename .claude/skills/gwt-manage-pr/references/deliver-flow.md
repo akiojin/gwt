@@ -59,9 +59,10 @@ the PR scope:
   a human check. A missing, `pending`, or legacy deferred field does not
   establish that request. An actual `rejected(<reason>)` is a known blocker
   whose reason must be preserved and repaired.
-- UI work requires `Agent Visual Check: pass` and actual passing headed
-  Chromium dark/light results in the same fresh `verify.run` record, selected
-  with `params.headed_e2e_commands`.
+- UI work requires `Agent Visual Check: pass` and actual passing Chromium
+  dark/light results in the same fresh `verify.run` record, selected with
+  `params.headed_e2e_commands`. In the gwt repository the run is measured
+  headless and a window request such as `--headed` is refused.
 - Existing autonomous PRs may retain the legacy
   `deferred (autonomous execution)` body value and pass with fresh evidence;
   no body rewrite or human confirmation is required. Record new autonomous

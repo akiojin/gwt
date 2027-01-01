@@ -414,6 +414,7 @@ pub(super) fn decide(
             action: action.to_owned(),
             ok: error.is_none(),
             error,
+            sure: None,
             decisions: gwt::pm_current::load_decisions(&root),
         },
     )]));
@@ -718,6 +719,7 @@ impl AppRuntime {
                     action: request.action().to_owned(),
                     ok: false,
                     error: Some("The selected project window is unavailable; reload the current project before retrying.".to_owned()),
+                    sure: None,
                     decisions: None,
                 },
             )];
@@ -772,6 +774,7 @@ impl AppRuntime {
                     action: action.to_owned(),
                     ok: false,
                     error: Some(error.to_string()),
+                    sure: None,
                     decisions: None,
                 },
             )],

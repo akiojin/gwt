@@ -514,6 +514,7 @@ impl AppRuntime {
                     action: request.action().to_owned(),
                     ok: false,
                     error: Some(NOT_OPEN.to_owned()),
+                    sure: None,
                     decisions: None,
                 },
             )];

@@ -1952,6 +1952,7 @@ mod tests {
             origin: None,
             sign_in_identity: None,
             api_key_end: None,
+            added_on_phone: None,
         });
         let candidates = |accounts: &[super::Account], current: &str, reason| {
             super::switch_candidates(
@@ -2080,6 +2081,7 @@ mod tests {
                 origin: None,
                 sign_in_identity: None,
                 api_key_end: None,
+                added_on_phone: None,
             }
         };
         let account = |id: &str, models| listed_at(id, models, "2026-12-20T00:00:00Z");

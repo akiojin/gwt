@@ -137,6 +137,42 @@ impl UpdateHoursGate {
     }
 }
 
+/// What the running gwt last knew of automatic updates. A release is announced
+/// once, so one found while they could not begin waits for the moment they can.
+#[derive(Debug, Clone, Default)]
+pub struct AutomaticUpdateWatch {
+    enabled: Option<bool>,
+    settings_saved: Option<(std::time::SystemTime, u64)>,
+    called_off: std::collections::BTreeSet<String>,
+}
+
+impl AutomaticUpdateWatch {
+    /// Automatic updates are on, and were not at the last look.
+    pub fn switched_on(&mut self, enabled: bool) -> bool {
+        self.enabled.replace(enabled) == Some(false) && enabled
+    }
+
+    /// Whether the settings file is another one than at the last look. The PM
+    /// saves it from a process of its own. The drain tick asks every few
+    /// seconds, so this reads the time and the length of the file and not the file.
+    pub fn settings_changed(&mut self) -> bool {
+        let saved = fs::metadata(gwt_core::paths::gwt_config_path())
+            .and_then(|file| Ok((file.modified()?, file.len())))
+            .ok();
+        std::mem::replace(&mut self.settings_saved, saved) != saved
+    }
+
+    /// The person stopped the download of this version, or called off that it
+    /// is applied by itself.
+    pub fn call_off(&mut self, version: &str) {
+        self.called_off.insert(version.to_owned());
+    }
+
+    pub fn is_called_off(&self, version: &str) -> bool {
+        self.called_off.contains(version)
+    }
+}
+
 /// A downloaded release that waits to be applied by the running executable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedUpdate {

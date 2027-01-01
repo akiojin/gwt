@@ -31,6 +31,42 @@ use crate::index_status_projection;
 const DISABLE_BACKGROUND_INDEX_ENV: &str = "GWT_DISABLE_BACKGROUND_INDEX";
 const REFRESH_CHECKPOINT_RESERVE: Duration = Duration::from_secs(5);
 const REFRESH_QUANTUM_EXHAUSTED: &str = "background refresh quantum exhausted";
+/// A background refresh waited out its quantum behind another index build. That
+/// says nothing about its own input, so the refresh stays pending.
+const REFRESH_WAITED_FOR_ANOTHER_BUILD: &str =
+    "background refresh waited for another index build on this computer";
+
+/// A background build that waited this long for its turn starts only with
+/// [`REFRESH_BUILD_ROOM`] left. With less, it would be stopped while it loads
+/// the model, which took 43 seconds on a Windows PC in daily use.
+const REFRESH_LONG_WAIT: Duration = Duration::from_secs(5);
+const REFRESH_BUILD_ROOM: Duration = Duration::from_secs(50);
+
+fn waited_too_long_to_build(priority: JobPriority, waited: Duration) -> bool {
+    priority == JobPriority::Background
+        && waited >= REFRESH_LONG_WAIT
+        && gwt_core::operation_deadline::current().is_some_and(|deadline| {
+            deadline.saturating_duration_since(gwt_core::operation_deadline::now())
+                < REFRESH_BUILD_ROOM
+        })
+}
+
+fn index_wait_error(
+    what: &str,
+    priority: JobPriority,
+    error: gwt_core::index_coordinator::CoordinatorError,
+) -> String {
+    if priority == JobPriority::Background
+        && gwt_core::operation_deadline::current().is_some()
+        && matches!(
+            error,
+            gwt_core::index_coordinator::CoordinatorError::Timeout { .. }
+        )
+    {
+        return REFRESH_WAITED_FOR_ANOTHER_BUILD.to_string();
+    }
+    format!("{what} failed: {error}")
+}
 
 /// SPEC-3170 FR-073/FR-074: emergency opt-out shared by every automatic
 /// project-index bootstrap entry. Explicit search, status refresh, and manual
@@ -1235,8 +1271,11 @@ fn run_coordinated_index_job_with_coordinator<T>(
                             waited,
                         );
                     }
-                    let mut heavy =
-                        acquired.map_err(|err| format!("index heavy lease failed: {err}"))?;
+                    let mut heavy = acquired
+                        .map_err(|err| index_wait_error("index heavy lease", priority, err))?;
+                    if waited_too_long_to_build(priority, waited) {
+                        return Err(REFRESH_WAITED_FOR_ANOTHER_BUILD.to_string());
+                    }
                     if let Some(context) = holder_context {
                         heavy.record_runner_context(
                             &context.project_root,
@@ -1296,7 +1335,7 @@ fn run_coordinated_index_job_with_coordinator<T>(
                     index_wait_timeout(INDEX_SHARED_JOB_WAIT_TIMEOUT, "shared index job wait")?;
                 let outcome = waiter
                     .wait(shared_wait)
-                    .map_err(|err| format!("shared index job wait failed: {err}"))?;
+                    .map_err(|err| index_wait_error("shared index job wait", priority, err))?;
                 match outcome {
                     JobOutcome::Completed => return Ok(CoordinatedRun::Coalesced),
                     JobOutcome::Failed { message } => return Err(message),
@@ -2759,6 +2798,7 @@ pub fn execute_claimed_project_index_refresh(claim: RefreshClaim) -> Result<Path
         let _ = claim.fail(message.clone());
         return Err(message);
     };
+    let broker = claim.broker().map_err(|error| error.to_string())?;
     execute_claimed_refresh(claim, |intent| {
         gwt_core::runtime::ensure_project_index_runtime().map_err(|error| {
             format!(
@@ -2766,7 +2806,7 @@ pub fn execute_claimed_project_index_refresh(claim: RefreshClaim) -> Result<Path
                 gwt_core::runtime::project_index_runtime_error_text(&error)
             )
         })?;
-        execute_claimed_refresh_inner(intent, &project.project_root, &project.index_root)
+        execute_claimed_refresh_inner(intent, &broker, &project.project_root, &project.index_root)
     })
     .map(|()| project.project_root)
 }
@@ -2782,8 +2822,9 @@ pub fn execute_claimed_project_index_refresh_with<S: RunnerSpawner + ?Sized>(
     index_root: &Path,
     _spawner: &S,
 ) -> Result<(), String> {
+    let broker = claim.broker().map_err(|error| error.to_string())?;
     execute_claimed_refresh(claim, |intent| {
-        execute_claimed_refresh_inner(intent, project_root, index_root)
+        execute_claimed_refresh_inner(intent, &broker, project_root, index_root)
     })
 }
 
@@ -2819,14 +2860,17 @@ fn execute_claimed_refresh(
                 .complete()
                 .map_err(|err| format!("complete project index refresh claim: {err}"))
         }
-        Err(error) if error == REFRESH_QUANTUM_EXHAUSTED => {
+        Err(error)
+            if error == REFRESH_QUANTUM_EXHAUSTED || error == REFRESH_WAITED_FOR_ANOTHER_BUILD =>
+        {
             tracing::info!(
                 target: "gwt::index",
                 repo_hash = intent.target.repo_hash(),
                 kind = ?intent.target.kind(),
                 desired_epoch = intent.desired_epoch,
                 elapsed_ms = started.elapsed().as_millis() as u64,
-                "project index refresh checkpointed for continuation"
+                reason = %error,
+                "project index refresh stays pending for continuation"
             );
             claim
                 .defer()
@@ -2866,6 +2910,7 @@ fn reconcile_claimed_refresh_worktrees(
 
 fn execute_claimed_refresh_inner(
     intent: &RefreshIntent,
+    broker: &RefreshBroker,
     project_root: &Path,
     index_root: &Path,
 ) -> Result<(), String> {
@@ -2916,58 +2961,42 @@ fn execute_claimed_refresh_inner(
             );
         }
     }
-    let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(&repo_hash);
-    match crate::issue_cache::sync_issue_cache_from_remote_if_stale(
-        &refresh_project_root,
-        &cache_root,
-        crate::issue_cache::ISSUE_CACHE_TTL,
-    ) {
-        Ok(refreshed) => {
-            tracing::info!(
-                target: "gwt::index",
-                project_root = %repo_root.display(),
-                cache_refreshed = refreshed,
-                "project index issue cache refresh checked"
-            );
-        }
-        Err(error) => {
-            tracing::warn!(
-                target: "gwt::index",
-                project_root = %repo_root.display(),
-                error = %error,
-                "project index issue cache refresh failed; continuing with local cache/index"
-            );
-        }
-    }
-
     let priority = intent.priority;
-    if issue_index_needs_rebuild_for_cache(index_root, &repo_hash, &cache_root)? {
-        rebuild_index_target(
-            &refresh_project_root,
-            IndexRebuildScope::Issues,
-            None,
-            priority,
-        )?;
-    }
-
     let file_scopes = file_rebuild_scopes(intent.target.scopes());
     if file_scopes.is_empty() {
-        // Issue #4086 AC-3: an Issues-only intent is fully served by the
-        // Issue-cache check above.
-        return Ok(());
+        // Issue #4086 AC-3: an Issues-only intent is fully served here.
+        return refresh_issue_index(&refresh_project_root, index_root, &repo_hash, priority);
+    }
+    // The Issues get a turn of their own: asking GitHub for them, or an index
+    // of them that cannot be built, must not use up or fail this one.
+    if let Err(error) =
+        queue_due_issue_refresh(broker, &refresh_project_root, index_root, &repo_hash)
+    {
+        tracing::warn!(
+            target: "gwt::index",
+            project_root = %refresh_project_root.display(),
+            error = %error,
+            "could not queue the Issue index refresh"
+        );
     }
     let build_root = match intent.target.kind() {
         RefreshTargetKind::Base => refresh_project_root,
         RefreshTargetKind::Overlay => {
             let wanted = intent.target.worktree_hash().unwrap_or_default();
-            active_worktrees
-                .into_iter()
-                .find(|path| {
-                    compute_worktree_hash(path)
-                        .map(|hash| hash.as_str() == wanted)
-                        .unwrap_or(false)
-                })
-                .ok_or_else(|| format!("overlay worktree {wanted} is not an active worktree"))?
+            let active = active_worktrees.into_iter().find(|path| {
+                compute_worktree_hash(path)
+                    .map(|hash| hash.as_str() == wanted)
+                    .unwrap_or(false)
+            });
+            let Some(active) = active else {
+                tracing::info!(
+                    target: "gwt::index",
+                    worktree_hash = wanted,
+                    "nothing to index: the worktree is gone"
+                );
+                return Ok(());
+            };
+            active
         }
     };
     let build_hash = compute_worktree_hash(&build_root)
@@ -2975,6 +3004,78 @@ fn execute_claimed_refresh_inner(
         .to_string();
     for rebuild_scope in file_scopes {
         rebuild_index_target(&build_root, rebuild_scope, Some(&build_hash), priority)?;
+    }
+    Ok(())
+}
+
+/// Queue a refresh of the Issues when their copy of GitHub is old or their
+/// index does not follow it. One that already waits keeps its place: asking
+/// again would start its quiet period, or its rest after a failure, over.
+fn queue_due_issue_refresh(
+    broker: &RefreshBroker,
+    project_root: &Path,
+    index_root: &Path,
+    repo_hash: &RepoHash,
+) -> Result<(), String> {
+    let target = RefreshTarget::base(repo_hash.as_str(), [RefreshScope::Issues]);
+    let waits = broker
+        .inspect()
+        .map_err(|error| error.to_string())?
+        .target(&target)
+        .is_some_and(|issues| issues.state() != gwt_core::index::broker::RefreshTargetState::Ready);
+    if waits {
+        return Ok(());
+    }
+    let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(repo_hash);
+    let asks_github = crate::issue_cache::issue_cache_root_for_repo_path(project_root).is_some()
+        && crate::issue_cache::issue_cache_refresh_is_stale(
+            &cache_root,
+            crate::issue_cache::ISSUE_CACHE_TTL,
+        );
+    if asks_github || issue_index_needs_rebuild_for_cache(index_root, repo_hash, &cache_root)? {
+        // The same snapshot as the source poll names, so that the poll does
+        // not take this for an older input and queue it once more.
+        let root = dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+        let paths = repo_scope_source_paths(RefreshScope::Issues, &root, repo_hash);
+        let snapshot =
+            SourceRefreshPoll::new(broker)?.repo_snapshot(RefreshScope::Issues, paths)?;
+        submit_issue_refresh(broker, repo_hash.as_str(), snapshot)?;
+    }
+    Ok(())
+}
+
+/// Bring the Issue cache up to date when it is old, and its index after it.
+fn refresh_issue_index(
+    project_root: &Path,
+    index_root: &Path,
+    repo_hash: &RepoHash,
+    priority: JobPriority,
+) -> Result<(), String> {
+    let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(repo_hash);
+    match crate::issue_cache::sync_issue_cache_from_remote_if_stale(
+        project_root,
+        &cache_root,
+        crate::issue_cache::ISSUE_CACHE_TTL,
+    ) {
+        Ok(refreshed) => {
+            tracing::info!(
+                target: "gwt::index",
+                project_root = %project_root.display(),
+                cache_refreshed = refreshed,
+                "project index issue cache refresh checked"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "gwt::index",
+                project_root = %project_root.display(),
+                error = %error,
+                "project index issue cache refresh failed; continuing with local cache/index"
+            );
+        }
+    }
+    if issue_index_needs_rebuild_for_cache(index_root, repo_hash, &cache_root)? {
+        rebuild_index_target(project_root, IndexRebuildScope::Issues, None, priority)?;
     }
     Ok(())
 }
@@ -3002,13 +3103,20 @@ pub fn submit_issue_index_refresh(
     broker: &RefreshBroker,
     repo_hash: &str,
 ) -> Result<gwt_core::index::broker::RefreshTargetSnapshot, String> {
-    let desired_epoch = unix_millis_now();
+    submit_issue_refresh(broker, repo_hash, format!("epoch:{}", unix_millis_now()))
+}
+
+fn submit_issue_refresh(
+    broker: &RefreshBroker,
+    repo_hash: &str,
+    desired_snapshot: String,
+) -> Result<gwt_core::index::broker::RefreshTargetSnapshot, String> {
     broker
         .submit(RefreshIntent {
             protocol_version: REFRESH_INTENT_PROTOCOL_VERSION,
             target: RefreshTarget::base(repo_hash, [RefreshScope::Issues]),
-            desired_epoch,
-            desired_snapshot: format!("epoch:{desired_epoch}"),
+            desired_epoch: unix_millis_now(),
+            desired_snapshot,
             priority: JobPriority::Background,
             reason: RefreshReason::DirtyEvent,
             resource_class: RefreshResourceClass::Embedding,
@@ -3294,6 +3402,70 @@ mod tests {
                 .completed_epoch(),
             Some(7)
         );
+    }
+
+    /// semantic-search-infrastructure FR-456.
+    #[test]
+    fn background_refresh_behind_another_build_stays_pending_without_an_error() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let coordinator = IndexCoordinator::open(temp.path().join("coordinator")).expect("open");
+        let JobAdmission::Owner(other) = coordinator
+            .request_job(
+                &TargetKey::repo_shared("repo", "issues"),
+                JobPriority::Background,
+                Duration::from_secs(5),
+            )
+            .expect("request")
+        else {
+            panic!("the first request owns its job");
+        };
+        let other_build = other
+            .acquire_heavy_with_ttl(Duration::from_secs(5), INDEX_HEAVY_LEASE_TTL)
+            .expect("lease");
+
+        for scope in [RefreshScope::Works, RefreshScope::Issues] {
+            // Each on its own, so that none rests after the other.
+            let broker =
+                RefreshBroker::open(temp.path().join(scope.as_str()), Duration::ZERO).unwrap();
+            let target = RefreshTarget::base("repo", [scope]);
+            broker
+                .submit(RefreshIntent {
+                    protocol_version: REFRESH_INTENT_PROTOCOL_VERSION,
+                    target: target.clone(),
+                    desired_epoch: 7,
+                    desired_snapshot: "snapshot-7".to_string(),
+                    priority: JobPriority::Background,
+                    reason: RefreshReason::DirtyEvent,
+                    resource_class: RefreshResourceClass::Embedding,
+                })
+                .unwrap();
+            let claim = broker.claim_next().unwrap().expect("claimable");
+            execute_claimed_refresh(claim, |intent| {
+                // The quantum ends while it waits: for the lease of the other
+                // build, or for the other build of the same index.
+                let _quantum = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+                    // test-hygiene: allow-wall-clock-deadline The other build never ends, so the wait ends only here, and admission needs far less than this.
+                    Instant::now() + Duration::from_millis(1500),
+                );
+                run_coordinated_index_job_with_coordinator(
+                    &coordinator,
+                    "repo",
+                    scope.as_str(),
+                    None,
+                    intent.priority,
+                    None,
+                    || -> Result<BuildStep<()>, String> { panic!("no turn to build") },
+                )
+                .map(|_| ())
+            })
+            .expect("waiting is not a failure");
+            let snapshot = broker.inspect().unwrap();
+            let pending = snapshot.target(&target).unwrap();
+            assert_eq!(pending.last_error(), None, "{scope:?}");
+            assert_eq!(pending.completed_epoch(), None, "{scope:?}");
+            assert!(pending.quiet_deadline_millis().is_some(), "{scope:?}");
+        }
+        drop(other_build);
     }
 
     #[test]
@@ -5618,6 +5790,120 @@ mod tests {
                 .any(|row| row.kind == error_ledger::ErrorKind::CacheRefreshFailure),
             "{reported:?}"
         );
+    }
+
+    /// semantic-search-infrastructure FR-456.
+    #[test]
+    fn background_build_starts_only_with_time_left_after_a_long_wait() {
+        let now = Instant::now();
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(now);
+        let long = Duration::from_secs(20);
+        let background = JobPriority::Background;
+        assert!(!waited_too_long_to_build(background, long), "no limit");
+        let _quantum = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            now + Duration::from_secs(40),
+        );
+        assert!(waited_too_long_to_build(background, long));
+        assert!(!waited_too_long_to_build(JobPriority::ManualRebuild, long));
+        // Without a wait it is this refresh's own time: it goes on.
+        assert!(!waited_too_long_to_build(background, Duration::ZERO));
+        let _clock =
+            gwt_core::operation_deadline::ScopedOperationClock::set(now - Duration::from_secs(20));
+        assert!(!waited_too_long_to_build(background, long), "enough left");
+    }
+
+    /// semantic-search-infrastructure FR-457.
+    #[test]
+    fn a_file_refresh_leaves_the_issues_to_a_turn_of_their_own() {
+        use gwt_core::{error_ledger, test_support::ScopedEnvOverride};
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", temp.path().join("no-gh"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo_with_origin(&repo);
+        run_git_at(
+            &repo,
+            &[
+                "-c",
+                "user.name=Files",
+                "-c",
+                "user.email=files@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        let repo_hash = detect_repo_hash(&repo).expect("repo hash");
+        // A turn takes no time on a clock that stands still, so no rest follows it.
+        struct StoppedClock;
+        impl gwt_core::index::broker::RefreshBrokerClock for StoppedClock {
+            fn now_millis(&self) -> u64 {
+                1_800_000_000_000
+            }
+        }
+        let broker = RefreshBroker::open_with_clock(
+            temp.path().join("broker"),
+            Duration::ZERO,
+            std::sync::Arc::new(StoppedClock),
+        )
+        .unwrap();
+        broker
+            .submit(RefreshIntent {
+                protocol_version: REFRESH_INTENT_PROTOCOL_VERSION,
+                target: RefreshTarget::base(repo_hash.as_str(), REFRESH_FILE_SCOPES),
+                desired_epoch: 7,
+                desired_snapshot: "snapshot-7".to_string(),
+                priority: JobPriority::Background,
+                reason: RefreshReason::Startup,
+                resource_class: RefreshResourceClass::Embedding,
+            })
+            .unwrap();
+        let claim = broker.claim_next().unwrap().expect("claimable");
+
+        // This computer has no search tools, so the file build fails at once.
+        execute_claimed_project_index_refresh_with(
+            claim,
+            &repo,
+            &temp.path().join("index"),
+            &PanicRunnerSpawner,
+        )
+        .expect_err("no search tools");
+
+        let reported = error_ledger::list_since(None).unwrap();
+        assert!(
+            !reported
+                .iter()
+                .any(|row| row.kind == error_ledger::ErrorKind::CacheRefreshFailure),
+            "GitHub was asked in the turn of the files: {reported:?}"
+        );
+        let issues = RefreshTarget::base(repo_hash.as_str(), [RefreshScope::Issues]);
+        let due = |broker: &RefreshBroker| {
+            broker
+                .inspect()
+                .unwrap()
+                .target(&issues)
+                .expect("the old copy of the Issues is queued, whatever became of the files")
+                .quiet_deadline_millis()
+        };
+        let first = due(&broker).expect("it waits for its turn");
+
+        // Later turns of the files neither push it back nor wake it early.
+        let index_root = temp.path().join("index");
+        let queue = || queue_due_issue_refresh(&broker, &repo, &index_root, &repo_hash).unwrap();
+        queue();
+        assert_eq!(due(&broker), Some(first));
+        let claim = broker
+            .claim_next_where(|target| *target == issues)
+            .unwrap()
+            .expect("the Issues get their turn");
+        claim.fail("no luck").unwrap();
+        queue();
+        assert_eq!(due(&broker), None, "the rest after a failure stands");
     }
 
     #[test]

@@ -53,7 +53,8 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
       page.on("pageerror", error => errors.push(error.message));
       page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
       page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
-        const event = JSON.parse(String(payload));
+        if (typeof payload !== "string") return;
+        const event = JSON.parse(payload);
         if (event.kind === "terminal_output") outputs.set(event.id,
           (outputs.get(event.id) ?? "") + Buffer.from(event.data_base64, "base64").toString("utf8"));
         if (event.kind === "window_command_error" && created.includes(event.id)) deliveryErrors.push(event.message);

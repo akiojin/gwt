@@ -3,6 +3,7 @@ set -euo pipefail
 
 bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/close-project.test.mjs \
+  crates/gwt/web/__tests__/asked-twice.test.mjs \
   crates/gwt/web/__tests__/attachment-upload.test.mjs \
   crates/gwt/web/__tests__/project-execution-policy-model.test.mjs \
   crates/gwt/web/__tests__/time-format.test.mjs \
@@ -21,6 +22,8 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/project-picture.test.mjs \
   crates/gwt/web/__tests__/project-list-now.test.mjs \
   crates/gwt/web/__tests__/tasks-view.test.mjs \
+  crates/gwt/web/__tests__/site-work.test.mjs \
+  crates/gwt/web/__tests__/pixel-icons.test.mjs \
   crates/gwt/web/__tests__/finished-work.test.mjs \
   crates/gwt/web/__tests__/needs-you.test.mjs \
   crates/gwt/web/__tests__/chat-notices.test.mjs \

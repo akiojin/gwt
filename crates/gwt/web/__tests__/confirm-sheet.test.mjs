@@ -45,6 +45,11 @@ test("only the button that names the act says yes", async () => {
   assert.match(dialog().textContent, /Delete two/);
   document.querySelector(".confirm-sheet").click();
   assert.equal(await newer, false, "a press beside the sheet is a no");
+
+  const gone = sheet.ask("Delete it?", { title: "Delete", action: "Delete" });
+  sheet.dismiss();
+  assert.equal(await gone, false, "a question that holds no more is a no");
+  sheet.dismiss();
 });
 
 test("no screen opens a window of the browser to ask or to tell", () => {

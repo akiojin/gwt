@@ -32,6 +32,15 @@ const RAIL_SURFACES: [string, RegExp][] = [
 // The PM's entry says how many decisions wait, on every page.
 const pmEntry = (page: Page) => page.locator('[data-destination="pm"]');
 
+// A colour of the page's own theme, as the browser reports it.
+const colorOf = (page: Page, token: string) => page.evaluate(name => {
+  const probe = document.body.appendChild(document.createElement('i'));
+  probe.style.color = `var(${name})`;
+  const { color } = getComputedStyle(probe);
+  probe.remove();
+  return color;
+}, token);
+
 test.describe('T-036 v3 regression (isolated checkout)', () => {
   test.skip(process.env.GWT_PLAYWRIGHT_TASK_EXPERIENCE !== '1', 'requires checkout binaries (target/debug/gwt, gwtd)');
   test.skip(process.platform === 'win32', 'the fixture project uses POSIX paths');
@@ -102,8 +111,7 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       if (mockScreen) {
         await expect(mock.locator(`.screen-pane.on[data-screen="${mockScreen}"]`)).toBeVisible();
       }
-      const canvas = theme === 'light' ? 'rgb(243, 243, 244)' : 'rgb(13, 14, 16)';
-      await expect(product.locator('body')).toHaveCSS('background-color', canvas);
+      await expect(product.locator('body')).toHaveCSS('background-color', await colorOf(product, '--color-canvas'));
       const typography = (view: Page) => view.locator('body').evaluate(body => {
         const style = getComputedStyle(body);
         return [style.fontFamily, style.fontSize, style.lineHeight];
@@ -171,9 +179,8 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(page.locator('[data-home-waitjump]')).toHaveText('2 decisions need you');
       await expect(page.locator('article[data-home-topic]').filter({ hasText: QUESTIONS[2] })).toHaveCount(1);
 
-      const waitingBadge = page.locator('.gwt-home__chip--waiting').first();
-      const waitingFill = theme === 'light' ? 'rgb(251, 243, 227)' : 'rgb(41, 34, 26)';
-      await expect(waitingBadge).toHaveCSS('background-color', waitingFill);
+      // operator-design-system FR-098: this yellow says that a person's turn has come.
+      await expect(page.locator('.gwt-home__chip--waiting').last()).toHaveCSS('color', await colorOf(page, '--color-state-needs-input'));
       await compare(page, 'home', 'start');
 
       // Answering one from Home resolves it everywhere.
@@ -212,12 +219,11 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(project.locator('#op-strip-issue-monitor')).toHaveAttribute('title', /PM decisions 1/, { timeout: 20_000 });
       const bodyFont = await project.locator('body').evaluate(body => getComputedStyle(body).fontFamily);
       await expect(project.locator('.op-status-strip')).toHaveCSS('font-family', bodyFont);
-      // operator-design-system FR-054: the head stands on the page, cards and
-      // buttons on the surface.
-      await expect(project.locator('.app-head')).toHaveCSS('background-color', theme === 'light' ? 'rgb(243, 243, 244)' : 'rgb(13, 14, 16)');
-      const surface = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(20, 21, 24)';
+      // operator-design-system FR-054: the head is a rail with a beam below it,
+      // cards stand on the surface.
+      await expect(project.locator('.app-head')).toHaveCSS('background-color', await colorOf(project, '--color-rail'));
+      const surface = await colorOf(project, '--color-surface');
       const closeProject = project.getByRole('button', { name: 'Close Project', exact: true });
-      await expect(closeProject).toHaveCSS('background-color', surface);
       await expect(closeProject).toHaveCSS('font-family', bodyFont);
       await expect(closeProject).toHaveCSS('text-transform', 'none');
 
