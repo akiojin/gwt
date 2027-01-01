@@ -119,6 +119,9 @@ pub fn reach(event: &FrontendEvent) -> Reach {
         F::CreateWindow { .. } => Reach::Later,
         // What changes these is not on the phone so far.
         F::Repository { request: RepositoryRequest::SetAutoCleanup { .. }, .. } => Reach::Later,
+        // The screen of what can be cleared, which also names other projects.
+        F::Repository { request: RepositoryRequest::MeasureFolder { .. } | RepositoryRequest::SavedWork
+            | RepositoryRequest::CheckSavedWork { .. } | RepositoryRequest::UnusedProjects, .. } => Reach::Later,
         F::AgentRoster { action, .. } if !matches!(action, AgentRosterAction::Read) => Reach::Later,
         F::AgentSchedule { action } if !matches!(action, AgentScheduleAction::Read) => Reach::Later,
         F::Repository { .. } | F::AgentRoster { .. } | F::AgentSchedule { .. } | F::LoadSpecs { .. }
@@ -1025,6 +1028,11 @@ mod tests {
             // The same screens change what no phone changes so far.
             (
                 json!({"kind": "repository", "request_id": 1, "action": "set_auto_cleanup", "mode": null}),
+                Reach::Later,
+            ),
+            // It names projects this page does not show.
+            (
+                json!({"kind": "repository", "request_id": 1, "action": "unused_projects"}),
                 Reach::Later,
             ),
             (

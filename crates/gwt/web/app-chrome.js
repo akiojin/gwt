@@ -144,7 +144,9 @@ function countOf(value) {
 // decided here, from the definition, the page's handlers and the live state.
 function chromeView(shown, handlers) {
   // One theme, one request, one task and the spec read from it are pages of the Tasks tab.
-  const state = ["themes", "request", "task", "task-spec", "agent"].includes(shown.surface) ? { ...shown, surface: "issues" } : shown;
+  // What can be cleared is reached from Branches.
+  const parent = ["themes", "request", "task", "task-spec", "agent"].includes(shown.surface) ? "issues" : shown.surface === "clearable" ? "branches" : null;
+  const state = parent ? { ...shown, surface: parent } : shown;
   const entry = destination => {
     const copy = COPY.destinations[destination.copy || destination.id];
     const reason = destination.kind === "sheet" || typeof handlers[destination.opens || destination.id] === "function"

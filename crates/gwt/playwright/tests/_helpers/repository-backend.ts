@@ -115,6 +115,14 @@ export function installRepositoryBackend({ fixture, appOrigin, theme }: { fixtur
           view.auto_cleanup.project = message.mode;
           reply({ reply: "auto_cleanup", auto_cleanup: view.auto_cleanup });
         }
+        if (message.action === "measure_folder") reply({ reply: "folder_size", bytes: message.worktree.endsWith("issue-131") ? 4_820_000_000 : 96_300_000_000 });
+        if (message.action === "saved_work") reply({ reply: "saved_work", saved_work: view.saved_work });
+        if (message.action === "check_saved_work") reply({ reply: "saved_work_check",
+          kept: message.commit.startsWith("0b1c") ? null : "Changes are only here: docs/資料.md, src/export/columns.ts, src/export/customers.ts" });
+        if (message.action === "unused_projects") reply({ reply: "unused_projects", unused_projects: { total: 2, bytes: 412_000, projects: [
+          { id: "0000000000000001", folder: "~/Workspace/an-old-project-with-a-rather-long-folder-name", last_used: "2026-02-11T03:00:00Z", bytes: 398_000 },
+          { id: "0000000000000002", folder: null, last_used: "2026-05-30T03:00:00Z", bytes: 14_000 },
+        ] } });
         if (message.action === "check_cleanup") {
           message.branches.forEach((name: string, index: number) => reply({
             reply: "cleanup_check", branch: name, kept: fixture.kept[name] ?? null, index: index + 1, total: message.branches.length,

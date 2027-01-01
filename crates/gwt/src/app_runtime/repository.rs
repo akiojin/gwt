@@ -109,6 +109,25 @@ fn answer(
                     auto_cleanup,
                 }),
         ),
+        RepositoryRequest::MeasureFolder { worktree } => reply(
+            repository_screen::measure_folder(project_root, &worktree)
+                .map_or_else(refused, |bytes| RepositoryReply::FolderSize { bytes }),
+        ),
+        RepositoryRequest::SavedWork => reply(
+            repository_screen::saved_work(project_root).map_or_else(refused, |saved_work| {
+                RepositoryReply::SavedWork { saved_work }
+            }),
+        ),
+        RepositoryRequest::CheckSavedWork { commit } => reply(
+            repository_screen::check_saved_work(project_root, &commit)
+                .map_or_else(refused, |kept| RepositoryReply::SavedWorkCheck { kept }),
+        ),
+        RepositoryRequest::UnusedProjects => reply(
+            repository_screen::unused_projects(project_root)
+                .map_or_else(refused, |unused_projects| RepositoryReply::UnusedProjects {
+                    unused_projects,
+                }),
+        ),
         RepositoryRequest::ReadFile { worktree, path } => reply(
             repository_screen::read_file(project_root, &worktree, &path)
                 .map_or_else(refused, |content| RepositoryReply::File { content }),

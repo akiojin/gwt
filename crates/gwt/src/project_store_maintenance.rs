@@ -1,7 +1,7 @@
 //! Explicit, non-destructive maintenance of abandoned machine-local stores.
 
 use gwt_core::timestamp::UtcTimestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -294,6 +294,104 @@ pub fn run(
     }
 }
 
+/// How many unused stores one answer describes.
+const UNUSED_STORES_SHOWN: usize = 200;
+
+/// The stores no project uses anymore, for a person to look through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnusedProjects {
+    pub total: usize,
+    pub bytes: u64,
+    /// Those unused for longest first, as many as one answer describes.
+    pub projects: Vec<UnusedProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnusedProject {
+    pub id: String,
+    /// Where the project was, as a person writes it. Unknown for a store that
+    /// never named it.
+    pub folder: Option<String>,
+    pub last_used: String,
+    pub bytes: u64,
+}
+
+/// What [`run`] would offer, described. Nothing is changed.
+pub fn unused_projects(project_root: &Path) -> io::Result<UnusedProjects> {
+    let projects = gwt_core::paths::gwt_projects_dir();
+    let protection = load_protection(project_root)?;
+    let plan = inspect(&projects, &protection.stores, UtcTimestamp::now())?;
+    Ok(describe(&projects, plan.candidates))
+}
+
+fn describe(projects: &Path, candidates: Vec<String>) -> UnusedProjects {
+    let mut stores = candidates
+        .into_iter()
+        .map(|id| {
+            let (mut newest, mut bytes) = (SystemTime::UNIX_EPOCH, 0);
+            measure(&projects.join(&id), &mut newest, &mut bytes);
+            (newest, bytes, id)
+        })
+        .collect::<Vec<_>>();
+    stores.sort();
+    UnusedProjects {
+        total: stores.len(),
+        bytes: stores.iter().map(|(_, bytes, _)| bytes).sum(),
+        projects: stores
+            .into_iter()
+            .take(UNUSED_STORES_SHOWN)
+            .map(|(newest, bytes, id)| UnusedProject {
+                folder: named_folder(&projects.join(&id))
+                    .map(|folder| crate::home_path::shown(&folder)),
+                last_used: UtcTimestamp::from(newest).to_rfc3339_seconds(),
+                bytes,
+                id,
+            })
+            .collect(),
+    }
+}
+
+/// The last change below `path` and the size of its files. A candidate holds a
+/// few small files and no links ([`fingerprint_tree`]).
+fn measure(path: &Path, newest: &mut SystemTime, bytes: &mut u64) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if let Ok(modified) = metadata.modified() {
+        *newest = (*newest).max(modified);
+    }
+    if metadata.is_file() {
+        *bytes += metadata.len();
+    } else if metadata.is_dir() {
+        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+            measure(&entry.path(), newest, bytes);
+        }
+    }
+}
+
+/// The folder the store was for, from the records that name it.
+fn named_folder(store: &Path) -> Option<PathBuf> {
+    let read =
+        |path: PathBuf| -> Option<Value> { serde_json::from_slice(&fs::read(path).ok()?).ok() };
+    let current = ["workspace/current.json", "project-state/current.json"]
+        .into_iter()
+        .find_map(|name| {
+            read(store.join(name))?["project_root"]
+                .as_str()
+                .map(PathBuf::from)
+        });
+    current.or_else(|| {
+        fs::read_dir(store.join("runtime/daemon"))
+            .ok()?
+            .flatten()
+            .find_map(|entry| {
+                read(entry.path())?["scope"]["project_root"]
+                    .as_str()
+                    .map(PathBuf::from)
+            })
+    })
+}
+
 fn store_fingerprint(store: &Path, now: UtcTimestamp) -> Result<Vec<u8>, &'static str> {
     if store.join("pm").exists()
         || store.join("project-state/agents.json").exists()
@@ -458,7 +556,9 @@ fn references_existing_root(value: &Value) -> bool {
                 if let Some(root) = value.as_str().filter(|root| !root.is_empty()) {
                     match fs::metadata(root) {
                         Ok(_) => return true,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error)
+                            if error.kind() == io::ErrorKind::NotFound
+                                && !is_on_a_missing_drive(Path::new(root)) => {}
                         Err(_) => return true,
                     }
                 }
@@ -468,6 +568,30 @@ fn references_existing_root(value: &Value) -> bool {
         Value::Array(values) => values.iter().any(references_existing_root),
         _ => false,
     }
+}
+
+/// Whether `path` is on a drive that is not connected now. Its folder is not
+/// gone, only out of reach.
+fn is_on_a_missing_drive(path: &Path) -> bool {
+    // Where a system shows other drives, and how many names one takes there.
+    const PLACES: [(&str, usize); 4] = [
+        ("/Volumes", 1),
+        ("/mnt", 1),
+        ("/media", 2),
+        ("/run/media", 2),
+    ];
+    if let Some((place, names, rest)) = PLACES
+        .into_iter()
+        .find_map(|(place, names)| Some((place, names, path.strip_prefix(place).ok()?)))
+    {
+        let drive = Path::new(place).join(rest.iter().take(names).collect::<PathBuf>());
+        // A place that waits for its drive is an empty folder.
+        return !fs::read_dir(drive).is_ok_and(|mut entries| entries.next().is_some());
+    }
+    // `D:\` on Windows. Everywhere else this is `/`.
+    path.ancestors()
+        .last()
+        .is_some_and(|top| path.is_absolute() && !top.exists())
 }
 
 #[cfg(test)]
@@ -666,6 +790,65 @@ mod tests {
         };
         assert_eq!(listed(179), 0);
         assert_eq!(listed(181), 1);
+    }
+
+    /// project-data-directory AC-022: a person sees whose records these are.
+    #[test]
+    fn unused_stores_are_described_oldest_first_and_stay_as_they_are() {
+        let (_temp, projects) = fixture();
+        let aged = |id: &str, days: u64, files: &[(&str, &str)]| {
+            let store = projects.join(id);
+            let at = SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+            for (file, text) in files {
+                let path = store.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, text).unwrap();
+                let file = fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(at).unwrap();
+            }
+        };
+        aged(
+            "0000000000000001",
+            200,
+            &[("workspace/current.json", r#"{"project_root":"/gone/shop"}"#)],
+        );
+        aged(
+            "0000000000000002",
+            400,
+            &[("workspace.json", r#"{"viewport":{},"windows":[]}"#)],
+        );
+        // The folders themselves are new in this test, so the ages are read
+        // from now on.
+        let now = UtcTimestamp::now() + Duration::days(UNUSED_STORE_DAYS + 1);
+        let plan = inspect(&projects, &BTreeSet::new(), now).unwrap();
+        assert_eq!(plan.candidates.len(), 2);
+        let described = describe(&projects, plan.candidates);
+        assert_eq!((described.total, described.bytes), (2, 29 + 28));
+        let first = |id: &str| described.projects.iter().find(|one| one.id == id).unwrap();
+        assert_eq!(
+            first("0000000000000001").folder.as_deref(),
+            Some("/gone/shop")
+        );
+        assert_eq!(first("0000000000000002").folder, None);
+        assert_eq!(first("0000000000000002").bytes, 28);
+        let (mut newest, mut bytes) = (SystemTime::UNIX_EPOCH, 0);
+        measure(
+            &projects.join("0000000000000002/workspace.json"),
+            &mut newest,
+            &mut bytes,
+        );
+        assert!(newest < SystemTime::now() - std::time::Duration::from_secs(399 * 86_400));
+        assert!(projects.join("0000000000000001").is_dir());
+    }
+
+    /// project-data-directory FR-023: a drive that is not connected takes no
+    /// project with it.
+    #[test]
+    fn a_project_on_a_missing_drive_is_not_gone() {
+        let root = |path: &str| references_existing_root(&serde_json::json!({"cwd": path}));
+        assert!(root("/Volumes/gwt-no-such-drive/shop"));
+        assert!(root("/media/someone/gwt-no-such-drive/shop"));
+        assert!(!root("/gwt-no-such-folder/shop"));
     }
 
     #[test]

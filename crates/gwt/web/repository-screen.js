@@ -33,7 +33,7 @@ function cleanupCandidates(view) {
 }
 
 export function createRepositoryScreen({
-  document, send, repliesModel, onOpenIssue, onOpenWindow, onStart, onCleanUp,
+  document, send, repliesModel, onOpenIssue, onOpenWindow, onStart, onCleanUp, onOpenClearable = () => {},
   // The tasks that run now with what each does (side-list.js).
   side = createUiStateStore({ tasks: [], more: [] }),
   copyText = async () => { throw new Error("no clipboard"); }, scheduleFrame,
@@ -205,6 +205,7 @@ export function createRepositoryScreen({
     openIssue: number => onOpenIssue(number),
     openConversation: windowId => onOpenWindow(windowId),
     start: branch => onStart(branch),
+    openClearable: () => onOpenClearable(),
     openWorktree: path => { wanted = null; openWorktree(path); },
     toggleFolder: directory => {
       patchFiles({ jump: 0 });

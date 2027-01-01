@@ -121,6 +121,46 @@ fn a_view_lists_the_changes_set_aside_before_a_cleanup() {
     assert!(saved.copies[0].restore.starts_with("git branch recovered/"));
 }
 
+/// AC-057, AC-058: what the screen of what can be cleared reads. Looking
+/// changes nothing.
+#[test]
+fn what_can_be_cleared_is_measured_and_judged_without_changing_it() {
+    let fixture = Fixture::new();
+    let worktree = fixture.worktree("work/issue-31");
+    write(worktree.join("notes.txt"), "not committed\n");
+    let shown = fixture.listed(&worktree);
+    let bytes = measure_folder(&fixture.repo, &shown).expect("measured");
+    write(worktree.join("target/debug/app"), vec![0; 5000]);
+    assert_eq!(
+        measure_folder(&fixture.repo, &shown).expect("measured"),
+        bytes + 5000
+    );
+    let outside = fixture.tmp.path().display().to_string();
+    assert!(measure_folder(&fixture.repo, &outside).is_err());
+
+    std::fs::remove_dir_all(worktree.join("target")).expect("the build output");
+    gwt_git::WorktreeManager::new(&fixture.repo)
+        .rescue_uncommitted_work(&worktree, "work/issue-31")
+        .expect("set aside")
+        .expect("a saved copy");
+    let saved = saved_work(&fixture.repo).expect("read");
+    assert_eq!(saved.total, 1);
+    let commit = &saved.copies[0].commit;
+    assert_eq!(
+        check_saved_work(&fixture.repo, commit).expect("judged"),
+        Some("1 change is only here: notes.txt".to_string())
+    );
+    write(fixture.repo.join("notes.txt"), "not committed\n");
+    git(&fixture.repo, &["add", "."]);
+    git(&fixture.repo, &["commit", "-q", "-m", "landed"]);
+    git(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+    );
+    assert_eq!(check_saved_work(&fixture.repo, commit), Ok(None));
+    assert_eq!(saved_work(&fixture.repo), Ok(saved));
+}
+
 /// AC-039: what one listing tells about branches and worktrees.
 #[test]
 fn a_view_names_the_branches_and_why_a_worktree_stays() {
