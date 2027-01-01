@@ -49,6 +49,70 @@ function reap(pid, token) {
   }
 }
 
+// Issue #9937: every Playwright browser of this repository starts headless. A
+// virtual display or a window moved off the screen is still a window. What asks
+// for one is refused before anything starts, and is named.
+const WINDOW_ARGUMENT = /^--(?:headed|debug|ui|ui-host|ui-port)(?:=|$)/;
+const WINDOW_VARIABLES = ["PWDEBUG", "GWT_HEADED_E2E", "P01_HEADED"];
+
+/** The switches of a command line and an environment that ask for a window. */
+function windowRequests(argv, env) {
+  const asks = name => !["", "0", "false"].includes(String(env[name] ?? "").trim().toLowerCase());
+  return [...new Set(argv.filter(argument => WINDOW_ARGUMENT.test(argument)).map(argument => argument.split("=")[0])),
+    ...WINDOW_VARIABLES.filter(asks)];
+}
+
+function refuseWindow(argv, env) {
+  const asked = windowRequests(argv, env);
+  if (!asked.length) return;
+  throw new Error(`Playwright runs headless only (Issue #9937). Remove ${asked.join(", ")}: ` +
+    "no test, check or measurement of this repository opens a browser window.");
+}
+
+/**
+ * Makes every start of this browser type headless, and refuses a caller or a
+ * project that asks for a window. The environment is read again at each start:
+ * PWDEBUG opens a window after the options were read.
+ */
+function headlessOnly(browserType, { argv = process.argv, env = process.env } = {}) {
+  for (const [method, at] of [["launch", 0], ["launchServer", 0], ["launchPersistentContext", 1]]) {
+    const start = browserType[method];
+    if (typeof start !== "function" || start.headlessOnly) continue;
+    browserType[method] = async function (...args) {
+      refuseWindow(argv, env);
+      const without = args[at]?.ignoreDefaultArgs ?? this._playwright?._defaultLaunchOptions?.ignoreDefaultArgs;
+      if (args[at]?.headless === false || this._playwright?._defaultLaunchOptions?.headless === false) {
+        throw new Error(`Playwright runs headless only (Issue #9937). ${method} was asked for headless: false.`);
+      }
+      // Playwright's own --headless argument is what keeps the window away.
+      if (without === true || (Array.isArray(without) && without.some(argument => argument.startsWith("--headless")))) {
+        throw new Error(`Playwright runs headless only (Issue #9937). ${method} was asked to leave out --headless.`);
+      }
+      // Said here, it outranks what the project or the command line asked for.
+      args[at] = { ...args[at], headless: true };
+      return start.apply(this, args);
+    };
+    browserType[method].headlessOnly = true;
+  }
+  return browserType;
+}
+
+/**
+ * What the running browser says it is: true headless, false a window, and
+ * undefined when it cannot be asked. A context cannot override this user agent.
+ */
+async function measuredHeadless(browser) {
+  let session;
+  try {
+    session = await browser.newBrowserCDPSession();
+    return /\bHeadlessChrome\//.test((await session.send("Browser.getVersion")).userAgent);
+  } catch {
+    return undefined;
+  } finally {
+    try { await session?.detach(); } catch { /* The browser closed first. */ }
+  }
+}
+
 if (require.main === module) {
   let exited = false;
   // A force-killed writer can reset the pipe instead of sending EOF.
@@ -59,4 +123,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { watchChromium };
+module.exports = { watchChromium, windowRequests, refuseWindow, headlessOnly, measuredHeadless };

@@ -2,13 +2,11 @@
 // Register once per worker and keep the same marker in every launch profile.
 const { watchChromium } = require("./browser-guard.cjs");
 const owner = watchChromium();
-const offscreen = "--window-position=-32000,-32000";
 
-exports.desktop = { args: [offscreen, owner] };
+exports.desktop = { args: [owner] };
 
 exports.inventory = {
   args: [
-    offscreen,
     "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",
     "--disable-background-timer-throttling",
