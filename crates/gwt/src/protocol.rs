@@ -2612,6 +2612,10 @@ pub struct SideProjectView {
     pub disconnected: bool,
     /// The first tasks in line, while the project starts tasks by itself.
     pub next: Vec<SideNextView>,
+    /// What it built so far (task-site FR-020); none before its first
+    /// finished task, and while that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub town: Option<std::sync::Arc<crate::work_results::town::Town>>,
 }
 
 /// One task in line, for the list of projects (project-list-screen FR-009).
@@ -2720,6 +2724,42 @@ pub struct SideTaskView {
     /// The tool of that window, for its figure on Home.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// The names of the labels of its Issue, for the kind of its building
+    /// (task-site FR-021). This and what follows is only there for a recent
+    /// task, and where it is known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// The commits of its work that the project's base does not have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commits: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<Box<SideTaskRecord>>,
+}
+
+/// What the scheduler recorded of a task, as far as its picture shows it. The
+/// fields are named as in [`crate::scheduler::AutonomousIssueSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideTaskRecord {
+    pub phase: crate::AutonomousPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<crate::scheduler::ConditionsMet>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_hold: Option<SideGateHold>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_failure: Option<SideReviewFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideGateHold {
+    pub reason: String,
+    /// The names of the required checks that failed.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub failed_checks: std::collections::BTreeMap<String, bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideReviewFailure {
+    pub reviewed_sha: String,
 }
 
 /// One line of what gwt's own commands printed, or where one starts and ends.
@@ -4981,6 +5021,11 @@ pub enum BackendEvent {
     WindowState {
         window_id: String,
         state: WindowProcessStatus,
+        /// Why, as [`Self::TerminalStatus`] says it right after this. A page
+        /// that knew the state before the reason would show, for a moment, an
+        /// agent at its usage limit as one that waits for the person.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     BranchEntries {
         id: String,
@@ -10086,6 +10131,7 @@ mod tests {
         let event = BackendEvent::WindowState {
             window_id: "window-1".to_string(),
             state: WindowState::Waiting,
+            detail: None,
         };
 
         let value = serde_json::to_value(&event).expect("serialize window state");
