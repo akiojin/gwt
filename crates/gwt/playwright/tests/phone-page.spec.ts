@@ -671,6 +671,9 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   const risky = page.locator("article", { hasText: "theme #12" });
   await risky.getByText("Details").click();
   await shoot("acts-details");
+  // A list that just changed takes no press for a moment, as the finger may
+  // have been on its way to what stood there before.
+  await page.waitForTimeout(800);
   await risky.getByRole("button", { name: /^Approve/ }).click();
   const twice = page.getByRole("group", { name: "Are you sure?" });
   await expect(twice).toContainText("gwt cannot bring that back");
