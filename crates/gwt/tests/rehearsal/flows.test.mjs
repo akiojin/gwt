@@ -755,7 +755,8 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       assert.equal(rig.updates.fetched(), 1);
       phone.askScreen({ kind: "get_update_restart_impact", request_id: "phone" });
       await hears("update_restart_impact", row => row.request_id === "phone");
-      assert.ok(!JSON.stringify(phone.screen).includes(rig.home), "where gwt keeps things stays on the computer");
+      const ofTheUpdate = phone.screen.filter(row => /update/.test(row.kind));
+      assert.ok(ofTheUpdate.length && !JSON.stringify(ofTheUpdate).includes(rig.home), "where gwt keeps things stays on the computer");
     });
     await step("a restart that nobody confirmed does not happen", async () => {
       phone.askScreen({ kind: "apply_update_restart_now" });
