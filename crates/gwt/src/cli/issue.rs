@@ -1103,6 +1103,27 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
     }
 }
 
+/// How each task stands, in the words of the screens, beside the state its row
+/// has in the queue (work-item-model-unification FR-018).
+fn attach_task_standings(
+    project_root: &std::path::Path,
+    status: &mut crate::SchedulerAgentStatus,
+    output: &mut serde_json::Value,
+) {
+    let notes = crate::pm_current::task_notes(project_root, None, &Default::default());
+    let now = gwt_core::timestamp::UtcTimestamp::now().timestamp_millis();
+    let now_ms = u64::try_from(now).unwrap_or(0);
+    let windows = crate::persistence::workspace_state_path(project_root);
+    if let Ok(saved) = crate::load_workspace_state(&windows) {
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        crate::task_state::with_ended_agents(status, saved.windows, &sessions, now_ms);
+    }
+    let standings = crate::task_state::of_status(status, &notes, now_ms);
+    for (index, (_, standing)) in standings.iter().enumerate() {
+        output["inbox"][index]["task"] = serde_json::json!(standing);
+    }
+}
+
 fn run_monitor_status<E: CliEnv>(
     env: &E,
     project_root: Option<&std::path::Path>,
@@ -1133,6 +1154,7 @@ fn run_monitor_status<E: CliEnv>(
     if !status.needs_human.is_empty() {
         output["needs_human_authority"] = needs_human_authority;
     }
+    attach_task_standings(&project_root, &mut status, &mut output);
     output["project_root"] = serde_json::json!(project_root);
     output["caller_host_identity"] = serde_json::json!(crate::process::current_host_identity());
     output["reliability"] =
@@ -3875,6 +3897,7 @@ fn run_monitor_reconcile<E: CliEnv>(
                 hold_reason: None,
                 last_output_at: None,
                 session_id: window.session_id.clone(),
+                task_agent: None,
             })
             .collect(),
     };
@@ -5849,6 +5872,7 @@ fn run_monitor_release_stranded_launch(
                             hold_reason: None,
                             last_output_at: None,
                             session_id: window.session_id.clone(),
+                            task_agent: None,
                         })
                         .collect(),
                 },
@@ -17130,6 +17154,7 @@ esac
             max_active_last_change: None,
             source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
+            task_agents: Default::default(),
             queue: vec![2338],
             active_launches: vec![2338],
             occupied_slot_count: Some(1),
@@ -17200,6 +17225,7 @@ esac
             max_active_last_change: None,
             source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
+            task_agents: Default::default(),
             queue: vec![2338],
             active_launches: Vec::new(),
             occupied_slot_count: Some(0),
@@ -17362,6 +17388,7 @@ esac
                 max_active_last_change: None,
                 source: crate::SchedulerStatusSource::Daemon,
                 active_launches_incomplete: false,
+                task_agents: Default::default(),
                 queue: vec![2338],
                 active_launches: Vec::new(),
                 occupied_slot_count: Some(0),
@@ -17498,6 +17525,7 @@ esac
             max_active_last_change: None,
             source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
+            task_agents: Default::default(),
             queue: vec![2338],
             active_launches: Vec::new(),
             occupied_slot_count: Some(0),
@@ -22588,6 +22616,7 @@ command = "my-agent-cli"
             max_active_last_change: None,
             source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
+            task_agents: Default::default(),
             queue: Vec::new(),
             active_launches: Vec::new(),
             occupied_slot_count: Some(0),

@@ -138,7 +138,7 @@ test("Issue #6994 merged work awaits measurement as Stuck with an explicit reque
     fixture.__queueSetEntries([{ number: 6994, title: "Merged work awaiting production observations",
       state: "open", labels: [], related_work_refs: [] }]);
     fixture.__queueConfirm([6994]);
-    fixture.__queueInbox([{ issue: { number: 6994 }, state: "awaiting_measurement", exclusion_reason: reason }]);
+    fixture.__queueInbox([{ issue: { number: 6994 }, state: "awaiting_measurement", exclusion_reason: reason, stuck: { kind: "information", reason } }]);
   }, reason);
   const waiting = inGroup(page, "stopped", 6994);
   await expect(waiting).toBeVisible();
@@ -164,7 +164,7 @@ test("Issue #7536 merged work awaits external verification without taking attent
     fixture.__queueConfirm([7536], { state: "idle", active_count: 0, max_active_agents: 2,
       autonomous_issues: [{ issue_number: 7536, phase: "implementing", needs_human: false,
         review_dispatch_hold: { reason: "Old dispatch hold" }, steering: { reason: "Old steering request" } }] });
-    fixture.__queueInbox([{ issue: { number: 7536 }, state: "awaiting_verification", exclusion_reason: reason }]);
+    fixture.__queueInbox([{ issue: { number: 7536 }, state: "awaiting_verification", exclusion_reason: reason, stuck: { kind: "environment", reason } }]);
   }, reason);
   const waiting = inGroup(page, "stopped", 7536);
   await expect(waiting).toBeVisible();

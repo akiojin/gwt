@@ -2666,6 +2666,8 @@ pub struct AppRuntime {
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
     /// The navigation's list as every connected page has it.
     pub(crate) sent_side_list: Option<side_list::SideList>,
+    /// How the tasks of each open project stood when its pages heard last.
+    pub(crate) sent_standings: HashMap<gwt_core::repo_hash::ProjectKey, side_list::Standings>,
     /// When each agent came to rest, as far as this process saw it.
     pub(crate) agent_rests: HashMap<String, side_list::AgentRest>,
     pub(crate) task_sites: task_sites::TaskSites,
@@ -5985,6 +5987,7 @@ impl AppRuntime {
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
             sent_side_list: None,
+            sent_standings: HashMap::new(),
             agent_rests: HashMap::new(),
             task_sites: Default::default(),
             notices: Default::default(),
@@ -10066,6 +10069,12 @@ impl AppRuntime {
         self.tab(project_tab_id)?;
         let tab_ids = self.scheduler_project_tab_ids(project_tab_id);
         let session_metadata = &session_metadata;
+        // Until the owner told of its panes, none here has a process, and that
+        // says nothing of the agents.
+        let seen = (self.runtimes.keys()).any(|id| {
+            let address = self.window_lookup.get(id);
+            address.is_some_and(|address| tab_ids.contains(&address.tab_id))
+        });
         let windows = self
             .tabs
             .iter()
@@ -10136,6 +10145,7 @@ impl AppRuntime {
                             } else {
                                 window.status
                             },
+                            task_agent: seen.then(|| self.observed_task_agent(&window_id, window)),
                             window_id,
                         })
                     })
@@ -10556,7 +10566,9 @@ impl AppRuntime {
             self.enrich_update_drain_blockers(drain);
         }
         self.replace_knowledge_terminal_queue(&project_root, &status.terminal_queue);
-        self.replace_knowledge_monitor_snapshot(&project_root, &monitor.inbox);
+        // The rows as every reader has them, with what each one waits for.
+        let inbox = monitor.inbox_view_at(&gwt_core::timestamp::UtcTimestamp::now().to_rfc3339());
+        self.replace_knowledge_monitor_snapshot(&project_root, &inbox);
         events.extend(self.pm_wake_events(&project_root, &monitor.inbox_with_assignment_waits()));
         events.extend(self.pm_periodic_wake_events_for_prepared_monitor_at(
             &project_root,
@@ -10573,10 +10585,7 @@ impl AppRuntime {
         ));
         events.push(OutboundEvent::project(
             context.project_key,
-            BackendEvent::SchedulerInbox {
-                items: monitor
-                    .inbox_view_at(&gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()),
-            },
+            BackendEvent::SchedulerInbox { items: inbox },
         ));
         events
     }
@@ -10657,7 +10666,8 @@ impl AppRuntime {
                 project_root,
                 &monitor.status_view().terminal_queue,
             );
-            self.replace_knowledge_monitor_snapshot(project_root, &monitor.inbox);
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+            self.replace_knowledge_monitor_snapshot(project_root, &monitor.inbox_view_at(&now));
             events
                 .extend(self.pm_wake_events(project_root, &monitor.inbox_with_assignment_waits()));
         }
@@ -15455,6 +15465,8 @@ impl AppRuntime {
                 },
             ));
         }
+        // A page that was away missed the changes, and its next one builds on this.
+        events.extend(self.task_standings_reply(context, client_id));
         // SPEC-1934 US-6.1: surface pending migrations to a newly-connected
         // frontend during state hydration so the modal opens without waiting
         // for another roundtrip.

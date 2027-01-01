@@ -66,6 +66,8 @@ test("Issue #4224 reauthentication needs human attention while quota remains que
       inject({ kind: "issue_monitor_status", status: { enabled: false, state: "disabled", active_count: 0,
         max_active_agents: 1, terminal_queue: [{ number: 422402, queued_by: "operator" }], queue_len: 1 } });
       inject({ kind: "issue_monitor_inbox", items });
+      inject({ kind: "task_standings", full: true, removed: [], tasks: {
+        422401: { state: "stuck", reason: items[0].error_message, next: "pm" }, 422402: { state: "queued", next: "gwt" } } });
     }, items);
     const auth = surface.locator('.knowledge-row[data-group="stopped"][data-issue-number="422401"]');
     await expect(auth).toBeVisible();

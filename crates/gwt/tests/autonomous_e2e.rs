@@ -545,6 +545,7 @@ mod idle_windows {
             hold_reason: None,
             last_output_at: None,
             session_id: None,
+            task_agent: None,
         }
     }
 

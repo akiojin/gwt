@@ -51,7 +51,6 @@ test("the foot counts what waits for the person where every badge does, and an a
   const [error, run, limit] = side.store.read().tasks;
   assert.deepEqual([error.id, run.id, limit.id, limit.state, limit.stateLabel, limit.folded], ["error", "run", "limit", "stopped", "Stuck", false]);
   assert.equal(side.store.read().counts.waiting, 0);
-  assert.deepEqual([side.stateOf(A, 4), side.stateOf(B, 4), side.stateOf(A, 5)], ["paused", null, null]);
   side.setWaiting({ [A]: 0, [B]: 2, c: null });
   const { counts } = side.store.read();
   assert.deepEqual([counts.waiting, counts.url, counts.label], [2, "/?view=decisions", "Open Needs you. In all projects: 1 running, 2 need you, 1 error"], "two questions, and no task of theirs");
@@ -83,7 +82,6 @@ test("what stopped days ago is not listed, but opens and answers as before", () 
   const { tasks, more, counts, own } = side.store.read();
   assert.deepEqual([ids(tasks), ids(more)], [["asks", "ended"], []]);
   assert.deepEqual([counts.error, counts.waiting, own.error], [0, 1, 0]);
-  assert.equal(side.stateOf(A, 100), "stopped", "the screen of the task asks for it");
   assert.equal(side.taskInWindow("tab::3").issue, 103);
   // FR-052: the other screens ask here as well.
   assert.deepEqual([side.isPast(A, 100), side.isPast(A, 1), side.isPast(A, 5)], [true, false, false]);

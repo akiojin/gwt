@@ -203,10 +203,6 @@ export function createSideList({ currentKey: firstKey = null } = {}) {
       draw();
       return true;
     },
-    // The state of one task, or null while it is not in the list.
-    stateOf(projectKey, issue) {
-      return list.tasks.find(task => task.issue_number === issue && task.project_key === projectKey)?.state ?? null;
-    },
     // It stopped or rested days ago (project-per-browser-tab FR-052).
     isPast(projectKey, issue) {
       return isOld(list.tasks.find(task => task.issue_number === issue && task.project_key === projectKey) ?? {});

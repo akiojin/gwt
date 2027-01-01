@@ -607,6 +607,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       test(`a question stands above the terminal${unreadable ? " of a tool without a conversation, and is answered there" : ", with a way to its answers"}`, async ({ page }, info) => {
         await page.addInitScript(unreadable => {
           (window as any).__taskScreenUnreadable = unreadable;
+          (window as any).__gwtAsked = { 8231: "waiting" };
           (window as any).__taskScreenNotes = { entries: [], question: { id: "d1", issue: 8231, question: "Should a finished command keep its tab?",
             options: ["Keep it until it is closed", "Close it after ten minutes"], recommendation: "Keep it until it is closed" } };
         }, unreadable);
