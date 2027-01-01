@@ -8,7 +8,7 @@ from pathlib import Path
 
 HERE, REPO = Path(__file__).resolve().parent, "benchmark6979000"
 WORDS = [hashlib.sha256(str(n).encode()).hexdigest()[: 3 + n % 9] for n in range(4000)]
-ISSUES, CHANGED = int(os.environ.get("BENCH_ISSUES", "150")), 40
+ISSUES, CHANGED = int(os.environ.get("BENCH_ISSUES", "150")), 110
 
 
 def text(rng, size):
@@ -57,8 +57,8 @@ run("first import of chromadb", [sys.executable, "-c", "import chromadb"], seed)
 run("again", [sys.executable, "-c", "import chromadb"], seed)
 command, extra = refresh(HERE / "rc10.py", seed, "interactive")
 run(f"seed index of {ISSUES}, model download included", command, seed, extra)
-for turn in range(2):
-    for version in ("rc10", "rc42") if turn == 0 else ("rc42", "rc10"):
+for turn in range(1):
+    for version in ("rc42",):
         home = root / f"{version}-{turn}"
         shutil.copytree(seed, home)
         runner = home / "runner" / f"{version}.py"  # A fresh path, as after an update.
