@@ -186,6 +186,19 @@ fn the_chat_shows_answers_and_not_what_the_pm_says_while_it_works() {
 }
 
 #[test]
+fn eight_rounds_without_news_add_nothing() {
+    with_each_tool(|chat| {
+        chat.write(&[Person("進み具合は？"), Ends("2件が進んでいます。")]);
+        let before = chat.reader.read_chat(&chat.session).messages;
+        for _ in 0..8 {
+            chat.write(&[Round, Meanwhile("変化があるか確認します。"), SILENT]);
+            assert_eq!(chat.reader.read_chat(&chat.session).messages, before);
+        }
+        assert_eq!(chat.pm_says(), ["2件が進んでいます。"]);
+    });
+}
+
+#[test]
 fn an_answer_given_while_working_is_not_lost() {
     with_each_tool(|chat| {
         chat.write(&[Round, Meanwhile("見回ります。"), Person("止まっている？")]);
