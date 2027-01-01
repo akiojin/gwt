@@ -14,9 +14,20 @@ const OTHERWISE = {
 
 // A terminal is no use on a phone: the text of it, its links and its code, and
 // a field that a phone's keyboard can paste into.
-export function PhoneLogin({ login, tool, onSend, onCopy }) {
+//
+// What has ended asks for nothing more: the link and the code are used up.
+export function PhoneLogin({ login, tool, failed = false, onSend, onCopy }) {
   const { parts, links, code } = readLogin(login.text, login.typed);
-  const waiting = login.finished || login.away;
+  const said = login.text ? (
+    <details className="exec-env__phone-said" open={login.finished ? failed : !links.length || tool === "agy"}>
+      <summary>What the sign-in says</summary>
+      <pre>{parts.map((part, index) => part.href ? <a key={index} href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a> : part.text)}</pre>
+    </details>
+  ) : null;
+  const otherwise = OTHERWISE[tool] ? <p className="exec-env__hint" data-otherwise>{OTHERWISE[tool]}</p> : null;
+  if (login.finished) {
+    return <div className="exec-env__phone-login" data-phone-login tabIndex={-1}>{failed ? <>{otherwise}{said}</> : null}</div>;
+  }
   return (
     <div className="exec-env__phone-login" data-phone-login tabIndex={-1}>
       <p>{STEPS[tool] || "Follow what the sign-in says."}</p>
@@ -30,30 +41,23 @@ export function PhoneLogin({ login, tool, onSend, onCopy }) {
           <span>Code</span> <strong data-sign-in-code>{code}</strong> <button type="button" className="wizard-button" onClick={() => onCopy(code)}>Copy</button>
         </p>
       ) : null}
-      {login.finished ? null : (
-        <form aria-label="Answer the sign-in" onSubmit={event => {
-          event.preventDefault();
-          if (waiting) return;
-          const answer = event.currentTarget.querySelector('[name="answer"]').value;
-          event.currentTarget.reset();
-          onSend(answer.trim());
-        }}>
-          <label className="exec-env__field">
-            <span>Code or answer</span>
-            <input type="text" name="answer" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="send" />
-            <small>Send it empty to press Enter.</small>
-          </label>
-          <button type="submit" className="wizard-button" disabled={waiting}>Send</button>
-        </form>
-      )}
-      {OTHERWISE[tool] ? <p className="exec-env__hint" data-otherwise>{OTHERWISE[tool]}</p> : null}
-      {login.finished ? null : <p className="exec-env__hint">You can leave this page to sign in. gwt waits for you for 15 minutes.</p>}
-      {login.text ? (
-        <details className="exec-env__phone-said" open={!links.length || tool === "agy"}>
-          <summary>What the sign-in says</summary>
-          <pre>{parts.map((part, index) => part.href ? <a key={index} href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a> : part.text)}</pre>
-        </details>
-      ) : null}
+      <form aria-label="Answer the sign-in" onSubmit={event => {
+        event.preventDefault();
+        if (login.away) return;
+        const answer = event.currentTarget.querySelector('[name="answer"]').value;
+        event.currentTarget.reset();
+        onSend(answer.trim());
+      }}>
+        <label className="exec-env__field">
+          <span>Code or answer</span>
+          <input type="text" name="answer" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="send" />
+          <small>Send it empty to press Enter.</small>
+        </label>
+        <button type="submit" className="wizard-button" disabled={login.away}>Send</button>
+      </form>
+      {otherwise}
+      <p className="exec-env__hint">You can leave this page to sign in. gwt waits for you for 15 minutes.</p>
+      {said}
     </div>
   );
 }
