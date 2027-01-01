@@ -2831,6 +2831,7 @@ pub struct AppRuntime {
     pub(crate) active_agent_sessions: HashMap<String, ActiveAgentSession>,
     pub(crate) pool_account_logins:
         HashMap<String, execution_environments::PoolAccountLoginTerminal>,
+    pub(crate) phone_pages: execution_environments::PhonePages,
     /// Issue #7742: decision answers whose pane write this process confirmed,
     /// so a tick racing the durable receipt never submits one twice.
     pub(crate) decision_answers_sent: HashSet<String>,
@@ -6036,6 +6037,7 @@ impl AppRuntime {
             startup_restore_drain_phase: None,
             active_agent_sessions: HashMap::new(),
             pool_account_logins: HashMap::new(),
+            phone_pages: Default::default(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
             decision_answers_held: HashMap::new(),

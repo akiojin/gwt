@@ -775,6 +775,49 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
     });
   }));
 
+  // mobile-remote-access FR-073.
+  test("the person is away and adds an account from the phone", () => walk({ pace: 12, phone: true }, async (rig, step) => {
+    let phone, login;
+    const hears = (kind, which = () => true) => rig.until(`${kind} on the phone`, () => phone.screen.findLast(row => row.kind === kind && which(row)), 60_000);
+    const answers = data => phone.askScreen({ kind: "pool_account_login_input", login_id: login.login_id, data });
+    const added = row => row.view.accounts.find(account => account.id === login.account_id);
+    await step("the sign-in asks on the phone, and nothing opens on the computer", async () => {
+      phone = await rig.connectPhone();
+      await phone.openScreens();
+      phone.askScreen({ kind: "add_pool_account", tool: "claude" });
+      login = await hears("pool_account_login_started");
+      const said = () => phone.screen.filter(row => row.kind === "pool_account_login_output").map(row => atob(row.data_base64)).join("");
+      await rig.until("the link", () => /https:\/\/claude\.com\/cai\/oauth\/authorize\?code=true&state=s{300}\s[^]*Paste code here/.test(said()), 30_000);
+    });
+    await step("the page of the maker takes the place of gwt's, and the next page goes on", async () => {
+      await phone.openScreens();
+      answers("");
+      const again = await hears("pool_account_login_started", row => row.said_base64);
+      assert.equal(again.login_id, login.login_id);
+      assert.match(atob(again.said_base64), /Paste code here/);
+      answers("one-time\r");
+      await hears("pool_account_login_finished", row => row.login_id === login.login_id);
+    });
+    await step("the account is there for every project, and says where it came from", async () => {
+      phone.askScreen({ kind: "get_execution_environments" });
+      const account = added(await hears("execution_environments", row => added(row)?.sign_in === "signed_in"));
+      assert.ok(account.added_on_phone.phone);
+      const heard = JSON.stringify(phone.screen.filter(row => /^(execution_environment|pool_account|provider_usage)/.test(row.kind)));
+      assert.ok(!heard.includes(rig.home), "where gwt keeps things stays on the computer");
+      assert.ok(!heard.includes("fixture-only"), "and so does the sign-in");
+      rig.sendPage({ kind: "get_execution_environments" });
+      await rig.until("the computer's page has it", () => { const row = rig.messages.findLast(row => row.kind === "execution_environments"); return row && added(row)?.added_on_phone; });
+    });
+    await step("it is deleted only once the person said so twice", async () => {
+      const ask = { kind: "delete_pool_account", account_id: login.account_id };
+      phone.askScreen(ask);
+      const refused = await rig.until("the refusal", () => phone.screen.find(row => row.type === "screen_refused"));
+      assert.deepEqual([refused.kind, refused.why], ["delete_pool_account", "sure"]);
+      phone.askScreen({ ...ask, sure: true });
+      await rig.until("it is gone", () => { const row = phone.screen.findLast(row => row.kind === "execution_environments"); return !added(row); }, 60_000);
+    });
+  }));
+
   // installer-and-update FR-125. gwt says once that there is a new version.
   test("a new version is known, then automatic updates are switched on, and gwt updates by itself", () => walk({ pace: 12, updates: true }, async (rig, step) => {
     await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere(async () => {

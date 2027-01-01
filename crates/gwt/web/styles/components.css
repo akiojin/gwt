@@ -6550,6 +6550,12 @@ button.workspace-board-ref:focus-visible {
 .exec-env__places { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding-left: var(--space-4); }
 .exec-env__places li { overflow-wrap: anywhere; }
 .modal-shell.exec-env__login-dialog { width: min(48rem, calc(100vw - var(--space-6))); }
+.exec-env__phone-login { display: grid; gap: var(--space-3); min-width: 0; }
+.exec-env__phone-login > a, .exec-env__phone-login form > button { justify-content: center; text-align: center; }
+.exec-env__phone-login form { display: grid; gap: var(--space-2); }
+.exec-env__phone-code { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.exec-env__phone-code strong { font: 600 var(--type-lg) / 1.4 var(--font-mono); user-select: all; }
+.exec-env__phone-said pre { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--type-xs) / 1.5 var(--font-mono); }
 .exec-env__login-terminal { overflow: auto; padding: var(--space-2); background: var(--color-surface); }
 .project-environments__docker { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2); }
 .project-environments__docker .settings-field { flex: 1 1 16rem; }
@@ -6590,4 +6596,6 @@ button.workspace-board-ref:focus-visible {
 /* On a phone gwt's screens stand in the frame of the phone's page, which has
    the way to the other screens around it (mobile-remote-access FR-048). */
 :root[data-phone] :is(.app-head, .project-screens-host, .app-tabs, .app-foot, .workspace-tools) { display: none !important; }
+:root[data-phone] .exec-env__field input, :root[data-phone] .exec-env__field select { min-height: 44px; font-size: var(--type-md); }
+:root[data-phone] .exec-env__phone-login :is(a, button) { min-height: 44px; }
 :root[data-phone] #app { grid-template: "notice" auto "surface" minmax(0, 1fr) / minmax(0, 1fr); }

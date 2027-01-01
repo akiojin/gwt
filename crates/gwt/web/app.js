@@ -46,6 +46,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
       import { createAgentTools } from "/agent-tools.js";
       import { createExecutionEnvironments } from "/execution-environments.js";
+      import { terminalText } from "/login-text.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createFinishedWork } from "/finished-work.js";
       import { createProjectRequests } from "/project-requests.js";
@@ -1033,7 +1034,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
         // These explicit writes belong to this live connection.
         // Never replay an unacknowledged write after reconnect.
-        if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
+        if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "save_api_key_account", "model_server", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login", "start_github_sign_in"].includes(message.kind) ||
             ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "repair_project_record", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "load_task_tokens", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "answer_agent_question", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" ||
@@ -5860,6 +5861,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           dispose: () => { input.dispose(); terminal.dispose(); },
         };
       }
+      // A phone shows what the sign-in says as text, out of a terminal that
+      // is never on the page.
+      function openLoginText(onText) {
+        const terminal = new Terminal({ cols: 1000, rows: 24, scrollback: 500 });
+        return {
+          appendOutput: data => writeTerminal(terminal, decodeBase64(data), () => onText(terminalText(terminal.buffer.active))),
+          dispose: () => terminal.dispose(),
+        };
+      }
       const projectsFolder = createProjectsFolder({ send,
         chooseFolder: () => chooseFolder((path, message) => projectsFolder.folderChosen(path, message)) });
       // Issue #7648: Execution environments is the one screen that shows
@@ -5869,7 +5879,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
-        openLoginTerminal,
+        openLoginTerminal, openLoginText, phone: window.gwtPhone,
         onSetUsageCollection: (provider, enabled) => {
           if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
         },

@@ -7,7 +7,7 @@
 use std::{
     collections::BTreeSet,
     io::Read,
-    sync::{mpsc, Arc},
+    sync::{mpsc, Arc, Mutex, PoisonError},
 };
 
 use super::*;
@@ -28,15 +28,105 @@ use gwt_terminal::{pty::SpawnConfig, PtyHandle};
 
 const POOL_PROVIDER_CHOICES: [&str; 5] = ["claude", "codex", "grok", "gh", "agy"];
 
+/// How long a sign-in that a phone started waits for its person. The codes the
+/// makers give out end by then too.
+const PHONE_LOGIN_TIME: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// A phone shows the text of a sign-in instead of its terminal, so no address
+/// in it may be broken in two.
+const PHONE_LOGIN_COLS: u16 = 1000;
+const MAX_SAID_BYTES: usize = 64 * 1024;
+
 pub(crate) struct PoolAccountLoginTerminal {
     id: String,
     active: Option<ActivePoolAccountLogin>,
+    page: Arc<Mutex<LoginPage>>,
+}
+
+/// The page that shows a sign-in. A person at a phone leaves it to sign in on
+/// the maker's page, and comes back to a new one.
+struct LoginPage {
+    client_id: String,
+    /// What the sign-in said so far, for the next page of a phone. It is never
+    /// written anywhere.
+    said: Option<Vec<u8>>,
+}
+
+impl PoolAccountLoginTerminal {
+    fn new(id: String, client_id: &str, on_phone: bool) -> Self {
+        Self {
+            id,
+            active: None,
+            page: Arc::new(Mutex::new(LoginPage {
+                client_id: client_id.to_owned(),
+                said: on_phone.then(Vec::new),
+            })),
+        }
+    }
+
+    fn client_id(&self) -> String {
+        login_page(&self.page).client_id.clone()
+    }
+
+    /// Go on in the page `client_id` of the same phone.
+    fn show_in(&self, client_id: &str) -> Option<BackendEvent> {
+        let mut page = login_page(&self.page);
+        page.client_id = client_id.to_owned();
+        let said = page.said.as_ref()?;
+        Some(BackendEvent::PoolAccountLoginStarted {
+            login_id: self.id.clone(),
+            account_id: self.active.as_ref()?.account_id.clone(),
+            said_base64: Some(base64::engine::general_purpose::STANDARD.encode(said)),
+        })
+    }
+}
+
+fn login_page(page: &Mutex<LoginPage>) -> std::sync::MutexGuard<'_, LoginPage> {
+    page.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The pages of this computer that paired phones have open (mobile-remote-access
+/// FR-073).
+#[derive(Default)]
+pub(crate) struct PhonePages {
+    /// By the page's client, with the newest page of each phone.
+    pages: HashMap<String, PhonePage>,
+    /// The last sign-in of each phone that is over, and the account that was
+    /// here already.
+    over: HashMap<String, (String, Option<String>)>,
+}
+
+#[derive(Clone)]
+pub(super) struct PhonePage {
+    pub(super) device_id: String,
+    /// What the phone is called in the list of phones.
+    pub(super) name: String,
+}
+
+impl PhonePages {
+    pub(super) fn asked(&mut self, client_id: &str, page: PhonePage) {
+        self.pages
+            .retain(|_, other| other.device_id != page.device_id);
+        self.pages.insert(client_id.to_owned(), page);
+    }
+
+    /// Whose sign-in it is that `client_id` asks about: that page's own, or its
+    /// phone's.
+    fn login_of(&self, client_id: &str) -> String {
+        match self.pages.get(client_id) {
+            Some(page) => format!("phone:{}", page.device_id),
+            None => client_id.to_owned(),
+        }
+    }
+
+    fn name_of(&self, client_id: &str) -> Option<String> {
+        self.pages.get(client_id).map(|page| page.name.clone())
+    }
 }
 
 struct ActivePoolAccountLogin {
     account_id: String,
     pty: Arc<PtyHandle>,
-    input: mpsc::SyncSender<String>,
+    input: mpsc::SyncSender<SecretInput>,
 }
 
 fn tool_name(tool: &str) -> String {
@@ -241,6 +331,7 @@ pub(crate) fn execution_environments_view(
                 sign_in_blocked_reason: None,
                 delete_blocked_reason: None,
                 delete_impact: None,
+                added_on_phone: account.added_on_phone.clone(),
             })
             .collect(),
         environments,
@@ -317,6 +408,7 @@ fn model_server_view(
         key_end: server.key_end,
         model: server.model,
         models: server.models,
+        added_on_phone: server.added_on_phone,
     }
 }
 
@@ -324,6 +416,7 @@ fn model_server_view(
 fn change_model_server(
     keys: &dyn gwt::github_apps::keys::SecretStore,
     action: ModelServerAction,
+    phone: Option<&str>,
 ) -> Result<(), model_servers::ModelServerError> {
     use ModelServerAction as Action;
     match action {
@@ -341,6 +434,7 @@ fn change_model_server(
                 name: &name,
                 key: key.as_ref().map(SecretInput::expose),
                 model: model.as_deref(),
+                phone,
             },
         )
         .map(|_| ()),
@@ -1090,7 +1184,9 @@ impl AppRuntime {
         if matches!(
             event,
             FrontendEvent::AddPoolAccount { .. } | FrontendEvent::SignInPoolAccount { .. }
-        ) && self.pool_account_logins.contains_key(client_id)
+        ) && self
+            .pool_account_logins
+            .contains_key(&self.phone_pages.login_of(client_id))
         {
             return Self::execution_environment_error(
                 client_id,
@@ -1098,13 +1194,21 @@ impl AppRuntime {
                 "Close the current sign-in terminal first.".into(),
             );
         }
+        let phone = self.phone_pages.name_of(client_id);
         let outcome: Result<(), String> = match event {
             FrontendEvent::GetExecutionEnvironments => {
-                return self.refresh_execution_environments(client_id, context);
+                let mut events = self.go_on_with_phone_login(client_id);
+                events.extend(self.refresh_execution_environments(client_id, context));
+                return events;
             }
             FrontendEvent::AddPoolAccount { tool } => {
                 return self.prepare_pool_account_login(client_id, context, move || {
-                    environments::enroll_pool_account(&tool).map_err(|error| error.to_string())
+                    environments::enroll_pool_account(&tool)
+                        .and_then(|account| match &phone {
+                            Some(phone) => environments::note_phone(&account.id, phone),
+                            None => Ok(account),
+                        })
+                        .map_err(|error| error.to_string())
                 });
             }
             FrontendEvent::SignInPoolAccount { account_id } => {
@@ -1123,6 +1227,11 @@ impl AppRuntime {
                         &login,
                         token.expose(),
                     )
+                    .map(|added| {
+                        if let Some((id, phone)) = added.zip(phone) {
+                            note_phone(&id, &phone);
+                        }
+                    })
                 });
             }
             FrontendEvent::ModelServer {
@@ -1135,8 +1244,12 @@ impl AppRuntime {
             } => return self.look_at_model_server(client_id, address, company, key),
             FrontendEvent::ModelServer { action } => {
                 return self.refresh_execution_environments_after(client_id, context, move || {
-                    change_model_server(&gwt::github_apps::keys::OsSecretStore::MODEL_KEYS, action)
-                        .map_err(std::io::Error::other)
+                    change_model_server(
+                        &gwt::github_apps::keys::OsSecretStore::MODEL_KEYS,
+                        action,
+                        phone.as_deref(),
+                    )
+                    .map_err(std::io::Error::other)
                 });
             }
             FrontendEvent::SaveApiKeyAccount { tool, key } => {
@@ -1146,13 +1259,20 @@ impl AppRuntime {
                         &tool,
                         key.expose(),
                     )
-                    .map(|_| ())
+                    .map(|added| {
+                        if let Some(phone) = phone {
+                            note_phone(&added.id, &phone);
+                        }
+                    })
                 });
             }
             FrontendEvent::PoolAccountLoginInput { login_id, data } => {
+                if phone.is_some() && data.expose().is_empty() {
+                    return self.is_phone_login_there(client_id, login_id);
+                }
                 if let Some(login) = self
                     .pool_account_logins
-                    .get(client_id)
+                    .get(&self.phone_pages.login_of(client_id))
                     .filter(|login| login.id == login_id)
                     .and_then(|login| login.active.as_ref())
                 {
@@ -1167,12 +1287,13 @@ impl AppRuntime {
                 return Vec::new();
             }
             FrontendEvent::ClosePoolAccountLogin { login_id } => {
+                let owner = self.phone_pages.login_of(client_id);
                 if self
                     .pool_account_logins
-                    .get(client_id)
+                    .get(&owner)
                     .is_some_and(|login| login.id == login_id)
                 {
-                    self.close_pool_account_login(client_id);
+                    self.close_pool_account_login(&owner);
                 }
                 return Vec::new();
             }
@@ -1320,48 +1441,46 @@ impl AppRuntime {
         prepare: impl FnOnce() -> Result<environments::Account, String> + Send + 'static,
     ) -> Vec<OutboundEvent> {
         let login_id = uuid::Uuid::new_v4().to_string();
-        let pending_id = login_id.clone();
-        let reply_to = client_id.to_owned();
+        let on_phone = self.phone_pages.pages.contains_key(client_id);
+        let pending = PoolAccountLoginTerminal::new(login_id.clone(), client_id, on_phone);
+        let owner = self.phone_pages.login_of(client_id);
+        let of = owner.clone();
         let project_root = context.map(|context| context.project_root.clone());
         let proxy = self.proxy.clone();
         match self.blocking_tasks.try_spawn(move || {
             proxy.send(UserEvent::PoolAccountLoginPrepared {
-                client_id: reply_to,
+                client_id: of,
                 login_id,
                 project_root,
                 result: prepare(),
             });
         }) {
             Ok(_) => {
-                self.pool_account_logins.insert(
-                    client_id.to_owned(),
-                    PoolAccountLoginTerminal {
-                        id: pending_id,
-                        active: None,
-                    },
-                );
+                self.pool_account_logins.insert(owner, pending);
                 Vec::new()
             }
             Err(error) => Self::execution_environment_error(client_id, context, error.to_string()),
         }
     }
 
+    /// `owner` is whose sign-in it is: see [`PhonePages::login_of`].
     pub(crate) fn pool_account_login_prepared(
         &mut self,
-        client_id: String,
+        owner: String,
         login_id: String,
         root: Option<PathBuf>,
         result: Result<environments::Account, String>,
     ) -> Vec<OutboundEvent> {
-        if self
+        let Some(client_id) = self
             .pool_account_logins
-            .get(&client_id)
-            .is_none_or(|login| login.id != login_id)
-        {
+            .get(&owner)
+            .filter(|login| login.id == login_id)
+            .map(PoolAccountLoginTerminal::client_id)
+        else {
             return Vec::new();
-        }
-        let outcome = result
-            .and_then(|account| self.start_pool_account_login(&client_id, &login_id, &account));
+        };
+        let outcome =
+            result.and_then(|account| self.start_pool_account_login(&owner, &login_id, &account));
         let context = root.as_ref().and_then(|root| {
             self.project_contexts()
                 .into_iter()
@@ -1374,15 +1493,44 @@ impl AppRuntime {
                 events
             }
             Err(message) => {
-                self.close_pool_account_login(&client_id);
+                self.close_pool_account_login(&owner);
                 Self::execution_environment_error(&client_id, context.as_ref(), message)
             }
         }
     }
 
+    /// Bring the open sign-in of a phone to the page it has now.
+    fn go_on_with_phone_login(&self, client_id: &str) -> Vec<OutboundEvent> {
+        self.pool_account_logins
+            .get(&self.phone_pages.login_of(client_id))
+            .and_then(|login| login.show_in(client_id))
+            .map(|event| OutboundEvent::reply(client_id, event))
+            .into_iter()
+            .collect()
+    }
+
+    fn is_phone_login_there(&self, client_id: &str, login_id: String) -> Vec<OutboundEvent> {
+        let owner = self.phone_pages.login_of(client_id);
+        let login = self.pool_account_logins.get(&owner);
+        if login.is_some_and(|login| login.id == login_id) {
+            return self.go_on_with_phone_login(client_id);
+        }
+        let over = self.phone_pages.over.get(&owner);
+        let already_added = over
+            .filter(|(id, _)| *id == login_id)
+            .and_then(|(_, already)| already.clone());
+        vec![OutboundEvent::reply(
+            client_id,
+            BackendEvent::PoolAccountLoginFinished {
+                login_id,
+                already_added,
+            },
+        )]
+    }
+
     fn start_pool_account_login(
         &mut self,
-        client_id: &str,
+        owner: &str,
         id: &str,
         account: &environments::Account,
     ) -> Result<BackendEvent, String> {
@@ -1393,15 +1541,27 @@ impl AppRuntime {
         {
             return Err("This account changed. Reload and try again.".into());
         }
-        let command = account_homes::login_command(account).map_err(|error| error.to_string())?;
-        self.open_login_terminal(client_id, id, &account.id, command)
+        let on_phone = self
+            .pool_account_logins
+            .get(owner)
+            .is_some_and(|login| login_page(&login.page).said.is_some());
+        let command = match on_phone {
+            true => account_homes::phone_login_command(account),
+            false => account_homes::login_command(account),
+        }
+        .map_err(|error| error.to_string())?;
+        let started = self.open_login_terminal(owner, id, &account.id, command)?;
+        if on_phone {
+            self.end_phone_login_in_time(owner);
+        }
+        Ok(started)
     }
 
-    /// Run a sign-in command in a terminal of `client_id`. It belongs to that
-    /// client alone and leaves no transcript.
+    /// Run a sign-in command in a terminal of `owner`. It belongs to that
+    /// client or phone alone and leaves no transcript.
     fn open_login_terminal(
         &mut self,
-        client_id: &str,
+        owner: &str,
         id: &str,
         account_id: &str,
         command: account_homes::AccountLogin,
@@ -1414,40 +1574,46 @@ impl AppRuntime {
         {
             return Err("This account already has an open sign-in terminal.".into());
         }
+        let page = self
+            .pool_account_logins
+            .get(owner)
+            .map(|login| Arc::clone(&login.page))
+            .ok_or("The sign-in request was closed.")?;
+        let on_phone = login_page(&page).said.is_some();
         let pty = Arc::new(
             PtyHandle::spawn(SpawnConfig {
                 command: command.program,
                 args: command.args,
                 env: command.env,
                 remove_env: command.remove_env,
-                cols: 80,
+                cols: if on_phone { PHONE_LOGIN_COLS } else { 80 },
                 rows: 24,
                 cwd: gwt_config::home::user_home(),
             })
             .map_err(|error| format!("Could not open the sign-in terminal: {error}"))?,
         );
         let mut reader = pty.reader().map_err(|error| error.to_string())?;
-        let (input, submitted) = mpsc::sync_channel::<String>(64);
+        let (input, submitted) = mpsc::sync_channel::<SecretInput>(64);
         let writer = Arc::clone(&pty);
         std::thread::Builder::new()
             .name("pool-account-login-input".into())
             .spawn(move || {
                 for text in submitted {
-                    if writer.write_input(text.as_bytes()).is_err() {
+                    if writer.write_input(text.expose().as_bytes()).is_err() {
                         break;
                     }
                 }
             })
             .map_err(|error| format!("Could not open input for the sign-in terminal: {error}"))?;
         self.pool_account_logins
-            .get_mut(client_id)
+            .get_mut(owner)
             .ok_or("The sign-in request was closed.")?
             .active = Some(ActivePoolAccountLogin {
             account_id: account_id.to_owned(),
             pty,
             input,
         });
-        let reply_to = client_id.to_owned();
+        let of = owner.to_owned();
         let login_id = id.to_owned();
         let proxy = self.proxy.clone();
         let worker = std::thread::Builder::new()
@@ -1459,8 +1625,14 @@ impl AppRuntime {
                     if count == 0 {
                         break;
                     }
+                    let mut page = login_page(&page);
+                    if let Some(said) = &mut page.said {
+                        said.extend_from_slice(&bytes[..count]);
+                        let over = said.len().saturating_sub(MAX_SAID_BYTES);
+                        said.drain(..over);
+                    }
                     proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                        reply_to.clone(),
+                        page.client_id.clone(),
                         BackendEvent::PoolAccountLoginOutput {
                             login_id: login_id.clone(),
                             data_base64: base64::engine::general_purpose::STANDARD
@@ -1470,18 +1642,48 @@ impl AppRuntime {
                 }
                 drop(reader);
                 proxy.send(UserEvent::PoolAccountLoginEnded {
-                    client_id: reply_to,
+                    client_id: of,
                     login_id,
                 });
             });
         if let Err(error) = worker {
-            self.close_pool_account_login(client_id);
+            self.close_pool_account_login(owner);
             return Err(format!("Could not stream the sign-in terminal: {error}"));
         }
         Ok(BackendEvent::PoolAccountLoginStarted {
             login_id: id.into(),
             account_id: account_id.to_owned(),
+            said_base64: None,
         })
+    }
+
+    /// Nobody closes the sign-in of a phone that went away for good or was
+    /// taken off the list.
+    fn end_phone_login_in_time(&self, owner: &str) {
+        let login = self.pool_account_logins.get(owner);
+        let Some(login) = login.and_then(|login| login.active.as_ref()) else {
+            return;
+        };
+        let pty = Arc::downgrade(&login.pty);
+        let authority = self.mobile_host.authorization().clone();
+        let device_id = owner.trim_start_matches("phone:").to_owned();
+        let until = std::time::Instant::now() + PHONE_LOGIN_TIME;
+        let _ = std::thread::Builder::new()
+            .name("phone-login-end".into())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let Some(pty) = pty.upgrade() else { return };
+                let known = authority
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .devices()
+                    .iter()
+                    .any(|device| device.id() == device_id);
+                if !known || std::time::Instant::now() >= until {
+                    let _ = pty.kill();
+                    return;
+                }
+            });
     }
 
     /// Open the GitHub sign-in in the same kind of terminal as an account's.
@@ -1519,10 +1721,7 @@ impl AppRuntime {
         let login_id = uuid::Uuid::new_v4().to_string();
         self.pool_account_logins.insert(
             client_id.to_owned(),
-            PoolAccountLoginTerminal {
-                id: login_id.clone(),
-                active: None,
-            },
+            PoolAccountLoginTerminal::new(login_id.clone(), client_id, false),
         );
         let event = command
             .and_then(|command| self.open_login_terminal(client_id, &login_id, id, command))
@@ -1545,12 +1744,12 @@ impl AppRuntime {
 
     pub(crate) fn pool_account_login_ended(
         &mut self,
-        client_id: String,
+        owner: String,
         login_id: String,
     ) -> Vec<OutboundEvent> {
         let Some(login) = self
             .pool_account_logins
-            .get(&client_id)
+            .get(&owner)
             .filter(|login| login.id == login_id)
         else {
             return Vec::new();
@@ -1561,12 +1760,20 @@ impl AppRuntime {
             .as_ref()
             .map(|login| login.account_id.clone())
             .unwrap_or_default();
-        self.close_pool_account_login(&client_id);
+        let page = login_page(&login.page);
+        let (client_id, on_phone) = (page.client_id.clone(), page.said.is_some());
+        drop(page);
+        self.close_pool_account_login(&owner);
+        let already_added = self.leave_out_a_second_sign_in(&tool);
+        if on_phone {
+            let over = (login_id.clone(), already_added.clone());
+            self.phone_pages.over.insert(owner, over);
+        }
         let finished = OutboundEvent::reply(
             client_id,
             BackendEvent::PoolAccountLoginFinished {
                 login_id,
-                already_added: self.leave_out_a_second_sign_in(&tool),
+                already_added,
             },
         );
         // The CLI itself says whether this one is signed in, so the screen
@@ -1756,6 +1963,13 @@ impl AppRuntime {
     }
 }
 
+/// The account is there and works. Without the note only its details say less.
+fn note_phone(account_id: &str, phone: &str) {
+    if let Err(error) = environments::note_phone(account_id, phone) {
+        tracing::warn!(%error, "gwt could not note that an account was added from a phone");
+    }
+}
+
 fn name_affected_agents(impact: &mut PoolAccountDeletionImpact, names: &HashMap<String, String>) {
     for member_id in &mut impact.agents {
         if let Some(name) = names.get(member_id) {
@@ -1768,12 +1982,120 @@ fn name_affected_agents(impact: &mut PoolAccountDeletionImpact, names: &HashMap<
 mod tests {
     use super::*;
 
+    /// mobile-remote-access AC-087: the person signs in on another page of the
+    /// phone, and the sign-in waits for the next page of the same phone alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_of_a_phone_waits_for_its_next_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let mut runtime = crate::app_runtime::tests::sample_runtime(temp.path(), Vec::new(), None);
+        let phone = |device_id: &str| PhonePage {
+            device_id: device_id.into(),
+            name: "My phone".into(),
+        };
+        runtime.phone_pages.asked("one", phone("a"));
+        let owner = runtime.phone_pages.login_of("one");
+        runtime.pool_account_logins.insert(
+            owner.clone(),
+            PoolAccountLoginTerminal::new("login".into(), "one", true),
+        );
+        let script = "printf 'code please\\n'; read answer; printf 'got %s\\n' \"$answer\"";
+        let command = account_homes::AccountLogin {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: HashMap::new(),
+            remove_env: Vec::new(),
+        };
+        runtime
+            .open_login_terminal(&owner, "login", "claude-2", command)
+            .unwrap();
+        let AppEventProxy::Stub(recorded) = &runtime.proxy else {
+            panic!("a recording proxy");
+        };
+        let recorded = recorded.clone();
+        let decode = |text: &str| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .unwrap();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let said_to = |client: &str, words: &str| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let mut all = String::new();
+                for event in recorded.lock().unwrap().iter() {
+                    let UserEvent::Dispatch(events) = event else {
+                        continue;
+                    };
+                    for sent in events {
+                        if let BackendEvent::PoolAccountLoginOutput { data_base64, .. } =
+                            &sent.event
+                        {
+                            if matches!(&sent.target, DispatchTarget::Client(id) if id == client) {
+                                all.push_str(&decode(data_base64));
+                            }
+                        }
+                    }
+                }
+                if all.contains(words) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < until, "{client}: {all}");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        };
+        said_to("one", "code please");
+        fn ask(runtime: &mut AppRuntime, client: &str, data: &str) -> Vec<OutboundEvent> {
+            let event = serde_json::json!({
+                "kind": "pool_account_login_input", "login_id": "login", "data": data,
+            });
+            runtime.execution_environment_events(
+                client,
+                None,
+                serde_json::from_value(event).unwrap(),
+            )
+        }
+        // Another client can neither type into it nor see it.
+        assert!(ask(&mut runtime, "computer", "wrong\n").is_empty());
+        assert!(ask(&mut runtime, "computer", "").is_empty());
+        runtime.phone_pages.asked("other", phone("b"));
+        runtime.phone_pages.asked("two", phone("a"));
+        assert!(matches!(
+            ask(&mut runtime, "other", "").remove(0).event,
+            BackendEvent::PoolAccountLoginFinished { .. }
+        ));
+        let BackendEvent::PoolAccountLoginStarted {
+            said_base64: Some(said),
+            ..
+        } = ask(&mut runtime, "two", "").remove(0).event
+        else {
+            panic!("the next page goes on with it");
+        };
+        assert!(decode(&said).contains("code please"));
+        assert!(ask(&mut runtime, "two", "right\n").is_empty());
+        said_to("two", "got right");
+        runtime.close_pool_account_login(&owner);
+        runtime
+            .phone_pages
+            .over
+            .insert(owner, ("login".into(), Some("claude".into())));
+        let over = runtime
+            .is_phone_login_there("two", "login".into())
+            .remove(0);
+        assert!(matches!(
+            over.event,
+            BackendEvent::PoolAccountLoginFinished { already_added: Some(id), .. } if id == "claude"
+        ));
+    }
+
     #[test]
     fn a_typed_secret_stays_out_of_frontend_logs() {
         let secret = "FIXTURE_ONLY";
         for event in [
             serde_json::json!({"kind": "save_copilot_account", "login": "fixture-user", "token": secret}),
             serde_json::json!({"kind": "save_api_key_account", "tool": "claude", "key": secret}),
+            serde_json::json!({"kind": "pool_account_login_input", "login_id": "a", "data": secret}),
             serde_json::json!({"kind": "model_server", "action": {"kind": "add", "address": "http://localhost:1", "key": secret}}),
         ] {
             let event: FrontendEvent = serde_json::from_value(event).unwrap();

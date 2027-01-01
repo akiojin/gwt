@@ -1811,9 +1811,11 @@ pub enum FrontendEvent {
         #[serde(default)]
         account_id: Option<String>,
     },
+    /// What the person typed into the sign-in, a code among it. An empty one
+    /// of a phone asks whether the sign-in is still there.
     PoolAccountLoginInput {
         login_id: String,
-        data: String,
+        data: SecretInput,
     },
     ClosePoolAccountLogin {
         login_id: String,
@@ -3965,6 +3967,8 @@ pub struct ExecutionAccountView {
     pub delete_blocked_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delete_impact: Option<PoolAccountDeletionImpact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_on_phone: Option<crate::execution_environments::AddedOnPhone>,
 }
 
 /// A tool that can use a local model.
@@ -4018,6 +4022,8 @@ pub struct ModelServerView {
     /// The models gwt starts work with by itself, for a key of another company.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub starts_with: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_on_phone: Option<crate::execution_environments::AddedOnPhone>,
 }
 
 /// What the person is told about a server before adding it.
@@ -4180,7 +4186,7 @@ pub struct ProjectExecutionEnvironmentsView {
 
 /// Issue #7732 (SPEC #7007 item 194): this machine's Project Manager
 /// execution environments, in priority order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PmExecutionEnvironmentsView {
     /// `false` while the list is still the one made from the registered
     /// accounts and has never been saved.
@@ -4188,7 +4194,7 @@ pub struct PmExecutionEnvironmentsView {
     pub entries: Vec<ProjectExecutionEnvironmentView>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ExecutionEnvironmentsView {
     pub accounts: Vec<ExecutionAccountView>,
     /// Every account's id in the order of use, the saved model servers among
@@ -4886,6 +4892,9 @@ pub enum BackendEvent {
     PoolAccountLoginStarted {
         login_id: String,
         account_id: String,
+        /// What it said so far, for a page that comes back to it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        said_base64: Option<String>,
     },
     PoolAccountLoginOutput {
         login_id: String,

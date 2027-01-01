@@ -6635,6 +6635,7 @@ mod tests {
             pending_update_resume_notice: None,
             active_agent_sessions: HashMap::new(),
             pool_account_logins: HashMap::new(),
+            phone_pages: Default::default(),
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
             decision_answers_held: Default::default(),

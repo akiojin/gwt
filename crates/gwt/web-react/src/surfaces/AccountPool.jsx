@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
+import { PhoneLogin } from "./PhoneLogin.jsx";
 
 function AccountDialog({ title, initialFocus, onDismiss, terminal = false, children }) {
   const titleId = useId();
@@ -152,12 +153,13 @@ export function ReplaceSignIn({ row, sessions, onSignIn, onDismiss }) {
 // What the terminal of a tool asks for, where its words alone are not enough.
 const LOGIN_HELP = { agy: "Open the link it shows, sign in to Google and paste the code here. Then choose your plan by its number." };
 
-export function AccountLogin({ login, row, already, error, onMount, onClose }) {
+export function AccountLogin({ login, row, already, error, onMount, onClose, onPhone = false, onAnswer, onCopy }) {
   const terminal = useRef(null);
-  useEffect(() => onMount(terminal.current, login.id), [login.id, onMount]);
-  let status = LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
+  useEffect(() => terminal.current ? onMount(terminal.current, login.id) : undefined, [login.id, onMount]);
+  let status = onPhone ? login.away ? "Connecting to the computer again…" : login.text ? "" : "Starting the sign-in…"
+    : LOGIN_HELP[row?.tool] || "Complete sign-in in the terminal.";
   if (login.finished) {
-    status = error ? "The terminal has closed."
+    status = error ? onPhone ? "The sign-in has ended." : "The terminal has closed."
       : login.checking ? "Checking sign-in…"
         : already ? `You already have this account: ${already.title}. Nothing was added.`
         : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
@@ -166,12 +168,13 @@ export function AccountLogin({ login, row, already, error, onMount, onClose }) {
     <AccountDialog title={row ? `Sign in to ${row.title}` : "Sign in"} terminal
       initialFocus="[data-account-close-login]" onDismiss={onClose}>
       <div className="modal-body">
-        <div className="exec-env__login-terminal" data-account-login-terminal ref={terminal} />
+        {onPhone ? <PhoneLogin key={login.id} login={login} tool={row?.tool} onSend={onAnswer} onCopy={onCopy} />
+          : <div className="exec-env__login-terminal" data-account-login-terminal ref={terminal} />}
         <p role="status" className="exec-env__hint">{status}</p>
         {error ? <p className="exec-env__error" role="alert">{error}</p> : null}
       </div>
       <div className="modal-footer">
-        <button type="button" className="text-button" data-account-close-login onClick={onClose}>{login.finished ? "Done" : "Close terminal"}</button>
+        <button type="button" className="text-button" data-account-close-login onClick={onClose}>{login.finished ? "Done" : onPhone ? "Stop signing in" : "Close terminal"}</button>
       </div>
     </AccountDialog>
   );
