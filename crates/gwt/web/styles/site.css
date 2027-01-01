@@ -138,11 +138,15 @@
 @media (max-height: 600px) { .site { display: none; } }
 @media (max-width: 600px) {
   .site[data-asks]::before { height: 10px; }
-  .site__words { top: 6px; left: var(--space-3); }
-  .site[data-asks] .site__words { top: 16px; }
   .task-talk[data-reading] .site__ground { display: none; }
-  .task-talk[data-reading] :is(.site__words, .site[data-asks] .site__words) { position: static; display: flex; gap: var(--space-2); padding: var(--space-1) var(--space-3); }
 }
+/* Beside the people there is no room for the words here, so they stand above. */
+@container (max-width: 800px) {
+  .site { display: flex; flex-direction: column; }
+  .site::before { order: -2; }
+  .site__words { position: static; order: -1; display: flex; flex-wrap: wrap; gap: 0 var(--space-2); align-items: baseline; padding: var(--space-1) var(--space-4); }
+}
+@container (max-width: 600px) { .site__words { padding-inline: var(--space-3); } }
 @media (prefers-reduced-motion: reduce) { :is(.site-window, .site__ground, .town__street) * { animation: none !important; } }
 
 /* The town, seen from further away: one dot is one pixel. */
