@@ -7758,6 +7758,7 @@ fn wait_refresh_preserves_an_accepted_idle_release() {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         });
     }
@@ -13958,6 +13959,7 @@ mod agent_failure_source_contract_tests {
                     hold_reason: None,
                     last_output_at: None,
                     session_id: None,
+                    task_agent: None,
                 }],
             };
             monitor.record_window_snapshot(snapshot(if snapshot_first {
@@ -14250,6 +14252,7 @@ fn issue_4783_scan_commit_does_not_restore_a_binding_removed_by_verified_ownersh
             hold_reason: None,
             last_output_at: None,
             session_id: Some(session.id),
+            task_agent: None,
         }],
     });
     crate::scheduler_worker::reconcile_verified_live_launch_bindings(&mut scanned, &repo, &now);
@@ -29135,6 +29138,7 @@ exit 1
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             }],
         });
         assert_eq!(canonical.execution_settlement_issue_numbers(), vec![42]);

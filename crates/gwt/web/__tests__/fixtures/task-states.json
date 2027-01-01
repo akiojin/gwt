@@ -1,0 +1,794 @@
+{
+  "agent_failed": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "stuck",
+      "pause": "stopped",
+      "reason": "not now",
+      "next": "person"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "awaiting_measurement": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "stuck",
+      "reason": "not now",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "awaiting_verification": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "stuck",
+      "reason": "not now",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "blocked_by_claim": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "stuck",
+      "reason": "not now",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "blocked_by_dependency": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "stuck",
+      "reason": "not now",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "bundled_with": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "launch_failed": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "error",
+      "reason": "The agent could not be started. gwt recorded no reason.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "error",
+      "reason": "The agent could not be started. gwt recorded no reason.",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "stuck",
+      "pause": "stopped",
+      "reason": "not now",
+      "next": "person"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "launched": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "launching": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "merged": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "finished"
+    },
+    "decision": {
+      "state": "finished"
+    },
+    "failed": {
+      "state": "finished"
+    },
+    "idle": {
+      "state": "finished"
+    },
+    "nobody": {
+      "state": "finished"
+    },
+    "own_checks": {
+      "state": "finished"
+    },
+    "stopped": {
+      "state": "finished"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "needs_human": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "nobody": {
+      "state": "stuck",
+      "reason": "gwt recorded no reason.",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "stuck",
+      "pause": "stopped",
+      "reason": "not now",
+      "next": "person"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "not_ready": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "queued": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "queued",
+      "next": "gwt"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "queued",
+      "next": "gwt"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "queued",
+      "next": "gwt"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "released": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "finished"
+    },
+    "decision": {
+      "state": "finished"
+    },
+    "failed": {
+      "state": "finished"
+    },
+    "idle": {
+      "state": "finished"
+    },
+    "nobody": {
+      "state": "finished"
+    },
+    "own_checks": {
+      "state": "finished"
+    },
+    "stopped": {
+      "state": "finished"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "skipped": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  },
+  "source_excluded": {
+    "asks": {
+      "state": "needs_you",
+      "reason": "Its agent waits for your answer.",
+      "next": "person"
+    },
+    "broke": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "decision": {
+      "state": "needs_you",
+      "reason": "A question about it waits for your answer.",
+      "next": "person"
+    },
+    "failed": {
+      "state": "error",
+      "reason": "The agent reported an error without any details.",
+      "next": "pm"
+    },
+    "idle": {
+      "state": "running",
+      "pause": "idle",
+      "next": "agent"
+    },
+    "nobody": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "own_checks": {
+      "state": "needs_you",
+      "reason": "gwt recorded no reason.",
+      "next": "person"
+    },
+    "stopped": {
+      "state": "not_queued",
+      "next": "pm"
+    },
+    "waits": {
+      "state": "stuck",
+      "pause": "waits",
+      "reason": "claude usage limit reached — resumes after 2026-12-27T08:17:00Z",
+      "next": "gwt"
+    },
+    "works": {
+      "state": "running",
+      "next": "agent"
+    }
+  }
+}

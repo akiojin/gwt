@@ -81,6 +81,34 @@ pub fn of_waiting_window(detail: Option<&str>) -> PmHold {
     }
 }
 
+/// What a window that waits needs from the person: an answer, its tool signed
+/// in to again, or an account that can take the work on. `Some(None)` is a
+/// question its tool does not name.
+///
+/// With a usage limit, on the way to another account, or after an error that
+/// passes, gwt goes on by itself (decision-queue FR-019).
+pub fn asked_of_the_person(detail: Option<&str>) -> Option<Option<String>> {
+    if detail.is_some_and(|detail| {
+        crate::pm_limit::from_status_detail(detail).is_some() || detail.ends_with(GOES_ON_BY_ITSELF)
+    }) {
+        return None;
+    }
+    match of_waiting_window(detail) {
+        PmHold::Asking { detail } => Some(detail),
+        PmHold::SignedOut { tool } => Some(Some(format!("Sign in to {tool} again"))),
+        PmHold::NoAccount { detail } => Some(Some(format!("It cannot go on: {detail}"))),
+        PmHold::Starting | PmHold::Stopped { .. } => None,
+    }
+}
+
+/// Whether gwt goes on with an agent that waits although it has no process: at
+/// its limit, on the way to another account, or once it is signed in again. A
+/// question ends with the process that asked it.
+pub fn goes_on_without_its_process(detail: Option<&str>) -> bool {
+    asked_of_the_person(detail).is_none()
+        || !matches!(of_waiting_window(detail), PmHold::Asking { .. })
+}
+
 /// What a window that waits says, for a person to read. A question stays as it
 /// is. Of a failure of the tool the reason stays, and no secret.
 pub fn shown(detail: &str) -> String {

@@ -35,6 +35,13 @@ fn register_pm(runtime: &mut AppRuntime, root: &std::path::Path) {
         .insert(root.to_path_buf(), "resident-pm".into());
 }
 
+/// Give the window a process: one without is a record of an earlier run.
+fn at_work(runtime: &mut AppRuntime, id: &str, status: WindowProcessStatus) {
+    runtime.rebuild_window_lookup();
+    insert_test_pane_runtime(runtime, id);
+    runtime.runtimes.get_mut(id).unwrap().status = status;
+}
+
 /// The status of the first project's queue, as the page reads it.
 fn starts_tasks(
     runtime: &AppRuntime,
@@ -58,6 +65,9 @@ fn every_page_gets_the_whole_list_once_and_then_only_what_changed() {
     runtime.tabs[1]
         .workspace
         .set_linked_issue_number("agent", Some(42));
+    for id in ["a::agent", "b::agent"] {
+        at_work(&mut runtime, id, WindowProcessStatus::Running);
+    }
 
     let first = change(&mut runtime).expect("the whole list");
     assert_eq!(first["kind"], "side_list");
@@ -77,7 +87,7 @@ fn every_page_gets_the_whole_list_once_and_then_only_what_changed() {
     );
     assert_eq!(change(&mut runtime), None, "nothing changed");
 
-    runtime.apply_owner_status_projection("b::agent", WindowProcessStatus::Error, None);
+    runtime.runtimes.get_mut("b::agent").unwrap().status = WindowProcessStatus::Error;
     let next = change(&mut runtime).expect("what changed");
     assert_eq!(next["full"], false);
     assert_eq!(next["projects"].as_array().unwrap().len(), 1);
@@ -148,6 +158,7 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     tab.workspace = WindowRegistry::from_persisted(persisted);
     let root = tab.project_root.clone();
     register_pm(&mut runtime, &root);
+    at_work(&mut runtime, "a::second", WindowProcessStatus::Waiting);
     let mut inbox = [
         (42, gwt::MonitorInboxState::AgentFailed),
         (43, gwt::MonitorInboxState::NeedsHuman),
@@ -231,6 +242,9 @@ fn a_finished_task_is_not_shown_as_stopped_for_an_earlier_agent() {
             let mut persisted = tab.workspace.persisted().clone();
             persisted.windows = windows.to_vec();
             tab.workspace = WindowRegistry::from_persisted(persisted);
+            if first == WindowProcessStatus::Waiting && !reversed {
+                at_work(&mut runtime, "a::first", first);
+            }
             runtime.sent_side_list = None;
             let list = change(&mut runtime).expect("the whole list");
             let tasks = list["tasks"].as_array().unwrap();
@@ -239,6 +253,7 @@ fn a_finished_task_is_not_shown_as_stopped_for_an_earlier_agent() {
         }
     }
     // The last round ended with a waiting and an idle agent. Now both ended.
+    close_test_owner_runtime(&mut runtime, "a::first");
     for (merged, listed) in [(false, true), (true, false)] {
         let tab = &mut runtime.tabs[0];
         let mut persisted = tab.workspace.persisted().clone();
@@ -281,6 +296,12 @@ fn only_what_waits_for_the_person_needs_them() {
     })
     .into();
     runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    at_work(&mut runtime, "a::asks", WindowProcessStatus::Waiting);
+    at_work(&mut runtime, "a::runs", WindowProcessStatus::Running);
+    let waiting = WindowProcessStatus::Waiting;
+    runtime
+        .window_hook_states
+        .insert("a::limit".into(), waiting);
     runtime.window_details.insert(
         "a::limit".into(),
         "claude usage limit reached \u{2014} resumes after 2026-12-27T08:17:00Z".into(),
@@ -323,9 +344,14 @@ fn only_what_waits_for_the_person_needs_them() {
     assert_eq!(list["projects"][0]["limit"], serde_json::Value::Null);
 
     let count = |runtime: &mut AppRuntime, scan, tasks: &[u64]| {
-        let tasks = [(root.clone(), tasks.iter().copied().collect())].into();
+        let notes = gwt::task_state::TaskNotes {
+            decisions: tasks.iter().copied().collect(),
+            ..Default::default()
+        };
+        let tasks = [(root.clone(), notes)].into();
         let events = runtime.waiting_decisions_counted(scan, Default::default(), tasks);
-        let list = events.first()?;
+        let mut lists = events.iter();
+        let list = lists.find(|event| matches!(event.event, BackendEvent::SideList { .. }))?;
         Some(serde_json::to_value(&list.event).unwrap())
     };
     let list = count(&mut runtime, 1, &[43, 45]).expect("the pages hear at once");
@@ -425,6 +451,9 @@ fn a_task_that_gwt_gave_up_is_stuck_although_its_agent_is_still_open() {
         window.linked_issue_number = Some(42);
         persisted.windows = vec![window];
         runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+        if status == WindowProcessStatus::Running {
+            at_work(&mut runtime, "a::given-up", status);
+        }
         let given_up = pm_wake_inbox_item(42, gwt::MonitorInboxState::NeedsHuman);
         runtime.replace_knowledge_monitor_snapshot(&root, &[given_up]);
         starts_tasks(&runtime, true, &[]);
@@ -826,8 +855,10 @@ fn a_failure_counts_from_when_the_agent_ended() {
         let task = tasks.iter().find(|task| task["id"] == "b::agent").unwrap();
         (task["state"].clone(), task["recent"].clone())
     };
+    at_work(&mut runtime, "b::agent", WindowProcessStatus::Running);
     let list = change(&mut runtime).unwrap();
     assert_eq!(state(&list), ("running".into(), true.into()));
+    runtime.runtimes.remove("b::agent");
     runtime.apply_owner_status_projection("b::agent", WindowProcessStatus::Error, None);
     let list = change(&mut runtime).unwrap();
     assert_eq!(state(&list), ("error".into(), true.into()));
@@ -896,10 +927,11 @@ fn a_restart_does_not_make_what_failed_today_old() {
             UserEvent::AgentRestsRead(since) => Some(since),
             _ => None,
         })?;
-        Some(runtime.agent_rests_read(since))
+        let mut told = runtime.agent_rests_read(since).into_iter();
+        let list = told.find(|event| matches!(event.event, BackendEvent::SideList { .. }));
+        Some(serde_json::to_value(&list?.event).unwrap())
     };
     let told = read(&mut runtime).expect("the records are read off the event loop");
-    let told = serde_json::to_value(&told[0].event).unwrap();
     assert_eq!(
         states(&told),
         [row(41, "error")],
@@ -918,7 +950,6 @@ fn a_restart_does_not_make_what_failed_today_old() {
     runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
     change(&mut runtime);
     let told = read(&mut runtime).expect("its record is read");
-    let told = serde_json::to_value(&told[0].event).unwrap();
     assert_eq!(states(&told), [row(42, "error")]);
 }
 
@@ -965,7 +996,7 @@ fn a_start_that_failed_today_is_new_without_an_agent() {
 #[test]
 fn the_pages_and_gwt_agree_on_what_is_recent() {
     let page = include_str!("../../../web/recent.js");
-    assert_eq!(super::super::side_list::RECENT_MS, 3 * 24 * 60 * 60 * 1000);
+    assert_eq!(gwt::task_state::RECENT_MS, 3 * 24 * 60 * 60 * 1000);
     assert!(page.contains("export const RECENT_MS = 3 * 24 * 60 * 60 * 1000;"));
 }
 
@@ -1003,6 +1034,8 @@ fn a_task_at_work_brings_what_its_picture_shows() {
     persisted.windows.push(earlier);
     persisted.windows.insert(0, reviewer);
     runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    at_work(&mut runtime, "a::agent", WindowProcessStatus::Running);
+    at_work(&mut runtime, "a::reviewer", WindowProcessStatus::Running);
     runtime
         .scheduler_review_dispatch_windows
         .insert("a::reviewer".into());
@@ -1167,4 +1200,246 @@ fn a_state_and_its_reason_reach_a_page_together() {
         told.iter().all(|event| event["detail"] == reason),
         "{told:?}"
     );
+}
+
+/// AC-2 of Issue #9167: the screens and `scheduler.status` get the same value
+/// from the same facts, whichever of the two ways they came.
+#[test]
+fn the_screens_and_the_status_say_the_same_of_every_task() {
+    use gwt::{task_state, MonitorInboxState as Row};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let time = || gwt_core::timestamp::UtcTimestamp::now().timestamp_millis();
+    let just_now = u64::try_from(time()).unwrap();
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let root = runtime.tabs[0].project_root.clone();
+    // During restore the Issue is known only to the source Session.
+    save_restore_fixture_session(&runtime.sessions_dir, "source", &root, None, Some(27));
+    runtime.launch_wizard_cache = LaunchWizardMemoryCache::load(&runtime.sessions_dir);
+    assert!(runtime.launch_wizard_cache.session_by_id("source").is_some());
+    runtime.restore_launch_windows.insert("a::restored".into(), Some("source".into()));
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    persisted.windows = [
+        ("runs", WindowProcessStatus::Running, 1),
+        ("restored", WindowProcessStatus::Running, 27),
+        ("asks", WindowProcessStatus::Waiting, 2),
+        ("previous", WindowProcessStatus::Error, 3),
+        ("limit", WindowProcessStatus::Waiting, 3),
+        ("idle", WindowProcessStatus::Idle, 4),
+        ("ended", WindowProcessStatus::Error, 5),
+        ("left", WindowProcessStatus::Running, 6),
+        ("both", WindowProcessStatus::Error, 2),
+        ("merged", WindowProcessStatus::Idle, 21),
+    ]
+    .map(|(id, status, number)| {
+        let mut window = sample_window(id, WindowPreset::Agent, status);
+        window.linked_issue_number = (number != 27).then_some(number);
+        if number == 27 {
+            window.session_id = None;
+        }
+        if id == "ended" {
+            window.runtime_started_at_ms = Some(just_now);
+        }
+        window
+    })
+    .into();
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    for (id, status) in [
+        ("a::runs", WindowProcessStatus::Running),
+        ("a::restored", WindowProcessStatus::Running),
+        ("a::asks", WindowProcessStatus::Waiting),
+        ("a::idle", WindowProcessStatus::Idle),
+        ("a::merged", WindowProcessStatus::Idle),
+    ] {
+        at_work(&mut runtime, id, status);
+    }
+    let limit = "claude usage limit reached \u{2014} resumes after 2026-12-27T08:17:00Z";
+    let details = [
+        ("a::limit", limit),
+        ("a::ended", "It broke."),
+        ("a::previous", "Old failure"),
+    ];
+    let details = details.map(|(id, detail)| (id.to_string(), detail.to_string()));
+    runtime.window_details.extend(details);
+    let waiting = WindowProcessStatus::Waiting;
+    runtime
+        .window_hook_states
+        .insert("a::limit".into(), waiting);
+
+    let states = [
+        (1, Row::Launched),
+        (2, Row::Launched),
+        (3, Row::Launched),
+        (4, Row::Launched),
+        (5, Row::Launched),
+        (6, Row::Launched),
+        (10, Row::Queued),
+        (11, Row::NotReady),
+        (12, Row::SourceExcluded),
+        (13, Row::AwaitingMeasurement),
+        (14, Row::AwaitingVerification),
+        (15, Row::Launching),
+        (16, Row::LaunchFailed),
+        (17, Row::AgentFailed),
+        (18, Row::BlockedByClaim),
+        (19, Row::BundledWith),
+        (20, Row::Skipped),
+        (21, Row::Merged),
+        (22, Row::Released),
+        (23, Row::NeedsHuman),
+        (24, Row::NeedsHuman),
+        (25, Row::NotReady),
+        (26, Row::Queued),
+        (27, Row::Queued),
+    ];
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default());
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    monitor.inbox = states.map(|(n, state)| pm_wake_inbox_item(n, state)).into();
+    let stopped = monitor
+        .inbox
+        .iter_mut()
+        .find(|item| item.issue.number == 24);
+    stopped.unwrap().error_message = Some("stopped: not now".into());
+    monitor.terminal_queue_push(&[10, 26, 27], "operator", &now);
+    let outside = task_state::BlockedPost {
+        stuck: gwt_core::stuck_reason::StuckReason::from_blocked_body("Cause: no access"),
+        at_ms: just_now,
+    };
+    let notes = task_state::TaskNotes {
+        decisions: [26].into(),
+        blocked: [(4, outside.clone()), (25, outside)].into(),
+        closed: [20].into(),
+    };
+
+    let view = monitor.inbox_view_at(&now);
+    runtime.replace_knowledge_monitor_snapshot(&root, &view);
+    let context = runtime.project_context("a").unwrap();
+    let state = runtime.project_state(&context).unwrap();
+    let status = monitor.status_view();
+    state.scheduler_status_cache.replace(Some(status));
+    let all = [(root.clone(), notes.clone())].into();
+    let events = runtime.waiting_decisions_counted(1, Default::default(), all);
+    let own = |event: &&OutboundEvent| {
+        event.target == DispatchTarget::Project(context.project_key.clone())
+    };
+    let mut told = events.iter().filter(own).map(|event| match &event.event {
+        BackendEvent::TaskStandings {
+            full: true, revision: 1, tasks, ..
+        } => tasks.clone(),
+        other => panic!("{other:?}"),
+    });
+    let screens = told.next().expect("the pages hear of every task");
+
+    let snapshot = runtime.scheduler_window_snapshot_for_tab_cached("a", &now);
+    monitor.record_window_snapshot(snapshot.unwrap());
+    // The commands read it from the daemon, as text.
+    let status = serde_json::to_string(&monitor.agent_status_at(&now)).unwrap();
+    let status = serde_json::from_str(&status).unwrap();
+    let now_ms = u64::try_from(time());
+    let commands: BTreeMap<_, _> = task_state::of_status(&status, &notes, now_ms.unwrap())
+        .into_iter()
+        .map(|(number, standing)| (number, standing.into_owned()))
+        .collect();
+    assert_eq!(commands.len(), states.len());
+    assert_eq!(commands[&27].state, task_state::TaskState::Running);
+    assert_eq!(screens[&27], commands[&27], "restoring from the source Session");
+    assert_eq!(screens, commands);
+    // The facts were not all the same nothing.
+    let words: std::collections::BTreeSet<_> = (screens.values())
+        .map(|standing| serde_json::to_string(&standing.state).unwrap())
+        .collect();
+    assert_eq!(words.len(), 7, "{words:?}");
+    assert_eq!(screens[&3].state, task_state::TaskState::Stuck);
+    assert_eq!(screens[&3].reason.as_deref(), Some(limit));
+    assert_eq!(screens[&3].next, Some(task_state::NextMove::Gwt));
+    assert_eq!(screens[&3].pause, Some(task_state::TaskPause::Waits));
+
+    // A page that connects later, or once more, gets what the others have, and
+    // nothing is sent again while nothing changed.
+    let sync = runtime.frontend_project_sync_events("late", &context);
+    let mut whole = sync.into_iter().filter_map(|event| match event.event {
+        BackendEvent::TaskStandings {
+            full: true, revision: 1, tasks, ..
+        } => Some((event.target, tasks)),
+        _ => None,
+    });
+    let late = DispatchTarget::Client("late".into());
+    assert_eq!(whole.next(), Some((late, screens)));
+    assert!(runtime.side_list_change().is_empty());
+    let mut fewer = view;
+    fewer.retain(|item| item.issue.number != 22);
+    runtime.replace_knowledge_monitor_snapshot(&root, &fewer);
+    let events = runtime.side_list_change();
+    let change = events.iter().find(own).expect("one is gone");
+    assert!(matches!(
+        &change.event,
+        BackendEvent::TaskStandings { full: false, revision: 2, tasks, removed }
+            if tasks.is_empty() && removed == &[22]
+    ));
+}
+
+#[test]
+fn tasks_outside_the_inbox_include_a_closed_record_and_a_recent_blocked_post() {
+    use gwt::task_state::{BlockedPost, TaskNotes, TaskState};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let context = runtime.project_context("a").unwrap();
+    let mut window = sample_window("past", WindowPreset::Agent, WindowProcessStatus::Stopped);
+    window.linked_issue_number = Some(41);
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    persisted.windows = vec![window];
+    runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted);
+    runtime.rebuild_window_lookup();
+    let asked = runtime.tasks_out_of_the_queue(&runtime.tabs[0]);
+    let notes = TaskNotes {
+        closed: asked.into_iter().filter(|number| *number == 41).collect(),
+        blocked: [(42, BlockedPost {
+            stuck: gwt_core::stuck_reason::StuckReason::from_blocked_body("Cause: no access"),
+            at_ms: u64::try_from(gwt_core::timestamp::UtcTimestamp::now().timestamp_millis()).unwrap(),
+        })].into(),
+        ..Default::default()
+    };
+    let all = [(context.project_root.clone(), notes)].into();
+    let events = runtime.waiting_decisions_counted(1, Default::default(), all);
+    let tasks = events.iter().find_map(|event| match &event.event {
+        BackendEvent::TaskStandings { tasks, .. } if tasks.contains_key(&41) => Some(tasks),
+        _ => None,
+    }).unwrap();
+    assert_eq!(tasks.get(&41).map(|t| t.state), Some(TaskState::Finished));
+    assert_eq!(tasks.get(&42).map(|t| t.state), Some(TaskState::Stuck));
+}
+
+#[test]
+fn a_paused_task_links_to_the_current_agent_in_either_window_order() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let mut persisted = runtime.tabs[0].workspace.persisted().clone();
+    persisted.windows = [
+        ("previous", WindowProcessStatus::Error, "claude"),
+        ("limit", WindowProcessStatus::Waiting, "codex"),
+    ]
+    .map(|(id, status, tool)| {
+        let mut window = sample_window(id, WindowPreset::Agent, status);
+        window.linked_issue_number = Some(9167);
+        window.agent_id = Some(tool.into());
+        window
+    })
+    .into();
+    let limit = "claude usage limit reached \u{2014} resumes after 2026-12-27T08:17:00Z";
+    runtime.window_details.insert("a::limit".into(), limit.into());
+    runtime.window_hook_states.insert("a::limit".into(), WindowProcessStatus::Waiting);
+    for _ in 0..2 {
+        runtime.tabs[0].workspace = WindowRegistry::from_persisted(persisted.clone());
+        runtime.rebuild_window_lookup();
+        runtime.sent_side_list = None;
+        let list = change(&mut runtime).unwrap();
+        let row = list["tasks"].as_array().unwrap().iter()
+            .find(|task| task["issue_number"] == 9167).unwrap();
+        assert_eq!(row["state"], "paused");
+        assert_eq!(row["window_id"], "a::limit");
+        assert_eq!(row["agent_id"], "codex");
+        persisted.windows.reverse();
+    }
 }
