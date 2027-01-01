@@ -808,14 +808,19 @@ fn required_linux_live_job_walks_a_task_from_the_request_to_the_report() {
     let steps = workflow["jobs"][LIVE_JOB]["steps"].as_sequence().unwrap();
     let position = |name: &str| steps.iter().position(|step| step["name"] == name);
     let walk = position("Walk a task from the request to the report").unwrap();
-    assert!(position("Build checkout binaries for the live Issues regression").unwrap() < walk);
+    for build in [
+        "Build checkout binaries for the live Issues regression",
+        "Build the phone that a walk connects to gwt",
+    ] {
+        assert!(position(build).unwrap() < walk, "{build}");
+    }
     let step = &steps[walk];
     assert!(step["if"].is_null() && step["continue-on-error"].is_null());
     assert_eq!(step["timeout-minutes"].as_u64(), Some(12));
     let file = "crates/gwt/tests/rehearsal/flows.test.mjs";
     assert_eq!(step["run"], format!("node --test {file}"));
     let flows = read(file);
-    assert_eq!(flows.matches("  test(\"").count(), 14);
+    assert_eq!(flows.matches("  test(\"").count(), 15);
     assert!(!flows.contains(".skip") && !flows.contains(".only"));
 }
 

@@ -495,8 +495,9 @@ where the keys are: [docs/phone-connection.md](docs/phone-connection.md).
   carries only signed connection requests, never code, conversations or terminal text.
 - Everything else goes directly between them, encrypted (WebRTC). gwt never relays it,
   so some networks cannot connect; the phone then says why.
-- Allowing a phone, sign-ins, updates, gwt's own settings, and questions that let gwt
-  act or publish something stay on the PC.
+- You answer every question of the project on the phone too, also those that let gwt act.
+  Whoever can open an allowed phone can do so. What nobody can take back is asked twice.
+- Allowing a phone, sign-ins and gwt's own settings stay on the PC.
 
 It has **not been verified on physical phones yet**. `--bind` changes the listening
 address; it does not enable these protections. Keep the existing browser server on

@@ -362,20 +362,21 @@ impl DecisionItem {
         self.source_report_id.is_some() || self.waiters.first() == Some(&Waiter::Pm)
     }
 
-    /// The option the answer picked. The screens send a pressed option with
-    /// its number in front ("1. Start"), a shell sends it bare.
+    /// The option the answer picked.
     pub fn picked_option(&self) -> Option<&str> {
-        let text = self.answer.as_ref()?.text.as_str();
-        self.options
-            .iter()
-            .enumerate()
-            .find(|(index, option)| {
-                text == option.as_str()
-                    || text
-                        .strip_prefix(&format!("{}. ", index + 1))
-                        .is_some_and(|rest| rest == option.as_str())
-            })
-            .map(|(_, option)| option.as_str())
+        let picked = self.option_in(&self.answer.as_ref()?.text)?;
+        self.options.get(picked).map(String::as_str)
+    }
+
+    /// Which option these words pick. The screens send a pressed option with
+    /// its number in front ("1. Start"), a shell sends it bare.
+    pub fn option_in(&self, text: &str) -> Option<usize> {
+        self.options.iter().enumerate().position(|(index, option)| {
+            text == option.as_str()
+                || text
+                    .strip_prefix(&format!("{}. ", index + 1))
+                    .is_some_and(|rest| rest == option.as_str())
+        })
     }
 
     fn withdraw(&mut self, gone: GonePremise, subject: String, reason: String) {
