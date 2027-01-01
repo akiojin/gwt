@@ -2,7 +2,7 @@
 id: task-site
 title: 仕事の様子をドット絵の街で見せる
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -120,3 +120,4 @@ supersedes_issues: []
 ## 変更履歴
 
 - v1 r1: 初版
+- v2 r1: 記録の出どころを足した（FR-017〜FR-022、AC-007〜AC-010）
