@@ -1250,6 +1250,15 @@ test("a change of the PM's look is given up when the connection that carried it 
   assert.equal(context.pmLookLost, 1);
 });
 
+test("a change of the PM's look is given up when the page connects anew, as the old answer is not read", () => {
+  const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
+  context.connectHubSocket();
+  context.connectSocket();
+  sockets[0].open(); sockets.at(-1).open();
+  context.connectSocket(true);
+  assert.equal(context.pmLookLost, 1);
+});
+
 test("only a connection asks for everything", () => {
   const callers = source.split("requestSocketSnapshots()").length - 1;
   assert.equal(callers, 2, "its definition and the recovery of a connection");

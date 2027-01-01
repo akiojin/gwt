@@ -681,6 +681,11 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await look({ name: "Test Pilot", color: 3 });
   await expect(faces).toHaveText(["T", "T", "T"]);
   await shoot("pm-letter");
+  // A color without a name: the letter of the role, as on the computer.
+  await look({ name: "", color: 3 });
+  await expect(whom).toHaveText("PPM");
+  await expect(faces).toHaveText(["P", "P", "P"]);
+  await shoot("pm-color");
   await look({ name: "" });
   await expect(whom).toBeHidden();
   await expect(faces.locator('.site-person[data-trade="foreman"]')).toHaveCount(3);

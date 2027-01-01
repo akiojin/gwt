@@ -1677,7 +1677,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             socketInputHandoff = { socket: previousSocket, projectKey };
           }
         } else closeSocketInputHandoff();
-        if (force === true) closeProjectController.connectionLost();
+        if (force === true) {
+          closeProjectController.connectionLost();
+          pmLookSettings.connectionLost();
+        }
         socket = null;
         socketReceiveDispatcherGeneration += 1;
         socketReceiveDispatcher?.dispose?.();
