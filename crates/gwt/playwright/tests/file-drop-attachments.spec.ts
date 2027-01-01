@@ -576,7 +576,7 @@ async function openAgentWork(page: Page) {
   await expect(async () => {
     await openAgent(page, "agent-1");
     await expect(page.locator(AGENT_TERMINAL)).toBeVisible({ timeout: 250 });
-  }).toPass({ timeout: 30_000 });
+  }).toPass({ timeout: 10_000 });
 }
 
 async function openShell(page: Page) {
