@@ -34,7 +34,7 @@ test("the first list replaces everything, and a change touches only its own rows
 test("tasks are ordered by who waits, and the rest is folded", () => {
   const side = createSideList();
   const running = Array.from({ length: 9 }, (_, index) => task(`run-${index}`, "running", { started_at_ms: index }));
-  side.receive(whole([project(A, "gwt")], [task("idle", "idle"), ...running, task("stopped", "stopped"), task("error", "error"), task("waiting", "waiting")]));
+  side.receive(whole([project(A, "gwt")], [task("idle", "idle"), ...running, task("stopped", "stopped", { issue_number: 7 }), task("error", "error"), task("waiting", "waiting")]));
   const { tasks, more, counts } = side.store.read();
   assert.deepEqual([counts.running, counts.waiting, counts.error], [9, 1, 1], "the numbers count the folded rows too");
   assert.equal(counts.label, "Open Tasks. In all projects: 9 running, 1 needs you, 1 error");
@@ -79,7 +79,7 @@ test("a single task that would be folded is shown by its name", () => {
 test("what stopped days ago is not listed, but opens and answers as before", () => {
   const side = createSideList({ currentKey: A });
   const past = Array.from({ length: 98 }, (_, index) => task(`old-${index}`, "stopped", { issue_number: index + 100, recent: false, window_id: `tab::${index}` }));
-  side.receive(whole([project(A, "gwt")], [...past, task("rests", "idle", { recent: false }), task("ended", "stopped", { recent: true }), task("asks", "waiting", { recent: true, issue_number: 1 })]));
+  side.receive(whole([project(A, "gwt")], [...past, task("rests", "idle", { recent: false }), task("ended", "stopped", { recent: true, issue_number: 2 }), task("asks", "waiting", { recent: true, issue_number: 1 })]));
   const { tasks, more, counts, own } = side.store.read();
   assert.deepEqual([ids(tasks), ids(more)], [["asks", "ended"], []]);
   assert.deepEqual([counts.error, counts.waiting, own.error], [0, 1, 0]);
@@ -197,4 +197,27 @@ test("another project taking over the page moves the mark of the one in view, an
   assert.deepEqual(after.counts, before.counts);
   side.setCurrent(B);
   assert.equal(side.store.read(), after, "the same project again draws nothing");
+});
+
+// gui-full-refresh FR-009, AC-021; project-per-browser-tab FR-051/052.
+test("stopped lone work is hidden until opened and returns once resumed", () => {
+  const side = createSideList({ currentKey: A });
+  const issue = task("issue", "stopped", { issue_number: 42, recent: true });
+  const lone = ["Codex", "Claude Code", "Start Work"].map((id, index) =>
+    task(id, "stopped", { window_id: `tab::${index}`, recent: true }));
+  const paused = task("paused", "paused", { window_id: "tab::paused" });
+  const snapshot = whole([project(A, "gwt"), project(B, "bt")], [issue, ...lone, paused]);
+  for (let reload = 0; reload < 2; reload++) {
+    side.receive(snapshot);
+    const { tasks, more } = side.store.read();
+    assert.deepEqual(new Set([...tasks, ...more].map(row => row.id)), new Set(["issue", "paused"]));
+  }
+  side.setOpenTask({ issue: null, lone: "tab::0", title: "Codex" });
+  assert.deepEqual(side.store.read().tasks.filter(row => row.current).map(row => row.id), ["Codex"]);
+  side.setOpenTask(null);
+  assert.equal([...side.store.read().tasks, ...side.store.read().more].some(row => row.id === "Codex"), false);
+  side.receive(change([], [{ ...lone[0], state: "running" }]));
+  assert.equal([...side.store.read().tasks, ...side.store.read().more].filter(row => row.id === "Codex").length, 1);
+  side.receive(change([], [lone[0]]));
+  assert.equal([...side.store.read().tasks, ...side.store.read().more].some(row => row.id === "Codex"), false);
 });
