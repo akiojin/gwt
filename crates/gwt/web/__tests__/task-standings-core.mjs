@@ -13,9 +13,8 @@ export function standIn(TABLE) {
     let state = row.monitor_state ?? null;
     if (state === "hold_excluded") state = "source_excluded";
     // A closed Issue is finished once no agent of it is left.
-    if (String(row.state).toLowerCase() === "closed" && !works && !["merged", "released"].includes(state)) {
-      return !["idle", "waiting", "error"].some(has) ? TABLE.released.nobody
-        : has("waiting") ? asked === null || asked === "waiting" ? TABLE.launched.asks : TABLE.launched.works : TABLE.launched.idle;
+    if (String(row.state).toLowerCase() === "closed" && !works && !has("waiting") && !["merged", "released"].includes(state)) {
+      return has("idle") || has("error") ? TABLE.launched.idle : TABLE.released.nobody;
     }
     if (!TABLE[state] || state === "queued") state = queued ? "queued" : "launched";
     const line = TABLE[state], said = row.error_message?.replace(/^stopped: /, "") || "";

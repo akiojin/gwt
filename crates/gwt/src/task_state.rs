@@ -541,13 +541,11 @@ impl<'a> TaskStanding<'a> {
         let failed = TaskAgent::first(agents, |agent| {
             agent.status == WindowProcessStatus::Error && (agent.live || !has_live)
         });
-        if works || closed {
-            let running = Self::new(TaskState::Running, Some(NextMove::Agent));
-            return if works || !rest() {
-                running
-            } else {
-                running.pausing(TaskPause::Idle)
-            };
+        if works {
+            return Self::new(TaskState::Running, Some(NextMove::Agent));
+        }
+        if closed && rest() {
+            return Self::new(TaskState::Running, Some(NextMove::Agent)).pausing(TaskPause::Idle);
         }
         if has_live {
             return Self::beside_a_live_agent(facts, failed);

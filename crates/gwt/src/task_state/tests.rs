@@ -438,6 +438,7 @@ fn a_closed_task_is_finished_once_its_agents_are_gone() {
             assert_eq!(standing(closed, beside).state, TaskState::Finished);
         }
         assert_eq!(standing(closed, "works").state, TaskState::Running);
+        assert_eq!(standing(closed, "waits"), standing(row(state), "waits"), "{state:?}");
     }
 }
 
