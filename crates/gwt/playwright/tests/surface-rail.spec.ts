@@ -245,6 +245,96 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
+  // gui-full-refresh FR-009, AC-021.
+  test("work without an Issue leaves the navigation when it stops, and stands there while its record is open", async ({ page }, testInfo) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page, true, false, "shell-window", false, "stopped");
+    const send = (full: boolean, rows: object[]) => page.evaluate(({ full, rows }) => {
+      const key = location.pathname.split("/").filter(Boolean).at(-1);
+      (window as any).__surfaceRailSocket().emit({ kind: "side_list", full, removed: [], projects: full ? [{ project_key: key, title: "gwt", project_root: "/fixture", running: 0 }] : [],
+        tasks: rows.map(row => ({ project_key: key, issue_number: null, recent: true, started_at_ms: 1, ...row })) });
+    }, { full, rows });
+    const row = (id: string, state: string, more = {}) => ({ id, title: id, state, window_id: `window-${id}`, ...more });
+    const codex = (state: string) => row("Codex", state, { window_id: "agent-one" });
+    const side = page.locator("[data-side-task]");
+    const names = () => side.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-side-task")).sort());
+    // The list comes whole with each load of the page.
+    const load = async (open: () => Promise<unknown>) => {
+      await open();
+      await expect(windowById(page, "shell-window")).toBeVisible();
+      await send(true, [row("issue", "stopped", { issue_number: 8428 }), row("stuck", "paused"), codex("stopped"), row("Claude Code", "stopped"), row("Start Work", "stopped")]);
+      await expect.poll(names).toEqual(["issue", "stuck"]);
+      await expect(page.locator("[data-side-more]")).toHaveCount(0);
+    };
+    await load(() => page.goto(surfaceAppUrl));
+    await load(() => page.reload());
+    await expect(page.locator("html")).toHaveAttribute("data-theme", testInfo.project.name.includes("light") ? "light" : "dark");
+    await page.screenshot({ path: testInfo.outputPath("side-lone-away.png") });
+
+    await openTasks(page);
+    await clearMessages(page);
+    // What stopped waits behind one line of the Tasks screen (issue-window-sole-work-surface FR-067).
+    const records = page.getByRole("list", { name: "One-off tasks", exact: true }), record = records.locator('[data-window-id="agent-one"]');
+    await records.locator('[data-action="show-stopped-agents"]').click();
+    await expect(record).toContainText("Stopped");
+    await record.getByRole("button").click();
+    await expect.poll(names).toEqual(["Codex", "issue", "stuck"]);
+    await expect(side.and(page.locator('[aria-current="page"]'))).toHaveAttribute("data-side-task", "Codex");
+    // The row moves in; the picture is of the row at rest.
+    await side.and(page.locator('[aria-current="page"]')).click({ trial: true });
+    await expect(page.locator(".split-pane .task-talk")).not.toContainText("Running");
+    await page.screenshot({ path: testInfo.outputPath("side-lone-open.png") });
+    await page.locator('.split-pane .task-talk [data-action="back"]').click();
+    await expect.poll(names).toEqual(["issue", "stuck"]);
+    await expect(record).toContainText("Stopped");
+    await page.screenshot({ path: testInfo.outputPath("side-lone-left.png") });
+
+    await send(false, [codex("running")]);
+    await expect.poll(names).toEqual(["Codex", "issue", "stuck"]);
+    await send(false, [codex("stopped")]);
+    await expect.poll(names).toEqual(["issue", "stuck"]);
+    const changes = (await sentMessages(page)).map(message => message.kind ?? "").filter(kind => /close|stop|delete|remove|dequeue/.test(kind));
+    expect(changes, "only the view changes").toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  // #9910: an Issue with an earlier failure and an agent that waits, beside stopped work without one.
+  test("a failure and a wait stay in the navigation while stopped lone work is put away", async ({ page }, testInfo) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page, true, false, "shell-window", false, "stopped");
+    const row = (id: string, state: string, more = {}) => ({ id, title: id, state, issue_number: null, recent: true, started_at_ms: 1, window_id: `window-${id}`, ...more });
+    const lone = ["Codex", "Claude Code", "Start Work"].map(id => row(id, "stopped"));
+    const issue = (state: string) => row("issue", state, { title: "Sample task", issue_number: 42 });
+    const send = (full: boolean, tasks: object[]) => page.evaluate(({ full, tasks }) => {
+      const key = location.pathname.split("/").filter(Boolean).at(-1);
+      (window as any).__surfaceRailSocket().emit({ kind: "side_list", full, removed: [], projects: full ? [{ project_key: key, title: "gwt", project_root: "/fixture", running: 0 }] : [],
+        tasks: tasks.map(task => ({ project_key: key, ...task })) });
+    }, { full, tasks });
+    const rows = () => page.locator("[data-side-task]").evaluateAll(nodes => nodes.map(node => [node.getAttribute("data-side-task"), node.querySelector(".task-mark")?.textContent?.trim()]));
+    const load = async (open: () => Promise<unknown>, state: string, label: string) => {
+      await open();
+      await expect(windowById(page, "shell-window")).toBeVisible();
+      await send(true, [...lone, issue(state)]);
+      await expect.poll(rows).toEqual([["issue", label]]);
+      await expect(page.locator("[data-side-more]")).toHaveCount(0);
+    };
+    await load(() => page.goto(surfaceAppUrl), "error", "Error");
+    await page.screenshot({ path: testInfo.outputPath("side-error-kept.png") });
+    for (const [state, label] of [["waiting", "Needs you"], ["paused", "Stuck"], ["running", "Running"], ["error", "Error"], ["paused", "Stuck"]]) {
+      await send(false, [issue(state)]);
+      await expect.poll(rows).toEqual([["issue", label]]);
+    }
+    await load(() => page.reload(), "paused", "Stuck");
+    await page.screenshot({ path: testInfo.outputPath("side-wait-kept.png") });
+    await send(false, [row("Codex", "error")]);
+    await expect.poll(rows).toEqual([["Codex", "Error"], ["issue", "Stuck"]]);
+    await send(false, [row("Codex", "stopped")]);
+    await expect.poll(rows).toEqual([["issue", "Stuck"]]);
+    expect(errors).toEqual([]);
+  });
+
   // issue-window-sole-work-surface FR-067.
   for (const theme of ["dark", "light"]) {
     test(`in ${theme}, what stopped without a task is one line, and an earlier PM is none`, async ({ page }, info) => {
@@ -1340,8 +1430,8 @@ async function clearMessages(page: Page): Promise<void> {
   });
 }
 
-async function installSurfaceRailBackend(page: Page, groupedSettings = false, ownership = false, focusedId = "logs-window", deferWindows = false): Promise<void> {
-  await page.addInitScript(({ groupedSettings, ownership, focusedId, deferWindows }) => {
+async function installSurfaceRailBackend(page: Page, groupedSettings = false, ownership = false, focusedId = "logs-window", deferWindows = false, agentOne = "running"): Promise<void> {
+  await page.addInitScript(({ groupedSettings, ownership, focusedId, deferWindows, agentOne }) => {
     (window as any).__gwtPlaywrightTestBridge = true;
     const surfaceWindow = (id: string, overrides: Record<string, unknown>) => ({
       id,
@@ -1404,7 +1494,7 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
         z_index: 20,
       }),
       surfaceWindow("agent-one", {
-        status: "running",
+        status: agentOne,
         agent_id: "agent-one",
         agent_name: "Aster",
         session_id: "session-one",
@@ -1614,7 +1704,7 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
       if (immediate) window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: workspaceState() }));
       else socket?.emit(workspaceState());
     };
-  }, { groupedSettings, ownership, focusedId, deferWindows });
+  }, { groupedSettings, ownership, focusedId, deferWindows, agentOne });
 }
 
 test("#8715 the shared header does not present a partial queue total as zero", async ({ page }) => {
