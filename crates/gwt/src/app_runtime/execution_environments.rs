@@ -2021,6 +2021,7 @@ mod tests {
             String::from_utf8_lossy(&bytes).into_owned()
         };
         let said_to = |client: &str, words: &str| {
+            // test-hygiene: allow-wall-clock-deadline Hang guard only; the words of the real child process decide.
             let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
                 let mut all = String::new();
@@ -2041,6 +2042,7 @@ mod tests {
                 if all.contains(words) {
                     return;
                 }
+                // test-hygiene: allow-wall-clock-deadline Hang guard only; the words of the real child process decide.
                 assert!(std::time::Instant::now() < until, "{client}: {all}");
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
