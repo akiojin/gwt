@@ -968,3 +968,12 @@ fn the_pages_and_gwt_agree_on_what_is_recent() {
     assert_eq!(super::super::side_list::RECENT_MS, 3 * 24 * 60 * 60 * 1000);
     assert!(page.contains("export const RECENT_MS = 3 * 24 * 60 * 60 * 1000;"));
 }
+
+/// issue-window-sole-work-surface FR-067: the Tasks screen knows the window of
+/// an earlier PM by the same branch.
+#[test]
+fn the_tasks_screen_knows_the_branch_of_a_pm() {
+    let page = include_str!("../../../web/tasks-view.js");
+    let branch = gwt::pm_registry::PM_WORKTREE_BRANCH;
+    assert!(page.contains(&format!("export const PM_BRANCH = \"{branch}\";")));
+}
