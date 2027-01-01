@@ -77,6 +77,7 @@ import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
 import { ConfirmSheet } from "../surfaces/ConfirmSheet.jsx";
 import { StartByHand } from "../surfaces/StartByHand.jsx";
+import { ClearableScreen } from "../surfaces/ClearableScreen.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
@@ -167,6 +168,7 @@ const islands = Object.freeze({
   "migration-modal": MigrationModal,
   "launch-wizard": LaunchWizard,
   "github-sign-in": GithubSignIn,
+  "clearable-screen": ClearableScreen,
   "close-project-modal": CloseProjectModal,
   "confirm-sheet": ConfirmSheet,
   "start-by-hand": StartByHand,

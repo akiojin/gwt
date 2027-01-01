@@ -5,6 +5,7 @@
 //! the asking client only.
 
 use gwt::repository_screen::{self, BranchAgent, RepositoryReply, RepositoryRequest, RunningAgent};
+use gwt::worktree::saved_work;
 
 use super::*;
 
@@ -107,6 +108,51 @@ fn answer(
             repository_screen::set_auto_cleanup(project_root, mode)
                 .map_or_else(refused, |auto_cleanup| RepositoryReply::AutoCleanup {
                     auto_cleanup,
+                }),
+        ),
+        RepositoryRequest::MeasureFolder { worktree } => reply(
+            repository_screen::measure_folder(project_root, &worktree)
+                .map_or_else(refused, |bytes| RepositoryReply::FolderSize { bytes }),
+        ),
+        RepositoryRequest::SavedWork => reply(
+            repository_screen::saved_work(project_root).map_or_else(refused, |saved_work| {
+                RepositoryReply::SavedWork { saved_work }
+            }),
+        ),
+        RepositoryRequest::CheckSavedWork { commit } => reply(
+            repository_screen::check_saved_work(project_root, &commit)
+                .map_or_else(refused, |kept| RepositoryReply::SavedWorkCheck { kept }),
+        ),
+        RepositoryRequest::UnusedProjects => reply(
+            repository_screen::unused_projects(project_root)
+                .map_or_else(refused, |unused_projects| RepositoryReply::UnusedProjects {
+                    unused_projects,
+                }),
+        ),
+        RepositoryRequest::Clearing => reply(
+            saved_work::clearing()
+                .map_or_else(refused, |clearing| RepositoryReply::Clearing { clearing }),
+        ),
+        RepositoryRequest::SetClearing {
+            allowed,
+            saved_work_days,
+        } => reply(
+            saved_work::set_clearing(allowed, saved_work_days)
+                .map_or_else(refused, |clearing| RepositoryReply::Clearing { clearing }),
+        ),
+        RepositoryRequest::ClearSavedWork { commits } => reply(
+            saved_work::clear_picked(project_root, &commits).map_or_else(refused, |cleared| {
+                RepositoryReply::SavedWorkCleared { cleared }
+            }),
+        ),
+        RepositoryRequest::SetProjectsAside {
+            manifest,
+            projects,
+            all,
+        } => reply(
+            repository_screen::set_projects_aside(project_root, &manifest, &projects, all)
+                .map_or_else(refused, |(moved, folder)| {
+                    RepositoryReply::ProjectsSetAside { moved, folder }
                 }),
         ),
         RepositoryRequest::ReadFile { worktree, path } => reply(

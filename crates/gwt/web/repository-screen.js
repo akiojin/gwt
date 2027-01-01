@@ -32,8 +32,14 @@ function cleanupCandidates(view) {
   return { worktrees, alone, all: [...new Set([...worktrees, ...alone])] };
 }
 
+// Whether `branch` still has the branch of the same name on GitHub.
+export function isPushed(view, branch) {
+  const row = view.branches.find(candidate => candidate.name === branch);
+  return Boolean(row && !row.upstream_gone && row.upstream === `origin/${branch}`);
+}
+
 export function createRepositoryScreen({
-  document, send, repliesModel, onOpenIssue, onOpenWindow, onStart, onCleanUp,
+  document, send, repliesModel, onOpenIssue, onOpenWindow, onStart, onCleanUp, onOpenClearable = () => {},
   // The tasks that run now with what each does (side-list.js).
   side = createUiStateStore({ tasks: [], more: [] }),
   copyText = async () => { throw new Error("no clipboard"); }, scheduleFrame,
@@ -171,13 +177,9 @@ export function createRepositoryScreen({
       }
       patch({ checking: null });
       const { view } = model.read();
-      const pushed = branch => {
-        const row = view.branches.find(candidate => candidate.name === branch);
-        return Boolean(row && !row.upstream_gone && row.upstream === `origin/${branch}`);
-      };
       onCleanUp({
         base: view.base,
-        ready: checks.filter(entry => !entry.kept).map(({ branch }) => ({ branch, pushed: pushed(branch) })),
+        ready: checks.filter(entry => !entry.kept).map(({ branch }) => ({ branch, pushed: isPushed(view, branch) })),
         kept: checks.filter(entry => entry.kept).map(({ branch, kept }) => ({ branch, reason: kept })),
       });
     }, error => patch({ checking: null, checkError: error }));
@@ -205,6 +207,7 @@ export function createRepositoryScreen({
     openIssue: number => onOpenIssue(number),
     openConversation: windowId => onOpenWindow(windowId),
     start: branch => onStart(branch),
+    openClearable: () => onOpenClearable(),
     openWorktree: path => { wanted = null; openWorktree(path); },
     toggleFolder: directory => {
       patchFiles({ jump: 0 });

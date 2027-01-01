@@ -51,6 +51,7 @@ const COPY = {
   worktrees: {
     title: "Worktrees",
     lead: "Where the work of finished tasks can be cleaned up. Merged only says that the branch is in the base branch. What is inside is checked before anything is deleted.",
+    clearable: "What can be cleared",
     selectMerged: count => `Select ${count} merged`,
     picked: count => `${count} selected`,
     clear: "Clear selection",
@@ -80,7 +81,7 @@ const COPY = {
   },
   saved: {
     title: "Saved before a cleanup",
-    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and never deletes them. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
+    lead: "Changes that were not committed when gwt removed their worktree. gwt set them aside and keeps them, unless you clear them under What can be cleared. To bring one back, copy its command and run it in any worktree of this project: it makes a new branch and changes none that you have.",
     unread: "The saved changes could not be read. Choose Refresh to try again.",
     at: (time, base) => `Saved ${time}${base ? `, on top of ${base.slice(0, 10)}` : ""}`,
     files: count => `${plural(count, "file")} changed`,
@@ -317,6 +318,7 @@ function Worktrees({ view, side, actions, onView }) {
           <p className="repo-screen__lead">{copy.lead}</p>
         </div>
         <div className="repo-screen__buttons">
+          <button type="button" data-repo-clearable onClick={actions.openClearable}>{copy.clearable}</button>
           {merged && !view.selected.length ? <button type="button" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
         </div>
       </div>

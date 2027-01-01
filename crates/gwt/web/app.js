@@ -50,6 +50,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createFinishedWork } from "/finished-work.js";
       import { createProjectRequests } from "/project-requests.js";
       import { createProjectThemes } from "/project-themes.js";
+      import { createClearableScreen } from "/clearable-screen.js";
       import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
@@ -5595,6 +5596,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectRequests?.dispose();
         projectThemes.dispose();
         repositoryScreen.dispose();
+        clearableScreen.dispose();
         executionEnvironments.dispose();
         releaseNotesWindow.setVisible(false);
         statusStrip.dispose();
@@ -5923,10 +5925,20 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenWindow: requestWindowFrame,
         onStart: branch => startByHand.open({ branch }),
         onCleanUp: checked => openCheckedCleanup(REPOSITORY_SCREEN_ID, checked),
+        onOpenClearable: () => openSurface("clearable"),
         copyText: text => navigator.clipboard.writeText(text),
       });
-      updateRepositoryConnection = repositoryScreen.updateConnection;
       const setBranchesHost = hostedScreen(repositoryScreen.element, shown => { if (shown) repositoryScreen.reload(); });
+      // What can be cleared: read while the screen shows, one row at a time.
+      const clearableScreen = createClearableScreen({
+        document, send, repliesModel: repositoryRepliesModel, onBack: () => openSurface("branches"),
+        onCleanUp: checked => openCheckedCleanup(REPOSITORY_SCREEN_ID, checked), confirm: confirmSheet.ask,
+      });
+      const setClearableHost = hostedScreen(clearableScreen.element, clearableScreen.setShown);
+      updateRepositoryConnection = connected => {
+        repositoryScreen.updateConnection(connected);
+        clearableScreen.updateConnection(connected);
+      };
       // SPEC specs-screen: the project's spec files, read-only.
       projectSpecs = createProjectSpecs({
         document, send, repliesModel: specRepliesModel,
@@ -6009,6 +6021,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onRequestHost: setRequestHost,
         onUpdatesHost: setUpdatesHost,
         onBranchesHost: setBranchesHost,
+        onClearableHost: setClearableHost,
         onSpecsHost: setSpecsHost,
         onNotificationsHost: host => notificationCenter.setHost(host),
         onTaskHost: host => taskScreen.setHost(host),

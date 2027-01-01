@@ -1236,7 +1236,7 @@ fn pty_child_is_alive(state: &gwt_agent::session::SessionRuntimeState) -> Option
 
 /// Sum of file sizes under `dir`, following no symlinks. Unreadable entries
 /// count as zero: the size is an estimate for the operator, not a ledger.
-fn directory_size(dir: &Path) -> u64 {
+pub(crate) fn directory_size(dir: &Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {

@@ -1,11 +1,13 @@
 //! The Branches screen of a project: its local branches, its worktrees and a
 //! read-only look into their files (SPEC repository-browser-window
-//! FR-077 to FR-097, SPEC #7007).
+//! FR-077 to FR-097, SPEC #7007), and the screen of what can be cleared
+//! (FR-100 to FR-106).
 //!
-//! Everything here reads, except the choice of the automatic cleanup and the
-//! check for new branches on GitHub, which fetches. Cleaning
-//! up goes through `worktree::on_request`, which judges each worktree again
-//! when it runs.
+//! Everything here reads, except the choice of the automatic cleanup, the
+//! check for new branches on GitHub, which fetches, and moving records of
+//! unused projects aside. Cleaning up goes through `worktree::on_request`,
+//! which judges each worktree again when it runs, and saved changes go through
+//! `worktree::saved_work`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -16,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::branch_cleanup::is_gwt_workspace_branch;
 use crate::branch_list::{self, RemoteStartWorkEligibility};
 use crate::cli::worktree_gc;
+use crate::project_store_maintenance::{self, UnusedProjects};
 use crate::worktree::cleanup::{self, AutoCleanup};
+use crate::worktree::saved_work::{allowed, Cleared, Clearing};
 
 /// The owner id the cleanup of this screen reports under. The screen is not a
 /// backend window, so it has no window id.
@@ -24,6 +28,8 @@ pub const REPOSITORY_SCREEN_ID: &str = "repository-screen";
 
 /// How many of the changes set aside before a cleanup are listed.
 const SAVED_WORK_SHOWN: usize = 20;
+/// The same on the screen of what can be cleared.
+const SAVED_WORK_JUDGED: usize = 200;
 const TEXT_MAX_BYTES: u64 = 5 * 1024 * 1024;
 const DIRECTORY_MAX_ENTRIES: usize = 2000;
 /// A person waits for the answer of a check, so it does not wait for ever.
@@ -73,6 +79,38 @@ pub enum RepositoryRequest {
     SetAutoCleanup {
         mode: Option<gwt_config::WorktreeCleanupMode>,
     },
+    /// The size of one worktree with everything in it.
+    MeasureFolder {
+        worktree: String,
+    },
+    /// The changes set aside before a cleanup, more of them than a view has.
+    SavedWork,
+    /// Judge whether one of them holds anything the base branch does not.
+    CheckSavedWork {
+        commit: String,
+    },
+    /// What gwt keeps about projects nobody used for a long time.
+    UnusedProjects,
+    /// Whether the list of what can be cleared may clear anything.
+    Clearing,
+    /// Change that. What is not given stays as it is.
+    SetClearing {
+        #[serde(default)]
+        allowed: Option<bool>,
+        #[serde(default)]
+        saved_work_days: Option<u32>,
+    },
+    /// Let go of changes set aside before a cleanup. Each is judged again.
+    ClearSavedWork {
+        commits: Vec<String>,
+    },
+    /// Move records of unused projects aside: those named, or all of them.
+    SetProjectsAside {
+        /// Of the listing the person looked at.
+        manifest: String,
+        projects: Vec<String>,
+        all: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +135,30 @@ pub enum RepositoryReply {
     },
     AutoCleanup {
         auto_cleanup: AutoCleanup,
+    },
+    FolderSize {
+        bytes: u64,
+    },
+    SavedWork {
+        saved_work: SavedCopies,
+    },
+    /// `kept` is the reason the copy would stay.
+    SavedWorkCheck {
+        kept: Option<String>,
+    },
+    UnusedProjects {
+        unused_projects: UnusedProjects,
+    },
+    Clearing {
+        clearing: Clearing,
+    },
+    SavedWorkCleared {
+        cleared: Cleared,
+    },
+    ProjectsSetAside {
+        moved: usize,
+        /// Where they are now, as a person writes it.
+        folder: Option<String>,
     },
     Refused {
         message: String,
@@ -517,6 +579,53 @@ pub fn set_auto_cleanup(
 ) -> Result<AutoCleanup, String> {
     cleanup::set_project_mode(project_root, mode)?;
     Ok(cleanup::auto_cleanup(project_root))
+}
+
+/// How much one worktree of this project takes. Reads every folder in it.
+pub fn measure_folder(project_root: &Path, worktree: &str) -> Result<u64, String> {
+    worktree_root(project_root, worktree).map(|root| worktree_gc::directory_size(&root))
+}
+
+/// The changes set aside before a cleanup, the newest ones.
+pub fn saved_work(project_root: &Path) -> Result<SavedCopies, String> {
+    let git_root = worktree_gc::git_root_for(&canonical(project_root));
+    gwt_git::saved_work::list_saved_work(&git_root, None, SAVED_WORK_JUDGED)
+        .map(|(copies, total)| SavedCopies { total, copies })
+        .map_err(|error| error.to_string())
+}
+
+/// Why the copy `commit` would stay (worktree-cleanup FR-026). Reads only.
+pub fn check_saved_work(project_root: &Path, commit: &str) -> Result<Option<String>, String> {
+    let git_root = worktree_gc::git_root_for(&canonical(project_root));
+    let Some(base) = gwt_git::known_integration_base_branch(&git_root) else {
+        return Ok(Some("No base branch on origin to compare with".to_string()));
+    };
+    gwt_git::saved_work::why_copy_stays(&git_root, commit, &format!("refs/remotes/origin/{base}"))
+        .map_err(|error| error.to_string())
+}
+
+/// What gwt keeps about projects nobody used for 180 days
+/// (project-data-directory FR-023).
+pub fn unused_projects(project_root: &Path) -> Result<UnusedProjects, String> {
+    project_store_maintenance::unused_projects(project_root)
+        .map_err(|error| format!("The records of projects could not be read: {error}"))
+}
+
+/// Move records of unused projects aside once clearing is allowed. How many
+/// moved, and where they are.
+pub fn set_projects_aside(
+    project_root: &Path,
+    manifest: &str,
+    projects: &[String],
+    all: bool,
+) -> Result<(usize, Option<String>), String> {
+    allowed()?;
+    project_store_maintenance::set_aside(project_root, manifest, projects, all)
+        .map(|(moved, folder)| (moved, folder.map(|folder| crate::home_path::shown(&folder))))
+        .map_err(|error| {
+            tracing::warn!(%error, "the records of unused projects were not moved");
+            "The records changed since they were listed, or some of them could not be moved. Nothing was deleted: what was moved is in ~/.gwt/project-quarantine. The list was read again.".to_string()
+        })
 }
 
 /// One level of a worktree. Folders come first, then files, by name.

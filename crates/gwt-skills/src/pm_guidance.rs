@@ -2864,8 +2864,10 @@ quota:
   aside first, and each row has the command that brings it back as a new branch.
 - gwt removes the worktree of a completed task by itself only when the user has
   switched on `[worktree_cleanup]` in `~/.gwt/config.toml` (off by default).
-  `scheduler.status` lists the results under `worktree_cleanup`. Never
-  switch it on without the user's request.
+  `scheduler.status` lists the results under `worktree_cleanup`. The same
+  table holds `clear_from_list` and `saved_work_days`, which let the user clear
+  saved work from the screen "What can be cleared" (both off by default). Never
+  change any of them without the user's request.
 
 - Read the inventory with JSON operation `pr.list`. Do not call
   `gh pr list`.

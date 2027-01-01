@@ -5,6 +5,7 @@ mod closed_works;
 pub mod gc;
 pub mod on_request;
 pub(crate) mod removal;
+pub mod saved_work;
 
 /// `~/.gwt/config.toml`, or the defaults when it is missing or unreadable.
 pub(crate) fn current_settings() -> gwt_config::Settings {
@@ -12,7 +13,7 @@ pub(crate) fn current_settings() -> gwt_config::Settings {
 }
 
 /// `~/.gwt/config.toml`, or the defaults when there is none.
-fn read_settings() -> Result<gwt_config::Settings, String> {
+pub(crate) fn read_settings() -> Result<gwt_config::Settings, String> {
     let path = gwt_core::paths::gwt_config_path();
     if matches!(path.try_exists(), Ok(false)) {
         return Ok(gwt_config::Settings::default());
@@ -44,6 +45,7 @@ pub fn maintain(project_root: &std::path::Path, monitor: &crate::SchedulerState)
     let settings = current_settings();
     gc::maybe_spawn(project_root, &settings.build_artifact_gc);
     cleanup::maybe_spawn(project_root, &settings.worktree_cleanup, monitor);
+    saved_work::maybe_spawn(project_root, &settings.worktree_cleanup);
     closed_works::maybe_spawn(project_root, monitor);
     crate::request_task_sharing::maybe_spawn(project_root, &settings.task_sharing, monitor);
     crate::request_task_sharing::team::observe(project_root, &settings.team, monitor);
