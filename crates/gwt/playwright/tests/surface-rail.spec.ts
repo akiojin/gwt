@@ -274,7 +274,9 @@ test.describe("Surface rail", () => {
 
     await openTasks(page);
     await clearMessages(page);
-    const record = page.getByRole("list", { name: "One-off tasks", exact: true }).locator('[data-window-id="agent-one"]');
+    // What stopped waits behind one line of the Tasks screen (issue-window-sole-work-surface FR-067).
+    const records = page.getByRole("list", { name: "One-off tasks", exact: true }), record = records.locator('[data-window-id="agent-one"]');
+    await records.locator('[data-action="show-stopped-agents"]').click();
     await expect(record).toContainText("Stopped");
     await record.getByRole("button").click();
     await expect.poll(names).toEqual(["Codex", "issue", "stuck"]);
