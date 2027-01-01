@@ -84,8 +84,10 @@ fn enter_failed_launch_settlement_deadline(
 }
 
 /// How soon the owner tries again to follow an agent into its next execution
-/// generation.
+/// generation. Each failure in a row waits longer, up to the cap. The tries go
+/// on while the agent lives: until one works, nobody can reach that agent.
 const BINDING_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+const BINDING_RETRY_DELAY_CAP: std::time::Duration = std::time::Duration::from_secs(30);
 /// How soon a refused launch tries again to take back what it had prepared.
 /// Each try waits longer, up to the cap, while another gwt operation still
 /// holds the same records.
@@ -785,8 +787,26 @@ struct PublishedBinding {
 
 struct BindingRetry {
     at: std::time::Instant,
+    pause: gwt_lanes::Backoff,
     /// The log already says that a try failed.
     told: bool,
+}
+
+impl BindingRetry {
+    fn due(at: std::time::Instant) -> Self {
+        Self {
+            at,
+            pause: gwt_lanes::Backoff::new(BINDING_RETRY_DELAY, BINDING_RETRY_DELAY_CAP),
+            told: false,
+        }
+    }
+
+    fn after_a_try(&mut self, worked: bool, now: std::time::Instant) {
+        if worked {
+            self.pause.worked();
+        }
+        self.at = now + self.pause.failed();
+    }
 }
 
 /// What waits for a live runtime to carry its Session's current binding.
@@ -3221,10 +3241,7 @@ impl OwnerState {
         // the previous owner left.
         self.binding_retries.insert(
             (id.clone(), incarnation),
-            BindingRetry {
-                at: std::time::Instant::now(),
-                told: false,
-            },
+            BindingRetry::due(std::time::Instant::now()),
         );
         let status = Self::runtime_status(&self.runtimes[&id]);
         self.publish_status(id.clone(), incarnation, status, None, false);
@@ -5823,10 +5840,7 @@ impl OwnerState {
                             // before the capability does.
                             self.binding_retries
                                 .entry((id.into(), runtime.incarnation))
-                                .or_insert_with(|| BindingRetry {
-                                    at: std::time::Instant::now(),
-                                    told: false,
-                                });
+                                .or_insert_with(|| BindingRetry::due(std::time::Instant::now()));
                         }
                         agent.snapshot = snapshot;
                     }
@@ -5988,6 +6002,7 @@ impl OwnerState {
             })
             && current.load(Ordering::Acquire);
         let mut again = true;
+        let mut worked = false;
         let result = result.and_then(|published| {
             if !exact {
                 return Err("execution binding target changed before publication ACK".into());
@@ -6007,7 +6022,8 @@ impl OwnerState {
             }
             // A stop that was captured just before the move can be saved only
             // now, so a move is published twice.
-            again = published.changed || published.stops.is_err();
+            worked = published.stops.is_ok();
+            again = published.changed || !worked;
             agent.snapshot = published.session;
             if closing {
                 return Err(
@@ -6051,23 +6067,22 @@ impl OwnerState {
             },
             BindingFollowUp::Moved(reply) => {
                 let pane = (id.clone(), incarnation);
-                let at = std::time::Instant::now() + BINDING_RETRY_DELAY;
-                let mut told = false;
+                let now = std::time::Instant::now();
+                let mut retry = self
+                    .binding_retries
+                    .remove(&pane)
+                    .unwrap_or_else(|| BindingRetry::due(now));
+                let told = std::mem::take(&mut retry.told);
                 if let (Err(error), false) = (&result, closing) {
-                    told = true;
-                    if !self
-                        .binding_retries
-                        .get(&pane)
-                        .is_some_and(|retry| retry.told)
-                    {
+                    retry.told = true;
+                    if !told {
                         tracing::warn!(%error, window_id = %id,
                             "a live agent's next execution generation is not published yet");
                     }
                 }
                 if again {
-                    self.binding_retries.insert(pane, BindingRetry { at, told });
-                } else {
-                    self.binding_retries.remove(&pane);
+                    retry.after_a_try(worked, now);
+                    self.binding_retries.insert(pane, retry);
                 }
                 if let Some(reply) = reply {
                     let _ = reply.send(result);
@@ -16570,6 +16585,20 @@ mod worker_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// agent-interruption-lifecycle FR-094: a record that stays busy is asked
+    /// for less and less often, and a try that works starts over.
+    #[test]
+    fn following_an_agent_waits_longer_after_each_failure() {
+        let now = std::time::Instant::now();
+        let mut retry = BindingRetry::due(now);
+        let mut pause = |worked| {
+            retry.after_a_try(worked, now);
+            (retry.at - now).as_secs()
+        };
+        assert_eq!([(); 5].map(|()| pause(false)), [5, 10, 20, 30, 30]);
+        assert_eq!(pause(true), 5);
+    }
 
     /// Issue #7665: a failed launch whose Session moved on left its
     /// provisional `Running` runtime under the live host. One such file makes

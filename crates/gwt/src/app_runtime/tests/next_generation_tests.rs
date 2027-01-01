@@ -19,14 +19,16 @@ struct Seat {
 
 /// One agent the queue started, alive in its own pane, whose slot counts.
 fn seat(temp: &Path) -> Seat {
-    seat_of(temp, &["pane-contract-fixture"], |config| {
-        // The agent does the one line it is told, such as `exit 1`.
-        *config.args.last_mut().unwrap() = if cfg!(windows) {
-            "$line = [Console]::ReadLine(); Invoke-Expression $line".into()
-        } else {
-            "stty -echo; IFS= read -r line; eval \"$line\"".into()
-        };
-    })
+    seat_of(temp, &["pane-contract-fixture"], waits_for_a_line)
+}
+
+/// The agent does the one line it is told, such as `exit 1`.
+fn waits_for_a_line(config: &mut gwt_agent::LaunchConfig) {
+    *config.args.last_mut().unwrap() = if cfg!(windows) {
+        "$line = [Console]::ReadLine(); Invoke-Expression $line".into()
+    } else {
+        "stty -echo; IFS= read -r line; eval \"$line\"".into()
+    };
 }
 
 fn seat_of(
@@ -339,13 +341,10 @@ fn an_owner_that_missed_the_move_catches_up() {
     }
 }
 
-#[test]
-fn a_failover_ends_the_agent_that_carried_on() {
-    let temp = tempdir().unwrap();
-    let _home = ScopedGwtHome::set(temp.path());
-    let seat = seat(temp.path());
-    seat.carry_on();
-    let mut env = gwt::cli::TestEnv::new(seat.root.clone());
+/// The PM's own command, as a shell outside every agent would run it.
+fn failover(root: &Path, delivery_id: Option<&str>) -> serde_json::Value {
+    let _session = ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+    let mut env = gwt::cli::TestEnv::new(root.to_path_buf());
     let code = gwt::cli::dispatch_json_input(
         &mut env,
         "gwtd",
@@ -353,26 +352,117 @@ fn a_failover_ends_the_agent_that_carried_on() {
             "schema_version": 1,
             "operation": "scheduler.failover",
             "params": {
-                "project_root": seat.root,
+                "project_root": root,
                 "number": ISSUE,
                 "reason": "the provider is at its limit",
+                "delivery_id": delivery_id,
             },
         })
         .to_string(),
     );
     let answer = String::from_utf8_lossy(&env.stdout).into_owned();
     assert_eq!(code, 0, "{answer}");
-    assert!(answer.contains("restarting"), "{answer}");
     let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
     let answer: serde_json::Value =
         serde_json::from_str(answer["output"].as_str().unwrap()).unwrap();
-    assert_eq!(answer["runtime_stop"], "requested");
-    seat.assert_put_away("failed over");
-    let monitor = owner_monitor_read(&seat.root, ISSUE);
+    assert_eq!(answer["status"], "restarting", "{answer}");
+    answer
+}
+
+#[test]
+fn a_failover_ends_the_agent_that_carried_on() {
+    // An agent that completed its work and rests still takes the slot.
+    for carried_on in [true, false] {
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let seat = seat(temp.path());
+        if carried_on {
+            seat.carry_on();
+        } else {
+            seat.settle(gwt::cli::execution_state::ExecutionSettlement::Completed);
+        }
+        assert_eq!(failover(&seat.root, None)["runtime_stop"], "requested");
+        seat.assert_put_away("failed over");
+        let monitor = owner_monitor_read(&seat.root, ISSUE);
+        assert_eq!(
+            monitor.inbox_item(ISSUE).unwrap().state,
+            gwt::MonitorInboxState::Queued,
+            "the Issue can start again"
+        );
+    }
+}
+
+/// The Issue is taken back while its agent is still being started. The launch
+/// notices by itself, so nothing that it started keeps the slot.
+#[test]
+fn a_failover_during_a_launch_leaves_no_process_behind() {
+    use gwt::project_runtime::{
+        events::OwnerCommand, launch_payload::OwnerLaunchMetadata, test_support::OwnerLaunchStage,
+    };
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (root, owner, delivery) =
+        owner_monitor_fixture(temp.path(), ISSUE, true, &["pane-contract-fixture"]);
+    let mut config = control_launch_config(&root, ISSUE);
+    waits_for_a_line(&mut config);
+    config.launch_route = gwt_agent::LaunchRoute::Autonomous;
+    let mut feedback = scheduler_feedback(ISSUE);
+    feedback.scheduler_delivery_id = delivery.clone();
+    feedback.scheduler_project_root = Some(root.clone());
+    feedback.scheduler_session_mode = Some(config.session_mode);
+    let id = owner.pane_id("agent");
+    let command = OwnerCommand::LaunchAgent {
+        id: id.clone(),
+        operation_id: format!("monitor-fixture-{}", uuid::Uuid::new_v4()),
+        tab_id: id.split_once("::").unwrap().0.into(),
+        config: Box::new(config),
+        metadata: Box::new(OwnerLaunchMetadata {
+            launch_feedback_context: Some(feedback),
+            ..Default::default()
+        }),
+        cols: 80,
+        rows: 24,
+    };
+    let checkpoint = owner_fixture_block_on(
+        owner.pause_next_agent_launch_at(OwnerLaunchStage::MaterializedBeforeInstall),
+    )
+    .unwrap();
+    let client = owner.client();
+    let home = temp.path().to_path_buf();
+    let launch = thread::spawn(move || {
+        let _home = ScopedGwtHome::set(home);
+        owner_fixture_block_on(client.command(command))
+    });
+    owner_fixture_block_on(async {
+        // test-hygiene: allow-wall-clock-deadline Hang guard for the actual materialization checkpoint.
+        tokio::time::timeout(gwt_core::deadline_budget::HANG_GUARD, checkpoint.wait())
+            .await
+            .unwrap()
+    });
+    let answer = failover(&root, delivery.as_deref());
+    assert_eq!(answer["runtime_stop"], "not_requested", "{answer}");
+    checkpoint.release();
+    let pane = launch.join().unwrap().ok().map(|receipt| {
+        let incarnation = receipt["incarnation"].as_u64().unwrap();
+        owner_fixture_block_on(owner.probe(&id, incarnation)).unwrap()
+    });
+    // test-hygiene: allow-wall-clock-deadline Bounds a real owner that has to end the process by itself; the outcome itself is asserted.
+    let deadline = std::time::Instant::now() + LIMIT;
+    while pane
+        .as_ref()
+        .is_some_and(|pane| pane.pty.try_wait().unwrap().is_none())
+    {
+        // test-hygiene: allow-wall-clock-deadline Elapsed time only caps a failed fixture.
+        let late = std::time::Instant::now() >= deadline;
+        assert!(!late, "the agent of a launch that was taken back goes on");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let monitor = owner_monitor_read(&root, ISSUE);
+    assert_eq!(monitor.status_view().active_count, 0);
+    assert!(!monitor.launch_identity(ISSUE).active);
     assert_eq!(
         monitor.inbox_item(ISSUE).unwrap().state,
-        gwt::MonitorInboxState::Queued,
-        "the Issue can start again"
+        gwt::MonitorInboxState::Queued
     );
 }
 

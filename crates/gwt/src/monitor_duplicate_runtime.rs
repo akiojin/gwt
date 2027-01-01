@@ -2502,6 +2502,65 @@ mod stop_tests {
         });
     }
 
+    /// pm-agent FR-030, Issue #9844: a person carried the Issue on in a window
+    /// of their own. The failover replaces the launch, not that person's agent.
+    #[test]
+    fn a_failover_spares_the_agent_that_a_person_carried_on_elsewhere() {
+        with_stop_fixture(|fixture| {
+            let StopFixture {
+                project,
+                session,
+                entry,
+                ..
+            } = fixture;
+            let root = project.path().to_path_buf();
+            let path = crate::scheduler_prefs_path_for_repo_path(&root);
+            let saved = crate::SchedulerPrefs {
+                enabled: true,
+                launched_issues: vec![crate::scheduler::SchedulerLaunchedIssue {
+                    issue_number: 4168,
+                    window_id: "closed-tab::launched".into(),
+                }],
+                ..Default::default()
+            };
+            crate::save_scheduler_prefs(&path, &saved).unwrap();
+            let mut workspace = crate::persistence::empty_workspace_state();
+            let mut window = crate::persistence::default_workspace_state()
+                .windows
+                .remove(0);
+            window.id = "a-persons-window".into();
+            window.preset = crate::WindowPreset::Agent;
+            window.session_id = Some(session.id.clone());
+            window.linked_issue_number = Some(4168);
+            workspace.windows.push(window);
+            crate::persistence::save_workspace_state(
+                &crate::persistence::workspace_state_path(&root),
+                &workspace,
+            )
+            .unwrap();
+            let (code, output) = crate::cli::run_collect(
+                &mut crate::cli::TestEnv::new(root.clone()),
+                crate::cli::CliCommand::Issue(crate::cli::IssueCommand::MonitorFailover {
+                    project_root: Some(root.clone()),
+                    number: 4168,
+                    reason: "the provider is at its limit".into(),
+                    claim_id: None,
+                    delivery_id: None,
+                    window_id: None,
+                }),
+            )
+            .unwrap();
+            assert_eq!(code, 0, "{output}");
+            let answer: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+            assert_eq!(answer["status"], "restarting");
+            assert_eq!(answer["runtime_stop"], "unknown_process");
+            let prefs = crate::load_scheduler_prefs(&path).unwrap();
+            assert!(prefs.monitor_runtime_stop_requests.is_empty());
+            super::stop_requested_runtimes(&root, std::slice::from_ref(entry)).unwrap();
+            assert!(entry.handle.try_wait().unwrap().is_none());
+        });
+    }
+
     /// Issue #9844: a waiting stop follows its process into the next
     /// generation, except the one that a saved agent switch proves by itself.
     #[test]
