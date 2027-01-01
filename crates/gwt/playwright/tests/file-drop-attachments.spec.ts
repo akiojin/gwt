@@ -571,7 +571,14 @@ test.describe("Browser file drop attachments", () => {
 });
 
 async function openAgentWork(page: Page) {
+  // The page learns of the window before it learns of its task. Opened in
+  // between, the agent shows its own window and not its task's screen. The
+  // first call waits for the page to start, which the limit below leaves out.
   await openAgent(page, "agent-1");
+  await expect(async () => {
+    await openAgent(page, "agent-1");
+    await expect(page.locator(AGENT_TERMINAL)).toBeVisible({ timeout: 250 });
+  }).toPass({ timeout: 10_000 });
 }
 
 async function openShell(page: Page) {
