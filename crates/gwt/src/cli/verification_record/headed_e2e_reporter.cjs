@@ -1,9 +1,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-// Issue #9937: Playwright runs headless only. A passing test counts when its
-// Chromium was measured headless; one that opened a window fails the run. The
-// names keep "headed" for the records and commands that already use them.
+// Issue #9937: in the gwt repository Playwright runs headless only. A passing
+// test counts when its Chromium was measured headless; one that opened a window
+// fails the run. The names keep "headed" for the records and commands that
+// already use them.
 // Trace API parameters include test.use overrides that project.use omits.
 module.exports = class HeadedE2eReporter {
   constructor() {
@@ -12,6 +13,13 @@ module.exports = class HeadedE2eReporter {
     this.tests = [];
     // Per worker: true headless, false a window, undefined not known.
     this.workerHeadless = new Map();
+    // gwtd writes this marker beside its own copy outside the gwt repository.
+    // The browser mode of another project's tests is that project's to decide:
+    // there a Chromium counts in either mode, as it did before.
+    this.anyMode = fs.existsSync(path.join(__dirname, "any-mode"));
+    // PWDEBUG opens a window after the launch options were read, so what a
+    // trace says was asked for is no proof while it is set.
+    this.debugger = !["", "0", "false"].includes(String(process.env.PWDEBUG ?? "").trim().toLowerCase());
     this.attachmentIndex = 0;
   }
 
@@ -101,8 +109,10 @@ module.exports = class HeadedE2eReporter {
     if (launches.length) {
       const completed = new Set(events.filter(event => event.type === "after" && !event.error).map(event => event.callId));
       const asked = launches.map(event => String(event.params?.headless));
-      this.workerHeadless.set(result.workerIndex, asked.includes("false") ? false
-        : launches.every((event, index) => completed.has(event.callId) && asked[index] === "true") ? true : undefined);
+      const started = launches.every(event => completed.has(event.callId));
+      this.workerHeadless.set(result.workerIndex, this.anyMode ? started || undefined
+        : asked.includes("false") ? false
+          : started && !this.debugger && asked.every(mode => mode === "true") ? true : undefined);
     }
     const headless = this.workerHeadless.get(result.workerIndex);
     if (result.status !== "passed" || headless !== true) return { themes: new Set(), window: headless === false };
@@ -141,8 +151,8 @@ module.exports = class HeadedE2eReporter {
       if (contexts.length) {
         if (!themes.size && !window) this.diagnostic("trace has no headless launch proof; using measured worker context fallback");
         const chromium = contexts.filter(context => context.browserName === "chromium");
-        window ||= chromium.some(context => context.headless === false);
-        themes = new Set(chromium.filter(context => context.headless === true).map(context => context.colorScheme));
+        window ||= !this.anyMode && chromium.some(context => context.headless === false);
+        themes = new Set(chromium.filter(context => this.anyMode || context.headless === true).map(context => context.colorScheme));
       }
       if (window) {
         this.result.headed_launches = (this.result.headed_launches ?? 0) + 1;

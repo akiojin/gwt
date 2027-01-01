@@ -33,7 +33,8 @@ Do **not** hand the PR to merge automation until the Ready PR Gate passes:
   establish such a request. An actual `rejected(<reason>)` records a known
   blocker that must be repaired. Keep autonomous `n/a (autonomous)` and legacy
   `deferred (autonomous execution)` compatibility without rewriting the body.
-- UI work requires agent review and measured headless Chromium evidence in both themes.
+- UI work requires agent review and measured Chromium evidence in both themes
+  (headless in the gwt repository).
   Follow the [CI evidence path](../../gwt-verify/references/agent-visual.md)
   for protected gwt PRs that select it. Otherwise provide explicit local
   measured evidence in the same fresh record.

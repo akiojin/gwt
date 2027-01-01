@@ -3215,7 +3215,7 @@ Other records, including failed, killed and crashed runs, start fresh; a
 registered plan mismatch still requires `verify.plan`. Resumed evidence refers
 to its immutable predecessor by id/hash and retains its original start time and
 per-command browser E2E, nextest and admission evidence. The full matrix and
-required measured headless Chromium results in dark/light must pass before Overall PASS
+required measured Chromium results in dark/light must pass before Overall PASS
 or Ready.
 Heavy Cargo commands in independent worktrees and build directories share a
 bounded host pool. Its default capacity is the smallest of one slot per eight

@@ -64,7 +64,7 @@ the generic matrix in this skill. The matrix here is the fallback frame.
 |---|---|---|
 | `--mode full` (default) | gwt-execute Phase 3, standalone completion gate | Full matched matrix per changed surface, including integration / E2E / visual when a UI surface is in scope — by the diff, or by acceptance-aware escalation ([references/surface-taxonomy.md](surface-taxonomy.md)). A human handoff is required only on explicit owner request (see below). |
 | `--mode pre-pr` | gwt-manage-pr before PR create / update | Use the approved CI-backed local subset when the project supports it; otherwise use the `full` matrix. Keep acceptance tests, checks absent from required CI, and all existing automated visual gates plus explicitly requested human checks. |
-| `--headed` (retired flag) | None | Browser runs are headless only, in CI and on a workstation. A request for a window (`--headed`, `--debug`, `--ui`, `PWDEBUG`, `GWT_HEADED_E2E`) is refused before a browser starts; see [agent visual](agent-visual.md). |
+| `--headed` (retired flag) | None | `gwt-verify` has no `--headed` flag, gwtd never adds `--headed`, and the `GWT_HEADED_E2E` opt-in is retired and has no effect. In the gwt repository a request for a window is refused before a browser starts; in another project its own Playwright configuration decides the browser mode. See [agent visual](agent-visual.md). |
 
 For narrow TDD checks, run the relevant test command directly. Canonical
 `verify.plan` accepts only `full` (the default) and `pre-pr`; register and run
@@ -95,8 +95,8 @@ For the gwt repository, register the explicit policy with:
 Replace the example acceptance test with the tests that fix the current
 Issue's AC. `acceptance_commands` is mandatory for a nontrivial gwt change.
 With `mode: "pre-pr"`, optional `params.commands` adds checks that required
-CI does not cover, including nominated browser E2E (`headed_e2e_commands`,
-measured headless) for UI changes.
+CI does not cover, including nominated browser E2E (`headed_e2e_commands`)
+for UI changes.
 
 For `mode: "full"` (also the default when `mode` is omitted), choose either
 `params.derive: true` or an explicit `params.commands` list. If you need to

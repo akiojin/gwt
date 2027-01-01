@@ -124,9 +124,9 @@
      --grep 'Issue #8043' --workers=1
    ```
 
-   Playwright runs headless only. A request for a window (`--headed`,
-   `--debug`, `--ui`, `PWDEBUG`, `GWT_HEADED_E2E`) is refused before a browser
-   starts.
+   In the gwt repository Playwright runs headless only. A request for a window
+   (`--headed`, `--debug`, `--ui`, `PWDEBUG`, `GWT_HEADED_E2E`) is refused
+   before a browser starts.
 
 4. To look at the screen yourself and act on it step by step, use the browser
    tools of the pinned Playwright from the terminal. They need no plugin and no

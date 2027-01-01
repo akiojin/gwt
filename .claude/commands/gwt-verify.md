@@ -20,8 +20,9 @@ dedicated execution path.
 /gwt:gwt-verify [--mode full|pre-pr]
 ```
 
-If `--mode` is omitted, defaults to `full`. Browser runs are headless only;
-the former `--headed` flag is retired and a request for a window is refused.
+If `--mode` is omitted, defaults to `full`. `gwt-verify` has no `--headed`
+flag: gwt's own browser verification runs headless, and the gwt repository
+refuses a request for a window.
 
 ## Steps
 

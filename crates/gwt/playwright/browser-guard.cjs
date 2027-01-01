@@ -80,8 +80,13 @@ function headlessOnly(browserType, { argv = process.argv, env = process.env } = 
     if (typeof start !== "function" || start.headlessOnly) continue;
     browserType[method] = async function (...args) {
       refuseWindow(argv, env);
+      const without = args[at]?.ignoreDefaultArgs;
       if (args[at]?.headless === false || this._playwright?._defaultLaunchOptions?.headless === false) {
         throw new Error(`Playwright runs headless only (Issue #9937). ${method} was asked for headless: false.`);
+      }
+      // Playwright's own --headless argument is what keeps the window away.
+      if (without === true || (Array.isArray(without) && without.some(argument => argument.startsWith("--headless")))) {
+        throw new Error(`Playwright runs headless only (Issue #9937). ${method} was asked to leave out --headless.`);
       }
       // Said here, it outranks what the project or the command line asked for.
       args[at] = { ...args[at], headless: true };

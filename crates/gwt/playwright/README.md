@@ -44,8 +44,9 @@ launch mode; a virtual display (Xvfb) or a window moved off screen does not
 count. A request for a window is refused before a browser starts, by name:
 the switches `--headed`, `--debug`, `--ui`, `--ui-host`, `--ui-port` and the
 variables `PWDEBUG`, `GWT_HEADED_E2E`, `P01_HEADED`. `browser-guard.cjs`,
-applied by `playwright.config.ts`, refuses them, and `verify.run` refuses a
-command nominated in `headed_e2e_commands` that carries one. The native-hide
+applied by `playwright.config.ts`, refuses them, and in this repository
+`verify.run` refuses a command nominated in `headed_e2e_commands` that carries
+one. The native-hide
 cases in `pm-terminal-rendering.spec.ts` and the native attention branch of
 `kanban.spec.ts` need a page in the background. They run headless in the full
 Chromium build and are not skipped.

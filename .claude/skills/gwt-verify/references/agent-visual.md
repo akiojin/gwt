@@ -1,16 +1,25 @@
 ## Agent Visual Check
 
-Browser runs are headless only: every Playwright run of gwt is headless, in CI
-and on a workstation, including live-backend suites and measurements. Headless
-means the real browser launch mode; a virtual display (Xvfb) or a window moved
-off screen does not count. A request for a window is refused before a browser
-starts, by name: the switches `--headed`, `--debug`, `--ui`, `--ui-host`,
-`--ui-port` and the variables `PWDEBUG`, `GWT_HEADED_E2E`, `P01_HEADED`. There
-is no opt-in to a headed run, locally or in CI. The names
+In every project, gwt's own browser verification runs headless:
+`gwt-verify` has no `--headed` flag, gwtd never adds `--headed`, and the
+`GWT_HEADED_E2E` opt-in is retired and has no effect. The names
 `headed_e2e_commands`, `GWT_HEADED_E2E_REPORT`, `Headed Evidence: CI`,
 `Agent Visual Check: pending (CI headed)` and
 `webview-headed-<run-id>-<attempt>` stay as they are, because installed gwt
 versions and stored records use them.
+
+In the gwt repository every Playwright run is headless only, in CI and on a
+workstation, including live-backend suites and measurements. Headless means
+the real browser launch mode; a virtual display (Xvfb) or a window moved off
+screen does not count. There, a request for a window is
+refused before a browser starts, by name: the switches `--headed`, `--debug`,
+`--ui`, `--ui-host`, `--ui-port` and the variables `PWDEBUG`,
+`GWT_HEADED_E2E`, `P01_HEADED`. The repository's Playwright boundary refuses
+them, and `verify.run` refuses a command nominated in `headed_e2e_commands`
+that carries one.
+In another project its own Playwright configuration decides the browser mode:
+gwtd does not refuse its command, and the reporter counts passing Chromium
+tests per theme in either mode.
 
 For a new gwt PR targeting protected `develop`, use the protected WebView CI
 path after the WebView evidence workflow has landed on the base. Pass the
@@ -32,6 +41,9 @@ result through `pr.comment`. Include the reviewed artifact and image paths,
 and put the following acknowledgement on its own line.
 
 `Agent Visual Check: pass (headless CI <run-id>/<attempt>, <PR-head-SHA>)`
+
+A CI run that started before this change accepts only the earlier `headed CI`
+form, so record exactly the line that the step's log prints.
 
 `<attempt>` is the one that produced the artifact. The WebView check waits up to
 an hour for that exact acknowledgement from the PR author. If the review comes
@@ -55,7 +67,7 @@ recorded on its own line and is **never a User Verification Result** — a self-
 Run it whenever a UI surface is in scope (by diff or by acceptance-aware
 escalation) and the project ships a browser runner, in every launch mode:
 
-- a real browser / WebView instance running headless, not a DOM shim
+- a real browser / WebView instance, not a DOM shim (headless in the gwt repository)
 - both `dark` and `light` themes
 - zero console errors and zero page errors
 - the concrete changed behavior actually exercised, not just page load
@@ -70,22 +82,22 @@ For a UI Ready handoff, a prose `Agent Visual Check: pass` alone
 is insufficient. Pass `params.headed_e2e_commands` to `verify.run`, selecting
 exact strings already present in `params.commands`. Use Playwright commands
 or project scripts that forward extra Playwright arguments. gwtd adds
-`--trace=on` and its embedded reporter. The reporter asks the running browser
-which mode it is in and counts only passing tests in a Chromium that was
-measured headless, for dark and light themes. A test whose browser opened a
-window is counted in `headed_launches` and fails the run; a test whose mode
-could not be measured is not counted. gwtd never adds `--headed`, and
-`verify.run` refuses a nominated command that carries one of the window
-requests above. Both themes must have passing executed
+`--trace=on` and its embedded reporter, which counts passing Chromium tests
+for dark and light themes. gwtd never adds `--headed`. In the gwt repository
+the reporter asks the running browser which mode it is in and counts only a
+Chromium that was measured headless: a test whose browser opened a window is
+counted in `headed_launches` and fails the run, and a test whose mode could
+not be measured is not counted. In another project the reporter counts passing
+Chromium tests per theme in either mode. Both themes must have passing executed
 tests in the same fresh verification record; skipped tests, metadata claims, a
 missing report, a failure or an interruption
 cannot satisfy this evidence requirement. The E2E
 suite remains responsible for console/page-error checks and behavior assertions.
 
-Tests that need a page in the background (native hide/return) run headless in
-the full Chromium build; they are not skipped.
+In the gwt repository, tests that need a page in the background (native
+hide/return) run headless in the full Chromium build; they are not skipped.
 
-Live-backend specs run through `scripts/run-live-visual-tests.mjs`. Options
+Its live-backend specs run through `scripts/run-live-visual-tests.mjs`. Options
 that `verify.run` appends reach Playwright with or without `--`. A requested
 reporter is added to the runner's own JSON report. Each requested theme
 (`--project=chromium-dark`, `--project=chromium-light`) is a separate run with

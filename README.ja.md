@@ -2915,7 +2915,7 @@ execution authority・plan content hash・source fingerprint・要求コマン�
 失敗・強制終了・クラッシュ・不一致などの記録では新しく実行し、登録 plan の不一致は
 引き続き `verify.plan` の再登録が必要です。再開した証跡は不変の先行記録を id/hash で参照し、
 元の開始時刻とコマンドごとのブラウザ E2E・nextest・admission 証跡を保持します。
-行列全体と必要な headless 実測の Chromium の dark/light 証跡が成功するまでは Overall PASS や Ready にはなりません。
+行列全体と必要な Chromium の dark/light の実測証跡が成功するまでは Overall PASS や Ready にはなりません。
 独立した worktree とビルド directory の Heavy Cargo コマンドは、上限付きの
 ホスト共通 pool を利用します。既定容量は論理 CPU 8 個あたり 1 slot と
 メモリ 16 GiB あたり 1 slot の小さい方で、最低 1、最大 4 です。

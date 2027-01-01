@@ -37,7 +37,7 @@ Resume references the immutable predecessor by record id/content hash, keeps
 the original start timestamp (`started_at`), and copies measured per-command
 browser/nextest/admission evidence. Run outstanding Light commands first,
 preserve Heavy commands' original relative order, and keep artifact restoration last.
-The full registered matrix and required measured headless Chromium evidence in dark/light
+The full registered matrix and required measured Chromium evidence in dark/light
 must pass before `Overall: PASS` or Ready; retained results alone are incomplete.
 
 Heavy Cargo admission uses a bounded host slot pool (#5082), with CPU/memory

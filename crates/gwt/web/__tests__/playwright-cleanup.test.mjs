@@ -68,22 +68,36 @@ test("no tracked workflow, runner, launcher, config or spec can ask for a browse
   const asks = [
     [/(?:^|[\s"'`=(\[,])--(?:headed|debug|ui|ui-host|ui-port)(?![\w-])/m, "a command-line switch that opens a window"],
     [/\b(?:PWDEBUG|P01_HEADED|GWT_HEADED_E2E)(?![\w])/, "a variable that opens a window"],
-    [/\bheadless\s*:(?!\s*true\b)/, "a headless option that is not the literal true"],
+    [/\bheadless["']?\s*:(?!\s*true\b)/, "a headless option that is not the literal true"],
+    [/\{[^{}:]*\bheadless\s*[,}]/, "a headless option taken from a variable"],
     [/\buse\??\.headless\b/, "the configured mode read in place of the measured one"],
   ];
   const starts = /\b(?:chromium|firefox|webkit|browserType)\s*\.\s*(?:launch|launchServer|launchPersistentContext)\(/;
-  const found = [], launches = [];
+  const found = [], launches = [], configs = [];
   for (const path of paths) {
-    if (!/\.(?:[cm]?js|ts|ps1|sh|py|ya?ml)$/.test(path) || /\.test\.|^\.gwt\/|\/vendor\//.test(path) || reads.has(path)) continue;
+    if (!/\.(?:[cm]?[jt]sx?|ps1|sh|py|ya?ml)$/.test(path) || /\.test\.|^\.gwt\/|\/vendor\//.test(path) || reads.has(path)) continue;
     const code = readFileSync(`${root}/${path}`, "utf8").split("\n").filter(line => !/^\s*(?:#|\/\/|\*|\/\*)/.test(line));
-    for (const [pattern, what] of asks) if (pattern.test(code.join("\n"))) found.push(`${path}: ${what}`);
+    const text = code.join("\n");
+    for (const [pattern, what] of asks) if (pattern.test(text)) found.push(`${path}: ${what}`);
+    // A Playwright config applies the boundary itself: nothing else would.
+    if (/\bdefineConfig\(/.test(text) && /@playwright\/test/.test(text)) {
+      configs.push(path);
+      if (!text.includes("refuseWindow(process.argv, process.env);") || !/\bheadlessOnly\(/.test(text)) {
+        found.push(`${path}: a Playwright config that does not apply the headless boundary`);
+      }
+    }
     for (const line of code) {
       if (!starts.test(line)) continue;
       launches.push(path);
       if (!/\bheadless:\s*true\b/.test(line)) found.push(`${path}: a browser start without headless: true`);
+      // A spec gets its browser type from a config that guards it; a script has no config.
+      if (!path.startsWith("crates/gwt/playwright/tests/") && !/\bheadlessOnly\(/.test(text)) {
+        found.push(`${path}: a direct browser start outside the headless boundary`);
+      }
     }
   }
   assert.deepEqual(found, []);
+  assert.deepEqual(configs.sort(), ["crates/gwt/playwright/playwright.config.ts", "scripts/diagnostics/issue-6934-owner-recovery.config.ts"]);
   // Direct launches, a browser server and the measurements: a new one is named here.
   assert.deepEqual([...new Set(launches)].sort(), [
     "crates/gwt/playwright/tests/_helpers/native-chromium.ts",
@@ -140,6 +154,11 @@ test("every way to start a browser is headless, whatever the caller or the proje
   type._playwright._defaultLaunchOptions = { headless: false };
   await assert.rejects(type.launch(), /headless only/);
   type._playwright._defaultLaunchOptions = undefined;
+  // Without Playwright's own --headless argument the browser has a window, whatever the option says.
+  await assert.rejects(type.launch({ ignoreDefaultArgs: true }), /headless only/);
+  await assert.rejects(type.launchServer({ ignoreDefaultArgs: ["--mute-audio", "--headless"] }), /headless only/);
+  await type.launch({ ignoreDefaultArgs: ["--disable-renderer-backgrounding"] });
+  assert.deepEqual(started.splice(0), [["launch", { ignoreDefaultArgs: ["--disable-renderer-backgrounding"], headless: true }]]);
   // PWDEBUG opens a window after the options were read, so it is refused when set later too.
   env.PWDEBUG = "1";
   await assert.rejects(type.launch({ headless: true }), /PWDEBUG/);

@@ -166,7 +166,7 @@ The handoff is **automatically skipped** (no user prompt) when:
   counts when present, but its absence proves nothing. Do not request a human
   check or send a verification URL. Record
   `User Verification Result: n/a (autonomous)` and cover UI work with the
-  separate `Agent Visual Check:` line and measured headless browser evidence described
+  separate `Agent Visual Check:` line and measured browser evidence described
   in SKILL.md. Passing work proceeds through a Ready PR and the existing
   CI auto-merge path. Existing autonomous PRs may retain the legacy
   `deferred (autonomous execution)` body value with fresh passing evidence,

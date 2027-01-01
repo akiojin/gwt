@@ -4,10 +4,10 @@ use std::{fs, io, path::PathBuf, process::Command};
 
 use serde::{Deserialize, Serialize};
 
-/// Issue #9937: browser evidence is headless only. The type, its fields and
-/// the `headed_e2e` names keep the word for the records and the requests that
-/// already use them; what they count is passing tests in a Chromium that was
-/// measured headless.
+/// Issue #9937: in the gwt repository browser evidence is headless only. The
+/// type, its fields and the `headed_e2e` names keep the word for the records
+/// and the requests that already use them; what they count there is passing
+/// tests in a Chromium that was measured headless.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadedE2eEvidence {
     pub chromium_dark_passed: u64,
@@ -63,13 +63,20 @@ pub fn window_request(
         .map(str::to_string)
 }
 
+/// Beside the reporter, tells it to count a Chromium in either mode.
+const ANY_MODE_MARKER: &str = "any-mode";
+
 pub struct Capture {
     directory: tempfile::TempDir,
     report_path: PathBuf,
 }
 
 impl Capture {
-    pub fn new() -> io::Result<Self> {
+    /// `headless_only` is true in the gwt repository, whose Playwright runs
+    /// are headless on every route. The browser mode of another project's
+    /// tests is that project's to decide: its copy of the reporter counts a
+    /// Chromium in either mode, as it did before Issue #9937.
+    pub fn new(headless_only: bool) -> io::Result<Self> {
         let directory = tempfile::tempdir()?;
         fs::write(
             directory.path().join("reporter.cjs"),
@@ -79,6 +86,9 @@ impl Capture {
             directory.path().join("headed_e2e_runtime.cjs"),
             include_str!("headed_e2e_runtime.cjs"),
         )?;
+        if !headless_only {
+            fs::write(directory.path().join(ANY_MODE_MARKER), "")?;
+        }
         let report_path = directory.path().join("report.json");
         Ok(Self {
             directory,
@@ -94,9 +104,9 @@ impl Capture {
     /// attach the same reporter by hand. Keeping both halves here means the
     /// two launch paths cannot drift into configuring different reporters.
     ///
-    /// The run is headless (Issue #8121, Issue #7855), and nothing adds a
-    /// window to it: Issue #9937 retired the `GWT_HEADED_E2E` opt-in, and
-    /// [`window_request`] refuses a command that asks for one.
+    /// gwtd adds no window to the run (Issue #8121, Issue #7855): Issue #9937
+    /// retired the `GWT_HEADED_E2E` opt-in. In the gwt repository
+    /// [`window_request`] also refuses a command that asks for one.
     pub fn arguments(&self) -> Vec<String> {
         vec![
             "--trace=on".to_string(),
@@ -216,8 +226,8 @@ mod tests {
 
     #[test]
     fn capture_reads_only_its_fresh_report() {
-        let capture = Capture::new().unwrap();
-        let other = Capture::new().unwrap();
+        let capture = Capture::new(true).unwrap();
+        let other = Capture::new(true).unwrap();
         assert!(capture
             .directory
             .path()
@@ -239,9 +249,14 @@ mod tests {
         assert!(!command.get_args().any(|arg| arg == "--headed"));
         assert_eq!(command.get_args().next().unwrap(), "--trace=on");
         assert!(
-            !capture.directory.path().join("accept-headless").exists(),
-            "the reporter needs no marker to count headless runs"
+            !capture.directory.path().join("accept-headless").exists()
+                && !capture.directory.path().join(ANY_MODE_MARKER).exists(),
+            "in the gwt repository the reporter counts headless runs only, without a marker"
         );
+        // Another project's tests are that project's: its reporter counts
+        // either mode, as before.
+        let elsewhere = Capture::new(false).unwrap();
+        assert!(elsewhere.directory.path().join(ANY_MODE_MARKER).is_file());
         assert!(command.get_envs().any(|(key, value)| {
             key == "GWT_HEADED_E2E_REPORT" && value == Some(capture.report_path.as_os_str())
         }));
@@ -289,7 +304,7 @@ mod tests {
 
     #[test]
     fn missing_application_module_is_not_a_reporter_split() {
-        let capture = Capture::new().unwrap();
+        let capture = Capture::new(true).unwrap();
         assert!(!capture
             .reporter_argument_was_split("Cannot find module 'C'\n at loadConfig (config.js:1:1)"));
     }

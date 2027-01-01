@@ -60,9 +60,9 @@ the PR scope:
   establish that request. An actual `rejected(<reason>)` is a known blocker
   whose reason must be preserved and repaired.
 - UI work requires `Agent Visual Check: pass` and actual passing Chromium
-  dark/light results, measured headless, in the same fresh `verify.run` record,
-  selected with `params.headed_e2e_commands`. A window request such as
-  `--headed` is refused.
+  dark/light results in the same fresh `verify.run` record, selected with
+  `params.headed_e2e_commands`. In the gwt repository the run is measured
+  headless and a window request such as `--headed` is refused.
 - Existing autonomous PRs may retain the legacy
   `deferred (autonomous execution)` body value and pass with fresh evidence;
   no body rewrite or human confirmation is required. Record new autonomous

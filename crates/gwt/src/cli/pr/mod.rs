@@ -508,7 +508,7 @@ fn ready_verification_with_ci(
         return Ok(None);
     }
     let recovery = if ui_surface {
-        "PR handoff refused: UI changes require `Agent Visual Check: pass` and fresh measured headless Chromium E2E in dark and light themes. Register the complete matrix with verify.plan, then run verify.run with headed_e2e_commands naming the exact Playwright command in commands. Missing, skipped, unmeasured, windowed or failing execution cannot authorize Ready."
+        "PR handoff refused: UI changes require `Agent Visual Check: pass` and fresh measured Chromium E2E in dark and light themes. Register the complete matrix with verify.plan, then run verify.run with headed_e2e_commands naming the exact Playwright command in commands. Missing, skipped, unmeasured or failing execution cannot authorize Ready; in the gwt repository a browser that opened a window fails it too."
     } else {
         "PR handoff refused: autonomous Ready requires fresh passing verification. Register the complete matrix with verify.plan, then execute it with verify.run."
     };
@@ -6411,7 +6411,7 @@ fn main() -> ExitCode {
             code, 2,
             "a prose pass cannot stand in for a measured run: {out}"
         );
-        assert!(out.contains("measured headless Chromium E2E"), "{out}");
+        assert!(out.contains("measured Chromium E2E"), "{out}");
         assert!(
             out.contains("verify.run"),
             "the refusal must name recovery: {out}"
@@ -6542,7 +6542,7 @@ fn main() -> ExitCode {
     }
 
     /// Test-only diffs need no browser evidence; actual UI changes require
-    /// measured headed evidence regardless of whether a human launched them.
+    /// measured browser evidence regardless of whether a human launched them.
     #[test]
     fn a_monitor_launched_test_only_change_reaches_ready_while_manual_ui_still_waits() {
         let _lock = crate::env_test_lock()
@@ -6657,7 +6657,7 @@ fn main() -> ExitCode {
             code, 2,
             "a real UI change still needs measured evidence: {out}"
         );
-        assert!(out.contains("measured headless Chromium E2E"), "{out}");
+        assert!(out.contains("measured Chromium E2E"), "{out}");
         assert!(manual_env.pr_ready_call_log.is_empty());
     }
 
@@ -6742,7 +6742,7 @@ fn main() -> ExitCode {
         )
         .unwrap();
         assert_eq!(code, 0, "a script-only change has no UI surface: {out}");
-        assert!(!out.contains("headless Chromium E2E"), "{out}");
+        assert!(!out.contains("measured Chromium E2E"), "{out}");
     }
 
     #[test]
@@ -7045,7 +7045,7 @@ fn main() -> ExitCode {
             "{out}"
         );
         assert!(
-            out.contains("measured headless Chromium E2E"),
+            out.contains("measured Chromium E2E"),
             "human confirmation cannot replace measured evidence: {out}"
         );
         assert_eq!(env.pr_ready_call_log, vec![7; 4]);

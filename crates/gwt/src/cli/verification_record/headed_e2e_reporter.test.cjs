@@ -17,7 +17,7 @@ function trace(colorScheme, { headless = true, browserName = "chromium", launch 
   ];
 }
 
-async function capture(results, status = "passed", runnerError = false, outputDir, runtime = []) {
+async function capture(results, status = "passed", runnerError = false, outputDir, runtime = [], anyMode = false) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "gwt-headed-test-"));
   const report = path.join(temporary, "report.json");
   const previous = process.env.GWT_HEADED_E2E_REPORT;
@@ -26,6 +26,8 @@ async function capture(results, status = "passed", runnerError = false, outputDi
   process.env.GWT_HEADED_E2E_REPORT = report;
   try {
     const reporter = new Reporter();
+    assert.equal(reporter.anyMode, false, "the repository copy has no marker");
+    reporter.anyMode = anyMode;
     reporter.traceEvents = async result => {
       if (result.trace instanceof Error) throw result.trace;
       return result.trace;
@@ -130,6 +132,37 @@ test("measured headless Chromium passes count, and nothing else does", async () 
   assert.equal(firefox.chromium_dark_passed, 0, "only Chromium is evidence");
   const failed = await capture([["dark", "failed", trace("dark")]], "failed");
   assert.deepEqual([failed.chromium_dark_passed, failed.failed], [0, 1]);
+});
+
+// gwtd writes the marker beside its copy outside the gwt repository: the
+// browser mode of another project's tests is that project's to decide.
+test("another project's Chromium counts in either mode, as before", async () => {
+  const headed = [["dark", "passed", trace("dark", { headless: false })], ["light", "passed", trace("light", { headless: false })]];
+  const traced = await capture(headed, "passed", false, undefined, [], true);
+  assert.deepEqual(traced, { chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed" });
+  const measured = await capture([["dark", "passed", []]], "passed", false, undefined,
+    [{ browserName: "chromium", headless: false, colorScheme: "dark" }, { browserName: "chromium", colorScheme: "light" }], true);
+  assert.deepEqual([measured.chromium_dark_passed, measured.chromium_light_passed, measured.headed_launches], [1, 1, undefined]);
+  const firefox = await capture([["dark", "passed", trace("dark", { browserName: "firefox" })]], "passed", false, undefined, [], true);
+  assert.equal(firefox.chromium_dark_passed, 0, "only Chromium is evidence");
+});
+
+// PWDEBUG opens a window after the launch options were read, so what a trace
+// says was asked for proves nothing while it is set.
+test("a trace is no proof of the mode while the debugger can change it", async () => {
+  const previous = process.env.PWDEBUG;
+  process.env.PWDEBUG = "1";
+  try {
+    const asked = await capture([["dark", "passed", trace("dark")]]);
+    assert.deepEqual([asked.chromium_dark_passed, asked.failed, asked.status], [0, 0, "passed"]);
+    assert.match(asked.diagnostics.join("\n"), /no headless Chromium proof/);
+    const measured = await capture([["dark", "passed", trace("dark")]], "passed", false, undefined,
+      [{ browserName: "chromium", headless: true, colorScheme: "dark" }]);
+    assert.equal(measured.chromium_dark_passed, 1, "what the running browser said still counts");
+  } finally {
+    if (previous === undefined) delete process.env.PWDEBUG;
+    else process.env.PWDEBUG = previous;
+  }
 });
 
 test("a mode that nobody measured is not counted and is not called headed", async () => {

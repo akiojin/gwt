@@ -41,6 +41,8 @@ test("a browser start that asks for a window is refused before anything starts",
 });
 
 test("the command line and the environment cannot ask for a window", async ({}, info) => {
+  // Seven starts of the Playwright command line, one after another.
+  test.setTimeout(120_000);
   const list = (args: string[], env: Record<string, string> = {}) => spawnSync(process.execPath,
     [require.resolve("@playwright/test/cli"), "test", "--config", info.config.configFile!, "--list", "headless-only.spec.ts", ...args],
     { cwd: info.config.rootDir, encoding: "utf8", env: { ...process.env, ...env } });

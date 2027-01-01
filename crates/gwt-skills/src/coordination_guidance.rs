@@ -599,10 +599,11 @@ UI verification, use the project's isolated setup and record
 `Agent Visual Check: pass` separately from the user
 result (`n/a (no UI surface)` otherwise). Select Playwright commands already in
 `verify.run`'s `params.commands` with `params.headed_e2e_commands`; the same fresh
-record must contain actual passing Chromium results, measured headless, for dark
-and light themes. Browser runs are headless only: `verify.run` refuses a
-nominated command that requests a window (for example `--headed`), and the
-parameter keeps its name only for installed versions and stored records.
+record must contain actual passing Chromium results for dark and light
+themes. gwtd never adds `--headed`, and the parameter keeps its name only for
+installed versions and stored records. In the gwt repository a request for a
+window is refused and a measured window fails the run; in another project its
+own Playwright configuration decides the browser mode.
 The E2E suite must check console/page errors and the changed behavior.
 The agent's own check is never human `confirmed`.
 
@@ -681,8 +682,8 @@ preserve Heavy commands' original relative order, and keep artifact restoration 
 A timeout in the first remaining command's admission writes no replacement
 record and preserves any predecessor; a later timeout retains incomplete results.
 The full registered local matrix must pass before `Overall: PASS` or Ready.
-Local UI verification includes the required measured headless Chromium evidence
-in dark/light. Protected CI may collect that evidence after Ready; its exact-head
+Local UI verification includes the required measured Chromium evidence in
+dark/light. Protected CI may collect that evidence after Ready; its exact-head
 check must pass before merge.
 
 ### Process ownership
@@ -1654,7 +1655,7 @@ mod tests {
             "artifact restoration last",
             "first remaining command's admission",
             "Overall: PASS",
-            "required measured headless Chromium evidence",
+            "required measured Chromium evidence",
             "`deferred` is a temporary wait, not a verification failure or a terminal outcome",
             "keep polling that same invocation",
             "explicit `params.number`",

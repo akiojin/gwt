@@ -19,7 +19,7 @@ and stall (#3777, #3697, #4217).
 In an `autonomous` launch, skip the user handoff and record
 `User Verification Result: n/a (autonomous)`. Do not ask for visual confirmation
 or send a verification URL. Cover any UI surface with the agent's own automated
-browser E2E, measured headless, recorded separately as `Agent Visual Check: pass` (`n/a (no UI
+browser E2E, recorded separately as `Agent Visual Check: pass` (`n/a (no UI
 surface)` otherwise). Never turn the agent's check into human `confirmed`.
 
 Run the full local matrix through `verify.run`. For new protected gwt PRs,
@@ -27,9 +27,11 @@ follow the [CI visual evidence path](../../gwt-verify/references/agent-visual.md
 For other UI work, select its Playwright
 commands with `params.headed_e2e_commands`; each entry must exactly match an
 entry in `params.commands`. gwtd adds its embedded reporter and
-records actual Chromium results, measured headless, for both dark and light themes.
-Browser runs are headless only: a nominated command that requests a window
-(`--headed`, `PWDEBUG`, `GWT_HEADED_E2E`) is refused before a browser starts. Use
+records actual Chromium results for both dark and light themes.
+gwtd never adds `--headed`. In the gwt repository a nominated command that
+requests a window (`--headed`, `PWDEBUG`, `GWT_HEADED_E2E`) is refused before a
+browser starts and a measured window fails the run; in another project its own
+Playwright configuration decides the browser mode. Use
 `browser-check` for an isolated checkout instance; the E2E tests must assert the
 changed behavior and zero console/page errors. For a local UI handoff, Ready
 requires those measured passing results in the same fresh verification record.

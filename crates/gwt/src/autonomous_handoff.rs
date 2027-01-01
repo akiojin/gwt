@@ -750,9 +750,9 @@ pausing it.\n\n\
 **Do not ask the user to look at anything.** Visual / manual user verification is waived for this \
 launch: record `User Verification Result: n/a (autonomous)` in the evidence bundle and do not \
 prepare an instance, share a URL, or open a verification handoff. A UI change is covered instead \
-by your own automated run in a real browser measured headless (dark and light themes, zero \
-console / page errors; a request for a window such as `--headed` is refused), recorded on its \
-own `Agent Visual Check:` line. That line is evidence you produced; it \
+by your own automated run in a real browser (dark and light themes, zero console / page \
+errors; gwtd never adds `--headed`, and in the gwt repository a request for a window is \
+refused), recorded on its own `Agent Visual Check:` line. That line is evidence you produced; it \
 is never a User Verification Result, and `n/a (autonomous)` is never a substitute for a skip you \
 chose because verification looked hard.\n\n\
 PR/merge gates, branch protection and permission boundaries are unchanged and must not be \
@@ -844,9 +844,10 @@ mod tests {
             "{policy}"
         );
         assert!(
-            policy.contains("real browser measured headless")
-                && policy.contains("`--headed` is refused"),
-            "policy must name the automated headless substitute: {policy}"
+            policy.contains("your own automated run in a real browser")
+                && policy.contains("gwtd never adds `--headed`")
+                && policy.contains("in the gwt repository a request for a window is refused"),
+            "policy must name the automated browser substitute and its mode: {policy}"
         );
         assert!(
             !policy.contains("User verification, PR/merge gates"),

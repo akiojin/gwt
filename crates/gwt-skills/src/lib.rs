@@ -2398,13 +2398,16 @@ mod tests {
                     || content.contains("does not invoke Playwright"),
                 "{relative} must state that non-browser surfaces do not invoke Playwright"
             );
-            // FR-125, Issue #9937: browser runs are headless only.
+            // FR-125, Issue #9937: gwt-verify has no headed flag in any
+            // project; the gwt repository refuses a request for a window.
             assert!(
-                content.contains("headless only")
-                    && content.contains("`--headed`")
+                content.contains("`gwt-verify` has no `--headed` flag")
+                    && content.contains("gwtd never adds `--headed`")
+                    && content.contains("In the gwt repository every Playwright run is headless only")
                     && content.contains("refused before a browser starts")
+                    && content.contains("In another project its own Playwright configuration decides the browser mode")
                     && !content.contains("opt-in via the `--headed` flag"),
-                "{relative} must document the headless-only contract: a window request such as --headed is refused"
+                "{relative} must document: no --headed flag, and a window request refused in the gwt repository only"
             );
             // FR-126: Tooling bootstrap with failed: tooling-missing.
             assert!(

@@ -11,12 +11,21 @@ const single = name => new RegExp(`^--${name}(?:=(.*))?$`);
 // for is added to it and does not take its place.
 export function plan(argv) {
   const split = argv.indexOf("--"), own = split < 0 ? argv : argv.slice(0, split);
+  // Before the separator a word without dashes is a spec file, so an option
+  // there carries its value in the same word.
+  own.forEach((arg, index) => {
+    const alone = arg.startsWith("--") && !arg.includes("="), next = own[index + 1];
+    if (alone && ((next !== undefined && !next.startsWith("--")) || single("(?:project|reporter)").test(arg))) {
+      throw new Error(`${arg}: write ${arg}=value, or put it after --`);
+    }
+  });
   const passed = [...own.filter(arg => arg.startsWith("--") && !arg.startsWith("--shard=")), ...(split < 0 ? [] : argv.slice(split + 1))];
   const [part, parts] = (own.find(arg => arg.startsWith("--shard="))?.slice(8) ?? "1/1").split("/").map(Number);
   const projects = [], reporters = ["json"], options = [];
   for (let index = 0; index < passed.length; index++) {
     const project = single("project").exec(passed[index]), reporter = single("reporter").exec(passed[index]);
     const value = (project ?? reporter)?.[1] ?? ((project ?? reporter) ? passed[++index] : undefined);
+    if ((project ?? reporter) && !value) throw new Error(`${(project ?? reporter)[0]} needs a value`);
     if (project) projects.push(value);
     else if (reporter) reporters.push(...value.split(",").filter(name => name !== "json"));
     else options.push(passed[index]);

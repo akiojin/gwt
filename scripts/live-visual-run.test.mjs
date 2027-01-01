@@ -29,6 +29,15 @@ test("each asked theme is a run of its own, and other options stay as they were 
   assert.deepEqual(both.options, ["--grep", "two words", "--workers=1"]);
 });
 
+test("an option whose value is a word of its own is read only after the separator", () => {
+  // Before it, a word without dashes is a spec file: the two cannot be told apart there.
+  for (const argv of [["a.spec.ts", "--project", "chromium-light", "--trace=on"], ["--grep", "two words", "a.spec.ts"], ["a.spec.ts", "--reporter"]]) {
+    assert.throws(() => plan(argv), /--\w[\w-]*=value, or put it after --/, argv.join(" "));
+  }
+  assert.throws(() => plan(["--", "--reporter"]), /--reporter needs a value/);
+  assert.deepEqual(plan(["a.spec.ts", "--quiet", "--", "--grep", "two words"]).options, ["--quiet", "--grep", "two words"]);
+});
+
 const passed = { chromium_dark_passed: 1, chromium_light_passed: 0, failed: 0, status: "passed" };
 
 test("the evidence of every run is added up", () => {
