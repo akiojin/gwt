@@ -164,9 +164,10 @@ export function AccountLogin({ login, row, already, error, onMount, onClose, onP
         : already ? `You already have this account: ${already.title}. Nothing was added.`
         : row?.account?.signedIn ? "Signed in" : "Sign-in is still pending. Sign in again to retry.";
   }
+  // On a phone the button to stop is below the link, and focus would scroll to it.
   return (
     <AccountDialog title={row ? `Sign in to ${row.title}` : "Sign in"} terminal
-      initialFocus="[data-account-close-login]" onDismiss={onClose}>
+      initialFocus={onPhone ? "[data-phone-login]" : "[data-account-close-login]"} onDismiss={onClose}>
       <div className="modal-body">
         {onPhone ? <PhoneLogin key={login.id} login={login} tool={row?.tool} onSend={onAnswer} onCopy={onCopy} />
           : <div className="exec-env__login-terminal" data-account-login-terminal ref={terminal} />}

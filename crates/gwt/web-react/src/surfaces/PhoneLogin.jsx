@@ -18,7 +18,7 @@ export function PhoneLogin({ login, tool, onSend, onCopy }) {
   const { parts, links, code } = readLogin(login.text, login.typed);
   const waiting = login.finished || login.away;
   return (
-    <div className="exec-env__phone-login" data-phone-login>
+    <div className="exec-env__phone-login" data-phone-login tabIndex={-1}>
       <p>{STEPS[tool] || "Follow what the sign-in says."}</p>
       {links.map((link, index) => (
         <a key={link.href} className={index ? "wizard-button" : "wizard-button primary"} href={link.href} target="_blank" rel="noopener noreferrer" data-sign-in-page>

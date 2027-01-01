@@ -4231,7 +4231,7 @@ function AccountLogin({ login, row, already, error, onMount, onClose, onPhone = 
     {
       title: row ? `Sign in to ${row.title}` : "Sign in",
       terminal: true,
-      initialFocus: "[data-account-close-login]",
+      initialFocus: onPhone ? "[data-phone-login]" : "[data-account-close-login]",
       onDismiss: onClose,
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
@@ -13134,7 +13134,7 @@ const OTHERWISE = {
 function PhoneLogin({ login, tool, onSend, onCopy }) {
   const { parts, links, code } = (0, import_login_text.readLogin)(login.text, login.typed);
   const waiting = login.finished || login.away;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__phone-login", "data-phone-login": true, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__phone-login", "data-phone-login": true, tabIndex: -1, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: STEPS[tool] || "Follow what the sign-in says." }),
     links.map((link, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: index ? "wizard-button" : "wizard-button primary", href: link.href, target: "_blank", rel: "noopener noreferrer", "data-sign-in-page": true, children: index ? `Open ${link.host}` : `Open the sign-in page (${link.host})` }, link.href)),
     code ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "exec-env__phone-code", children: [

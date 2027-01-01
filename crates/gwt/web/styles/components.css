@@ -6551,6 +6551,7 @@ button.workspace-board-ref:focus-visible {
 .exec-env__places li { overflow-wrap: anywhere; }
 .modal-shell.exec-env__login-dialog { width: min(48rem, calc(100vw - var(--space-6))); }
 .exec-env__phone-login { display: grid; gap: var(--space-3); min-width: 0; }
+.exec-env__phone-login:focus { outline: none; }
 .exec-env__phone-login > a, .exec-env__phone-login form > button { justify-content: center; text-align: center; }
 .exec-env__phone-login form { display: grid; gap: var(--space-2); }
 .exec-env__phone-code { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
