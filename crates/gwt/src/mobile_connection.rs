@@ -194,6 +194,12 @@ pub struct DeviceRecord {
     issued_at: u64,
     expires_at: u64,
     revoked: bool,
+    /// Every project of this computer, and not only `project`. Phones that the
+    /// person allowed for one project stay there until the person says so.
+    /// Kept in a file of its own ([`ALL_PROJECTS_FILE`]): an earlier gwt would
+    /// not read a list with a field it does not know, and let no phone in.
+    #[serde(skip)]
+    all_projects: bool,
 }
 
 impl DeviceRecord {
@@ -219,13 +225,16 @@ impl DeviceRecord {
     pub fn is_revoked(&self) -> bool {
         self.revoked
     }
+    pub fn has_all_projects(&self) -> bool {
+        self.all_projects
+    }
 
     fn check(&self, project: &ProjectKey, now: u64) -> Result<(), AuthorizationError> {
         if self.revoked {
             return Err(AuthorizationError::Revoked);
         }
         check_time(self.issued_at, self.expires_at, now)?;
-        if self.project != project.as_str() {
+        if !self.all_projects && self.project != project.as_str() {
             return Err(AuthorizationError::WrongProject);
         }
         Ok(())
@@ -445,13 +454,32 @@ impl MobileConnection {
         peer: &PeerBinding,
         now: u64,
     ) -> Result<AuthenticationChallenge, AuthorizationError> {
+        self.challenge_again(None, peer, now)
+    }
+
+    /// The same for another project, which the phone wants to go on with.
+    pub(crate) fn challenge_for(
+        &self,
+        project: &ProjectKey,
+        peer: &PeerBinding,
+        now: u64,
+    ) -> Result<AuthenticationChallenge, AuthorizationError> {
+        self.challenge_again(Some(project), peer, now)
+    }
+
+    fn challenge_again(
+        &self,
+        project: Option<&ProjectKey>,
+        peer: &PeerBinding,
+        now: u64,
+    ) -> Result<AuthenticationChallenge, AuthorizationError> {
         let (session, mut authority) = self.lock_for_renewal(peer)?;
         let claimed = authority.reconnects.contains_key(&peer.connection_id);
         if !claimed {
             authority.claim_reconnect(&session.device_id, peer.connection_id, now)?;
         }
-        let challenge =
-            authority.challenge_peer_bound(&session.device_id, &session.project, peer, now);
+        let project = project.unwrap_or(&session.project);
+        let challenge = authority.challenge_peer_bound(&session.device_id, project, peer, now);
         if !claimed {
             authority.reconnects.remove(&peer.connection_id);
         }
@@ -484,6 +512,34 @@ impl MobileConnection {
         session.issued_at = renewed.issued_at;
         session.expires_at = renewed.expires_at;
         Ok(())
+    }
+
+    /// The connection of the same phone for `project`, by its proof of a
+    /// [`Self::challenge_for`]. This one stays what it is for work on its way.
+    pub(crate) fn go_on_with(
+        &self,
+        project: &ProjectKey,
+        challenge_id: &str,
+        peer: &PeerBinding,
+        signature: &[u8],
+        now: u64,
+    ) -> Result<Self, AuthorizationError> {
+        let (session, mut authority) = self.lock_for_renewal(peer)?;
+        drop(authority.check_session(&session, &session.project, || now)?);
+        let next = authority.authenticate_peer_bound(challenge_id, peer, signature, now)?;
+        if next.device_id != session.device_id || next.project != *project {
+            return Err(AuthorizationError::WrongPeer);
+        }
+        drop((session, authority));
+        Ok(Self::new(self.authorization.clone(), next))
+    }
+
+    /// Whether the person allowed this phone every project of this computer.
+    pub(crate) fn has_all_projects(&self) -> bool {
+        let device_id = self.device_id();
+        self.authorization.read().is_ok_and(|authority| {
+            (authority.devices.get(&device_id)).is_some_and(DeviceRecord::has_all_projects)
+        })
     }
 
     fn lock_for_renewal(
@@ -1420,7 +1476,8 @@ impl MobileAuthorization {
     /// Approve a proven peer-bound request for the PC control plane, which
     /// holds no peer. The pairing's own task withdraws the request when the
     /// phone ends the connection or the code's time is over
-    /// ([`Self::close_pairing_connection`]).
+    /// ([`Self::close_pairing_connection`]). The window it is allowed in names
+    /// every project of this computer.
     pub(crate) fn approve_proven(
         &mut self,
         request_id: &str,
@@ -1434,7 +1491,10 @@ impl MobileAuthorization {
             .as_ref()
             .map(|proof| proof.binding.clone())
             .ok_or(AuthorizationError::WrongPeer)?;
-        self.approve_peer_bound(request_id, &peer, now)
+        let mut device = self.approve_peer_bound(request_id, &peer, now)?;
+        self.allow_all_projects(device.id(), now)?;
+        device.all_projects = true;
+        Ok(device)
     }
 
     fn approve_pairing(
@@ -1494,6 +1554,7 @@ impl MobileAuthorization {
             issued_at: now,
             expires_at: deadline(now, DEVICE_TTL_SECS)?,
             revoked: false,
+            all_projects: false,
         };
         self.devices.insert(device.id.clone(), device.clone());
         Ok(device)
@@ -1509,6 +1570,41 @@ impl MobileAuthorization {
         self.challenges
             .retain(|_, challenge| challenge.device_id != device_id);
         Ok(())
+    }
+
+    /// Call only after the person allowed this phone every project, in this
+    /// PC's own window. The owner saves it before the phone may use it.
+    pub(crate) fn allow_all_projects(
+        &mut self,
+        device_id: &str,
+        now: u64,
+    ) -> Result<(), AuthorizationError> {
+        let device = self
+            .devices
+            .get_mut(device_id)
+            .ok_or(AuthorizationError::UnknownDevice)?;
+        if device.revoked {
+            return Err(AuthorizationError::Revoked);
+        }
+        check_time(device.issued_at, device.expires_at, now)?;
+        device.all_projects = true;
+        Ok(())
+    }
+
+    /// The same, kept on disk. Nothing changes for the phone unless it is.
+    pub(crate) fn allow_all_projects_and_save(
+        &mut self,
+        device_id: &str,
+        now: u64,
+        path: &Path,
+    ) -> Result<(), DeviceUpdateError> {
+        self.allow_all_projects(device_id, now)?;
+        self.save(path).map_err(|error| {
+            if let Some(device) = self.devices.get_mut(device_id) {
+                device.all_projects = false;
+            }
+            DeviceUpdateError::Storage(error)
+        })
     }
 
     fn revoke_native_connections(&self, device_id: Option<&str>) {
@@ -1902,7 +1998,11 @@ impl MobileAuthorization {
 
     fn load_snapshot(path: &Path, expected: Option<&HostBinding>) -> io::Result<Self> {
         match Self::read_snapshot(path)? {
-            Some(stored) => Self::restore_stored(stored, expected),
+            Some(stored) => {
+                let mut authority = Self::restore_stored(stored, expected)?;
+                authority.read_all_projects(&beside(path));
+                Ok(authority)
+            }
             None => Ok(Self {
                 host_binding: expected.cloned(),
                 ..Self::default()
@@ -1960,6 +2060,39 @@ impl MobileAuthorization {
         Ok(authority)
     }
 
+    /// Without a list that can be read each phone stays at its one project.
+    fn read_all_projects(&mut self, path: &Path) {
+        let read = File::open(path).and_then(|file| {
+            serde_json::from_reader::<_, Vec<String>>(file.take(MAX_SNAPSHOT_BYTES))
+                .map_err(io::Error::from)
+        });
+        match read {
+            Ok(ids) => {
+                for id in ids {
+                    if let Some(device) = self.devices.get_mut(&id) {
+                        device.all_projects = true;
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(%error, "the phones with all projects could not be read");
+            }
+        }
+    }
+
+    /// Before the list of phones: an ID that is not on that one means nothing.
+    fn save_all_projects(&self, path: &Path) -> io::Result<()> {
+        let ids: Vec<_> = (self.devices().into_iter())
+            .filter(|device| device.all_projects && !device.revoked)
+            .map(DeviceRecord::id)
+            .collect();
+        if ids.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        replace_private(path, &serde_json::to_vec(&ids).map_err(io::Error::other)?)
+    }
+
     /// Atomically replace the public device snapshot, including revoked records.
     ///
     /// The owner must hold its single-writer fence through mutation and save,
@@ -1971,32 +2104,20 @@ impl MobileAuthorization {
     /// The file is synced before replacement; Unix also syncs the directory.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         gwt_config::home::assert_test_path(path);
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        // NamedTempFile creates with mode 0600 on Unix, before writing any data.
-        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(
-            &mut temp,
-            &StoredDevices {
-                schema_version: if self.host_binding.is_some() { 2 } else { 1 },
-                host_binding: self.host_binding.clone(),
-                devices: self.snapshot(),
-            },
-        )
+        self.save_all_projects(&beside(path))?;
+        let bytes = serde_json::to_vec(&StoredDevices {
+            schema_version: if self.host_binding.is_some() { 2 } else { 1 },
+            host_binding: self.host_binding.clone(),
+            devices: self.snapshot(),
+        })
         .map_err(io::Error::other)?;
-        if temp.as_file().metadata()?.len() > MAX_SNAPSHOT_BYTES {
+        if bytes.len() as u64 > MAX_SNAPSHOT_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "mobile device snapshot exceeds size limit",
             ));
         }
-        temp.as_file().sync_all()?;
-        temp.persist(path).map_err(|error| error.error)?;
-        #[cfg(unix)]
-        File::open(parent)?.sync_all()?;
-        Ok(())
+        replace_private(path, &bytes)
     }
 
     /// Restores public credentials, never pending approvals or active sessions.
@@ -2039,6 +2160,29 @@ impl MobileAuthorization {
             Err(AuthorizationError::Disabled)
         }
     }
+}
+
+/// The IDs of the phones that are allowed every project, beside the list of
+/// phones.
+const ALL_PROJECTS_FILE: &str = "all-projects.json";
+
+fn beside(devices: &Path) -> std::path::PathBuf {
+    devices.with_file_name(ALL_PROJECTS_FILE)
+}
+
+fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // NamedTempFile creates with mode 0600 on Unix, before writing any data.
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    io::Write::write_all(&mut temp, bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
 fn validate_identity(name: &str, public_key: &[u8]) -> Result<(), AuthorizationError> {
@@ -2097,6 +2241,42 @@ mod tests {
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap()
     }
+    // mobile-remote-access FR-072, AC-083.
+    #[test]
+    fn every_project_is_allowed_only_once_it_is_kept_and_a_list_from_before_stays_narrow() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("devices.json");
+        let mut auth = MobileAuthorization::default();
+        auth.enable();
+        let id = paired(&mut auth, &key()).id().to_owned();
+        auth.save(&path).unwrap();
+        assert!(!beside(&path).exists(), "nothing to keep");
+        let allowed = |auth: &MobileAuthorization, project: &ProjectKey| {
+            auth.devices[&id].check(project, NOW).is_ok()
+        };
+        assert!(allowed(&auth, &project()) && !allowed(&auth, &other_project()));
+
+        // Kept nowhere, it does not count.
+        let nowhere = folder.path().join("missing/devices.json");
+        assert!(auth.allow_all_projects_and_save(&id, NOW, &nowhere).is_err());
+        assert!(!allowed(&auth, &other_project()));
+        auth.allow_all_projects_and_save(&id, NOW, &path).unwrap();
+        assert!(allowed(&auth, &other_project()));
+        // An earlier gwt reads this list, as it has no field that it lacks.
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("all_projects"));
+        assert!(allowed(&MobileAuthorization::load(&path).unwrap(), &other_project()));
+
+        // Without the other list, or with a broken one, a phone has its own.
+        std::fs::write(beside(&path), "{").unwrap();
+        assert!(!allowed(&MobileAuthorization::load(&path).unwrap(), &other_project()));
+        std::fs::remove_file(beside(&path)).unwrap();
+        let mut narrow = MobileAuthorization::load(&path).unwrap();
+        assert!(allowed(&narrow, &project()) && !allowed(&narrow, &other_project()));
+        // An ended access does not come back by it.
+        narrow.revoke(&id).unwrap();
+        assert!(narrow.allow_all_projects_and_save(&id, NOW, &path).is_err());
+    }
+
     fn paired(auth: &mut MobileAuthorization, key: &EcdsaKeyPair) -> DeviceRecord {
         let pending = auth
             .request_pairing("Phone", key.public_key().as_ref(), project(), NOW)

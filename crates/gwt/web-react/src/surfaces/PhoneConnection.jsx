@@ -84,7 +84,7 @@ function Pairing({ pairing, page, qr, held, now, actions }) {
         <h4>Allow “{pairing.name}”?</h4>
         <Help>Allow it only if your phone shows the same number now.</Help>
         <output className="phone-code">{pairing.check_code.slice(0, 3)} {pairing.check_code.slice(3)}</output>
-        <Help>The phone will see this project’s terminals and can type into them.</Help>
+        <Help>The phone will see every project on this computer, also one you add later, and can type into their terminals.</Help>
         <div className="phone-actions">
           <Press onClick={() => actions.refuse(pairing.request_id)}>Decline</Press>
           {!pairing.asking && <Press primary onClick={() => actions.approve(pairing.request_id)}>Allow</Press>}
@@ -182,25 +182,40 @@ function Keys({ allowed, link, actions }) {
 
 /// One allowed phone. One that was added twice stands here twice under one
 /// name, so when it was added and whether it is connected tell the two apart.
-function Phone({ device, presence, shared, now, actions }) {
+function Phone({ device, presence, shared, enabled, widening, now, actions }) {
   const added = device.added_at ? moment(device.added_at, now) : "";
   const which = shared && added ? `the ${device.name} you added ${day(device.added_at) === day(now) ? "at" : "on"} ${added}` : "";
-  return <Guarded name={which || device.name}
+  const access = <Guarded name={which || device.name}
     title={<>{device.name}{presence?.connected ? <span className="phone-now">Connected now</span> : null}</>}
     help={`${added && `Added ${added}. `}${presenceOf(presence, now)}Access ends on ${day(device.expires_at)}.`}
     question={`End ${which ? `the access of ${which}` : "this phone’s access"}?${which && presence?.connected ? " It is connected now." : ""} It is cut off at once and needs a new code to connect again.`}
     label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />;
+  if (device.all_projects) return access;
+  return <>{access}<OneProject name={which || device.name} device={device} enabled={enabled} widening={widening} actions={actions} /></>;
 }
 
-function Phones({ devices, presence, link, enabled = false, now, actions }) {
+/// A phone from before one permission covered every project. It stays at the one
+/// of its code until the person says so in gwt's own window.
+function OneProject({ name, device, enabled, widening, actions }) {
+  const own = widening?.device_id === device.device_id ? widening : null;
+  return <>
+    <Row title="One project only" help={enabled ? "This phone was allowed for one project. You can allow it every project on this computer. It needs no new code." : "This phone was allowed for one project. Turn this on to allow it every project."}>
+      {enabled && !widening?.asking && <Press onClick={() => actions.allowAllProjects(device.device_id)} aria-label={`Allow all projects: ${name}`}>Allow all projects</Press>}
+    </Row>
+    {own?.asking && <p className="phone-left" role="status">gwt opened one more window on this computer, in front of the others. Press Allow all projects in it. If you do not see it, look on your other screens or press gwt in the taskbar.</p>}
+    {own?.problem && <p className="phone-problem" role="alert">{own.problem}</p>}
+  </>;
+}
+
+function Phones({ devices, presence, link, enabled = false, widening, now, actions }) {
   // The one that was added last is most often the one in use.
   const allowed = devices.filter(device => !device.revoked).sort((one, other) => (other.added_at || 0) - (one.added_at || 0));
   const named = name => allowed.filter(device => device.name === name).length;
   const twice = allowed.some(device => named(device.name) > 1);
   return <>
     <h4>Allowed phones ({allowed.length})</h4>
-    {twice && <Help>A phone is here once for each time you added it, also for another project. You can end the access of a line that you no longer use.</Help>}
-    {allowed.map(device => <Phone key={device.device_id} device={device} presence={presence?.[device.device_id]} shared={named(device.name) > 1} now={now} actions={actions} />)}
+    {twice && <Help>A phone is here once for each time you added it. You can end the access of a line that you no longer use.</Help>}
+    {allowed.map(device => <Phone key={device.device_id} device={device} presence={presence?.[device.device_id]} shared={named(device.name) > 1} enabled={enabled} widening={widening} now={now} actions={actions} />)}
     {allowed.length === 0 && <Help>None yet.</Help>}
     <Withdrawals link={link} enabled={enabled} now={now} />
     <Keys allowed={allowed.length} link={link} actions={actions} />
@@ -244,13 +259,13 @@ function Connections({ view, qr, now, actions }) {
   return <>
     {link.github_problem && <GithubProblem link={link} now={now} actions={actions} />}
     <Row title="Add a phone" help={idle && held ? `GitHub asked gwt to wait. You can show a code at ${held}.`
-      : "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone."}>
+      : "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone, for all projects."}>
       {idle && !held && <Press primary onClick={() => actions.pair()}>Show QR code</Press>}
     </Row>
     {!idle && <div className="phone-pairing" role="group" aria-label="Add a phone">
       <Pairing pairing={pairing} page={view.page} qr={qr} held={held} now={now} actions={actions} />
     </div>}
-    <Phones devices={view.devices} presence={view.presence} link={link} enabled now={now} actions={actions} />
+    <Phones devices={view.devices} presence={view.presence} link={link} enabled widening={view.widening} now={now} actions={actions} />
     {link.last_failure && <Help>Last connection that did not work: {link.last_failure}.</Help>}
     <FixedPort link={link} actions={actions} />
     {link.repository && <Row title="GitHub repository" help={`${link.repository}, private. Your phone and this computer use it to find each other.`}>

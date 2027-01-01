@@ -173,6 +173,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         | UserEvent::MobilePanel(..)
         | UserEvent::MobileResume { .. }
         | UserEvent::MobilePhoneAnswer(..)
+        | UserEvent::MobileAllProjectsAnswer(..)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
         | UserEvent::MenuEvent(_)

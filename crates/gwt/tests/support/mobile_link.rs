@@ -22,7 +22,7 @@ use gwt::{
         panel::{PanelAction, PanelContext},
         MobileHost,
     },
-    mobile_project::MobileProjectRequest,
+    mobile_project::{MobileProjectRequest, MobileProjectRow},
     mobile_screen::{MobileScreenRequest, ScreenFiles, UploadStep},
     mobile_transport::MobileSessionLauncher,
     persistence::{default_workspace_state, ProjectKind},
@@ -50,6 +50,8 @@ pub const OWNER: &str = "octo-person";
 pub const NEW_NAME: &str = "octo-renamed";
 pub const PAGE_ORIGIN: &str = "https://phone.gwt.test";
 pub const PROJECT: &str = "0123456789abcdef";
+/// Another project that is open on the same computer.
+pub const SECOND_PROJECT: &str = "fedcba9876543210";
 pub const PANE: &str = "claude-1";
 const REPOSITORY_ID: u64 = 77;
 
@@ -728,6 +730,8 @@ impl Pc {
             app: Some(app()),
             setup: &setup,
             window: &|phone, _| asked.borrow_mut().push(phone.request_id),
+            // The test answers that one itself (`answer_widening`).
+            widen: &|_| {},
         };
         let mut host = self.host.lock().unwrap();
         let view = host.panel(action, &context);
@@ -744,6 +748,21 @@ impl Pc {
         let mut host = self.host.lock().unwrap();
         host.answer_phone(request_id, answer, (self.now)());
     }
+
+    /// Answer the window for a phone that may get every project.
+    pub fn answer_widening(&self, phone: &str, answer: Result<bool, String>) {
+        let mut host = self.host.lock().unwrap();
+        host.answer_widening(phone, answer, (self.now)());
+    }
+
+    /// What an earlier gwt left: each phone is allowed the one project of its
+    /// code. Its list of phones has nothing that it would not know.
+    pub fn narrow_phones(&self) {
+        let folder = self.home.join(".gwt/mobile/host");
+        let list = std::fs::read_to_string(folder.join("devices.json")).unwrap();
+        assert!(!list.contains("all_projects"));
+        std::fs::remove_file(folder.join("all-projects.json")).unwrap();
+    }
 }
 
 fn app() -> MobileApp {
@@ -757,7 +776,7 @@ fn app() -> MobileApp {
 fn runtime_event(event: TransportEvent, hub: &ClientHub, now: fn() -> u64) {
     match event {
         TransportEvent::MobileResync(request) => {
-            let _ = request.reply.try_send(project_tab());
+            let _ = request.reply.try_send(project_tab(&request.project));
             let snapshot = BackendEvent::TerminalSnapshot {
                 id: PANE.into(),
                 data_base64: base64("ready$ ".as_bytes()),
@@ -766,7 +785,7 @@ fn runtime_event(event: TransportEvent, hub: &ClientHub, now: fn() -> u64) {
                 .with_terminal_project(request.project)]);
         }
         TransportEvent::MobileInput(request) => {
-            let project = ProjectKey::parse(PROJECT).unwrap();
+            let project = request.project().clone();
             let accepted =
                 request.dispatch(|| Some(project.clone()), now, |_, data| Ok(data.to_owned()));
             if let Ok(data) = accepted {
@@ -778,6 +797,18 @@ fn runtime_event(event: TransportEvent, hub: &ClientHub, now: fn() -> u64) {
                     },
                 )]);
             }
+        }
+        TransportEvent::MobileProject(MobileProjectRequest::Projects { reply }) => {
+            let open = [
+                (PROJECT, "Kitchen garden", 0),
+                (SECOND_PROJECT, "Greenhouse", 2),
+            ];
+            let rows = open.map(|(key, name, waiting)| MobileProjectRow {
+                key: key.into(),
+                name: name.into(),
+                waiting: Some(waiting),
+            });
+            let _ = reply.try_send(rows.into());
         }
         TransportEvent::MobileProject(MobileProjectRequest::ScreenFiles { reply }) => {
             let files = ScreenFiles::new([("/", "<html>"), ("/app.js", "start();")]).unwrap();
@@ -823,14 +854,14 @@ fn base64(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
-fn project_tab() -> ProjectTabView {
+fn project_tab(project: &ProjectKey) -> ProjectTabView {
     ProjectTabView {
         id: "tab-1".into(),
-        project_key: PROJECT.into(),
+        project_key: project.to_string(),
         title: "Kitchen garden".into(),
         project_root: "/project".into(),
         place_names: Vec::new(),
-        project_scope: PROJECT.into(),
+        project_scope: project.to_string(),
         kind: ProjectKind::Git,
         workspace: WorkspaceView {
             launches: Default::default(),

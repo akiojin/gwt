@@ -6,10 +6,11 @@
 //! be able to let a phone in, and the pairing code must not reach its log.
 
 use super::{
+    consent::Widen,
     github::MobileApp,
     handshake::{PairingDesk, WaitingPhone},
     link::{Link, LinkSetup, LinkStatus, Pairing, Presence},
-    DeviceSummary, MobileHost, Resuming, Stopped, UnsavedChange,
+    DeviceSummary, MobileHost, Resuming, Stopped, UnsavedChange, Widening,
 };
 use crate::mobile_transport::MobileSessionLauncher;
 use gwt_core::repo_hash::ProjectKey;
@@ -78,6 +79,11 @@ pub enum PanelAction {
     Revoke {
         device_id: Uuid,
     },
+    /// Ask in this PC's own window whether this phone may open every project;
+    /// its answer decides ([`MobileHost::answer_widening`]).
+    AllowAllProjects {
+        device_id: Uuid,
+    },
     /// End every phone's access here, and take the keys of all the person's
     /// phones back at GitHub, whichever computer they are for.
     RemoveKeys {},
@@ -109,6 +115,8 @@ pub struct PanelView {
     pub devices: Vec<DeviceSummary>,
     /// By device ID; a phone that never connected is not in it.
     pub presence: BTreeMap<String, Presence>,
+    /// The window for a phone that may get every project, or what became of it.
+    pub widening: Option<Widening>,
 }
 
 pub struct PanelContext<'a> {
@@ -118,6 +126,8 @@ pub struct PanelContext<'a> {
     pub setup: &'a dyn Fn(MobileApp) -> LinkSetup,
     /// Opens the PC's own window for one phone, without waiting for it.
     pub window: &'a dyn Fn(WaitingPhone, PairingDesk),
+    /// The same for a phone that may get every project.
+    pub widen: &'a dyn Fn(Widen),
 }
 
 impl MobileHost {
@@ -186,6 +196,11 @@ impl MobileHost {
                 .ok_or("Turn on phone connections first.")?
                 .use_fixed_port(on)
                 .map_err(words)?,
+            PanelAction::AllowAllProjects { device_id } => {
+                if let Some(phone) = self.ask_to_widen(device_id)? {
+                    (context.widen)(phone);
+                }
+            }
             PanelAction::Revoke { device_id } => {
                 self.end_access(&device_id.to_string(), context)?;
             }
@@ -215,6 +230,7 @@ impl MobileHost {
                 None => Vec::new(),
             },
             presence: link.map(|link| link.presence()).unwrap_or_default(),
+            widening: self.widening().cloned(),
         })
     }
 

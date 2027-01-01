@@ -40,7 +40,8 @@ use crate::{
         MobileHost, MobileHostConfig,
     },
     mobile_project::{
-        MobileAccess, MobileAsk, MobileAskRequest, MobileProjectRequest, MobileProjectView,
+        MobileAccess, MobileAsk, MobileAskRequest, MobileProjectRequest, MobileProjectRow,
+        MobileProjectView, MobileProjects,
     },
     mobile_screen::{PhoneScreen, ScreenLane, SCREENS},
     pane_runtime::OUTPUT_BATCH_MAX_BYTES,
@@ -204,6 +205,15 @@ struct Computer<'a> {
     pm_files: bool,
     /// It gives a message to its PM once, however often the phone sends it.
     pm_once: bool,
+}
+
+#[derive(Serialize)]
+struct ProjectChoice<'a> {
+    kind: &'static str,
+    project: &'a str,
+    /// `one_project`: the phone is not allowed another one. `closed`: it is not
+    /// open on this computer now.
+    refused: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -567,6 +577,9 @@ pub struct MobileReadPump {
     /// The newest talk, questions and tasks, when they changed.
     view: Option<MobileReadDelivery>,
     sent_view: Option<MobileProjectView>,
+    /// The newest list of this computer's projects, when it changed.
+    projects: Option<MobileReadDelivery>,
+    sent_projects: Option<MobileProjects>,
     /// The asks whose outcome the phone still waits for.
     asks: HashMap<u64, Instant>,
     /// An ask came to its end, so the view is probably old.
@@ -599,6 +612,8 @@ impl MobileReadPump {
             grids: Vec::new(),
             view: None,
             sent_view: None,
+            projects: None,
+            sent_projects: None,
             asks: HashMap::new(),
             asked: false,
             moved: false,
@@ -652,7 +667,10 @@ impl MobileReadPump {
                 continue;
             }
             let first = self.projection.take().or_else(|| self.grids.pop());
-            if let Some(first) = first.or_else(|| self.view.take()) {
+            if let Some(first) = first
+                .or_else(|| self.view.take())
+                .or_else(|| self.projects.take())
+            {
                 self.pending = Some((first, 0));
                 continue;
             }
@@ -798,6 +816,44 @@ impl MobileReadPump {
             self.sent_view = Some(view);
         } else {
             tracing::warn!(target: "gwt::mobile_transport", "the talk is too long for the phone");
+        }
+    }
+
+    /// Replace the waiting list of projects, unless the phone has the same
+    /// one. `None`: the phone is allowed this one project only.
+    fn push_projects(&mut self, rows: Option<Vec<MobileProjectRow>>) {
+        let list = MobileProjects {
+            all: rows.is_some(),
+            projects: rows.unwrap_or_default(),
+        };
+        if self.sent_projects.as_ref() == Some(&list) {
+            return;
+        }
+        let snapshot_id = format!("projects-{}", self.next_snapshot);
+        self.next_snapshot += 1;
+        if let Ok(frames) = encode_snapshot_chunks(&list, &snapshot_id) {
+            self.projects = Some(MobileReadDelivery {
+                project: self.project.clone(),
+                pane_ids: Vec::new(),
+                frames,
+            });
+            self.sent_projects = Some(list);
+        }
+    }
+
+    /// What became of the phone's wish to go on with `chosen`.
+    fn push_choice(&mut self, chosen: &ProjectKey, refused: Option<&'static str>) {
+        let answer = ProjectChoice {
+            kind: "project_choice",
+            project: chosen.as_str(),
+            refused,
+        };
+        if let Ok(frame) = encode_text_frame(&answer) {
+            self.grids.push(MobileReadDelivery {
+                project: self.project.clone(),
+                pane_ids: Vec::new(),
+                frames: vec![frame],
+            });
         }
     }
 
@@ -958,6 +1014,10 @@ pub enum MobileCommand {
     SnapshotResync,
     /// The phone's page shows the project's talk, questions and tasks.
     ProjectOpen,
+    /// The page lists the projects of this computer.
+    ProjectsOpen,
+    /// The phone goes on with this project on the same connection.
+    ProjectChoose(ProjectKey),
     /// The page shows the terminals, or something else for now.
     Terminals {
         on: bool,
@@ -1022,6 +1082,10 @@ pub struct InvalidMobileCommand;
 enum WireCommand {
     SnapshotResync {},
     ProjectOpen {},
+    ProjectsOpen {},
+    ProjectChoose {
+        project: String,
+    },
     Terminals {
         on: bool,
     },
@@ -1089,6 +1153,10 @@ pub fn decode_command(frame: &[u8], binary: bool) -> Result<MobileCommand, Inval
     match serde_json::from_slice(frame).map_err(|_| InvalidMobileCommand)? {
         WireCommand::SnapshotResync {} => Ok(MobileCommand::SnapshotResync),
         WireCommand::ProjectOpen {} => Ok(MobileCommand::ProjectOpen),
+        WireCommand::ProjectsOpen {} => Ok(MobileCommand::ProjectsOpen),
+        WireCommand::ProjectChoose { project } => ProjectKey::parse(&project)
+            .map(MobileCommand::ProjectChoose)
+            .map_err(|_| InvalidMobileCommand),
         WireCommand::Terminals { on } => Ok(MobileCommand::Terminals { on }),
         WireCommand::TerminalWatch { window } => Ok(MobileCommand::TerminalWatch { window }),
         WireCommand::ProjectAsk { id, ask } => Ok(MobileCommand::ProjectAsk { id, ask }),
@@ -1148,6 +1216,10 @@ pub enum MobileInbound {
     SnapshotResync,
     /// Send the Project's talk, questions and tasks from now on.
     ProjectOpen,
+    /// Send the list of this computer's projects from now on.
+    ProjectsOpen,
+    /// Let the phone prove its key for this project and go on with it.
+    ProjectChoose(ProjectKey),
     /// Send the terminals from now on, or not.
     Terminals {
         on: bool,
@@ -1238,6 +1310,8 @@ pub fn admit_command(
             Ok(client.while_current(project, || match command {
                 MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
                 MobileCommand::ProjectOpen => Some(MobileInbound::ProjectOpen),
+                MobileCommand::ProjectsOpen => Some(MobileInbound::ProjectsOpen),
+                MobileCommand::ProjectChoose(chosen) => Some(MobileInbound::ProjectChoose(chosen)),
                 MobileCommand::Terminals { on } => Some(MobileInbound::Terminals { on }),
                 MobileCommand::TerminalWatch { window } => Some(MobileInbound::TerminalWatch {
                     window: window.filter(|window| allows_pane(window)),
@@ -1313,6 +1387,10 @@ const RENEWAL_INTERVAL: Duration = Duration::from_secs(60);
 /// Key presses of one session the PC works on at once. The rest wait here, in
 /// order, so that the PC's own controls never stand behind them.
 const INPUTS_AT_ONCE: usize = 16;
+/// How long a phone that goes on with another project waits for what it typed
+/// before, and how often that is looked at.
+const LAST_INPUTS: Duration = Duration::from_secs(2);
+const CHOICE_RECHECK: Duration = Duration::from_millis(50);
 /// Longest text one session may have waiting: far more than a person pastes.
 const MAX_WAITING_INPUT_BYTES: usize = 1024 * 1024;
 /// What a waiting key press counts for besides its text.
@@ -1322,6 +1400,9 @@ const INPUT_OVERHEAD_BYTES: usize = 256;
 pub(crate) const VIEW_INTERVAL: Duration = Duration::from_secs(3);
 /// The same while it shows several computers and none of their terminals.
 const QUIET_VIEW_INTERVAL: Duration = Duration::from_secs(10);
+/// How soon the list of projects is asked for again when it could not be read
+/// and the phone waits to go on with one.
+const LIST_AGAIN: Duration = Duration::from_secs(1);
 /// The shortest time between two of them when its terminals begin and end
 /// something.
 const MOVED_VIEW_INTERVAL: Duration = Duration::from_millis(500);
@@ -1406,52 +1487,70 @@ pub struct MobileResync {
 /// `request_resync` is called once at the start, whenever the phone asks,
 /// when dropped output must be repaired, and when the open windows changed. `request_project` is called for each
 /// admitted ask, and every few seconds for the Project's talk, questions and
-/// tasks once the phone asked for them. On return the client is unregistered
+/// tasks once the phone asked for them. A phone that is allowed every project
+/// may go on with another one: then the same runs for that project, as another
+/// client, by a fresh proof of the phone's key. On return the client is unregistered
 /// and the peer closed.
 #[allow(clippy::too_many_arguments)]
 pub async fn drive_peer(
     session: MobileSession,
     hub: ClientHub,
-    submit_input: impl FnMut(Arc<MobileInputRequest>),
-    request_resync: impl FnMut(MobileResync),
-    request_project: impl FnMut(MobileProjectRequest),
+    mut submit_input: impl FnMut(Arc<MobileInputRequest>),
+    mut request_resync: impl FnMut(MobileResync),
+    mut request_project: impl FnMut(MobileProjectRequest),
     allows_pane: impl Fn(&str) -> bool,
-    now: impl FnMut() -> u64,
+    mut now: impl FnMut() -> u64,
     stop: watch::Receiver<bool>,
 ) -> MobileSessionEnd {
     let MobileSession {
         mut peer,
         socket,
-        connection,
-        client_id,
-        project,
+        mut connection,
+        client_id: first_client,
+        mut project,
     } = session;
-    // A phone in a pocket shows nothing: it must not count as an open page,
-    // or the PC would keep its own notices back.
-    let queue = hub.register_operation(client_id.clone(), ClientScope::Project(project.clone()));
-    let end = match hub.capture_project_binding(&client_id) {
-        Some(client) => {
-            run_session(
-                &mut peer,
-                &socket,
-                &connection,
-                &hub,
-                &queue,
-                &client,
-                &client_id,
-                &project,
-                submit_input,
-                request_resync,
-                request_project,
-                allows_pane,
-                now,
-                stop,
-            )
-            .await
+    let mut client_id = first_client.clone();
+    let mut moves = 0_u64;
+    let end = loop {
+        // A phone in a pocket shows nothing: it must not count as an open page,
+        // or the PC would keep its own notices back.
+        let queue =
+            hub.register_operation(client_id.clone(), ClientScope::Project(project.clone()));
+        let end = match hub.capture_project_binding(&client_id) {
+            Some(client) => {
+                run_session(
+                    &mut peer,
+                    &socket,
+                    &connection,
+                    &hub,
+                    &queue,
+                    &client,
+                    &client_id,
+                    &project,
+                    moves > 0,
+                    &mut submit_input,
+                    &mut request_resync,
+                    &mut request_project,
+                    &allows_pane,
+                    &mut now,
+                    stop.clone(),
+                )
+                .await
+            }
+            None => Err(MobileSessionEnd::ClientClosed),
+        };
+        hub.unregister(&client_id);
+        match end {
+            // Another client, so that nothing on its way to the one before
+            // reaches the phone as part of this project.
+            Ok(moved) => {
+                (connection, project) = moved;
+                moves += 1;
+                client_id = format!("{first_client}-{moves}");
+            }
+            Err(end) => break end,
         }
-        None => MobileSessionEnd::ClientClosed,
     };
-    hub.unregister(&client_id);
     // The phone would learn it only from the silence, some 20 seconds later.
     // One that hung up or fell silent itself is no longer alive here.
     if peer.is_alive() {
@@ -1952,17 +2051,20 @@ pub async fn route_reconnects(
     establishing.shutdown().await;
 }
 
-/// Ask the phone to prove its key again. `None`: the channel is busy, so the
-/// next turn tries again.
+/// Ask the phone to prove its key again, or for `another` project. `None`: the
+/// channel is busy, so the next turn tries again.
 fn send_renewal(
     peer: &mut HostWebRtcPeer,
     connection: &MobileConnection,
+    another: Option<&ProjectKey>,
     binding: &PeerBinding,
     now: u64,
 ) -> Result<Option<String>, MobileSessionEnd> {
-    let challenge = connection
-        .challenge_renewal(binding, now)
-        .map_err(MobileSessionEnd::Authorization)?;
+    let challenge = match another {
+        Some(project) => connection.challenge_for(project, binding, now),
+        None => connection.challenge_renewal(binding, now),
+    };
+    let challenge = challenge.map_err(MobileSessionEnd::Authorization)?;
     let frame = String::from_utf8(challenge.signing_payload)
         .ok()
         .and_then(|signing_payload| {
@@ -1983,6 +2085,35 @@ fn send_renewal(
     }
 }
 
+/// The same phone on the same connection, now for another project.
+type Moved = (Arc<MobileConnection>, ProjectKey);
+
+/// Another project that the phone chose, on its way.
+enum Choice {
+    /// The runtime is asked whether it is open.
+    Asked(ProjectKey),
+    /// It is. The phone has to prove its key for it.
+    Open(ProjectKey),
+    Challenged {
+        id: String,
+        project: ProjectKey,
+    },
+    Proven {
+        moved: Moved,
+        since: Instant,
+    },
+}
+
+impl Choice {
+    fn is_asked(&self) -> bool {
+        matches!(self, Self::Asked(_))
+    }
+
+    fn is_proof_of(&self, challenge_id: &str) -> bool {
+        matches!(self, Self::Challenged { id, .. } if id == challenge_id)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_session(
     peer: &mut HostWebRtcPeer,
@@ -1993,13 +2124,14 @@ async fn run_session(
     client: &ClientProjectBinding,
     client_id: &str,
     project: &ProjectKey,
+    has_moved: bool,
     mut submit_input: impl FnMut(Arc<MobileInputRequest>),
     mut request_resync: impl FnMut(MobileResync),
     mut request_project: impl FnMut(MobileProjectRequest),
     allows_pane: impl Fn(&str) -> bool,
     mut now: impl FnMut() -> u64,
     mut stop: watch::Receiver<bool>,
-) -> MobileSessionEnd {
+) -> Result<Moved, MobileSessionEnd> {
     let mut pump = MobileReadPump::new(project.clone());
     let mut datagram = vec![0; DATAGRAM_BYTES];
     let (tabs, mut projected) = mpsc::channel(1);
@@ -2017,16 +2149,24 @@ async fn run_session(
     let mut view: Option<mpsc::Receiver<MobileProjectView>> = None;
     let mut updating = hub.updating();
     let mut said_updating = false;
+    let mut projects_open = false;
+    let mut listed_at = None;
+    let mut list: Option<mpsc::Receiver<Vec<MobileProjectRow>>> = None;
+    let mut choice: Option<Choice> = None;
+    if has_moved {
+        // Whatever comes after this is of the project the phone chose.
+        pump.push_choice(project, None);
+    }
     loop {
         if *stop.borrow_and_update() {
-            return MobileSessionEnd::Stopped;
+            return Err(MobileSessionEnd::Stopped);
         }
         let Some(binding) = peer.peer_binding() else {
-            return MobileSessionEnd::PeerClosed;
+            return Err(MobileSessionEnd::PeerClosed);
         };
         if let Err(error) = connection.with_authorized_read(project, &binding, &mut now, || Ok(()))
         {
-            return MobileSessionEnd::Authorization(error);
+            return Err(MobileSessionEnd::Authorization(error));
         }
         let time = now();
         // A phone that does not answer simply reaches the session's end.
@@ -2035,11 +2175,36 @@ async fn run_session(
                 .as_ref()
                 .is_none_or(|(_, sent)| sent.elapsed() >= RENEWAL_INTERVAL)
         {
-            match send_renewal(peer, connection, &binding, time) {
+            match send_renewal(peer, connection, None, &binding, time) {
                 Ok(Some(id)) => renewal = Some((id, Instant::now())),
                 Ok(None) => {}
-                Err(end) => return end,
+                Err(end) => return Err(end),
             }
+        }
+        match &choice {
+            Some(Choice::Open(chosen)) => {
+                match send_renewal(peer, connection, Some(chosen), &binding, time) {
+                    Ok(Some(id)) => {
+                        choice = Some(Choice::Challenged {
+                            id,
+                            project: chosen.clone(),
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(end) => return Err(end),
+                }
+            }
+            // What was typed before still belongs to this project, and is
+            // taken only while this client is there.
+            Some(Choice::Proven { since, .. })
+                if (waiting.is_empty() && places.available_permits() == INPUTS_AT_ONCE)
+                    || since.elapsed() >= LAST_INPUTS =>
+            {
+                if let Some(Choice::Proven { moved, .. }) = choice.take() {
+                    return Ok(moved);
+                }
+            }
+            _ => {}
         }
         // The connection ends by it, and the page tells that from a fault.
         let is_updating = *updating.borrow_and_update();
@@ -2048,7 +2213,7 @@ async fn run_session(
             match peer.try_send_text(&word.to_string()) {
                 Ok(true) => said_updating = is_updating,
                 Ok(false) => {}
-                Err(_) => return MobileSessionEnd::PeerClosed,
+                Err(_) => return Err(MobileSessionEnd::PeerClosed),
             }
         }
         if first_word.is_some_and(|until| until <= Instant::now()) {
@@ -2108,18 +2273,40 @@ async fn run_session(
                 reply,
             });
         }
+        let is_choosing = choice.as_ref().is_some_and(Choice::is_asked);
+        let every = if is_choosing {
+            LIST_AGAIN
+        } else {
+            QUIET_VIEW_INTERVAL
+        };
+        if (projects_open || is_choosing)
+            && list.is_none()
+            && listed_at.is_none_or(|at: Instant| at.elapsed() >= every)
+        {
+            listed_at = Some(Instant::now());
+            if connection.has_all_projects() {
+                let (reply, received) = mpsc::channel(1);
+                list = Some(received);
+                request_project(MobileProjectRequest::Projects { reply });
+            } else {
+                pump.push_projects(None);
+                if let Some(Choice::Asked(chosen)) = choice.take_if(|one| one.is_asked()) {
+                    pump.push_choice(&chosen, Some("one_project"));
+                }
+            }
+        }
         match pump.pump(queue, peer, connection, client, &mut now, &allows_pane) {
-            Ok(MobileReadPumpStatus::Closed) => return MobileSessionEnd::ClientClosed,
+            Ok(MobileReadPumpStatus::Closed) => return Err(MobileSessionEnd::ClientClosed),
             Ok(_) => {}
             Err(MobileReadSendError::Authorization(error)) => {
-                return MobileSessionEnd::Authorization(error)
+                return Err(MobileSessionEnd::Authorization(error))
             }
-            Err(_) => return MobileSessionEnd::PeerClosed,
+            Err(_) => return Err(MobileSessionEnd::PeerClosed),
         }
 
         let deadline = loop {
             match peer.poll_output() {
-                Err(_) => return MobileSessionEnd::PeerClosed,
+                Err(_) => return Err(MobileSessionEnd::PeerClosed),
                 Ok(Output::Transmit(packet)) => {
                     socket
                         .send(packet.source, packet.destination, &packet.contents)
@@ -2141,7 +2328,7 @@ async fn run_session(
                         Ok(MobileInbound::TerminalInput(request)) => {
                             waiting_bytes += request.data().len() + INPUT_OVERHEAD_BYTES;
                             if waiting_bytes > MAX_WAITING_INPUT_BYTES {
-                                return MobileSessionEnd::TooMuchInput;
+                                return Err(MobileSessionEnd::TooMuchInput);
                             }
                             waiting.push_back(request);
                         }
@@ -2176,6 +2363,17 @@ async fn run_session(
                             first_word = first_word.map(|_| Instant::now());
                             if !std::mem::replace(&mut project_open, true) {
                                 pump.push_computer(&crate::process::current_hostname());
+                            }
+                        }
+                        Ok(MobileInbound::ProjectsOpen) => {
+                            projects_open = true;
+                            listed_at = None;
+                        }
+                        Ok(MobileInbound::ProjectChoose(chosen)) => {
+                            // One at a time; the phone waits for the answer.
+                            if choice.is_none() {
+                                choice = Some(Choice::Asked(chosen));
+                                (listed_at, list) = (None, None);
                             }
                         }
                         Ok(MobileInbound::ProjectAsk(request)) => {
@@ -2220,22 +2418,44 @@ async fn run_session(
                             challenge_id,
                             signature,
                         }) => {
+                            if let Some(Choice::Challenged { project, .. }) =
+                                choice.take_if(|one| one.is_proof_of(&challenge_id))
+                            {
+                                let next = connection.go_on_with(
+                                    &project,
+                                    &challenge_id,
+                                    &binding,
+                                    &signature,
+                                    now(),
+                                );
+                                match next {
+                                    Ok(next) => {
+                                        choice = Some(Choice::Proven {
+                                            moved: (Arc::new(next), project),
+                                            since: Instant::now(),
+                                        });
+                                    }
+                                    Err(error) => {
+                                        return Err(MobileSessionEnd::Authorization(error))
+                                    }
+                                }
+                            }
                             // An answer to an earlier challenge changes nothing.
                             if renewal.as_ref().is_some_and(|(id, _)| *id == challenge_id) {
                                 renewal = None;
                                 if let Err(error) =
                                     connection.renew(&challenge_id, &binding, &signature, now())
                                 {
-                                    return MobileSessionEnd::Authorization(error);
+                                    return Err(MobileSessionEnd::Authorization(error));
                                 }
                             }
                         }
                         Err(MobileCommandError::Invalid(_) | MobileCommandError::Scope) => {}
                         Err(MobileCommandError::Authorization(error)) => {
-                            return MobileSessionEnd::Authorization(error)
+                            return Err(MobileSessionEnd::Authorization(error))
                         }
                         Err(MobileCommandError::Transport(_)) => {
-                            return MobileSessionEnd::PeerClosed
+                            return Err(MobileSessionEnd::PeerClosed)
                         }
                     }
                 }
@@ -2244,6 +2464,12 @@ async fn run_session(
         };
         let deadline = deadline.min(Instant::now() + AUTHORIZATION_RECHECK);
         let deadline = first_word.map_or(deadline, |until| deadline.min(until));
+        let deadline = match choice {
+            Some(Choice::Open(_) | Choice::Proven { .. }) => {
+                deadline.min(Instant::now() + CHOICE_RECHECK)
+            }
+            _ => deadline,
+        };
 
         tokio::select! {
             Ok(place) = places.clone().acquire_owned(), if !waiting.is_empty() => {
@@ -2254,12 +2480,12 @@ async fn run_session(
             }
             changed = stop.changed() => {
                 if changed.is_err() {
-                    return MobileSessionEnd::Stopped;
+                    return Err(MobileSessionEnd::Stopped);
                 }
             }
             received = socket.recv_from(&mut datagram) => {
                 let Ok((len, source, local)) = received else {
-                    return MobileSessionEnd::Transport;
+                    return Err(MobileSessionEnd::Transport);
                 };
                 let Ok(contents) = datagram[..len].try_into() else {
                     continue;
@@ -2274,12 +2500,12 @@ async fn run_session(
                     },
                 );
                 if peer.handle_input(input).is_err() {
-                    return MobileSessionEnd::PeerClosed;
+                    return Err(MobileSessionEnd::PeerClosed);
                 }
             }
             _ = tokio::time::sleep_until(deadline.into()) => {
                 if peer.handle_input(Input::Timeout(Instant::now())).is_err() {
-                    return MobileSessionEnd::PeerClosed;
+                    return Err(MobileSessionEnd::PeerClosed);
                 }
             }
             _ = queue.wait_ready() => {}
@@ -2289,6 +2515,19 @@ async fn run_session(
                 if !pump.quiet {
                     let opened = pump.push_projection(&tab, &allows_pane).into_iter();
                     repair.extend(opened.filter(|pane| !on_their_way.has(pane)));
+                }
+            }
+            received = async { list.as_mut().expect("a list is awaited").recv().await }, if list.is_some() => {
+                list = None;
+                if let Some(rows) = received {
+                    if let Some(Choice::Asked(chosen)) = choice.take_if(|one| one.is_asked()) {
+                        if rows.iter().any(|row| row.key == chosen.as_str()) {
+                            choice = Some(Choice::Open(chosen));
+                        } else {
+                            pump.push_choice(&chosen, Some("closed"));
+                        }
+                    }
+                    pump.push_projects(Some(rows));
                 }
             }
             received = async { view.as_mut().expect("a view is awaited").recv().await }, if view.is_some() => {

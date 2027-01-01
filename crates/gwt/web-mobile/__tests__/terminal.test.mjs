@@ -1,55 +1,17 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { rm } from "node:fs/promises";
 import { parseHTML } from "linkedom";
-import { build } from "../build.mjs";
+import { builtPage } from "./built-page.mjs";
 
-// The terminal's own library comes with the built page. This one only keeps
-// what is written into it.
-const built = await mkdtemp(path.join(tmpdir(), "gwt-mobile-terminal-"));
+const { built, file } = await builtPage();
 after(() => rm(built, { recursive: true }));
-await build(built);
-// The folder is named by its content.
-const target = path.join(built, (await readdir(built)).find(name => /^[0-9a-f]{12}$/.test(name)));
-await writeFile(path.join(target, "package.json"), '{"type":"module"}');
-await writeFile(
-  path.join(target, "vendor/xterm.mjs"),
-  `export class Terminal {
-    constructor(options) { Object.assign(this, { options, cols: options.cols, rows: options.rows, text: "", sizes: [] }); }
-    open() {}
-    write(bytes, done) { this.text += Buffer.from(bytes).toString(); done?.(); }
-    resize(cols, rows) { Object.assign(this, { cols, rows }); this.sizes.push([cols, rows, this.text]); }
-    dispose() { this.disposed = true; }
-    textarea = globalThis.document.createElement("textarea");
-    asked = [];
-    parser = {
-      registerCsiHandler: ({ prefix = "", intermediates = "", final }, take) => this.asked.push([prefix + intermediates + final, take([])]),
-      registerDcsHandler: ({ intermediates, final }, take) => this.asked.push(["DCS " + intermediates + final, take([])]),
-      registerOscHandler: (code, take) => this.asked.push(["OSC " + code, take("?"), take("rgb:00/00/00")]),
-    };
-    onData(typed) { this.typed = typed; }
-    attachCustomKeyEventHandler(press) { this.press = press; }
-    selection = "";
-    hasSelection() { return Boolean(this.selection); }
-    getSelection() { return this.selection; }
-    clearSelection() { this.selection = ""; }
-    buffer = { active: { baseY: 0, viewportY: 0 } };
-    onSelectionChange(done) { this.selected = done; }
-    onScroll(done) { this.scrolled = done; }
-    scrollLines(lines) { const active = this.buffer.active; active.viewportY = Math.max(0, Math.min(active.baseY, active.viewportY + lines)); }
-    modes = { mouseTrackingMode: "none" };
-    focus() { this.focused = true; }
-  }`,
-);
 globalThis.requestAnimationFrame = () => 0;
 globalThis.cancelAnimationFrame = () => {};
 // What the page listens to from its start.
 const page = {};
 globalThis.addEventListener = (kind, take) => (page[kind] = take);
-const { TerminalScreen } = await import(pathToFileURL(path.join(target, "terminal.js")));
+const { TerminalScreen } = await import(file("terminal.js"));
 globalThis.addEventListener = () => {};
 const { keptWords } = await import("../project.js");
 

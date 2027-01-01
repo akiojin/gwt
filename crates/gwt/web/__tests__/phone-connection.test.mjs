@@ -293,6 +293,33 @@ test("tells two phones of one name apart, and ends the access of the one that wa
   assert.deepEqual(screen.asked.at(-1), { action: "revoke", device_id: "old" });
 });
 
+// mobile-remote-access AC-083
+test("offers every project to a phone from before, in gwt's own window only", async () => {
+  const old = { device_id: "old", name: "iPhone", expires_at: soon(), added_at: 1, revoked: false };
+  const screen = setUp(state({ devices: [old, { ...old, device_id: "new", name: "iPad", all_projects: true }] }));
+  await screen.open();
+  const words = () => screen.container.textContent;
+  assert.equal(words().split("One project only").length, 2, "only the one that has one");
+  screen.answer(state({ devices: [old], widening: { device_id: "old", asking: true, problem: null } }));
+  await screen.press("Allow all projects");
+  assert.deepEqual(screen.asked.at(-1), { action: "allow_all_projects", device_id: "old" });
+  assert.match(words(), /opened one more window on this computer.*Press Allow all projects in it/);
+  assert.ok(![...screen.container.querySelectorAll("button")].some(button => button.textContent === "Allow all projects"), "asked once");
+  assert.equal(screen.waits.at(-1), 1_000, "the answer shows soon");
+  screen.answer(state({ devices: [old], widening: { device_id: "old", asking: false, problem: "no display" } }));
+  screen.timers.at(-1)();
+  await screen.settle();
+  assert.match(words(), /no display/);
+  screen.answer(state({ devices: [{ ...old, all_projects: true }] }));
+  await screen.press("Allow all projects");
+  assert.doesNotMatch(words(), /One project only/);
+
+  // Turned off, gwt has no list that it could change.
+  const off = setUp(state({ enabled: false, devices: [old] }));
+  await off.open();
+  assert.match(off.container.textContent, /Turn this on to allow it every project/);
+});
+
 test("asks GitHub again at a press, but not before the time GitHub set", async () => {
   const problem = { github_problem: "GitHub could not be reached" };
   const screen = setUp(state({ link: problem }));

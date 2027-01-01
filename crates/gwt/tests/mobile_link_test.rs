@@ -26,6 +26,7 @@ use std::{
 };
 use support::{
     hex_digest, own_repository, unix_now, GitHub, Pc, NEW_NAME, PAGE_ORIGIN, PANE, PROJECT,
+    SECOND_PROJECT,
 };
 use tokio::net::UdpSocket;
 use uuid::Uuid;
@@ -1790,6 +1791,179 @@ async fn the_window_on_the_pc_answers_for_a_phone() {
     line.ended().await;
     let view = stage.pc.panel(json!({"action": "status"})).unwrap();
     assert_eq!(view["devices"].as_array().unwrap().len(), 1);
+}
+
+/// The next event that came as a whole, such as the list of projects.
+async fn whole_event(line: &mut Line, kind: &str) -> Value {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let mut bytes = Vec::new();
+    loop {
+        let frame = line.frame().await.expect("the PC closed the session");
+        if frame["type"] != "snapshot_chunk" {
+            continue;
+        }
+        if frame["index"] == 0 {
+            bytes.clear();
+        }
+        bytes.extend(
+            STANDARD
+                .decode(frame["data_base64"].as_str().unwrap())
+                .unwrap(),
+        );
+        if frame["index"].as_u64().unwrap() + 1 < frame["count"].as_u64().unwrap() {
+            continue;
+        }
+        let event: Value = serde_json::from_slice(&bytes).unwrap();
+        if event["kind"] == kind {
+            return event;
+        }
+    }
+}
+
+async fn frame_where(line: &mut Line, name: &str, value: &str) -> Value {
+    loop {
+        let frame = line.frame().await.expect("the PC closed the session");
+        if frame[name] == value {
+            return frame;
+        }
+    }
+}
+
+// mobile-remote-access AC-082
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_goes_from_one_project_to_another_on_one_connection() {
+    let stage = stage(unix_now).await;
+    stage.pc.turn_on().await;
+    let (phone, mut line) = stage.paired().await;
+    line.shows("ready$ ").await;
+    line.send(&json!({"type": "projects_open"}));
+    let list = whole_event(&mut line, "projects").await;
+    assert_eq!(
+        list,
+        json!({"kind": "projects", "all": true, "projects": [
+            {"key": PROJECT, "name": "Kitchen garden", "waiting": 0},
+            {"key": SECOND_PROJECT, "name": "Greenhouse", "waiting": 2},
+        ]})
+    );
+
+    // One that is not open on the computer changes nothing.
+    let choose = |line: &Line, project: &str| {
+        line.send(&json!({"type": "project_choose", "project": project}));
+    };
+    choose(&line, "00000000000000aa");
+    let refused = frame_where(&mut line, "kind", "project_choice").await;
+    assert_eq!(refused["refused"], "closed");
+
+    // What was typed before still gets to the project it was typed in.
+    line.type_in("for the garden\r", 0);
+    choose(&line, SECOND_PROJECT);
+    let challenge = frame_where(&mut line, "type", "auth_challenge").await;
+    let payload: Value =
+        serde_json::from_str(challenge["signing_payload"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        payload[7], SECOND_PROJECT,
+        "the phone signs for that project"
+    );
+    line.prove(&phone, &challenge);
+    let chosen = frame_where(&mut line, "kind", "project_choice").await;
+    assert_eq!(
+        (&chosen["project"], &chosen["refused"]),
+        (&json!(SECOND_PROJECT), &json!(null))
+    );
+    let hub = &stage.pc.hub;
+    let output = |project: &str, text: &str| {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        OutboundEvent::project(
+            ProjectKey::parse(project).unwrap(),
+            BackendEvent::TerminalOutput {
+                id: PANE.into(),
+                data_base64: STANDARD.encode(text),
+            },
+        )
+    };
+    hub.dispatch(vec![
+        output(PROJECT, "left behind"),
+        output(SECOND_PROJECT, "in the greenhouse"),
+    ]);
+    let mut shown = String::new();
+    while !shown.contains("in the greenhouse") {
+        shown.push_str(&Line::shown(&line.frame().await.unwrap()));
+    }
+    assert!(!shown.contains("left behind"), "{shown}");
+    // It starts to count its key presses anew, and goes on there.
+    line.type_in("for the greenhouse\r", 0);
+    line.shows("for the greenhouse").await;
+
+    stage.end_access(&phone);
+    line.ended().await;
+}
+
+// mobile-remote-access AC-083
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_earlier_phone_gets_every_project_only_by_the_window_on_the_pc() {
+    let stage = stage(unix_now).await;
+    stage.pc.turn_on().await;
+    let (phone, line) = stage.paired().await;
+    drop(line);
+    stage.pc.end();
+    stage.pc.narrow_phones();
+    stage.pc.start().await;
+
+    let mut line = stage.dial(&phone).await.unwrap();
+    line.authenticate(&phone).await;
+    line.send(&json!({"type": "projects_open"}));
+    let list = whole_event(&mut line, "projects").await;
+    assert_eq!(
+        list,
+        json!({"kind": "projects", "all": false, "projects": []})
+    );
+    line.send(&json!({"type": "project_choose", "project": SECOND_PROJECT}));
+    let refused = frame_where(&mut line, "kind", "project_choice").await;
+    assert_eq!(refused["refused"], "one_project");
+
+    let id = phone.device_id.as_deref().unwrap();
+    let allow = || {
+        let action = json!({"action": "allow_all_projects", "device_id": id});
+        stage.pc.panel(action).unwrap()
+    };
+    let status = || stage.pc.panel(json!({"action": "status"})).unwrap();
+    // A press opens the window, and only the answer in it counts.
+    for _ in 0..2 {
+        let view = allow();
+        assert_eq!(
+            view["widening"],
+            json!({"device_id": id, "asking": true, "problem": null})
+        );
+        assert!(view["devices"][0]["all_projects"].is_null());
+    }
+    stage
+        .pc
+        .answer_widening(&Uuid::new_v4().to_string(), Ok(true));
+    assert!(status()["devices"][0]["all_projects"].is_null());
+    allow();
+    stage.pc.answer_widening(id, Ok(false));
+    assert!(status()["widening"].is_null());
+    allow();
+    stage.pc.answer_widening(id, Err("no display".into()));
+    assert_eq!(status()["widening"]["problem"], "no display");
+    // What cannot be kept does not count either.
+    allow();
+    stage.pc.refuse_writes(true);
+    stage.pc.answer_widening(id, Ok(true));
+    stage.pc.refuse_writes(false);
+    assert_eq!(status()["widening"]["asking"], false);
+    assert!(status()["devices"][0]["all_projects"].is_null());
+
+    allow();
+    stage.pc.answer_widening(id, Ok(true));
+    let view = status();
+    assert!(view["widening"].is_null());
+    assert_eq!(view["devices"][0]["all_projects"], true);
+    line.send(&json!({"type": "projects_open"}));
+    assert_eq!(whole_event(&mut line, "projects").await["all"], true);
+
+    stage.pc.restart().await;
+    assert_eq!(status()["devices"][0]["all_projects"], true, "it stays");
 }
 
 /// Mailboxes are put away independently of each other.

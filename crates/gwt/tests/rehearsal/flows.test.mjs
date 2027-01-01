@@ -776,6 +776,39 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
     });
   }));
 
+  // mobile-remote-access FR-072.
+  test("one permission lets the phone into both projects of the computer", () => walk({ projects: ["greeter", "clock"], pace: 12, phone: true }, async (rig, step) => {
+    const greeter = rig.key, clock = Object.keys(rig.pages).find(key => key !== greeter);
+    const said = (key, words) => rig.lines("typed.jsonl").filter(row => isPm(row.cwd) && row.cwd.includes(key) && row.text.includes(words)).length;
+    let phone;
+    await step("it is allowed in one project, and sees both", async () => {
+      phone = await rig.connectPhone();
+      await rig.until("the project on the phone", () => phone.now);
+      const list = await rig.until("the projects on the phone", () => phone.projects);
+      assert.deepEqual([list.all, list.projects.map(row => row.key).sort()], [true, [greeter, clock].sort()]);
+      assert.ok(!JSON.stringify(list).includes(rig.home), "where they are stays on the computer");
+    });
+    await step("its words get to the PM of the project that it is in", async () => {
+      await phone.ask({ ask: "tell", text: "Hello from the first one." });
+      await phone.goTo(clock);
+      await rig.until("the other project on the phone", () => phone.now, 60_000);
+      await phone.ask({ ask: "tell", text: "Hello from the second one." });
+      await rig.until("both PMs have them", () => said(greeter, "the first one") && said(clock, "the second one"), 120_000);
+      assert.deepEqual([said(clock, "the first one"), said(greeter, "the second one")], [0, 0]);
+    });
+    await step("the screens of the computer are those of that project", async () => {
+      await phone.openScreens();
+      const { workspace } = await rig.until("the project on its screens", () => phone.screen.find(row => row.kind === "workspace_state"), 60_000);
+      assert.deepEqual(workspace.tabs.map(tab => tab.project_key), [clock]);
+    });
+    await step("one that is not open there is refused, and it goes back to the first", async () => {
+      await assert.rejects(phone.goTo("00000000000000aa"), error => error.kind === "closed");
+      await phone.goTo(greeter);
+      const now = await rig.until("the first project again", () => phone.now, 60_000);
+      assert.ok(now.messages.some(row => row.text.includes("the first one")) && !now.messages.some(row => row.text.includes("the second one")));
+    });
+  }));
+
   // installer-and-update FR-125. gwt says once that there is a new version.
   test("a new version is known, then automatic updates are switched on, and gwt updates by itself", () => walk({ pace: 12, updates: true }, async (rig, step) => {
     await step("gwt updates by itself, with no page open", () => rig.updateWithNobodyThere(async () => {

@@ -60,6 +60,30 @@ pub struct MobileProjectView {
     pub talk_problem: Option<String>,
 }
 
+/// The projects of this computer as the phone lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename = "projects")]
+pub struct MobileProjects {
+    /// Without it the phone is allowed one project, and hears of no other.
+    pub all: bool,
+    pub projects: Vec<MobileProjectRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MobileProjectRow {
+    pub key: String,
+    pub name: String,
+    /// How many questions wait for the person. `None`: they could not be read.
+    pub waiting: Option<usize>,
+}
+
+/// How many of these questions wait for the person now.
+pub fn waiting_now(items: &[DecisionItem]) -> usize {
+    (items.iter().map(question))
+        .filter(|question| !question.later)
+        .count()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MobilePmAsks {
     /// The terminal to open.
@@ -278,6 +302,11 @@ pub enum MobileProjectRequest {
         reply: mpsc::Sender<MobileProjectView>,
     },
     Ask(Box<MobileAskRequest>),
+    /// The projects that are open on this computer now, for a phone that the
+    /// person allowed all of them.
+    Projects {
+        reply: mpsc::Sender<Vec<MobileProjectRow>>,
+    },
     /// What a page of the computer's own screens asks from the phone.
     Screen(Box<MobileScreenRequest>),
     /// A file for one of those pages.

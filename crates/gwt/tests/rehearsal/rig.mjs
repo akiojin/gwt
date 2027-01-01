@@ -235,7 +235,7 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
     async phoneAgain() {
       await rig.until("phone connections are on", async () => { const { enabled, link } = await rig.phones({ action: "status" }); return enabled && link && !link.github_problem; }, 60_000);
       await phone.does({ dial: true }, "connected");
-      return phone.opens();
+      return phone.opens(rig.key);
     },
     // What runs in this home: the programs, and what each was started with.
     processes: () => mine().map(({ pid, parent, row }) => ({ pid, parent, args: row })),
@@ -308,22 +308,31 @@ async function startPhone(file, home, env, at) {
   const tell = ask => child.stdin.write(`${JSON.stringify(ask)}\n`);
   const { github, app } = await hears("github");
   Object.assign(env, { GWT_MOBILE_TEST_ENDPOINTS: `${github},${github}`, GWT_MOBILE_GITHUB_APP: app });
-  return { row, does: (ask, until) => { tell(ask); return hears(until); }, opens() {
+  return { row, does: (ask, until) => { tell(ask); return hears(until); }, opens(project) {
     const channel = { readyState: "open", send: text => tell({ send: JSON.parse(text) }) };
-    const connection = new Connection({ addEventListener() {}, close() {} }, channel, { follow: ({ frame }) => { follow = frame; } });
+    const connection = new Connection({ addEventListener() {}, close() {} }, channel, { follow: ({ frame }) => { follow = frame; } }, async challenge => tell({ prove: challenge }), project);
     const asks = new Asks(frame => connection.send(frame));
     // `screen` is what a page of the computer hears on this phone, and what the
     // computer did not take from it.
-    const view = { now: null, screen: [], ask: ask => asks.ask(ask),
+    const view = { now: null, screen: [], projects: null, ask: ask => asks.ask(ask),
       async openScreens() {
         await inTime(new Promise(done => { opened = done; connection.send({ type: "screen", on: true }); }), 30_000, "the computer did not open its screens");
         view.askScreen({ kind: "frontend_ready" });
+      },
+      // Another project of the computer, over the same connection. What came of
+      // the one before is not about it.
+      async goTo(key) {
+        const went = connection.choose(key);
+        await inTime(went, 30_000, "the computer did not go on with the other project");
+        Object.assign(view, { now: null, projects: null });
+        for (const type of ["project_open", "projects_open"]) connection.send({ type });
       },
       askScreen: event => connection.send({ type: "screen_ask", part: JSON.stringify(event), more: false }) };
     let parts = [], opened = () => {};
     connection.onEvent = event => {
       if (event.kind === "mobile_ask_result") asks.receive(event);
       else if (event.kind === "mobile_project") view.now = event;
+      else if (event.kind === "projects") view.projects = event;
       else if (event.type === "screen_opened") opened();
       else if (event.type === "screen_refused") view.screen.push(event);
       else if (event.type === "screen_chunk" && event.id !== "files") {
@@ -336,6 +345,7 @@ async function startPhone(file, home, env, at) {
     };
     connection.start();
     connection.send({ type: "terminals", on: false }); connection.send({ type: "project_open" });
+    connection.send({ type: "projects_open" });
     return view;
   } };
 }

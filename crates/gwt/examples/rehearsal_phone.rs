@@ -7,7 +7,8 @@
 //!
 //! `rehearsal_phone <home>` says the address of its GitHub. Then it takes one
 //! line of JSON for each thing to do: `{"pair": <project key>}`, `{"dial": true}`,
-//! and every frame for the PC as `{"send": {…}}`. What the PC sends comes back as
+//! every frame for the PC as `{"send": {…}}`, and a question of the PC that the
+//! phone's key has to sign as `{"prove": {…}}`. What the PC sends comes back as
 //! `{"frame": "…"}`.
 
 #[allow(dead_code)]
@@ -132,6 +133,9 @@ async fn main() {
                     next.authenticate(phone).await;
                     line = Some(next);
                     say(&json!({"connected": true}));
+                } else if !ask["prove"].is_null() {
+                    let phone = phone.as_ref().expect("a phone that was let in");
+                    line.as_ref().expect("a connection").prove(phone, &ask["prove"]);
                 } else {
                     line.as_ref().expect("a connection").send(&ask["send"]);
                 }
