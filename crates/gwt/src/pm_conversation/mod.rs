@@ -7,6 +7,8 @@ use std::{
 };
 
 use gwt_agent::{AgentId, Session};
+use gwt_core::timestamp::UtcTimestamp;
+use gwt_core::usage::{detect_provider_limit_notice, UsageProvider};
 use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde::{Deserialize, Serialize};
 
@@ -367,6 +369,10 @@ struct Heard {
     /// Where the failures are that Codex tells of apart from its messages. The
     /// chat shows them. To every other reader the turn still has no answer.
     failures: HashSet<usize>,
+    /// Where the tool refused at a usage limit. gwt tells of the limit and its
+    /// end by itself, so the chat does not (FR-075). Who takes the work over
+    /// still reads why the one before ended.
+    limits: HashSet<usize>,
     /// Where the newest turn begins: behind the last thing that was given to
     /// the PM. That is the words of a person, of gwt or of the tool, also those
     /// that no reader is shown.
@@ -393,7 +399,11 @@ impl CachedConversation {
             .enumerate()
             .filter(|(at, _)| {
                 let heard = &self.heard;
-                !(if chat { &heard.meanwhile } else { &heard.failures }).contains(at)
+                !(if chat {
+                    heard.meanwhile.contains(at) || heard.limits.contains(at)
+                } else {
+                    heard.failures.contains(at)
+                })
             })
             .map(|(_, message)| message)
             .collect();
@@ -415,8 +425,8 @@ impl CachedConversation {
         }
         HomeConversationPage {
             latest: snapshot,
-            // A reader with work hears of no words said meanwhile and of no
-            // failure, so every place here is also a place among `all`.
+            // A reader with work hears of no words said meanwhile, of no failure
+            // and of no limit, so every place here is also a place among `all`.
             work: self.work.as_ref().map_or_else(Vec::new, |work| {
                 debug_assert_eq!(messages.len(), all.len());
                 work.entries(
@@ -541,6 +551,7 @@ impl PmConversationReader {
                 message.role == PmConversationRole::Assistant
                     && !heard.meanwhile.contains(at)
                     && !heard.failures.contains(at)
+                    && !heard.limits.contains(at)
             })
             .map(|(_, message)| message.text.clone())
     }
@@ -965,6 +976,11 @@ fn scan_records(
         let Some(mut message) = message.or(failure) else {
             continue;
         };
+        let limit = match key.agent {
+            AgentId::ClaudeCode => claude::tells_a_limit(&value, &message.text),
+            AgentId::Codex => failed && codex::tells_a_limit(&value),
+            _ => false,
+        };
         if failed || (key.agent == AgentId::ClaudeCode && claude::is_failure(&value)) {
             message.text = masked_failure(&message.text);
         }
@@ -991,6 +1007,11 @@ fn scan_records(
         if failed {
             heard.failures.insert(index);
         }
+        if limit {
+            heard.limits.insert(index);
+        } else {
+            heard.limits.remove(&index);
+        }
         if message.role == PmConversationRole::User {
             heard.turn = heard.turn.max(index + 1);
         }
@@ -1002,6 +1023,17 @@ fn scan_records(
         }
     }
     Ok(complete_bytes)
+}
+
+/// Whether gwt gives its own notice of this refusal at a usage limit. It reads
+/// the words on the screen as it does here, at the time they were said. What it
+/// does not read as a limit stays in the chat: the reason stands nowhere else
+/// (pm-conversation-home FR-075).
+fn gwt_tells_of_it(words: &str, record: &serde_json::Value, provider: UsageProvider) -> bool {
+    let said_at = record["timestamp"].as_str();
+    let said_at = said_at.and_then(UtcTimestamp::parse_rfc3339);
+    detect_provider_limit_notice(words, said_at.unwrap_or_else(UtcTimestamp::now))
+        .is_some_and(|notice| notice.provider == Some(provider))
 }
 
 /// What a tool says of its own failure, without the credentials, mail addresses

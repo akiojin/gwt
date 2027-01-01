@@ -32,8 +32,7 @@ pub use api_error::{
 };
 pub use consumption::{ConsumptionBreakdown, DayConsumption, ProviderConsumption};
 pub use limit_notice::{
-    describe_provider_limit_notice, detect_provider_limit_notice, provider_that_refuses_at_a_limit,
-    ProviderLimitNotice,
+    describe_provider_limit_notice, detect_provider_limit_notice, ProviderLimitNotice,
 };
 pub use model_context::runs_another_model;
 pub use snapshot_store::{ProviderUsageReading, ProviderUsageWindowReading};

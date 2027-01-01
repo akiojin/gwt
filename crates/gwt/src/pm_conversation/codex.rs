@@ -1,5 +1,5 @@
-use super::{same_path, PmConversationMessage, PmConversationRole};
-use gwt_core::usage::{provider_that_refuses_at_a_limit, UsageProvider};
+use super::{gwt_tells_of_it, same_path, PmConversationMessage, PmConversationRole};
+use gwt_core::usage::UsageProvider;
 use serde_json::Value;
 use std::path::Path;
 
@@ -54,19 +54,13 @@ pub(super) fn goes_on(value: &Value) -> bool {
 }
 
 /// What Codex says of a turn that an error ended. No answer comes then, and it
-/// stands only in the record that ends the turn. Its refusal at a usage limit
-/// is left out: gwt shows the limit and its end by itself (FR-075).
+/// stands only in the record that ends the turn.
 pub(super) fn failure(value: &Value) -> Option<PmConversationMessage> {
     let payload = &value["payload"];
     if value["type"] != "event_msg" || payload["type"] != "task_complete" {
         return None;
     }
     let why = payload["error"]["message"].as_str()?.trim();
-    // The screen shows it behind this sign, and gwt reads it there.
-    let shown = format!("■ {why}");
-    if provider_that_refuses_at_a_limit(&shown) == Some(UsageProvider::Codex) {
-        return None;
-    }
     let turn = payload["turn_id"].as_str().or(value["timestamp"].as_str());
     (!why.is_empty()).then(|| PmConversationMessage {
         id: format!("failed-{}", turn.unwrap_or_default()),
@@ -75,6 +69,15 @@ pub(super) fn failure(value: &Value) -> Option<PmConversationMessage> {
         timestamp: value["timestamp"].as_str().map(str::to_owned),
         source_key: None,
         author: None,
+    })
+}
+
+/// Whether the [`failure`] is a refusal at a usage limit that gwt tells of.
+pub(super) fn tells_a_limit(value: &Value) -> bool {
+    let why = value["payload"]["error"]["message"].as_str();
+    // The screen shows it behind this sign, and gwt reads it there.
+    why.is_some_and(|why| {
+        gwt_tells_of_it(&format!("■ {}", why.trim()), value, UsageProvider::Codex)
     })
 }
 

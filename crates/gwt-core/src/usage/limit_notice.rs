@@ -93,15 +93,49 @@ fn detect_provider_limit_screen_match_with_clock(
             standing = None;
             continue;
         }
-        let Some(Refusal {
-            provider,
-            region,
-            pattern,
-            text,
-            haystack,
-        }) = refusal(response)
-        else {
-            continue;
+        let trimmed = response[0].trim();
+        let text = normalize_tail(&response.join("\n"));
+        let haystack = text.to_ascii_lowercase();
+        let (provider, region, pattern) = if trimmed == "What do you want to do?"
+            && response[1..].iter().any(|line| {
+                let option = line.trim();
+                // Claude Code 2.1.291 says "Wait", and 2.1.358 "Stop and wait".
+                option.starts_with("❯ ")
+                    && option
+                        .to_ascii_lowercase()
+                        .contains("wait for limit to reset")
+            }) {
+            (
+                UsageProvider::ClaudeCode,
+                "rate_limit_options",
+                "claude_wait_for_reset",
+            )
+        } else {
+            let heading = &text;
+            let native = if heading.starts_with("■ You've hit your usage limit.") {
+                Some((UsageProvider::Codex, "codex_usage_limit"))
+            } else if heading.starts_with("Claude usage limit reached.") {
+                Some((UsageProvider::ClaudeCode, "claude_usage_limit"))
+            } else if heading.starts_with("You've hit your ")
+                && response[1..]
+                    .iter()
+                    .any(|line| line.trim_start().starts_with("/usage-credits "))
+            {
+                Some((UsageProvider::ClaudeCode, "claude_usage_credits"))
+            } else {
+                None
+            };
+            let Some((provider, pattern)) = native else {
+                continue;
+            };
+            if !(states_a_limit_was_reached(&haystack)
+                || pattern == "claude_usage_credits" && named_limit(&haystack).is_some())
+                || !states_a_consequence(&haystack)
+                || is_model_fallback(&haystack)
+            {
+                continue;
+            }
+            (provider, "provider_response", pattern)
         };
         let now = now();
         let resets_at = parse_reset(&text, &haystack, now);
@@ -121,79 +155,6 @@ fn detect_provider_limit_screen_match_with_clock(
         });
     }
     standing
-}
-
-/// What a response says in the words of a tool that refuses at a usage limit.
-struct Refusal {
-    provider: UsageProvider,
-    region: &'static str,
-    pattern: &'static str,
-    text: String,
-    haystack: String,
-}
-
-fn refusal(response: &[&str]) -> Option<Refusal> {
-    let trimmed = response[0].trim();
-    let text = normalize_tail(&response.join("\n"));
-    let haystack = text.to_ascii_lowercase();
-    let (provider, region, pattern) = if trimmed == "What do you want to do?"
-        && response[1..].iter().any(|line| {
-            let option = line.trim();
-            // Claude Code 2.1.291 says "Wait", and 2.1.358 "Stop and wait".
-            option.starts_with("❯ ")
-                && option
-                    .to_ascii_lowercase()
-                    .contains("wait for limit to reset")
-        }) {
-        (
-            UsageProvider::ClaudeCode,
-            "rate_limit_options",
-            "claude_wait_for_reset",
-        )
-    } else {
-        let heading = &text;
-        let native = if heading.starts_with("■ You've hit your usage limit.") {
-            Some((UsageProvider::Codex, "codex_usage_limit"))
-        } else if heading.starts_with("Claude usage limit reached.") {
-            Some((UsageProvider::ClaudeCode, "claude_usage_limit"))
-        } else if heading.starts_with("You've hit your ")
-            && response[1..]
-                .iter()
-                .any(|line| line.trim_start().starts_with("/usage-credits "))
-        {
-            Some((UsageProvider::ClaudeCode, "claude_usage_credits"))
-        } else {
-            None
-        };
-        let Some((provider, pattern)) = native else {
-            return None;
-        };
-        if !(states_a_limit_was_reached(&haystack)
-            || pattern == "claude_usage_credits" && named_limit(&haystack).is_some())
-            || !states_a_consequence(&haystack)
-            || is_model_fallback(&haystack)
-        {
-            return None;
-        }
-        (provider, "provider_response", pattern)
-    };
-    Some(Refusal {
-        provider,
-        region,
-        pattern,
-        text,
-        haystack,
-    })
-}
-
-/// Whose refusal at a usage limit `said` is, as the screen of the tool shows it.
-/// Unlike [`detect_provider_limit_notice`] this asks for no time: in the record
-/// of a conversation it stays a refusal after the limit has ended, and the clock
-/// it names can be one of another zone.
-pub fn provider_that_refuses_at_a_limit(said: &str) -> Option<UsageProvider> {
-    let lines: Vec<&str> = said.lines().collect();
-    let found = native_screen_responses(&lines).find_map(refusal);
-    found.map(|refusal| refusal.provider)
 }
 
 /// The words between "hit your" and "limit" of a refusal.
