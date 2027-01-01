@@ -297,6 +297,42 @@ test.describe("Surface rail", () => {
     expect(errors).toEqual([]);
   });
 
+  // #9910: an Issue with an earlier failure and an agent that waits, beside stopped work without one.
+  test("a failure and a wait stay in the navigation while stopped lone work is put away", async ({ page }, testInfo) => {
+    const errors = captureBrowserErrors(page);
+    await installSurfaceAssets(page);
+    await installSurfaceRailBackend(page, true, false, "shell-window", false, "stopped");
+    const row = (id: string, state: string, more = {}) => ({ id, title: id, state, issue_number: null, recent: true, started_at_ms: 1, window_id: `window-${id}`, ...more });
+    const lone = ["Codex", "Claude Code", "Start Work"].map(id => row(id, "stopped"));
+    const issue = (state: string) => row("issue", state, { title: "Sample task", issue_number: 42 });
+    const send = (full: boolean, tasks: object[]) => page.evaluate(({ full, tasks }) => {
+      const key = location.pathname.split("/").filter(Boolean).at(-1);
+      (window as any).__surfaceRailSocket().emit({ kind: "side_list", full, removed: [], projects: full ? [{ project_key: key, title: "gwt", project_root: "/fixture", running: 0 }] : [],
+        tasks: tasks.map(task => ({ project_key: key, ...task })) });
+    }, { full, tasks });
+    const rows = () => page.locator("[data-side-task]").evaluateAll(nodes => nodes.map(node => [node.getAttribute("data-side-task"), node.querySelector(".task-mark")?.textContent?.trim()]));
+    const load = async (open: () => Promise<unknown>, state: string, label: string) => {
+      await open();
+      await expect(windowById(page, "shell-window")).toBeVisible();
+      await send(true, [...lone, issue(state)]);
+      await expect.poll(rows).toEqual([["issue", label]]);
+      await expect(page.locator("[data-side-more]")).toHaveCount(0);
+    };
+    await load(() => page.goto(surfaceAppUrl), "error", "Error");
+    await page.screenshot({ path: testInfo.outputPath("side-error-kept.png") });
+    for (const [state, label] of [["waiting", "Needs you"], ["paused", "Stuck"], ["running", "Running"], ["error", "Error"], ["paused", "Stuck"]]) {
+      await send(false, [issue(state)]);
+      await expect.poll(rows).toEqual([["issue", label]]);
+    }
+    await load(() => page.reload(), "paused", "Stuck");
+    await page.screenshot({ path: testInfo.outputPath("side-wait-kept.png") });
+    await send(false, [row("Codex", "error")]);
+    await expect.poll(rows).toEqual([["Codex", "Error"], ["issue", "Stuck"]]);
+    await send(false, [row("Codex", "stopped")]);
+    await expect.poll(rows).toEqual([["issue", "Stuck"]]);
+    expect(errors).toEqual([]);
+  });
+
   for (const id of ["pm-window", "shell-window"]) {
     test(`fixed ${id} has no destructive canvas chrome after restoration`, async ({ page }, testInfo) => {
       const errors = captureBrowserErrors(page);

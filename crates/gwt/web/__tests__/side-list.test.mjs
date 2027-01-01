@@ -221,3 +221,37 @@ test("stopped lone work is hidden until opened and returns once resumed", () => 
   side.receive(change([], [lone[0]]));
   assert.equal([...side.store.read().tasks, ...side.store.read().more].some(row => row.id === "Codex"), false);
 });
+
+// #9910: one row stands for every agent of an Issue, and the list names the agent that speaks for it.
+test("only stopped lone work is put away: a failure, a wait and the records stay through changes and reloads", () => {
+  const side = createSideList({ currentKey: A });
+  const lone = ["lone-1", "lone-2", "lone-3"].map((id, index) => task(id, "stopped", { window_id: `tab::${id}`, recent: index < 2 }));
+  const issue = (state, agent) => task(`${A}:42`, state, { issue_number: 42, recent: true, window_id: `tab::${agent}` });
+  const sent = new Map([issue("error", "earlier"), ...lone].map(row => [row.id, row]));
+  const load = () => side.receive(whole([project(A, "gwt")], [...sent.values()]));
+  const seen = () => [...side.store.read().tasks, ...side.store.read().more].map(row => [row.id, row.stateLabel, row.windowId]).sort();
+  const records = () => lone.map(row => [side.taskInWindow(row.window_id)?.id, side.isPastAgent(row.window_id)]);
+  const kept = [["lone-1", false], ["lone-2", false], ["lone-3", true]];
+  const reads = (rows, what) => {
+    assert.deepEqual(seen(), rows, what);
+    assert.deepEqual(records(), kept, `${what}: the records`);
+  };
+  const both = (row, rows) => {
+    sent.set(row.id, row);
+    side.receive(change([], [row]));
+    reads(rows, `${row.id} ${row.state}, changed`);
+    load();
+    reads(rows, `${row.id} ${row.state}, reloaded`);
+  };
+  load();
+  reads([[`${A}:42`, "Error", "tab::earlier"]], "first");
+  assert.equal(side.store.read().counts.error, 1);
+  for (const [state, agent, label] of [["waiting", "current", "Needs you"], ["paused", "current", "Stuck"], ["running", "current", "Running"],
+    ["idle", "current", "Idle"], ["stopped", "current", "Stopped"], ["error", "earlier", "Error"]]) {
+    both(issue(state, agent), [[`${A}:42`, label, `tab::${agent}`]]);
+  }
+  for (const [state, label] of [["running", "Running"], ["waiting", "Needs you"], ["paused", "Stuck"], ["error", "Error"], ["idle", "Idle"]]) {
+    both({ ...lone[0], state }, [[`${A}:42`, "Error", "tab::earlier"], ["lone-1", label, "tab::lone-1"]]);
+  }
+  both(lone[0], [[`${A}:42`, "Error", "tab::earlier"]]);
+});
