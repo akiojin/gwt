@@ -16,6 +16,7 @@ const NAMED_AT_MOST: u32 = 9;
 
 pub(super) const RESIDENT_LOOP: &str = "resident-loop";
 pub(super) const REMINDER: &str = "reminder";
+const RUNNING_GWT: &str = "running-gwt";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Told {
@@ -81,6 +82,22 @@ pub(super) fn gave(session: Option<&str>, name: &str, text: &str, in_full: bool)
     }
 }
 
+/// Which gwt runs now, once per conversation and again after an update. The
+/// conversation goes on through the update, and what it says of the older
+/// version reads like the present (common-pm-per-terminal FR-037).
+pub(super) fn running_gwt(session: Option<&str>, version: &str) -> Option<String> {
+    let text = format!(
+        "gwt {version} is running now. When this conversation names another version, gwt was \
+         updated since, and agents and screens may have started again. Read their state again \
+         before you answer about it."
+    );
+    if holds(session, RUNNING_GWT, &text) {
+        return None;
+    }
+    gave(session, RUNNING_GWT, &text, true);
+    Some(text)
+}
+
 /// A conversation that starts, is opened again or was shortened may hold none.
 pub(super) fn forget(session: Option<&str>) {
     let Some(path) = session.and_then(|session| path(session).ok()) else {
@@ -123,5 +140,20 @@ mod tests {
         assert!(holds(pm, REMINDER, "rules"));
         forget(pm);
         assert!(!holds(pm, REMINDER, "rules"));
+    }
+
+    #[test]
+    fn the_running_gwt_is_told_once_and_again_after_an_update() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let pm = Some("pm-session");
+        let told = running_gwt(pm, "9.188.0-rc.18").unwrap();
+        assert!(told.contains("gwt 9.188.0-rc.18 is running now"));
+        assert_eq!(running_gwt(pm, "9.188.0-rc.18"), None);
+        let told = running_gwt(pm, "9.188.0-rc.27").unwrap();
+        assert!(told.contains("gwt 9.188.0-rc.27 is running now"));
+        assert_eq!(running_gwt(pm, "9.188.0-rc.27"), None);
+        forget(pm);
+        assert!(running_gwt(pm, "9.188.0-rc.27").is_some());
     }
 }

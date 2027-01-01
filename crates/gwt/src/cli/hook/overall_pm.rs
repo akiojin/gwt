@@ -95,10 +95,7 @@ pub(super) fn handle_stop(input: &str, worktree: &Path, session: Option<&str>) {
             return Ok(());
         };
         let input: Value = serde_json::from_str(input).unwrap_or_default();
-        let answer = match input.get("last_assistant_message").and_then(Value::as_str) {
-            Some(answer) => answer.to_owned(),
-            None => last_answer(&session)?,
-        };
+        let answer = answer_of(&input, &session)?;
         conversation::end_turn(&role, &session, &answer, |text, handed| {
             is_in_conversation(&session, text, handed)
         })
@@ -106,6 +103,27 @@ pub(super) fn handle_stop(input: &str, worktree: &Path, session: Option<&str>) {
     if let Err(error) = carry() {
         tracing::warn!(%error, "a PM's answer was not carried on");
     }
+}
+
+/// What the PM said last: the hook's own words, or the transcript for a
+/// provider that hands over none.
+pub(super) fn answer_of(input: &Value, session: &str) -> io::Result<String> {
+    match input.get("last_assistant_message").and_then(Value::as_str) {
+        Some(answer) => Ok(answer.to_owned()),
+        None => last_answer(session),
+    }
+}
+
+/// Whether the user has an answer of this turn: words that gwt shows. What
+/// cannot be read counts as none.
+pub(super) fn has_answered(input: &str, session: Option<&str>) -> bool {
+    let input: Value = serde_json::from_str(input).unwrap_or_default();
+    session
+        .and_then(|session| answer_of(&input, session).ok())
+        .is_some_and(|answer| {
+            let answer = answer.trim();
+            !answer.is_empty() && answer != gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE
+        })
 }
 
 /// Whether the provider took `text` into the conversation after it was handed

@@ -948,7 +948,7 @@ fn handle_stop(
     });
     // Every check runs once and one response names everything that holds this
     // Stop, so settling one reason never uncovers the next one.
-    let stop_checks: [(&str, StopCheck<'_>); 12] = [
+    let stop_checks: [(&str, StopCheck<'_>); 13] = [
         (
             "pm-reporting-stop-check",
             Box::new(|| super::pm_reporting::handle_stop(worktree_root, current_session)),
@@ -961,6 +961,13 @@ fn handle_stop(
         (
             "board-read-stop-check",
             Box::new(|| crate::board_read_receipts::pm_stop_check(worktree_root, current_session)),
+        ),
+        // decision-queue FR-039: a choice for the user goes onto a card.
+        (
+            "pm-prose-question-stop-check",
+            Box::new(|| {
+                super::pm_question_guard::handle_stop(input, worktree_root, current_session)
+            }),
         ),
         // SPEC-3431 FR-012: after the reporting obligation, the PM loop runs — for the
         // PM every other stop gate is either exempt (FR-029) or fail-open, and
@@ -1055,6 +1062,7 @@ fn handle_stop(
     ];
     let mut stop_warnings = Vec::new();
     let mut stop_reasons = Vec::new();
+    let mut between_gwt_and_the_pm = 0;
     for (handler, check) in stop_checks {
         // The PM loop continues a turn that has nothing left to settle, and
         // counts that continuation. It never joins another reason.
@@ -1063,7 +1071,13 @@ fn handle_stop(
         }
         match run_value(event, handler, check) {
             HookOutput::SystemMessage(warning) => stop_warnings.push(warning),
-            HookOutput::StopBlock { reason } => stop_reasons.push(reason),
+            HookOutput::StopBlock { reason } => {
+                stop_reasons.push(reason);
+                between_gwt_and_the_pm += usize::from(matches!(
+                    handler,
+                    "pm-reporting-stop-check" | "pm-theme-stop-check" | "board-read-stop-check"
+                ));
+            }
             _ => {}
         }
     }
@@ -1075,6 +1089,7 @@ fn handle_stop(
     }
     // Some tools report a turn that is over whatever gwt answers. Holding it
     // would leave a finished pane marked Running.
+    let held_by = stop_reasons.len();
     let held = combined_stop_reason(stop_reasons).filter(|_| {
         let can_be_held = super::provider_event::stop_can_be_held(input);
         if !can_be_held {
@@ -1082,7 +1097,13 @@ fn handle_stop(
         }
         can_be_held
     });
-    if let Some(reason) = held {
+    if let Some(mut reason) = held {
+        if between_gwt_and_the_pm > 0 {
+            reason.push_str(&super::pm_reporting::nothing_for_the_user(
+                super::overall_pm::has_answered(input, current_session),
+                between_gwt_and_the_pm == held_by,
+            ));
+        }
         run_step(event, "blocked-stop-runtime-state", || {
             crate::daemon_runtime::handle_blocked_stop_runtime_state_owned(input, completion)
         })?;
@@ -1412,6 +1433,22 @@ fn append_pm_standing_context(
         output
     };
     let session = crate::cli::pm::ambient_session_id();
+    // It is given once, so only where it is shown.
+    let running = matches!(
+        (event, &output),
+        (
+            IntentBoundaryEvent::SessionStart | IntentBoundaryEvent::UserPromptSubmit,
+            HookOutput::Silent | HookOutput::HookSpecificAdditionalContext { .. }
+        )
+    )
+    .then(|| {
+        let pm = session
+            .as_deref()
+            .filter(|session| super::is_resident_pm_session(worktree_root, Some(session)))?;
+        super::pm_told::running_gwt(Some(pm), env!("CARGO_PKG_VERSION"))
+    })
+    .flatten();
+    let output = with_rules(output, event, running);
     super::pm_request_intake::settle(event, worktree_root, session.as_deref());
     let current = session
         .filter(|_| event == IntentBoundaryEvent::UserPromptSubmit)
