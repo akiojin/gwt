@@ -4,6 +4,10 @@
 
 const GROUPS = { needs_you: "needs", error: "error", running: "active", stuck: "stopped", queued: "queued", not_queued: "backlog", finished: "done" };
 
+// The person answers a question, or gwt resumes the task on its own.
+// In either case an earlier launch failure is history.
+export const waitingNow = standing => standing?.paused || standing?.group === "needs";
+
 // A gap requires a new connection and its complete snapshot.
 export function withStandings(before, { revision, full, tasks, removed }) {
   if (!Number.isSafeInteger(revision) || revision < 1) return null;

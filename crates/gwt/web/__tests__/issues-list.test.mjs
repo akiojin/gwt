@@ -642,6 +642,18 @@ test("AC-042: a failed issue says what happened, its impact and the next step wi
   assert.doesNotMatch(page.body.textContent, /issue\.monitor\.|workspace\./);
 });
 
+test("a question supersedes the previous failure in the list and detail", async t => {
+  const page = await mount({ windows: [agent("asks", 4, { status: "waiting" })] });
+  t.after(page.close);
+  const entry = issue(4, "agent_failed", { error_message: "Old failure" });
+  page.surface.applySchedulerInbox([{ issue: { number: 4, state: "open" }, state: "agent_failed", error_message: entry.error_message }]);
+  page.show([entry]);
+  assert.deepEqual(page.rows(), [[4, "Needs you"]]);
+  const pane = page.openDetail(entry);
+  assert.equal(Boolean(pane.querySelector(".issue-detail-failure")), false);
+  assert.doesNotMatch(page.body.textContent, /Old failure|return the issue to the queue/i);
+});
+
 test("a merged task is done although its agent's window is still open", async t => {
   const page = await mount({ windows: [agent("a", 3, { status: "idle" }), agent("b", 4, { status: "running" }), agent("c", 5, { status: "idle" })] });
   t.after(page.close);
@@ -1110,6 +1122,20 @@ test("an issue that closed is not in line, although the queue still lists it", a
   assert.match(pane.textContent, /This issue is closed/);
   assert.match(pane.textContent, /Finished/);
   assert.doesNotMatch(pane.textContent, /Queued|Next to start|Launch now/);
+});
+
+test("a newer standing after reopening supersedes the old closed detail", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const entry = issue(6);
+  page.show([entry]);
+  const pane = page.openDetail({ ...entry, state: "closed" });
+  page.surface.applySchedulerInbox([{ issue: entry, state: "queued" }]);
+  page.surface.applySchedulerStatus({ enabled: true, terminal_queue: [{ number: 6 }] });
+  page.surface.renderKnowledgeBridge("win-1");
+  assert.deepEqual(page.rows(), [[6, "Queued · 1"]]);
+  assert.match(pane.querySelector(".issue-detail-status").textContent, /Queued/);
+  assert.doesNotMatch(pane.querySelector(".issue-detail-status").textContent, /Finished|Closed/);
 });
 
 test("a pull request that was open when the task ended is not said to be open", async t => {

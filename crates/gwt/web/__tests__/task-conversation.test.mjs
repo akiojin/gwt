@@ -832,6 +832,12 @@ test("a live wait keeps a previous failure in history without offering a retry",
     assert.deepEqual(page.text("[data-task-failure], [data-action=retry]"), []);
     page.model.actions.retry();
   }
+  const reason = page.text("[data-reason]");
+  page.model.show(taskOf(7, { ...sources, standingOf: () => standingView({ state: "needs_you", next: "person", reason: "Which file?" }) }));
+  assert.deepEqual(page.text("[data-task-failure], [data-action=retry]"), []);
+  page.model.actions.retry();
+  assert.deepEqual(page.text("[data-reason]"), ["Which file?"]);
+  assert.deepEqual(reason, ["Usage limit reached."]);
   const failed = taskOf(7, { ...sources, standingOf: () => standingView({ state: "error", reason: "Old failure" }) });
   assert.equal(failed.failure.reason, "Old failure");
 });

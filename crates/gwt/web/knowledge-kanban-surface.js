@@ -10,7 +10,7 @@ import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
 import { createIssueTalk } from "./issue-talk.js";
 import { howItRuns, stopOf } from "./task-sessions.js";
-import { standingView, withStandings } from "./task-standing.js";
+import { standingView, waitingNow, withStandings } from "./task-standing.js";
 import { waitInWords } from "./time-format.js";
 import { TASK_GROUPS, isLooseAgent, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView, askedView } from "./tasks-view.js";
 import { recordOf, workerOf } from "./site-work.js";
@@ -2350,6 +2350,7 @@ export function createKnowledgeKanbanSurface({
         if (issueChange) state.issueEdits.get(number).requestId = requestId;
         state.detailRequestSelectionGeneration = state.selectionGeneration;
         state.detailRequestNumber = number;
+        state.detailRequestStanding = schedulerModel.read().standings?.tasks[number];
         const effectiveKind = knowledgeKind || state.kind;
         if (explicit) {
           renderKnowledgeSelection(windowId, state, previousNumber, { focusPreview: openingPreview });
@@ -2918,8 +2919,9 @@ export function createKnowledgeKanbanSurface({
       // FR-049: a failure reads as what happened, what it means and what to do,
       // above everything else the detail holds.
       function issueDetailFailure(entry, localLive) {
-        const { group, reason, paused } = standingOf(entry);
-        if (paused) return null;
+        const standing = standingOf(entry);
+        if (waitingNow(standing)) return null;
+        const { group, reason } = standing;
         const recovery = issueStopReason(entry) === null ? issueLaunchRecovery(entry) : "";
         if (group !== "error" && !recovery) return null;
         return [
@@ -2931,8 +2933,7 @@ export function createKnowledgeKanbanSurface({
       }
 
       // The issue the pane shows, as its list row and its actions read it.
-      function issueDetailContext(windowId, state) {
-        const { detail } = state;
+      function issueDetailContext(windowId, state, detail) {
         const number = Number(detail?.number ?? state.selectedNumber);
         const cached = issueDetailEntry(state, number);
         let entry = queueProjectedEntry(cached || {
@@ -3169,10 +3170,18 @@ export function createKnowledgeKanbanSurface({
 
       function issueDetailView(windowId, state, { wholePage, notice }) {
         if (wholePage && state.previewHidden === true) return { view: { hidden: true } };
-        const { detail } = state;
+        let { detail } = state;
         const shell = { head: wholePage, aside: !wholePage, notice, begun: wholePage && openTask(state.selectedNumber, { probe: true }) };
         if (!detail) return { view: { ...shell, waiting: state.detailLoading ? "Loading detail" : "Select a task" } };
-        const context = issueDetailContext(windowId, state);
+        // A task can reopen while its old detail is on screen. Changes to
+        // unrelated tasks retain the identity of this task's standing.
+        const { standings, inboxByIssue } = schedulerModel.read();
+        const current = standings?.tasks[detail.number];
+        if (detail.state?.toLowerCase() === "closed" && current && current !== state.detailRequestStanding
+          && inboxByIssue[detail.number]?.issue?.state?.toLowerCase() === "open") {
+          detail = { ...detail, state: "open" };
+        }
+        const context = issueDetailContext(windowId, state, detail);
         const { entry } = context;
         const number = Number(detail.number ?? state.selectedNumber);
         const open = !entry.is_spec && !detail.provisional && detail.state?.toLowerCase() === "open";
@@ -3606,7 +3615,7 @@ export function createKnowledgeKanbanSurface({
           reason: why || fact("reason") || (wait?.scope === "issue" ? wait.text : "") || cause,
           notes: [{ key: "unwatched", text: unwatched ? "gwt cannot follow this agent: its hooks do not work" : "" }, { key: "stuck", text: stuck?.label }, ...["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
             // Who holds the task is already the reason it is stuck.
-            .filter(key => key !== "recovery" || !paused)
+            .filter(key => key !== "recovery" || !waitingNow(standing))
             .filter(key => key !== "elsewhere" || stuck?.kind !== "conflict")
             .map(key => ({ key, text: fact(key) || (key === "recorded" && primary.key === "work:recorded" ? primary.label : "") }))]
             .filter(note => note.text),

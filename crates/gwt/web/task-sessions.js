@@ -2,7 +2,7 @@ import { knownToolName, reasoningName } from "./agent-avatar.js";
 import { clockTime, givenUp, issueRecord, sharedAgentOf, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
-import { standingView } from "./task-standing.js";
+import { standingView, waitingNow } from "./task-standing.js";
 import { waitInWords } from "./time-format.js";
 
 // One task as its screen needs it, from what the page already holds: the
@@ -308,6 +308,10 @@ export const OUT_OF_QUEUE = { place: { title: "Not in the queue", position: 0, l
 // window, and that agent is the whole task.
 export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, finishedTaskOf = () => null, standingOf = () => standingView(null), toolName, status }) {
   const automatic = issueRecord(status, number);
+  const item = inbox?.[number];
+  const finished = !loneWindow && (["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number));
+  const standing = loneWindow ? null : standingOf(number, finished);
+  const waitReason = waitingNow(standing) ? standing.reason : "";
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
   const left = new Map(windows.flatMap(tab => tab.workspace?.not_resumed || []).map(view => [view.session_id, view]));
@@ -329,14 +333,15 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review", check = checkOf(agent?.verification);
     // One that ended, or waits for its limit, does nothing now.
-    const limited = status === "waiting" && Boolean(waitInWords(catalog.waitingDetails?.[window.id]));
+    const waiting = catalog.waitingDetails?.[window.id] || waitReason;
+    const limited = status === "waiting" && Boolean(waitInWords(waiting));
     return [{ launch, running, startedAt: Number(window.runtime_started_at_ms) || 0, session: sessionId && {
       id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review, toolName), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
-      reason: (!running && notResumed(left.get(sessionId))) || (status === "waiting" ? inWords(catalog.waitingDetails?.[window.id])
+      reason: (!running && notResumed(left.get(sessionId))) || (status === "waiting" ? inWords(waiting)
         // One that ended does not go on when its limit resets.
         : waitInWords(catalog.haltDetails?.[window.id]) ? "" : text(catalog.haltDetails?.[window.id])),
       // gwt says until when, so the tool's own words for it add nothing.
-      limitTold: limited && /usage limit reached \u2014 resumes after /.test(catalog.waitingDetails[window.id]),
+      limitTold: limited && /usage limit reached \u2014 resumes after /.test(waiting),
       unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,
       standsIn: running && !launch ? standInOf(telemetry?.by_window?.[window.id]) : null,
       unwatched: running && !launch ? unwatchedOf(sessionId, works) : null,
@@ -359,11 +364,8 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   earlier = earlier.filter(({ id }) => !sessions.some(session => session.id === id));
   const history = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number && record.role !== "review"))
     .map(record => ({ at: Date.parse(record.started_at) || 0, name: toolOf(record.provider, false, toolName).name })).sort((left, right) => right.at - left.at);
-  const item = inbox?.[number];
-  const finished = !loneWindow && (["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number));
-  const standing = loneWindow ? null : standingOf(number, finished);
   // Keep failed launches in history without offering a retry during a live wait.
-  const showFailure = !standing?.paused;
+  const showFailure = !waitingNow(standing);
   const refused = showFailure && open.filter(entry => entry.launch?.failure)
     // The try that failed last: panes stand in the order they were opened.
     .reduce((last, entry) => (last && last.startedAt > entry.startedAt ? last : entry), null);
