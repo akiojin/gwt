@@ -38,8 +38,17 @@ Three dots at the end of the talk mean that the PM is at work.
 runs at the same time, for all its projects. You change it there, or ask the PM and
 allow its question under **Needs you**.
 
-Some things stay on the computer: allowing a phone, sign-ins, updates, the rest of
-gwt's own settings, and other questions whose answer lets gwt act or publish something.
+From v9.188.0 you answer every question under **Needs you** on the phone too, also
+those that let gwt act: an update, a changed setting, a rule. The question says what would
+happen, and **Details** has the exact request. What nobody can take back, such as deleting
+or publishing something, is asked once more before it is sent. Whoever can open the phone
+can answer, so end the access of a phone that you lost.
+
+To update gwt from outside, ask the PM for it and allow its questions: one for the
+download, and one to install it once the agents are done.
+
+Some things stay on the computer: allowing a phone, sign-ins, and the rest of gwt's own
+settings.
 
 ## What you need
 

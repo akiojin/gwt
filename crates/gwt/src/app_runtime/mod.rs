@@ -2862,6 +2862,7 @@ pub struct AppRuntime {
     pub(crate) idle_seats_checked_at: Option<Instant>,
     pub(crate) update_drain_scan_in_flight: bool,
     pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
+    pub(crate) automatic_update_watch: gwt::update_settings::AutomaticUpdateWatch,
     pub(crate) project_marks: std::cell::OnceCell<side_list::ProjectMarks>,
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
     /// The GitHub limit the pages were last told about.
@@ -6051,6 +6052,7 @@ impl AppRuntime {
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
             update_hours: Default::default(),
+            automatic_update_watch: Default::default(),
             project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
@@ -11391,7 +11393,12 @@ impl AppRuntime {
             return self
                 .release_update_auto_apply_events(version, UpdateAutoApplyRelease::Deferred);
         }
-        if automatic && !(self.automatic_updates_enabled() && self.update_hours.is_open(now)) {
+        let enabled = self.automatic_updates_enabled();
+        if automatic && !(enabled && self.update_hours.is_open(now)) {
+            if !enabled {
+                // Switched off while it was downloaded.
+                self.automatic_update_watch.switched_on(false);
+            }
             return Vec::new();
         }
         let mut events = Vec::new();
@@ -11636,7 +11643,9 @@ impl AppRuntime {
             return Vec::new();
         }
         let opened = if self.update_hours.just_opened(now) {
-            self.update_hours_opened_events(now)
+            self.take_up_waiting_update_events(now)
+        } else if self.automatic_update_watch.settings_changed() {
+            self.automatic_updates_switched_on_events(now)
         } else {
             Vec::new()
         };
@@ -11736,16 +11745,31 @@ impl AppRuntime {
         opened
     }
 
-    /// The hours began: take up what waited for them. A release is announced
-    /// once, so one found outside the hours is downloaded from here, and one
-    /// that was downloaded before they ended holds new tasks again. One the
-    /// person called off stays off, and with automatic updates switched off
-    /// nothing begins by itself.
-    fn update_hours_opened_events(
+    /// Take up what waited for automatic updates, if they are on now and were
+    /// not at the last look. Outside the update hours it goes on waiting.
+    pub(crate) fn automatic_updates_switched_on_events(
+        &mut self,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> Vec<OutboundEvent> {
+        let enabled = self.automatic_updates_enabled();
+        if self.automatic_update_watch.switched_on(enabled) && self.update_hours.is_open(now) {
+            self.take_up_waiting_update_events(now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The hours began, or automatic updates were switched on: take up what
+    /// waited for that. A release is announced once, so one found before is
+    /// downloaded from here, and one that was downloaded before holds new tasks
+    /// again. One the person called off stays off, and with automatic updates
+    /// switched off nothing begins by itself.
+    fn take_up_waiting_update_events(
         &mut self,
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> Vec<OutboundEvent> {
         if !self.automatic_updates_enabled() {
+            self.automatic_update_watch.switched_on(false);
             return Vec::new();
         }
         let Some(manifest) = gwt_core::update::load_pending_update_manifest() else {
@@ -11758,6 +11782,7 @@ impl AppRuntime {
         if manifest.origin != gwt_core::update::PendingUpdateOrigin::Automatic
             || manifest.auto_apply_deferred
             || !gwt_core::update::pending_version_is_newer(&manifest.version, &current)
+            || self.automatic_update_watch.is_called_off(&manifest.version)
             || self
                 .project_states
                 .values()
@@ -11769,9 +11794,10 @@ impl AppRuntime {
         self.update_staged_events_at(&manifest.version, refusal, now)
     }
 
-    /// Release the hold of an automatic update whose hours ended. Agents may
-    /// start tasks again, and the update stays staged for the next hours.
-    fn update_hours_ended_events(
+    /// Release the hold of an automatic update whose hours ended, or that was
+    /// switched off. Agents may start tasks again, and the update stays staged
+    /// until the next hours begin or until it is switched on again.
+    pub(super) fn set_automatic_update_aside_events(
         &mut self,
         context: &ProjectContext,
         version: &str,
@@ -11796,10 +11822,12 @@ impl AppRuntime {
         if let Some(state) = self.project_state_mut(context) {
             state.update_auto_apply.allow_again();
         }
-        events.push(update_notice(
-            "info",
-            format!("Update v{version} waits until 23:00, when gwt may update again. New tasks start as usual."),
-        ));
+        if self.automatic_updates_enabled() {
+            events.push(update_notice(
+                "info",
+                format!("Update v{version} waits until 23:00, when gwt may update again. New tasks start as usual."),
+            ));
+        }
         if scheduled {
             events.push(OutboundEvent::broadcast(BackendEvent::UpdateAutoApply {
                 version: version.to_string(),
@@ -11931,25 +11959,16 @@ impl AppRuntime {
                 Vec::new()
             };
         }
-        if automatic && !self.automatic_updates_enabled() {
-            return self
-                .release_update_auto_apply_for_project(
-                    context,
-                    &drain.version,
-                    &prefs.config_token(),
-                )
-                .unwrap_or_else(|error| {
-                    self.scheduler_control_error_events(
-                        Some(&context.project_root),
-                        None,
-                        error,
-                        "update-drain",
-                        None,
-                    )
-                });
-        }
-        if automatic && !self.update_hours.is_open(now) {
-            return self.update_hours_ended_events(context, &drain.version, &prefs.config_token());
+        let enabled = self.automatic_updates_enabled();
+        if automatic && !(enabled && self.update_hours.is_open(now)) {
+            if !enabled {
+                self.automatic_update_watch.switched_on(false);
+            }
+            return self.set_automatic_update_aside_events(
+                context,
+                &drain.version,
+                &prefs.config_token(),
+            );
         }
         let outcome = gwt::update_drain::update_quiescence(&observation.snapshot);
         let wait_reason = match &outcome {
@@ -12173,6 +12192,7 @@ impl AppRuntime {
         }
         let mut events = Vec::new();
         for version in versions {
+            self.automatic_update_watch.call_off(&version);
             events.extend(
                 self.release_update_auto_apply_events(&version, UpdateAutoApplyRelease::Cancelled),
             );
@@ -13548,6 +13568,7 @@ impl AppRuntime {
                     action: "home".into(),
                     ok: false,
                     error: Some("Answer this from Home.".into()),
+                    sure: None,
                     decisions: None,
                 },
             )],
@@ -13985,6 +14006,8 @@ impl AppRuntime {
                 request_id,
                 decision_id,
                 answer,
+                // Only a phone is asked once more.
+                sure: _,
             } => self.decision_events(
                 context,
                 client_id,

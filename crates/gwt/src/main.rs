@@ -553,6 +553,7 @@ fn admit_update_download(
     client_id: &str,
 ) -> (bool, Vec<OutboundEvent>) {
     if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID && !app.automatic_updates_enabled() {
+        app.automatic_update_watch.switched_on(false);
         return (false, Vec::new());
     }
     if let Some(waiting) = gwt_core::update::update_awaiting_os_restart() {
@@ -3457,6 +3458,9 @@ enum UserEvent {
         candidates: Vec<String>,
     },
     UpdateAvailable(gwt_core::update::UpdateState),
+    /// The release that was announced is still the newest. It is not announced
+    /// again, but automatic updates may be able to begin only now.
+    UpdateFoundAgain,
     ManualUpdateChecked {
         result: gwt_core::update::UpdateState,
         previous_failure: Option<gwt_core::update::UpdateApplyResult>,
@@ -6646,6 +6650,7 @@ mod tests {
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
             update_hours: Default::default(),
+            automatic_update_watch: Default::default(),
             project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
@@ -7438,8 +7443,6 @@ mod tests {
             fail(&mut runtime, "manual", false).is_empty(),
             "a person decides whether to retry their own download"
         );
-        assert!(fail(&mut runtime, automatic, true).is_empty());
-
         let first = fail(&mut runtime, automatic, false);
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].1.as_secs(), 5 * 60);
@@ -7454,6 +7457,7 @@ mod tests {
         );
         runtime.cancel_update_download(None);
         assert_eq!(restarts(&mut runtime, &second[0].0), 0);
+        assert!(fail(&mut runtime, automatic, true).is_empty());
     }
 
     #[test]
@@ -14079,6 +14083,13 @@ fn main() -> std::io::Result<()> {
                 if update_apply_admission.accepts_discovery() =>
             {
                 clients.dispatch(record_update_available(app, state));
+            }
+            Event::UserEvent(UserEvent::UpdateFoundAgain)
+                if update_apply_admission.accepts_discovery() =>
+            {
+                clients.dispatch(app.automatic_updates_switched_on_events(
+                    gwt_core::timestamp::UtcTimestamp::now(),
+                ));
             }
             Event::UserEvent(UserEvent::ApplyUpdate { state, client_id }) => {
                 if !update_apply_admission.begin_resolution() {
