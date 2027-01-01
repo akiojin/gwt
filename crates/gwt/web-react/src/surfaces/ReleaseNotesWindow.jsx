@@ -6,6 +6,7 @@ import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { revealBlock } from "../hosts/focus.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { interruption, runningNow } from "../components/update-impact.js";
+import { PixelIcon } from "../components/Pixel.jsx";
 
 // The "gwt updates" screen (SPEC release-notes-window FR-026..FR-034): the
 // running version and its update on top, every release below. The host passes
@@ -102,22 +103,9 @@ function compareVersions(a, b) {
   return 0;
 }
 
-const ICONS = {
-  refresh: "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",
-  up: "M8 13V3.5M4 7l4-4 4 4",
-  clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 4.8V8l2.2 1.4",
-  alert: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 5v3.6M8 10.9v.1",
-  done: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM5.4 8.2l1.8 1.8 3.4-3.8",
-  right: "M6 3.5 10.5 8 6 12.5",
-};
+const ICONS = { refresh: "updates", up: "send", clock: "clock", alert: "alert", done: "check", right: "right" };
 
-function Icon({ name }) {
-  return (
-    <svg className="gwt-updates__icon" data-icon={name} viewBox="0 0 16 16" aria-hidden="true">
-      <path d={ICONS[name]} />
-    </svg>
-  );
-}
+const Icon = ({ name }) => <PixelIcon name={ICONS[name]} className="gwt-updates__icon" data-icon={name} />;
 
 // The one line that says where the update stands: words, a shape and a tone.
 function statusOf(overview) {
