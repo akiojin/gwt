@@ -15,7 +15,7 @@ use std::{
 use super::{
     cache::{AnswerUsage, ConversationUsage},
     consumption::ConsumptionBreakdown,
-    incremental::{sort_newest_first, ListedFile},
+    incremental::{sort_newest_first, ListedFile, Listing},
 };
 use crate::timestamp::UtcTimestamp;
 
@@ -235,16 +235,13 @@ pub(super) fn completed_turn(line: &str) -> Option<Option<(AnswerUsage, bool)>> 
 }
 
 /// The log of every conversation in this home, newest first.
-pub(super) fn logs_listed_by(
-    home: &Path,
-    list: &mut impl FnMut(PathBuf, &fs::DirEntry) -> Option<ListedFile>,
-) -> Vec<ListedFile> {
+pub(super) fn logs_listed_by(home: &Path, list: &mut Listing) -> Vec<ListedFile> {
     let folders = |path: &Path| fs::read_dir(path).into_iter().flatten().flatten();
     let mut all: Vec<_> = folders(&home.join("sessions"))
         .flat_map(|group| folders(&group.path()))
         .flat_map(|session| folders(&session.path()))
         .filter(|file| file.file_name() == "updates.jsonl")
-        .filter_map(|file| list(file.path(), &file))
+        .filter_map(|file| list.file(file.path(), &file))
         .collect();
     sort_newest_first(&mut all);
     all

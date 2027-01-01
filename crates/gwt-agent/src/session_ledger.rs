@@ -102,10 +102,12 @@ struct SettledDirectory {
 /// same tick as `modified` would otherwise be invisible.
 const DIRECTORY_SETTLE: Duration = Duration::from_secs(2);
 /// Stat every file again after this long, for an editor that writes in place.
-/// Only a record that nobody replaced for [`SETTLED_FILE_AGE`] waits for it. The
-/// host and every project's gwtd each keep a ledger of tens of thousands of
-/// records, so a shorter time costs more than all other sweeps (Issue #8121).
-const FULL_SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Only a record that nobody replaced for [`SETTLED_FILE_AGE`] waits for it, and
+/// gwt itself replaces its records. The host and every project's gwtd each keep
+/// a ledger of tens of thousands of records, so a shorter time costs more than
+/// all other sweeps: at five minutes it was most of what a gwtd used whose
+/// project had nothing to do (Issue #8121).
+const FULL_SWEEP_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// A record left alone for this long belongs to a finished seat or an idle one.
 const SETTLED_FILE_AGE: Duration = Duration::from_secs(10 * 60);
 

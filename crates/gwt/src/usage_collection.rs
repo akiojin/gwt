@@ -602,16 +602,19 @@ impl Poller {
             .collect::<HashSet<_>>();
         self.transcripts
             .note_open_conversations(open_conversations.clone());
-        // What is added up over all transcripts starts from a look at each of
-        // them, or it would show one listing's age on top of its own.
+        // What is added up over all transcripts starts from a look at those of
+        // the last day, or it would show one listing's age on top of its own.
+        // Who asks for the numbers gets a look at each of them.
         let look_again = force
             || self.consumption_due(now)
             || self
                 .known_past
                 .as_ref()
                 .is_none_or(|known| known.looked_at.elapsed() >= PAST_SESSIONS_INTERVAL);
-        if look_again {
+        if force {
             self.transcripts.look_at_every_transcript();
+        } else if look_again {
+            self.transcripts.look_at_recent_transcripts();
         }
         // The registry borrows the poller for this poll only.
         let (providers, mut accounts) = {
@@ -1083,7 +1086,8 @@ struct KnownPast {
 /// Look at every past Session again after this long. The open conversations
 /// are read on every poll, and one that opens or ends asks for a look at once,
 /// so what waits is a conversation that went on outside gwt, or a past Session
-/// that was given to another member or project.
+/// that was given to another member or project. One that was left for more than
+/// a day waits for the longer interval of the listing.
 const PAST_SESSIONS_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// Split off the past Sessions, whose conversations are not open now, from
