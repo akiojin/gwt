@@ -142,6 +142,11 @@ class BoardIndexerTests(unittest.TestCase):
                     if child.is_dir():
                         shutil.rmtree(child)
                 (store / "chroma.sqlite3").write_bytes(b"not a SQLite database")
+                with self.assertRaises(Exception):
+                    update()  # Made new only just now: another new one would not help.
+                emptied = db_path.with_name(".board.emptied")
+                long_ago = time.time() - runner.STORE_RESET_REST_SECONDS - 60
+                os.utime(emptied, (long_ago, long_ago))
                 healed = update()
                 self.assertTrue(healed["ok"], healed)
                 self.assertEqual(runner._scope_document_count(db_path, "board"), (True, 2))
@@ -159,6 +164,10 @@ class BoardIndexerTests(unittest.TestCase):
                         self.REPO_HASH, None, mode="incremental", db_root=db_root, qos="background")
                 self.assertTrue(healed["ok"], healed)
                 self.assertEqual(healed["indexed"], 2, "every post is made again")
+                with mock.patch.object(runner, "_store_answers_a_search", return_value=False):
+                    kept = runner.action_index_board_v2(
+                        self.REPO_HASH, None, mode="incremental", db_root=db_root, qos="background")
+                self.assertFalse(kept["ok"], "an index that no search can read is not done")
 
     def test_store_is_kept_when_no_store_works_on_this_computer(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -171,7 +180,7 @@ class BoardIndexerTests(unittest.TestCase):
                 self.assertTrue(runner._new_store_works(db_path, "board"))
                 # A damaged Chroma: the store itself is fine.
                 with mock.patch.dict(sys.modules, {"chromadb": None}):
-                    self.assertFalse(runner._reset_unreadable_store(self.REPO_HASH, "board", db_root))
+                    self.assertEqual(runner._heal_repo_store(self.REPO_HASH, "board", db_root), "unreadable")
                 self.assertEqual(runner._scope_document_count(db_path, "board"), (True, 2))
                 self.assertEqual(list(db_path.parent.glob(".board.trial-*")), [])
 

@@ -3009,13 +3009,23 @@ fn execute_claimed_refresh_inner(
 }
 
 /// Queue a refresh of the Issues when their copy of GitHub is old or their
-/// index does not follow it.
+/// index does not follow it. One that already waits keeps its place: asking
+/// again would start its quiet period, or its rest after a failure, over.
 fn queue_due_issue_refresh(
     broker: &RefreshBroker,
     project_root: &Path,
     index_root: &Path,
     repo_hash: &RepoHash,
 ) -> Result<(), String> {
+    let target = RefreshTarget::base(repo_hash.as_str(), [RefreshScope::Issues]);
+    let waits = broker
+        .inspect()
+        .map_err(|error| error.to_string())?
+        .target(&target)
+        .is_some_and(|issues| issues.state() != gwt_core::index::broker::RefreshTargetState::Ready);
+    if waits {
+        return Ok(());
+    }
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(repo_hash);
     let asks_github = crate::issue_cache::issue_cache_root_for_repo_path(project_root).is_some()
         && crate::issue_cache::issue_cache_refresh_is_stale(
@@ -3023,7 +3033,13 @@ fn queue_due_issue_refresh(
             crate::issue_cache::ISSUE_CACHE_TTL,
         );
     if asks_github || issue_index_needs_rebuild_for_cache(index_root, repo_hash, &cache_root)? {
-        submit_issue_index_refresh(broker, repo_hash.as_str())?;
+        // The same snapshot as the source poll names, so that the poll does
+        // not take this for an older input and queue it once more.
+        let root = dunce::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+        let paths = repo_scope_source_paths(RefreshScope::Issues, &root, repo_hash);
+        let snapshot =
+            SourceRefreshPoll::new(broker)?.repo_snapshot(RefreshScope::Issues, paths)?;
+        submit_issue_refresh(broker, repo_hash.as_str(), snapshot)?;
     }
     Ok(())
 }
@@ -3087,13 +3103,20 @@ pub fn submit_issue_index_refresh(
     broker: &RefreshBroker,
     repo_hash: &str,
 ) -> Result<gwt_core::index::broker::RefreshTargetSnapshot, String> {
-    let desired_epoch = unix_millis_now();
+    submit_issue_refresh(broker, repo_hash, format!("epoch:{}", unix_millis_now()))
+}
+
+fn submit_issue_refresh(
+    broker: &RefreshBroker,
+    repo_hash: &str,
+    desired_snapshot: String,
+) -> Result<gwt_core::index::broker::RefreshTargetSnapshot, String> {
     broker
         .submit(RefreshIntent {
             protocol_version: REFRESH_INTENT_PROTOCOL_VERSION,
             target: RefreshTarget::base(repo_hash, [RefreshScope::Issues]),
-            desired_epoch,
-            desired_snapshot: format!("epoch:{desired_epoch}"),
+            desired_epoch: unix_millis_now(),
+            desired_snapshot,
             priority: JobPriority::Background,
             reason: RefreshReason::DirtyEvent,
             resource_class: RefreshResourceClass::Embedding,
@@ -5846,14 +5869,29 @@ mod tests {
                 .any(|row| row.kind == error_ledger::ErrorKind::CacheRefreshFailure),
             "GitHub was asked in the turn of the files: {reported:?}"
         );
-        let snapshot = broker.inspect().unwrap();
-        let issues = snapshot
-            .target(&RefreshTarget::base(
-                repo_hash.as_str(),
-                [RefreshScope::Issues],
-            ))
-            .expect("the old copy of the Issues is queued, whatever became of the files");
-        assert!(issues.quiet_deadline_millis().is_some());
+        let issues = RefreshTarget::base(repo_hash.as_str(), [RefreshScope::Issues]);
+        let due = |broker: &RefreshBroker| {
+            broker
+                .inspect()
+                .unwrap()
+                .target(&issues)
+                .expect("the old copy of the Issues is queued, whatever became of the files")
+                .quiet_deadline_millis()
+        };
+        let first = due(&broker).expect("it waits for its turn");
+
+        // Later turns of the files neither push it back nor wake it early.
+        let index_root = temp.path().join("index");
+        let queue = || queue_due_issue_refresh(&broker, &repo, &index_root, &repo_hash).unwrap();
+        queue();
+        assert_eq!(due(&broker), Some(first));
+        let claim = broker
+            .claim_next_where(|target| *target == issues)
+            .unwrap()
+            .expect("the Issues get their turn");
+        claim.fail("no luck").unwrap();
+        queue();
+        assert_eq!(due(&broker), None, "the rest after a failure stands");
     }
 
     #[test]

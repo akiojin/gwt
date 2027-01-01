@@ -8176,27 +8176,40 @@ def _new_store_works(db_path: Path, scope: str) -> bool:
         shutil.rmtree(trial, ignore_errors=True)
 
 
-def _reset_unreadable_store(repo_hash: str, scope: str, db_root: Optional[Path]) -> bool:
+# A store that is unreadable again so soon after it was made new has a fault that
+# another new one would have too.
+STORE_RESET_REST_SECONDS = 24 * 60 * 60
+
+
+def _heal_repo_store(repo_hash: str, scope: str, db_root: Optional[Path]) -> str:
     """Empty a repo-scoped store that no search can read any more.
 
     An incremental update can only add to such a store, so it failed the same
-    way for ever. Everything in it is made again from its source.
+    way for ever. Everything in it is made again from its source. Returns
+    "readable", "emptied", or "unreadable" for a store that had to stay.
     """
     db_path = resolve_db_path(repo_hash, None, scope, db_root=db_root)
     store = resolve_active_store(db_path)
     if not (store / "chroma.sqlite3").is_file():
-        return False
+        return "readable"
+    emptied_at = db_path.with_name(f".{db_path.name}.emptied")
     with acquire_lock(db_path, exclusive=True):
-        if _store_answers_a_search(store, scope) or not _new_store_works(db_path, scope):
-            return False
+        if _store_answers_a_search(store, scope):
+            return "readable"
+        with contextlib.suppress(OSError):
+            if 0 <= time.time() - emptied_at.stat().st_mtime < STORE_RESET_REST_SECONDS:
+                return "unreadable"
+        if not _new_store_works(db_path, scope):
+            return "unreadable"
+        emptied_at.write_text("", encoding="utf-8")
         # Windows refuses to delete the files until the last reader let go.
         deadline = time.monotonic() + 5
         while True:
             _reset_chroma_store(store)
             if all(child.name == LOCK_FILENAME for child in store.iterdir()):
-                return True
+                return "emptied"
             if time.monotonic() >= deadline:
-                return False
+                return "unreadable"
             time.sleep(0.2)
 
 
@@ -8221,11 +8234,17 @@ def _index_repo_records_v2(
     try:
         result = _update_repo_records_v2(*arguments)
     except Exception:
-        if not _reset_unreadable_store(repo_hash, scope, db_root):
+        if _heal_repo_store(repo_hash, scope, db_root) != "emptied":
             raise
         return _update_repo_records_v2(*arguments)
-    if not result.get("yielded") and _reset_unreadable_store(repo_hash, scope, db_root):
+    if result.get("yielded"):
+        return result
+    state = _heal_repo_store(repo_hash, scope, db_root)
+    if state == "emptied":
         return _update_repo_records_v2(*arguments)
+    if state == "unreadable" and result.get("ok"):
+        return {"ok": False, "scope": scope, "error_code": "BUILD_VERIFY_FAILED",
+                "error": f"no search can read the {scope} index", "retryable": True}
     return result
 
 

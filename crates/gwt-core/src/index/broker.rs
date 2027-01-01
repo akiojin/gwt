@@ -366,13 +366,6 @@ struct TargetRecord {
     updated_at_millis: u64,
 }
 
-impl TargetRecord {
-    /// Whether the input rests after a failure, see [`FAILED_INPUT_WAITS`].
-    fn failed_last(&self) -> bool {
-        self.state == RefreshTargetState::Quiet && self.quiet_deadline_millis.is_none()
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct FailedInput {
     times: u32,
@@ -801,13 +794,7 @@ impl RefreshBroker {
         candidates.sort_by(|(left_stem, left), (right_stem, right)| {
             priority_rank(left.priority)
                 .cmp(&priority_rank(right.priority))
-                // An input that failed before goes after the others.
-                .then_with(|| left.failed_last().cmp(&right.failed_last()))
-                .then_with(|| {
-                    left.quiet_deadline_millis
-                        .unwrap_or(0)
-                        .cmp(&right.quiet_deadline_millis.unwrap_or(0))
-                })
+                .then_with(|| due_millis(left).cmp(&due_millis(right)))
                 .then_with(|| left.updated_at_millis.cmp(&right.updated_at_millis))
                 .then_with(|| left_stem.cmp(right_stem))
         });
@@ -1062,12 +1049,19 @@ fn more_urgent(left: JobPriority, right: JobPriority) -> JobPriority {
 fn is_claimable(record: &TargetRecord, now: u64) -> bool {
     match record.state {
         RefreshTargetState::Queued => true,
-        RefreshTargetState::Quiet => record
-            .quiet_deadline_millis
-            .unwrap_or_else(|| failed_input_rests_until(record))
-            .le(&now),
+        RefreshTargetState::Quiet => due_millis(record) <= now,
         RefreshTargetState::Running | RefreshTargetState::DirtyDuringRun => true,
         RefreshTargetState::Ready => false,
+    }
+}
+
+/// When a waiting record may be claimed.
+fn due_millis(record: &TargetRecord) -> u64 {
+    match record.state {
+        RefreshTargetState::Quiet => record
+            .quiet_deadline_millis
+            .unwrap_or_else(|| failed_input_rests_until(record)),
+        _ => 0,
     }
 }
 
@@ -1696,7 +1690,7 @@ mod tests {
     }
 
     #[test]
-    fn input_that_failed_goes_after_the_others() {
+    fn input_that_failed_takes_its_turn_when_its_rest_ends() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let clock = Arc::new(AtomicU64::new(10_000));
         let broker = RefreshBroker::open_with_clock(
@@ -1711,12 +1705,21 @@ mod tests {
             .expect("submit");
         let claim = broker.claim_next().expect("claim").expect("claimable");
         claim.fail("no luck").expect("fail");
-        clock.store(10_000 + 10 * 60_000, Ordering::SeqCst);
-        let changed = RefreshTarget::base("repo", [RefreshScope::Works]);
-        broker
-            .submit(intent(changed.clone(), 2, JobPriority::Background))
-            .expect("submit");
-        for expected in [changed, failed] {
+        let rested = 10_000 + 10 * 60_000;
+        let mut order = Vec::new();
+        for (scope, at) in [
+            (RefreshScope::Works, rested - 1),
+            (RefreshScope::Memory, rested + 1),
+        ] {
+            clock.store(at, Ordering::SeqCst);
+            let target = RefreshTarget::base("repo", [scope]);
+            broker
+                .submit(intent(target.clone(), 2, JobPriority::Background))
+                .expect("submit");
+            order.push(target);
+        }
+        order.insert(1, failed);
+        for expected in order {
             let claim = broker.claim_next().expect("claim").expect("claimable");
             assert_eq!(claim.target(), &expected);
             claim.complete().expect("complete");
