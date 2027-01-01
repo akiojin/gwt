@@ -21,7 +21,7 @@ use crate::{
         is_close_kind, refold_work_events_projection_with_keys, terminal_close_time,
     },
     workspace_projection::{
-        same_work_branch, workspace_execution_container_same, WorkEvent, WorkItem,
+        same_work_branch, workspace_execution_container_same, WorkEvent, WorkEventKind, WorkItem,
         WorkItemsFoldBase, WorkItemsProjection, WorkspaceExecutionContainerRef,
     },
 };
@@ -254,6 +254,24 @@ fn continue_cut_history(
     is_known: impl Fn(&str) -> bool,
 ) -> WorkItem {
     let mut state = item.clone();
+    // Issue #9838: a PR record of another host once closed the Work here. The
+    // replay no longer lets it, and knows whether something else did.
+    if state
+        .current_terminal_event()
+        .is_some_and(|close| close.kind == WorkEventKind::Pr)
+    {
+        state.status_category = replayed.status_category;
+        state.completed_at = replayed.completed_at;
+        state.discarded = replayed.discarded;
+        state.discarded_at = replayed.discarded_at;
+        // The cut may have dropped the close that counts.
+        if let Some(close) = replayed.current_terminal_event() {
+            if !state.events.iter().any(|event| event.id == close.id) {
+                state.events.push(close.clone());
+                state.events.sort_by_key(|event| event.updated_at);
+            }
+        }
+    }
     // In the order the replay applied them.
     let mut later = Vec::new();
     for event in std::mem::take(&mut replayed.events) {

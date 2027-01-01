@@ -742,6 +742,113 @@ fn cut_histories_grow_like_a_complete_rebuild_seeds_9_to_11() {
     assert_cut_histories_grow_like_a_complete_rebuild(9..12);
 }
 
+/// Issue #9838: a close stays on the host that made it. The PR record of
+/// another host carries the status its Work had there, and says nothing of ours.
+#[test]
+fn a_pr_recorded_by_a_finished_host_keeps_the_work_running_here() {
+    let mut store = Store::new();
+    let start = event("start", WorkEventKind::Start, "work-shared", 1);
+    let mut working = event("working", WorkEventKind::Update, "work-shared", 2);
+    working.status_category = Some(WorkspaceStatusCategory::Active);
+    let mut pr = event("pr", WorkEventKind::Pr, "work-shared", 3);
+    pr.status_category = Some(WorkspaceStatusCategory::Done);
+    pr.execution_container = Some(WorkspaceExecutionContainerRef {
+        branch: Some("work/shared".into()),
+        worktree_path: None,
+        pr_number: Some(8852),
+        pr_url: Some("https://example.test/pull/8852".into()),
+        pr_state: Some("OPEN".into()),
+    });
+    store.worktree("mine", "work/shared", &[&start, &working]);
+    store.pass();
+    store.origin("work/shared", &[&start, &pr]);
+    store.pass();
+
+    let work = store.item("work-shared");
+    assert_eq!(work.status_category, WorkspaceStatusCategory::Active);
+    assert_eq!(work.completed_at, None);
+    assert!(work.execution_containers.iter().any(|container| {
+        container.pr_number == Some(8852) && container.pr_state.as_deref() == Some("OPEN")
+    }));
+    let kept = work.events.iter().find(|event| event.id == "pr").unwrap();
+    assert_eq!(kept.status_category, Some(WorkspaceStatusCategory::Done));
+    let rebuilt = store.rebuilt_from_scratch();
+    assert_eq!(rebuilt[0].status_category, WorkspaceStatusCategory::Active);
+
+    // Closing it here still finishes it, whatever the PR record says.
+    store.close(&event("close", WorkEventKind::Done, "work-shared", 4));
+    store.pass();
+    assert_eq!(store.item("work-shared").completed_at, Some(at(4)));
+}
+
+/// Issue #9838: Works that the rules of before closed by a PR record stand as
+/// what happened here says, also when their oldest events are cut.
+#[test]
+fn new_rules_undo_the_closes_that_came_from_a_pr_record() {
+    let cut = MAX_INLINE_WORK_EVENTS as i64 + 5;
+    for (later, close) in [
+        (1, None),
+        (cut, None),
+        (cut, Some(WorkEventKind::Done)),
+        (cut, Some(WorkEventKind::Discard)),
+    ] {
+        let mut store = Store::new();
+        let start = event("start", WorkEventKind::Start, "work-shared", 1);
+        let mut pr = event("pr", WorkEventKind::Pr, "work-shared", 2);
+        pr.status_category = Some(WorkspaceStatusCategory::Done);
+        let beats = (0..later)
+            .map(|beat| {
+                let mut update = event(
+                    &format!("beat-{beat}"),
+                    WorkEventKind::Update,
+                    "work-shared",
+                    4 + beat,
+                );
+                update.status_category = Some(WorkspaceStatusCategory::Active);
+                update
+            })
+            .collect::<Vec<_>>();
+        store.origin("work/shared", &[&start, &pr]);
+        store.worktree("mine", "work/shared", &beats.iter().collect::<Vec<_>>());
+        if let Some(kind) = close {
+            store.close(&event("close", kind, "work-shared", 3));
+        }
+        store.pass();
+        let right = store.item("work-shared");
+        assert_eq!(right.is_terminal(), close.is_some());
+        assert_eq!(right.events_compacted_through().is_some(), later > 1);
+
+        // As it was stored before.
+        let mut works = load_workspace_work_items_from_path(&store.works)
+            .unwrap()
+            .unwrap();
+        let closed = &mut works.work_items[0];
+        closed.status_category = WorkspaceStatusCategory::Done;
+        closed.completed_at = Some(pr.updated_at);
+        (closed.discarded, closed.discarded_at) = (false, None);
+        closed
+            .events
+            .retain(|event| !["pr", "close"].contains(&event.id.as_str()));
+        closed.events.insert(0, pr.clone());
+        save_workspace_work_items_projection_to_path(&store.works, &works).unwrap();
+
+        let mut history = store.discover();
+        history.ledger.fold_version = Some("rules-0".into());
+        history.publish(Some(&store.closes), RULES).unwrap();
+        let now = store.item("work-shared");
+        let standing = |item: &WorkItem| {
+            (
+                item.status_category,
+                item.completed_at,
+                item.discarded_at,
+                item.updated_at,
+                item.current_terminal_event().map(|event| event.id.clone()),
+            )
+        };
+        assert_eq!(standing(&now), standing(&right), "{later} later, {close:?}");
+    }
+}
+
 /// FR-015: other fold rules, or a complete engine that ran meanwhile, fold
 /// every Work again without reading a source.
 #[test]

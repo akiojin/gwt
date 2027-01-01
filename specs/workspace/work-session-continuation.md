@@ -2,8 +2,8 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 11
-revision: 2
+version: 12
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -1935,7 +1935,7 @@ Acceptance scenarios:
 
 - **FR-388**: cross-machine の同一性は canonical branch 由来 ID（`work-<slug>-<hash8>`）を Workspace の束ねキーとしなければならない。session 由来 ID（`work-session-<uuid>`）の行は同一 branch の canonical Workspace 配下の Work として束ね、別 Workspace として分裂させてはならない。`workspace-<timestamp_millis>` / bare UUID の既存 mint は canonical ID へ統一し、旧 ID は互換 adapter で受理する。
 
-- **FR-389**: 復元範囲は骨格（Work ID / title / purpose / lifecycle 確定遷移 / branch / PR / board_refs / created・updated、および git に乗った event）に限る。session_history・会話データ・揮発 runtime は復元してはならない（FR-365 / US-64 維持）。close 系 event は home 永続のみ（FR-384）のため他環境の close は伝播しない。完了の把握は FR-386 のバッジと FR-391 の完了分類で補完する。
+- **FR-389**: 復元範囲は骨格（Work ID / title / purpose / lifecycle 確定遷移 / branch / PR / board_refs / created・updated、および git に乗った event）に限る。session_history・会話データ・揮発 runtime は復元してはならない（FR-365 / US-64 維持）。close 系 event は home 永続のみ（FR-384）のため他環境の close は伝播しない。PR の記録（`pr` event）に付いた状態は、記録した端末でのその時の状態である。すでにある Work には PR の番号、URL、状態だけを付け、Work の状態は変えない。PR の記録だけで知った Work も、それで完了にはしない（記録そのものは書き換えない。前の版でこの記録から完了にした Work は、次の作り直しで直す。Issue #9838）。完了の把握は FR-386 のバッジと FR-391 の完了分類で補完する。
 
 - **FR-390**: remote 由来の復元 Workspace は、この環境に worktree が無くても一覧に表示する（FR-379 の和集合に「復元 record」を加える）。ローカル worktree 実在分と区別できる表示を持ち、launch 時は通常の Start Work / Launch materialization が worktree を作成する。FR-381 とは矛盾しない: remote branch から新規 backfill event を生成するのではなく、commit 済み event の取込のみを行う。
 
@@ -3661,3 +3661,4 @@ Acceptance scenarios:
 - v10 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 22 件に、置き換えの印を付けた（廃止 9 件：SC-210、SC-211、SC-218、SC-228、SC-238、SC-312、SC-341、AS-90.68、AC-13。一部置き換え 13 件：SC-213、SC-216、SC-220、SC-233、SC-237、SC-256、SC-301、SC-370、AS-90.70、AS-90.71、SC-468、AC-10、AC-15）。文面は変えていない。
 - v11 r1（2026-12-27、#8149）：意味変更。FR-W-BIN-2 に、gwt 自身を直す時の gwtd の使い分けを書いた。オーナーの決定（「インストール済みのgwt」）。AGENTS.md と担当への案内は、これまで逆のことを書いていた。
 - v11 r2（2026-12-30、#9734）：明記。AS-90.59 の「変えてはいけない物」に、初めての起動の途中（launch receipt が残っていて、プロセスの記録がまだ無いか、始めた gwt が落ちた時）を加えた。プロセスが立って終わった後は、今までどおり閉じる。プロセスが立つまでの 1〜2 秒の間に定期の片付けが走ると、始まったばかりの作業を閉じていた。
+- v12 r1（2026-12-31、#9838）：意味変更。FR-389 に、PR の記録に付いた状態を Work の状態に当てないことを加えた。別の端末で完了した後に作られた PR の記録を取り込むと、動いている Work が完了になっていたため。

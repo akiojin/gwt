@@ -2103,9 +2103,8 @@ impl ContinueWorkCoordinator<'_> {
             title: non_empty_workspace_text(Some(&item.title)),
             owner: non_empty_workspace_text(item.owner.as_deref())
                 .or_else(|| Some(owner.canonical_work_owner_label())),
-            summary: non_empty_workspace_text(item.summary.as_deref())
-                .or_else(|| non_empty_workspace_text(item.intent.as_deref())),
-            next_action: item.latest_next_action().map(str::to_string),
+            summary: non_empty_workspace_text(item.words_for_now()),
+            next_action: item.next_action_for_now().map(str::to_string),
         };
         Ok(ContinueWorkTarget {
             project_root,

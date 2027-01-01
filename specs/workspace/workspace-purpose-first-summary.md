@@ -2,12 +2,13 @@
 id: workspace-purpose-first-summary
 title: Work サマリーを PR タイトルから目的優先で表示する
 area: workspace
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on: []
 issues:
   - 3075
+  - 9839
 supersedes_issues:
   - 3075
 ---
@@ -53,6 +54,7 @@ gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作�
 - **FR-005**: coordination_guidance / board_reminder を改定し、agent に「summary に状態を手書きする」のではなく purpose と status を分けて更新するよう誘導する。
 - **FR-006**: （任意・補助 / follow-up）AI が有効な場合に限り、構造化メタ（commit subject + PR(cache) + Board 履歴 + owner title + branch/commit）から purpose 要約を 1 行へ磨いて差し替えてよい。入力は構造化メタのみとし session transcript は外部送信しない。生成は background、`summary_enabled` & `is_enabled()` の二重ガード、AI 無効/エラー時は FR-001 の commit/PR ベースにフォールバックする（フォールバック常時）。本 FR は別 PR に分離してよく、merge/release commit 等のノイズ改善はこの磨きで吸収する。
 - **FR-007**: リポジトリに 1 つだけの共有の記録（今の Work の題、owner、要約、進み具合、次にすること）は、その Work の担当の言葉だけで書き換える。別の Work に割り当てられた担当の報告は、その担当と、その Work の履歴にだけ残す。記録が別の Work に移る時は、前の Work の進み具合も残さない。記録の言葉で足りない所を補うのも、同じ Work の履歴だけにする。
+- **FR-008**: 閉じた（Done か Discard の）Work の「いまの状態」には、閉じた時か、その後に報告された文を出す。それが無ければ、最後に記録した結果（`progress_summary`）を出す。閉じる前の一時的な文（検証の順番待ちなど）、それを集めて作った進み具合、始めた時の予定（`intent`）、閉じる前の「次にすること」は、いまの状態として出さず、同じ場所で次に始める Work にも渡さない。担当が止まった時の記録は、前の文の写しなので数えない。履歴の文は消さない。同じ課題の次の区切りへ渡す覚え書き（Completed slice handoff）の「次の受け入れ条件」だけは、そのために書かれた物なので、閉じる前の文でも渡す。閉じた記録が無い古い Work は、残っている文をそのまま出す。
 
 差異注記（FR-006 配信後の優先順。原典 tasks 節の Delivery Status）: FR-006 の AI 磨き（PR #3086）の配信後、優先順は「PR title → title-summary → **AI 磨き** → raw commit subject → branch」。AI 無効が既定で回帰なし。
 
@@ -75,6 +77,7 @@ gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作�
 - **AC-007**: AI 設定の有無に関わらず目的が表示される（PR title / commit subject ベース。AI は任意の磨きに限定）。（検証方法：原典 成功基準 3 項目め）
 - **AC-008**: 表示される目的が状態文・skill 名・work-id・branch そのものにならない。（検証方法：原典 成功基準 4 項目め）
 - **AC-009**: Given 課題の Work の担当が進み具合を報告している、When 課題の無い新しい Work を始め、前の担当が報告を続ける、Then 新しい Work の「Now」「Next」にも履歴にも、前の Work の文が出ない。前の Work の側には残る。（検証方法：Rust unit）（FR-007）
+- **AC-010**: Given 「待っている」という要約を書いた Work を完了にした、When 一覧と詳細を見る、または同じ場所で次の Work を始める、Then その要約は「いまの状態」に出ず、完了した Work には記録した結果が出る。前の文は履歴に残る。（検証方法：Rust unit）（FR-008、Issue #9839）
 
 ## 非機能要件
 
@@ -95,3 +98,4 @@ gwt GUI の Workspace 一覧（rail）と detail は、各 Work が「何の作�
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3075 の本文）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-006、AC-001〜AC-008、目的と対象範囲・対象外・用語・振る舞い・依存仕様。FR-004〜FR-006 には原典の FR ではなく Follow-up 風の内容が入っていた）。
 - v2 r2（2026-12-09、#8149）：原典（Issue #3075 の本文）と箇条単位で照合した。FR-001〜FR-006、AC-001〜AC-008 は原典と同文で変更なし。原典 tasks 節の Follow-up のうち差異注記に無かった 2 件（2026-06-15 の branch fallback の副題表示と merge 済み Workspace の `Merged`／`Clean Up` 表示、2026-06-17 の progress summary の reminder・detail layout の再構成・legacy 行の backfill）を、原典の文面で差異注記に足した。ID つきの行の差し替え 0 件、追加 0 件。
 - v3 r1（2026-12-29、#7007）：意味変更。共有の記録に、別の Work の担当の言葉を書かないようにした（FR-007、AC-009）。課題の無い担当の会話の「Now」に、関係の無い課題の進み具合が出ていた。
+- v4 r1（2026-12-31、#9839）：意味変更。完了した Work の「いまの状態」に、完了より前の一時的な要約を出さず、次の Work にも渡さないようにした（FR-008、AC-010）。
