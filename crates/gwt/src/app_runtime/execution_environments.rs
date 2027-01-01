@@ -1678,7 +1678,7 @@ impl AppRuntime {
                     .unwrap_or_else(PoisonError::into_inner)
                     .devices()
                     .iter()
-                    .any(|device| device.id() == device_id);
+                    .any(|device| device.id() == device_id && !device.is_revoked());
                 if !known || std::time::Instant::now() >= until {
                     let _ = pty.kill();
                     return;
