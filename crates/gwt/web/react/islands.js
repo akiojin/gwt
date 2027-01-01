@@ -17830,6 +17830,7 @@ const LANGUAGES = [["auto", "Auto (OS locale)"], ["en", "English"], ["ja", "æ—¥æ
 const THEMES = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]];
 const OPEN_SCREENS = [["home", "Home"], ["last", "The last screen"]];
 const UPDATE_HOURS = [["any", "Any time"], ["night", "At night only"]];
+const UPDATE_CHANNELS = [["stable", "Finished versions"], ["rc", "Release candidates too"]];
 const themeButton = (choice) => ({ "data-theme-choice": choice });
 function ThemeChoice({ theme }) {
   const preference = (0, import_react.useSyncExternalStore)(theme.subscribe, theme.getPreference);
@@ -17866,6 +17867,10 @@ function UpdateHours({ store, onChoose }) {
   const { loaded, auto_apply_updates_effective: effective, draft, update_hours: hours, hoursDraft } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   if (!loaded || !(draft ?? effective)) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "When to update", help: "At night only means from 23:00 to 6:00. Until then an update waits, and tasks start as usual. You can still update by hand at any time.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSelect, { "data-update-hours": true, "aria-label": "When to update", choices: UPDATE_HOURS, value: hoursDraft ?? hours ?? "any", onChoose }) });
+}
+function UpdateChannel({ store, onChoose }) {
+  const { loaded, update_channel: channel, channelDraft } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Versions to get", help: "Release candidates come earlier and more often, and are still being tried out. Going back to finished versions keeps the version you have until a newer finished one is out.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSelect, { "data-update-channel": true, "aria-label": "Versions to get", disabled: !loaded, choices: UPDATE_CHANNELS, value: channelDraft ?? channel ?? "stable", onChoose }) });
 }
 function UpdateCheck({ store }) {
   const { label } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
@@ -18054,6 +18059,7 @@ function SettingsGeneral({ id, active, project, theme, setupUrl, stores, actions
         }
       ),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateHours, { store: stores.update, onChoose: actions.setUpdateHours }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateChannel, { store: stores.update, onChoose: actions.setUpdateChannel }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Keyboard shortcuts", help: "Every key you can use in gwt.", "data-settings-keyboard": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-shortcuts", onClick: actions.openShortcuts, children: "View shortcuts" }) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "How to use gwt", help: "Answers to what people ask most.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-guide", onClick: actions.openGuide, children: "Read" }) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Report a gwt bug", help: "You see everything that is sent before it goes to the developers of gwt.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "report-bug", onClick: actions.reportBug, children: "Report a bug" }) }),
@@ -18782,7 +18788,7 @@ function SaveStatus({ store }) {
   const { statusMessage, statusKind } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status settings-save-status", "data-role": "system-settings-status", role: "status", "data-kind": statusKind || void 0, children: statusMessage || "" });
 }
-function Heading({ screen, project, phone, actions }) {
+function Heading({ screen, project, phone, system, actions }) {
   const other = (text) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-settings-switch": "", onClick: () => actions.openScreen(screen === "project" ? "machine" : "project"), children: text });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "settings-toolbar", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "settings-heading", children: screen === "project" ? "Project settings" : "gwt settings" }),
@@ -18798,7 +18804,8 @@ function Heading({ screen, project, phone, actions }) {
     ] }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-scope", children: [
       "These apply to every project on this computer. ",
       project.root ? other("Project settings") : null
-    ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaveStatus, { store: system })
   ] });
 }
 function SettingsWindow({ windowId, project, machineOnly, phone, surfaceOwner, section: sections, stores, actions, ...shared }) {
@@ -18814,7 +18821,7 @@ function SettingsWindow({ windowId, project, machineOnly, phone, surfaceOwner, s
   }, [focus]);
   const tabId = (id) => `settings-${windowId}-tab-${id}`, panelId = (id) => `settings-${windowId}-panel-${id}`;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { ref: root, className: "settings-root", "data-settings-section": target, "data-settings-screen": screen, onMouseDown: actions.pressed, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Heading, { screen, project, phone, actions }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Heading, { screen, project, phone, system: stores.system, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-layout", children: [
       phone ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", { className: "settings-tabs", role: "tablist", "aria-label": "Settings sections", ref: tabs, children: groups.map(({ scope, screen: place, sections: entries }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-tab-group", role: "presentation", "data-settings-scope": scope, hidden: place !== screen, children: entries.map(([id, text]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "button",
@@ -18835,22 +18842,19 @@ function SettingsWindow({ windowId, project, machineOnly, phone, surfaceOwner, s
         },
         id
       )) }, scope)) }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { ref: scroller, className: "settings-body", "data-system-settings-content": "", children: [
-        groups.flatMap(({ sections: entries }) => entries).map(([id, , Section]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          "section",
-          {
-            ref: id === target ? panel : void 0,
-            id: panelId(id),
-            role: "tabpanel",
-            "aria-labelledby": tabId(id),
-            "data-settings-panel": id,
-            className: `settings-panel${id === "issues" ? " settings-issues-panel" : ""}${id === target ? "" : " hidden"}`,
-            children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: `${panelId(id)}-content`, windowId, active: id === target, project, phone, stores, actions, ...shared })
-          },
-          id
-        )),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SaveStatus, { store: stores.system })
-      ] })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: scroller, className: "settings-body", "data-system-settings-content": "", children: groups.flatMap(({ sections: entries }) => entries).map(([id, , Section]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "section",
+        {
+          ref: id === target ? panel : void 0,
+          id: panelId(id),
+          role: "tabpanel",
+          "aria-labelledby": tabId(id),
+          "data-settings-panel": id,
+          className: `settings-panel${id === "issues" ? " settings-issues-panel" : ""}${id === target ? "" : " hidden"}`,
+          children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: `${panelId(id)}-content`, windowId, active: id === target, project, phone, stores, actions, ...shared })
+        },
+        id
+      )) })
     ] })
   ] });
 }

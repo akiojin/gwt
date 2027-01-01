@@ -316,6 +316,22 @@ test("the hours of automatic updates are chosen while they are on", () => {
   assert.equal(select().value, "any", "hours that were not saved must not look saved");
 });
 
+// installer-and-update FR-RC8.
+test("which versions gwt gets is chosen, whether or not it updates by itself", () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  const answer = status => surface.applyGlobalUpdateSettings({ status: { ...UPDATE, ...status }, project_root: "/projects/A" });
+  const select = () => body.querySelector("[data-update-channel]");
+  assert.equal(select().disabled, true, "nothing to choose before gwt answers");
+  answer({ auto_apply_updates_effective: false, update_channel: "rc" });
+  assert.deepEqual([select().disabled, select().value], [false, "rc"], "what this build follows shows");
+  choose(select(), "stable");
+  assert.deepEqual(sent.at(-1), { kind: "set_update_channel", channel: "stable" });
+  assert.equal(select().value, "stable");
+  surface.applyGlobalUpdateSettings({ kind: "system_settings_error" });
+  assert.equal(select().value, "rc", "a choice that was not saved must not look saved");
+});
+
 // Issue #7248 AC-2.
 test("the last update says how it went, and a failure opens its log", () => {
   let logs = 0;

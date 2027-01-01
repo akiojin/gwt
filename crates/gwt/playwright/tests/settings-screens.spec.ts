@@ -43,6 +43,7 @@ test.describe("Machine settings", () => {
       } };
       let chosen: string[] | null = null;
       let baseBranch: string | null = null;
+      let channel = "stable";
       const tools = [["claude", "Claude Code"], ["codex", "Codex"]];
       const entry = (id: string) => ({ environment_id: id, tool: id, tool_name: tools.find(tool => tool[0] === id)![1],
         name: `${tools.find(tool => tool[0] === id)![1]} 1` });
@@ -214,7 +215,11 @@ test.describe("Machine settings", () => {
         },
         get_autostart_status: () => ({ kind: "autostart_status", enabled: true, mechanism: "LaunchAgent", install_path: "/fixture/gwt.plist" }),
         get_update_settings: () => ({ kind: "update_settings", project_root: "/fixture", status: {
-          auto_apply_updates: false, auto_apply_updates_effective: false, update_drain: null } }),
+          auto_apply_updates: false, auto_apply_updates_effective: false, update_drain: null, update_channel: channel } }),
+        set_update_channel: message => {
+          channel = message.channel;
+          return answers.get_update_settings();
+        },
         check_for_updates: () => ({ kind: "update_check_result", checking: false, offer_update: true, result: { state: "up_to_date" } }),
         get_execution_environments: () => environments(),
         set_project_accounts: ({ account_ids }) => { chosen = account_ids; return environments(); },
@@ -530,6 +535,22 @@ test.describe("Machine settings", () => {
   });
 
   // github-api-budget FR-007.
+  // installer-and-update FR-RC8.
+  test("the releases to get are chosen in General", async ({ page }, info) => {
+    const versions = page.getByLabel("Versions to get", { exact: true });
+    await expect(versions).toHaveValue("stable");
+    await versions.selectOption("rc");
+    await expect(versions).toHaveValue("rc");
+    expect(await sent(page, "set_update_channel")).toEqual([{ kind: "set_update_channel", channel: "rc" }]);
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await versions.scrollIntoViewIfNeeded();
+      const shot = info.outputPath(`settings-update-channel-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-update-channel-${width}`, { path: shot, contentType: "image/png" });
+    }
+  });
+
   test("what this computer asked GitHub in the last hour is told in General", async ({ page }, info) => {
     await openSettingsTab(page.locator(".settings-root"), "general");
     await page.evaluate(() => (window as any).__settingsEmit({ kind: "issue_monitor_status", status: { enabled: true, autonomous_mode: true, active_count: 0, max_active_agents: 3,

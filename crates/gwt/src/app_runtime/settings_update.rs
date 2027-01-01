@@ -814,6 +814,7 @@ impl AppRuntime {
     pub(super) fn check_for_updates_events(&mut self) -> Vec<OutboundEvent> {
         if !self.update_check_in_flight {
             self.update_check_in_flight = true;
+            self.update_check_channel = Some(gwt_core::update::UpdateChannel::current());
             let proxy = self.proxy.clone();
             self.blocking_tasks.spawn_reading(move || {
                 let current_exe = std::env::current_exe().ok();
@@ -864,6 +865,15 @@ impl AppRuntime {
         previous_failure: Option<gwt_core::update::UpdateApplyResult>,
     ) -> Vec<OutboundEvent> {
         self.update_check_in_flight = false;
+        // Other releases may have been chosen while the check ran. Then neither
+        // what it found nor that it found nothing says anything.
+        if self
+            .update_check_channel
+            .take()
+            .is_some_and(|checked| checked != gwt_core::update::UpdateChannel::current())
+        {
+            return self.check_for_updates_events();
+        }
         let mut offer_update = self.update_download_in_flight.is_none()
             && gwt_core::update::update_awaiting_os_restart().is_none();
         let mut events = Vec::new();
@@ -907,6 +917,11 @@ impl AppRuntime {
                 gwt_core::update::UpdateState::UpToDate { .. } => self.pending_update = None,
                 gwt_core::update::UpdateState::Failed { .. } => {}
             }
+        }
+        if std::mem::take(&mut self.update_channel_just_chosen) && offer_update {
+            // The periodic check tells each version once, and may have told
+            // this one before the choice.
+            self.start_automatic_update_download();
         }
         events.push(OutboundEvent::broadcast(BackendEvent::UpdateCheckResult {
             checking: false,
@@ -1065,6 +1080,7 @@ impl AppRuntime {
                     staged_update: gwt::update_settings::staged_update(),
                     awaiting_os_restart: gwt::update_settings::awaiting_os_restart(),
                     update_hours: gwt::update_settings::hours(),
+                    update_channel: gwt_core::update::UpdateChannel::current(),
                     history: gwt_core::update::load_own_update_history(
                         gwt::update_settings::HISTORY_ROWS,
                     ),
@@ -1120,6 +1136,11 @@ impl AppRuntime {
             )];
         }
         self.update_hours.learn(hours);
+        self.update_settings_everywhere_events()
+    }
+
+    /// The saved update settings, to every project and the Hub.
+    fn update_settings_everywhere_events(&self) -> Vec<OutboundEvent> {
         let mut events: Vec<_> = self
             .project_contexts()
             .into_iter()
@@ -1131,6 +1152,83 @@ impl AppRuntime {
             })
             .collect();
         events.push(OutboundEvent::hub(self.update_settings_event(None)));
+        events
+    }
+
+    /// installer-and-update FR-RC8: what the new choice does not offer goes at
+    /// once, downloaded or not, and a check looks for what it does offer.
+    pub(super) fn set_update_channel_events(
+        &mut self,
+        client_id: &str,
+        channel: gwt_core::update::UpdateChannel,
+    ) -> Vec<OutboundEvent> {
+        // The files of the update are in use from here until gwt starts again.
+        let saved = if self.agent_maintenance.app_update_committing {
+            Err("gwt is restarting for an update. Choose again after that.".to_owned())
+        } else {
+            gwt::update_settings::set_channel(channel).map_err(|error| error.to_string())
+        };
+        if let Err(message) = saved {
+            return vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::SystemSettingsError { message },
+            )];
+        }
+        self.update_channel_just_chosen = true;
+        let mut events = self.drop_updates_not_offered_events(channel);
+        events.extend(self.update_settings_everywhere_events());
+        events.extend(self.check_for_updates_events());
+        events
+    }
+
+    fn drop_updates_not_offered_events(
+        &mut self,
+        channel: gwt_core::update::UpdateChannel,
+    ) -> Vec<OutboundEvent> {
+        let mut events = Vec::new();
+        self.deferred_update_discovery
+            .take_if(|state| !offered_by(channel, state));
+        self.update_download_retry
+            .take_if(|(state, _)| !offered_by(channel, state));
+        let found = match self
+            .pending_update
+            .take_if(|state| !offered_by(channel, state))
+        {
+            Some(gwt_core::update::UpdateState::Available { latest, .. }) => Some(latest),
+            _ => None,
+        };
+        if let (Some(version), Some(download)) = (&found, &self.update_download_cancel) {
+            tracing::info!(target: "gwt::update", version, "the download is not offered any more");
+            download.send_replace(true);
+        }
+        // A release that another gwt of this computer downloaded is its own.
+        let staged = gwt::update_settings::staged_update()
+            .map(|staged| staged.version)
+            .filter(|version| !channel.offers(version));
+        if let Some(version) = &staged {
+            match crate::update_front_door::discard_staged_update(version) {
+                Ok(()) => {
+                    self.last_download_manifest = None;
+                    events.extend(self.release_update_auto_apply_events(
+                        version,
+                        super::UpdateAutoApplyRelease::DownloadCancelled,
+                    ));
+                }
+                Err(error) => events.push(crate::update_download_failure(
+                    "Replace staged update",
+                    error,
+                    gwt_core::update::update_log_path()
+                        .to_string_lossy()
+                        .into_owned(),
+                )),
+            }
+        }
+        if found.is_some() || staged.is_some() {
+            // Every page takes its notice about that release away.
+            events.push(OutboundEvent::broadcast(BackendEvent::UpdateState(
+                gwt_core::update::UpdateState::UpToDate { checked_at: None },
+            )));
+        }
         events
     }
 
@@ -1608,6 +1706,17 @@ impl AppRuntime {
             }
         }
         vec![]
+    }
+}
+
+/// Whether a found release may be offered under `channel`.
+pub(crate) fn offered_by(
+    channel: gwt_core::update::UpdateChannel,
+    state: &gwt_core::update::UpdateState,
+) -> bool {
+    match state {
+        gwt_core::update::UpdateState::Available { latest, .. } => channel.offers(latest),
+        _ => true,
     }
 }
 

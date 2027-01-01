@@ -376,22 +376,38 @@ pub fn discard_superseded_pending_update(latest: &str) -> Result<Option<String>,
         return Ok(None);
     }
     // The semver comparison above also validates the version before using it
-    // as a directory name. Remove only this release's managed download tree.
-    let directory = gwt_core::paths::gwt_updates_dir().join(format!(
-        "v{}",
-        manifest.version.trim().trim_start_matches('v')
-    ));
-    match std::fs::remove_dir_all(&directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("Failed to remove superseded update: {error}")),
-    }
-    gwt_core::update::clear_pending_update_manifest()?;
+    // as a directory name.
+    remove_staged_release(&manifest.version)?;
     gwt_core::update::log_update_event(
         "pending_superseded",
         &[("version", &manifest.version), ("latest", latest)],
     );
     Ok(Some(manifest.version))
+}
+
+/// Drop the staged `version`, which the chosen releases no longer include.
+pub fn discard_staged_update(version: &str) -> Result<(), String> {
+    let staged = gwt_core::update::load_pending_update_manifest()
+        .is_some_and(|manifest| manifest.version == version);
+    // Only a version names a download tree, so nothing else is ever removed.
+    if !staged || semver::Version::parse(version.trim().trim_start_matches('v')).is_err() {
+        return Ok(());
+    }
+    remove_staged_release(version)?;
+    gwt_core::update::log_update_event("pending_not_offered", &[("version", version)]);
+    Ok(())
+}
+
+/// Remove only this release's managed download tree, then its manifest.
+fn remove_staged_release(version: &str) -> Result<(), String> {
+    let directory = gwt_core::paths::gwt_updates_dir()
+        .join(format!("v{}", version.trim().trim_start_matches('v')));
+    match std::fs::remove_dir_all(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Failed to remove superseded update: {error}")),
+    }
+    gwt_core::update::clear_pending_update_manifest()
 }
 
 trait UpdateApplyOps {

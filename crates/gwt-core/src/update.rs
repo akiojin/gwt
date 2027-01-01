@@ -131,8 +131,10 @@ struct GitHubRelease {
 /// `Rc` reads the release list and offers the newest published version,
 /// prerelease or not, so an RC build moves to the next RC and to the formal
 /// release promoted from it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UpdateChannel {
+    #[default]
     Stable,
     Rc,
 }
@@ -150,6 +152,27 @@ impl UpdateChannel {
             _ => Self::Rc,
         }
     }
+
+    /// The channel this gwt follows now.
+    pub fn current() -> Self {
+        Self::resolve(configured_update_channel().as_deref(), &running_version())
+    }
+
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Rc => "rc",
+        }
+    }
+
+    /// Whether `version` may be offered. A prerelease is only for `Rc`.
+    pub fn offers(self, version: &str) -> bool {
+        self == Self::Rc || parse_tag_version(version).is_none_or(|version| version.pre.is_empty())
+    }
+}
+
+fn running_version() -> Version {
+    Version::parse(&effective_current_version()).unwrap_or_else(|_| Version::new(0, 0, 0))
 }
 
 /// Settings that exist but cannot be read may name a channel. Formal releases
@@ -1712,8 +1735,7 @@ impl Default for UpdateManager {
 impl UpdateManager {
     /// Create a new update manager for the current running version.
     pub fn new() -> Self {
-        let current_version =
-            Version::parse(&effective_current_version()).unwrap_or_else(|_| Version::new(0, 0, 0));
+        let current_version = running_version();
 
         let cache_path = crate::paths::gwt_update_cache_path();
         let updates_dir = crate::paths::gwt_updates_dir();

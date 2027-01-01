@@ -2268,6 +2268,8 @@ fn sample_runtime_with_events(
         issue_client_factory: super::default_issue_client_factory(),
         pending_update: None,
         update_check_in_flight: false,
+        update_check_channel: None,
+        update_channel_just_chosen: false,
         update_download_in_flight: None,
         update_download_cancel: None,
         update_download_retry: None,

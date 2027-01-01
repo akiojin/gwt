@@ -485,7 +485,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const panel = settings.locator('[data-system-settings-content]');
       const language = panel.getByLabel("Language agents write in", { exact: true });
       const trust = panel.getByLabel("Let Codex run gwt's checks", { exact: true });
-      const status = panel.locator('[data-role="system-settings-status"]');
+      const status = settings.locator('[data-role="system-settings-status"]');
       const show = (tab: string) => openSettingsTab(settings, tab);
       await show("general");
       await expect.poll(() => requests.some(request => request.kind === "get_system_settings")).toBe(true);
@@ -513,7 +513,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       for (const suspendRaf of [false, true]) {
         const result = await panel.evaluate(async (panel, { resource, suspendRaf }) => {
           const before = panel.innerHTML;
-          const status = panel.querySelector('[data-role="system-settings-status"]')!;
+          const status = panel.closest(".settings-root")!.querySelector('[data-role="system-settings-status"]')!;
           const focused = document.activeElement;
           const originalRaf = window.requestAnimationFrame;
           if (suspendRaf) window.requestAnimationFrame = () => 0;
@@ -532,7 +532,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
               // A scalar patch may write the same text and produce no DOM mutation.
               // Resolve from the actual renderer write after its synchronous work ends.
               renderFinished = resolve;
-              timer = setTimeout(() => reject(new Error(`System frame exceeded one second: writes=${writes}, connected=${status.isConnected}, same=${panel.querySelector('[data-role="system-settings-status"]') === status}`)), 1000);
+              timer = setTimeout(() => reject(new Error(`System frame exceeded one second: writes=${writes}, connected=${status.isConnected}, same=${panel.closest(".settings-root")!.querySelector('[data-role="system-settings-status"]') === status}`)), 1000);
             });
             for (let index = 1; index <= 50; index++) {
               window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail: {
@@ -544,7 +544,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
             await rendered;
             return { unchangedBeforeFrame, writes, elapsed: performance.now() - started,
               jobs: panel.querySelector<HTMLInputElement>('[id$="-settings-system-agent-build-jobs"]')!.value,
-              sameStatus: panel.querySelector('[data-role="system-settings-status"]') === status,
+              sameStatus: panel.closest(".settings-root")!.querySelector('[data-role="system-settings-status"]') === status,
               focused: document.activeElement === focused, hovered: panel.matches(":hover") };
           } finally {
             clearTimeout(timer!);
@@ -662,7 +662,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const panel = settings.locator('[data-system-settings-content]');
       const toggle = panel.getByLabel("Launch gwt at login", { exact: true });
       const status = panel.locator('[data-role="autostart-settings-status"]');
-      const systemStatus = panel.locator('[data-role="system-settings-status"]');
+      const systemStatus = settings.locator('[data-role="system-settings-status"]');
       const language = panel.getByLabel("Language agents write in", { exact: true });
       const show = (tab: string) => openSettingsTab(settings, tab);
       const saveLanguage = async (value: string) => {

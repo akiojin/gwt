@@ -670,6 +670,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Write the note on the task's screen in gwt, under Note for the agent. What the PM wants the agent to know goes into the Issue.",
     ),
     (
+        "SetUpdateChannel",
+        "Choose which versions this computer gets in gwt's settings, under General.",
+    ),
+    (
         "SetClosedProjectListed",
         "Press Take off the list on the closed project on gwt's Home, or Undo to bring it back. Opening the project brings it back too.",
     ),

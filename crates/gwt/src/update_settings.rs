@@ -3,6 +3,7 @@
 use std::{fs, io, path::Path};
 
 use gwt_config::Settings;
+use gwt_core::update::UpdateChannel;
 use serde::{Deserialize, Serialize};
 
 use crate::scheduler::{
@@ -29,6 +30,9 @@ pub struct Status {
     /// When gwt may update by itself.
     #[serde(default)]
     pub update_hours: UpdateHours,
+    /// The releases the update check offers.
+    #[serde(default)]
+    pub update_channel: UpdateChannel,
     /// The updates of this install, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<gwt_core::update::UpdateApplyResult>,
@@ -110,6 +114,14 @@ pub fn set_hours(hours: UpdateHours) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     Settings::persist_update_hours(&path, hours.as_setting()).map_err(io::Error::other)
+}
+
+pub fn set_channel(channel: UpdateChannel) -> io::Result<()> {
+    let path = gwt_core::paths::gwt_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    Settings::persist_update_channel(&path, channel.as_setting()).map_err(io::Error::other)
 }
 
 /// The hours as the running gwt last saw them. The drain tick asks every few
@@ -201,6 +213,7 @@ pub fn status(project_root: &Path) -> io::Result<Status> {
         staged_update: staged_update(),
         awaiting_os_restart: awaiting_os_restart(),
         update_hours: hours(),
+        update_channel: UpdateChannel::current(),
         history: gwt_core::update::load_own_update_history(HISTORY_ROWS),
     })
 }
@@ -564,6 +577,29 @@ mod tests {
             super::UpdateHours::Any,
             "a value of a newer gwt never blocks updates"
         );
+    }
+
+    /// FR-RC8: the choice stands in for the running build, and only its own key
+    /// changes.
+    #[test]
+    fn the_update_channel_is_chosen_without_touching_the_other_settings() {
+        use gwt_core::update::UpdateChannel::{self, Rc, Stable};
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let config_path = gwt_core::paths::gwt_config_path();
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        fs::write(
+            &config_path,
+            "# preserved comment\nauto_apply_updates = true\n[future]\nvalue = 7\n",
+        )
+        .unwrap();
+        for channel in [Rc, Stable] {
+            super::set_channel(channel).unwrap();
+            assert_eq!(UpdateChannel::current(), channel);
+        }
+        let config = fs::read_to_string(&config_path).unwrap();
+        assert!(config.contains("# preserved comment") && config.contains("[future]"));
+        assert!(super::enabled());
     }
 
     #[test]
