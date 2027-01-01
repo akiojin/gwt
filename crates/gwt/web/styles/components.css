@@ -6509,6 +6509,7 @@ button.workspace-board-ref:focus-visible {
 .exec-env__phone-login form { display: grid; gap: var(--space-2); }
 .exec-env__phone-code { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .exec-env__phone-code strong { font: 600 var(--type-lg) / 1.4 var(--font-mono); user-select: all; }
+.exec-env__phone-end { font-size: var(--type-lg); font-weight: 600; }
 .exec-env__phone-said pre { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--type-xs) / 1.5 var(--font-mono); }
 .exec-env__login-terminal { overflow: auto; padding: var(--space-2); background: var(--color-surface); }
 .project-environments__docker { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-2); }
