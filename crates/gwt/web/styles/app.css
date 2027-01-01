@@ -465,7 +465,7 @@ body {
 .status-dot {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: 0;
   background: var(--color-state-idle);
 }
 
@@ -979,7 +979,6 @@ body {
 }
 .index-search-panel:has(.index-result-detail) { grid-template-columns: minmax(0, 1fr) clamp(280px, 36%, 380px); }
 .index-search-main { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
-.index-search-icon { flex: none; width: 14px; height: 14px; }
 
 .index-search-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .index-search-box {
@@ -1100,7 +1099,7 @@ body {
   0%, 80%, 100% { opacity: 0.35; transform: translateY(0); }
   40% { opacity: 1; transform: translateY(-3px); }
 }
-.index-spinner { flex: none; width: 10px; height: 10px; border: 2px solid var(--color-border-strong); border-top-color: var(--color-accent); border-radius: var(--radius-pill); animation: index-spin 900ms linear infinite; }
+.index-spinner { flex: none; width: 10px; height: 10px; border: 2px solid var(--color-border-strong); border-top-color: var(--color-accent); border-radius: var(--radius-pill); animation: index-spin 900ms steps(4) infinite; }
 @keyframes index-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .index-search-loading-dot,
@@ -1146,7 +1145,7 @@ body {
 .index-result-evidence,
 .index-detail-subtitle { color: var(--color-text-muted); font-size: var(--type-xs); overflow-wrap: anywhere; }
 .index-result-excerpt { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; color: var(--color-text); font-size: var(--type-xs); line-height: 1.6; overflow-wrap: anywhere; }
-.index-search-root mark { padding: 0 1px; border-radius: 2px; background: var(--color-accent-soft); color: var(--color-text-strong); box-shadow: inset 0 -1px 0 var(--color-accent); }
+.index-search-root mark { padding: 0 1px; border-radius: 0; background: var(--color-accent-soft); color: var(--color-text-strong); box-shadow: inset 0 -1px 0 var(--color-accent); }
 .index-result-inline { padding: 0 14px 12px; color: var(--color-text); font-size: var(--type-caption); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .index-panel { position: sticky; top: var(--space-5); box-sizing: border-box; min-width: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
@@ -1172,7 +1171,7 @@ body {
 .index-detail-note { margin: 0 0 var(--space-3); color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
 .index-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .index-key-hint { color: var(--color-text-muted); font-size: var(--type-xs); }
-.index-key-hint > kbd { margin-right: 3px; padding: 1px 5px; border: 1px solid var(--color-border-strong); border-radius: 4px; font-family: var(--font-mono); font-size: var(--type-xs); }
+.index-key-hint > kbd { margin-right: 3px; padding: 1px 5px; border: 1px solid var(--color-border-strong); border-radius: 0; font-family: var(--font-mono); font-size: var(--type-xs); }
 
 .index-health-panel { padding: var(--space-4) var(--space-6) var(--space-12); }
 .index-health-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); margin: 0 0 var(--space-3) calc(-1 * var(--space-2)); }
@@ -1531,19 +1530,6 @@ body {
 
 .issue-detail-ac-count {
   color: var(--color-text-strong);
-}
-
-.issue-detail-ac-gauge {
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--color-border);
-  overflow: hidden;
-}
-
-.issue-detail-ac-fill {
-  display: block;
-  height: 100%;
-  background: var(--color-state-done);
 }
 
 .issue-detail-ac-list {
@@ -3744,16 +3730,7 @@ summary.profile-group-title:focus-visible {
 /* The icons of the notification surfaces. */
 .state-icon {
   display: block;
-  flex: none;
 }
-.state-icon__cut {
-  fill: none;
-  stroke: var(--color-canvas);
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 /* SPEC #3206 v4 — the Notifications screen (notification-toast-center FR-010,
    FR-024 to FR-028): one hosted surface with rows grouped by day. Severity is
    encoded by the shape and the color of the row's mark (Issue #3979), never by
@@ -4323,7 +4300,7 @@ summary.profile-group-title:focus-visible {
 .attachment-progress__track {
   height: 6px;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: 0;
   background: color-mix(in oklab, var(--color-text-muted) 20%, transparent);
 }
 
@@ -4939,7 +4916,7 @@ summary.profile-group-title:focus-visible {
    sizes on a phone. Checkboxes and toggles sit inside a label, so the label is
    the target; 24px icon buttons also need the width. */
 @media (max-width: 600px) {
-  .modal-shell :is(button, select, textarea, [role="button"], input:not([type="checkbox"])),
+  .modal-shell :is(button, select, textarea, [role="button"], input:not([type="checkbox"], [type="radio"])),
   .modal-shell label:has(input[type="checkbox"]) {
     min-height: 44px;
   }
@@ -5069,7 +5046,7 @@ summary.profile-group-title:focus-visible {
   width: 9px;
   height: 9px;
   margin-top: 4px;
-  border-radius: 50%;
+  border-radius: 0;
   border: 1px solid var(--color-border-strong);
   background: var(--color-surface-elevated);
 }
@@ -5304,7 +5281,7 @@ summary.profile-group-title:focus-visible {
   display: inline-block;
   width: 8px;
   height: 8px;
-  border-radius: 50%;
+  border-radius: 0;
   background: var(--current-agent, transparent);
   margin-right: 6px;
   flex-shrink: 0;
@@ -5471,7 +5448,7 @@ summary.profile-group-title:focus-visible {
   margin-top: 10px;
   padding: 10px 12px;
   border: 1px solid var(--color-border);
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--color-surface);
 }
 
@@ -5493,7 +5470,7 @@ summary.profile-group-title:focus-visible {
   margin-top: 10px;
   padding: 10px 12px;
   border: 1px solid var(--color-border);
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--color-surface);
 }
 
@@ -5593,7 +5570,7 @@ summary.profile-group-title:focus-visible {
   color: var(--color-text-strong);
   background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: 4px;
+  border-radius: 0;
   padding: 8px 10px;
   resize: vertical;
 }
@@ -5605,7 +5582,7 @@ summary.profile-group-title:focus-visible {
   margin-top: 10px;
   padding: 10px;
   border: 1px solid var(--color-border);
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--color-surface);
 }
 
@@ -5795,7 +5772,7 @@ summary.profile-group-title:focus-visible {
   left: 2px;
   width: 14px;
   height: 14px;
-  border-radius: 50%;
+  border-radius: 0;
   background: var(--color-surface);
   transition: transform var(--motion-fast) var(--motion-curve);
 }
@@ -6218,34 +6195,12 @@ body.route-body {
 
 .gwt-hub__hours i {
   width: 4px;
-  border-radius: 1px;
+  border-radius: 0;
   background: var(--color-border-strong);
 }
 
 .gwt-hub__hours i[data-used] {
   background: var(--color-accent);
-}
-
-.gwt-hub__places {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 3px;
-}
-
-.gwt-hub__places i {
-  width: 9px;
-  height: 14px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 3px;
-}
-
-.gwt-hub__places i[data-on] {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
-}
-
-.gwt-hub__places i[data-held] {
-  border-color: var(--color-accent);
 }
 
 /* One task in line: its title, and where it stands. */
@@ -7196,7 +7151,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   .gwt-initial__row .gwt-initial__count { margin-right: auto; padding-left: 0; }
   .gwt-initial__nav p { flex-basis: 100%; }
   .gwt-open__facts dl > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .gwt-initial :is(button, input) { min-height: 44px; }
+  .gwt-initial :is(button, input:not([type="checkbox"], [type="radio"])) { min-height: 44px; }
 }
 
 /* First-run setup (Issue #7731): the Hub's setup view. */
@@ -7808,13 +7763,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 
 .gwt-home__mark svg {
   display: block;
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.6;
 }
 
 .gwt-home__again {
@@ -8223,10 +8171,6 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   min-width: 0;
   max-width: 14rem;
   height: 32px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
   color: var(--color-text);
   font: inherit;
 }
@@ -8440,15 +8384,6 @@ button.gwt-home__quote:hover { color: var(--color-text); }
     white-space: nowrap;
   }
 
-  .home-needs__toggle svg {
-    flex: none;
-    width: 14px;
-    height: 14px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.6;
-  }
-
   .home-needs:not([data-open]) .home-needs__list { display: none; }
   .home-needs[data-open] .home-needs__where { visibility: hidden; }
   .home-needs__list a { min-height: 44px; box-sizing: border-box; }
@@ -8615,7 +8550,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .phone-now {
   margin-left: 0.5rem;
   padding: 0.05rem 0.45rem;
-  border-radius: 999px;
+  border-radius: 0;
   background: var(--color-success-soft);
   color: var(--color-state-success);
   font-size: 0.75rem;
@@ -8727,7 +8662,6 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .gwt-updates__status { display: inline-flex; align-items: center; gap: var(--space-1); }
 .gwt-updates [data-tone="accent"] { color: var(--color-accent); }
 .gwt-updates [data-tone="error"] { color: var(--color-state-blocked); }
-.gwt-updates__icon { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .gwt-updates__tag { padding: 0 6px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-xs); font-size: var(--type-xs); font-weight: 500; line-height: 1.5; white-space: nowrap; }
 .gwt-updates__tag[data-tone="accent"] { border-color: color-mix(in oklab, var(--color-accent) 40%, transparent); background: var(--color-accent-soft); }
 .gwt-updates__auto { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
@@ -8745,7 +8679,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .gwt-updates__button.is-primary:hover:not(:disabled) { border-color: var(--color-button-bg-hover); background: var(--color-button-bg-hover); }
 .gwt-updates__button:disabled { border-color: var(--color-border); background: var(--color-surface-elevated); color: var(--color-text-disabled); cursor: default; }
 .gwt-updates__notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); color: var(--color-text-muted); font-size: var(--type-xs); }
-.gwt-updates__notice > span { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 14px - var(--space-2)); }
+.gwt-updates__notice > span { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 16px - var(--space-2)); }
 .gwt-updates__waiting { margin: 0; padding: 0; list-style: none; }
 .gwt-updates__waiting-row { display: flex; align-items: center; gap: var(--space-2); box-sizing: border-box; width: 100%; min-height: 44px; padding: var(--space-2) 14px; border: 0; border-top: 1px solid var(--color-border); background: transparent; color: inherit; font: inherit; text-align: left; }
 button.gwt-updates__waiting-row { cursor: pointer; }
@@ -8841,7 +8775,6 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .bug-report__notice strong { display: block; }
 .bug-report [data-tone="error"] { color: var(--color-state-blocked); }
 .bug-report__notice[data-tone="error"] { border-color: color-mix(in oklab, var(--color-state-blocked) 40%, transparent); }
-.bug-report__icon { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .bug-report__rows { padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); list-style: none; }
 .bug-report__row + .bug-report__row { border-top: 1px solid var(--color-border); }
 .bug-report__row-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); box-sizing: border-box; width: 100%; min-height: 44px; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-md); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -8881,11 +8814,10 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen h2 { font-size: var(--type-sm); font-weight: 600; color: var(--color-text-strong); }
 .repo-screen :is(h3, h4) { font-size: var(--type-caption); font-weight: 600; color: var(--color-text-strong); }
 .repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select { min-height: 30px; max-width: 100%; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: var(--type-caption); font-weight: 500; cursor: pointer; }
-.repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file, .repo-screen__primary):hover:enabled { background: var(--color-surface-elevated); }
+.repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file, .plank):hover:enabled { background: var(--color-surface-elevated); }
 :root[data-theme] :is(.repo-screen, .exec-env) select { appearance: none; padding-right: var(--space-8); background: linear-gradient(45deg, transparent 50%, currentColor 50%) calc(100% - 14px) 50% / 5px 5px no-repeat, linear-gradient(135deg, currentColor 50%, transparent 50%) calc(100% - 9px) 50% / 5px 5px no-repeat, var(--color-surface); }
 .repo-screen :is(button:disabled, button[aria-disabled="true"], select:disabled) { color: var(--color-text-disabled); cursor: not-allowed; }
 .repo-screen button.repo-screen__primary:enabled { border-color: var(--color-button-bg); color: var(--color-button-fg); background: var(--color-button-bg); }
-.repo-screen button.repo-screen__primary:hover:enabled { background: var(--color-button-bg-hover); }
 .repo-screen__header, .repo-screen__bar { display: flex; align-items: flex-start; gap: var(--space-3); }
 .repo-screen__header > div, .repo-screen__bar > div:first-child { flex: 1; min-width: 0; }
 .repo-screen__header > button, .repo-screen__bar > :not(:first-child) { flex: none; }
@@ -9075,7 +9007,7 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 
 /* The look of gwt: dots of 2px, no round corners, and one box for one matter. */
 /* A box: one line of dots, and a dot gone from each corner. */
-:root[data-theme] :is(.task-section, .gwt-home__words, .gwt-home__box, .task-talk__words, .task-talk__composer, .knowledge-search, .op-theme-toggle, .wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on], .cells, .gwt-account__list, .task-chip[aria-pressed="true"], .app-head__item[data-destination="notifications"]) {
+:root[data-theme] :is(.task-section, .gwt-home__words, .gwt-home__box, .task-talk__words, .task-talk__composer, .knowledge-search, .op-theme-toggle, .wizard-button, .plank, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on], .cells, .gwt-account__list, .task-chip[aria-pressed="true"], .app-head__item[data-destination="notifications"]) {
   --line: var(--px-line); --fill: var(--px-card);
   border: 2px solid transparent;
   background:
@@ -9122,17 +9054,18 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 
 /* A button is a plank: light on its upper edge, one dot thick, and it goes down
    under the finger. The one that matters is of the teal of the roofs. */
-:root:root:root[data-theme] :is(.wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]) { --line: var(--px-line-strong); --fill: var(--px-lift); --step: var(--px-step); --edge: var(--px-lift-light); position: relative; box-shadow: inset 0 2px 0 var(--edge), inset 0 -2px 0 var(--step); transition: none; }
-:root:root:root[data-theme] :is(.wizard-button.primary, .gwt-updates__button.is-primary, .update-modal__btn--primary, .exec-env__primary, [data-notification-turn-on]) { --line: var(--px-teal-dark); --fill: var(--color-button-bg); --step: var(--px-teal-dark); --edge: var(--px-teal-light); }
+:root:root:root[data-theme] :is(.wizard-button, .plank, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]) { --line: var(--px-line-strong); --fill: var(--px-lift); --step: var(--px-step); --edge: var(--px-lift-light); position: relative; box-shadow: inset 0 2px 0 var(--edge), inset 0 -2px 0 var(--step); transition: none; }
+:root:root:root[data-theme] :is(.wizard-button.primary, .plank.repo-screen__primary, .gwt-updates__button.is-primary, .update-modal__btn--primary, .exec-env__primary, [data-notification-turn-on]) { --line: var(--px-teal-dark); --fill: var(--color-button-bg); --step: var(--px-teal-dark); --edge: var(--px-teal-light); }
 :root:root:root[data-theme] [data-notification-turn-on] { color: var(--color-button-fg); }
 :root:root:root[data-theme] .wizard-button.destructive:not(.is-compact):enabled { --line: var(--color-state-blocked); --fill: var(--color-state-blocked); --edge: var(--color-state-blocked); }
-:root:root:root[data-theme] :is(.wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]):hover:enabled { --line: var(--px-timber-light); }
-:root:root:root[data-theme] :is(.wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]):disabled:not(.primary[aria-busy="true"]) { --line: var(--px-line); --fill: var(--px-card); box-shadow: none; }
-:root:root:root[data-theme] :is(.wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]):active:enabled { transform: translateY(2px); box-shadow: none; }
+:root:root:root[data-theme] :is(.wizard-button, .plank, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]):hover:not(:disabled) { --line: var(--px-timber-light); }
+:root:root:root[data-theme] :is(.wizard-button, .plank, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]):disabled:not(.primary[aria-busy="true"]) { --line: var(--px-line); --fill: var(--px-card); box-shadow: none; }
+:root:root:root[data-theme] :is(.wizard-button, .plank, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on]):active:not(:disabled) { transform: translateY(2px); box-shadow: none; }
 
 /* Digits and gwt's own name, made of dots. */
 .px-text { position: relative; display: inline-block; line-height: 0; vertical-align: middle; }
 .px-text svg { display: block; fill: currentColor; }
+.px-icon { display: block; flex: none; width: 16px; height: 16px; fill: currentColor; }
 .px-text__said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .task-mark .px-mark { width: 16px; height: 16px; fill: currentColor; stroke: none; }
 /* The hammer of a running task goes up and down: a quarter, so that a dot stays
@@ -9147,6 +9080,8 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 .cells i { width: 10px; height: 8px; background: linear-gradient(var(--px-line) 0 0) 0 100% / 100% 2px no-repeat; }
 .cells i:nth-last-child(n + 10), .cells i:nth-last-child(n + 10) ~ i { width: 6px; }
 .cells i[data-full] { background: linear-gradient(var(--top, var(--px-brick-light)) 2px, var(--body, var(--px-brick)) 2px); }
+/* A place that an agent keeps while it waits: only its lower half is laid. */
+.cells i[data-held] { background: linear-gradient(var(--px-brick) 0 0) 0 100% / 100% 4px no-repeat; }
 .cells:is([data-severity="warning"], [data-severity="danger"]) { --top: var(--px-red-light); --body: var(--px-red); }
 
 /* The frame of the page: a beam below the header, a post beside the navigation,
@@ -9188,10 +9123,17 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 :root[data-theme] .workspace-tools :is(.app-head__item, .side-row) { position: relative; padding-left: 22px; }
 :root[data-theme] .workspace-tools :is(.app-head__item, .side-row)::before { left: 7px; }
 :root[data-theme] .workspace-tools :is(.app-head__item, .side-row)[aria-current="page"] { box-shadow: none; border-color: transparent; background: var(--color-surface-elevated); }
-.app-head__icon { stroke-width: 2; stroke-linecap: square; stroke-linejoin: miter; }
 
 :root[data-theme] { accent-color: var(--color-button-bg); }
-:root[data-theme] .modal-shell select { appearance: none; padding-right: 26px; border: 2px solid var(--color-border-strong); background: linear-gradient(currentColor 0 0) calc(100% - 10px) 45% / 10px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 12px) calc(45% + 2px) / 6px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 14px) calc(45% + 4px) / 2px 2px no-repeat, var(--px-field); color: var(--color-text); }
+/* A box to tick is square, and what is chosen is a dot or a check of dots.
+   `:where` lets every place keep its own size. */
+:where(:root[data-theme]) :where(input[type="radio"], input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)) { appearance: none; display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; margin: 0; border: 2px solid var(--color-border-strong); border-radius: 0; background: var(--px-field); contain: layout; }
+:where(:root[data-theme]) :where(input[type="radio"], input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)):checked { border-color: var(--color-button-bg); }
+:where(:root[data-theme]) :where(input[type="radio"]):checked::before { content: ""; width: 8px; height: 8px; background: var(--color-button-bg); }
+:where(:root[data-theme]) :where(input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)):checked { background: var(--color-button-bg); }
+:where(:root[data-theme]) :where(input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)):checked::before { content: ""; width: 10px; height: 8px; background: var(--color-button-fg); clip-path: polygon(8px 0, 10px 0, 10px 4px, 8px 4px, 8px 6px, 6px 6px, 6px 8px, 4px 8px, 4px 6px, 2px 6px, 2px 4px, 0 4px, 0 2px, 2px 2px, 4px 2px, 4px 4px, 6px 4px, 6px 2px, 8px 2px); }
+:where(:root[data-theme]) :where(input[type="radio"], input[type="checkbox"]):disabled { opacity: 0.55; }
+:root[data-theme] :is(.modal-shell select, .gwt-home__project) { appearance: none; border-radius: 0; padding: 0 26px 0 var(--space-2); border: 2px solid var(--color-border-strong); background: linear-gradient(currentColor 0 0) calc(100% - 10px) 45% / 10px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 12px) calc(45% + 2px) / 6px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 14px) calc(45% + 4px) / 2px 2px no-repeat, var(--px-field); color: var(--color-text); }
 
 /* What the PM asks comes with its answers, one plank for each. */
 :root:root:root[data-theme] .need-options { flex-flow: column; justify-self: stretch; gap: 4px; }
@@ -9231,8 +9173,8 @@ p.gwt-ghapp__problem { margin: 0; padding: var(--space-2) var(--space-3); border
 
 /* The system's own colours: one plain line, and nothing painted behind the words. */
 @media (forced-colors: active) {
-  :root[data-theme] :is(.task-section, .task-run, .gwt-home__words, .gwt-home__box, .task-talk__words, .task-talk__composer, .knowledge-search, .op-theme-toggle, .wizard-button, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on], .cells, .gwt-account__list, .task-chip[aria-pressed="true"]) { border: 2px solid CanvasText !important; background: Canvas !important; }
-  .cells i[data-full] { background: Highlight; forced-color-adjust: none; }
+  :root[data-theme] :is(.task-section, .task-run, .gwt-home__words, .gwt-home__box, .task-talk__words, .task-talk__composer, .knowledge-search, .op-theme-toggle, .wizard-button, .plank, .arrange-button:not(.app-foot *), .gwt-updates__button, .update-modal__btn, .exec-env__primary, [data-notification-turn-on], .cells, .gwt-account__list, .task-chip[aria-pressed="true"]) { border: 2px solid CanvasText !important; background: Canvas !important; }
+  .cells i[data-full], :root[data-theme] :is(input[type="radio"], input[type="checkbox"]:not([role="switch"], .settings-switch, .launch-toggle__input)):checked::before { background: Highlight; forced-color-adjust: none; }
   :root[data-theme] .app-foot { border-top: 2px solid CanvasText; }
 }
 
