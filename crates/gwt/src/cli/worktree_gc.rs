@@ -516,17 +516,30 @@ pub(crate) fn run_remove_merged(
 /// What is using the worktree at `root` right now: a process under it or a
 /// live launch. Reads the host afresh.
 pub(crate) fn live_use(root: &Path) -> Result<Option<String>, String> {
-    let root = root.to_path_buf();
-    let system = process_table()?;
-    let processes = scan_processes(&system, std::slice::from_ref(&root));
-    if let Some(names) = processes.get(&root) {
-        return Ok(Some(format!("active process: {}", names.join(", "))));
+    Ok(live_uses(&[root.to_path_buf()])?.remove(root))
+}
+
+/// The same for several worktrees, from one reading of the host. A worktree
+/// nothing uses is not in the answer.
+pub(crate) fn live_uses(roots: &[PathBuf]) -> Result<BTreeMap<PathBuf, String>, String> {
+    if roots.is_empty() {
+        return Ok(BTreeMap::new());
     }
+    let system = process_table()?;
     let hosts = live_gwt_hosts(&system);
     let tracked = scan_tracked_launches(&gwt_core::paths::gwt_sessions_dir(), &hosts);
-    Ok(tracked
-        .get(&root)
-        .map(|sessions| format!("tracked launch: {}", sessions.join(", "))))
+    let mut uses: BTreeMap<PathBuf, String> = tracked
+        .into_iter()
+        .filter(|(root, _)| roots.contains(root))
+        .map(|(root, sessions)| (root, format!("tracked launch: {}", sessions.join(", "))))
+        .collect();
+    // A process is the plainer evidence, so it is the one that is told.
+    uses.extend(
+        scan_processes(&system, roots)
+            .into_iter()
+            .map(|(root, names)| (root, format!("active process: {}", names.join(", ")))),
+    );
+    Ok(uses)
 }
 
 /// Every listed worktree probed against the same process snapshot.
@@ -1236,7 +1249,7 @@ fn pty_child_is_alive(state: &gwt_agent::session::SessionRuntimeState) -> Option
 
 /// Sum of file sizes under `dir`, following no symlinks. Unreadable entries
 /// count as zero: the size is an estimate for the operator, not a ledger.
-fn directory_size(dir: &Path) -> u64 {
+pub(crate) fn directory_size(dir: &Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {

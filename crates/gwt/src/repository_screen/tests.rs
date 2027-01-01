@@ -1,12 +1,12 @@
 use super::*;
 
-struct Fixture {
-    tmp: tempfile::TempDir,
+pub(super) struct Fixture {
+    pub(super) tmp: tempfile::TempDir,
     _home: gwt_core::test_support::ScopedGwtHome,
-    repo: PathBuf,
+    pub(super) repo: PathBuf,
 }
 
-fn git(cwd: &Path, args: &[&str]) {
+pub(super) fn git(cwd: &Path, args: &[&str]) {
     let output = gwt_core::process::hidden_command("git")
         .args(args)
         .current_dir(cwd)
@@ -19,14 +19,14 @@ fn git(cwd: &Path, args: &[&str]) {
     );
 }
 
-fn write(path: PathBuf, content: impl AsRef<[u8]>) {
+pub(super) fn write(path: PathBuf, content: impl AsRef<[u8]>) {
     std::fs::create_dir_all(path.parent().expect("parent")).expect("folder");
     std::fs::write(path, content).expect("write");
 }
 
 impl Fixture {
     /// A checkout on `develop` whose commit is also `origin/develop`.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -62,7 +62,7 @@ impl Fixture {
         }
     }
 
-    fn worktree(&self, branch: &str) -> PathBuf {
+    pub(super) fn worktree(&self, branch: &str) -> PathBuf {
         let path = self.tmp.path().join("work").join(branch.replace('/', "-"));
         let shown = path.to_str().expect("utf8");
         git(
@@ -76,7 +76,7 @@ impl Fixture {
         load(&self.repo, running).expect("view")
     }
 
-    fn listed(&self, path: &Path) -> String {
+    pub(super) fn listed(&self, path: &Path) -> String {
         let path = canonical(path);
         self.view(&[])
             .worktrees
@@ -119,6 +119,56 @@ fn a_view_lists_the_changes_set_aside_before_a_cleanup() {
     assert_eq!(saved.copies[0].branch, "work/issue-31");
     assert_eq!(saved.copies[0].files, ["notes.txt"]);
     assert!(saved.copies[0].restore.starts_with("git branch recovered/"));
+}
+
+/// AC-057, AC-058: what the screen of what can be cleared reads. Looking
+/// changes nothing.
+#[test]
+fn what_can_be_cleared_is_measured_and_judged_without_changing_it() {
+    let fixture = Fixture::new();
+    let worktree = fixture.worktree("work/issue-31");
+    write(worktree.join("notes.txt"), "not committed\n");
+    let shown = fixture.listed(&worktree);
+    let before = measure_folder(&fixture.repo, &shown, &|| true).expect("measured");
+    assert_eq!(before.build_cache, 0);
+    write(worktree.join("target/CACHEDIR.TAG"), "");
+    write(worktree.join("target/debug/app"), vec![7; 64 * 1024]);
+    let built = measure_folder(&fixture.repo, &shown, &|| true).expect("measured");
+    assert!(built.build_cache >= 64 * 1024, "{built:?}");
+    assert_eq!(built.bytes, before.bytes + built.build_cache);
+    assert!(
+        measure_folder(&fixture.repo, &shown, &|| false).is_err(),
+        "FR-108: it ends once the screen was left"
+    );
+    let outside = fixture.tmp.path().display().to_string();
+    assert!(measure_folder(&fixture.repo, &outside, &|| true).is_err());
+
+    std::fs::remove_dir_all(worktree.join("target")).expect("the build output");
+    gwt_git::WorktreeManager::new(&fixture.repo)
+        .rescue_uncommitted_work(&worktree, "work/issue-31")
+        .expect("set aside")
+        .expect("a saved copy");
+    let saved = saved_work(&fixture.repo).expect("read");
+    assert_eq!(saved.total, 1);
+    let commit = &saved.copies[0].commit;
+    assert_eq!(
+        check_saved_work(&fixture.repo, commit).expect("judged"),
+        Some("1 change is only here: notes.txt".to_string())
+    );
+    write(fixture.repo.join("notes.txt"), "not committed\n");
+    git(&fixture.repo, &["add", "."]);
+    git(&fixture.repo, &["commit", "-q", "-m", "landed"]);
+    git(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+    );
+    assert_eq!(check_saved_work(&fixture.repo, commit), Ok(None));
+    assert_eq!(saved_work(&fixture.repo), Ok(saved));
+    let refused = set_projects_aside(&fixture.repo, "", &[], true).unwrap_err();
+    assert!(
+        refused.contains("switched off"),
+        "AC-060: nothing moves until clearing is allowed: {refused}"
+    );
 }
 
 /// AC-039: what one listing tells about branches and worktrees.

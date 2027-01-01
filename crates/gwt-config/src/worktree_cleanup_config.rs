@@ -31,6 +31,13 @@ pub struct WorktreeCleanupConfig {
     /// Per-project mode, keyed by `owner/repository`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub projects: BTreeMap<String, WorktreeCleanupMode>,
+    /// Whether a person may clear things from the list of what can be cleared.
+    /// Off, that screen only shows them.
+    pub clear_from_list: bool,
+    /// How many days the changes set aside before a cleanup are kept once all
+    /// of them are merged. 0, the default, keeps them, and so does
+    /// `clear_from_list` while it is off.
+    pub saved_work_days: u32,
 }
 
 impl WorktreeCleanupConfig {
@@ -71,6 +78,8 @@ mod tests {
     fn off_by_default_and_overridable_per_project() {
         let settings: crate::Settings = toml::from_str("").expect("empty settings");
         assert!(settings.worktree_cleanup.is_off_everywhere());
+        assert!(!settings.worktree_cleanup.clear_from_list);
+        assert_eq!(settings.worktree_cleanup.saved_work_days, 0);
 
         let settings: crate::Settings = toml::from_str(
             "[worktree_cleanup]\nmode = \"auto\"\n[worktree_cleanup.projects]\n\"Owner/Kept\" = \"off\"\n",

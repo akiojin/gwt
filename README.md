@@ -1475,6 +1475,11 @@ are kept by default because their rebuild lands on whoever opens them next.
 Running worktrees, the main worktree, the calling worktree, and the worktree
 hosting the running `gwtd` are never touched, whatever the flags say.
 
+You can also pick the build caches yourself: **What can be cleared** on the
+Branches screen lists the `target/` of each worktree with the space it frees,
+and deletes the ones you tick after you switch that on there (off by default).
+Your uncommitted work beside it stays, and so does any cache that is in use.
+
 To remove the worktrees themselves, use `worktree.remove_merged`. It removes
 each `work/*` worktree whose HEAD is merged into `origin/<base>`, that has no
 uncommitted or untracked changes, and that has neither a running process nor a
@@ -1493,7 +1498,10 @@ When a forced clean-up removes a worktree with uncommitted work, gwt sets that
 work aside first. `worktree.saved_work` lists the copies, newest first, with
 the branch, the time and the changed files, and gives the `git branch` command
 that brings one back as a new branch. It reads only; the copies stay until you
-delete them with Git.
+delete them. Once the commit a copy stands on and every file in it are in the
+base branch, you can delete it from **What can be cleared** on the Branches
+screen, after you switch that on there (off by default). The same screen can delete such copies by itself after
+90 days, 180 days or a year.
 
 gwt can also remove the worktree of a task on its own once its Issue is closed.
 This is off by default. Switch it on in `~/.gwt/config.toml`, for the host or

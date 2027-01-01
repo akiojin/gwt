@@ -169,7 +169,7 @@ fn launch_worktree_hold_path(worktree: &Path) -> std::io::Result<PathBuf> {
 
 /// Waits while a cleanup is removing `worktree`; the caller checks afterwards
 /// that it is still there.
-fn hold_launch_worktree(worktree: &Path) -> Result<LaunchWorktreeHold, String> {
+pub(crate) fn hold_launch_worktree(worktree: &Path) -> Result<LaunchWorktreeHold, String> {
     #[cfg(test)]
     before_worktree_hold::run();
     launch_worktree_hold_path(worktree)

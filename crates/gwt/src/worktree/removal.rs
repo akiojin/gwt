@@ -153,6 +153,33 @@ fn undelivered_work_history(target: &Target<'_>) -> Result<Option<String>, Strin
 /// The Session of a saved window that works in `root`. The window may have no
 /// process at the moment: a restarted gwt restores its windows one by one.
 fn saved_window_session(project_root: &Path, root: &Path) -> Result<Option<String>, String> {
+    let mut found = None;
+    look_at_saved_windows(project_root, |worktree, session_id| {
+        let here = worktree == root;
+        if here {
+            found = Some(session_id);
+        }
+        !here
+    })?;
+    Ok(found)
+}
+
+/// Every worktree a saved window of the project works in.
+pub(crate) fn saved_window_worktrees(project_root: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    let mut worktrees = BTreeSet::new();
+    look_at_saved_windows(project_root, |worktree, _| {
+        worktrees.insert(worktree);
+        true
+    })?;
+    Ok(worktrees)
+}
+
+/// Hands `look` the worktree and the Session of each saved window until it
+/// answers `false`.
+fn look_at_saved_windows(
+    project_root: &Path,
+    mut look: impl FnMut(PathBuf, String) -> bool,
+) -> Result<(), String> {
     let saved = crate::load_workspace_state(&crate::workspace_state_path(project_root))
         .map_err(|error| format!("open windows unknown: {error}"))?;
     let sessions_dir = gwt_core::paths::gwt_sessions_dir();
@@ -165,11 +192,11 @@ fn saved_window_session(project_root: &Path, root: &Path) -> Result<Option<Strin
             .map_err(|error| format!("open windows unknown: {session_id}: {error}"))?;
         let worktree = dunce::canonicalize(&session.worktree_path)
             .unwrap_or_else(|_| session.worktree_path.clone());
-        if worktree == root {
-            return Ok(Some(session_id));
+        if !look(worktree, session_id) {
+            break;
         }
     }
-    Ok(None)
+    Ok(())
 }
 
 /// The changed and new files of `root` that were never committed. What git
@@ -338,10 +365,13 @@ fn classify(
     Ok(())
 }
 
+/// What Cargo puts at the top of its build directory.
+pub(crate) const CARGO_MARKS: [&str; 2] = ["CACHEDIR.TAG", ".rustc_info.json"];
+
 /// A Cargo build directory: named by convention and marked by Cargo.
-fn is_cargo_target(dir: &Path) -> bool {
+pub(crate) fn is_cargo_target(dir: &Path) -> bool {
     dir.file_name().is_some_and(|name| name == "target")
-        && (dir.join("CACHEDIR.TAG").is_file() || dir.join(".rustc_info.json").is_file())
+        && CARGO_MARKS.iter().any(|mark| dir.join(mark).is_file())
 }
 
 fn summarize(names: &[String]) -> String {

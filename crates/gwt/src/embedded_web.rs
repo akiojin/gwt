@@ -87,6 +87,7 @@ root_js_modules! {
     "project-execution-policy-model.js" => "createProjectExecutionPolicyModel",
     // Issue #8515: shared time and identifier formatting.
     "time-format.js" => "formatObservedTime",
+    "size-format.js" => "sizeInWords",
     // Issue #7728: host of the one project stop/start (Hub list and Settings).
     "project-autonomy.js" => "createProjectAutonomyControl",
     // SPEC-2013 2026-06-16 amendment: project switcher popover and
@@ -276,6 +277,8 @@ root_js_modules! {
     // SPEC #7007 — host of the Branches screen. app.js and
     // branches-cleanup-surface.js import this at module top level.
     "repository-screen.js" => "createRepositoryScreen",
+    // What can be cleared; app.js imports it at module top level.
+    "clearable-screen.js" => "createClearableScreen",
     // SPEC #7007 T-014 — typed window command error presentation.
     // app.js imports this at module top level, so the asset MUST be
     // registered or the ES module load 404s and the splash hangs.
