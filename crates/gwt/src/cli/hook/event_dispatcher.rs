@@ -222,6 +222,24 @@ fn handle_with_observation(
         append_boundary_advisory(output, event, waiting)
     });
     let result = result.map(|output| {
+        // A sub-agent shares the session and ends no turn of the PM.
+        let due = (event == "PreToolUse"
+            && super::is_resident_pm_worktree(worktree_root)
+            && !is_a_sub_agents_call(input))
+        .then(|| {
+            run_value(event, "pm-answer-due", || {
+                super::pm_answer_due::notice(
+                    worktree_root,
+                    current_session,
+                    input,
+                    gwt_core::timestamp::UtcTimestamp::now(),
+                )
+            })
+        })
+        .flatten();
+        append_boundary_advisory(output, event, due)
+    });
+    let result = result.map(|output| {
         let advisory = run_value(event, "external-skill-advisory", || {
             super::external_skill_conflicts::advisory_context(event, input, worktree_root)
         });
@@ -925,6 +943,13 @@ fn handle_stop(
     // turn ended, so the answer is recorded first.
     run_value(event, "overall-pm-answer", || {
         super::overall_pm::handle_stop(input, worktree_root, current_session)
+    });
+    run_value(event, "pm-answer-due", || {
+        super::pm_answer_due::turn_ended(
+            worktree_root,
+            current_session,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
     });
     let publish = || {
         run_step(event, "runtime-state", || {
@@ -2015,6 +2040,49 @@ mod tests {
             let saved = Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
             assert!(!saved.cut_off_at_work(), "gwt does not tell it to go on");
         });
+    }
+
+    /// pm-agent FR-225: the PM itself hears that the user waits, and hears no
+    /// more of it once its turn has ended.
+    #[test]
+    fn a_pm_that_lets_the_user_wait_is_told_before_its_next_tool() {
+        use gwt_core::test_support::ScopedGwtHome;
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let worktree = gwt_core::paths::gwt_projects_dir().join("0123456789abcdef/pm/worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        init_git_repo(&worktree);
+        register_pm(&worktree, "pm-a");
+        let _runtime_path = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "pm-a");
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
+        let came = || {
+            let earlier = gwt_core::timestamp::UtcTimestamp::now()
+                .checked_add(-time::Duration::minutes(4))
+                .unwrap();
+            super::super::pm_answer_due::prompt_came(&worktree, "pm-a", Some("Start it."), earlier)
+                .unwrap();
+        };
+        let hears = |input: &str| {
+            let output = handle_with_input("PreToolUse", input, &worktree, Some("pm-a")).unwrap();
+            matches!(output, HookOutput::PreToolUseAdditionalContext(text)
+                if text.contains("The user wrote 4 minutes ago and still sees no answer"))
+        };
+        let read = r#"{"tool_name":"Read","tool_input":{"file_path":"README.md"}}"#;
+        let helper = r#"{"agent_id":"a1","agent_type":"Explore","tool_name":"Read","tool_input":{"file_path":"README.md"}}"#;
+        came();
+        assert!(!hears(helper));
+        assert!(hears(read));
+        assert!(!hears(read), "not at every tool");
+        came();
+        let _ = handle_with_input("Stop", "{}", &worktree, Some("pm-a")).unwrap();
+        assert!(!hears(read), "the turn has ended");
     }
 
     /// Issue #7270: the PM turn receipt is a durable fsync sidecar. On a slow

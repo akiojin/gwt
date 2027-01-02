@@ -1028,6 +1028,37 @@ pub(crate) fn as_written(text: String) -> String {
     plain.trim().to_owned()
 }
 
+/// What a person wrote into a running turn, and when, by one line of the
+/// record of Claude Code or Codex. Only Codex may also record here the words
+/// that began the turn.
+pub(crate) fn written_into_a_turn(
+    line: &str,
+) -> Option<(gwt_core::timestamp::UtcTimestamp, String)> {
+    use gwt_core::timestamp::UtcTimestamp;
+
+    let claude = line.contains("\"queued_command\"");
+    if !claude && !line.contains("\"input_text\"") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let waited = &value["attachment"];
+    let text = if value["type"] == "attachment" {
+        (waited["type"] == "queued_command"
+            && waited["humanTurn"] == true
+            && waited["origin"]["kind"] == "human"
+            && value["isSidechain"] != true)
+            .then(|| waited["prompt"].as_str())??
+            .to_owned()
+    } else {
+        codex::message(&value)
+            .ok()?
+            .filter(|message| message.role == PmConversationRole::User)?
+            .text
+    };
+    let at = UtcTimestamp::parse_rfc3339(value["timestamp"].as_str()?)?;
+    Some((at, text))
+}
+
 pub(crate) fn internal_prompt(text: &str) -> bool {
     if single_internal_prompt(text) {
         return true;

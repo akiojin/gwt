@@ -579,7 +579,13 @@ pub(crate) fn handle_user_prompt_submit(worktree: &Path, input: &str) -> io::Res
             write_unverified_intake_candidate(worktree, &receipt, original)?;
         }
         write_receipt(worktree, &receipt)
-    })
+    })?;
+    super::pm_answer_due::prompt_came(
+        worktree,
+        &session_id,
+        prompt.as_deref(),
+        gwt_core::timestamp::UtcTimestamp::now(),
+    )
 }
 
 /// Capture before posting. A later prompt cannot be settled by a post that
@@ -1001,7 +1007,7 @@ pub(crate) fn monitor_reminder(worktree: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
 
@@ -1036,7 +1042,7 @@ mod tests {
         })
     }
 
-    fn fixture(home: &Path) -> std::path::PathBuf {
+    pub(in crate::cli::hook) fn fixture(home: &Path) -> std::path::PathBuf {
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&repo);
