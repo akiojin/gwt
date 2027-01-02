@@ -528,6 +528,18 @@ test("a reply that did not go does not come back below words for another project
   assert.equal(draft().value, "Hello Beta\n\n> Alpha is fine.\n\nSure?");
 });
 
+test("a message that did not go comes back for its own project", async () => {
+  const { app, home, load, sends, socket } = fixture();
+  load([alpha, beta], [project(alpha, []), project(beta, [])]);
+  assert.equal(app.home.actions.submit("> Alpha is fine.\n\nSure?", alpha.project_key), true);
+  socket.deliver({ kind: "pane_send_result", request_id: sends()[0].request_id, ok: false, error: "No Project Manager is running for this project." });
+  await settle();
+  handlers(home().querySelector("[data-home-project]")).onChange({ target: { value: beta.project_key } });
+  await settle();
+  await click(home().querySelector("[data-home-edit]"));
+  assert.equal(handlers(home().querySelector("[data-home-project]")).value, alpha.project_key);
+});
+
 test("the same words twice are two messages, whatever the PM's record held before", async () => {
   const { app, home, load, sends, socket } = fixture();
   const native = id => ({ id, role: "user", text: "Go on" });

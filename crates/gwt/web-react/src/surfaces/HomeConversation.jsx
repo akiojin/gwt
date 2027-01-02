@@ -469,6 +469,7 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = useState(restored?.draft ?? "");
   const [chosenProject, setChosenProject] = useState("");
+  const [refused, setRefused] = useState(null);
   const [highlight, setHighlight] = useState(null);
   const logRef = useRef(null);
   const draftRef = useRef(null);
@@ -586,11 +587,16 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
     focusElement(draftRef.current);
   };
 
-  // One that did not go, back in the box after what stands there.
+  // One that did not go, back in the box after what stands there. Why it does
+  // not fit is said until its words or its reply change.
+  const boxNow = JSON.stringify([draft, composer.replyTo?.id]);
   const edit = id => {
-    const words = actions.takeBack(id, draft, target?.key);
-    if (words === null) return;
-    setDraft(typed => [typed, words].filter(Boolean).join("\n\n"));
+    const back = actions.takeBack(id, draft, target?.key);
+    if (!back) return;
+    setRefused(back.notice ? { notice: back.notice, box: boxNow } : null);
+    if (back.notice) return;
+    if (!draft.trim()) setChosenProject(back.projectKey);
+    setDraft(typed => [typed, back.text].filter(Boolean).join("\n\n"));
     focusElement(draftRef.current);
   };
 
@@ -752,7 +758,7 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
           </div>
         </div>
         <p className="gwt-home__composer-status" aria-live="polite">
-          {(composer.offline && written ? COPY.offline : "") || composer.filesError || composer.status || composer.error || (files.some(file => file.state === "adding") ? COPY.adding : "") || (needsProject ? COPY.needProject : pmHint)}
+          {(composer.offline && written ? COPY.offline : "") || (refused?.box === boxNow ? refused.notice : "") || composer.filesError || composer.status || composer.error || (files.some(file => file.state === "adding") ? COPY.adding : "") || (needsProject ? COPY.needProject : pmHint)}
         </p>
       </form>
     </section>

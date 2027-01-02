@@ -363,10 +363,12 @@ test("a reply that did not go comes back with what it answers, and is not quoted
   await fail();
   await replyTo(chatHost, "m-1");
   await click(chatHost.querySelector("[data-home-edit]"));
-  assert.equal(draft(), "Really sure?");
-  assert.match(chip(), /It is fine\./, "the one that was chosen last stays");
+  assert.equal(draft(), "");
+  assert.match(chip(), /It is fine\./, "the one that was chosen since then stays");
+  await click(chatHost.querySelector(".gwt-home__replychip-clear"));
+  await click(chatHost.querySelector("[data-home-edit]"));
   await write(chatHost, draft());
-  assert.equal(sendsOf(shown).at(-1).text, "> It is fine.\n\nReally sure?\r");
+  assert.equal(sendsOf(shown).at(-1).text, "> **Me:** Check the footer\n\nReally sure?\r");
 });
 
 // A line in front that nobody in the chat said can be a quote or the person's
@@ -379,6 +381,19 @@ const refuse = async shown => {
   await settle();
 };
 const edit = async host => click(host.querySelector("[data-home-edit]"));
+const statusOf = host => host.querySelector(".gwt-home__composer-status").textContent;
+const TAKEN = "Send or clear your current message and reply first.";
+// Another message was chosen to be replied to: that one and the quote both stay
+// until the person ends it.
+const refusedFor = async (host, id) => {
+  await replyTo(host, id);
+  const box = () => [draftOf(host), chipOf(host), host.querySelectorAll(".gwt-home__composer [data-file]").length];
+  const before = box();
+  await edit(host);
+  assert.deepEqual([...box(), statusOf(host)], [...before, TAKEN]);
+  await click(host.querySelector(".gwt-home__replychip-clear"));
+  assert.notEqual(statusOf(host), TAKEN);
+};
 const typeIn = async (host, value) => {
   handlers(host.querySelector(".gwt-home__draft")).onChange({ target: { value } });
   await settle();
@@ -394,7 +409,7 @@ test("words with a line in front that nobody said come back whole, and get no qu
       // Also when it did not go a second time.
       for (let round = 0; round < 2; round += 1) {
         await refuse(shown);
-        if (isReplying) await replyTo(chatHost, "n-1");
+        if (isReplying) await refusedFor(chatHost, "n-1");
         await edit(chatHost);
         assert.deepEqual([draftOf(chatHost), chipOf(chatHost)], [text, null]);
         await write(chatHost, draftOf(chatHost));
@@ -415,7 +430,7 @@ test("a reply that did not go keeps its one quote when the chat no longer has wh
   await refuse(shown);
   answer(shown, { conversation: { ...conversation([pmSays("n-1", 3, "I am back.")]), conversation_id: "d" } });
   await settle();
-  await replyTo(chatHost, "n-1");
+  await refusedFor(chatHost, "n-1");
   await edit(chatHost);
   assert.deepEqual([draftOf(chatHost), chipOf(chatHost), chatHost.querySelectorAll(".gwt-home__composer [data-file]").length], [LOST, null, 1]);
 });
@@ -472,13 +487,13 @@ test("a message with a quote waits where it is until the box has words for the q
       if (answers) assert.match(chipOf(chatHost), answers);
       else assert.equal(chipOf(chatHost), null);
       assert.equal(chatHost.querySelectorAll(".gwt-home__composer [data-file]").length, files);
-      assert.equal(chatHost.querySelector(".gwt-home__composer-status").textContent, "Send or clear what you are writing first.");
+      assert.equal(statusOf(chatHost), TAKEN);
       assert.ok(chatHost.querySelector("[data-home-edit]"), "it is still there");
       if (!answers) {
         await typeIn(chatHost, "");
+        assert.equal(statusOf(chatHost), "");
         await edit(chatHost);
         assert.equal(draftOf(chatHost), isReply ? "One" : LOST);
-        assert.equal(chatHost.querySelector(".gwt-home__composer-status").textContent, "");
       }
     }
   }

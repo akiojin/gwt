@@ -1128,16 +1128,30 @@ const withRefusal = options => {
   return Object.assign(shown, { refuse, tell });
 };
 
+const TAKEN = "Send or clear your current message and reply first.";
+// Another message was chosen to be replied to: that one and the quote both stay
+// until the person ends it.
+const refusedFor = ({ screen, press }, id) => {
+  replyTo(screen, id);
+  const box = () => [screen.message.value, screen.files.querySelectorAll("li").length, chip(screen)];
+  const before = box();
+  press("Edit", screen.log);
+  assert.deepEqual([...box(), screen.problem.textContent], [...before, TAKEN]);
+  screen.replying.querySelector("[aria-label='Stop replying'], .stop").onclick();
+  assert.equal(screen.problem.hidden, true);
+};
+
 test("words with a line in front that nobody said come back whole, and get no quote above it", async () => {
   for (const [text, isListed] of [[LOST, true], ["> It is fine.", true], [TYPED, false]]) {
     for (const isReplying of [false, true]) {
-      const { screen, asked, press, refuse, tell } = withRefusal({ view: talk(pmSays("p2", 3, "I am back."), ...(isListed ? [mine(text, "lost", "n1", { passed_on: false })] : [])) });
+      const shown = withRefusal({ view: talk(pmSays("p2", 3, "I am back."), ...(isListed ? [mine(text, "lost", "n1", { passed_on: false })] : [])) });
+      const { screen, asked, press, refuse, tell } = shown;
       if (isListed) press("Send again", screen.log);
       if (isListed) await refuse();
       else await tell(text);
       // Also when it did not go a second time.
       for (let round = 0; round < 2; round += 1) {
-        if (isReplying) replyTo(screen, "p2");
+        if (isReplying) refusedFor(shown, "p2");
         press("Edit", screen.log);
         assert.deepEqual([screen.message.value, chip(screen)], [text, null]);
         screen.tell();
@@ -1149,14 +1163,14 @@ test("words with a line in front that nobody said come back whole, and get no qu
 });
 
 test("a reply that did not go keeps its one quote when the talk no longer has what it answers", async () => {
-  const { screen, press, settle, tell } = withRefusal({ view: talk(pmSays("p1", 1, "It is fine.")) });
+  const shown = withRefusal({ view: talk(pmSays("p1", 1, "It is fine.")) }), { screen, press, settle, tell } = shown;
   Object.defineProperty(screen.picker, "files", { value: [{ name: "a.png", type: "image/png" }], configurable: true });
   screen.picker.onchange();
   await settle();
   replyTo(screen, "p1");
   await tell("Sure?");
   screen.receive(talk(pmSays("p2", 3, "I am back.")));
-  replyTo(screen, "p2");
+  refusedFor(shown, "p2");
   press("Edit", screen.log);
   assert.deepEqual([screen.message.value, chip(screen), screen.files.querySelectorAll("li").length], [LOST, null, 1]);
 });
@@ -1206,13 +1220,13 @@ test("a message with a quote waits where it is until the field has words for the
       const before = box();
       press("Edit", screen.log);
       assert.deepEqual(box(), before);
-      assert.equal(screen.problem.textContent, "Send or clear what you are writing first.");
+      assert.equal(screen.problem.textContent, TAKEN);
       if (hasFile) continue;
       screen.message.value = "";
       screen.message.oninput();
+      assert.equal(screen.problem.hidden, true);
       press("Edit", screen.log);
       assert.equal(screen.message.value, isReply ? "One" : LOST, "it was still there");
-      assert.equal(screen.problem.hidden, true);
     }
   }
 });

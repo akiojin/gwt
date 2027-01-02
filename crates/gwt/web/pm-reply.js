@@ -71,24 +71,21 @@ export function readReplies(messages) {
   });
 }
 
-export const BOX_IS_TAKEN = "Send or clear what you are writing first.";
+export const BOX_IS_TAKEN = "Send or clear your current message and reply first.";
 
 // What goes back into the box of a message that did not go: its words, and what
-// the box answers then. `reply` is there when the chat knows what the message
-// answers: that, and the words alone. In the box are `draft`, maybe files, and
-// what it answers already: `isAnswer` for a question, `replyTo` for a message.
+// the box answers then. `reply` is that, and the words alone, when the chat
+// knows what the message answers. In the box are `draft` and what it answers
+// already: `isAnswer` for a question, `replyTo` for a message.
 //
-// A quote is for the words right below it. So below other words the message
-// keeps its own, and it stays where it is (null) when it would come under a
-// quote that has no words yet, or among words for another PM (`isElsewhere`).
-// In a box without words what was chosen last stays. But a line in front that
-// nobody here said can be a quote or the person's own: nobody can tell, so it
-// stays too, and what was chosen does not go above it.
-export function putBack({ text, reply, draft, hasFiles, isAnswer = false, isElsewhere = false, replyTo }) {
+// A quote is for the words right below it, and one text has room for one on
+// top. So below other words a message keeps its own quote. It stays where it is
+// (null) when it would come right under another quote, in place of one, or
+// among words for another PM (`isElsewhere`). A line in front that nobody here
+// said can be a quote or the person's own: it counts as one, and stays.
+export function putBack({ text, reply, draft, isAnswer = false, isElsewhere = false, replyTo }) {
   const isQuoting = Boolean(splitQuote(`${text}\n\n`).quote);
   const isBelow = isAnswer || draft.trim() !== "";
-  if (isQuoting && (isBelow ? isElsewhere || /(?:^|\n)> [^\n]*\s*$/.test(draft) : hasFiles && replyTo)) return null;
-  if (isBelow) return { text, replyTo };
-  if (reply) return { text: reply.text, replyTo: replyTo ?? reply.replyTo };
-  return { text, replyTo: isQuoting ? null : replyTo };
+  if (isQuoting && (isBelow ? isElsewhere || /(?:^|\n)> [^\n]*\s*$/.test(draft) : replyTo)) return null;
+  return !isBelow && reply ? reply : { text, replyTo };
 }

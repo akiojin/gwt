@@ -1198,21 +1198,21 @@ export function createHomeConversation({
       showOutbox();
     },
     // Back in the box, to be changed: its files here, its words by the page.
-    // `projectKey` is where the box goes now.
+    // `projectKey` is where the box goes now. A box that cannot take it says so.
     takeBack(id, draft, projectKey) {
       const topic = model.read().topics.find(topic => topic.id === id);
       const item = topic?.edit && outbox.find(topic.name);
       if (!item) return null;
-      const { quote } = topic, { files: box, replyTo: chosen } = state.read();
+      const { quote } = topic, { replyTo: chosen } = state.read();
       const reply = quote?.isNamed ? { text: topic.lines[0] ?? "", replyTo: messageReply(topic, quote.id, { mine: quote.mine, words: quote.text, line: quote.line }) } : null;
-      const back = putBack({ text: item.text, reply, draft, hasFiles: box.length > 0, isAnswer: Boolean(chosen?.question), isElsewhere: projectKey !== item.projectKey, replyTo: chosen });
-      state.update(current => ({ ...current, filesError: back ? "" : BOX_IS_TAKEN, ...(back && { files: [...current.files, ...item.files], replyTo: back.replyTo }) }));
-      if (!back) return null;
+      const back = putBack({ text: item.text, reply, draft, isAnswer: Boolean(chosen?.question), isElsewhere: projectKey !== item.projectKey, replyTo: chosen });
+      if (!back) return { notice: BOX_IS_TAKEN };
       outbox.take(topic.name);
+      state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo: back.replyTo }));
       files.again("box", item.files.map(({ id }) => id));
       forget(item.projectKey, item.name);
       showOutbox();
-      return back.text;
+      return { text: back.text, projectKey: item.projectKey };
     },
     addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),

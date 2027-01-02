@@ -241,7 +241,10 @@ export class ProjectScreen {
     this.older = element("p", { className: "note", hidden: true });
     this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
     this.message = element("textarea", { rows: 1, ariaLabel: "Message to the PM", placeholder: "Message the PM", value: this.kept.message });
-    this.message.oninput = () => (this.kept.message = this.message.value);
+    this.message.oninput = () => {
+      this.kept.message = this.message.value;
+      this.boxChanged();
+    };
     this.send = element("button", { type: "submit", className: "primary" }, "Send");
     // It stays in the page: a phone can lose one that is nowhere.
     this.picker = element("input", { type: "file", multiple: true, hidden: true });
@@ -390,8 +393,14 @@ export class ProjectScreen {
   /// The words and the files that are there already stay.
   replyTo(message) {
     this.kept.replyTo = message && { id: message.id, ...message.cite };
+    this.boxChanged();
     this.drawReplying();
     this.message.focus();
+  }
+
+  /// Why a message did not fit into the field is said until this changes.
+  boxChanged() {
+    if (this.kept.notes.get("message") === BOX_IS_TAKEN) this.note("message");
   }
 
   /// The files of the message that is being written, each until it is sent.
@@ -867,7 +876,7 @@ export class ProjectScreen {
     const { kept } = this;
     const { quote, said } = this.talk.find(({ item }) => item?.name === name) ?? {};
     const reply = quote?.isNamed ? { text: said.text, replyTo: { id: quote.id, mine: quote.mine, words: quote.text, line: quote.line } } : null;
-    const back = putBack({ text: kept.outbox.find(name).text, reply, draft: kept.message, hasFiles: kept.files.length > 0, replyTo: kept.replyTo });
+    const back = putBack({ text: kept.outbox.find(name).text, reply, draft: kept.message, replyTo: kept.replyTo });
     this.note("message", back ? undefined : BOX_IS_TAKEN);
     if (!back) return;
     const { files } = kept.outbox.take(name);
