@@ -1189,12 +1189,30 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
 /// Nobody said it, so the PM owes no answer to it.
 const CLAUDE_GOES_ON: [&str; 1] = ["Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete."];
 
+/// What gwt wrote to the PM before a round was one read (pm-agent FR-230).
+/// Conversations that hold these words stay readable.
+mod former {
+    pub(super) const EXECUTION_WAKE_CLAUSE: &str =
+        "Keep the turn responsive: run gwtd reads directly only within the contract's 5-second outer \
+         deadline; start `daemon.subscribe` with `params.timeout_seconds:5` as a background task and \
+         do not wait for it.";
+    pub(super) const ACTIVITY_WAKE_SUFFIX: &str =
+        "). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).";
+    pub(super) const INSTRUCTIONS: [&str; 4] = [
+        "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).",
+        "[gwt] Scheduled supervision tick: reconcile now: read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).",
+        "[gwt] One supervision round; gwt saw no change since the last: read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close), then stop.",
+        "[gwt] Open Issues have not moved for a while: read a fresh `issue.monitor.status` snapshot, find why each one stands still, and take its next step or tell the user the reason and the next step. Do not repeat what you already reported.",
+    ];
+}
+
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
-        PM_AGAIN_WAKE_INSTRUCTION, PM_AGENT_IDLE_WAKE_PREFIX, PM_AGENT_IDLE_WAKE_SUFFIX,
-        PM_AGENT_LEFT_WAKE_SUFFIX, PM_CYCLE_REPORTING_CLAUSE, PM_DUE_WAKE_PREFIX,
-        PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX, PM_GWTD_EXECUTION_WAKE_CLAUSE,
-        PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
+        PM_ACTIVITY_WAKE_PREFIX, PM_ACTIVITY_WAKE_SUFFIX, PM_AGAIN_WAKE_INSTRUCTION,
+        PM_AGENT_IDLE_WAKE_PREFIX, PM_AGENT_IDLE_WAKE_SUFFIX, PM_AGENT_LEFT_WAKE_SUFFIX,
+        PM_CYCLE_REPORTING_CLAUSE, PM_DUE_WAKE_PREFIX, PM_DUE_WAKE_SUFFIX,
+        PM_ESCALATION_PROMPT_PREFIX, PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION,
+        PM_REQUEST_TASK_WAKE_CLAUSE, PM_ROUND_REQUESTS_CLAUSE, PM_STEERING_WAKE_CLAUSE,
         PM_STILL_WAKE_INSTRUCTION,
     };
     let text = text.trim();
@@ -1220,9 +1238,13 @@ fn single_internal_prompt(text: &str) -> bool {
     {
         return true;
     }
-    let suffix = format!(
-        " {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} {PM_CYCLE_REPORTING_CLAUSE}"
-    );
+    let suffixes =
+        [PM_GWTD_EXECUTION_WAKE_CLAUSE, former::EXECUTION_WAKE_CLAUSE].map(|execution| {
+            format!(" {PM_STEERING_WAKE_CLAUSE} {execution} {PM_CYCLE_REPORTING_CLAUSE}")
+        });
+    let without_suffix = |text: &str| {
+        (suffixes.iter()).find_map(|suffix| text.strip_suffix(suffix.as_str()).map(str::len))
+    };
     let idle_suffixes = [PM_AGENT_IDLE_WAKE_SUFFIX, PM_AGENT_LEFT_WAKE_SUFFIX];
     let without_idle_suffix = |text: &str| {
         (idle_suffixes.iter()).find_map(|suffix| text.strip_suffix(suffix).map(str::len))
@@ -1238,7 +1260,7 @@ fn single_internal_prompt(text: &str) -> bool {
             )
         })
         .find(|(base, tail)| {
-            (base.ends_with(&suffix) || without_idle_suffix(base).is_some())
+            (without_suffix(base).is_some() || without_idle_suffix(base).is_some())
                 && !tail.contains(['\r', '\n'])
                 && tail
                     .split_once(')')
@@ -1252,20 +1274,35 @@ fn single_internal_prompt(text: &str) -> bool {
     {
         return true;
     }
-    if let Some(body) = text.strip_suffix(&suffix) {
-        let task_suffix = format!(" {PM_REQUEST_TASK_WAKE_CLAUSE}");
-        let body = body.strip_suffix(&task_suffix).unwrap_or(body);
-        // Keep the exact historical form readable without broadening human matching.
-        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == PM_AGAIN_WAKE_INSTRUCTION || body == PM_STILL_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
+    if let Some(body) = without_suffix(text).map(|end| &text[..end]) {
+        let body = [PM_ROUND_REQUESTS_CLAUSE, PM_REQUEST_TASK_WAKE_CLAUSE]
+            .iter()
+            .find_map(|clause| body.strip_suffix(clause)?.strip_suffix(' '))
+            .unwrap_or(body);
+        // Keep the exact former texts readable without broadening human matching.
+        if [
+            PM_PERIODIC_WAKE_INSTRUCTION,
+            PM_AGAIN_WAKE_INSTRUCTION,
+            PM_STILL_WAKE_INSTRUCTION,
+        ]
+        .contains(&body)
+            || former::INSTRUCTIONS.contains(&body)
+        {
+            return true;
+        }
+        let named = |names: &str| !names.is_empty() && !names.contains(['\r', '\n']);
         if let Some(names) = body
             .strip_prefix(PM_DUE_WAKE_PREFIX)
             .and_then(|body| body.strip_suffix(PM_DUE_WAKE_SUFFIX))
         {
-            return !names.is_empty() && !names.contains(['\r', '\n']);
+            return named(names);
         }
-        if let Some(reasons) = body.strip_prefix(crate::pm_registry::PM_ACTIVITY_WAKE_PREFIX)
-            .and_then(|body| body.strip_suffix("). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).")) {
-            return !reasons.is_empty() && !reasons.contains(['\r', '\n']);
+        if let Some(reasons) = body.strip_prefix(PM_ACTIVITY_WAKE_PREFIX).and_then(|body| {
+            [PM_ACTIVITY_WAKE_SUFFIX, former::ACTIVITY_WAKE_SUFFIX]
+                .iter()
+                .find_map(|suffix| body.strip_suffix(suffix))
+        }) {
+            return named(reasons);
         }
     }
     false

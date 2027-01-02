@@ -1452,6 +1452,96 @@ pub(super) mod tests {
         Ok((code, serde_json::from_str(&output).unwrap()))
     }
 
+    /// pm-agent FR-230, AC-154: one call reads a round. The next one names
+    /// only what came since, and a new conversation hears all of it.
+    #[test]
+    fn one_call_reads_a_round_and_the_next_names_the_news() {
+        use serde_json::json;
+        let _env = gwt_core::test_support::env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
+        fixture(home.path());
+        let repo = home.path().join("repo");
+        let env = std::cell::RefCell::new(crate::cli::TestEnv::new(repo.clone()));
+        let round = |params: serde_json::Value| -> Result<serde_json::Value, String> {
+            let input = json!({"schema_version": 1, "operation": "pm.round", "params": params});
+            let mut answer = Vec::new();
+            crate::cli::json_envelope::dispatch_input(
+                &mut *env.borrow_mut(),
+                "gwtd",
+                &input.to_string(),
+                Some(&mut answer),
+            );
+            let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+            match answer["ok"] == true {
+                true => Ok(answer["data"].clone()),
+                false => Err(answer.to_string()),
+            }
+        };
+        let post = |body: &str| {
+            let entry = gwt_core::coordination::BoardEntry::new(
+                gwt_core::coordination::AuthorKind::Agent,
+                "codex",
+                gwt_core::coordination::BoardEntryKind::Blocked,
+                body,
+                None,
+                None,
+                vec![],
+                vec![],
+            );
+            gwt_core::coordination::post_entry(&repo, entry).unwrap();
+        };
+        let has = |list: &serde_json::Value, name: &str| {
+            list.as_array().unwrap().iter().any(|part| part == name)
+        };
+
+        post("I need the port.");
+        let first = round(json!({})).unwrap();
+        assert_eq!(first["since"], serde_json::Value::Null, "{first}");
+        assert_eq!(first["board"][0]["body"], "I need the port.", "{first}");
+        assert!(first["project_manager"].is_object(), "{first}");
+
+        let second = round(json!({})).unwrap();
+        assert!(second["since"].is_string(), "{second}");
+        for (part, place) in [
+            ("board", "empty"),
+            ("decisions", "empty"),
+            ("project_manager", "unchanged"),
+        ] {
+            assert!(has(&second[place], part), "{part}: {second}");
+            assert!(second[part].is_null(), "{part}: {second}");
+        }
+
+        post("Done with it.");
+        // An answer that never went out told nothing: the next one says it.
+        let command = crate::cli::json_envelope::parse_operation("pm.round", &json!({})).unwrap();
+        let crate::cli::CliCommand::Pm(command) = command else {
+            unreachable!()
+        };
+        crate::cli::pm::run(&mut *env.borrow_mut(), command, &mut String::new()).unwrap();
+        let third = round(json!({})).unwrap();
+        assert_eq!(third["board"].as_array().unwrap().len(), 1, "{third}");
+        assert_eq!(third["board"][0]["body"], "Done with it.");
+        let full = round(json!({"full": true})).unwrap();
+        assert_eq!(full["board"].as_array().unwrap().len(), 2, "{full}");
+        // A conversation that was shortened may hold none of it.
+        super::super::pm_told::forget(Some("pm-session"));
+        let again = round(json!({})).unwrap();
+        assert_eq!(again["since"], serde_json::Value::Null, "{again}");
+        assert_eq!(again["board"].as_array().unwrap().len(), 2, "{again}");
+
+        // Another conversation was told nothing of it.
+        let _other = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "an-agent");
+        let refused = round(json!({})).unwrap_err();
+        assert!(refused.contains("registered PM"), "{refused}");
+    }
+
     /// pm-agent FR-227, AC-151: the PM decides, and one call writes the report,
     /// the theme, the saved request and the status card.
     #[test]

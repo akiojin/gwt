@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 54
+version: 55
 revision: 1
 status: current
 depends_on:
@@ -235,7 +235,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-022（閉じる操作の意味の明示）**: PM ウィンドウを閉じる操作は「次にプロジェクトを開くまで PM を止める」意味であることを、閉じる確認 UI で明示する（FR-013 の停止手段を、誤操作と区別できる形で提示する）。（置き換え、2026-12-25 に明記：PM だけの窓と浮きボタンは持たず、PM とはホームで話す（オーナー決定 2026-12-24）。後継は specs/gui/pm-conversation-home.md FR-023。閉じると PM が止まる窓が無い。削除せず明記して残す）
 - **FR-023（PM の観測面）**: PM は Monitor が起動した実装エージェントを読み取り専用操作（`pane.list` / `pane.read` / `board.show`）で観測し、`board.post` で連絡する。raw `pane.send` は使用しない。identity 照合を伴う停止・再起動は FR-029〜031 / FR-033 の Monitor-owned canonical lifecycle operation を使用する。**改訂（FR-066、2026-08-07）**: 当初あった raw `pane.close` の禁止は FR-066 が明示的に撤回した。`requeue_window` の有界化により close ループが機構側で塞がれたため、`pane.close` は診断・非常用の停止手段として PM に解禁されている。Board delivery は pull-based であるため、投稿を即時割り込みや起動証明として扱わず、状態確認は fresh Monitor snapshot と exact launch identity で行う。
 - **FR-024（status snapshot の完全性）**: `issue.monitor.status` は reconcile に必要な事実を 1 つの snapshot で返す（per-issue `needs_human`、inbox 行の state / `blocked_by_owner` / `launched_window_id` / `error_message`、`last_error` / `last_scan_at`）。lossy な broadcast ring が唯一の情報源であってはならない。
-- **FR-025（bounded subscribe）**: `daemon.subscribe` は呼び出し側指定の timeout を受け取り、無人エージェントが外部スーパーバイザ無しで subscribe → reconcile を回せる。
+- **FR-025（bounded subscribe）**: （2027-01-02、FR-230 で改訂。操作は残るが、PM の周回では使わない。）`daemon.subscribe` は呼び出し側指定の timeout を受け取り、無人エージェントが外部スーパーバイザ無しで subscribe → reconcile を回せる。
 - **FR-026（PM 起動プロファイル）**: PM のエージェントとモデルは端末単位で選択・永続化でき、未設定でも決定的な既定で必ず起動する（FR-002 を壊さない）。選択肢は `$gwt-pm` を解決できるエージェント、すなわち skills ミラーを持つものに限る。稼働中の設定変更は走っている pane に触れず、明示的な再起動でのみ適用する。Restart では古い予約を解除し、新しい予約で同じエージェントの直前の会話を既定で再開する。履歴を引き継がない新しい会話も明示的な確認を経て選べる。起動準備中に再起動が重ねて要求された場合は、後からの要求を拒否したことを操作元に知らせる。再開できない場合は理由を表示し、後始末の完了後に、復帰可能な登録があればその会話を再開し、なければ新しい会話で起動する。後始末が未完了なら再試行せず起動失敗を表示する（#8535、#8552）。resume は記録された session のエージェントを維持し、生きた会話を別プロバイダへ切り替えない。（2026-12-10 のオーナー裁定で置き換え：PM は専用に固定し、選択式にしない。PM は端末に 1 人で、設定はプロジェクト単位にしない。PM のモデルは熟練度で持つ。この行のうち食い違う部分は廃止済み。後継は agent-presets FR-021〜FR-024。削除せず明記して残す）（2026-12-24 補足：「端末に 1 人」は common-pm-per-terminal FR-014 の 2 段に置き換わった。設定が端末に 1 つであることは変わらず、2 段のどの PM も同じ設定を使う）（一部置き換え、2026-12-25 に明記：PM のモデルと推論は gwt が決め、人は選ばず、いつも Level 3 で動く（オーナー決定 2026-12-25）。後継は specs/pm/common-pm-per-terminal.md FR-032 と specs/monitor/launch-resolver.md FR-025。削除せず明記して残す）
 - **FR-027（PM 契約の SPEC 整合）**: gwt-pm guidance は SPEC の FR と矛盾してはならない。特に FR-016（PM 後勝ち）、FR-015（並び順の説明責任）、FR-017（節目 digest）を契約本文に反映し、否定 assertion で回帰を固定する。（2026-12-27：FR-016 は「PM 後勝ち」から「人が並べた順は、人に聞いてから変える」に変わった）
 - **FR-028（PM は権限確認を挟まない）**: PM は常に skip-permissions で起動する（Claude Code は `--dangerously-skip-permissions`、Codex は `--yolo`）。FR-012 のとおり PM はユーザー発話が無い状態で購読・照合・Issue 登録・起動指示を行うため、そのループ中の権限プロンプトは誰も見ていないデッドロックになる。Issue Monitor の無人起動が `force_skip_permissions_for_autonomous` で同じ扱いをしているのと同一の理由による。プロジェクト単位の選択肢にはしない（ハングするよう設定できる PM は、いずれハングするため）。ユーザー裁定 2026-08-06。
@@ -320,7 +320,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-107（Host/Target parity）**: non-gwt Target Project と gwt self-hosted Target は同じ Completion Certificate / close transaction を使う。gwt repo 固有の branch、test、release rule は Target adapter が提供し、Host control plane に埋め込まない。（状態、2026-12-26 に明記：「Completion Certificate」というひとまとまりの証明書は作っていない。課題を閉じてよいかの判断と記録は specs/core/issue-completion-settlement.md が持つ。削除せず明記して残す）
 - **FR-108（Periodic wake、runtime 別 2 段構え）**: （2027-01-02、v53 で (a) を置き換え：PM はどのツールでも、自分では起こす予定を登録しない。gwt が起こす。）周期的な PM 再武装を runtime ごとに提供する。(a) Claude Code PM は harness native スケジューラ（定期 wakeup ジョブ）の登録・失効前再登録を `$gwt-pm` guidance の契約に含める。(b) Codex およびスケジューラを持たない runtime の PM には、gwt daemon が periodic wake を提供する: Monitor enabled かつ（live agent pane が存在 or キューが非空）かつ loop が quiet のとき、signal 差分がなくても daemon の scan tick に同期して既存の PM wake prompt 注入経路（`write_pm_wake_prompt`）を周期発火し、`PmLoopState` を再武装する。wake 後の周回内容（subscribe → reconcile → supervision）は両経路で同一契約とする。（FR-108(b) correction、Issue #3505: GUI-only scheduled driver authority の境界で daemon periodic wake の authority を是正した。）（2026-12-24 補足：common-pm-per-terminal FR-015 のスイッチがオンのときは、signal 差分が無い定期の起こしを行わず、同 FR-026 のとおり、出来事があるときと、課題が動かないまま時間がたったときに起こす）
 - **FR-108c（wake prompt の submit 保証）**: periodic wake / signal wake の prompt 注入は、注入で終わらせず **実際に turn が開始されるまでを責務とする**。Claude Code pane ではテキスト直後の CR が改行として扱われ送信されない実測があるため（2026-08-11、gwt 注入の supervision tick がプロンプト行に滞留）、書き込みと submit の間隔確保または submit 確定検知、pane scrollback による送達検証、未送信時の CR 再送（at-least-once）を実装する。送達に失敗した wake は観測可能とし、次 tick で再試行する。runtime 別 submit 意味論は FR-111 と同一契約を用いる。
-- **FR-109（Subscribe 不能時の polling fallback）**: `daemon.subscribe` が endpoint 未登録等で失敗しても、PM ループは fresh `issue.monitor.status` による polling で周回契約を継続する。degraded（push 購読不能）であることを PM が観測可能な形で明示し、fallback は #3492 修正後も防御として残す。subscribe 失敗は周回の失敗・park 加速の理由にしない。
+- **FR-109（Subscribe 不能時の polling fallback）**: （2027-01-02、FR-230 で廃止。PM の周回は購読しない。）`daemon.subscribe` が endpoint 未登録等で失敗しても、PM ループは fresh `issue.monitor.status` による polling で周回契約を継続する。degraded（push 購読不能）であることを PM が観測可能な形で明示し、fallback は #3492 修正後も防御として残す。subscribe 失敗は周回の失敗・park 加速の理由にしない。
 - **FR-110（Park 加算の是正）**: （2027-01-02、FR-226 で廃止。ターンの終わりは周回を始めないので、数える物が無い。）park 計数は「未消化の観測が存在しない空周回」のみ加算する。live pane の error / 停滞 / 入力待ち（承認プロンプト等）、needs_human、未報告の milestone が残っている間は park に到達しない。ユーザー発話による全リセットは維持する。Stop hook の継続文言と park 実装の判定基準を一致させる。
 - **FR-111（PM 特権の pane メッセージ送達、SPEC-3050 self-only の PM 例外）**: 登録済み PM principal に限り、同一 canonical project 内の agent pane へ TUI 入力としてメッセージを送達できる。SPEC-3050 FR-002/FR-013 の self-only は一般 agent には維持し、PM 送達は FR-081〜086 の Command Plane 経路（protected gate: PmPrincipal / project / session generation / window identity の mutation 直前再検証、bounded delivery + receipt、audit）に載せる。idle pane への指示・Board handoff の告知・停止勧告を人手の代打ちなしで届けることが目的。生の pane.send 開放ではなく、受け手 runtime を選ばない（Claude Code / Codex 両対応の）送達 operation として実装する。送達は runtime 別の submit 意味論を実装しなければならない: **Claude Code TUI はテキスト直後に CR を送ると改行として扱われ submit されない**（2026-08-10 実測）ため、テキスト書き込みと submit の間に十分な間隔を置くか submit 確定を検知し、pane scrollback の確認により送達を検証して未 submit なら CR を再送する at-least-once delivery + 送達 receipt を要求する。Codex TUI はテキストと CR の同時投入で CR が落ちるため、CR は独立した入力として送る。（後続の ACK 規律: Missing UserPromptSubmit ACK は prompt が到着したことも喪失したことも証明しない。delivered は exact receipt でのみ報告し、unconfirmed、unavailable target、no-write refusal を区別する。late exact ACK は target loss 後でも権威を持つ。operation_id による same-operation readback と body を書き換えない bounded submit-only recovery を公開する。Grok adapter へも同じ規律を適用し folder trust は付与しない。）
 - **FR-112（Standing mandate の無条件実行、cold start を含む）**: PM は、ユーザーからの個別依頼の有無に関わらず、各周回で standing mandate を実行する。standing mandate は少なくとも (a) queue の意味的優先順位が現状の理解と一致しているかの検査と、不一致なら `issue.monitor.priority.set` / `priority.move` による是正、(b) backlog curation（duplicate fold、obsolete close、scope/AC 補正、label 整合）、(c) 実行中 launch の supervision、(d) 会話で判明した作業の Issue 分解・登録を含む。**PM は standing mandate に属する作業について、実行するかどうかをユーザーに問うてはならない。** ユーザーに提示してよいのは、不可逆な判断、product 判断、NeedsHuman、および実行済み作業の報告に限る。初回周回（signal 差分ゼロの cold start）でも standing mandate は同一に適用され、「差分が無い」は待機の理由にならない。選択肢メニューを提示して停止する応答は本要件の違反として扱う。
@@ -365,9 +365,9 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-152（registration readiness）**: 新規 work intake は registration 前に primary implementation research、duplicate search、verifiable AC、decision branch と推奨 default を揃える。既存 Issue #3796 の bounded sub-agent intake contract を再利用し、別経路を作らない。
 - **FR-153（canonical guidance ownership）**: full policy は `crates/gwt-skills/src/pm_guidance.rs` の English guidance が所有し、既存 generator で Claude/Codex mirror を同一生成する。
 - **FR-154（Stop-cycle reminder）**: （2027-01-02、FR-226 で改訂。Stop ではなく、周回を頼む呼びかけと一緒に渡す。）`crates/gwt/src/cli/hook/pm_loop_stop_check.rs` の continuation は stalled-item inventory、最低 1 件の前進、未解消待ちの再掲要点を毎 cycle 注入する。`PM_CYCLE_REPORTING_CLAUSE` と `PM_GWTD_EXECUTION_CLAUSE` は変更・複製しない。（FR-158 が 5 秒 corrective update に限り本要件の非変更制約を改訂する。）
-- **FR-155（five-second foreground ceiling）**: FR-145 と AS-PM-GWTD-FOREGROUND-001 の 10 秒上限を 5 秒上限へ改訂する。resident PM が直接所有する short read はすべて外側 5 秒 deadline を持ち、既知の long/hang-risk operation は direct path に戻さない。
+- **FR-155（five-second foreground ceiling）**: FR-145 と AS-PM-GWTD-FOREGROUND-001 の 10 秒上限を 5 秒上限へ改訂する。resident PM が直接所有する short read はすべて外側 5 秒 deadline を持ち、既知の long/hang-risk operation は direct path に戻さない。（2027-01-02、FR-230 で一部改訂：`pm.round` だけは 30 秒を上限とする。）
 - **FR-156（cadence/budget separation）**: `PmSettings.loop_interval_secs` は wake / Stop floor の scheduling cadence だけを表す。operation timeout、foreground deadline、retry backoff の authority として再利用してはならない。resident subscribe timeout は独立した 5 秒上限を持つ。
-- **FR-157（nonblocking subscribe and snapshot recovery）**: resident cycle は bounded `daemon.subscribe` を background で最大 5 秒起動できるが、その完了を await / synchronous poll してはならない。起動直後に fresh authoritative snapshots を読み、stream event の欠落・遅延は current/next cycle の snapshot で回収する。background capability が無い場合は subscribe を foreground 化せず snapshot path を続行する。
+- **FR-157（nonblocking subscribe and snapshot recovery）**: （2027-01-02、FR-230 で廃止。取りこぼしは次の周回の読み取りに出る。）resident cycle は bounded `daemon.subscribe` を background で最大 5 秒起動できるが、その完了を await / synchronous poll してはならない。起動直後に fresh authoritative snapshots を読み、stream event の欠落・遅延は current/next cycle の snapshot で回収する。background capability が無い場合は subscribe を foreground 化せず snapshot path を続行する。
 - **FR-158（canonical injection parity）**: full policy は `crates/gwt-skills/src/pm_guidance.rs`、短い wake policy は `pm_registry` の shared clause、Stop-specific command は `pm_loop_stop_check` が所有する。Phase 30 FR-154 の `PM_GWTD_EXECUTION_CLAUSE` 非変更制約は、5 秒への corrective update に限り本要件が改訂する。個別経路へ別の deadline policy を複製せず、section-local / wake / Stop / materialization tests で parity を固定する。
 - **FR-159**: authenticated human PM turn の既判定・source id を再利用して要望/変更/不具合を自動 capture する。質問/雑談/自動 tick は実行 Task へ変換しない。PM 回答/Reports 投稿前の capacity・停止でも受理済み入力が失われないよう、原文 source と pending intake を先に永続化し、次の PM で冪等に Task 化を再開する。未処理/失敗を Task 0 件と偽らない。（前提契約: 登録済み PM は現在の登録 Session の既 native reader が Ready として識別した bounded window の人間入力を ID 一覧・指定単件で読み、会話 ID・メッセージ ID・本文 SHA256 を指定して未分類 pending source へ保存できる。本文・provider・actor・source id・authority・path は server 側で解決し、caller が原文や権限を指定しない。provider/native 会話/message 由来の stable identity で、同文別 turn は別 source、resume/再試行は同 source となり、分類済み source を再 pending へ戻さない。選択後の別会話・同 ID 本文変更・未到着/表示 window 外・non-Ready/foreign/交代 PM は拒否し、既状態を変更しない。内部通知/tool/明示非 human origin は人間入力にしない。保存不明/CAS は既 typed 診断と read/同 request 再試行を保持する。）
 - **FR-160**: 原依頼/source id・原文は不変。Task は stable id、parent、短い title、purpose、完了条件、状態、関連 source/goal/Issue、担当/待ち理由と次 action を持つ。1 依頼対多 task、多 task 対同 Issue、Issue 未登録を許容し、リンクは実行権限と区別する。（2026-12-25 補足：Task は PM の手元の依頼の記録であり、作業の単位でもテーマでもない。作業の単位は GitHub の Issue、それを束ねるテーマも GitHub の Issue である（specs/gui/theme-management.md））
@@ -501,6 +501,16 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
   - 計画の担当が登録した課題は、gwt が、計画の課題と同じテーマの下に置く（theme-management FR-012）。待ち行列に入れる順は PM が決める。
   - 利用者にしか決められない事は、担当が自分で尋ねる（`decision.register`）。答えの前にできる事が無くなったら、担当は実行を「止まった」として終え、場所を空ける。答えが出たら gwt が PM を起こし、PM が同じ強さで待ち行列に戻すと、同じ会話の続きから進む。
   - PM は結果を確かめて計画の課題を認定し（根拠は `design.check`）、実装の順を決める。計画の会話の中の段取りは、PM の会話には入れない。
+- **FR-230（周回の読み取りは 1 回の命令で済ませる）**: 1 周に 9 つの読み取りを別々に行うと、PM は大きい答えから要る所だけを拾うために、gwtd を包むスクリプトを毎回書く。読む量も呼び出しの数も増え、利用者への答えが遅れる。
+  - `pm.round` は、`pm.status`、`scheduler.status`、`pane.health`、Board の全部、`decision.list`、`errors.list`、`concern.list`、`pm.request_tasks.read`、`pr.list` を gwt の中で読み、手を打つ必要のある所だけを返す。登録された PM だけが使える。
+  - 同じ会話の 2 回目からは、前の周回と違う所だけを返す。増えた行と変わった行は中身を、消えた行は番号を、変わらなかった部分と、何も無い部分は名前を返す。会話が変わった時、会話が短くまとめ直された時、`full:true` の時は、全部を返す。待ち行列は並び順に意味があるので、変わったら全部を返す。
+  - 伝えたと数えるのは、答えが PM に届いた時だけにする。届かなかった答えは、次の周回がもう一度返す。一度に出す行は 60 件までで、残りは `more_rows` に件数を出し、次の周回で返す。
+  - 読めなかった部分は `could_not_read` に理由と一緒に出す。「何も無い」とは言わない。Board と失敗の記録は、読めなかった間の物を、次に読めた時に出す。
+  - Board と失敗の記録は、書き込みが周回の読み取りより後になった物も、後の周回で必ず 1 回だけ返す。新しい会話の 1 回目は、新しい 60 件と、まだ解けていない停止の知らせを返し、それより古い物は件数を `older_rows` に出す。
+  - Board の言葉は全文で返す。ほかの長い文は切って、切ったと書く。比べるのは切る前の文で行う。Concern の測り方は、そのまま実行する物なので切らない。利用者だけが決める質問は、待っている事だけを返し、問いの文は返さない。
+  - 読み取りは 9 つ合わせて 25 秒で打ち切り、読めなかった部分を `could_not_read` に出す。PM が待つ上限は 30 秒とし、FR-155 の 5 秒の唯一の例外にする。5 秒の読み取り 9 回の代わりだからである。
+  - 5 分より長く動きの無い担当は `quiet_since` で、追っている数より多いセッションは `session_gap` で、gwt が先に見分ける。
+  - 周回を頼む呼びかけと周回の決まりは、この命令を 1 回読むよう求める。PM は購読をせず、gwtd を包むスクリプトを書かない。変化は gwt が呼びかけで知らせ、取りこぼしは次の周回に出る。前の版の呼びかけの文は、会話の表示では今までどおり gwt の言葉として扱う。
 - **FR-212（発言の自動の受付）**: 人が PM に書いた発言は、PM が何の操作もしなくても受付待ち（未分類の pending source）に入る。原文の控えを PM の答えより先に残し、ターンの終わり、次の発言、PM の起動の時に、ツール自身の会話の記録にある同じ発言と照らして、一致した1件だけを FR-159 の stable identity で保存する。質問や雑談も入り、分けるのは PM がする。保存した依頼を読み直して確かめた控えだけを片付ける。照らせない控えと、保存に失敗した控えは残して次の機会にやり直し、件数を PM への要約に出す。読めない時は不明と出し、0件とは出さない。控えの文面だけでは、指示の権限も native identity も決めない。自動の通知、別のプロジェクト、登録済み PM ではない Session の発言では増えない。（2026-12-26 追記、#9172）判断待ちの列が PM の窓へ送る知らせ（取り下げ、戻した、答えが出た）も自動の通知とする。PM の問いへの利用者の答えは、人の言葉のままで、指示の根拠にできるが、判断待ちの列に残っているので、受付待ちには入れず、Q&A とテーマの記録も催促しない。知らせに人が書き足した文は、人の発言として受け付ける。
 - **FR-213（案内の対象の分け）**: 生成する PM への案内のうち、gwt 自身の開発だけの決まり（外からの報告の受付、取り込みの列が使えないこと、取り込み後の検査の Issue、リリースの2段階、gwt のビルドの手順）は、`origin` が gwt 本体のリポジトリの PM だけに渡す。共通の決まりの統合先のブランチは、そのプロジェクトの統合先（FR-092 の repository identity）で書く。
 
@@ -679,7 +689,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 
 - **AS-PM-WAKE-PERIODIC**: Given Monitor enabled・キュー非空・PM が park 済み・新規 signal 差分なし, when daemon scan tick が経過する, then PM pane に wake prompt が注入され、次周回で supervision（Board/pane 照合）が実行される。
 - **AS-PM-WAKE-RUNTIME**: Claude Code PM / Codex PM のどちらで起動しても、外部手作業なしに periodic wake が成立する（Claude は harness ジョブ、Codex は daemon 経路）。
-- **AS-PM-SUBSCRIBE-FALLBACK**: Given daemon endpoint 未登録, when 周回が daemon.subscribe に失敗する, then 同一周回内で polling reconcile が完了し、degraded 表示を伴って周回が成功として記録される。
+- **AS-PM-SUBSCRIBE-FALLBACK**: （2027-01-02、FR-230 で廃止）Given daemon endpoint 未登録, when 周回が daemon.subscribe に失敗する, then 同一周回内で polling reconcile が完了し、degraded 表示を伴って周回が成功として記録される。
 - **AS-PM-PARK-HELD**: （2027-01-02、FR-226 で廃止）Given error pane または承認待ち pane が存続, when 空周回が連続する, then park 計数は上限に達せず、PM は周回を継続する。
 
 ### 2026-08-10 Addendum: PM が自律主体でなく指示待ち窓口に退行する（実測） ＞ Stable Acceptance Scenarios（原典）
@@ -688,7 +698,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AS-PM-AUTONOMY-002**: Given signal 差分ゼロの cold start 周回, when PM が周回する, then standing mandate（priority 検査・curation・supervision）が実行され、「差分なし」を理由にした待機応答は発生しない。
 - **AS-PM-AUTONOMY-003**: Given PM が可逆かつ owner scope 内の作業を検出, when その作業が standing mandate に属する, then PM は実行してから報告し、事前の可否確認を行わない。不可逆・product 判断・NeedsHuman のみが事前提示の対象になる。
 - **AS-PM-CONFIG-001**: `issue.monitor.config.set` の `enabled` / `autonomous_mode` を ON にする権限について、guidance 文面と gwtd 実装の判定が一致し、PM から ON にできない場合は Monitor 無効状態が NeedsHuman として提示される。
-- **AS-PM-SUBSCRIBE-WIN**: Given Windows の PM session, when `daemon.subscribe` が platform 未実装で失敗する, then 同一周回内で polling reconcile が完了し、periodic wake も成立して、PM は degraded 明示のまま無人周回を継続する。
+- **AS-PM-SUBSCRIBE-WIN**: （2027-01-02、FR-230 で廃止）Given Windows の PM session, when `daemon.subscribe` が platform 未実装で失敗する, then 同一周回内で polling reconcile が完了し、periodic wake も成立して、PM は degraded 明示のまま無人周回を継続する。
 
 ### 2026-08-10 Addendum: PM が自律主体でなく指示待ち窓口に退行する（実測） ＞ 訂正後の Stable Acceptance Scenarios（原典）
 
@@ -815,7 +825,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 ### 2026-09-01 Phase 31 — resident PM nonblocking reconcile budget（Issue #3825） ＞ Acceptance scenarios（原典）
 
 - **AS-PM-RESPONSIVE-FOREGROUND-001**: PM が direct `gwtd` read を実行するとき、operation 内部 timeout と別の outer wall-clock deadline は5秒以下である。5秒以内に完了しない read は foreground で待ち続けない。
-- **AS-PM-RESPONSIVE-SUBSCRIBE-001**: `loop_interval_secs=60` の既定設定でも Stop continuation は `daemon.subscribe` を background で `timeout_seconds:5` として起動し、完了を待たず同じ cycle の fresh status snapshot reconciliation へ進む。
+- **AS-PM-RESPONSIVE-SUBSCRIBE-001**: （2027-01-02、FR-230 で廃止）`loop_interval_secs=60` の既定設定でも Stop continuation は `daemon.subscribe` を background で `timeout_seconds:5` として起動し、完了を待たず同じ cycle の fresh status snapshot reconciliation へ進む。
 - **AS-PM-RESPONSIVE-QUIET-001**: Monitor に新規 event が無いとき、PM は subscribe timeout まで foreground turn を保持せず、直ちに cycle を完了してユーザー入力へ応答できる。
 - **AS-PM-RESPONSIVE-RECOVERY-001**: subscribe observer が timeout、失敗、coalescing、または ring loss で event を返さなくても、PM は current/next cycle の durable fresh snapshot を authority として状態変化を観測する。stream result 単独を完了根拠にしない。
 - **AS-PM-RESPONSIVE-INJECTION-001**: canonical English guidance、shared wake clause、Stop continuation、Claude/Codex generated mirror は同じ5秒・background・do-not-wait・fresh snapshot contract を持ち、unit tests が1 cycle の最大 blocking budget を固定する。
@@ -1309,6 +1319,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-151**: 1 ターンに 2 つの言葉と gwt の知らせが届いた時、`pm.turn.record` の 1 回で、利用者が読んだ答えの入った Q&A、言葉ごとのテーマの判断（作るテーマは 1 つ）、続ける依頼が残る。答えの無いうちは断る。足りない部分は名前が返り、同じ命令の 2 回目は残りだけを書く。催促は 1 ターンに 1 回、1 つの文で出る。利用者の言葉が無いターンでは断る。（検証方法：`pm_reporting` と `pm_at_hand` のテスト）（FR-227）
 - **AC-152**: 利用者のホームとツールにスキルがある時、PM の起動にはその名前を外す指定が付き、PM のスキルの名前は付かない。実装の担当の起動には付かない。PM に配るスキルに、計画、議論、登録の物が無い。（自動テスト。Codex と Claude Code の本物で、外した名前が最初の依頼に出ないことを、代役のモデルで確かめる）（FR-228）
 - **AC-153**: `pm.planning_task.create` の 1 回で、テーマの下に、種類「設計」で待ち行列に入った課題が 1 件でき、繰り返しても増えない。その担当が登録した課題は同じテーマの下に並び、ほかの担当の課題は並ばない。計画の担当の最初の指示に、実装の指示が無い。終わった担当への答えは、PM を起こす理由になる。（自動テスト）（FR-229）
+- **AC-154**: 登録された PM の `pm.round` は、1 回目に手を打つ必要のある所を全部、2 回目に変わった行と消えた行だけを返し、変わらない部分は名前で並べる。Board に 1 件増えた次の周回は、その 1 件だけを全文で返す。`full:true` は全部を返す。届かなかった答えと、1 回で出しきれなかった行は、次の周回に出る。会話が短くまとめ直された後は、全部を返す。登録されていないセッションには断る。周回の呼びかけと決まりに `daemon.subscribe` が無く、`pm.round` がある。前の版の呼びかけは、人の言葉として数えない。（検証方法：`pm_round`、`pm_reporting`、`pm_conversation`、`pm_loop_stop_check` のテスト）（FR-230）
 - **AC-140**: 決まった時刻の記録から、中央値と件数がいつも同じに出る。始まりの時刻が欠けた課題は計算から外れ、外れた件数が出る。1件も無い時は値が無く、0 とは出ない。読んだ後に、計画と設定の記録は変わらない。（検証方法：自動テスト）（FR-058）
 - **AC-PM-1224-1**: Hermes Agent、OpenClaw、OpenCode のどれを選んでも、PM の実行用ディレクトリの、そのツールが読む場所に PM のスキルがあり、最初の指示がそのツールの受け取り方で渡る。（検証方法：起動の設定と書き出したファイルの確認）（FR-PM-1224-2、FR-PM-1224-3）（2026-12-25 のオーナー決定で廃止：3 つのツールは対応から外した。PM になれるのは Claude Code、Codex、Grok Build。後継は specs/core/tools-and-accounts.md の FR-055）
 - **AC-PM-1224-2**: その 3 つのツールの PM と話した内容が、gwt が渡した最初の指示を除いて、順番どおりにホームの会話に出る。同じターンの終わりが 2 回届いても、答えは 1 つだけ出る。（検証方法：フックの記録と会話の読み取りの確認）（FR-PM-1224-4）（2026-12-25 のオーナー決定で廃止：3 つのツールは対応から外した。PM になれるのは Claude Code、Codex、Grok Build。後継は specs/core/tools-and-accounts.md の FR-055）
@@ -1355,7 +1366,8 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
-- v54 r1（2027-01-02、#8121）：意味変更。AS-PM-RESTART-FAST-EXIT の、会話が残っていない時の起動に、Codex を足した。前は、Codex では無い会話を、間を空けながら開き直し続けていた。前の PM の動かした物が残っているかもしれない時と、全体の PM の場所を別の gwt が持っている時に、間を空けて確かめ直すことも足した。前は、プロジェクトの PM は手で起動し直すまでいないままで、全体の PM は 1 分ごとに始め直し続けていた。
+- v55 r1（2027-01-02、#8121）：意味変更。AS-PM-RESTART-FAST-EXIT の、会話が残っていない時の起動に、Codex を足した。前は、Codex では無い会話を、間を空けながら開き直し続けていた。前の PM の動かした物が残っているかもしれない時と、全体の PM の場所を別の gwt が持っている時に、間を空けて確かめ直すことも足した。前は、プロジェクトの PM は手で起動し直すまでいないままで、全体の PM は 1 分ごとに始め直し続けていた。
+- v54 r1（2027-01-02、#9895）：意味変更。周回の読み取りを `pm.round` の 1 回にまとめ、前の周回と違う所だけを返すことにした（FR-230、AC-154）。PM の周回は購読をしない（FR-025 を改訂、FR-109 と FR-157 を廃止）。
 - v53 r1（2027-01-02、#9895、オーナー決定）：意味変更。仕様と計画は、専用の担当が、テーマの中のタスクとして書くことにした（FR-229、AC-153）。PM に配るスキルを減らし、ツールが足すスキルを PM の起動だけ外す（FR-228、AC-152）。定期の起こしは、どのツールでも gwt が行う（FR-108(a) に置き換えを明記）。
 - v52 r1（2027-01-02、#9895）：意味変更。ターンの終わりに次の周回を始めるのをやめ（FR-226、AC-150）、利用者の言葉についての記録を 1 回の命令にまとめた（FR-227、AC-151）。FR-110 の park 計数と FR-154 の Stop での注入は無くなった。
 - v51 r1（2027-01-02、#9895）：意味変更。FR-225 の待ちの上限を、project の checkout で動く古い PM の再開にも広げ、直っていない失敗は、やり直すつもりでも知らせると明らかにした。

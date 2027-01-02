@@ -33,7 +33,7 @@ use gwt::persistence::WindowProcessStatus;
 // `pm_registry::PM_CYCLE_REPORTING_CLAUSE` for why it is shared.
 use gwt::pm_registry::{
     self, PmLaunchProfile, PmRegistration, PM_CYCLE_REPORTING_CLAUSE,
-    PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
+    PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_ROUND_REQUESTS_CLAUSE, PM_STEERING_WAKE_CLAUSE,
 };
 use gwt::project_runtime::pm_delivery::{
     pm_status_from_launch_prefs, pm_wake_runtime_is_busy, PmPeriodicWakeInput, PmWakeInput,
@@ -537,7 +537,7 @@ fn answers_for_an_ended_agent(project_root: &Path) -> Vec<String> {
 /// What a round of the Project Manager starts with, beside its first sentence.
 pub(super) fn supervision_prompt(instruction: &str) -> String {
     format!(
-        "{instruction} {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
+        "{instruction} {PM_ROUND_REQUESTS_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
          {PM_CYCLE_REPORTING_CLAUSE}\r",
     )
 }
@@ -2674,13 +2674,12 @@ impl AppRuntime {
             unconfirmed: false,
             idle_notifications: Default::default(),
             prompt: format!(
-                "{}{}). Reconcile now: fresh \
-                 `issue.monitor.status`, triage new items, inventory PRs with `pr.list` \
-                 (stale/SUPERSEDED/owner-closed rows: digest, never auto-close). \
-                 {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
+                "{}{}{} \
+                 {PM_ROUND_REQUESTS_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
                  {PM_CYCLE_REPORTING_CLAUSE}\r",
                 pm_registry::PM_ACTIVITY_WAKE_PREFIX,
                 reasons.join(", "),
+                pm_registry::PM_ACTIVITY_WAKE_SUFFIX,
             ),
         })
     }

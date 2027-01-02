@@ -52,7 +52,7 @@ pub(crate) mod pm_reporting;
 mod pm_request_intake;
 pub mod pm_source_guard;
 pub mod pm_spec_survey;
-mod pm_told;
+pub(in crate::cli) mod pm_told;
 mod powershell_envelope;
 pub mod provider_event;
 pub mod runtime_state;
