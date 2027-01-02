@@ -4343,22 +4343,13 @@ fn prune_delivered_work_branches_observed(
         report.skipped_reason = Some(format!("git fetch origin --prune failed: {error}"));
         return report;
     }
-    let mut branches = match gwt_git::merged_branch_prune::list_remote_work_branches(repo_path) {
+    let branches = match gwt_git::merged_branch_prune::list_remote_work_branches(repo_path) {
         Ok(branches) => branches,
         Err(error) => {
             report.skipped_reason = Some(format!("git ls-remote failed: {error}"));
             return report;
         }
     };
-    // Read after the list: a branch is on record before it is put back, so
-    // none in the list was put back without this seeing it.
-    match crate::worktree::kept_on_github(repo_path) {
-        Ok(kept) => branches.retain(|branch| !kept.contains(branch)),
-        Err(error) => {
-            report.skipped_reason = Some(error);
-            return report;
-        }
-    }
     // The merged-PR inventory this scan already paid for is reused, so the
     // prune adds one `gh` call (the open-PR inventory), not two.
     let merged = reconciliation
@@ -4369,7 +4360,34 @@ fn prune_delivered_work_branches_observed(
     let mut environment =
         gwt_git::merged_branch_prune::GitPruneEnvironment::new(repo_path, base_branch)
             .with_merged_prs(merged);
-    prune_delivered_work_branches_with(&mut environment, reconciliation, &branches)
+    prune_what_nobody_keeps(repo_path, &mut environment, reconciliation, branches)
+}
+
+/// `branches` is what GitHub had before this reads what the user keeps: a
+/// branch is on record before it is put back, so this sees each one in the list.
+fn prune_what_nobody_keeps<E: gwt_git::merged_branch_prune::PruneEnvironment>(
+    repo_path: &Path,
+    environment: &mut E,
+    reconciliation: &SchedulerMergeReconciliation,
+    mut branches: Vec<String>,
+) -> gwt_git::merged_branch_prune::PruneReport {
+    let kept = crate::worktree::protected_by_settings().and_then(|protected| {
+        let held = gwt_core::retained_branch::hold(repo_path).map_err(|error| error.to_string())?;
+        Ok((protected, held))
+    });
+    let (protected, held) = match kept {
+        Ok(kept) => kept,
+        Err(error) => {
+            return gwt_git::merged_branch_prune::PruneReport {
+                skipped_reason: Some(error),
+                ..Default::default()
+            }
+        }
+    };
+    branches.retain(|branch| !protected.contains(branch) && !held.retained().contains_key(branch));
+    let report = prune_delivered_work_branches_with(environment, reconciliation, &branches);
+    drop(held);
+    report
 }
 
 /// Injectable core of [`prune_delivered_work_branches`].
@@ -6322,6 +6340,30 @@ pub(crate) mod tests {
         assert_eq!(sweep(), Default::default());
         assert!(record.is_file(), "the branch came back during the sweep");
         git(&["config", "--unset", "remote.origin.uploadpack"]);
+
+        // No branch can be put on record between that reading and the deletion.
+        struct Remote(std::path::PathBuf, Vec<String>);
+        impl gwt_git::merged_branch_prune::PruneEnvironment for Remote {
+            fn merged_prs(&mut self) -> Result<BTreeMap<String, u64>, String> {
+                Ok(BTreeMap::from([("work/issue-2".into(), 2)]))
+            }
+            fn open_prs(&mut self) -> Result<std::collections::HashMap<String, u64>, String> {
+                Ok(Default::default())
+            }
+            fn unmerged_commits(&mut self, _: &str) -> Option<u64> {
+                Some(0)
+            }
+            fn delete_batch(&mut self, branches: &[String]) -> Result<(), String> {
+                let lock = std::fs::File::create(&self.0).unwrap();
+                assert!(fs2::FileExt::try_lock_exclusive(&lock).is_err());
+                self.1.extend(branches.iter().cloned());
+                Ok(())
+            }
+        }
+        let mut remote = Remote(record.with_extension("lock"), Vec::new());
+        let listed = vec!["work/issue-1".to_string(), "work/issue-2".to_string()];
+        super::prune_what_nobody_keeps(&repo, &mut remote, &delivered, listed);
+        assert_eq!(remote.1, ["work/issue-2"]);
 
         std::fs::write(record, "{").unwrap();
         let reason = sweep().skipped_reason.expect("reason");

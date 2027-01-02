@@ -39,7 +39,17 @@ pub fn load(repo: &Path) -> io::Result<Retained> {
     }
 }
 
-fn change(repo: &Path, edit: impl FnOnce(&mut Retained) -> io::Result<()>) -> io::Result<()> {
+/// The record while nobody else can change it. Whoever deletes a branch on
+/// GitHub holds it from before the decision until the deletion is over: nobody
+/// is then told that a branch stays which is about to go.
+pub struct Held {
+    retained: Retained,
+    path: PathBuf,
+    _lock: fs::File,
+}
+
+/// Waits until no one else holds the record.
+pub fn hold(repo: &Path) -> io::Result<Held> {
     let path = store_path(repo);
     fs::create_dir_all(path.parent().expect("record folder"))?;
     let lock = fs::OpenOptions::new()
@@ -48,13 +58,32 @@ fn change(repo: &Path, edit: impl FnOnce(&mut Retained) -> io::Result<()>) -> io
         .write(true)
         .open(path.with_extension("lock"))?;
     lock.lock_exclusive()?;
-    let before = load(repo)?;
-    let mut after = before.clone();
-    edit(&mut after)?;
-    if after == before {
-        return Ok(());
+    Ok(Held {
+        retained: load(repo)?,
+        path,
+        _lock: lock,
+    })
+}
+
+impl Held {
+    pub fn retained(&self) -> &Retained {
+        &self.retained
     }
-    crate::atomic_file::write_atomic(&path, &serde_json::to_vec(&after)?)
+
+    /// The branches are gone with the user's approval.
+    pub fn forget(&mut self, branches: &[String]) -> io::Result<()> {
+        self.change(|retained| retained.retain(|branch, _| !branches.contains(branch)))
+    }
+
+    fn change(&mut self, edit: impl FnOnce(&mut Retained)) -> io::Result<()> {
+        let mut after = self.retained.clone();
+        edit(&mut after);
+        if after != self.retained {
+            crate::atomic_file::write_atomic(&self.path, &serde_json::to_vec(&after)?)?;
+            self.retained = after;
+        }
+        Ok(())
+    }
 }
 
 /// Keep `branch` on the word of the instruction `id`, or say why that one is
@@ -67,25 +96,14 @@ pub fn keep(repo: &Path, branch: &str, id: &str) -> io::Result<()> {
             format!("instruction {id} does not show that the user keeps {branch}: {reason}"),
         )
     })?;
-    change(repo, |retained| {
-        if !retained.contains_key(branch) && retained.len() >= MAX_BRANCHES {
-            return Err(io::Error::other(format!(
-                "{MAX_BRANCHES} branches are kept already; delete one the user gave up with `branch.prune_merged` first"
-            )));
-        }
-        retained.insert(branch.into(), id.into());
-        Ok(())
-    })
-}
-
-/// The branches are gone with the user's approval.
-pub fn forget(repo: &Path, branches: &[String]) -> io::Result<()> {
-    if load(repo)?.keys().all(|branch| !branches.contains(branch)) {
-        return Ok(());
+    let mut held = hold(repo)?;
+    if !held.retained.contains_key(branch) && held.retained.len() >= MAX_BRANCHES {
+        return Err(io::Error::other(format!(
+            "{MAX_BRANCHES} branches are kept already; delete one the user gave up with `branch.prune_merged` first"
+        )));
     }
-    change(repo, |retained| {
-        retained.retain(|branch, _| !branches.contains(branch));
-        Ok(())
+    held.change(|retained| {
+        retained.insert(branch.into(), id.into());
     })
 }
 
@@ -129,15 +147,16 @@ fn proves(instructions: &[UserInstruction], branch: &str, id: &str) -> Result<()
 }
 
 /// Whether `text` has `branch` as a whole name: `work/issue-99` is not in
-/// `work/issue-9910`. With `in_path`, a `/` may come before it.
+/// `work/issue-9910`. With `in_path`, a `/` may come before and after it.
 fn names(text: &str, branch: &str, in_path: bool) -> bool {
-    let part = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '/');
+    let part =
+        |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') || (ch == '/' && !in_path);
     branch.is_ascii()
         && text.match_indices(branch).any(|(start, _)| {
             let before = text[..start].chars().next_back();
             let mut after = text[start + branch.len()..].chars();
             let next = after.next();
-            !before.is_some_and(|ch| (part(ch) && !(in_path && ch == '/')) || ch == '.')
+            !before.is_some_and(|ch| part(ch) || ch == '.')
                 && !next.is_some_and(part)
                 // A full stop ends the sentence; `work/a.b` goes on.
                 && !(next == Some('.') && after.next().is_some_and(part))
@@ -228,6 +247,7 @@ mod tests {
         for text in [
             format!("You may delete origin/{BRANCH}."),
             format!("https://github.com/owner/repo/tree/{BRANCH} can go."),
+            format!("https://github.com/owner/repo/tree/{BRANCH}/ can go."),
         ] {
             let later = user(&text, OneOff, &[]);
             assert!(refusal(&kept).contains(&later), "{text}");
@@ -236,9 +256,9 @@ mod tests {
         let later = user(&format!("You may delete {BRANCH}."), OneOff, &[]);
         assert!(refusal(&kept).contains(&later), "{}", refusal(&kept));
 
-        forget(&repo, &["work/issue-1".into()]).unwrap();
+        hold(&repo).unwrap().forget(&["work/issue-1".into()]).unwrap();
         assert_eq!(load(&repo).unwrap().len(), 1);
-        forget(&repo, &[BRANCH.into()]).unwrap();
+        hold(&repo).unwrap().forget(&[BRANCH.into()]).unwrap();
         assert!(load(&repo).unwrap().is_empty());
     }
 
@@ -259,11 +279,9 @@ mod tests {
         let full: Retained = (0..MAX_BRANCHES)
             .map(|number| (format!("work/issue-{number}"), "id".into()))
             .collect();
-        change(&repo, |retained| {
-            *retained = full.clone();
-            Ok(())
-        })
-        .unwrap();
+        let mut held = hold(&repo).unwrap();
+        held.change(|retained| *retained = full.clone()).unwrap();
+        drop(held);
         assert!(keep(&repo, BRANCH, &id).is_err());
         assert_eq!(load(&repo).unwrap(), full);
 
@@ -271,7 +289,7 @@ mod tests {
         for result in [
             load(&repo).map(drop),
             keep(&repo, BRANCH, &id),
-            forget(&repo, &[BRANCH.into()]),
+            hold(&repo).map(drop),
         ] {
             assert!(result
                 .unwrap_err()

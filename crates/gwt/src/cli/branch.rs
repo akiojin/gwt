@@ -216,8 +216,8 @@ fn prune_released<E: PruneEnvironment>(
     named: &[String],
     dry_run: bool,
 ) -> PruneReport {
-    let retained = match gwt_core::retained_branch::load(repo_path) {
-        Ok(retained) => retained,
+    let mut held = match gwt_core::retained_branch::hold(repo_path) {
+        Ok(held) => held,
         Err(error) => {
             return PruneReport {
                 dry_run,
@@ -229,7 +229,7 @@ fn prune_released<E: PruneEnvironment>(
     let (kept, branches): (Vec<_>, Vec<_>) = match found {
         Some(found) => found
             .into_iter()
-            .partition(|branch| retained.contains_key(branch)),
+            .partition(|branch| held.retained().contains_key(branch)),
         None => (Vec::new(), named.to_vec()),
     };
     let mut report = prune_unprotected(environment, branches, dry_run);
@@ -241,8 +241,10 @@ fn prune_released<E: PruneEnvironment>(
             reason: PruneSkipReason::Retained,
         }));
     let gone = [&report.execution.deleted[..], &report.execution.absent[..]].concat();
-    if let Err(error) = gwt_core::retained_branch::forget(repo_path, &gone) {
-        let gone = gone.iter().filter(|branch| retained.contains_key(*branch));
+    if let Err(error) = held.forget(&gone) {
+        let gone = gone
+            .iter()
+            .filter(|branch| held.retained().contains_key(*branch));
         report
             .execution
             .failed
@@ -295,6 +297,8 @@ mod tests {
     #[derive(Default)]
     struct FakeRemote {
         deleted: Vec<String>,
+        /// Held by whoever reads or changes what the user keeps.
+        record_lock: Option<std::path::PathBuf>,
     }
 
     impl PruneEnvironment for FakeRemote {
@@ -314,6 +318,11 @@ mod tests {
         }
 
         fn delete_batch(&mut self, branches: &[String]) -> Result<(), String> {
+            if let Some(path) = &self.record_lock {
+                let lock = std::fs::File::create(path).expect("lock");
+                let free = fs2::FileExt::try_lock_exclusive(&lock).is_ok();
+                assert!(!free, "a branch could be put on record during the deletion");
+            }
             self.deleted.extend(branches.iter().cloned());
             Ok(())
         }
@@ -461,7 +470,10 @@ mod tests {
         let record =
             gwt_core::pm_peer::project_dir(&repo).join("project-state/retained-branches.json");
         let saved = std::fs::read(&record).expect("record");
-        let mut remote = FakeRemote::default();
+        let mut remote = FakeRemote {
+            record_lock: Some(record.with_extension("lock")),
+            ..FakeRemote::default()
+        };
 
         std::fs::write(&record, "{").expect("record");
         for (found, named) in [(found(), &[][..]), (None, &named[..])] {

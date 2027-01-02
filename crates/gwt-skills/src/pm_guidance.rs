@@ -663,6 +663,7 @@ Supported direct scoped operations:
   gwt deletes it only by name: `branch.prune_merged` with the branch in
   `branches`, or the user picking it on screen. A branch that
   `protected_branches` names stays until the user takes the name out of the settings.
+  This is kept on this computer: the gwt on another computer does not know it.
 - `pr.review.submit {number, event, body?}` submits an explicitly authorized
   GitHub review. The event is `COMMENT`, `APPROVE`, or `REQUEST_CHANGES`;
   COMMENT and REQUEST_CHANGES require a non-empty body. GitHub reviewer,
@@ -5831,6 +5832,7 @@ mod tests {
             "`pr.reopen {number}`",
             "`branch.restore_retained {number, retained_by?}`",
             "stays until the user takes the name out of the settings",
+            "the gwt on another computer does not know it",
             "`pr.review.submit {number, event, body?}`",
             "`pr.auto_merge.enable {number, reviewed_head_sha}`",
             "no approval id is needed",

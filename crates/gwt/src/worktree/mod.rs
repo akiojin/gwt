@@ -30,22 +30,14 @@ pub(crate) fn protected_by_settings() -> Result<std::collections::HashSet<String
         .map_err(|error| format!("the gwt settings could not be read: {error}"))
 }
 
-/// The branches on GitHub that no clean-up may take unless somebody names them:
-/// what the settings protect and what the user said to keep
-/// (pm-self-completion-operations FR-019).
-pub(crate) fn kept_on_github(
-    repo_path: &std::path::Path,
-) -> Result<std::collections::HashSet<String>, String> {
-    let mut kept = protected_by_settings()?;
-    let retained = gwt_core::retained_branch::load(repo_path).map_err(|error| error.to_string())?;
-    kept.extend(retained.into_keys());
-    Ok(kept)
-}
-
 /// GitHub no longer has `branch`, which a person picked by name: take it off
-/// the record of what the user keeps, or say that this failed.
-pub(crate) fn no_longer_kept(repo_path: &std::path::Path, branch: &str) -> Result<(), String> {
-    gwt_core::retained_branch::forget(repo_path, &[branch.to_string()])
+/// the record of what the user keeps, or say that this failed. `held` is from
+/// before the deletion (pm-self-completion-operations FR-019).
+pub(crate) fn no_longer_kept(
+    held: std::io::Result<gwt_core::retained_branch::Held>,
+    branch: &str,
+) -> Result<(), String> {
+    held.and_then(|mut held| held.forget(&[branch.to_string()]))
         .map_err(|error| format!("it may still be on record as kept: {error}"))
 }
 

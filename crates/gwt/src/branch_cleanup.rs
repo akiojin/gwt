@@ -375,11 +375,13 @@ pub fn cleanup_selected_branches_with_progress(
                     {
                         // The upstream may carry another name than the branch.
                         let upstream = entry.cleanup.upstream.as_deref();
-                        let remote_name = upstream
-                            .and_then(|upstream| upstream.split_once('/'))
-                            .map(|(_, name)| name);
-                        let deletion = remote_name
-                            .map_or(Ok(()), crate::worktree::settings_let_go_of)
+                        let remote = upstream.and_then(|upstream| upstream.split_once('/'));
+                        // The record is about the branches of `origin`.
+                        let on_origin = remote
+                            .filter(|(remote, _)| *remote == "origin")
+                            .map(|(_, name)| (name, gwt_core::retained_branch::hold(&git_root)));
+                        let deletion = remote
+                            .map_or(Ok(()), |(_, name)| crate::worktree::settings_let_go_of(name))
                             .and_then(|()| {
                                 manager
                                     .delete_remote_branch(&target_branch, upstream)
@@ -387,9 +389,10 @@ pub fn cleanup_selected_branches_with_progress(
                             });
                         match deletion {
                             Ok(gwt_git::RemoteDeleteOutcome::Deleted) => {
-                                let gone = remote_name.unwrap_or(&target_branch);
                                 let (status, message) =
-                                    match crate::worktree::no_longer_kept(&git_root, gone) {
+                                    match on_origin.map_or(Ok(()), |(name, held)| {
+                                        crate::worktree::no_longer_kept(held, name)
+                                    }) {
                                         Ok(()) => (
                                             BranchCleanupResultStatus::Success,
                                             "Deleted local and remote branches".to_string(),
@@ -741,20 +744,29 @@ mod tests {
             .join("project-state/retained-branches.json");
         fs::create_dir_all(record.parent().expect("record folder")).expect("record folder");
         fs::write(&record, r#"{"work/issue-1":"a","work/issue-2":"b"}"#).expect("record");
-        let clean_up = |branch: &str, delete_remote| {
+        let fork = temp.path().join("fork.git");
+        let fork_path = fork.to_str().expect("utf8");
+        git(&["init", "-q", "--bare", fork_path]);
+        git(&["remote", "add", "fork", fork_path]);
+        git(&["push", "-q", "fork", "HEAD:refs/heads/work/issue-1"]);
+        let clean_up_on = |remote: &str, branch: &str, delete_remote| {
             git(&["branch", branch]);
             let mut entry = sample_entry(branch);
             entry.cleanup.availability = BranchCleanupAvailability::Safe;
             entry.cleanup.execution_branch = Some(branch.to_string());
-            entry.cleanup.upstream = Some(format!("origin/{branch}"));
+            entry.cleanup.upstream = Some(format!("{remote}/{branch}"));
             let selected = [branch.to_string()];
             cleanup_selected_branches(&repo, &[entry], &selected, delete_remote).remove(0)
         };
+        let clean_up = |branch: &str, delete_remote| clean_up_on("origin", branch, delete_remote);
         let on_record = || gwt_core::retained_branch::load(&repo).expect("record").len();
 
         let local_only = clean_up("work/issue-1", false);
         assert_eq!(local_only.status, BranchCleanupResultStatus::Success);
         assert_eq!(on_record(), 2, "GitHub still has the branch");
+        let on_fork = clean_up_on("fork", "work/issue-1", true);
+        assert_eq!(on_fork.message, "Deleted local and remote branches");
+        assert_eq!(on_record(), 2, "origin still has the branch");
         let deleted = clean_up("work/issue-1", true);
         assert_eq!(deleted.message, "Deleted local and remote branches");
         assert_eq!(on_record(), 1);

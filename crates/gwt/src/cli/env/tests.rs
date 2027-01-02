@@ -1206,9 +1206,13 @@ fn a_kept_branch_comes_back_only_for_the_pm_and_on_the_users_word() {
 
     // The one branch GitHub has, and how often somebody wrote.
     let github = Arc::new(std::sync::Mutex::new((None::<String>, 0)));
+    // A clean-up takes the branch as soon as somebody has seen it.
+    let swept = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sweeping = swept.clone();
     let (server, submitted) = (github.clone(), head.clone());
     let app = axum::Router::new().fallback(move |method: Method, uri: Uri, body: String| {
         let (server, submitted) = (server.clone(), submitted.clone());
+        let sweeping = sweeping.clone();
         async move {
             let mut github = server.lock().unwrap();
             let reference = |sha: &str| json!({"ref":format!("refs/heads/{BRANCH}"),"object":{"sha":sha}});
@@ -1219,7 +1223,11 @@ fn a_kept_branch_comes_back_only_for_the_pm_and_on_the_users_word() {
                 ("GET", "/repos/akiojin/gwt/pulls/9970") => (StatusCode::OK, pull),
                 ("GET", "/repos/akiojin/gwt/pulls") => (StatusCode::OK, json!([pull])),
                 ("GET", REFS) if github.0.is_some() => {
-                    (StatusCode::OK, reference(github.0.as_ref().unwrap()))
+                    let answer = reference(github.0.as_ref().unwrap());
+                    if sweeping.swap(false, Ordering::SeqCst) {
+                        github.0 = None;
+                    }
+                    (StatusCode::OK, answer)
                 }
                 ("POST", "/repos/akiojin/gwt/git/refs") => {
                     let sent: Value = serde_json::from_str(&body).unwrap();
@@ -1327,10 +1335,15 @@ fn a_kept_branch_comes_back_only_for_the_pm_and_on_the_users_word() {
     assert_eq!(again["after"]["created"], false);
     assert_eq!((writes(), audit().lines().count()), (1, 2));
 
+    swept.store(true, Ordering::SeqCst);
+    let restored = call("pm-restores", params.clone()).unwrap();
+    assert_eq!(restored["after"]["created"], true, "it went after the first look");
+    assert_eq!(writes(), 2);
+
     github.lock().unwrap().0 = Some("e".repeat(40));
     let refused = call("pm-restores", params).unwrap_err();
     assert!(refused.contains("another commit"), "{refused}");
-    assert_eq!(writes(), 1);
+    assert_eq!(writes(), 2);
 
     // What the settings protect needs no instruction.
     github.lock().unwrap().0 = None;

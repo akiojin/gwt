@@ -198,9 +198,10 @@ fn remove_branch(
     if !options.delete_remote {
         return Ok((BranchCleanupResultStatus::Success, deleted));
     }
+    let held = gwt_core::retained_branch::hold(&git_root);
     Ok(
         match remove_origin_branch(&manager, &git_root, branch, base) {
-            Ok(remote) => match super::no_longer_kept(&git_root, branch) {
+            Ok(remote) => match super::no_longer_kept(held, branch) {
                 Ok(()) => (
                     BranchCleanupResultStatus::Success,
                     format!("{deleted}. {remote}"),

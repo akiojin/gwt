@@ -407,6 +407,11 @@ fn execute<E: CliEnv>(
     }
     if intent.operation == retained_branch::OPERATION {
         retained_branch::require_kept(repo, &intent.params, &before)?;
+        // A clean-up that did not know the branch is kept may have taken it
+        // since GitHub was read. None can now.
+        if before["current_sha"] == before["head_sha"] {
+            before = env.pm_settings_snapshot(&intent.operation, &intent.params)?;
+        }
         // Nothing to do is nothing to audit, report or undo.
         if before["current_sha"] == before["head_sha"] {
             let after = env.pm_settings_mutate(&intent.operation, &intent.params, &before)?;
