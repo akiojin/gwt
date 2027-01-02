@@ -10,7 +10,7 @@ import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } fro
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
-import { mayBeReply, readReplies, withQuote } from "./pm-reply.js";
+import { putBack, readReplies, withQuote } from "./pm-reply.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -554,7 +554,7 @@ export class ProjectScreen {
       const chat = messages.flatMap((message, index) => (message.item || message.pm || !message.about) && Boolean(message.passed_on) === isPassedOn ? [index] : []);
       const replies = readReplies(chat.map(index => {
         const { item, id, pm, at } = messages[index], { text, files } = parts[index];
-        return { id: item?.name ?? id, mine: !pm, text, files, at: item?.at ?? at, isReply: item?.isReply };
+        return { id: item?.name ?? id, mine: !pm, text, files, at: item?.at ?? at };
       }));
       replies.forEach((reply, place) => read.set(chat[place], reply));
     }
@@ -640,7 +640,7 @@ export class ProjectScreen {
   }
 
   /// One that the PM's terminal lost, or that nobody knows to be there.
-  notRead({ text, sent, name, why, quote }) {
+  notRead({ text, sent, name, why }) {
     const words = { lost: "The PM ended before it read this.", unsure: "Not confirmed. If the PM does not answer, send it again.", refused: `Not sent. ${reasonOf(why)}`.trim() }[sent];
     if (!words) return [];
     const { outbox } = this.kept;
@@ -648,7 +648,7 @@ export class ProjectScreen {
       // The person can have done something else with it in the meantime.
       if (!this.view?.messages.some(message => message.name === name && message.sent === sent)) return;
       this.forgetMessage(name);
-      outbox.add(text, [], this.view.messages, undefined, { isReply: quote?.isNamed || null });
+      outbox.add(text, [], this.view.messages);
       this.redraw();
       this.toEnd();
     };
@@ -857,7 +857,7 @@ export class ProjectScreen {
     this.note("message");
     this.fill("", []);
     this.meant = null;
-    kept.outbox.add(withQuote(line, text), files, this.view?.messages, undefined, { isReply: Boolean(line) });
+    kept.outbox.add(withQuote(line, text), files, this.view?.messages);
     this.redraw();
     this.toEnd();
   }
@@ -865,15 +865,12 @@ export class ProjectScreen {
   /// What did not go, back in the field to be changed.
   edit({ name }) {
     const { kept } = this;
-    const message = this.talk.find(({ item }) => item?.name === name);
-    // A line in front that nobody here said is the person's own.
-    const quote = message?.quote?.isNamed ? message.quote : null;
-    const item = kept.outbox.take(name), { files } = item;
-    const text = quote ? message.said.text : item.text;
-    const replyTo = quote ? { id: quote.id, mine: quote.mine, words: quote.text, line: quote.line } : null;
+    const { quote, said } = this.talk.find(({ item }) => item?.name === name) ?? {};
+    const { text: whole, files } = kept.outbox.take(name);
+    const reply = quote?.isNamed ? { text: said.text, replyTo: { id: quote.id, mine: quote.mine, words: quote.text, line: quote.line } } : null;
+    const { text, replyTo } = putBack({ text: whole, reply }, { draft: kept.message, replyTo: kept.replyTo });
     if (kept.outbox.once) this.forgetMessage(name);
-    // What it answers comes back beside the words, unless another is chosen.
-    this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files], !quote && mayBeReply(item) ? null : kept.replyTo ?? replyTo);
+    this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files], replyTo);
     // The computer may have used them up for the message that did not go.
     kept.composer.again(null, files.map(({ id }) => id));
     this.redraw();

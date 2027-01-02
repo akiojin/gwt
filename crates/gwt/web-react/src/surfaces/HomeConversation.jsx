@@ -588,7 +588,7 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
 
   // One that did not go, back in the box after what stands there.
   const edit = id => {
-    const words = actions.takeBack(id);
+    const words = actions.takeBack(id, draft);
     if (words === null) return;
     setDraft(typed => [typed, words].filter(Boolean).join("\n\n"));
     focusElement(draftRef.current);

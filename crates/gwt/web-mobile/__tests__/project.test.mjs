@@ -1110,68 +1110,76 @@ test("a reply keeps what was typed when it is changed or ended, and comes back w
   assert.equal(asked.length, 0);
 });
 
-test("a reply that did not go is not quoted twice when the talk no longer has what it answers", async () => {
-  for (const [text, files] of [["", [{ name: "a.png", type: "image/png" }]], ["Sure?", []]]) {
-    const { screen, asked, press, settle } = open({ view: talk(pmSays("p1", 1, "It is fine.")), upload: async file => ({ upload_id: "u", filename: file.name, size: 1 }) });
-    screen.offer([], true);
-    Object.defineProperty(screen.picker, "files", { value: files, configurable: true });
-    if (files.length) screen.picker.onchange();
-    await settle();
-    screen.message.value = text;
-    replyTo(screen, "p1");
-    screen.tell();
-    asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
-    await settle();
-    screen.receive(talk(pmSays("n1", 3, "I am back.")));
-    replyTo(screen, "n1");
-    press("Edit", screen.log);
-    assert.deepEqual([screen.message.value, screen.files.querySelectorAll("li").length, chip(screen)], [text, files.length, "I am back."]);
-    await settle();
-    screen.tell();
-    assert.equal(asked.at(-1).ask.text, `> I am back.\n\n${text}`);
+// A line in front that nobody in the talk said can be a quote or the person's
+// own. It stays, and no other quote goes right above it.
+const LOST = "> It is fine.\n\nSure?", TYPED = "> error: disk full\n\nWhat does this mean?";
+const withRefusal = options => {
+  const shown = open({ upload: async file => ({ upload_id: "u", filename: file.name, size: 1 }), ...options });
+  shown.screen.offer([], true);
+  const tell = async text => {
+    shown.screen.message.value = text;
+    shown.screen.tell();
+    await shown.refuse();
+  };
+  const refuse = async () => {
+    shown.asked.at(-1).reject(Object.assign(new Error("The PM is away."), { refused: true }));
+    await shown.settle();
+  };
+  return Object.assign(shown, { refuse, tell });
+};
+
+test("words with a line in front that nobody said come back whole, and get no quote above it", async () => {
+  for (const [text, isListed] of [[LOST, true], ["> It is fine.", true], [TYPED, false]]) {
+    for (const isReplying of [false, true]) {
+      const { screen, asked, press, refuse, tell } = withRefusal({ view: talk(pmSays("p2", 3, "I am back."), ...(isListed ? [mine(text, "lost", "n1", { passed_on: false })] : [])) });
+      if (isListed) press("Send again", screen.log);
+      if (isListed) await refuse();
+      else await tell(text);
+      // Also when it did not go a second time.
+      for (let round = 0; round < 2; round += 1) {
+        if (isReplying) replyTo(screen, "p2");
+        press("Edit", screen.log);
+        assert.deepEqual([screen.message.value, chip(screen)], [text, null]);
+        screen.tell();
+        assert.equal(asked.at(-1).ask.text, text);
+        await refuse();
+      }
+    }
   }
 });
 
-test("a reply the PM did not read stays one when it is sent again", async () => {
-  const { screen, asked, press, settle } = open({ view: talk(pmSays("p1", 1, "It is fine."), mine("> It is fine.\n\nSure?", "lost", "n1", { passed_on: false })) });
-  press("Send again", screen.log);
-  asked.at(-1).reject(Object.assign(new Error("The PM is away."), { refused: true }));
+test("a reply that did not go keeps its one quote when the talk no longer has what it answers", async () => {
+  const { screen, press, settle, tell } = withRefusal({ view: talk(pmSays("p1", 1, "It is fine.")) });
+  Object.defineProperty(screen.picker, "files", { value: [{ name: "a.png", type: "image/png" }], configurable: true });
+  screen.picker.onchange();
   await settle();
+  replyTo(screen, "p1");
+  await tell("Sure?");
   screen.receive(talk(pmSays("p2", 3, "I am back.")));
   replyTo(screen, "p2");
   press("Edit", screen.log);
-  assert.deepEqual([screen.message.value, chip(screen)], ["Sure?", "I am back."]);
+  assert.deepEqual([screen.message.value, chip(screen), screen.files.querySelectorAll("li").length], [LOST, null, 1]);
 });
 
-// Nobody can tell whether the line in front is a reply's or the person's own.
-test("words that may be a reply come back whole, and get no second quote", async () => {
-  for (const text of ["> It is fine.\n\nSure?", "> It is fine."]) {
-    const { screen, asked, press, settle } = open({ view: talk(pmSays("p2", 3, "I am back."), mine(text, "lost", "n1", { passed_on: false })), upload: async file => ({ upload_id: "u", filename: file.name, size: 1 }) });
-    press("Send again", screen.log);
-    asked.at(-1).reject(Object.assign(new Error("The PM is away."), { refused: true }));
-    await settle();
-    screen.offer([], true);
-    Object.defineProperty(screen.picker, "files", { value: [{ name: "a.png", type: "image/png" }], configurable: true });
-    screen.picker.onchange();
-    await settle();
-    replyTo(screen, "p2");
+test("two that did not go keep a quote each in one box, and none goes above a line nobody said", async () => {
+  for (const isKnownFirst of [false, true]) {
+    const { screen, asked, press, tell } = withRefusal({ view: talk(me("u1", 1, "Check the footer"), pmSays("p2", 3, "I am back.")) });
+    const reply = async () => { replyTo(screen, "u1"); await tell("Done?"); };
+    for (const send of isKnownFirst ? [reply, () => tell(LOST)] : [() => tell(LOST), reply]) await send();
     press("Edit", screen.log);
-    assert.deepEqual([screen.message.value, screen.files.querySelectorAll("li").length, chip(screen)], [text, 1, null]);
+    press("Edit", screen.log);
     screen.tell();
-    assert.equal(asked.at(-1).ask.text, text);
+    const both = ["> **Me:** Check the footer\n\nDone?", LOST];
+    assert.equal(asked.at(-1).ask.text, (isKnownFirst ? both : both.reverse()).join("\n"));
   }
 });
 
-test("a line in front that the person typed comes back with the rest of it, and is no reply", async () => {
-  const typed = "> error: disk full\n\nWhat does this mean?";
-  for (const chosen of [null, "p1"]) {
-    const { screen, asked, press, settle } = open({ view: talk(pmSays("p1", 1, "It is fine.")), kept: wordsFor(new Map(), "a of this one") });
-    screen.message.value = typed;
-    screen.tell();
-    asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
-    await settle();
-    if (chosen) replyTo(screen, chosen);
-    press("Edit", screen.log);
-    assert.deepEqual([screen.message.value, chip(screen)], [typed, chosen && "It is fine."]);
-  }
+test("the words being written and what they answer stay when another that did not go comes back", async () => {
+  const { screen, press, tell } = withRefusal({ view: talk(pmSays("p2", 3, "I am back.")) });
+  await tell(LOST);
+  replyTo(screen, "p2");
+  screen.message.value = "Good.";
+  screen.message.oninput();
+  press("Edit", screen.log);
+  assert.deepEqual([screen.message.value, chip(screen)], [`Good.\n${LOST}`, "I am back."]);
 });

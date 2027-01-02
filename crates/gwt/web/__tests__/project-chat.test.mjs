@@ -369,74 +369,93 @@ test("a reply that did not go comes back with what it answers, and is not quoted
   assert.equal(sendsOf(shown).at(-1).text, "> It is fine.\n\nReally sure?\r");
 });
 
-test("a reply the PM did not read stays one when it is sent again", async () => {
-  const shown = await talkOf([pmSays("m-1", 1, "It is fine.")], { sent: [{ id: "s-1", text: "> It is fine.\n\nSure?", at: T(2), state: "lost" }] });
-  const { chat, chatHost } = shown;
-  await click(chatHost.querySelector("[data-home-send-again]"));
-  chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
+// A line in front that nobody in the chat said can be a quote or the person's
+// own. It stays, and no other quote goes right above it.
+const LOST = "> It is fine.\n\nSure?", TYPED = "> error: disk full\n\nWhat does this mean?";
+const draftOf = host => handlers(host.querySelector(".gwt-home__draft")).value;
+const chipOf = host => host.querySelector("[data-home-replychip]")?.textContent ?? null;
+const refuse = async shown => {
+  shown.chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
+  await settle();
+};
+const edit = async host => click(host.querySelector("[data-home-edit]"));
+const typeIn = async (host, value) => {
+  handlers(host.querySelector(".gwt-home__draft")).onChange({ target: { value } });
+  await settle();
+};
+
+test("words with a line in front that nobody said come back whole, and get no quote above it", async () => {
+  for (const [text, isListed] of [[LOST, true], ["> It is fine.", true], [TYPED, false]]) {
+    for (const isReplying of [false, true]) {
+      const shown = await talkOf([pmSays("n-1", 3, "I am back.")], isListed ? { sent: [{ id: "s-1", text, at: T(2), state: "lost" }] } : {});
+      const { chatHost } = shown;
+      if (isListed) await click(chatHost.querySelector("[data-home-send-again]"));
+      else await write(chatHost, text);
+      // Also when it did not go a second time.
+      for (let round = 0; round < 2; round += 1) {
+        await refuse(shown);
+        if (isReplying) await replyTo(chatHost, "n-1");
+        await edit(chatHost);
+        assert.deepEqual([draftOf(chatHost), chipOf(chatHost)], [text, null]);
+        await write(chatHost, draftOf(chatHost));
+        assert.equal(sendsOf(shown).at(-1).text, `${text}\r`);
+      }
+    }
+  }
+});
+
+test("a reply that did not go keeps its one quote when the chat no longer has what it answers", async () => {
+  const shown = await talkOf([pmSays("m-1", 1, "It is fine.")]);
+  const { chatHost } = shown;
+  await replyTo(chatHost, "m-1");
+  globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: "id-1", filename: file.name });
+  handlers(chatHost.querySelector(".gwt-home__draft")).onPaste({ clipboardData: { files: [{ name: "one.txt", type: "text/plain" }] }, preventDefault() {} });
+  await settle();
+  await write(chatHost, "Sure?");
+  await refuse(shown);
   answer(shown, { conversation: { ...conversation([pmSays("n-1", 3, "I am back.")]), conversation_id: "d" } });
   await settle();
   await replyTo(chatHost, "n-1");
-  await click(chatHost.querySelector("[data-home-edit]"));
-  assert.equal(handlers(chatHost.querySelector(".gwt-home__draft")).value, "Sure?");
-  assert.match(chatHost.querySelector("[data-home-replychip]").textContent, /I am back\./);
+  await edit(chatHost);
+  assert.deepEqual([draftOf(chatHost), chipOf(chatHost), chatHost.querySelectorAll(".gwt-home__composer [data-file]").length], [LOST, null, 1]);
 });
 
-// Nobody can tell whether the line in front is a reply's or the person's own.
-test("words that may be a reply come back whole, and get no second quote", async () => {
-  for (const text of ["> It is fine.\n\nSure?", "> It is fine."]) {
-    const shown = await talkOf([pmSays("n-1", 3, "I am back.")], { sent: [{ id: "s-1", text, at: T(2), state: "lost" }] });
-    const { chat, chatHost } = shown;
-    await click(chatHost.querySelector("[data-home-send-again]"));
-    chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
-    globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: "id-1", filename: file.name });
-    handlers(chatHost.querySelector(".gwt-home__draft")).onPaste({ clipboardData: { files: [{ name: "one.txt", type: "text/plain" }] }, preventDefault() {} });
-    await settle();
-    await replyTo(chatHost, "n-1");
-    await click(chatHost.querySelector("[data-home-edit]"));
-    const draft = handlers(chatHost.querySelector(".gwt-home__draft")).value;
-    assert.deepEqual([draft, chatHost.querySelectorAll(".gwt-home__composer [data-file]").length, chatHost.querySelector("[data-home-replychip]")?.textContent], [text, 1, undefined]);
-    await write(chatHost, draft);
-    assert.equal(sendsOf(shown).at(-1).text, `${text}\r`);
+test("two that did not go keep a quote each in one box, and none goes above a line nobody said", async () => {
+  for (const isKnownFirst of [false, true]) {
+    const shown = await talkOf([me("u-1", 1, "Check the footer"), pmSays("n-1", 3, "I am back.")]);
+    const { chatHost } = shown;
+    const reply = async () => { await replyTo(chatHost, "u-1"); await write(chatHost, "Done?"); await refuse(shown); };
+    const unknown = async () => { await write(chatHost, LOST); await refuse(shown); };
+    for (const send of isKnownFirst ? [reply, unknown] : [unknown, reply]) await send();
+    await edit(chatHost);
+    await edit(chatHost);
+    await write(chatHost, draftOf(chatHost));
+    const [first, second] = ["> **Me:** Check the footer\n\nDone?", LOST];
+    assert.equal(sendsOf(shown).at(-1).text, `${(isKnownFirst ? [first, second] : [second, first]).join("\n\n")}\r`);
   }
 });
 
-test("a line in front that the person typed comes back with the rest of it, and is no reply", async () => {
-  const typed = "> error: disk full\n\nWhat does this mean?";
-  for (const isReplying of [false, true]) {
-    const shown = await talkOf([pmSays("m-1", 1, "It is fine.")]);
-    const { chat, chatHost } = shown;
-    await write(chatHost, typed);
-    chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
-    await settle();
-    if (isReplying) await replyTo(chatHost, "m-1");
-    await click(chatHost.querySelector("[data-home-edit]"));
-    assert.equal(handlers(chatHost.querySelector(".gwt-home__draft")).value, typed);
-    const chip = chatHost.querySelector("[data-home-replychip]");
-    if (isReplying) assert.match(chip.textContent, /It is fine\./);
-    else assert.equal(chip?.textContent, undefined);
-  }
+test("the words being written and what they answer stay when another that did not go comes back", async () => {
+  const shown = await talkOf([pmSays("n-1", 3, "I am back.")]);
+  const { chatHost } = shown;
+  await write(chatHost, LOST);
+  await refuse(shown);
+  await replyTo(chatHost, "n-1");
+  await typeIn(chatHost, "Good.");
+  await edit(chatHost);
+  assert.equal(draftOf(chatHost), `Good.\n\n${LOST}`);
+  assert.match(chipOf(chatHost), /I am back\./);
 });
 
-test("a reply that did not go is not quoted twice when the chat no longer has what it answers", async () => {
-  for (const isOnlyFile of [false, true]) {
-    const shown = await talkOf([pmSays("m-1", 1, "It is fine.")]);
-    const { chat, chatHost } = shown;
-    await replyTo(chatHost, "m-1");
-    if (isOnlyFile) {
-      globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: "id-1", filename: file.name });
-      handlers(chatHost.querySelector(".gwt-home__draft")).onPaste({ clipboardData: { files: [{ name: "one.txt", type: "text/plain" }] }, preventDefault() {} });
-      await settle();
-    }
-    await write(chatHost, isOnlyFile ? "" : "Sure?");
-    chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
-    answer(shown, { conversation: { ...conversation([pmSays("n-1", 3, "I am back.")]), conversation_id: "d" } });
-    await settle();
-    await replyTo(chatHost, "n-1");
-    await click(chatHost.querySelector("[data-home-edit]"));
-    assert.equal(handlers(chatHost.querySelector(".gwt-home__draft")).value, isOnlyFile ? "" : "Sure?");
-    assert.match(chatHost.querySelector("[data-home-replychip]").textContent, /I am back\./);
-  }
+test("the question being answered stays when a message that did not go comes back", async () => {
+  const shown = await talkOf([], { waiting_count: 1, decisions: [decision("d-1", "Merge it?")] });
+  const { chatHost } = shown;
+  await write(chatHost, LOST);
+  await refuse(shown);
+  await replyTo(chatHost, "d-1");
+  await edit(chatHost);
+  assert.equal(draftOf(chatHost), LOST);
+  assert.match(chipOf(chatHost), /Merge it\?/);
 });
 
 test("what the PM said in a folded line can be replied to", async () => {

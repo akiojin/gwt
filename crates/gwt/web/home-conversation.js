@@ -11,7 +11,7 @@ import { formatClockTime } from "./time-format.js";
 import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
 import { Outbox, isHeldBack, isUnsure, reasonOf } from "./outbox.js";
-import { mayBeReply, readReplies, withQuote } from "./pm-reply.js";
+import { putBack, readReplies, withQuote } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). Rendered by the React surface `HomeConversation`
@@ -543,7 +543,7 @@ function homeConversationView(state, route) {
   const messages = [...unread, ...kept];
   // What this page still has to say of its own is newer than gwt's list.
   const outbox = state.outbox.map(item => {
-    return { id: `sent-${item.name}`, kind: "message", projectKey: item.projectKey, project: item.project, createdAt: item.at, name: item.name, isReply: item.isReply, lines: [item.text].filter(Boolean),
+    return { id: `sent-${item.name}`, kind: "message", projectKey: item.projectKey, project: item.project, createdAt: item.at, name: item.name, lines: [item.text].filter(Boolean),
       attachments: item.files.map(({ id, name, preview }) => ({ id, name, preview })),
       mark: item.state === "not" ? null : item.state === "given" ? "arrived" : "sending",
       ...(item.state === "not" && { error: item.sure ? COPY.notSent(item.why) : COPY.unknown, again: { name: item.name }, edit: item.sure, dismiss: true }) };
@@ -732,8 +732,8 @@ function withReplies(topics, chatOf = topic => topic.projectKey) {
     else chats.set(key, [topic]);
   }
   const read = new Map([...chats.values()].flatMap(chat => {
-    const replies = readReplies(chat.map(({ id, kind, lines, attachments, createdAt, isReply }) =>
-      ({ id, mine: kind === "message", text: kind === "message" ? lines[0] ?? "" : lines.join(" "), files: attachments?.map(({ name }) => name), at: createdAt, isReply })));
+    const replies = readReplies(chat.map(({ id, kind, lines, attachments, createdAt }) =>
+      ({ id, mine: kind === "message", text: kind === "message" ? lines[0] ?? "" : lines.join(" "), files: attachments?.map(({ name }) => name), at: createdAt })));
     return chat.map((topic, index) => [topic, replies[index]]);
   }));
   return topics.map(topic => {
@@ -977,11 +977,11 @@ export function createHomeConversation({
     changed: () => showOutbox(),
   });
   function showOutbox() {
-    state.update(current => ({ ...current, outbox: outbox.items.map(({ name, projectKey, project, isReply, text, files, at, state, why, sure }) =>
-      ({ name, projectKey, project, isReply, text, files, at, state, why: why ?? "", sure: Boolean(sure) })) }));
+    state.update(current => ({ ...current, outbox: outbox.items.map(({ name, projectKey, project, text, files, at, state, why, sure }) =>
+      ({ name, projectKey, project, text, files, at, state, why: why ?? "", sure: Boolean(sure) })) }));
   }
-  function sendToPm(project, text, box = [], isReply = false) {
-    outbox.add(text, box, [], undefined, { projectKey: project.key, project: project.title, isReply });
+  function sendToPm(project, text, box = [], name) {
+    outbox.add(text, box, [], name, { projectKey: project.key, project: project.title });
     const { name: sent, at } = outbox.items.at(-1) ?? {};
     state.update(current => ({ ...current, failure: null, sentTimes: sent ? { ...current.sentTimes, [sent]: at } : current.sentTimes }));
     showOutbox();
@@ -1170,7 +1170,7 @@ export function createHomeConversation({
         : current.projects.find(candidate => candidate.key === projectKey);
       if (!project) return false;
       if (project.key !== OVERALL_PM) {
-        sendToPm(project, words, attachments, Boolean(replyTo));
+        sendToPm(project, words, attachments);
         state.update(now => ({ ...now, sentCount: now.sentCount + 1, files: [], filesError: "", replyTo: now.replyTo?.id === current.replyTo?.id ? null : now.replyTo }));
         return true;
       }
@@ -1187,7 +1187,7 @@ export function createHomeConversation({
       const { said, name, old } = topic.again;
       if (said === undefined) return outbox.resend(name);
       forget(topic.projectKey, old);
-      sendToPm({ key: topic.projectKey, title: topic.project }, said, [], topic.quote?.isNamed || null);
+      sendToPm({ key: topic.projectKey, title: topic.project }, said);
     },
     // The person is done with one that did not get there.
     dismiss(id) {
@@ -1198,19 +1198,19 @@ export function createHomeConversation({
       showOutbox();
     },
     // Back in the box, to be changed: its files here, its words by the page.
-    takeBack(id) {
+    takeBack(id, draft) {
       const topic = model.read().topics.find(topic => topic.id === id);
       const item = topic?.edit && outbox.take(topic.name);
       if (!item) return null;
-      // What it answers comes back beside the words, unless another is chosen.
-      // A line in front that nobody here said is the person's own.
-      const quote = topic.quote?.isNamed ? topic.quote : null;
-      const replyTo = quote && messageReply(topic, quote.id, { mine: quote.mine, words: quote.text, line: quote.line });
-      state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo: !quote && mayBeReply(item) ? null : current.replyTo ?? replyTo }));
+      const { quote } = topic, chosen = state.read().replyTo;
+      const reply = quote?.isNamed ? { text: topic.lines[0] ?? "", replyTo: messageReply(topic, quote.id, { mine: quote.mine, words: quote.text, line: quote.line }) } : null;
+      const { text, replyTo } = putBack({ text: item.text, reply }, { draft, replyTo: chosen });
+      // An answer to a question carries no quote.
+      state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo: chosen?.question ? chosen : replyTo }));
       files.again("box", item.files.map(({ id }) => id));
       forget(item.projectKey, item.name);
       showOutbox();
-      return quote ? topic.lines[0] ?? "" : item.text;
+      return text;
     },
     addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),

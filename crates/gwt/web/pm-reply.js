@@ -24,11 +24,6 @@ export function splitQuote(text) {
   return quote ? { quote, text: rest } : { quote: "", text };
 }
 
-// Whether these words, which did not go, can be a reply whose quote nobody
-// knows any more. `isReply` is unknown for one that another page sent. They
-// stay as they are, and a second quote in front would be one too many.
-export const mayBeReply = ({ text, isReply }) => isReply == null && Boolean(splitQuote(`${text ?? ""}\n\n`).quote);
-
 // Whose words a quote has, and when they were said. `quoteOf` leaves no `*` in
 // the words, so no message can look like this by itself.
 function readQuote(quote) {
@@ -52,14 +47,14 @@ const secondOf = at => {
 
 // One chat from its beginning: what each message says without its quote, and
 // the message that quote means. Every message of the chat has to be in
-// `messages`, also those nobody can reply to: { id, mine, text, files, at }, and
-// `isReply` for one this page sent as a reply. `isNamed` is false for words in
-// front that nobody here said: the person can have typed them.
+// `messages`, also those nobody can reply to: { id, mine, text, files, at }.
+// `isNamed` is false for words in front that nobody here said: the person can
+// have typed them.
 export function readReplies(messages) {
   const said = new Map();
   const keyOf = ({ mine, words }) => `${mine}:${words}`;
-  const read = messages.map(({ id, mine, text, files = [], at, isReply = false }) => {
-    const { quote: line, text: own } = mine ? splitReply(text, files.length > 0, quote => isReply || said.has(keyOf(quote))) : { quote: "", text };
+  const read = messages.map(({ id, mine, text, files = [], at }) => {
+    const { quote: line, text: own } = mine ? splitReply(text, files.length > 0, quote => said.has(keyOf(quote))) : { quote: "", text };
     const quote = line ? readQuote(line) : null;
     const before = quote ? said.get(keyOf(quote)) ?? [] : [];
     // Two that fit as well lead nowhere rather than to the wrong one.
@@ -67,11 +62,25 @@ export function readReplies(messages) {
     const one = { id, mine, words: quoteOf(own) || quoteOf(files.join(", ")), at: secondOf(at) };
     if (said.has(keyOf(one))) said.get(keyOf(one)).push(one);
     else said.set(keyOf(one), [one]);
-    return { one, text: own, quote: quote && { id: fits.length === 1 ? fits[0].id : null, isNamed: quote.isNamed || isReply || fits.length > 0, mine: quote.mine, text: quote.words, line } };
+    return { one, text: own, quote: quote && { id: fits.length === 1 ? fits[0].id : null, isNamed: quote.isNamed || fits.length > 0, mine: quote.mine, text: quote.words, line } };
   });
   return read.map(({ one, text, quote }) => {
     const { mine, words, at } = one, isTwice = said.get(keyOf(one)).length > 1;
     const name = [mine ? "Me" : isTwice && "You", isTwice && at].filter(Boolean).join(", ");
     return { text, quote, cite: words && { mine, words, line: name ? `**${name}:** ${words}` : words } };
   });
+}
+
+// What goes back into the box of a message that did not go: its words, and what
+// the box answers then. `reply` is there when the chat knows what the message
+// answers: that, and the words alone. `draft` and `replyTo` are in the box
+// already, and what was chosen last stays. A line in front that nobody here said
+// can be a quote or the person's own. Nobody can tell, so it stays too, and no
+// quote goes right above it that the person did not choose for it.
+export function putBack({ text, reply }, { draft, replyTo }) {
+  const isOnTop = words => Boolean(splitQuote(`${words}\n\n`).quote);
+  const isEmpty = !draft.trim();
+  if (!reply) return { text, replyTo: isEmpty && isOnTop(text) ? null : replyTo };
+  if (!replyTo && !isEmpty && isOnTop(draft)) return { text, replyTo };
+  return { text: reply.text, replyTo: replyTo ?? reply.replyTo };
 }
