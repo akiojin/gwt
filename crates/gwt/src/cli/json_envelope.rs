@@ -107,6 +107,29 @@ pub(super) fn parse_operation(
 }
 
 /// The same dispatcher with an explicit input/output sink for bounded delegation.
+/// What another operation answers, for one that builds on it. It is run as
+/// from outside, so its checks and its read receipts hold.
+pub(super) fn answer_of<E: CliEnv>(
+    env: &mut E,
+    operation: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let input = serde_json::json!({
+        "schema_version": 1, "operation": operation, "params": params,
+    });
+    let mut answer = Vec::new();
+    dispatch_input(env, "gwtd", &input.to_string(), Some(&mut answer));
+    let mut answer: Value = serde_json::from_slice(&answer).map_err(|error| error.to_string())?;
+    if answer["ok"] != true {
+        let error = answer["error"]
+            .as_str()
+            .or_else(|| answer["data"]["error"]["message"].as_str())
+            .unwrap_or("it gave no reason");
+        return Err(error.to_owned());
+    }
+    Ok(answer["data"].take())
+}
+
 pub(super) fn dispatch_input<E: CliEnv>(
     env: &mut E,
     prog: &str,
