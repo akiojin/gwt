@@ -878,8 +878,9 @@ function projectPageView(state, route) {
 // What Home shows: the chat with the overall PM where there is one.
 function homeView(state, route) {
   const view = viewOf(state, route), said = view.composer.replyTo?.message && topicIn(view, view.composer.replyTo.id);
-  // One that was cancelled since it was chosen is not quoted any more.
-  return said && !said.cite ? { ...view, composer: { ...view.composer, replyTo: null } } : view;
+  // One that was cancelled since it was chosen is not quoted any more. One that
+  // is being passed on meanwhile still is what the words answer.
+  return said?.route && !said.route.cancellable ? { ...view, composer: { ...view.composer, replyTo: null } } : view;
 }
 
 // One message of the chat as it is shown, also in a folded line.

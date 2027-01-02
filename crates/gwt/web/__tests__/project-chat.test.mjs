@@ -229,7 +229,7 @@ async function thereAndBack(messages, id) {
 test("an own message that the PM read can be replied to, and says whose words it quotes", async () => {
   const messages = [me("u-1", 1, "Check the footer"), pmSays("m-1", 2, "It is fine.")];
   const { chip, text, quote, chatHost } = await thereAndBack(messages, "u-1");
-  assert.match(chip, /Replying to you.*Check the footer/);
+  assert.match(chip, /Replying to youCheck the footer/, "there is one project here, and its name tells nothing");
   assert.equal(text, "> **Me:** Check the footer\n\nAnd this?");
   assert.equal(quote.dataset.homeQuote, `${KEY}:u-1`);
   assert.match(quote.textContent, /You.*Check the footer/);

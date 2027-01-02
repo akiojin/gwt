@@ -715,13 +715,23 @@ test("an own message in the chat with the overall PM can be replied to once it i
   assert.deepEqual(home.sent("home_pm_send").map(({ text }) => text), ["> **Me:** Is that done?\n\nTell me"]);
   assert.deepEqual([home.sent("home_message_move"), home.sent("home_answer_decision")], [[], []], "nothing of before is done again");
 
-  // One that is cancelled while the reply is written is not quoted any more.
+  // One that is passed on while the reply is written is still what it answers;
+  // one that is cancelled is not.
   home.socket.deliver({ kind: "pane_send_result", request_id: home.sent("home_pm_send")[0].request_id, ok: true });
+  await settle();
+  const among = change => home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall(messages.map(message => ({ ...message, ...change[message.id] }))));
+  await click(home.$("[data-home-reply='all:m-4']"));
+  await home.type("The left one");
+  await among({ "m-4": { sent_to: [sentTo(ALPHA, "Alpha", "queued")] } });
+  assert.match(home.$("[data-home-replychip]").textContent, /How is it\?/);
+  await home.submit();
+  assert.equal(home.sent("home_pm_send").at(-1).text, "> **Me:** How is it?\n\nThe left one");
+  home.socket.deliver({ kind: "pane_send_result", request_id: home.sent("home_pm_send").at(-1).request_id, ok: true });
   await settle();
   await click(home.$("[data-home-reply='all:m-1']"));
   assert.ok(home.$("[data-home-replychip]"), "it is chosen");
   await home.type("And this");
-  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall(messages.map(message => (message.id === "m-1" ? { ...message, cancelled: true } : message))));
+  await among({ "m-1": { cancelled: true } });
   assert.ok(!home.$("[data-home-replychip]"));
   await home.submit();
   assert.equal(home.sent("home_pm_send").at(-1).text, "And this");

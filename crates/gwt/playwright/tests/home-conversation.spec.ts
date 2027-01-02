@@ -314,10 +314,11 @@ for (const width of [1440, 390]) {
     expect(sent).toHaveLength(1);
     expect(sent[0].text).toBe(`> **Me, ${messages[2].timestamp}:** Go on\n\nThis one is done\r`);
     // The PM read it, and the page is opened anew.
-    messages.push(said("m-6", "user", 1, sent[0].text.trimEnd()), said("m-7", "user", 0, `> **Me:** ${long}\n\nThey have all tried it`));
+    messages.push(said("m-6", "user", 3, sent[0].text.trimEnd()), said("m-7", "user", 2, `> **Me:** ${long}\n\nThey have all tried it`),
+      said("m-8", "user", 1, 'File: "/w/.gwt/drop-files/0123456789abcdef0123456789abcdef-plan.pdf"'), said("m-9", "user", 0, "> **Me:** plan.pdf\n\nRead it first"));
     await openHome(page, themeOf(info.project.name), backend);
     const quotes = home.locator("[data-home-quote]");
-    await expect(quotes).toHaveCount(2);
+    await expect(quotes).toHaveCount(3);
     await expect(quotes.first()).toContainText("You Go on");
     await expect(home.getByText("**Me")).toHaveCount(0);
     await shoot("quoted");
@@ -326,6 +327,12 @@ for (const width of [1440, 390]) {
     const frame = (text: string) => home.locator(".gwt-home__msg", { hasText: text }).first().locator(".gwt-home__words").evaluate(node => getComputedStyle(node).getPropertyValue("--line"));
     await expect.poll(async () => (await frame("Go on")) !== (await frame("Keep the old screen"))).toBe(true);
     await shoot("led-back");
+    // A message that is only a file stands out too.
+    const file = home.locator(".gwt-home__attachments li");
+    const edge = () => file.evaluate(node => getComputedStyle(node).borderTopColor);
+    const plain = await edge();
+    await quotes.last().click();
+    await expect.poll(edge).not.toBe(plain);
     expect(errors).toEqual([]);
   });
 

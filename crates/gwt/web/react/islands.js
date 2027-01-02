@@ -8155,7 +8155,7 @@ function continues(before, topic) {
 }
 function whoseWords(view, { mine, message, project }) {
   const where = message && !view.overall ? project : "";
-  if (mine) return where ? `you in ${where}` : "you";
+  if (mine) return where && view.composer.projects.length > 1 ? `you in ${where}` : "you";
   return where ? `${where} PM` : view.pm.name;
 }
 function Quote({ quote, name, onJump }) {
