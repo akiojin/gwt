@@ -54,6 +54,11 @@ use crate::{
 
 const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 const FRAME_CHUNK_BYTES: usize = 12_000;
+/// How often at most a phone hears when this was sent and how much had come.
+const MARK_INTERVAL: Duration = Duration::from_secs(1);
+/// A datagram this long carries a part of what the phone sends. Shorter ones
+/// also come while it sends nothing, as it acknowledges what it gets.
+const PIECE_BYTES: usize = 600;
 const MAX_SNAPSHOT_ID_BYTES: usize = 128;
 
 /// Build a delivery candidate from one Host-selected Project tab and the current
@@ -204,7 +209,8 @@ struct Computer<'a> {
     pm_files: bool,
     /// It gives a message to its PM once, however often the phone sends it.
     pm_once: bool,
-    /// It answers `are_you_there` (mobile-remote-access FR-062).
+    /// It answers `are_you_there`, and from then on marks what it sends with
+    /// `sent` (mobile-remote-access FR-062).
     answers: bool,
 }
 
@@ -587,6 +593,61 @@ pub struct MobileReadPump {
     watched: Option<Option<String>>,
     /// The computer's own screens. Everything else goes before them.
     screen: ScreenLane,
+    marks: Marks,
+}
+
+/// Tells a phone that asks `are_you_there` a slow way from a dead one
+/// (mobile-remote-access FR-062): when what follows was sent, as it may have
+/// stood in line, and how much had come from the phone. An earlier page does
+/// not ask and gets none.
+struct Marks {
+    began: Instant,
+    is_asked: bool,
+    said_at: Option<Instant>,
+    got: u64,
+    said: u64,
+}
+
+impl Marks {
+    fn new() -> Self {
+        Self {
+            began: Instant::now(),
+            is_asked: false,
+            said_at: None,
+            got: 0,
+            said: 0,
+        }
+    }
+
+    /// Since the phone heard which computer this is.
+    fn time(&self) -> u64 {
+        self.began.elapsed().as_millis() as u64
+    }
+
+    fn take(&mut self, datagram: usize) {
+        if datagram >= PIECE_BYTES {
+            self.got += datagram as u64;
+        }
+    }
+
+    /// Before anything else is sent. False without room, also for the rest.
+    fn say(&mut self, peer: &mut HostWebRtcPeer) -> Result<bool, HostWebRtcError> {
+        if !self.is_asked || self.said_at.is_some_and(|at| at.elapsed() < MARK_INTERVAL) {
+            return Ok(true);
+        }
+        let mark = serde_json::json!({ "type": "sent", "at": self.time(), "got": self.got });
+        if !peer.try_send_text(&mark.to_string())? {
+            return Ok(false);
+        }
+        self.said_at = Some(Instant::now());
+        self.said = self.got;
+        Ok(true)
+    }
+
+    /// Something long comes in, and nothing else may tell the phone so.
+    fn say_news(&mut self, peer: &mut HostWebRtcPeer) -> Result<bool, HostWebRtcError> {
+        Ok(self.got == self.said || self.say(peer)?)
+    }
 }
 
 impl MobileReadPump {
@@ -610,6 +671,7 @@ impl MobileReadPump {
             repair_panes: Vec::new(),
             watched: None,
             screen: ScreenLane::default(),
+            marks: Marks::new(),
         }
     }
 
@@ -629,6 +691,9 @@ impl MobileReadPump {
         let watched = self.watched.clone();
         let shows_pane = |pane: &str| allows_pane(pane) && watches(&watched, pane);
         loop {
+            if self.pending.is_some() && !self.marks.say(peer)? {
+                return Ok(MobileReadPumpStatus::Backpressure);
+            }
             if let Some((delivery, index)) = &mut self.pending {
                 match delivery.try_send_frame(
                     *index,
@@ -664,6 +729,9 @@ impl MobileReadPump {
                         return Ok(MobileReadPumpStatus::Idle);
                     };
                     let delivery = MobileReadDelivery::of(&self.project, frame.to_owned());
+                    if !self.marks.say(peer)? {
+                        return Ok(MobileReadPumpStatus::Backpressure);
+                    }
                     if !delivery.try_send_frame(
                         0,
                         peer,
@@ -830,6 +898,7 @@ impl MobileReadPump {
             answers: true,
         };
         if let Ok(frame) = encode_text_frame(&frame) {
+            self.marks.began = Instant::now();
             self.grids.push(MobileReadDelivery {
                 project: self.project.clone(),
                 pane_ids: Vec::new(),
@@ -1998,9 +2067,10 @@ fn send_renewal(
 pub(crate) fn say_here(
     peer: &mut HostWebRtcPeer,
     owed: &mut bool,
+    time: u64,
 ) -> Result<(), MobileSessionEnd> {
     if *owed {
-        let sent = peer.try_send_text(r#"{"type":"here"}"#);
+        let sent = peer.try_send_text(&format!(r#"{{"type":"here","at":{time}}}"#));
         *owed = !sent.map_err(|_| MobileSessionEnd::PeerClosed)?;
     }
     Ok(())
@@ -2075,8 +2145,11 @@ async fn run_session(
                 Err(_) => return MobileSessionEnd::PeerClosed,
             }
         }
-        if let Err(end) = say_here(peer, &mut owes_here) {
+        if let Err(end) = say_here(peer, &mut owes_here, pump.marks.time()) {
             return end;
+        }
+        if pump.marks.say_news(peer).is_err() {
+            return MobileSessionEnd::PeerClosed;
         }
         if first_word.is_some_and(|until| until <= Instant::now()) {
             first_word = None;
@@ -2187,7 +2260,8 @@ async fn run_session(
                         Ok(MobileInbound::SnapshotResync) => resync = true,
                         Ok(MobileInbound::AreYouThere) => {
                             owes_here = true;
-                            if let Err(end) = say_here(peer, &mut owes_here) {
+                            pump.marks.is_asked = true;
+                            if let Err(end) = say_here(peer, &mut owes_here, pump.marks.time()) {
                                 return end;
                             }
                         }
@@ -2294,6 +2368,7 @@ async fn run_session(
                 let Ok((len, source, local)) = received else {
                     return MobileSessionEnd::Transport;
                 };
+                pump.marks.take(len);
                 let Ok(contents) = datagram[..len].try_into() else {
                     continue;
                 };
