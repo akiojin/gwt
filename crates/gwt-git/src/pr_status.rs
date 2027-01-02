@@ -3221,6 +3221,7 @@ pub fn latest_pr_by_created_at(prs: impl IntoIterator<Item = PrStatus>) -> Optio
 
 fn effective_merge_status_label<'a>(mergeable: &'a str, merge_state_status: &'a str) -> &'a str {
     match merge_state_status {
+        _ if mergeable == "CONFLICTING" => "CONFLICTING",
         "BEHIND" => "BEHIND",
         "" | "UNKNOWN" => {
             if mergeable.is_empty() {
@@ -6026,6 +6027,12 @@ mod tests {
         assert_eq!(pr.merge_state_status, "BEHIND");
         assert_eq!(pr.effective_merge_status(), "BEHIND");
         assert!(pr.requires_update_branch());
+
+        // pr-lifecycle-monitoring AC-018: a base that accepts a behind branch
+        // does not accept its conflict.
+        let conflicted = json.replace("\"MERGEABLE\"", "\"CONFLICTING\"");
+        let pr = parse_pr_status_json(&conflicted).unwrap();
+        assert_eq!(pr.effective_merge_status(), "CONFLICTING");
     }
 
     #[test]
