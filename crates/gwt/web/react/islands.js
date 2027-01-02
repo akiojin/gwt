@@ -18293,7 +18293,7 @@ function Language({ id, store, onChoose }) {
     {
       title: "Language agents write in",
       labelFor: id,
-      help: "Agents write their summaries and their messages to each other in it. gwt itself stays in English.",
+      help: "The PM replies in it, and agents write their summaries and their messages in it. gwt's own screens stay in English.",
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSelect, { id, value: language || "auto", choices: LANGUAGES, onChoose })
     }
   );
