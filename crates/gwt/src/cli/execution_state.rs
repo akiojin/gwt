@@ -6328,6 +6328,9 @@ enum CurrentExecutionBindingAuthority {
     /// identity gate, or the verification its recovery requires is
     /// unreachable.
     ProjectionUpdate,
+    /// Issue #9846: the record of the Work on this computer, after its own
+    /// Session completed the generation.
+    CompletedProjectionUpdate,
 }
 
 impl CurrentExecutionBindingAuthority {
@@ -6344,6 +6347,7 @@ impl CurrentExecutionBindingAuthority {
                 status,
                 ExecutionControlStatus::Active | ExecutionControlStatus::Blocked
             ),
+            Self::CompletedProjectionUpdate => status == ExecutionControlStatus::Completed,
             Self::BlockedBuildAbort => status == ExecutionControlStatus::Blocked,
             Self::PrMutation => matches!(
                 status,
@@ -6406,6 +6410,83 @@ pub(crate) fn current_projection_execution_binding_status(
     expected_session_id: &str,
     expected_identity: &gwt_agent::ExecutionBindingIdentity,
 ) -> io::Result<Option<ExecutionControlStatus>> {
+    projection_execution_binding_status(
+        worktree,
+        owner,
+        expected_session_id,
+        expected_identity,
+        CurrentExecutionBindingAuthority::ProjectionUpdate,
+    )
+}
+
+/// Only advertise the local update while this Session can still apply it.
+fn own_work_can_still_be_done(
+    worktree: &Path,
+    session: &gwt_agent::Session,
+    record: &ExecutionControlRecord,
+) -> bool {
+    use crate::agent_project_state::{session_work_is_terminal, validate_primary_provider_session};
+
+    let owner = ExecutionOwnerKey {
+        kind: record.owner_kind,
+        number: record.owner_number,
+    };
+    session.execution_binding.as_ref().is_none_or(|binding| {
+        completed_projection_execution_binding_matches(
+            worktree,
+            owner,
+            &session.id,
+            &binding.identity,
+        )
+        .unwrap_or(false)
+    }) && matches!(session_work_is_terminal(worktree, &session.id), Ok(Some(false)))
+        && validate_primary_provider_session(
+            &session.id,
+            super::workspace::native_primary_provider_session_id().as_deref(),
+        )
+        .is_ok()
+}
+
+/// Issue #9846: the caller holds the exact binding of the current generation,
+/// and that generation is Completed.
+pub(crate) fn completed_projection_execution_binding_matches(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    expected_session_id: &str,
+    expected_identity: &gwt_agent::ExecutionBindingIdentity,
+) -> io::Result<bool> {
+    projection_execution_binding_status(
+        worktree,
+        owner,
+        expected_session_id,
+        expected_identity,
+        CurrentExecutionBindingAuthority::CompletedProjectionUpdate,
+    )
+    .map(|status| status.is_some())
+}
+
+/// Keep the completed generation current through the local Work commit.
+pub(crate) fn with_completed_projection_update_lease<T>(
+    binding: &gwt_agent::SessionExecutionBinding,
+    operation: impl FnOnce() -> T,
+) -> io::Result<Option<T>> {
+    with_current_execution_binding_lease_wait(
+        &gwt_core::paths::gwt_sessions_dir(),
+        binding,
+        None,
+        ACTIVE_BINDING_LEASE_WAIT,
+        CurrentExecutionBindingAuthority::CompletedProjectionUpdate,
+        operation,
+    )
+}
+
+fn projection_execution_binding_status(
+    worktree: &Path,
+    owner: ExecutionOwnerKey,
+    expected_session_id: &str,
+    expected_identity: &gwt_agent::ExecutionBindingIdentity,
+    authority: CurrentExecutionBindingAuthority,
+) -> io::Result<Option<ExecutionControlStatus>> {
     let context = match GenerationTransactionContext::resolve(worktree, owner) {
         Ok(context) => context,
         Err(error) if error.kind() == ErrorKind::InvalidInput => return Ok(None),
@@ -6415,7 +6496,7 @@ pub(crate) fn current_projection_execution_binding_status(
         &context,
         expected_session_id,
         expected_identity,
-        CurrentExecutionBindingAuthority::ProjectionUpdate,
+        authority,
     )
 }
 
@@ -7881,7 +7962,8 @@ fn with_current_session_execution_identity_held_global_lease<T>(
                 CurrentExecutionBindingAuthority::PrMutation
                 | CurrentExecutionBindingAuthority::CiPrCreation
                 | CurrentExecutionBindingAuthority::RuntimeCleanup
-                | CurrentExecutionBindingAuthority::ProjectionUpdate => false,
+                | CurrentExecutionBindingAuthority::ProjectionUpdate
+                | CurrentExecutionBindingAuthority::CompletedProjectionUpdate => false,
             };
             if gwt_agent::SessionExecutionIdentity::from_session(session)
                 .ok()
@@ -7975,7 +8057,8 @@ fn with_current_session_execution_identity_global_lease<T>(
                         CurrentExecutionBindingAuthority::PrMutation
                         | CurrentExecutionBindingAuthority::CiPrCreation
                         | CurrentExecutionBindingAuthority::RuntimeCleanup
-                        | CurrentExecutionBindingAuthority::ProjectionUpdate => false,
+                        | CurrentExecutionBindingAuthority::ProjectionUpdate
+                        | CurrentExecutionBindingAuthority::CompletedProjectionUpdate => false,
                     };
                     if gwt_agent::SessionExecutionIdentity::from_session(session)
                         .ok()
@@ -16685,8 +16768,9 @@ fn workspace_close_proof_repair_recovery_probe(
 }
 
 /// The Host permits identity updates only for the exact current Active or
-/// Blocked binding. Prepared, Inspection and superseded authorities remain
-/// refused by `validate_projection_execution_binding_authority`.
+/// Blocked binding, and an update of the record of a Completed one, which is
+/// no recovery and is not advertised here. Prepared, Inspection and superseded
+/// authorities remain refused by `validate_projection_execution_binding_authority`.
 /// Both answer `ExecutionBindingMismatch`, which the bridge reports as
 /// `authority_mismatch` at HTTP 409 with no local fallback.
 ///
@@ -20532,6 +20616,16 @@ fn run_impl<E: CliEnv>(
             if let Ok(session) = gwt_agent::Session::load(
                 &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
             ) {
+                // execution-gate-removal FR-036: tell the current writer how to
+                // finish its local Work even when completion is being replayed.
+                if own_work_can_still_be_done(&worktree, &session, record) {
+                    out.push_str(concat!(
+                        "execution: Record tracked Work changes before execution.complete. ",
+                        "To mark this Work done locally now, run gwtd with this JSON envelope:\n",
+                        r#"{"schema_version":1,"operation":"workspace.update","params":{"status":"done"}}"#,
+                        "\n",
+                    ));
+                }
                 if let Err(error) = crate::session_launch::record_named_issue_activity(
                     env.client(),
                     &session,
