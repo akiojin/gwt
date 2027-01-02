@@ -546,6 +546,8 @@ mod tests {
         post.resolves_entry_ids = vec![uuid::Uuid::new_v4().to_string()];
         post.origin_session_id = Some("session-secret".into());
         post.origin_branch = Some("feat/x".into());
+        // An earlier gwt recorded a name; it stays on this computer.
+        post.origin_agent_name = Some("ミオ".into());
         post.mentions = vec![
             BoardMention::new(BoardMentionTargetKind::Session, "session-secret"),
             BoardMention::new(BoardMentionTargetKind::Branch, "feat/x"),
@@ -553,6 +555,7 @@ mod tests {
         let sent = encode(&post, None, root).unwrap();
         assert!(!sent.contains("session-secret"));
         assert!(!sent.contains("session-"), "{sent}");
+        assert!(!sent.contains("ミオ"), "{sent}");
         assert!(sent.contains("** · decision\n"), "{sent}");
         assert!(sent.contains("`@types/node` and @\u{200b}someone"));
         assert!(sent.contains("\n@keep\n"));
