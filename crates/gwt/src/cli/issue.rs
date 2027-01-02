@@ -23515,22 +23515,54 @@ command = "my-agent-cli"
     /// while its implementation keeps running.
     #[test]
     fn requeue_gives_a_review_that_never_started_one_more_try() {
-        let tmp = TempDir::new().expect("tempdir");
-        let _home = ScopedGwtHome::set(tmp.path().join("home"));
-        let (repo, prefs_path, mut env) = capped_unstarted_review(tmp.path());
+        for implementing in [true, false] {
+            let tmp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(tmp.path().join("home"));
+            let (repo, prefs_path, mut env) = capped_unstarted_review(tmp.path());
+            if !implementing {
+                // The implementation closed, and its open PR holds the Issue.
+                crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+                    prefs.launched_issues.clear();
+                    prefs.terminal_queues.insert(
+                        crate::process::current_hostname(),
+                        serde_json::from_value(serde_json::json!({
+                            "entries": [{"number": 42, "queued_at": "2027-01-02T12:00:00Z"}],
+                        }))
+                        .expect("queue"),
+                    );
+                    prefs.open_pr_observations.insert(
+                        42,
+                        crate::scheduler::SchedulerOpenPrObservation {
+                            observed_at: "2027-01-02T12:55:00Z".to_string(),
+                            hold: Some(crate::scheduler::SchedulerOpenPrHold {
+                                pr_number: 99,
+                                lifecycle: "MERGE-CANDIDATE".to_string(),
+                                auto_merge_enabled: Some(true),
+                            }),
+                        },
+                    );
+                    Ok(())
+                })
+                .expect("close the implementation");
+            }
 
-        let (code, out) = requeue_unstarted_review(&mut env, &repo);
+            let (code, out) = requeue_unstarted_review(&mut env, &repo);
 
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("\"released_hold\":\"review_start\""), "{out}");
-        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("prefs");
-        assert_eq!(prefs.launched_issues.len(), 1, "the implementation goes on");
-        let attempts = prefs.autonomous_records[0].review_attempts.clone().unwrap();
-        assert_eq!((attempts.count, attempts.not_before), (2, None));
+            assert_eq!(code, 0, "{implementing}: {out}");
+            assert!(out.contains("\"released_hold\":\"review_start\""), "{implementing}: {out}");
+            let prefs = crate::load_scheduler_prefs(&prefs_path).expect("prefs");
+            assert_eq!(
+                prefs.launched_issues.len(),
+                usize::from(implementing),
+                "the implementation goes on, and none is started"
+            );
+            let attempts = prefs.autonomous_records[0].review_attempts.clone().unwrap();
+            assert_eq!((attempts.count, attempts.not_before), (2, None));
 
-        // The try is there already: asking again does not add another.
-        let (_, out) = requeue_unstarted_review(&mut env, &repo);
-        assert!(!out.contains("review_start"), "{out}");
+            // The try is there already: asking again does not add another.
+            let (_, out) = requeue_unstarted_review(&mut env, &repo);
+            assert!(!out.contains("review_start"), "{implementing}: {out}");
+        }
     }
 
     /// Issue #10003 AC-3 / scheduler AC-082: what was not confirmed live
@@ -23593,8 +23625,8 @@ command = "my-agent-cli"
         let pid = std::process::id();
         let mut runtime = gwt_agent::SessionRuntimeState::new(gwt_agent::AgentStatus::Running);
         runtime.host_started_at = crate::process::host_process_start_time(pid);
+        runtime.child_pid = Some(pid);
         if identified {
-            runtime.child_pid = Some(pid);
             runtime.child_started_at = crate::process::host_process_start_time(pid);
         }
         runtime

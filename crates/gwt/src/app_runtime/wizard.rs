@@ -1436,6 +1436,23 @@ fn prepare_scheduler_launch(
     })
 }
 
+/// What the Scheduler is told about a review that has no window: a start that
+/// only waits is asked for again, and every other end is counted.
+pub(super) fn review_start_answer(
+    dispatch: &gwt::AutonomousReviewDispatch,
+    reason: &str,
+    reviewer_ran: bool,
+) -> serde_json::Value {
+    if !reviewer_ran && gwt::project_runtime::installation::review_start_waits(reason) {
+        return serde_json::json!({ "review_dispatch_deferred": dispatch, "refusal": reason });
+    }
+    serde_json::json!({
+        "review_start_failed": dispatch,
+        "reason": reason,
+        "reviewer_ran": reviewer_ran,
+    })
+}
+
 /// SPEC #3200 Option A: build the independent-review agent's prompt from a
 /// dispatch — the adversarial review prompt (criteria + diff as untrusted data,
 /// bound to the reviewed SHA) plus the instruction to report the verdict back to
@@ -6208,29 +6225,29 @@ impl AppRuntime {
                 &context,
                 &dispatch,
                 "launch settings unavailable",
+                false,
             ),
             Err(error) if error.contains("update_drain") => {
                 self.defer_scheduler_review_dispatch_events(&context, &dispatch, None)
             }
-            Err(error) => self.review_start_failed_events(&context, &dispatch, &error),
+            Err(error) => self.review_start_failed_events(&context, &dispatch, &error, false),
         }
     }
 
     /// Issue #10003: the Scheduler counts and repeats reviews, so it has to
-    /// hear at once why this one could not start.
+    /// hear at once why this one could not start, or that its reviewer exited
+    /// before its window was ready (`reviewer_ran`).
     pub(super) fn review_start_failed_events(
         &self,
         context: &super::ProjectContext,
         dispatch: &gwt::AutonomousReviewDispatch,
         reason: &str,
+        reviewer_ran: bool,
     ) -> Vec<OutboundEvent> {
-        if gwt::project_runtime::installation::review_start_waits(reason) {
-            return self.defer_scheduler_review_dispatch_events(context, dispatch, Some(reason));
-        }
         self.answer_review_dispatch_events(
             context,
             dispatch.issue_number,
-            serde_json::json!({ "review_start_failed": dispatch, "reason": reason }),
+            review_start_answer(dispatch, reason, reviewer_ran),
             "review-start-failed",
         )
     }

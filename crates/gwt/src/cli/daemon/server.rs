@@ -4358,10 +4358,12 @@ enum SchedulerControl {
         dispatch: crate::AutonomousReviewDispatch,
         refusal: Option<String>,
     },
-    /// Issue #10003: the reviewer of `dispatch` could not be started.
+    /// Issue #10003: the reviewer of `dispatch` could not be started, or, with
+    /// `reviewer_ran`, exited before the GUI had its window.
     ReviewStartFailed {
         dispatch: crate::AutonomousReviewDispatch,
         reason: String,
+        reviewer_ran: bool,
     },
     /// SPEC #3200 FR-015: a review agent reported its verdict for a reviewed SHA.
     ReviewVerdict {
@@ -5701,8 +5703,12 @@ fn apply_routine_scheduler_control(
             };
             false
         }
-        SchedulerControl::ReviewStartFailed { dispatch, reason } => {
-            monitor.record_review_start_failed(&dispatch, &reason, now);
+        SchedulerControl::ReviewStartFailed {
+            dispatch,
+            reason,
+            reviewer_ran,
+        } => {
+            monitor.record_review_start_failed(&dispatch, &reason, reviewer_ran, now);
             false
         }
         SchedulerControl::ReviewVerdict {
@@ -7629,7 +7635,7 @@ fn issue_5062_host_drain_can_requeue_a_review_delivery_through_control() {
         matches!(decode_scheduler_control(payload), Some(SchedulerControl::ReviewDispatchDeferred { refusal: Some(refusal), .. }) if refusal == "no room")
     );
     // Issue #10003: a start that failed names its reservation and its reason.
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "event": "control", "source_pid": u32::MAX,
         "payload": { "reason": "no disk", "review_start_failed": {
             "issue_number": 5062, "pr_number": 42, "reviewed_sha": "abc123",
@@ -7638,8 +7644,16 @@ fn issue_5062_host_drain_can_requeue_a_review_delivery_through_control() {
         } },
     });
     assert!(
-        matches!(decode_scheduler_control(payload), Some(SchedulerControl::ReviewStartFailed { dispatch, reason }) if reason == "no disk" && dispatch.issued_at.as_deref() == Some("2027-01-02T12:49:30Z"))
+        matches!(decode_scheduler_control(payload.clone()), Some(SchedulerControl::ReviewStartFailed { dispatch, reason, reviewer_ran: false }) if reason == "no disk" && dispatch.issued_at.as_deref() == Some("2027-01-02T12:49:30Z"))
     );
+    payload["payload"]["reviewer_ran"] = true.into();
+    assert!(matches!(
+        decode_scheduler_control(payload),
+        Some(SchedulerControl::ReviewStartFailed {
+            reviewer_ran: true,
+            ..
+        })
+    ));
 }
 
 #[cfg(test)]
@@ -8894,6 +8908,10 @@ fn decode_scheduler_control_in_repo(
                 return Some(SchedulerControl::ReviewStartFailed {
                     dispatch: answered_review_dispatch(dispatch)?,
                     reason: reason.to_string(),
+                    reviewer_ran: payload
+                        .get("reviewer_ran")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
                 });
             }
             if let Some(dispatch) = payload.get("review_dispatch_deferred") {

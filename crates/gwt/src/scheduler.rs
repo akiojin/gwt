@@ -21388,25 +21388,30 @@ impl SchedulerState {
     }
 
     fn has_queued_review_retry(&self, record: &AutonomousIssueRecord) -> bool {
-        let number = record.issue_number;
-        record.phase == AutonomousPhase::Idle
+        self.open_pr_keeps_review_due(record)
             && record.review_passed.is_none()
             && (record.reviewed_sha.is_some()
                 || record
                     .review_attempts
                     .as_ref()
                     .is_some_and(|attempts| !attempts.verdict_failed))
-            && self
-                .open_pr_observations
-                .get(&number)
-                .and_then(|observation| observation.hold.as_ref())
-                .is_some_and(|hold| record.pr_number == Some(hold.pr_number))
-            && self.terminal_queue_contains(number)
-            && self.inbox_item(number).is_some_and(|item| {
+            && self.inbox_item(record.issue_number).is_some_and(|item| {
                 item.state == MonitorInboxState::Queued
                     && item.issue.state == SchedulerIssueState::Open
                     && self.is_autonomous_two_stage_candidate(&item.issue)
             })
+    }
+
+    /// The implementation closed, and its queued Issue waits on the open PR.
+    /// Without this no scan looks at the review of an idle record.
+    fn open_pr_keeps_review_due(&self, record: &AutonomousIssueRecord) -> bool {
+        record.phase == AutonomousPhase::Idle
+            && self
+                .open_pr_observations
+                .get(&record.issue_number)
+                .and_then(|observation| observation.hold.as_ref())
+                .is_some_and(|hold| record.pr_number == Some(hold.pr_number))
+            && self.terminal_queue_contains(record.issue_number)
     }
 
     fn orphaned_delivery_reason(&self, number: u64) -> Option<String> {
@@ -22281,23 +22286,19 @@ impl SchedulerState {
     }
 
     /// FR-112 (Issue #10003): the GUI could not start the reviewer it was asked
-    /// for. Only the reservation that asked for it ends: a late answer to an
-    /// earlier one changes nothing. Returns whether the reservation ended.
+    /// for, or the reviewer exited before its window was ready
+    /// (`reviewer_ran`). Only the reservation that asked for it ends: a late
+    /// answer to an earlier one changes nothing. Returns whether it ended.
     pub fn record_review_start_failed(
         &mut self,
         dispatch: &AutonomousReviewDispatch,
         reason: &str,
+        reviewer_ran: bool,
         now: &str,
     ) -> bool {
         let issue_number = dispatch.issue_number;
         let of_this_reservation = self.review_dispatch_awaits_its_window(dispatch)
             && dispatch.issued_at.is_some()
-            && self
-                .review_windows
-                .get(&issue_number)
-                .is_some_and(|window| {
-                    Some(window.dispatched_at.as_str()) == dispatch.issued_at.as_deref()
-                })
             && !self
                 .pending_review_dispatches
                 .iter()
@@ -22310,7 +22311,9 @@ impl SchedulerState {
             );
             return false;
         }
-        let end = if is_monitor_spawn_hold_refusal(reason) {
+        let end = if reviewer_ran {
+            ReviewEnd::Failed
+        } else if is_monitor_spawn_hold_refusal(reason) {
             ReviewEnd::Waits
         } else {
             ReviewEnd::NeverStarted
@@ -22324,17 +22327,30 @@ impl SchedulerState {
     /// the Issue: a verdict, a review that ran, a stop or a live reservation.
     pub fn review_start_resume(&self, issue_number: u64) -> Option<ReviewStartResume> {
         let record = self.autonomous_records.get(&issue_number)?;
-        let attempts = record.review_attempts.as_ref()?;
-        let spent = record.phase == AutonomousPhase::Implementing
-            && record.review_passed.is_none()
-            && attempts.count >= self.autonomous_tuning.max_attempts
-            && attempts.never_started();
-        if !spent
-            || self.review_windows.contains_key(&issue_number)
+        let due = record.phase == AutonomousPhase::Implementing
+            || self.open_pr_keeps_review_due(record);
+        if !due
             || self.failed_issues.contains_key(&issue_number)
             || self.issue_is_closed(issue_number)
             || self.review_stop_reason(issue_number).is_some()
         {
+            return None;
+        }
+        self.review_that_never_started(issue_number)
+    }
+
+    /// The same by the facts of the record alone, whatever holds the Issue.
+    fn review_that_never_started(&self, issue_number: u64) -> Option<ReviewStartResume> {
+        let record = self.autonomous_records.get(&issue_number)?;
+        let attempts = record.review_attempts.as_ref()?;
+        let spent = matches!(
+            record.phase,
+            AutonomousPhase::Implementing | AutonomousPhase::Idle
+        ) && record.review_passed.is_none()
+            && attempts.count >= self.autonomous_tuning.max_attempts
+            && attempts.never_started()
+            && !self.review_windows.contains_key(&issue_number);
+        if !spent {
             return None;
         }
         Some(ReviewStartResume {
@@ -22402,6 +22418,8 @@ impl SchedulerState {
 
     /// Another process wrote the resume to disk while this one still holds the
     /// spent review. A resume this process already used is never taken again.
+    /// The operation decided by the queue and the PR on disk, which this
+    /// process may not have read yet, so only the record is compared here.
     fn adopt_review_start_resumes(&mut self, disk: &SchedulerPrefs) {
         let resumed_at = |record: &AutonomousIssueRecord| {
             (record.review_attempts.as_ref())
@@ -22413,7 +22431,7 @@ impl SchedulerState {
             else {
                 continue;
             };
-            let Some(spent) = self.review_start_resume(incoming.issue_number) else {
+            let Some(spent) = self.review_that_never_started(incoming.issue_number) else {
                 continue;
             };
             let Some(local) = self.autonomous_records.get_mut(&incoming.issue_number) else {
@@ -22896,6 +22914,8 @@ impl SchedulerState {
     }
 
     /// Whether `dispatch` is the review under way and its pane has not appeared.
+    /// An answer to an earlier request for the same head is not: taking it
+    /// would open a second reviewer. An older GUI does not name the request.
     fn review_dispatch_awaits_its_window(&self, dispatch: &AutonomousReviewDispatch) -> bool {
         let current_review = self
             .autonomous_record(dispatch.issue_number)
@@ -22924,7 +22944,12 @@ impl SchedulerState {
             self.review_windows
                 .get(&dispatch.issue_number)
                 .is_some_and(|window| {
-                    window.pr_number == dispatch.pr_number && window.window_id.is_none()
+                    window.pr_number == dispatch.pr_number
+                        && window.window_id.is_none()
+                        && dispatch
+                            .issued_at
+                            .as_ref()
+                            .is_none_or(|issued| *issued == window.dispatched_at)
                 });
         current_review && unstarted_window
     }
@@ -69667,6 +69692,28 @@ mod tests {
         at
     }
 
+    /// The window of the implementation closes, and the Issue waits queued.
+    fn close_implementation(monitor: &mut SchedulerState, at: &str) {
+        monitor.record_candidate(auto_issue(41, "## Acceptance Criteria\n- [ ] AC-1: x\n"));
+        monitor.record_agent_window_issue_failed_classified_at(
+            41,
+            "tab-1::impl-41",
+            "Process exited with status 1",
+            SchedulerFailureClass::Agent,
+            at,
+        );
+        assert_eq!(monitor.autonomous_record(41).unwrap().phase, AutonomousPhase::Idle);
+    }
+
+    fn hold_for_open_pr(monitor: &mut SchedulerState, at: &str) {
+        let hold = SchedulerOpenPrHold {
+            pr_number: 410,
+            lifecycle: "MERGE-CANDIDATE".into(),
+            auto_merge_enabled: Some(true),
+        };
+        monitor.reconcile_open_pr_holds(&BTreeMap::from([(41, Some(hold))]), at);
+    }
+
     fn reloaded(monitor: &SchedulerState) -> SchedulerState {
         let prefs = serde_json::from_str(&serde_json::to_string(&monitor.prefs()).unwrap());
         test_monitor_with_prefs(SchedulerConfig::default(), prefs.unwrap())
@@ -69689,10 +69736,16 @@ mod tests {
                 .take_pending_review_dispatches_at("2026-09-07T04:00:10Z")
                 .remove(0);
             let before = monitor.prefs();
-            assert!(!monitor.record_review_start_failed(&earlier, reason, "2026-09-07T04:00:20Z"));
+            let late = "2026-09-07T04:00:20Z";
+            assert!(!monitor.record_review_start_failed(&earlier, reason, false, late));
+            // A late "it waits" would open a second reviewer of this head.
+            assert!(!monitor.requeue_refused_review_dispatch(&earlier, reason, late));
+            assert!(!monitor.requeue_review_dispatch_for_update_drain(&earlier));
+            assert!(monitor.pending_review_dispatches.is_empty(), "{reason}");
             assert_eq!(monitor.prefs(), before, "{reason}");
 
-            assert!(monitor.record_review_start_failed(&current, reason, "2026-09-07T04:00:30Z"));
+            let at = "2026-09-07T04:00:30Z";
+            assert!(monitor.record_review_start_failed(&current, reason, false, at));
             let attempts = review_attempts_of(&monitor, 41).unwrap();
             assert_eq!((attempts.count, attempts.unstarted), (counted, Some(counted)));
             assert_eq!(attempts.last_error, reason);
@@ -69700,8 +69753,19 @@ mod tests {
             assert!(monitor.review_windows().is_empty(), "{reason}: the place is free");
             assert_eq!(monitor.attempt_count(41), 0);
             assert!(monitor.launched_windows.contains_key(&41));
-            assert!(!monitor.record_review_start_failed(&current, reason, "2026-09-07T04:00:40Z"));
+            assert!(!monitor.record_review_start_failed(&current, reason, false, at));
         }
+        // A reviewer that exited before its window was ready did start.
+        let mut monitor = one_reviewable_issue();
+        let ran = issue_review_at(&mut monitor, "2026-09-07T04:00:00Z");
+        assert!(monitor.record_review_start_failed(
+            &ran,
+            EVERY_TOOL_HELD_REFUSAL,
+            true,
+            "2026-09-07T04:00:10Z"
+        ));
+        let attempts = review_attempts_of(&monitor, 41).unwrap();
+        assert_eq!((attempts.count, attempts.unstarted), (1, Some(0)));
     }
 
     /// AC-080/AC-081: from the spent tries to the one more, across restarts.
@@ -69792,6 +69856,17 @@ mod tests {
             assert!(!monitor.resume_review_start(41, &spent, "again", &at, false), "{name}");
             assert_eq!(monitor.prefs(), before, "{name}");
         }
+        // An idle record that no scan would review is left to the ordinary
+        // requeue: a resume would be spent and start nothing.
+        let mut monitor = one_reviewable_issue();
+        let at = lapse_reviews(&mut monitor, 3, "2026-09-07T00:00:00Z");
+        close_implementation(&mut monitor, &at);
+        assert_eq!(monitor.review_start_resume(41), None, "the PR is broken");
+        hold_for_open_pr(&mut monitor, &at);
+        assert!(monitor.review_start_resume(41).is_some());
+        monitor.terminal_queues.clear();
+        assert_eq!(monitor.review_start_resume(41), None, "not in this queue");
+
         let pauses: [fn(&mut SchedulerState); 2] = [
             |monitor| monitor.set_enabled(false),
             |monitor| monitor.set_autonomous_mode(false),
@@ -69812,22 +69887,34 @@ mod tests {
     /// writes the resume to disk. It takes each resume once.
     #[test]
     fn a_running_driver_takes_a_review_resume_once() {
-        let mut driver = one_reviewable_issue();
-        let at = lapse_reviews(&mut driver, 3, "2026-09-07T00:00:00Z");
-        let mut operation = reloaded(&driver);
-        let spent = operation.review_start_resume(41).unwrap();
-        assert!(operation.resume_review_start(41, &spent, "fixed", &at, true));
-        let disk = operation.prefs();
+        // The record is idle once the window of the implementation is gone.
+        for phase in [AutonomousPhase::Implementing, AutonomousPhase::Idle] {
+            let mut driver = one_reviewable_issue();
+            let at = lapse_reviews(&mut driver, 3, "2026-09-07T00:00:00Z");
+            if phase == AutonomousPhase::Idle {
+                close_implementation(&mut driver, &at);
+                hold_for_open_pr(&mut driver, &at);
+            }
+            let mut operation = reloaded(&driver);
+            let spent = operation.review_start_resume(41).expect("resumable");
+            assert!(operation.resume_review_start(41, &spent, "fixed", &at, true));
+            let disk = operation.prefs();
 
-        driver.rebase_daemon_driver_prefs(&disk);
-        assert_eq!(review_attempts_of(&driver, 41).unwrap().count, 2);
-        let record = driver.autonomous_record(41).unwrap();
-        assert_eq!((record.pm_resumes, &record.steering), (1, &None));
+            // Its queue and its view of the PR can be older than the disk.
+            driver.terminal_queues.clear();
+            driver.open_pr_observations.clear();
+            driver.rebase_daemon_driver_prefs(&disk);
+            assert_eq!(review_attempts_of(&driver, 41).unwrap().count, 2, "{phase:?}");
+            let record = driver.autonomous_record(41).unwrap();
+            assert_eq!((record.pm_resumes, &record.steering), (1, &None));
+            assert_eq!(driver.autonomous_in_flight_issues(), vec![41], "a scan looks at it");
 
-        // The same file read again after the try was used brings nothing back.
-        lapse_reviews(&mut driver, 1, &at);
-        driver.rebase_daemon_driver_prefs(&disk);
-        assert_eq!(review_attempts_of(&driver, 41).unwrap().count, 3);
+            // The same file read again after the try was used brings nothing back.
+            lapse_reviews(&mut driver, 1, &at);
+            driver.set_autonomous_phase(41, phase);
+            driver.rebase_daemon_driver_prefs(&disk);
+            assert_eq!(review_attempts_of(&driver, 41).unwrap().count, 3, "{phase:?}");
+        }
     }
 
     /// Issue #7688 AC-3: a live review window binds whether the canvas names

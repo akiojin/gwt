@@ -3211,6 +3211,7 @@ fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path().join(".gwt"));
     let stale = gwt::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE;
+    const EXITED_FIRST: &str = "the reviewer exited before its window was ready";
     // #10003: a review that could not start is told too, and is shown as failed.
     for (is_review, error, goes_back, failed) in [
         (true, stale, true, false),
@@ -3218,6 +3219,9 @@ fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
         (true, "the tool is not installed", true, true),
         (true, "failed to hold worktree", true, true),
         (true, "'.intake-2' already exists", true, true),
+        // A reviewer that exited first is no failed start, and is told too.
+        (true, EXITED_FIRST, true, false),
+        (false, EXITED_FIRST, false, false),
     ] {
         let tab = sample_project_tab_with_window(
             "tab-1",
@@ -3250,7 +3254,7 @@ fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
             },
         );
         let dispatch = gwt::AutonomousReviewDispatch {
-            issued_at: None,
+            issued_at: Some("2027-01-02T12:49:30Z".into()),
             issue_number: 42,
             pr_number: 99,
             reviewed_sha: "abc123".into(),
@@ -3263,6 +3267,17 @@ fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
             design: None,
             bundle: Vec::new(),
         };
+        // The Scheduler learns which reservation ended, and how.
+        let exited = error == EXITED_FIRST;
+        let answer = super::super::wizard::review_start_answer(&dispatch, error, exited);
+        let (kind, why) = if error == stale {
+            ("review_dispatch_deferred", "refusal")
+        } else {
+            ("review_start_failed", "reason")
+        };
+        assert_eq!(answer[kind]["issued_at"], "2027-01-02T12:49:30Z", "{error}");
+        assert_eq!(answer[why], error);
+        assert_eq!(answer["reviewer_ran"].as_bool().unwrap_or(false), exited);
         runtime.pending_launch_feedback_contexts.insert(
             window_id.clone(),
             gwt::project_runtime::launch_payload::LaunchFeedbackContext {
@@ -3289,11 +3304,16 @@ fn a_review_whose_start_was_stale_goes_back_to_the_scheduler() {
                 cancel_ack,
                 restore_refusal: None,
                 restore_feedback: None,
-                result: Ok(
+                result: Ok(if exited {
+                    super::super::RemoteOwnerLaunchOutcome::NaturallyClosed {
+                        incarnation: 1,
+                        session_id: None,
+                    }
+                } else {
                     super::super::RemoteOwnerLaunchOutcome::MonitorFailureClosed {
                         detail: error.into(),
-                    },
-                ),
+                    }
+                }),
             });
         assert!(
             !runtime.window_lookup.contains_key(&window_id),

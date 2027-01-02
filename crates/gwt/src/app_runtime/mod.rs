@@ -19155,7 +19155,22 @@ impl AppRuntime {
                     session_id,
                 }) => {
                     tracing::debug!(%owner_pane_id, incarnation, ?session_id, "owner already finalized natural exit before GUI install");
-                    self.apply_owner_window_removed_projection(&context, &window_id)
+                    // No pane ever shows this reviewer, so the Scheduler would
+                    // take its exit for a start that never happened.
+                    let reviewer = self
+                        .pending_launch_feedback_contexts
+                        .get(&window_id)
+                        .and_then(|feedback| feedback.pending_review_dispatch.clone());
+                    let mut events = reviewer.map_or_else(Vec::new, |dispatch| {
+                        self.review_start_failed_events(
+                            &context,
+                            &dispatch,
+                            "the reviewer exited before its window was ready",
+                            true,
+                        )
+                    });
+                    events.extend(self.apply_owner_window_removed_projection(&context, &window_id));
+                    events
                 }
                 Ok(RemoteOwnerLaunchOutcome::Runtime(snapshot, session)) => {
                     let client = client_cell
@@ -19604,7 +19619,7 @@ impl AppRuntime {
             },
         )];
         if let Some(dispatch) = feedback.pending_review_dispatch.as_deref() {
-            events.extend(self.review_start_failed_events(context, dispatch, detail));
+            events.extend(self.review_start_failed_events(context, dispatch, detail, false));
         }
         if let Some(issue_number) = issue {
             let message = if gwt::scheduler::is_git_https_auth_error(detail) {
