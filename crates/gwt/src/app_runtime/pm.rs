@@ -202,7 +202,8 @@ impl PmFallbackRestarts {
     /// As if `by` had gone by.
     #[cfg(test)]
     pub(super) fn let_time_pass(&mut self, by: Duration) {
-        self.last = self.last.and_then(|at| at.checked_sub(by));
+        // A clock that began later than `by` ago keeps the start it counts.
+        self.last = self.last.map(|at| at.checked_sub(by).unwrap_or(at));
         self.not_before = self.not_before.and_then(|at| at.checked_sub(by));
     }
 
@@ -589,9 +590,9 @@ pub(super) fn pm_refusal_is_for_now(detail: &str) -> bool {
     pm_launch_refusal_is_transient(detail) || pm_refusal_started_nothing(detail)
 }
 
-/// Whether `detail` refused a start before anything of it ran. Another look
-/// starts no second PM then, also where the owner cannot confirm the cleanup:
-/// it has nothing to clean up.
+/// Whether `detail` refused a start before its Session began. Each next start
+/// meets the same check again, so no second PM comes of it, also where the owner
+/// cannot confirm the cleanup.
 pub(super) fn pm_refusal_started_nothing(detail: &str) -> bool {
     pm_place_may_be_taken(detail) || AppRuntime::a_step_comes_first(detail)
 }

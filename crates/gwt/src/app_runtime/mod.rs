@@ -19025,12 +19025,11 @@ impl AppRuntime {
         let mut pm_restore_retry = None;
         // The start of gwt brought the PM back, which no ensure marked as its own.
         let mut restored_pm = false;
-        // Without its tool, or an answer it waits for, a new PM never ran: its pane holds nothing to keep,
+        // Without its tool, or an answer it waits for, the PM never ran: its pane holds nothing to keep,
         // and one more would stay after every start of gwt
         // (clean-environment-bootstrap AC-004).
         let pm_that_never_ran = (pm_failure.is_some_and(|detail| Self::a_step_comes_first(detail))
-            && restore_feedback.is_none()
-            && !pending_pm_restart_resume)
+            && restore_feedback.is_none())
             .then(|| window_id.clone());
         if let Some(detail) = pm_failure {
             let for_now = pm::pm_refusal_is_for_now(detail);

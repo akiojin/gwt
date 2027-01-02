@@ -4479,6 +4479,22 @@ fn resumable_claude_account(home: &Path) -> gwt_agent::ExecutionAccount {
     }
 }
 
+const NO_TOOL: &str =
+    "Claude Code installed runner failed its health check: installed executable not resolved";
+
+/// What is queued to start each time the tools are listed with Claude Code
+/// among them.
+fn starts_once_claude_is_installed(runtime: &mut AppRuntime) -> [Vec<String>; 2] {
+    let mut tools = runtime.launch_wizard_cache.supported_agents();
+    for row in &mut tools {
+        row.installed = row.id == "claude";
+    }
+    [(); 2].map(|()| {
+        runtime.start_pms_whose_tool_is_installed(&tools);
+        std::mem::take(&mut runtime.pending_startup_pm_tabs)
+    })
+}
+
 /// launch-resolver FR-039: a refusal that passes by itself says nothing against
 /// the conversation, so the next start goes on with it. Who starts that one goes
 /// by the setting.
@@ -4497,6 +4513,8 @@ fn a_restart_refused_for_now_keeps_its_conversation() {
         (capacity, true, true),
         (capacity, false, true),
         (reserved, false, true),
+        (NO_TOOL, false, false),
+        (NO_TOOL, false, true),
     ] {
         eprintln!("{detail}, cleaned: {cleaned}, auto_start: {auto_start}");
         let failure = RestartFailure::ForNow {
@@ -4595,9 +4613,11 @@ fn a_move_refused_for_now_still_takes_its_conversation_along() {
         runtime.handle_remote_owner_launch_complete(refused);
         assert!(!runtime.pm_start_in_flight(&context));
         let looks = !runtime.pending_pm_launch_retry_tabs.is_empty();
-        let tool = std::mem::take(&mut runtime.pm_tabs_without_a_tool);
-        assert_eq!(looks, looks_again && !detail.contains("executable"), "{detail}");
-        assert_eq!(tool.is_empty(), !detail.contains("executable"), "{detail}");
+        assert_eq!(looks, looks_again, "{detail}");
+        // Only what waited for the tool starts with it, and once.
+        let [first, second] = starts_once_claude_is_installed(runtime);
+        assert_eq!(first == ["tab-1"], detail == NO_TOOL, "{detail}");
+        assert!(second.is_empty(), "once");
         runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
         drain_pm_worktree_preparation(runtime, &recorded_events);
         assert_eq!(runtime.pending_launch_completions.len(), 1);
@@ -4608,8 +4628,6 @@ fn a_move_refused_for_now_still_takes_its_conversation_along() {
     assert_eq!(started_over(), 0, "the first launch opens a copy");
     let capacity = "Machine Agent census is uncertain; wait for the next fresh measurement";
     let closing = "the canonical PM worktree is still closing or requires reconciliation";
-    let no_tool =
-        "Claude Code installed runner failed its health check: installed executable not resolved";
     for (detail, cleaned, looks_again) in [
         (capacity, true, true),
         // What may be left of the refused launch could still start.
@@ -4617,7 +4635,8 @@ fn a_move_refused_for_now_still_takes_its_conversation_along() {
         // Nothing was started yet.
         (closing, false, true),
         (closing, true, true),
-        (no_tool, false, true),
+        // It waits for the tool instead.
+        (NO_TOOL, false, false),
     ] {
         refuse(&mut runtime, detail, cleaned, looks_again);
         assert_eq!(started_over(), 0, "and so does the next");
@@ -4905,16 +4924,36 @@ fn check_pm_restart(
         let context = runtime.test_context();
         assert!(!runtime.pm_start_in_flight(&context), "nothing at once");
         let prefs = gwt::pm_registry::load_pm_prefs(&prefs_path).unwrap();
-        assert!(prefs.start_block.unwrap().reason.contains(detail));
+        let no_tool = detail == NO_TOOL;
+        let said = if no_tool {
+            "is not installed on this computer"
+        } else {
+            detail
+        };
+        assert!(prefs.start_block.unwrap().reason.contains(said));
+        let windows = &runtime.tab("tab-1").unwrap().workspace.persisted().windows;
+        assert_eq!(windows.is_empty(), no_tool, "a PM that never ran leaves none");
         // The next look, and the project that is opened again.
         runtime.retry_transient_pm_launch_failures();
         let mut tabs = std::mem::take(&mut runtime.pending_startup_pm_tabs);
         if auto_start {
             // What may be left of the refused launch could still start, except
             // where the place was taken: then nothing was started.
-            let looks_again = cleaned || !detail.contains("capacity");
+            let looks_again = !no_tool && (cleaned || !detail.contains("capacity"));
             assert_eq!(tabs == ["tab-1"], looks_again, "it is looked at again");
+            if !looks_again {
+                // Nor does time alone start it.
+                let state = runtime.project_state_mut(&context).unwrap();
+                state.pm_fallback_restarts.let_time_pass(Duration::from_secs(3600));
+                runtime.retry_transient_pm_launch_failures();
+                assert!(runtime.pending_startup_pm_tabs.is_empty());
+            }
         }
+        // Only what waited for the tool starts with it, and once.
+        let [first, second] = starts_once_claude_is_installed(&mut runtime);
+        assert_eq!(first == ["tab-1"], no_tool);
+        assert!(second.is_empty(), "once");
+        tabs.extend(first);
         tabs.push("tab-1".into());
         for tab in tabs {
             let trigger = runtime.queued_pm_ensure_trigger(&tab);
