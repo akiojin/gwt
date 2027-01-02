@@ -76,6 +76,8 @@ root_js_modules! {
     // Issue #4538 — route bootstrap: `/` loads the Hub, `/p/<repo-hash>`
     // loads /app.js. index.html's only module script is the bootstrap.
     "frontend-bootstrap.js" => "bootFrontendRoute",
+    // SPEC screen-languages: every module with words of its own imports it.
+    "say.js" => "createWords",
     "frontend-route.js" => "parseFrontendRoute",
     "hub-app.js" => "createHubApp",
     "startup-metrics.js" => "createStartupMetrics",
@@ -373,6 +375,18 @@ macro_rules! site_picture {
     };
 }
 
+const WORDS_ROUTE: &str = "/words.js";
+const ENGLISH_WORDS: &str = include_str!("../web/words.js");
+
+/// The words of gwt's own screens in one language. The language is read with
+/// each page: a new choice shows once the page is loaded again.
+fn words_in(language: &str) -> &'static str {
+    match language {
+        "ja" => gwt::words::JAPANESE,
+        _ => ENGLISH_WORDS,
+    }
+}
+
 /// Non-root-module asset manifest: entrypoints, vendor JS/CSS, stylesheets,
 /// and fonts. One entry per served route.
 pub const STATIC_ASSETS: &[StaticAsset] = &[
@@ -387,6 +401,14 @@ pub const STATIC_ASSETS: &[StaticAsset] = &[
         content_type: JS_CONTENT_TYPE,
         cache_control: Some(MUTABLE_CACHE_CONTROL),
         body: AssetBody::Text(include_str!("../web/app.js")),
+    },
+    // SPEC screen-languages: read before every module. What is served is
+    // `words_in` the chosen one; this is the English page's, which needs no words.
+    StaticAsset {
+        route: WORDS_ROUTE,
+        content_type: JS_CONTENT_TYPE,
+        cache_control: Some(MUTABLE_CACHE_CONTROL),
+        body: AssetBody::Text(ENGLISH_WORDS),
     },
     StaticAsset {
         route: "/favicon.ico",
@@ -566,6 +588,9 @@ pub fn app_js() -> &'static str {
 /// Builds the response for one [`StaticAsset`] manifest entry.
 pub fn static_asset_response(asset: &'static StaticAsset, request: &HeaderMap) -> Response {
     let bytes = match asset.body {
+        AssetBody::Text(_) if asset.route == WORDS_ROUTE => {
+            words_in(gwt::words::language()).as_bytes()
+        }
         AssetBody::Text(text) => text.as_bytes(),
         AssetBody::Bytes(bytes) => bytes,
     };
@@ -675,17 +700,26 @@ fn with_pictures(style: &str) -> String {
 }
 
 /// The text files of both tables as one download for a paired phone, packed
-/// once per process, the pictures inside the style sheets that show them. Fonts
-/// stay here: a phone has its own.
+/// once for each language, the pictures inside the style sheets that show them.
+/// Fonts stay here: a phone has its own.
 pub fn screen_files() -> std::io::Result<Arc<gwt::mobile_screen::ScreenFiles>> {
-    static FILES: OnceLock<Arc<gwt::mobile_screen::ScreenFiles>> = OnceLock::new();
-    if let Some(files) = FILES.get() {
+    type Packed = HashMap<&'static str, Arc<gwt::mobile_screen::ScreenFiles>>;
+    static FILES: OnceLock<Mutex<Packed>> = OnceLock::new();
+    let language = gwt::words::language();
+    let mut packed = FILES
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(files) = packed.get(&language) {
         return Ok(files.clone());
     }
     let modules = ROOT_JS_MODULE_ASSETS
         .iter()
         .map(|asset| (asset.path, Cow::Borrowed(asset.source)));
     let texts = STATIC_ASSETS.iter().filter_map(|asset| match asset.body {
+        AssetBody::Text(_) if asset.route == WORDS_ROUTE => {
+            Some((asset.route, Cow::Borrowed(words_in(language))))
+        }
         AssetBody::Text(text) if asset.content_type == CSS_CONTENT_TYPE => {
             Some((asset.route, Cow::Owned(with_pictures(text))))
         }
@@ -696,7 +730,8 @@ pub fn screen_files() -> std::io::Result<Arc<gwt::mobile_screen::ScreenFiles>> {
     let files = Arc::new(gwt::mobile_screen::ScreenFiles::new(
         files.iter().map(|(path, text)| (*path, text.as_ref())),
     )?);
-    Ok(FILES.get_or_init(|| files).clone())
+    packed.insert(language, files.clone());
+    Ok(files)
 }
 
 /// Builds the response for one [`RootJsModuleAsset`] manifest entry

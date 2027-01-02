@@ -233,6 +233,103 @@ function isPastNotice(row, now) {
 }
 });
 
+define("../web/say.js", (module, require) => {
+var say_exports = {};
+__export(say_exports, {
+  createWords: () => createWords,
+  lang: () => lang,
+  locale: () => locale,
+  said: () => said,
+  say: () => say
+});
+module.exports = __toCommonJS(say_exports);
+const SLOT = /\{(\d+)(!?)\}/;
+const CONTEXT = /##[^#]*$/;
+const MOST_KNOWN = 4e3;
+const FEW = 8;
+const partsOf = (text) => text.split(SLOT).reduce((parts, piece, index, pieces) => {
+  if (index % 3 === 0) parts.push(piece);
+  if (index % 3 === 1) parts.push({ slot: Number(piece), own: pieces[index + 1] === "!" });
+  return parts;
+}, []);
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const letters = (text) => (text.match(/\p{L}/gu) || []).length;
+function createWords({ lang: lang2 = "en", words = {}, sent = {} } = {}) {
+  const has = (key) => Object.hasOwn(words, key);
+  const plans = /* @__PURE__ */ new WeakMap();
+  const known = /* @__PURE__ */ new Map();
+  let patterns = null;
+  const planOf = (strings) => {
+    let plan = plans.get(strings);
+    if (!plan) {
+      const key = strings.reduce((text, piece, index) => `${text}{${index - 1}}${piece}`);
+      plan = partsOf(has(key) ? words[key] : key.replace(CONTEXT, ""));
+      plans.set(strings, plan);
+    }
+    return plan;
+  };
+  function say2(strings, ...values) {
+    const pieces = planOf(strings).map((part) => typeof part === "string" ? part : part.own ? said2(values[part.slot]) : values[part.slot]);
+    return values.some((value) => value !== null && typeof value === "object") ? pieces.filter((piece) => piece !== "") : pieces.map(String).join("");
+  }
+  const matchers = () => patterns ??= Object.keys(sent).filter((key) => SLOT.test(key)).map((key) => {
+    const parts = partsOf(key.replace(CONTEXT, "")), texts = parts.filter((part) => typeof part === "string");
+    const count = letters(texts.join(""));
+    return {
+      key,
+      count,
+      // The longest piece says at once that most sentences are another one.
+      hint: texts.reduce((longest, text) => text.length > longest.length ? text : longest, ""),
+      slots: parts.filter((part) => typeof part !== "string").map((part) => part.slot),
+      form: new RegExp(`^${parts.map((part) => typeof part === "string" ? escaped(part) : count < FEW ? "([\\d.,]+)" : "(.+?)").join("")}$`, "s")
+    };
+  }).sort((left, right) => right.count - left.count);
+  function sentence(text) {
+    if (Object.hasOwn(sent, text)) return sent[text];
+    if (has(text)) return words[text];
+    for (const { key, hint, slots, form } of matchers()) {
+      const found = text.includes(hint) && form.exec(text);
+      if (!found) continue;
+      const values = [];
+      slots.forEach((slot, index) => {
+        values[slot] = found[index + 1];
+      });
+      return partsOf(sent[key]).map((part) => typeof part === "string" ? part : part.own ? said2(values[part.slot]) : values[part.slot]).join("");
+    }
+    return null;
+  }
+  function sentences(text) {
+    const pieces = text.split(/(?<=[.!?…])( |\n+)/);
+    if (pieces.length < 3) return null;
+    const first = sentence(pieces[0]);
+    if (first === null) return null;
+    return pieces.slice(1).reduce((read, piece, index) => {
+      if (index % 2 === 0) return { ...read, gap: piece };
+      const next = sentence(piece);
+      const gap = read.gap === " " && next !== null && read.translated ? "" : read.gap;
+      return { text: read.text + gap + (next ?? piece), gap: "", translated: next !== null, all: read.all && next !== null };
+    }, { text: first, gap: "", translated: true, all: true });
+  }
+  function look(text) {
+    const parts = sentences(text);
+    return parts?.all ? parts.text : sentence(text) ?? parts?.text ?? text;
+  }
+  function said2(text) {
+    if (lang2 === "en" || typeof text !== "string" || !text) return text;
+    let answer = known.get(text);
+    if (answer === void 0) {
+      answer = look(text);
+      if (known.size >= MOST_KNOWN) known.clear();
+      known.set(text, answer);
+    }
+    return answer;
+  }
+  return { lang: lang2, say: say2, said: said2 };
+}
+const { lang, say, said } = createWords(globalThis.gwtWords);
+const locale = lang === "en" ? "en-US" : lang;
+});
+
 define("../web/setup-python.js", (module, require) => {
 var setup_python_exports = {};
 __export(setup_python_exports, {
@@ -262,6 +359,7 @@ __export(time_format_exports, {
   waitInWords: () => waitInWords
 });
 module.exports = __toCommonJS(time_format_exports);
+var import_say = require("../web/say.js");
 const MINUTE = 6e4, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 function parts(date, timeZone) {
   const values = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
@@ -280,16 +378,25 @@ function dayKey(values) {
 }
 function formatObservedTime(value, { now = /* @__PURE__ */ new Date(), timeZone } = {}) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
-  if (!Number.isFinite(time)) return { text: "Not observed", title: "" };
+  if (!Number.isFinite(time)) return { text: import_say.say`Not observed`, title: "" };
   const date = new Date(time), elapsed = Math.max(0, now.getTime() - time);
-  const relative = elapsed < MINUTE ? "just now" : elapsed < HOUR ? `${Math.floor(elapsed / MINUTE)} min ago` : elapsed < DAY ? `${Math.floor(elapsed / HOUR)} h ago` : `${Math.floor(elapsed / DAY)} days ago`;
-  return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
+  const relative = elapsed < MINUTE ? import_say.say`just now` : elapsed < HOUR ? import_say.say`${Math.floor(elapsed / MINUTE)} min ago` : elapsed < DAY ? import_say.say`${Math.floor(elapsed / HOUR)} h ago` : import_say.say`${Math.floor(elapsed / DAY)} days ago`;
+  return { text: import_say.say`${relative} (${localTime(date, now, timeZone)})`, title: value };
 }
 function localTime(date, now, timeZone, before = " ") {
   const at = parts(date, timeZone), today = parts(now, timeZone);
   const day = (offset) => dayKey(parts(new Date(now.getTime() + offset), timeZone));
   const clock = `${at.hour}:${at.minute}`;
-  return dayKey(at) === dayKey(today) ? `today${before}${clock}` : dayKey(at) === day(-DAY) ? `yesterday${before}${clock}` : dayKey(at) === day(DAY) ? `tomorrow${before}${clock}` : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}${before === " " ? ", " : before}${clock}`;
+  const inSentence = before !== " ";
+  if (dayKey(at) === dayKey(today)) return inSentence ? import_say.say`today at ${clock}` : import_say.say`today ${clock}`;
+  if (dayKey(at) === day(-DAY)) return inSentence ? import_say.say`yesterday at ${clock}` : import_say.say`yesterday ${clock}`;
+  if (dayKey(at) === day(DAY)) return inSentence ? import_say.say`tomorrow at ${clock}` : import_say.say`tomorrow ${clock}`;
+  const written = dayInWords(date, at, at.year !== today.year, timeZone);
+  return inSentence ? import_say.say`${written} at ${clock}` : import_say.say`${written}, ${clock}`;
+}
+function dayInWords(date, at, year, timeZone) {
+  if (import_say.lang === "en") return `${at.month} ${at.day}${year ? `, ${at.year}` : ""}`;
+  return new Intl.DateTimeFormat(import_say.locale, { timeZone, year: year ? "numeric" : void 0, month: "long", day: "numeric" }).format(date);
 }
 const momentOf = (value) => {
   const at = new Date(value ?? NaN);
@@ -301,11 +408,11 @@ function clockOf(value) {
 }
 function dateOf(value) {
   const date = momentOf(value), at = date && parts(date);
-  return at ? `${at.month} ${at.day}, ${at.year}` : "";
+  return at ? dayInWords(date, at, true) : "";
 }
 function dateAndClock(value, now = /* @__PURE__ */ new Date()) {
   const date = momentOf(value), at = date && parts(date);
-  return at ? `${at.month} ${at.day}${at.year === parts(now).year ? "" : `, ${at.year}`}, ${at.hour}:${at.minute}` : "";
+  return at ? import_say.say`${dayInWords(date, at, at.year !== parts(now).year)}, ${`${at.hour}:${at.minute}`}` : "";
 }
 function clockTime(value) {
   if (!value) return "";
@@ -315,26 +422,32 @@ function formatElapsed(value, now = /* @__PURE__ */ new Date()) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
   if (!Number.isFinite(time)) return "";
   const elapsed = Math.max(0, now.getTime() - time);
-  if (elapsed < MINUTE) return "under 1 min";
-  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)} min`;
-  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)} h`;
+  if (elapsed < MINUTE) return import_say.say`under 1 min`;
+  if (elapsed < HOUR) return import_say.say`${Math.floor(elapsed / MINUTE)} min`;
+  if (elapsed < DAY) return import_say.say`${Math.floor(elapsed / HOUR)} h`;
   const days = Math.floor(elapsed / DAY);
-  return days === 1 ? "1 day" : `${days} days`;
+  return days === 1 ? import_say.say`1 day` : import_say.say`${days} days`;
 }
 function formatClockTime(value, { now = /* @__PURE__ */ new Date(), timeZone } = {}) {
   const time = typeof value === "string" && value ? Date.parse(value) : NaN;
-  if (!Number.isFinite(time)) return { text: "when it resets", title: "" };
+  if (!Number.isFinite(time)) return { text: import_say.say`when it resets`, title: "" };
   return { text: localTime(new Date(time), now, timeZone, " at "), title: value };
 }
 function waitInWords(detail, options) {
-  const said = typeof detail === "string" ? detail.trim() : "", again = (until) => `It goes on ${formatClockTime(until, options).text}.`;
-  const limit = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(said);
-  if (limit) return `The usage limit of ${limit[1][0].toUpperCase()}${limit[1].slice(1)} is reached. ${again(limit[2])}`;
-  if (said === "Resuming with another account") return "It goes on with another account.";
-  const held = /^Waiting to resume \((.+?)\)(?:\.? (.+))?$/.exec(said);
+  const words = typeof detail === "string" ? detail.trim() : "", again = (until) => {
+    const { text, title } = formatClockTime(until, options);
+    return title ? import_say.say`It goes on ${text}.` : import_say.say`It goes on when it resets.`;
+  };
+  const limit = /^(\S.*?) usage limit reached(?: \u2014 (?:resumes after (\S+)|reset time unknown))?$/.exec(words);
+  if (limit) {
+    const tool = `${limit[1][0].toUpperCase()}${limit[1].slice(1)}`;
+    return import_say.say`The usage limit of ${tool} is reached. ${again(limit[2])}`;
+  }
+  if (words === "Resuming with another account") return import_say.say`It goes on with another account.`;
+  const held = /^Waiting to resume \((.+?)\)(?:\.? (.+))?$/.exec(words);
   if (!held) return "";
   const resets = /^account (?:resets at (\S+)|reset time unknown)$/.exec(held[1]);
-  return resets ? `Every account it can use is at its limit. ${again(resets[1])}` : `It cannot go on: ${held[1]}.${held[2] ? ` ${held[2]}` : ""}`;
+  return resets ? import_say.say`Every account it can use is at its limit. ${again(resets[1])}` : held[2] ? import_say.say`It cannot go on: ${(0, import_say.said)(held[1])}. ${(0, import_say.said)(held[2])}` : import_say.say`It cannot go on: ${(0, import_say.said)(held[1])}.`;
 }
 function shortIdentifier(value) {
   const full = String(value ?? "");
@@ -18180,7 +18293,7 @@ function Language({ id, store, onChoose }) {
     {
       title: "Language agents write in",
       labelFor: id,
-      help: "Agents write their summaries and their messages to each other in it. gwt itself stays in English.",
+      help: "The PM replies in it, and agents write their summaries and their messages in it. gwt's own screens stay in English.",
       children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsSelect, { id, value: language || "auto", choices: LANGUAGES, onChoose })
     }
   );
