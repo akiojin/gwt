@@ -8,7 +8,8 @@
 // GWT_REHEARSAL_BIN names the folder of another build.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
@@ -113,6 +114,22 @@ async function signedInTwice(rig) {
   const sessions = own => new Set(rig.lines("typed.jsonl").filter(row => own(row.cwd) && conversationIn(rig.at(home), row.session)).map(row => row.session));
   const works = own => { const its = sessions(own); return rig.lines("hooks.jsonl").filter(row => row.event === "PostToolUse" && its.has(row.session)).length; };
   return { home, starts: on(home), first: on(FIRST), sessions, works };
+}
+
+// Before gwt starts an agent for a task it reads the settings of this computer,
+// finds out whose project it is, and looks whether the settings are still the
+// same. With the address of the project written twice it asks git for it, and
+// here the settings change while git answers. So every start is refused, until
+// the function that this returns is called.
+function refuseStarts(rig) {
+  const config = (...words) => execFileSync("git", ["config", ...words], { cwd: join(rig.project, `work/issue-${NUMBER}`), env: rig.env, encoding: "utf8" }).trim();
+  const address = config("remote.origin.url"), on = rig.at("refuse-starts"), git = rig.at("bin/git");
+  const [first, ...rest] = readFileSync(git, "utf8").split("\n");
+  writeFileSync(on, "");
+  writeFileSync(`${git}.new`, [first, `[ "$*" = "remote get-url origin" ] && [ -e '${on}' ] && touch '${rig.at(".gwt/machine-state/agent-settings.json")}'`, ...rest].join("\n"), { mode: 0o755 });
+  renameSync(`${git}.new`, git);
+  config("--add", "remote.origin.url", address);
+  return () => { rmSync(on); config("--replace-all", "remote.origin.url", address); };
 }
 
 // What the person can see, in the words of a rehearsal.
@@ -448,6 +465,33 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
     const verdicts = file => rig.lines(file).filter(row => row.operation === "scheduler.review_verdict");
     assert.deepEqual(verdicts("asked.jsonl").map(row => second.sessions(isReviewer).has(row.session)), [false], "the one on the first account gives it");
     assert.ok(verdicts("operations.jsonl").every(row => row.ok));
+  }));
+
+  // scheduler FR-105, AC-079 (#9836). Nobody asks for the review again, and gwt
+  // is not opened again.
+  test("the start of the review is refused, and it starts again by itself", () => walk({ pace: 12 }, async (rig, step) => {
+    const reviewers = () => rig.lines("claude-starts.jsonl").filter(row => row.cwd.endsWith("/.intake"));
+    const record = () => JSON.parse(readFileSync(rig.at(`.gwt/projects/${rig.key}/project-state/issue-monitor.json`), "utf8")).autonomous_records?.find(row => row.issue_number === NUMBER);
+    const head = async () => (await rig.github()).pulls.map(pull => pull.headSha);
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    const allow = refuseStarts(rig);
+    rig.answer(question);
+    const refused = await step("the start of the review is refused, and the task says when the next try is", async () => {
+      const hold = await rig.until("the review waits", () => /waits to start, next try at .*spawn admission changed/.test(record()?.review_dispatch_hold?.reason) && record(), 300_000);
+      assert.deepEqual(reviewers(), [], "no reviewer runs");
+      assert.ok(!hold.review_attempts && !hold.review_passed, "no try is used up");
+      return head();
+    });
+    allow();
+    await step("the review starts by itself", () => rig.until("a reviewer runs", () => reviewers().length, 180_000));
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    const verdicts = rig.lines("operations.jsonl").filter(row => row.operation === "scheduler.review_verdict");
+    assert.deepEqual(verdicts.map(row => [row.ok, row.params.reviewed_sha]), refused.map(sha => [true, sha]), "one verdict, on the change whose review was refused");
+    assert.deepEqual(await head(), refused, "that change is the one that was merged");
+    assert.equal(reviewers().length, 1);
+    assert.deepEqual(rig.lines("operations.jsonl").filter(row => /queue|review|launch|start/.test(row.operation)).map(row => row.operation), ["scheduler.queue.push", "scheduler.review_verdict"], "nobody asked for it again");
+    assert.ok(!rig.startedAgain && rig.gwt.code === undefined, "it is still the same gwt");
   }));
 
   // The person's own "go on with the next account", at no limit at all.
