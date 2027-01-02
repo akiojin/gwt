@@ -518,6 +518,11 @@ pub enum PrCommand {
         base: String,
         head: Option<String>,
     },
+    /// The owner records that this pull request, from another branch than its
+    /// work branch, delivers its Issue (issue-monitor-autonomous-mode FR-181).
+    ReviewTargetRecord {
+        number: u64,
+    },
     /// `pr.list` with the optional PM thresholds from Issue #3868 (AC-5 /
     /// AC-6); `None` keeps the crate defaults.
     List {

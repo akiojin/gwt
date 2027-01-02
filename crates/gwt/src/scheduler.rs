@@ -40,6 +40,7 @@ pub mod person_order;
 mod person_pause;
 mod person_stop;
 mod review_tally;
+mod review_target;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
@@ -12558,7 +12559,7 @@ impl SchedulerState {
             })
             // Issue #4117: a PR-ready Issue whose review is waiting for a
             // slot is implemented, not stalled.
-            .filter(|record| record.review_dispatch_hold.is_none())
+            .filter(|record| !record.is_held_for_review())
             // Issue #3844 AC-1/AC-3: a declared wait is not a stall while its
             // cap holds; past the cap the heartbeat rule below applies again.
             .filter(|record| !autonomous_wait_in_force(record, now))
