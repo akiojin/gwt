@@ -4612,7 +4612,22 @@ fn a_move_refused_for_now_still_takes_its_conversation_along() {
 #[test]
 fn a_refused_restart_comes_back_only_while_it_is_wanted() {
     let detail = "Machine Agent census is uncertain; wait for the next fresh measurement";
-    check_pm_restart(true, true, false, Some(RestartFailure::Unwanted { detail }));
+    let update = None;
+    let failure = RestartFailure::Unwanted { detail, update };
+    check_pm_restart(true, true, false, Some(failure));
+}
+
+/// The same while the next start waits for an update of its tool: it comes back
+/// once the update ends, and not at all where the person closed its window.
+#[test]
+fn a_refused_restart_that_waits_for_an_update_ends_with_its_window() {
+    let detail = "Machine Agent census is uncertain; wait for the next fresh measurement";
+    for (asked, closed) in [(false, false), (true, false), (false, true), (true, true)] {
+        eprintln!("asked: {asked}, closed: {closed}");
+        let update = Some((asked, closed));
+        let failure = RestartFailure::Unwanted { detail, update };
+        check_pm_restart(true, true, false, Some(failure));
+    }
 }
 
 enum RestartFailure {
@@ -4623,8 +4638,11 @@ enum RestartFailure {
         auto_start: bool,
     },
     /// Refused for now with auto-start on, and then not wanted any more.
+    /// `update`: the next start waits for an update of its tool, whether a
+    /// person asked for it, and whether they close its window meanwhile.
     Unwanted {
         detail: &'static str,
+        update: Option<(bool, bool)>,
     },
     Cleaned,
     CleanupPending,
@@ -4894,7 +4912,7 @@ fn check_pm_restart(
         assert!(told().is_empty(), "no new conversation was told of");
         return;
     }
-    if let Some(RestartFailure::Unwanted { detail }) = failure_mode {
+    if let Some(RestartFailure::Unwanted { detail, update }) = failure_mode {
         use super::super::pm::PmEnsureTrigger;
         gwt::pm_registry::set_pm_auto_start(&repo, true).unwrap();
         let cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
@@ -4912,6 +4930,40 @@ fn check_pm_restart(
         });
         let context = runtime.test_context();
         assert_eq!(runtime.pending_pm_launch_retry_tabs, ["tab-1"]);
+        if let Some((asked, closed)) = update {
+            runtime.agent_maintenance.busy = true;
+            if asked {
+                runtime.restart_pm(&context, false).unwrap();
+            } else {
+                runtime.ensure_pm_agent_for_tab("tab-1", PmEnsureTrigger::Automatic);
+            }
+            drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+            assert!(runtime.pm_waits_for_agent_update("tab-1"));
+            if closed {
+                runtime.close_window_events(&id);
+            }
+            runtime.handle_supported_agent_maintenance_complete(
+                super::super::agent_maintenance::AgentMaintenanceCompletion {
+                    results: Vec::new(),
+                    cache: None,
+                    catalog: None,
+                },
+            );
+            // The looks that come after it, too.
+            for _ in 0..2 {
+                runtime.retry_transient_pm_launch_failures();
+                let mut budget = super::super::GuiSliceBudget::production();
+                runtime.startup_pm_ensure_slice(&mut budget);
+            }
+            assert_eq!(runtime.pm_start_in_flight(&context), !closed);
+            if !closed {
+                drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+                let launches = runtime.pending_launch_completions.values();
+                let goes_on: Vec<bool> = launches.map(|launch| launch.pm_restart_resume).collect();
+                assert_eq!(goes_on, [true], "one start, with the same conversation");
+            }
+            return;
+        }
         runtime.close_window_events(&id);
         assert!(
             runtime.pending_pm_launch_retry_tabs.is_empty(),

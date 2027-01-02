@@ -1362,7 +1362,12 @@ fn a_pm_comes_back_where_there_is_room(auto_start: bool) {
     assert_eq!(restored(&mut runtime), (false, true));
     assert!(!starts(&mut runtime));
     assert!(runtime.pm_start_waits(&repo).is_some());
+    // Also where the look that finds room meets an update of its tool.
+    runtime.agent_maintenance.busy = true;
+    assert!(runtime.pm_start_waits_for_update("tab-1"));
     runtime.close_window_events(window);
+    assert!(!runtime.pm_waits_for_agent_update("tab-1"));
+    runtime.agent_maintenance.busy = false;
     assert!(runtime.pm_start_waits(&repo).is_none());
     assert!(runtime.pending_pm_launch_retry_tabs.is_empty());
     runtime.retry_transient_pm_launch_failures();

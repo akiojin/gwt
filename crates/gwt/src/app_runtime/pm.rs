@@ -1241,6 +1241,8 @@ impl AppRuntime {
             state.pm_place_looks = Default::default();
             state.pm_start_waits_until = None;
             state.pm_to_bring_back = None;
+            state.pm_fallback_restarts.deferred_source = None;
+            self.drop_pm_held_for_agent_update(&context.tab_id);
             self.pending_pm_launch_retry_tabs
                 .retain(|tab| *tab != context.tab_id);
             self.pending_startup_pm_tabs
