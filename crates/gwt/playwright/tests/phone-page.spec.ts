@@ -673,7 +673,10 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   const wrote = { id: "5", pm: false, text: "Pictures cannot be pasted here.", at: "2026-12-26T08:58:00Z", sent: "read" };
   const atWork = { ...VIEW, pm: { state: "ready" }, working: true, messages: [...VIEW.messages, wrote] };
   await page.evaluate(view => (window as any).project.receive(view), atWork);
-  await expect(page.getByText("It read your message and is at work.")).toBeInViewport({ ratio: 1 });
+  const sign = page.getByText("It read your message and is at work.");
+  // The person had scrolled up, so the page did not move by itself.
+  await sign.scrollIntoViewIfNeeded();
+  await expect(sign).toBeInViewport({ ratio: 1 });
   await shoot("pm-at-work");
   await page.evaluate(view => (window as any).project.receive(view), VIEW);
 
