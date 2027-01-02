@@ -4497,25 +4497,13 @@ fn starts_once_claude_is_installed(runtime: &mut AppRuntime) -> [Vec<String>; 2]
 
 /// launch-resolver FR-039: a refusal that passes by itself says nothing against
 /// the conversation, so the next start goes on with it. Who starts that one goes
-/// by the setting.
-#[test]
-fn a_restart_refused_for_now_keeps_its_conversation() {
-    let capacity = "Machine Agent capacity observation is unavailable; wait for the next fresh measurement";
-    let place = "The saved Session worktree already has a live or pending owner pane";
-    let closing = "the canonical PM worktree is still closing or requires reconciliation";
-    let reserved = "PM A retains a live or unknown reservation; resume its conversation or stop it first";
-    for (detail, cleaned, auto_start) in [
-        (capacity, true, false),
-        (capacity, false, false),
-        (place, true, false),
-        (closing, true, false),
-        (reserved, true, false),
-        (capacity, true, true),
-        (capacity, false, true),
-        (reserved, false, true),
-        (NO_TOOL, false, false),
-        (NO_TOOL, false, true),
-    ] {
+/// by the setting. Each case prepares a project of its own, so the tests below
+/// take two each and stay far from the time limit of a test.
+fn a_restart_refused_for_now_keeps_its_conversation(
+    detail: &'static str,
+    cases: &[(bool, bool)],
+) {
+    for &(cleaned, auto_start) in cases {
         eprintln!("{detail}, cleaned: {cleaned}, auto_start: {auto_start}");
         let failure = RestartFailure::ForNow {
             detail,
@@ -4524,6 +4512,40 @@ fn a_restart_refused_for_now_keeps_its_conversation() {
         };
         check_pm_restart(true, true, false, Some(failure));
     }
+}
+
+const NO_CAPACITY: &str =
+    "Machine Agent capacity observation is unavailable; wait for the next fresh measurement";
+
+#[test]
+fn a_restart_refused_for_want_of_room_keeps_its_conversation() {
+    a_restart_refused_for_now_keeps_its_conversation(NO_CAPACITY, &[(true, false), (false, false)]);
+}
+
+#[test]
+fn a_restart_refused_for_want_of_room_with_auto_start_keeps_its_conversation() {
+    a_restart_refused_for_now_keeps_its_conversation(NO_CAPACITY, &[(true, true), (false, true)]);
+}
+
+#[test]
+fn a_restart_refused_for_its_place_keeps_its_conversation() {
+    for detail in [
+        "The saved Session worktree already has a live or pending owner pane",
+        "the canonical PM worktree is still closing or requires reconciliation",
+    ] {
+        a_restart_refused_for_now_keeps_its_conversation(detail, &[(true, false)]);
+    }
+}
+
+#[test]
+fn a_restart_refused_for_a_reservation_keeps_its_conversation() {
+    let detail = "PM A retains a live or unknown reservation; resume its conversation or stop it first";
+    a_restart_refused_for_now_keeps_its_conversation(detail, &[(true, false), (false, true)]);
+}
+
+#[test]
+fn a_restart_refused_without_its_tool_keeps_its_conversation() {
+    a_restart_refused_for_now_keeps_its_conversation(NO_TOOL, &[(false, false), (false, true)]);
 }
 
 /// The same for a move to another account, whose launch opens a copy. Once a
@@ -4725,9 +4747,18 @@ fn a_refused_restart_comes_back_only_while_it_is_wanted() {
 /// The same while the next start waits for an update of its tool: it comes back
 /// once the update ends, and not at all where the person closed its window.
 #[test]
+fn a_refused_restart_that_waits_for_an_update_comes_back_after_it() {
+    a_refused_restart_waits_for_an_update(false);
+}
+
+#[test]
 fn a_refused_restart_that_waits_for_an_update_ends_with_its_window() {
+    a_refused_restart_waits_for_an_update(true);
+}
+
+fn a_refused_restart_waits_for_an_update(closed: bool) {
     let detail = "Machine Agent census is uncertain; wait for the next fresh measurement";
-    for (asked, closed) in [(false, false), (true, false), (false, true), (true, true)] {
+    for asked in [false, true] {
         eprintln!("asked: {asked}, closed: {closed}");
         let update = Some((asked, closed));
         let failure = RestartFailure::Unwanted { detail, update };
