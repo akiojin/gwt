@@ -417,7 +417,11 @@ fn execute<E: CliEnv>(
         }
         "discussion.create" => {
             let p: DiscussionInput = decode(&intent.params)?;
-            let discussion = env.create_github_discussion(&p.category, &p.title, &p.body)?;
+            let discussion = env.create_github_discussion(
+                &p.category,
+                &crate::process::public_text(&p.title)?,
+                &crate::process::public_text(&p.body)?,
+            )?;
             let identity =
                 json!({"id":discussion.id,"number":discussion.number,"url":discussion.url});
             Ok(json!({"discussion":identity}))
@@ -453,7 +457,13 @@ fn execute<E: CliEnv>(
         | "release.metadata.set"
         | "repository.settings.set"
         | "repository.branch_protection.update" => {
-            env.pm_settings_mutate(&intent.operation, &intent.params, &before)
+            let mut params = intent.params.clone();
+            if let Some(body) = params.get_mut("body") {
+                if let Some(text) = body.as_str() {
+                    *body = crate::process::public_text(text)?.into();
+                }
+            }
+            env.pm_settings_mutate(&intent.operation, &params, &before)
         }
         _ => unreachable!(),
     })();

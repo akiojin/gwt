@@ -42,11 +42,27 @@ pub struct OutboxItem {
     pub repository: Option<String>,
     #[serde(default)]
     pub attempts: u32,
+    /// Set before a privacy-checked write or on a definite refusal.
+    /// Older files have no such flag. An offline failure can
+    /// leave zero counted attempts even when the request left this machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry_after_lookup: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 impl OutboxItem {
+    const LEGACY_PENDING: &str = "legacy_delivery_unconfirmed";
+
+    pub fn awaiting_receipt(&self) -> bool {
+        self.state == OutboxState::Unconfirmed
+            && self.error.as_deref() == Some(Self::LEGACY_PENDING)
+    }
+
+    pub fn hold_for_receipt(&mut self) {
+        self.error = Some(Self::LEGACY_PENDING.to_string());
+    }
+
     pub fn is_sendable(&self) -> bool {
         matches!(self.state, OutboxState::Queued | OutboxState::Unconfirmed)
     }
@@ -78,6 +94,7 @@ impl Outbox {
             question,
             repository: self.repository.clone(),
             attempts: 0,
+            retry_after_lookup: false,
             error: None,
         }
     }
@@ -255,8 +272,14 @@ impl Outbox {
         let _lock = self.lock()?;
         for mut item in self.load() {
             if item.state == OutboxState::Failed {
-                // The last refusal may have hidden a success, so look first.
+                // A bulk retry is not evidence that an old request failed
+                // before delivery. Keep unknown outcomes subject to the
+                // legacy signature check, even after another restart.
                 item.state = OutboxState::Unconfirmed;
+                item.retry_after_lookup |= matches!(
+                    item.error.as_deref(),
+                    Some("no_permission" | "too_long" | "bad_reference" | "unsafe_writer_stamp")
+                );
                 item.attempts = 0;
                 self.write(&item)?;
             }

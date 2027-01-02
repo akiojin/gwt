@@ -1038,15 +1038,15 @@ pub(super) fn run<E: CliEnv>(
             }
             let legacy_repo_path = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
             let intent = crate::AgentWorkspaceUpdateIntent {
-                title,
+                title: public(title)?,
                 status_category,
-                status_text,
-                summary,
-                progress_summary,
-                next_action,
+                status_text: public(status_text)?,
+                summary: public(summary)?,
+                progress_summary: public(progress_summary)?,
+                next_action: public(next_action)?,
                 owner,
-                current_focus,
-                title_summary,
+                current_focus: public(current_focus)?,
+                title_summary: public(title_summary)?,
             };
             if let Some(target) =
                 crate::daemon_runtime::HookForwardTarget::from_env_strict().map_err(string_error)?
@@ -1365,6 +1365,7 @@ pub(super) fn run<E: CliEnv>(
             title_summary,
         } => {
             require_own_or_pm_session("workspace.join", env.repo_path(), &agent_session)?;
+            let (current_focus, title_summary) = (public(current_focus)?, public(title_summary)?);
             transact_workspace_state(env.repo_path(), |projection, work_items, _persisted| {
                 reject_discarded_session_attachment(work_items, &agent_session)?;
                 let Some(item) = work_items
@@ -1444,6 +1445,8 @@ pub(super) fn run<E: CliEnv>(
                 )));
             }
             require_own_or_pm_session("workspace.create", env.repo_path(), &agent_session)?;
+            let title_summary = crate::process::public_text(&title_summary).map_err(super::io_as_api_error)?;
+            let (current_focus, boundary) = (public(current_focus)?, public(boundary)?);
             let workspace_id =
                 transact_workspace_state(env.repo_path(), |projection, existing, _persisted| {
                     reject_discarded_session_attachment(existing, &agent_session)?;
@@ -1568,12 +1571,12 @@ pub(super) fn run<E: CliEnv>(
                 env.repo_path(),
                 WorkspaceEnsureInput {
                     agent_session,
-                    title_summary,
-                    current_focus,
+                    title_summary: crate::process::public_text(&title_summary).map_err(super::io_as_api_error)?,
+                    current_focus: public(current_focus)?,
                     spec,
                     issue,
                     topic,
-                    boundary,
+                    boundary: public(boundary)?,
                 },
             )?;
             out.push_str(&format!(
@@ -1596,7 +1599,7 @@ pub(super) fn run<E: CliEnv>(
                 observation: crate::observe_agent_runtime(env.repo_path())
                     .map_err(|error| string_error(error.to_string()))?,
                 primary_provider_session_id: native_primary_provider_session_id(),
-                reason,
+                reason: crate::process::public_text(&reason).map_err(super::io_as_api_error)?,
                 observed_done_event_id,
             };
             let receipt = if let Some(target) =
@@ -4004,6 +4007,12 @@ fn workspace_join_event(
         input.boundary.as_deref(),
         agent,
     )
+}
+
+/// What an agent says about its Work. The history of the Work is a tracked file
+/// of the repository.
+fn public(text: Option<String>) -> Result<Option<String>, SpecOpsError> {
+    text.as_deref().map(crate::process::public_text).transpose().map_err(super::io_as_api_error)
 }
 
 #[allow(clippy::too_many_arguments)]

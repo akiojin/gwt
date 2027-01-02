@@ -4448,6 +4448,8 @@ fn execute_local_scheduler_claim_effects(
         acquire_bundle_claim_mutation, observe_claim_acquisition, release_claim_mutation,
         ClaimComment, ClaimStatus,
     };
+    // What an earlier version left to do ends under this computer's marker.
+    gwt::process::current_claim_owner();
     monitor.set_source_repository(Some((owner, repo)));
 
     let mut execute = |effect: &gwt::PendingSchedulerEffect,

@@ -159,6 +159,7 @@ pub mod runtime_gc;
 pub(crate) mod save_request;
 pub mod scheduler;
 pub mod scheduler_authz;
+mod merged_evidence_grant;
 pub mod scheduler_ci;
 pub mod scheduler_design_phase;
 pub mod scheduler_gate;

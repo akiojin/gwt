@@ -818,7 +818,7 @@ fn create<E: crate::cli::CliEnv>(
         request.body.clone(),
     );
     let body = format!("{}\n\n<!-- gwt-ci-delivery:{audit_id} head:{} -->\nCI delivery evidence: mandatory GitHub checks passed for `{}` at `{}`. This admits Ready creation only; it does not claim local verification PASS or reopen the execution.\n", own_body.trim_end(), request.head_sha, request.head, request.head_sha);
-    let body = crate::session_launch::with_named_pr_author(&body, producing_session.as_ref());
+    let body = crate::session_launch::with_named_pr_author(&body, producing_session.as_ref())?;
     let mut dispatch = || -> io::Result<gwt_git::PrStatus> {
         actor(&worktree, &session_id, request)?;
         let fresh = env.fetch_ci_delivery_snapshot(&request.base, &request.head)?;
@@ -832,7 +832,7 @@ fn create<E: crate::cli::CliEnv>(
         env.create_pr(
             &request.base,
             Some(&request.head),
-            &request.title,
+            &crate::process::public_text(&request.title)?,
             &body,
             &request.labels,
             false,

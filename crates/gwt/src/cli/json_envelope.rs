@@ -439,6 +439,10 @@ fn note_soft_failure<E: CliEnv>(env: &E, input: &str, operation: &str, payload: 
 /// Keep operation-specific codes and refusal/recovery metadata additive.
 fn attach_error_metadata(payload: &mut Value, error: Option<&gwt_github::SpecOpsError>) {
     use gwt_github::{ApiError, SpecOpsError};
+    let error = match error {
+        Some(SpecOpsError::StagedCleanupIncomplete { cause, .. }) => Some(cause.as_ref()),
+        _ => error,
+    };
     let (category, code) = match error {
         Some(SpecOpsError::LocalIo(error)) => match error.kind() {
             std::io::ErrorKind::NotFound => ("not_found", "NOT_FOUND_LOCAL_RESOURCE"),
@@ -5175,6 +5179,14 @@ mod tests {
             ),
             (
                 SpecOpsError::ConcurrentWrite,
+                "conflict",
+                "CONFLICT_CONCURRENT_WRITE",
+            ),
+            (
+                SpecOpsError::StagedCleanupIncomplete {
+                    cause: Box::new(SpecOpsError::ConcurrentWrite),
+                    details: "Kept comment:7 because its body changed".into(),
+                },
                 "conflict",
                 "CONFLICT_CONCURRENT_WRITE",
             ),
