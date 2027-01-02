@@ -2340,6 +2340,12 @@ act.
     the routine "ready for the next instruction" notice, or its pane
     sits idle at the prompt with an open obligation and nobody has told
     it what to do.
+- gwt names an agent again that you heard of and nobody moved on: after 10
+  minutes, 30 minutes and 2 hours, and then no more. Such a reminder is work
+  for this turn. Give the agent its next step, requeue it, or record why it
+  rests with `scheduler.wait`: `number`, `reason`, and a `resume_condition`
+  that says what ends the wait. A wait holds for up to three hours. gwt already
+  knows a review, a merge and a question to the user, so record none of those.
 - Classify an idle launch from the health snapshot before you act, and take
   the default action of its class:
   - **finished and settled** — the execution record is settled and the

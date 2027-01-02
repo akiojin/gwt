@@ -1091,10 +1091,11 @@ const CLAUDE_GOES_ON: [&str; 1] = ["Your claude.ai usage limit has reset. Contin
 
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
-        PM_AGAIN_WAKE_INSTRUCTION, PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE,
-        PM_DUE_WAKE_PREFIX, PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX,
-        PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE,
-        PM_STEERING_WAKE_CLAUSE, PM_STILL_WAKE_INSTRUCTION,
+        PM_AGAIN_WAKE_INSTRUCTION, PM_AGENT_IDLE_WAKE_PREFIX, PM_AGENT_IDLE_WAKE_SUFFIX,
+        PM_AGENT_LEFT_WAKE_SUFFIX, PM_CYCLE_REPORTING_CLAUSE, PM_DUE_WAKE_PREFIX,
+        PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX, PM_GWTD_EXECUTION_WAKE_CLAUSE,
+        PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
+        PM_STILL_WAKE_INSTRUCTION,
     };
     let text = text.trim();
     // Provider task completion is delivered as a user-role message, but is
@@ -1122,8 +1123,10 @@ fn single_internal_prompt(text: &str) -> bool {
     let suffix = format!(
         " {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} {PM_CYCLE_REPORTING_CLAUSE}"
     );
-    const IDLE_SUFFIX: &str =
-        ". Reconcile pane.list and issue.monitor.status; steer the idle agents.";
+    let idle_suffixes = [PM_AGENT_IDLE_WAKE_SUFFIX, PM_AGENT_LEFT_WAKE_SUFFIX];
+    let without_idle_suffix = |text: &str| {
+        (idle_suffixes.iter()).find_map(|suffix| text.strip_suffix(suffix).map(str::len))
+    };
     // Delivery appends these blockers after the canonical wake. Idle deliveries
     // may cut the tail at the PTY byte cap, so the whole decoration is optional.
     let text = text
@@ -1135,7 +1138,7 @@ fn single_internal_prompt(text: &str) -> bool {
             )
         })
         .find(|(base, tail)| {
-            (base.ends_with(&suffix) || base.ends_with(IDLE_SUFFIX))
+            (base.ends_with(&suffix) || without_idle_suffix(base).is_some())
                 && !tail.contains(['\r', '\n'])
                 && tail
                     .split_once(')')
@@ -1144,7 +1147,7 @@ fn single_internal_prompt(text: &str) -> bool {
         .map_or(text, |(base, _)| base);
     if text
         .strip_prefix(PM_AGENT_IDLE_WAKE_PREFIX)
-        .and_then(|labels| labels.strip_suffix(IDLE_SUFFIX))
+        .and_then(|labels| without_idle_suffix(labels).map(|end| &labels[..end]))
         .is_some_and(|labels| !labels.trim().is_empty() && !labels.contains(['\r', '\n']))
     {
         return true;

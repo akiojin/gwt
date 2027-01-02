@@ -2392,6 +2392,10 @@ mod tests {
         let delta = format!("[gwt] Monitor activity while the PM was idle (new needs_human). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).{suffix}");
         let idle = "[gwt] Agent idle: 修正担当 (#3932) | [gwt] Agent idle: 次の担当 (#5349). Reconcile pane.list and issue.monitor.status; steer the idle agents.";
         let escalations = " UNRESOLVED BLOCKED ESCALATIONS (1) — decide fresh launch / spec ruling / tool fix for each, then post the resolution with params.resolves: #2338 params.resolves:[\"blocked-entry\"] 依頼: fresh launch を手配してほしい";
+        let left = format!(
+            "[gwt] Agent idle: 修正担当 (#3932) still waits after 10 min, reminder 1 of 3{}",
+            crate::pm_registry::PM_AGENT_LEFT_WAKE_SUFFIX
+        );
         let long_idle = format!("[gwt] Agent idle: {}. Reconcile pane.list and issue.monitor.status; steer the idle agents.", "担当".repeat(120));
         let mut truncated_idle = format!("{long_idle}{escalations}");
         // Match the physical idle-delivery cap, including a partially delivered escalation tail.
@@ -2407,6 +2411,8 @@ mod tests {
             format!("{tick}{escalations} quoted: UNRESOLVED BLOCKED ESCALATIONS (1)\r"),
             format!("{idle}\r"),
             format!("{idle}{escalations}\r"),
+            format!("{left}\r"),
+            format!("{left}{escalations}\r"),
             format!(
                 "{}{escalations}\r",
                 idle.replace("修正担当", "UNRESOLVED BLOCKED ESCALATIONS (1) 修正担当")

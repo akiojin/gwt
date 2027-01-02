@@ -7770,7 +7770,7 @@ pub(crate) fn wait_cap_has_time(wait: &AutonomousWaitDeclaration, now: &str) -> 
 }
 
 /// Whether `record`'s wait declaration still suspends stuck detection at `now`.
-fn autonomous_wait_in_force(record: &AutonomousIssueRecord, now: &str) -> bool {
+pub(crate) fn autonomous_wait_in_force(record: &AutonomousIssueRecord, now: &str) -> bool {
     !record
         .wait_control
         .as_ref()

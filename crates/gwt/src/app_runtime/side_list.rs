@@ -444,6 +444,15 @@ impl AppRuntime {
         ))
     }
 
+    /// How one task stands, as its pages heard last.
+    pub(super) fn task_standing(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+        issue: u64,
+    ) -> Option<&TaskStanding<'static>> {
+        self.sent_standings.get(project)?.tasks.get(&issue)
+    }
+
     /// Read on a worker when the agents at rest since before this gwt started
     /// worked last: what failed an hour before a restart is still new.
     fn ask_records_for_rests(&mut self) {
