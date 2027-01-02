@@ -1633,8 +1633,8 @@ D6（項目3 と共通 PM の関係）：gui-full-refresh（v2 r1 → v3 r1）�
 新規 4 件の扱い：
 
 - #1930：`core/issue-spec-store` として起草した（本節と同じ PR）。
-- #1921：`core/agent-management`（仮称）。コメント側の spec artifact 11 版から現行形の版を確定する専用バッチが要る。未着手。（追記：2026-12-09 に PR #8241 で `core/agent-management` として起こした。）
-- #2359・#1326：束ね先の列に書いた単位で新規ファイルを起こす。未着手。（追記：2026-12-09 に PR #8241 で、#2359 は `workspace/work-session-continuation`、#1326 は `ci/webview-e2e-infrastructure` として起こした。#2359 は、写していない古い基底（US-1〜US-50）を旧版として扱うことにして、2026-12-31 に閉じた。）
+- #1921：`core/agent-management`（仮称）。コメント側の spec artifact 11 版から現行形の版を確定する専用バッチが要る。未着手。（追記：2026-12-10（日本時間）に PR #8241 で `core/agent-management` として起こした。）
+- #2359・#1326：束ね先の列に書いた単位で新規ファイルを起こす。未着手。（追記：2026-12-10（日本時間）に PR #8241 で、#2359 は `workspace/work-session-continuation`、#1326 は `ci/webview-e2e-infrastructure` として起こした。#2359 は、写していない古い基底（US-1〜US-50）を旧版として扱うことにして、2026-12-31 に閉じた。）
 
 ### 対応表（130 件）
 
