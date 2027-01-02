@@ -29,7 +29,9 @@ settled — even when `build.start` was never called (plain-Issue fixes
 included):
 
 - done and verified: JSON operation `execution.complete` (a successful
-  `build.complete` settles the record too), or
+  `build.complete` of an active build settles the record too). Name the
+  delivered PR as `params.pr:<number>` when the head branch has 100 or more
+  PRs; with no active build, `build.complete` settles nothing, or
 - blocked by the environment or missing verification: JSON operation
   `execution.blocked` with a non-empty `params.reason` and optional
   `params.missing_verification`. `params.waits_for` names what has to come

@@ -138,41 +138,59 @@ def event_relation(repo, event):
 
 
 def stamp(value):
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else None
+    if parsed is None or parsed.tzinfo is None:
+        raise ValueError(f"Actions returned an unreadable time: {value!r}")
+    return parsed
 
 
 def run_order(run):
+    return stamp(run["created_at"]), run.get("run_number") or 0
+
+
+def order_unknown(run, other):
     # Actions timestamps have only second precision. The per-workflow run
-    # number disambiguates simultaneous runs; absent numbers cannot prove a tie.
-    return stamp(run["created_at"]), run.get("run_number", 0)
+    # number separates simultaneous runs, but only when both carry one.
+    numbers = (run.get("run_number"), other.get("run_number"))
+    return (stamp(run["created_at"]) == stamp(other["created_at"])
+            and (None in numbers or numbers[0] == numbers[1]))
+
+
+def pr_membership(run, pr):
+    """Name the evidence that ties a run to this PR (pr-ci-throughput FR-036)."""
+    numbers = {item["number"] for item in run.get("pull_requests") or []}
+    repository = (pr["head"].get("repo") or {}).get("id")
+    # Another PR's row is settled before its time is read: a bad value there
+    # says nothing about this PR's history.
+    if numbers:
+        if pr["number"] not in numbers:
+            return "excluded"
+    elif (repository is None or run.get("head_branch") != pr["head"]["ref"]
+          or (run.get("head_repository") or {}).get("id") != repository):
+        return "excluded"
+    created, opened = stamp(run["created_at"]), stamp(pr["created_at"])
+    # While a PR is open, GitHub links every earlier run of its branch to it.
+    # A run created before the PR belongs to an earlier PR.
+    if created < opened:
+        return "excluded"
+    if not numbers and pr.get("closed_at") and created > stamp(pr["closed_at"]):
+        return "excluded"
+    # Times have second precision, and one run can name several PRs. Neither
+    # shows which PR the run belongs to.
+    if created == opened or len(numbers) > 1:
+        return "unproven"
+    return "explicit_pr_association" if numbers else "inferred_head_repo_branch_lifetime"
 
 
 def runs_for_pr(runs, pr):
     """GitHub sometimes omits PR associations; label the narrower inference."""
     selected = []
-    counts = {"explicit_pr_association": 0,
-              "inferred_head_repo_branch_lifetime": 0, "excluded": 0}
+    counts = {"explicit_pr_association": 0, "inferred_head_repo_branch_lifetime": 0,
+              "unproven": 0, "excluded": 0}
     for run in runs:
-        associations = run.get("pull_requests", [])
-        # While a PR is open, GitHub links every earlier run of its branch to
-        # it. A run created before the PR belongs to an earlier PR
-        # (pr-ci-throughput FR-036).
-        if stamp(run["created_at"]) < stamp(pr["created_at"]):
-            membership = None
-        elif associations:
-            membership = "explicit_pr_association" if any(
-                item.get("number") == pr["number"] for item in associations
-            ) else None
-        else:
-            membership = "inferred_head_repo_branch_lifetime" if (
-                run.get("head_branch") == pr["head"]["ref"]
-                and (run.get("head_repository") or {}).get("id") == (pr["head"].get("repo") or {}).get("id")
-                and (pr["head"].get("repo") or {}).get("id") is not None
-                and (not pr.get("closed_at")
-                     or stamp(run["created_at"]) <= stamp(pr["closed_at"]))
-            ) else None
-        counts[membership or "excluded"] += 1
-        if membership:
+        membership = pr_membership(run, pr)
+        counts[membership] += 1
+        if membership != "excluded":
             selected.append(dict(run, pr_membership=membership))
     return selected, counts
 
@@ -181,11 +199,18 @@ def cancellation_decision(repo, event, runs, current_run_id):
     result = event_relation(repo, event)
     current = next((run for run in runs if run["id"] == current_run_id), None)
     comparisons = []
+    unproven = []
     for run in runs:
         if run["id"] == current_run_id or run.get("status") == "completed":
             continue
+        # A branch can carry several PRs, so only GitHub's own link to this one
+        # PR proves that a run is its predecessor; an unknown order does not.
+        if (run.get("pr_membership", "explicit_pr_association") != "explicit_pr_association"
+                or current and order_unknown(run, current)):
+            unproven.append(run["id"])
+            continue
         # Never let a delayed classifier compare against a newer execution.
-        if current and run_order(run) >= run_order(current):
+        if current and run_order(run) > run_order(current):
             continue
         proof = classify(repo, run["head_sha"], result["head"], result["base"])
         if not current and proof["classification"] == "divergent_or_behind":
@@ -195,6 +220,7 @@ def cancellation_decision(repo, event, runs, current_run_id):
                          diagnostic="Cannot prove ordering against the new run")
         comparisons.append({"run_id": run["id"], "source_relation": proof})
     result["active_run_comparisons"] = comparisons
+    result["unproven_active_runs"] = unproven
     proofs = [row["source_relation"] for row in comparisons]
     product = [proof for proof in proofs if proof["base_only"] is False]
     if product:
@@ -209,14 +235,16 @@ def cancellation_decision(repo, event, runs, current_run_id):
                       diagnostic="Cannot compare the source of an active predecessor")
     elif current and result["base_only"] is True and result["same_source"] and proofs:
         # A Work-only push still needs fresh checks, but running the same
-        # product tree twice wastes slots. Keep genuinely different base trees.
-        result["cancel_running"] = all(proof["same_source"] for proof in proofs)
+        # product tree twice wastes slots. Keep genuinely different base trees,
+        # and a run that may be this PR's but was not compared.
+        result["cancel_running"] = not unproven and all(proof["same_source"] for proof in proofs)
     return result
 
 
 def cancellation_audit(repo, runs, base):
     """Count source-related successors, not an actor GitHub never supplies."""
-    ordered = sorted({run["id"]: run for run in runs}.values(), key=run_order)
+    ordered = sorted({run["id"]: run for run in runs
+                      if run.get("pr_membership") != "unproven"}.values(), key=run_order)
     report = {
         "attribution": "inferred_from_successor_source_relation",
         "base_sync_successor_cancelled_runs": 0,
@@ -232,7 +260,7 @@ def cancellation_audit(repo, runs, base):
         if "pr_membership" in run:
             row["pr_membership"] = run["pr_membership"]
         successors = [later for later in ordered[index + 1:]
-                      if run_order(later) > run_order(run)
+                      if not order_unknown(later, run)
                       and stamp(later["created_at"]) <= stamp(run["updated_at"])]
         comparisons = []
         for successor in successors:
@@ -330,8 +358,12 @@ def main():
                 # Past cancellations are counted by --audit-pr only. Each one
                 # fetches blobs here, and every job waits for this step
                 # (pr-ci-throughput FR-036).
-            except (OSError, ValueError, KeyError) as error:
-                result["run_history"] = {"status": "unavailable", "diagnostic": str(error)}
+            except Exception as error:
+                # Whatever is wrong with the history, it authorizes nothing, and
+                # every job waits for this step's outputs: report it and go on.
+                result["run_history"] = {
+                    "status": "unavailable", "diagnostic": f"{type(error).__name__}: {error}",
+                }
     else:
         if not args.before:
             parser.error("--before or --event-file is required")

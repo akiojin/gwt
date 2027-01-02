@@ -5,7 +5,7 @@
 
 import { createComposerFiles, withoutFiles } from "./composer-files.js";
 import { endConversion } from "./conversion.js";
-import { THERE } from "./device.js";
+import { HERE, THERE } from "./device.js";
 import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } from "./markdown-tree.js";
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
@@ -148,6 +148,17 @@ export class Asks {
   }
 }
 
+/// The files of what the person pasted, and whether some could not be read.
+/// mobile-remote-access FR-054: one browser lists them in `files`, another in
+/// `items`, and Safari the same ones in both, so only one of the lists counts.
+function pastedFiles({ files, items, types }) {
+  const listed = [...(files ?? [])];
+  const parts = [...(items ?? [])].filter(({ kind }) => kind === "file");
+  const read = parts.map(part => part.getAsFile()).filter(Boolean);
+  const pasted = read.length > listed.length ? read : listed;
+  return { pasted, isUnread: parts.length > pasted.length || (!pasted.length && Boolean(types?.includes("Files"))) };
+}
+
 /// What is typed and not yet sent, and whether the terminal in use has this
 /// screen's size, and which one. It outlives a lost connection.
 export const keptWords = () => ({ tab: "pm", message: "", files: [], outbox: new Outbox(), answers: new Map(), notes: new Map(), terminal: null, picked: null, fits: false, size: null, lines: new Map(), names: new Map() });
@@ -250,6 +261,7 @@ export class ProjectScreen {
     this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
     this.message = element("textarea", { rows: 1, ariaLabel: "Message to the PM", placeholder: "Message the PM", value: this.kept.message });
     this.message.oninput = () => (this.kept.message = this.message.value);
+    this.message.onpaste = event => this.paste(event);
     this.send = element("button", { type: "submit", className: "primary" }, "Send");
     // It stays in the page: a phone can lose one that is nowhere.
     this.picker = element("input", { type: "file", multiple: true, hidden: true });
@@ -805,6 +817,19 @@ export class ProjectScreen {
     if (!this.view) return;
     this.drawTalk();
     this.drawQuestions();
+  }
+
+  /// A picture or a file that is pasted joins those chosen with "+". Words, also
+  /// those beside it, stay the browser's to put in.
+  paste(event) {
+    const { clipboardData: data } = event;
+    if (!data) return;
+    const { pasted, isUnread } = pastedFiles(data);
+    if (!pasted.length && !isUnread) return;
+    if (!data.getData("text/plain")) event.preventDefault();
+    if (!this.pmTakesFiles) return this.note("message", `Photos and files for the PM need a newer gwt on ${THERE}.`);
+    const problem = pasted.length ? this.kept.composer.choose(null, pasted) : "";
+    this.note("message", problem || (isUnread ? `This ${HERE} could not read what you pasted. Use + to choose it instead.` : ""));
   }
 
   /// It stands in the talk at once, and the field is free for the next one.
