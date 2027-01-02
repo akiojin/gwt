@@ -4878,6 +4878,138 @@ fn issue_7072_update_drain_reaps_stopped_holder_without_monitor_scan() {
     );
 }
 
+#[test]
+fn issue_9992_restart_now_preserves_three_owners_for_restore() {
+    issue_9992_run_queued_drain(false);
+}
+
+#[test]
+fn issue_9992_failed_apply_resumes_drain_recovery() {
+    issue_9992_run_queued_drain(true);
+}
+
+fn issue_9992_run_queued_drain(apply_failed: bool) {
+    use gwt::cli::execution_state::{
+        self, ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind,
+    };
+
+    let _lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    run_git(&repo, &["commit", "--allow-empty", "-m", "unlanded work"]);
+    let tab = || sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, events) = sample_runtime_with_events(temp.path(), vec![tab()], Some("tab-1"));
+    runtime.sessions_dir = gwt_core::paths::gwt_sessions_dir();
+    let mut holders = Vec::new();
+    for number in 2..=4 {
+        let id = format!("restart-{number}");
+        let worktree = temp.path().join("worktrees").join(&id);
+        let branch = format!("work/{id}");
+        run_git(
+            &repo,
+            &["worktree", "add", "-b", &branch, worktree.to_str().unwrap()],
+        );
+        let owner = ExecutionOwnerKey {
+            kind: ExecutionOwnerKind::Issue,
+            number,
+        };
+        seed_defunct_active_owner(
+            &runtime.sessions_dir,
+            &repo,
+            &worktree,
+            &branch,
+            owner,
+            &id,
+            gwt_agent::AgentStatus::Running,
+        );
+        let mut session =
+            gwt_agent::Session::load(&runtime.sessions_dir.join(format!("{id}.toml"))).unwrap();
+        session.restore_window_on_startup = true;
+        session.record_completed_stop();
+        session.save(&runtime.sessions_dir).unwrap();
+        let identity = gwt_agent::SessionExecutionIdentity::from_session(&session)
+            .unwrap()
+            .unwrap();
+        assert!(gwt_agent::persist_session_running_state_if_execution_identity_matches(
+            &runtime.sessions_dir, &identity, 29, 103, std::process::id(), 2,
+        )
+        .unwrap());
+        let mut active = sample_active_agent_session("tab-1", &format!("tab-1::{id}"));
+        active.session_id = id;
+        active.worktree_path = worktree.clone();
+        runtime
+            .active_agent_sessions
+            .insert(active.window_id.clone(), active);
+        holders.push((worktree, identity));
+    }
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
+            enabled: false,
+            update_drain: Some(gwt::SchedulerUpdateDrain {
+                version: "99.0.0".into(),
+                since: now.to_rfc3339(),
+                reason: gwt::SchedulerUpdateDrainReason::Auto,
+                automatic: Some(false),
+                blocking: Vec::new(),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Queue the scan before Restart now. Its worker sees the exact terminal
+    // records only after the old app has stopped all three processes.
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    runtime.update_drain_tick_events_at(now);
+    assert!(runtime.update_drain_scan_in_flight);
+    runtime.daemon_supervisor.set_update_in_progress(true);
+    for (_, identity) in &holders {
+        assert!(gwt_agent::persist_session_terminal_status_if_execution_identity_matches(
+            &runtime.sessions_dir, identity, 29, gwt_agent::AgentStatus::Interrupted,
+        )
+        .unwrap());
+    }
+    drain_queued_blocking_tasks(&tasks);
+    let assert_status = |expected| {
+        for (path, _) in &holders {
+            assert_eq!(
+                execution_state::load(path).unwrap().unwrap().status,
+                expected,
+                "{path:?}"
+            );
+        }
+    };
+    assert_status(ExecutionControlStatus::Active);
+    if apply_failed {
+        for event in std::mem::take(&mut *events.lock().unwrap()) {
+            if let UserEvent::UpdateDrainObserved { now, observations } = event {
+                runtime.update_drain_observed_events(now, observations);
+            }
+        }
+        runtime.daemon_supervisor.set_update_in_progress(false);
+        runtime.update_drain_tick_events_and_drain_at(now + time::Duration::seconds(15));
+        assert_status(ExecutionControlStatus::Blocked);
+        return;
+    }
+
+    let mut restarted = sample_runtime(temp.path(), vec![tab()], Some("tab-1"));
+    restarted.sessions_dir = runtime.sessions_dir.clone();
+    restarted.queue_startup_auto_resume_sessions(&HashSet::new());
+    let worktrees: Vec<_> = holders.iter().map(|(path, _)| path.clone()).collect();
+    let summary = restarted.reap_startup_defunct_active_generations(&worktrees);
+    assert_eq!(summary.protected, 3);
+    handle_startup_auto_resume_ready(&mut restarted, "client");
+    assert_eq!(restarted.tabs[0].workspace.persisted().windows.len(), 3);
+    assert_status(ExecutionControlStatus::Active);
+}
+
 /// installer-and-update FR-126: an agent that waits keeps its task, and may do
 /// so for days. Only one that works, or left work going, keeps an update
 /// waiting.
