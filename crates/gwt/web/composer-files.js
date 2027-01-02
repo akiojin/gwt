@@ -7,7 +7,8 @@
 // The file itself is no data of a state, so it stays in here under its id.
 const MOST = 16;
 const PREVIEWED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-const reasonOf = error => error?.status === 413 ? "This file is too large." : "This file could not be added.";
+// An `upload` that knows what the person can do about it says so in `reason`.
+const reasonOf = error => error?.reason ? error.reason : error?.status === 413 ? "This file is too large." : "This file could not be added.";
 
 // `read` and `write` hold the files of one session's composer. `write` ignores
 // a session that is no longer on the screen. `upload` gets a signal, which

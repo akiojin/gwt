@@ -30,6 +30,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use gwt_core::per_key::PerKey;
 
+use crate::scheduler_review_target::{work_issue_number, Asked, ReviewTarget, ReviewTargets};
+
 /// The check name registered as a required status check.
 pub const REVIEW_CHECK_NAME: &str = "Independent Review";
 
@@ -48,6 +50,7 @@ const MAX_WRITES_PER_SCAN: usize = 20;
 const TITLE_PENDING: &str = "Waiting for the independent review";
 const TITLE_PASSED: &str = "Independent review passed";
 const TITLE_FAILED: &str = "Independent review failed";
+const TITLE_UNPROVEN: &str = "Waiting for the record of whose pull request this is";
 const TITLE_NOT_APPLICABLE: &str = "Not subject to independent review";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,15 +58,32 @@ pub(crate) enum ReviewCheckState {
     Pending,
     Passed,
     Failed,
+    /// An Issue under work may be delivered by it, and its owner has not
+    /// settled that (issue-monitor-autonomous-mode FR-181).
+    Unproven,
     NotApplicable,
 }
 
 impl ReviewCheckState {
+    /// Whether `published` stays although this host wants `self`. Neither
+    /// "not ours" nor "not settled" says anything against what another host,
+    /// or an earlier scan, reported for the same commit.
+    fn gives_way_to(self, published: Self) -> bool {
+        match self {
+            Self::NotApplicable => published != Self::NotApplicable,
+            Self::Unproven => {
+                matches!(published, Self::Pending | Self::Passed | Self::Failed)
+            }
+            Self::Pending | Self::Passed | Self::Failed => false,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Pending => TITLE_PENDING,
             Self::Passed => TITLE_PASSED,
             Self::Failed => TITLE_FAILED,
+            Self::Unproven => TITLE_UNPROVEN,
             Self::NotApplicable => TITLE_NOT_APPLICABLE,
         }
     }
@@ -77,6 +97,9 @@ impl ReviewCheckState {
             Self::Failed => {
                 "gwt Issues accepted a FAIL verdict for this head commit. A new head is reviewed again."
             }
+            Self::Unproven => {
+                "An Issue that gwt works on may be delivered by this pull request. Its agent runs pr.review_target.record to say so. A new commit is looked at again."
+            }
             Self::NotApplicable => {
                 "This pull request is not delivered through the gwt Issues independent review."
             }
@@ -87,11 +110,11 @@ impl ReviewCheckState {
         let mut body = serde_json::json!({
             "name": REVIEW_CHECK_NAME,
             "head_sha": head_sha,
-            "status": if self == Self::Pending { "in_progress" } else { "completed" },
+            "status": if matches!(self, Self::Pending | Self::Unproven) { "in_progress" } else { "completed" },
             "output": { "title": self.title(), "summary": self.summary() },
         });
         match self {
-            Self::Pending => {}
+            Self::Pending | Self::Unproven => {}
             Self::Failed => body["conclusion"] = "failure".into(),
             Self::Passed | Self::NotApplicable => body["conclusion"] = "success".into(),
         }
@@ -108,6 +131,7 @@ impl ReviewCheckState {
                 Some(Self::NotApplicable)
             }
             ("completed", Some("failure")) => Some(Self::Failed),
+            ("in_progress", _) if title == Some(TITLE_UNPROVEN) => Some(Self::Unproven),
             ("in_progress", _) => Some(Self::Pending),
             _ => None,
         }
@@ -122,40 +146,24 @@ pub(crate) struct OwnReview<'a> {
     pub review_passed: Option<bool>,
 }
 
-/// `N` of a `work/issue-N` head.
-fn work_issue_number(head_ref: &str) -> Option<u64> {
-    let number = head_ref.strip_prefix("work/issue-")?;
-    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| number.parse().ok())
-        .flatten()
-}
-
-/// The check one open PR should show, or `None` when this Monitor must not
-/// publish for it.
+/// The check of a PR whose Issue this host reviews, or `None` when the Issue
+/// is not under work here. Only a verdict bound to this PR and this head
+/// counts; everything else is pending.
 ///
-/// - `own` is the in-flight review of the PR's Issue on this host. Only a
-///   verdict bound to this PR and this head counts; everything else is
-///   pending.
-/// - Without a local record, an Issue PR may belong to another host. Never
-///   overwrite its check with a not-applicable success (decision 70).
+/// Without a local record, an Issue PR may belong to another host. Never
+/// overwrite its check with a not-applicable success (decision 70).
 pub(crate) fn desired_review_check(
     pr_number: u64,
-    head_ref: &str,
     head_sha: &str,
     own: Option<OwnReview<'_>>,
 ) -> Option<ReviewCheckState> {
-    if let Some(own) = own {
-        let bound = own.pr_number == Some(pr_number) && own.reviewed_sha == Some(head_sha);
-        return Some(match own.review_passed.filter(|_| bound) {
-            Some(true) => ReviewCheckState::Passed,
-            Some(false) => ReviewCheckState::Failed,
-            None => ReviewCheckState::Pending,
-        });
-    }
-    if work_issue_number(head_ref).is_none() {
-        return Some(ReviewCheckState::NotApplicable);
-    }
-    None
+    let own = own?;
+    let bound = own.pr_number == Some(pr_number) && own.reviewed_sha == Some(head_sha);
+    Some(match own.review_passed.filter(|_| bound) {
+        Some(true) => ReviewCheckState::Passed,
+        Some(false) => ReviewCheckState::Failed,
+        None => ReviewCheckState::Pending,
+    })
 }
 
 /// One open PR and the check it should show.
@@ -168,25 +176,71 @@ pub(crate) struct DesiredReviewCheck {
 
 pub(crate) fn desired_review_checks(
     monitor: &crate::SchedulerState,
-    heads: &[gwt_git::pr_status::OpenPrHead],
+    open: &gwt_git::pr_status::OpenPrInventory,
+    targets: &ReviewTargets,
 ) -> Vec<DesiredReviewCheck> {
     let in_flight = monitor.autonomous_in_flight_issues();
-    heads
+    let own = |issue_number: u64| {
+        let record = monitor.autonomous_record(issue_number)?;
+        Some(OwnReview {
+            pr_number: record.pr_number,
+            reviewed_sha: record.reviewed_sha.as_deref(),
+            review_passed: record.review_passed,
+        })
+    };
+    let resolved = in_flight
+        .iter()
+        .map(|&issue_number| {
+            let branch = monitor.work_branch(issue_number);
+            let under_review = own(issue_number)
+                .and_then(|own| Some((own.pr_number?, own.reviewed_sha?)));
+            let asked = Asked {
+                issue_number,
+                branch: &branch,
+                under_review,
+            };
+            (issue_number, targets.resolve(&asked, open))
+        })
+        .collect::<Vec<_>>();
+    // FR-181 (4): a PR from another branch than a work branch.
+    let of_another_branch = |head: &gwt_git::pr_status::OpenPrHead| {
+        for (issue_number, target) in &resolved {
+            match target {
+                Ok(ReviewTarget::Pull(pull)) if pull.number == head.number => {
+                    return desired_review_check(head.number, &head.head_sha, own(*issue_number));
+                }
+                Ok(ReviewTarget::Held(held)) if held.pulls.contains(&head.number) => {
+                    return Some(ReviewCheckState::Unproven);
+                }
+                _ => {}
+            }
+        }
+        // A record that no Issue under work here answers for may be another
+        // host's to judge. What cannot be read is no reason to pass it.
+        match targets.names(head.number) {
+            Ok(false) => Some(ReviewCheckState::NotApplicable),
+            Ok(true) => None,
+            Err(error) => {
+                tracing::warn!(pr = head.number, %error, "review check withheld");
+                None
+            }
+        }
+    };
+    open.heads
         .iter()
         .filter_map(|head| {
-            let issue_number = work_issue_number(&head.head_ref);
-            let own = issue_number
-                .filter(|number| in_flight.contains(number))
-                .and_then(|number| monitor.autonomous_record(number))
-                .map(|record| OwnReview {
-                    pr_number: record.pr_number,
-                    reviewed_sha: record.reviewed_sha.as_deref(),
-                    review_passed: record.review_passed,
-                });
+            let state = match work_issue_number(&head.head_ref) {
+                Some(number) => desired_review_check(
+                    head.number,
+                    &head.head_sha,
+                    own(number).filter(|_| in_flight.contains(&number)),
+                ),
+                None => of_another_branch(head),
+            }?;
             Some(DesiredReviewCheck {
                 pr_number: head.number,
                 head_sha: head.head_sha.clone(),
-                state: desired_review_check(head.number, &head.head_ref, &head.head_sha, own)?,
+                state,
             })
         })
         .collect()
@@ -224,13 +278,20 @@ pub(crate) fn reconcile_review_checks(
         }
         // A head this process has not written to may already carry the check
         // from before a restart or from another host.
-        let known_head = ledger
+        let known = ledger
             .0
             .get(&check.pr_number)
-            .is_some_and(|(sha, _)| *sha == check.head_sha);
-        if !known_head {
+            .filter(|(sha, _)| *sha == check.head_sha)
+            .map(|(_, state)| *state);
+        // This process may take back its own question about the owner.
+        let asked_here = known == Some(ReviewCheckState::Unproven);
+        let gives_way = |published| {
+            check.state.gives_way_to(published)
+                && !(asked_here && published == ReviewCheckState::Unproven)
+        };
+        if known.is_none_or(|known| check.state.gives_way_to(known)) {
             match api.published(&check.head_sha) {
-                Ok(Some(state)) if state == check.state => {
+                Ok(Some(state)) if state == check.state || gives_way(state) => {
                     ledger.0.insert(check.pr_number, wanted);
                     continue;
                 }
@@ -586,7 +647,8 @@ pub(crate) fn publish_review_checks(
             }
         },
     };
-    let desired = desired_review_checks(monitor, &inventory.heads);
+    let targets = ReviewTargets::read(repo_path, repository);
+    let desired = desired_review_checks(monitor, inventory, &targets);
     if let Some((ledger, api)) = publisher.as_mut() {
         reconcile_review_checks(&desired, ledger, api);
     }
@@ -611,7 +673,7 @@ mod tests {
     /// AC-3: only a PASS accepted for this PR at this head is a success.
     #[test]
     fn only_a_pass_verdict_for_the_current_head_succeeds() {
-        let desired = |own| desired_review_check(PR, "work/issue-42", HEAD, own);
+        let desired = |own| desired_review_check(PR, HEAD, own);
         assert_eq!(
             desired(own(Some(PR), Some(HEAD), Some(true))),
             Some(ReviewCheckState::Passed)
@@ -634,7 +696,18 @@ mod tests {
     /// outside the review; otherwise the required check stays unreported.
     #[test]
     fn prs_without_an_own_review_are_classified_fail_closed() {
-        let desired = |head_ref| desired_review_check(PR, head_ref, HEAD, None);
+        use crate::scheduler_review_target::tests as fixtures;
+        let monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs::default(),
+        );
+        let desired = |head_ref| {
+            let open = fixtures::open(&[fixtures::head(PR, head_ref, &[])]);
+            let targets = fixtures::targets(Vec::new(), |_| Ok(true));
+            desired_review_checks(&monitor, &open, &targets)
+                .first()
+                .map(|check| check.state)
+        };
         assert_eq!(
             desired("dependabot/cargo/serde-1.0"),
             Some(ReviewCheckState::NotApplicable)
@@ -656,10 +729,14 @@ mod tests {
         assert!(pending.get("conclusion").is_none());
         assert_eq!(pending["name"], REVIEW_CHECK_NAME);
         assert_eq!(pending["head_sha"], HEAD);
+        let unproven = body(ReviewCheckState::Unproven);
+        assert_eq!(unproven["status"], "in_progress");
+        assert!(unproven.get("conclusion").is_none());
         for state in [
             ReviewCheckState::Pending,
             ReviewCheckState::Passed,
             ReviewCheckState::Failed,
+            ReviewCheckState::Unproven,
             ReviewCheckState::NotApplicable,
         ] {
             let mut run = body(state);
@@ -752,6 +829,100 @@ mod tests {
         let desired = [check(7, "aaa", ReviewCheckState::Pending)];
         assert_eq!(reconcile_review_checks(&desired, &mut ledger, &mut api), 1);
         assert_eq!(api.remote["aaa"], ReviewCheckState::Pending);
+    }
+
+    /// AC-196: what this host cannot tell never replaces what another host
+    /// published, and it is not asked about again on every scan.
+    #[test]
+    fn a_host_that_reviews_nothing_keeps_the_check_of_the_one_that_does() {
+        use ReviewCheckState::{Failed, NotApplicable, Passed, Pending, Unproven};
+        for (wanted, published, kept) in [
+            (NotApplicable, Some(Pending), true),
+            (NotApplicable, Some(Passed), true),
+            (NotApplicable, Some(Failed), true),
+            (NotApplicable, Some(Unproven), true),
+            (NotApplicable, None, false),
+            (Unproven, Some(Pending), true),
+            (Unproven, Some(Passed), true),
+            (Unproven, Some(Failed), true),
+            (Unproven, Some(NotApplicable), false),
+            (Unproven, None, false),
+            (Pending, Some(Unproven), false),
+        ] {
+            let mut ledger = ReviewCheckLedger::default();
+            let mut api = FakeApi::default();
+            api.remote
+                .extend(published.map(|state| ("aaa".to_string(), state)));
+            let desired = [check(9, "aaa", wanted)];
+            for _ in 0..2 {
+                reconcile_review_checks(&desired, &mut ledger, &mut api);
+            }
+            let expected = if kept { published.unwrap() } else { wanted };
+            assert_eq!(api.remote["aaa"], expected, "{wanted:?} over {published:?}");
+            assert_eq!(api.reads, 1, "{wanted:?} over {published:?}");
+        }
+        // A verdict stays after its review is over. The question of whose pull
+        // request it is ends when this process no longer asks it.
+        for (first, kept) in [(Passed, true), (Unproven, false)] {
+            let mut ledger = ReviewCheckLedger::default();
+            let mut api = FakeApi::default();
+            for state in [first, NotApplicable] {
+                reconcile_review_checks(&[check(9, "aaa", state)], &mut ledger, &mut api);
+            }
+            assert_eq!(api.remote["aaa"], if kept { first } else { NotApplicable });
+        }
+    }
+
+    /// AC-196: the check of a pull request from another branch follows the
+    /// same target as its review.
+    #[test]
+    fn the_check_follows_the_target_that_the_review_uses() {
+        use crate::scheduler_review_target::tests as fixtures;
+        use ReviewCheckState::{NotApplicable, Passed, Pending, Unproven};
+        let fresh = || {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs::default(),
+            );
+            monitor.set_source_repository(Some(("owner", "repo")));
+            monitor
+        };
+        let mut monitor = fresh();
+        monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
+        let state = |monitor: &crate::SchedulerState, head: gwt_git::pr_status::OpenPrHead, records, current| {
+            desired_review_checks(
+                monitor,
+                &fixtures::open(&[head]),
+                &fixtures::targets(records, current),
+            )
+            .first()
+            .map(|check| check.state)
+        };
+        let alias = || fixtures::head(9, "claude/fix", &[]);
+        let claims = || fixtures::head(9, "claude/fix", &[42]);
+        let recorded = || vec![fixtures::record(42, 9)];
+        assert_eq!(state(&monitor, alias(), recorded(), |_| Ok(true)), Some(Pending));
+        assert_eq!(state(&monitor, claims(), vec![], |_| Ok(true)), Some(Unproven));
+        assert_eq!(state(&monitor, alias(), recorded(), |_| Ok(false)), Some(Unproven));
+        assert_eq!(
+            state(&monitor, alias(), recorded(), |_| Err(std::io::Error::other("busy"))),
+            None,
+            "nothing is said when the owner cannot be asked"
+        );
+        assert_eq!(state(&monitor, alias(), vec![], |_| Ok(true)), Some(NotApplicable));
+
+        monitor.begin_review(42, 9, "aaa111");
+        monitor.record_review_verdict(42, true);
+        // The agent may be gone once its review ran.
+        assert_eq!(state(&monitor, alias(), recorded(), |_| Ok(false)), Some(Passed));
+        let mut moved = alias();
+        moved.head_sha = "bbb222".into();
+        assert_eq!(state(&monitor, moved, recorded(), |_| Ok(true)), Some(Unproven));
+
+        // The Issue is not under work here: another host may review it.
+        let idle = fresh();
+        assert_eq!(state(&idle, alias(), recorded(), |_| Ok(true)), None);
+        assert_eq!(state(&idle, claims(), vec![], |_| Ok(true)), Some(NotApplicable));
     }
 
     #[test]

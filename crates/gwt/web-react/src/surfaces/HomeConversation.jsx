@@ -32,6 +32,7 @@ const COPY = {
   you: "You",
   replyWaiting: "The Project Manager is thinking",
   replyWaitsFor: "Still at work. It reads your message next.",
+  replyComes: "It read your message and is at work. The answer comes next.",
   marks: { sending: "Sending", arrived: "Arrived", read: "Read" },
   sendAgain: "Send again",
   dismiss: "Dismiss",
@@ -97,6 +98,9 @@ const COPY = {
   report: project => `Open ${project} report`,
   present: { next: "Then", ask: "Needs from you", updated: "Updated" },
 };
+
+// What the sign at the end says of the person's last message.
+const replyState = ({ waits, isRead }) => waits ? COPY.replyWaitsFor : isRead ? COPY.replyComes : null;
 // More projects than this are offered as one list instead of buttons.
 const maxRouteButtons = 3;
 
@@ -692,8 +696,8 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
             <Time iso={topic.createdAt} /> <b>{topic.text}</b>{topic.why ? <span className="chat-notice__why">{topic.why}</span> : null}
           </p>
         ) : topic.kind === "reply-waiting" ? (
-          <Message key={topic.id} role="status" aria-label={topic.waits ? COPY.replyWaitsFor : COPY.replyWaiting} avatar={view.pm.avatar} name={view.pm.name} stance="watch" continued data-home-replying=""
-            words={<span className="gwt-home__thinking"><span className="gwt-home__dots" aria-hidden="true"><i /><i /><i /></span>{topic.waits ? <small>{COPY.replyWaitsFor}</small> : null}</span>} />
+          <Message key={topic.id} role="status" aria-label={replyState(topic) ?? COPY.replyWaiting} avatar={view.pm.avatar} name={view.pm.name} stance="watch" continued data-home-replying=""
+            words={<span className="gwt-home__thinking"><span className="gwt-home__dots" aria-hidden="true"><i /><i /><i /></span>{replyState(topic) ? <small>{replyState(topic)}</small> : null}</span>} />
         ) : topic.kind === "decision" ? (
           <Question key={topic.id} topic={topic} view={view} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} onReply={reply} />
         ) : topic.kind === "answered" || topic.kind === "withdrawn" ? (

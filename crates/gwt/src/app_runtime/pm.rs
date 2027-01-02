@@ -474,7 +474,42 @@ pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections:
     waiting.extend(gwt::request_task_sharing::questions::waiting_for_the_pm(
         project_root,
     ));
+    waiting.extend(answers_for_an_ended_agent(project_root));
     waiting
+}
+
+/// pm-agent FR-229: an agent that asked the user and freed its place goes on
+/// only when the Project Manager queues its Issue again, so the answer is news
+/// for the PM.
+fn answers_for_an_ended_agent(project_root: &Path) -> Vec<String> {
+    use gwt_core::decision_queue::{pending_deliveries, Waiter};
+    let deliveries = match pending_deliveries(project_root) {
+        Ok(deliveries) if deliveries.is_empty() => return Vec::new(),
+        Ok(deliveries) => deliveries,
+        Err(error) => {
+            tracing::warn!(%error, "the answers could not be read for the PM's tick");
+            return Vec::new();
+        }
+    };
+    let path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+    let Ok(prefs) = gwt::load_scheduler_prefs(&path) else {
+        return Vec::new();
+    };
+    prefs
+        .autonomous_records
+        .iter()
+        .filter_map(|record| {
+            let ended = record.work_failure.as_ref()?.session_id.as_deref()?;
+            deliveries
+                .iter()
+                .find(|delivery| {
+                    matches!(&delivery.waiter, Waiter::Session { session_id } if session_id == ended)
+                })
+                .map(|delivery| {
+                    format!("answered:{}:{}", record.issue_number, delivery.decision_id)
+                })
+        })
+        .collect()
 }
 
 /// What a round of the Project Manager starts with, beside its first sentence.
@@ -4586,6 +4621,7 @@ impl AppRuntime {
             copy.clone(),
         );
         config.execution_account_id = place.account;
+        gwt::pm_skills::leave_out_other_skills(&mut config);
         // Whatever is not opened again is handed over, also when it was meant
         // to be opened and cannot.
         let left_behind = source

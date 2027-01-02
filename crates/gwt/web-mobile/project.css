@@ -78,12 +78,12 @@ button.quote::after { position: absolute; inset: -6px 0; content: ""; }
 .typing .attach { width: 48px; padding: 0; font-size: 24px; font-weight: 400; line-height: 1; }
 /* The files of a message, above the field, and under its words once it is sent. */
 .files { display: flex; flex-direction: column; overflow-y: auto; max-height: 30dvh; margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); list-style: none; }
-.files li { display: flex; align-items: center; min-height: 48px; padding-left: var(--space-3); }
+.files li { display: flex; flex: none; align-items: center; min-height: 48px; padding-left: var(--space-3); }
 .files li + li { border-top: 1px solid var(--color-border); }
 .files span { flex: 1; min-width: 0; }
 .files :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files b { color: var(--color-text); font-size: 15px; font-weight: 600; }
-.files small { color: var(--color-text-muted); font-size: 13px; }
+.files small { color: var(--color-text-muted); font-size: 13px; white-space: normal; }
 .files button { flex: none; min-width: 48px; min-height: 48px; padding: 0 var(--space-2); }
 .words canvas { display: block; max-width: 100%; max-height: 240px; width: auto; height: auto; margin-top: var(--space-2); border-radius: var(--radius-sm); }
 .words .file { display: block; margin-top: var(--space-1); color: var(--color-text-muted); font-size: 14px; overflow-wrap: anywhere; }

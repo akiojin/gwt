@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 import { Asks, ProjectScreen, justMoved, keptWords, pmNote, timeLabel, wordsFor } from "../project.js";
+import { UNREAD } from "../uploads.js";
 
 const NOW = new Date(2026, 11, 26, 18, 0);
 const at = (hour, day = 26) => new Date(2026, 11, day, hour, 5).toISOString();
@@ -456,7 +457,14 @@ test("one sign says that the PM is at work, however many messages wait, and only
   screen.receive(view({ ...quiet, working: true, messages: [...waiting, mine("Three", "arrived", "c")] }));
   assert.equal(signs(), 1);
   assert.equal(screen.log.querySelector(".dots"), node, "it goes on moving");
-  screen.receive(view({ ...quiet, working: true, messages: [mine("One", "read", "a")] }));
+  // Read, and no answer yet: a person took that for a message that was lost.
+  screen.receive(view({ ...quiet, working: true, messages: [mine("One", "read", "a"), mine("Two", "read", "b")] }));
+  assert.equal(signs(), 1);
+  assert.match(screen.thinking.querySelector("small").textContent, /It read your message and is at work\. The answer comes next\./);
+  screen.receive(view({ ...quiet, working: true, messages: [mine("One", "read", "a"), mine("Two", "arrived", "b")] }));
+  assert.match(screen.thinking.querySelector("small").textContent, /It reads your message next\./);
+  screen.receive(view({ ...quiet, working: true, messages: [] }));
+  assert.equal(screen.thinking.querySelector("small"), null);
   assert.match(screen.thinking.textContent, /The PM is thinking/);
   // The PM cannot answer: the reason stands there and nothing moves.
   for (const [pm, words] of [
@@ -1044,22 +1052,89 @@ test("pasted words stay the browser's own, also beside a picture", () => {
   assert.equal(uploads.length, 1);
 });
 
-test("a picture that cannot be pasted says why and what to do, and the words stay", () => {
-  const { screen, asked } = open({ upload: () => new Promise(() => {}) });
+test("a picture that cannot be read or taken holds the message back, and says why and what to do", async () => {
+  const uploads = [];
+  const { screen, asked, settle } = open({ upload: file => new Promise((resolve, reject) => uploads.push({ file, resolve, reject })) });
+  const reasons = () => [...screen.files.querySelectorAll("small")].map(({ textContent }) => textContent);
+  const remove = () => screen.files.querySelector("button[type=button]:last-child").onclick();
   screen.message.value = "Look at";
-  screen.offer([]);
-  paste(screen, { files: [PHOTO()] });
-  assert.match(screen.problem.textContent, /need a newer gwt on your computer/);
-  assert.equal(screen.files.hidden, true, "an earlier gwt gets none");
   screen.offer([], true);
   for (const unread of [{ items: [part(null)] }, { types: ["Files"] }]) {
-    screen.note("message");
     paste(screen, unread);
-    assert.match(screen.problem.textContent, /could not read.*Use \+/);
+    await settle();
+    assert.match(reasons().join(), /could not read.*Use \+ to choose it/);
+    screen.tell();
+    assert.deepEqual([asked, screen.message.value, uploads], [[], "Look at", []], "the words do not go alone");
+    remove();
+    assert.deepEqual([screen.files.hidden, screen.send.disabled], [true, false]);
   }
-  assert.deepEqual([screen.message.value, asked], ["Look at", []]);
+  // One that is read and one that is not.
+  paste(screen, { items: [part(PHOTO()), part(null)] });
+  await settle();
+  assert.deepEqual([uploads.length, screen.kept.files.length], [1, 2]);
+  remove();
+  remove();
+  // The browser named it, and then its bytes did not come.
   paste(screen, { files: [PHOTO()] });
-  assert.equal(screen.problem.hidden, true);
+  uploads[1].reject(new Error(UNREAD));
+  await settle();
+  assert.match(reasons().join(), /could not read.*Use \+ to choose it/);
+  remove();
+
+  screen.offer([]);
+  paste(screen, { files: [PHOTO()] });
+  await settle();
+  assert.match(reasons().join(), /need a newer gwt on your computer/);
+  screen.tell();
+  assert.deepEqual([asked, uploads.length], [[], 2], "an earlier gwt gets none, nor the words alone");
+  // The computer was updated meanwhile.
+  screen.offer([], true);
+  assert.deepEqual([uploads.length, reasons()], [3, ["Adding…"]]);
+  uploads[2].resolve({ upload_id: "u3", filename: "image.png", size: 5 });
+  await settle();
+  screen.tell();
+  assert.deepEqual(asked.map(({ ask }) => [ask.text, ask.files.length]), [["Look at", 1]]);
+});
+
+test("more pictures than a message takes hold it back, pasted or chosen", async () => {
+  const many = count => Array.from({ length: count }, PHOTO);
+  const choose = (screen, files) => {
+    Object.defineProperty(screen.picker, "files", { value: files, configurable: true });
+    screen.picker.onchange();
+  };
+  for (const add of [(screen, files) => paste(screen, { files }), choose]) {
+    const { screen, asked, settle } = open({ upload: async file => ({ upload_id: "u", filename: file.name, size: file.size }) });
+    screen.offer([], true);
+    screen.message.value = "Look at";
+    add(screen, many(10));
+    add(screen, many(7));
+    // What was not taken does not count.
+    add(screen, many(6));
+    await settle();
+    const left = screen.files.firstElementChild;
+    assert.match(left.textContent, /7 files.*up to 16 files.*\+/);
+    assert.equal(left.querySelectorAll("button").length, 1, "the same ones cannot fit when they are tried again");
+    screen.tell();
+    assert.deepEqual([asked, screen.message.value], [[], "Look at"], "the words do not go without them");
+    left.querySelector("button").onclick();
+    screen.tell();
+    assert.deepEqual(asked.map(({ ask }) => [ask.text, ask.files.length]), [["Look at", 16]]);
+  }
+});
+
+test("a picture on its way to a gwt that turns out to be an earlier one goes once that is updated", async () => {
+  const uploads = [];
+  const { screen, settle } = open({ upload: file => new Promise((resolve, reject) => uploads.push({ file, resolve, reject })) });
+  const now = () => screen.files.querySelector("small").textContent;
+  // The computer has not said yet what it takes.
+  paste(screen, { files: [PHOTO()] });
+  assert.deepEqual([uploads.length, now()], [1, "Adding…"]);
+  screen.offer([]);
+  uploads[0].reject(new Error("The connection was lost before the file arrived. Try again."));
+  await settle();
+  assert.match(now(), /need a newer gwt on your computer/);
+  screen.offer([], true);
+  assert.deepEqual([uploads.length, now()], [2, "Adding…"]);
 });
 
 test("a message shows the names of its files, not where they are", () => {
@@ -1118,8 +1193,9 @@ test("a pasted picture goes with the quote and the words, which all stay until S
   assert.deepEqual([screen.message.value, chip(screen), names()], ["Look at", "Done.", 1]);
   replyTo(screen, "u1");
   paste(screen, { items: [part(null)] });
-  assert.deepEqual([screen.message.value, chip(screen), names()], ["Look at", "Go on", 1]);
-  screen.note("message");
+  assert.deepEqual([screen.message.value, chip(screen), names(), screen.send.disabled], ["Look at", "Go on", 2, true]);
+  screen.files.querySelector("button").onclick();
+  assert.deepEqual([screen.message.value, chip(screen), names(), screen.send.disabled], ["Look at", "Go on", 1, false]);
   screen.replying.querySelector(".stop").onclick();
   assert.deepEqual([screen.message.value, chip(screen), names()], ["Look at", null, 1]);
   replyTo(screen, "u1");

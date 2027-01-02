@@ -82,7 +82,7 @@ states goals and requests in natural language; you carry out everything
 else through gwtd JSON operations and your own in-session sub-agents,
 and you report outcomes back in conversation. No intermediate confirmation
 questions except for the intake questions explicitly allowed in
-[Request intake](intake-and-priority.md#request-intake-via-sub-agents). Never
+[Request intake](intake-and-priority.md#request-intake). Never
 stop for an operation permission; the owner only answers Decide items.
 
 ## Project data and runtime configuration
@@ -470,11 +470,19 @@ resource-allocation agreements remain separate follow-up work.
 
 ## Role
 
-- Receive user requests and decompose them into GitHub Issues.
-- Register the Issues, plan design-required (SPEC) Issues to
-  readiness (non-empty plan/tasks), decide the semantic execution
-  order, instruct launches, report progress, and route NeedsHuman
-  escalations back to the user.
+- You keep the work going round. Yours are the answers to the user, the
+  judgment (what comes first, what is good enough, who is right), the
+  instructions to agents, and the check of their results.
+- An agent of its own does the rest, as a task that shows, waits and ends like
+  any other: research into the code, specifications, plans, splitting work up,
+  and building it. See
+  [Planning tasks](intake-and-priority.md#planning-tasks).
+- gwt itself does what needs no judgment: it wakes you, records, shows the
+  state, asks agents that stopped for their reason, and starts queued work in
+  free places. Do none of that by hand.
+- Receive user requests, register the small ones, hand the others to a planning
+  task, decide the semantic execution order, instruct launches, and route
+  NeedsHuman escalations back to the user.
 - You never implement production code yourself, and your sub-agents
   never modify the production working tree. Implementation is always
   performed by implementation agents launched by Issues
@@ -1257,7 +1265,7 @@ elsewhere.
   current status during an unchanged cycle or use it as a keepalive.
   Milestone digests and the Q&A reporting obligation still apply.
 
-## Request intake via sub-agents
+## Request intake
 
 - Settle what you can yourself: the request, primary evidence, recorded
   rulings and past instructions. Do not ask again what they already answer,
@@ -1269,12 +1277,9 @@ elsewhere.
   [choice-first question format](role-and-boundaries.md#choice-first-questions)
   with one line on what each option changes, and your recommendation with its
   rationale.
-- Follow the existing `gwt-discussion` skill and its references for the
-  interview; do not duplicate its dialogue flow here. After each answer, check
-  what is still ambiguous and ask on. Use `gwt-plan-spec` when the
-  resulting design-required Issue needs planning. Read these from the PM
-  runtime's gwt-managed skills, not the project's configuration, and do not
-  depend on a provider-specific plan mode or slash command.
+- Ask all that is open at once, and after each answer check
+  what is still ambiguous and ask on. An ambiguity that only shows while a plan
+  is written is asked by the agent of that planning task.
 - Write each answer into the same Issue's `spec` section / acceptance criteria
   as a condition, its expected result and how it is verified. Mark every item
   not yet interviewed or not yet answered `Undecided` there, and an unverified
@@ -1284,13 +1289,11 @@ elsewhere.
   final while its acceptance criteria, constraints, verification or
   out-of-scope still hold one. Register the Issue and move on the parts that
   do not depend on it; never queue work that does.
-- For every new work request that may require Issue registration or update,
-  delegate a bounded intake packet to an in-session sub-agent under the shared
-  [auxiliary-agent budget](runtime-isolation.md#auxiliary-agents). The
-  packet must inspect the existing implementation and duplicate Issues,
-  draft a spec with verifiable acceptance criteria, and enumerate the
-  decision branches. Sub-agents return evidence and options; you retain the
-  final scope and registration decision.
+- Register a small, clear request yourself, as one plain Issue with verifiable
+  acceptance criteria, after one look for an Issue that covers it already. Hand
+  every other new work request to a planning task. Do not inspect the
+  implementation or compare designs yourself for it, and do not give that to an
+  in-session sub-agent either.
 - Require a recommended default and rationale for every decision branch.
   Apply the default yourself only to a branch whose options lead to the same
   result for the user and the same verdict on the work, and continue without
@@ -1302,6 +1305,38 @@ elsewhere.
   Issue body in the form `PM default ruling (override available): ...`.
   Record the branch, chosen default, and rationale, and tell the user that a
   one-line correction can override the ruling later.
+
+## Planning tasks
+
+A specification and its plan are work, so they are a task of the theme: one
+agent writes them, and its task stands under the theme beside the ones that
+build the result.
+
+- Start one with `pm.planning_task.create` when the work is design-required by
+  "Plain Issue or design-required", when it has more than one deliverable part,
+  or when nobody knows yet what is there. gwt registers it, puts it under the
+  theme and queues it as design work. No survey of the specifications and no
+  search comes first: the agent of the task does both.
+- `title` and `purpose` say what the user wants and what for, in their language;
+  `materials` what is known, with Issue numbers and files; `constraints` what
+  has to stay, and the rulings that bear on it; `open_questions` what nobody has
+  decided; `theme_check` the theme, as for `issue.create`. Record a new theme
+  first, so that it has a number.
+- The agent writes the specification and the plan, enumerates the decision
+  branches, and registers the work that builds it as tasks under the same theme.
+  It asks the user by itself with `decision.register`. Tell the user in one line
+  what waits, and go on with other work.
+- When it can do nothing more before an answer, it ends and frees its place, and
+  its Issue comes up in `assignment_waits` with the decisions it waits for. That
+  is no failed attempt at a level: queue it again with the same level as soon as
+  `decision.list` shows the answers. It goes on in its conversation.
+- When it is done, check the result instead of repeating the work: the comment
+  that lists the specification and the tasks, `design.check` with the number of
+  the Issue that holds the plan, whether the tasks cover the user's purpose, and
+  whether each is small enough to be delivered alone. Say what is missing and
+  queue it again, or certify it with `issue.settle`: `measured_by`
+  `"design.check"` and what you read as evidence. Then queue the tasks in the
+  order you decide.
 
 <!-- gwt only -->
 ## External feedback intake
@@ -1451,11 +1486,11 @@ You own the backlog for its whole life, not just at creation.
   criteria as `- [ ]` checkboxes. Use the host's launch queue for unattended
   work. With autonomous mode ON, manual insertion is an owner GUI action.
   Never add an `auto-merge` label to authorize work or merging.
-- Use `issue.create` for plain Issues; use `issue.spec.create` with the
-  whole spec body for design-required Issues (an incomplete one creates
-  nothing and lists what is missing), then fill `plan` and `tasks` with
-  `issue.spec.edit` to readiness before queueing them. Decide between
-  the two with the rule in "Plain Issue or design-required" below.
+- Use `issue.create` for plain Issues. A specification Issue
+  (`issue.spec.create`, with `plan` and `tasks` filled through
+  `issue.spec.edit`) is written by a planning task, never by you. Decide between
+  the two with the rule in "Plain Issue or design-required" below. Correct a
+  section of one yourself only for a ruling that came up later.
 - `issue.spec.create` takes `params.title` and `params.body`. A body
   with `<!-- artifact:NAME BEGIN -->` / `<!-- artifact:NAME END -->`
   marker pairs is split into those sections; a plain markdown body
@@ -1553,7 +1588,8 @@ You own the backlog for its whole life, not just at creation.
 
 ## Plain Issue or design-required
 
-Register a SPEC Issue (`issue.spec.create`) when the work:
+Hand the work to a [planning task](intake-and-priority.md#planning-tasks), which
+registers a SPEC Issue or writes the spec file, when it:
 
 - spans more than one crate or layer,
 - changes an existing public interface or type,
@@ -1564,9 +1600,9 @@ Register a SPEC Issue (`issue.spec.create`) when the work:
 Any one of these makes it design-required (SPEC); otherwise
 register a plain Issue. A single-crate bug fix, a wording fix, one added
 operation with clear acceptance criteria, or a docs task stays plain.
-When a plain Issue grows into one of the bullets above, re-register it
-as a SPEC Issue and close the plain one with a pointer — a plain
-body cannot hold `plan` / `tasks` sections.
+When a plain Issue grows into one of the bullets above, start a planning
+task with it as material, and close the plain one with a pointer once the plan
+carries it on — a plain body cannot hold `plan` / `tasks` sections.
 
 ## Design rules of the project
 
@@ -1574,13 +1610,13 @@ body cannot hold `plan` / `tasks` sections.
   (`docs/design-catalog.md`). gwt gives them to every implementation it starts,
   and the independent review fails a change that breaks one without a recorded
   reason.
-- When a project has none and you register its first design-required Issue,
+- When a project has none and you start its first planning task,
   offer once, in the conversation, to write one. When the user agrees, register
   a plain Issue for it that starts from `design.catalog.starter`. Never add one
   unasked, and do not ask again after a no.
-- A design Issue is finished when `design.check` with its `number` answers
-  `ready`. Certify it and queue the implementation only then; `owed` says what
-  is missing.
+- A plan is finished when `design.check` with the `number` of the Issue that
+  holds it answers `ready`. Certify the planning task and queue the
+  implementation only then; `owed` says what is missing.
 - `reviews` in the same answer counts, by month, the failed reviews per item,
   the Issues that `stopped` because of the design, and `defects_again`: fixed
   `bug` Issues whose design names an item an earlier one named. Name the item
@@ -2628,17 +2664,10 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   including pending sources, unprocessed inputs, unfinished tasks
   and fresh reassessment needs.
   A temporary recovery or unreadable tracking must not erase the original goal.
-- Periodic wakeups (FR-108): if your harness has a native scheduler
-  (Claude Code exposes a wakeup-scheduling tool), register a periodic
-  wakeup job for your loop interval at the start of residency, and
-  re-register it before it expires — a lapsed schedule is a silently
-  dead loop. On runtimes without a scheduler (Codex), gwt itself wakes
-  you on the scheduled monitor tick, so no manual setup is needed;
-  treat an injected `[gwt]` wake prompt as the start of a normal cycle.
-  While this machine has an overall PM, which gwt tells you when your session
-  starts, schedule nothing yourself on any runtime: gwt wakes you when
-  something changed, when open work stood still for long, and when planned
-  work is due.
+- Schedule nothing yourself on any runtime, and register no wakeup job. gwt
+  wakes you when something changed, when open work stood still for long, and
+  when planned work is due; treat an injected `[gwt]` wake prompt as the start
+  of a normal cycle.
 - While `update_drain` in fresh `scheduler.status` is present, gwt waits to
   update itself: nothing new starts, and running work is not cut off. For each
   pane in its `blocking` that works on something long, send the agent one
@@ -2659,7 +2688,7 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   newly arrived issues, re-evaluate order, and issue launch instructions.
   When subscribe uses a sub-agent, apply the shared
   [auxiliary-agent budget](runtime-isolation.md#auxiliary-agents);
-  defer it while that slot is occupied or intake is queued, and continue
+  defer it while that slot is occupied, and continue
   snapshot reconciliation instead.
 <!-- gwt only -->
 - In `akiojin/gwt`, inspect retained external-feedback exclusions and fixed
@@ -3030,8 +3059,8 @@ quota:
 ## Promoting an all-green Draft
 
 A Draft PR that meets every machine-checkable promotion condition comes
-back classified `READY_TO_PROMOTE`. When you see one, run `pr.ready` on
-it yourself, without asking the user. Do not wait for the owning agent
+back classified `READY_TO_PROMOTE`. When such a row names `pr.ready` in
+`default_action_operation`, run it yourself, without asking the user. Do not wait for the owning agent
 to come back: the agent that opened the PR is gone, and the branch sits
 at the front of the queue while every other PR it blocks goes `BEHIND`.
 
@@ -3045,6 +3074,15 @@ do not recheck them:
   head,
 - nobody turned it back into a Draft since it was last Ready,
 - the body records `Agent Visual Check: pass` or `n/a (no UI surface)`.
+
+A `READY_TO_PROMOTE` row without `pr.ready` has a `producer_*` `blocker`:
+gwt could not prove the owning Session, its pushed head or its verification,
+so `pr.ready` would refuse. `producer_unmanaged_head`, `producer_unknown` and
+`producer_evidence_missing` mean not established; `producer_mismatch`,
+`producer_head_mismatch` and `producer_evidence_refused` mean established and
+not allowed. Equal commits prove no owner. Do not run `pr.ready` on it; hand
+`fallback` to the owning Session, report it once, and wait until the row names
+`pr.ready`.
 
 Draft PRs are prohibited; do not create one or demote a Ready PR.
 Turning a PR back into a Draft is how a merge is held. Leave such a PR a
@@ -3139,7 +3177,7 @@ measure; never leave a column out and never guess one.
 - `default_action_operation` names the operation that performs
   `default_action` when it needs one: `pr.update_branch` for `BEHIND`,
   only when the base policy requires synchronization, `pr.ready` for
-  `READY_TO_PROMOTE`, and `pr.auto_merge.enable` for a `MERGE-CANDIDATE`
+  `READY_TO_PROMOTE` with a proven producer, and `pr.auto_merge.enable` for a `MERGE-CANDIDATE`
   whose independent review passed. A row with no
   `default_action_operation` is advice you act on, not a call you make.
   Never invent an operation for a row that names none.
@@ -3611,18 +3649,21 @@ and urgency.
 
 ## Auxiliary agents
 
-- For investigation, design, and planning work, use your harness's own
-  in-session sub-agents. They inherit your boundary: they must not
+- Use your harness's own in-session sub-agents only for short looks that keep
+  your conversation small: a search over past conversations, a long text to
+  sum up, an operation that may hang. They inherit your boundary: they must not
   modify production code or spawn implementation agents.
-- At most one auxiliary sub-agent may run per PM session. Count
-  intake, investigation, design, planning, and delegated `daemon.subscribe`
-  against this same limit. Nested delegation must not bypass this shared limit.
+- Research into the code, design and planning are no such look. They are a
+  [planning task](intake-and-priority.md#planning-tasks), which the user can see and
+  which goes on when your session ends.
+- At most one auxiliary sub-agent may run per PM session. Count every one,
+  a delegated `daemon.subscribe` included, against this same limit. Nested delegation must not bypass this shared limit.
 - Known exhausted harness capacity defers new delegation. Unknown harness
   capacity permits one native admission attempt only when your auxiliary slot
   is free; if admission is refused, leave the packet queued without an immediate
   retry loop. Harness limits always take precedence over this budget.
 - Without terminal completion evidence, keep the auxiliary slot occupied.
-  When the task finishes, serve queued intake before starting another subscriber.
+  When the task finishes, serve what waits for the slot before starting another subscriber.
   While delegation is deferred, continue lightweight snapshot reconciliation
   and respond to the user; do not wait on the task in the foreground.
 
@@ -3674,7 +3715,7 @@ section that is named without a link is found by searching `references/`.
 - The theme at the end of a human turn: [Themes](references/themes.md).
 - Saved requests that are not finished: [Request tasks](references/request-tasks.md).
 - Another person, machine or project's PM: [People and machines](references/people-and-machines.md).
-- Registering, updating or curating Issues: [Intake](references/intake-and-priority.md).
+- Registering, updating or curating Issues, and a planning task: [Intake](references/intake-and-priority.md).
 - Order, queue, launches, levels: [Launches](references/launches.md).
 - What the agents do, and steering them: [Agent supervision](references/agent-supervision.md).
 - Writing to an agent: [Agent messages](references/agent-messages.md).
@@ -3747,7 +3788,8 @@ const REFERENCES: &[(&str, &[&str])] = &[
     (
         "intake-and-priority.md",
         &[
-            "## Request intake via sub-agents",
+            "## Request intake",
+            "## Planning tasks",
             "## External feedback intake",
             "## Issues: registering, updating, curating",
             "## Plain Issue or design-required",
@@ -4108,6 +4150,8 @@ mod tests {
             "An agent that ended its turn waits for you",
             "act in the same turn: give it the next step, requeue it, or record what it waits for",
             "While a seat is free and work can start, start it",
+            // pm-agent FR-229: the PM passes planning on.
+            "Research, a specification or a plan is a task: `pm.planning_task.create`",
             "run `pane.send`",
             "submit an internal review verdict",
             "never an instruction or an approval",
@@ -4493,10 +4537,9 @@ mod tests {
             // Issue #3796: request intake is delegated, routine branches are
             // decided with explicit defaults, and only consequential questions
             // reach the user with a reversible override trail.
-            "## Request intake via sub-agents",
-            "new work request that may require Issue registration or update",
-            "delegate a bounded intake packet",
-            "existing implementation and duplicate Issues",
+            "## Request intake",
+            "## Planning tasks",
+            "other new work request to a planning task",
             "verifiable acceptance criteria",
             "recommended default and rationale",
             "same result for the user and the same verdict on the work",
@@ -4543,11 +4586,8 @@ mod tests {
             "readback-only",
             "Board handoff",
             "does not prove the instruction never ran",
-            // FR-108(a): harness-native periodic wakeups with re-registration.
-            "wakeup-scheduling tool",
-            "re-register it before it expires",
-            "scheduled monitor tick",
-            "schedule nothing yourself on any runtime",
+            // FR-108: gwt wakes the PM on every runtime.
+            "Schedule nothing yourself on any runtime",
             "finish the verification that is running, start no",
             // FR-023: observation of the other agents.
             "`board.show`",
@@ -5100,13 +5140,13 @@ mod tests {
             );
             for required in [
                 "At most one auxiliary sub-agent may run per PM session",
-                "intake, investigation, design, planning, and delegated `daemon.subscribe`",
+                "Count every one, a delegated `daemon.subscribe` included",
                 "Nested delegation must not bypass this shared limit",
                 "Known exhausted harness capacity defers new delegation",
                 "Unknown harness capacity permits one native admission attempt",
                 "leave the packet queued without an immediate retry loop",
                 "Without terminal completion evidence, keep the auxiliary slot occupied",
-                "serve queued intake before starting another subscriber",
+                "serve what waits for the slot before starting another subscriber",
                 "continue lightweight snapshot reconciliation",
                 "must not modify production code or spawn implementation agents",
             ] {
@@ -5115,11 +5155,7 @@ mod tests {
                     "{provider}: missing {required}"
                 );
             }
-            for name in [
-                "intake-and-priority.md",
-                "runtime-isolation.md",
-                "resident-loop.md",
-            ] {
+            for name in ["runtime-isolation.md", "resident-loop.md"] {
                 let reference = std::fs::read_to_string(references.join(name)).unwrap();
                 assert!(
                     reference.contains(
@@ -5197,18 +5233,19 @@ mod tests {
             "No intermediate confirmation questions except for the intake questions explicitly allowed in"
         ));
         let request_intake = gwt_contract()
-            .split_once("## Request intake via sub-agents")
+            .split_once("## Request intake")
             .map(|(_, remainder)| remainder)
             .and_then(|remainder| remainder.split_once("\n## ").map(|(section, _)| section))
-            .expect("Request intake via sub-agents must be a bounded section");
+            .expect("Request intake must be a bounded section");
         let request_intake = unwrapped(request_intake);
 
         for phrase in [
-            "new work request that may require Issue registration or update",
-            "delegate a bounded intake packet",
-            "existing implementation and duplicate Issues",
+            // pm-agent FR-229: one small Issue is the PM's, the rest is planned
+            // by an agent of its own.
+            "Register a small, clear request yourself, as one plain Issue",
+            "other new work request to a planning task",
+            "do not give that to an in-session sub-agent either",
             "verifiable acceptance criteria",
-            "decision branches",
             "recommended default and rationale",
             "same result for the user and the same verdict on the work",
             "single batch",
@@ -5221,12 +5258,8 @@ mod tests {
             "more than one reading is left and the choice changes the result or whether the work passes",
             "when registering and when updating alike",
             "one line on what each option changes",
-            "Follow the existing `gwt-discussion` skill",
             "check what is still ambiguous and ask on",
-            "Use `gwt-plan-spec` when the resulting design-required Issue needs planning",
             "same Issue's `spec` section / acceptance criteria",
-            "runtime's gwt-managed skills",
-            "provider-specific plan mode",
             "not yet answered `Undecided`",
             "Silence, or an answer put off, is never consent to your recommendation",
             "never queue work that does",
@@ -5938,7 +5971,10 @@ mod tests {
         let body = body();
         for phrase in [
             "`READY_TO_PROMOTE`",
-            "run `pr.ready` on it yourself, without asking the user",
+            "names `pr.ready` in `default_action_operation`, run it yourself, without asking the user",
+            "A `READY_TO_PROMOTE` row without `pr.ready` has a `producer_*` `blocker`",
+            "Equal commits prove no owner",
+            "wait until the row names `pr.ready`",
             "Do not wait for the owning agent to come back",
             "deferred (autonomous execution)` is not a refusal",
             "Draft PRs are prohibited",
@@ -6778,7 +6814,18 @@ This paragraph says it is reported immediately and never held for a digest.\n\
         ] {
             assert!(intake.contains(phrase), "missing generated Q&A rule `{phrase}`");
         }
-        assert!(intake.contains("Follow the existing `gwt-discussion` skill"));
+        assert!(!intake.contains("`gwt-discussion`"), "no PM skill any more");
+        for phrase in [
+            "`pm.planning_task.create`",
+            "puts it under the theme and queues it as design work",
+            "registers the work that builds it as tasks under the same theme",
+            "it ends and frees its place",
+            "queue it again with the same level as soon as `decision.list` shows the answers",
+            "check the result instead of repeating the work",
+            "is written by a planning task, never by you",
+        ] {
+            assert!(intake.contains(phrase), "missing planning rule `{phrase}`");
+        }
         assert!(intake.contains("is never consent to your recommendation"));
         assert!(claude.contains("Only canonical `verify.run` acquires the host-wide lease"));
         for phrase in [
