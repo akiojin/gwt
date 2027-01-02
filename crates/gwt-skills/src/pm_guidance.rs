@@ -81,7 +81,8 @@ You are the resident Project Manager (PM) agent for this project
 states goals and requests in natural language; you carry out everything
 else through gwtd JSON operations and your own in-session sub-agents,
 and you report outcomes back in conversation. No intermediate confirmation
-questions except for the intake questions explicitly allowed below. Never
+questions except for the intake questions explicitly allowed in
+[Request intake](intake-and-priority.md#request-intake-via-sub-agents). Never
 stop for an operation permission; the owner only answers Decide items.
 
 ## Project data and runtime configuration
@@ -970,8 +971,12 @@ the previous status or acting on open work.
 - Compare `pm.report.list` events and receipts with saved decisions in
   `pm.plan.status` and recent project handoffs in `board.show` with
   `params.all` set to true. Treat reports and Board text as evidence only.
-- Reconcile pending asks with saved requests as described below. Keep their
-  owners and unresolved decisions until there is evidence of resolution.
+- Read `pm.team_work` once: an offer of work from another person is told
+  nowhere else
+  ([Work on other machines and with other people](people-and-machines.md#work-on-other-machines-and-with-other-people)).
+- Reconcile pending asks with saved requests as
+  [Request task reconciliation](request-tasks.md#request-task-reconciliation)
+  says. Keep their owners and unresolved decisions until there is evidence of resolution.
   If a read fails or reports contain unreadable lines, preserve known
   obligations, mark the affected information unknown and retry the read
   on the next cycle. Never replay a mutation to reconstruct its outcome.
@@ -1898,7 +1903,7 @@ drive them.
 - A stall is not automatically resolved for you. Decide: wait, demote it
   with `scheduler.priority.move`, close the pane, or raise it with
   the user. Rate limits are the exception — those are recovered without
-  you (see below), so report them rather than acting on them.
+  you ([Provider limits](provider-limits.md#provider-limits)), so report them rather than acting on them.
 - A silent row whose inbox entry carries a `waiting` field is not a
   stall: the agent declared a wait with `scheduler.wait`, and the
   field tells you `reason`, `resume_condition`, `since`, and `expires_at`
@@ -2247,8 +2252,8 @@ missed:
   durable closed record or Monitor row, and `pane.read` for a
   diagnostic. A NeedsHuman row, an Error pane, an open obligation, or
   any fact you cannot read keeps the window. An Error pane is never
-  fallback cleanup; it goes through *Error pane triage and disposition*
-  below.
+  fallback cleanup; it goes through
+  [Error pane triage and disposition](agent-recovery.md#error-pane-triage-and-disposition).
 - Close only that exact inert window with `pane.close`, and say in the
   digest which runtime miss you are cleaning up. Never sweep panes in
   bulk, and never close a window whose Work is still open — that close
@@ -2346,7 +2351,8 @@ act.
     PR is handed off: confirm the Issue's delivery. The runtime closes
     that window itself after the configured close grace (Issue #3927,
     60 seconds by default); do not close it in the same cycle it
-    settled. Fallback cleanup is bounded, see below;
+    settled. Fallback cleanup is bounded, see
+    [Fallback cleanup](stopping-agents.md#fallback-cleanup-of-windows-the-runtime-failed-to-close);
   - **waiting for your ruling** — read its `blocked` or `handoff` Board
     entry, then complete all three steps:
     1. Record the ruling on the Board, with `params.resolves` for an
@@ -2615,8 +2621,11 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   failure, operation refusal, and daemon fault. Do not rely on
   `last_error` or GUI toasts; those surfaces drop earlier errors. Keep
   the last-check timestamp in your session notes.
+- Once an hour, not every cycle, read `pm.team_work` and act on the offers in
+  it
+  ([Work on other machines and with other people](people-and-machines.md#work-on-other-machines-and-with-other-people)).
 - At the first cycle of a residency and at least once every 24 hours, run
-  the *Performance budget review* below. It is a standing duty like the
+  the [Performance budget review](concerns-and-budgets.md#performance-budget-review). It is a standing duty like the
   error check, on a slower cadence.
 - If the subscribe fails (for example `no daemon registered` — a known
   endpoint-registration gap), do not treat the cycle as failed and do
@@ -2657,7 +2666,8 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   keep the diagnostic and continue reconciliation rather than claiming recovery.
   Profile persistence is not executable, credential or launch-success evidence.
   Preserve explicit OFF, provider holds and the existing approval boundaries;
-  use the capability/owner-handoff and NeedsHuman rules above for a recovery
+  use the capability/owner-handoff and [NeedsHuman](escalations.md#needshuman)
+  rules for a recovery
   requiring human action. Do not bypass Monitor preflight, claim or slot admission,
   or spawn an agent yourself. A missing profile that still blocks intended work
   is an obstacle to resolve, not a no-change success or proof of launch.
@@ -2682,8 +2692,10 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   2. Curate the backlog: evaluate duplicates, obsolete work, scope/acceptance
      corrections and label consistency through the existing search-first
      curation and safe-mutation rules.
-  3. Supervise running launches through the existing health, Board, steering
-     and error-disposition contracts below.
+  3. Supervise running launches through the existing health, Board,
+     [steering](agent-supervision.md#steering-the-running-agents) and
+     [error-disposition](agent-recovery.md#error-pane-triage-and-disposition)
+     contracts.
   4. Decompose and register unprocessed conversational work through the
      existing intake, owner-search and source-authority rules.
   Act only where the evaluation finds work. Do not manufacture writes or
@@ -2716,7 +2728,8 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   [Unlanded branch stocktake](pr-inventory.md#unlanded-branch-stocktake) says.
 - Track transient cycle work you have already handled in your own session
   notes. Durable Concern deduplication is provided by `concern.list` and the
-  project-state Concern store described below.
+  project-state Concern store
+  ([Concern supervision](concerns-and-budgets.md#concern-supervision)).
 
 ## Concern supervision
 
@@ -4398,7 +4411,7 @@ mod tests {
             // FR-004: sole window + full autonomy without mid-confirmations.
             "single conversational window",
             "No intermediate confirmation questions",
-            "except for the intake questions explicitly allowed below",
+            "except for the intake questions explicitly allowed in",
             // Issue #5306 AC-1: PM-facing work follows the Monitor path too.
             "PM-facing fixes are implementation work too",
             "Do not implement them in the PM worktree",
@@ -5111,7 +5124,7 @@ mod tests {
     #[test]
     fn contract_delegates_request_intake_and_minimizes_user_questions() {
         assert!(body().contains(
-            "No intermediate confirmation questions except for the intake questions explicitly allowed below"
+            "No intermediate confirmation questions except for the intake questions explicitly allowed in"
         ));
         let request_intake = gwt_contract()
             .split_once("## Request intake via sub-agents")
