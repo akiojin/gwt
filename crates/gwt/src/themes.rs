@@ -29,7 +29,7 @@ pub use ending::{
 
 mod links;
 pub use links::{
-    check_theme, find_registered_issue, link_issue, sits_in_another_theme, unlink_issue,
+    check_theme, find_registered_issue, link_issue, sits_in_another_theme, theme_of, unlink_issue,
     IssueThemeCheck, ThemeLink, THEME_CHECK_RECOVERY,
 };
 
@@ -339,19 +339,25 @@ pub fn record_theme(
             Ok(Some(issue.number.0))
         }
         ThemeDecision::Update { number, note } => {
-            if !client
-                .list_themes()?
-                .themes
-                .iter()
-                .any(|theme| theme.number.0 == *number)
+            let fetched = client.fetch(IssueNumber(*number), None);
+            // The label says it. Only an Issue that is a theme by the Issues
+            // under it needs the whole list, which costs GitHub a lot.
+            let is_labelled = matches!(&fetched, Ok(gwt_github::FetchResult::Updated(issue))
+                if issue.state == gwt_github::IssueState::Open
+                    && issue.labels.iter().any(|label| label == THEME_LABEL));
+            if !is_labelled
+                && !client
+                    .list_themes()?
+                    .themes
+                    .iter()
+                    .any(|theme| theme.number.0 == *number)
             {
                 return Err(ThemeRefusal(format!(
                     "Issue #{number} is not a theme of this project, so nothing was recorded on it."
                 )));
             }
             let publication = publication(&format!("update:{number}"))?;
-            let gwt_github::FetchResult::Updated(theme) = client.fetch(IssueNumber(*number), None)?
-            else {
+            let gwt_github::FetchResult::Updated(theme) = fetched? else {
                 return Err(ThemeRefusal(
                     "The theme could not be read before adding its note.".into(),
                 ));
@@ -678,6 +684,30 @@ mod tests {
         let refusal = record_theme(&client, &update(8), &source(), Some(&fixture_machine()), "fixture-project").unwrap_err();
         assert!(refusal.0.contains("#8"), "{}", refusal.0);
         assert!(client.comments(IssueNumber(8)).is_empty());
+    }
+
+    /// Reading every open Issue to know one theme is what a message of the
+    /// user cost GitHub the most.
+    #[test]
+    fn a_labelled_theme_is_known_without_the_list_of_themes() {
+        let client = FakeIssueClient::new();
+        let mut theme = snapshot(7, IssueState::Open);
+        theme.labels = vec![THEME_LABEL.to_string()];
+        client.seed(theme);
+        let mut closed = snapshot(9, IssueState::Closed);
+        closed.labels = vec![THEME_LABEL.to_string()];
+        client.seed(closed);
+        let update = |number| ThemeDecision::Update {
+            number,
+            note: "Also by date.".into(),
+        };
+        let record = |number| {
+            record_theme(&client, &update(number), &source(), Some(&fixture_machine()), "fixture-project")
+        };
+        assert_eq!(record(7).unwrap(), Some(7));
+        assert!(!client.call_log().iter().any(|call| call.starts_with("list_themes")));
+        assert!(record(9).is_err(), "a finished theme takes nothing");
+        assert!(client.comments(IssueNumber(9)).is_empty());
     }
 
     #[test]

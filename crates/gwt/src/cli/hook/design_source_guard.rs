@@ -40,16 +40,24 @@ pub(super) fn evaluate(event: &HookEvent, worktree_root: &Path) -> HookOutput {
         return HookOutput::Silent;
     };
     match super::workflow_policy::load_session_from_env() {
-        Some(session) if works_on_design(&session, worktree_root) => denial(&path),
+        Some(session) if design_issue(&session, worktree_root).is_some() => denial(&path),
         _ => HookOutput::Silent,
     }
 }
 
-fn works_on_design(session: &Session, worktree_root: &Path) -> bool {
-    let Some(issue) = session.linked_issue_number else {
-        return false;
-    };
-    let path = crate::scheduler_prefs_path_for_repo_path(worktree_root);
+/// The Issue that the calling session plans, where its work is design.
+pub(crate) fn planning_issue_of_caller(worktree_root: &Path) -> Option<u64> {
+    design_issue(&super::workflow_policy::load_session_from_env()?, worktree_root)
+}
+
+fn design_issue(session: &Session, worktree_root: &Path) -> Option<u64> {
+    let issue = session.linked_issue_number?;
+    is_design_work(worktree_root, issue).then_some(issue)
+}
+
+/// Whether the Project Manager gave the Issue the kind `design`.
+pub fn is_design_work(project_root: &Path, issue: u64) -> bool {
+    let path = crate::scheduler_prefs_path_for_repo_path(project_root);
     crate::load_scheduler_prefs(&path)
         .is_ok_and(|prefs| prefs.issue_work_settings(issue).kind == Some(PresetKind::Design))
 }
@@ -66,9 +74,9 @@ fn denial(path: &str) -> HookOutput {
         format!(
             "`{path}` is product source, and the Project Manager gave this Issue the kind `design`.\n\n\
 Write the result where the next task finds it:\n\
-1. The `spec`, `plan` and `tasks` of the Issue: `issue.spec.edit`.\n\
+1. The `spec`, `plan` and `tasks` of a specification Issue: `issue.spec.create`, `issue.spec.edit`.\n\
 2. In a project that keeps its specifications in files: the files under `specs/`, and the rules in `{catalog}`.\n\n\
-`design.check` tells what is still missing. When the design is done, say so on the Board: the Project Manager starts the implementation. If this Issue is not design work, ask the Project Manager to give it another `kind`.",
+`design.check` tells what is still missing. Register the work that builds it with `issue.create`: gwt puts it under the theme of this Issue, and the Project Manager starts it. If this Issue is not design work, ask the Project Manager to give it another `kind`.",
             catalog = crate::design_catalog::CATALOG_PATH,
         ),
     )
@@ -137,7 +145,9 @@ mod tests {
         let commit = || ask("Bash", json!({"command": "git add -A && git commit -m x"}));
 
         assert_eq!(write("src/lib.rs"), HookOutput::Silent, "no kind yet");
+        assert_eq!(planning_issue_of_caller(&root), None);
         decide(&root, PresetKind::Design);
+        assert_eq!(planning_issue_of_caller(&root), Some(42));
         let refusal = write("src/lib.rs");
         assert_eq!(refusal.summary(), DESIGN_SOURCE_EDIT_SUMMARY);
         for way_out in ["issue.spec.edit", "specs/", "ask the Project Manager"] {

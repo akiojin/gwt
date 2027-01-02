@@ -26,12 +26,14 @@ const TRACKED_ROOTS: &[&str] = &[
 const PM_SHARED_SKILLS: &[&str] = &[
     "gwt-agent",
     "gwt-coordination",
-    "gwt-discussion",
     "gwt-feedback",
-    "gwt-plan-spec",
-    "gwt-register-issue",
     "gwt-search",
 ];
+
+/// Whether a Project Manager starts with this skill (pm-agent FR-228).
+pub fn is_pm_skill(name: &str) -> bool {
+    name == crate::pm_guidance::SKILL_NAME || PM_SHARED_SKILLS.contains(&name)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ManagedAssetTarget {

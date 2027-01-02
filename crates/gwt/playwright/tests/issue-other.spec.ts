@@ -380,6 +380,31 @@ test("Issue list snapshots refresh a queued query through shared views", async (
   await page.screenshot({ path: info.outputPath("issue-list-shared-snapshot.png") });
 });
 
+// Issue #9838, #9839: an open work shows what it waits for; once it is closed
+// only its result is left.
+test("Work detail drops the plan and the next step when the work closes", async ({ page }, info) => {
+  await boot(page);
+  await page.locator(".issue-other-summary").click();
+  await row(page, "other-paused").click();
+  const stands = page.locator(".workspace-overview-detail-pane .workspace-detail-section")
+    .filter({ has: page.locator(".workspace-detail-section-title", { hasText: "Where it stands" }) });
+  const standsAt = (status: string, summary: string) => page.evaluate(({ status, summary }) => {
+    const fixture = window as any;
+    const work = fixture.__otherProjection.active_works.find((work: any) => work.id === "other-paused");
+    Object.assign(work, { status_category: status, intent: "Wait for the check", next_action: "Ask again tomorrow",
+      summary, status_text: summary, progress_summary: "", blocked_reason: "" });
+    fixture.__otherEmit({ kind: "active_work_projection", projection: fixture.__otherProjection });
+  }, { status, summary });
+  await standsAt("idle", "The check waits for its turn");
+  await expect(stands).toContainText("Wait for the check");
+  await expect(stands).toContainText("Ask again tomorrow");
+  await expect(stands).toContainText("The check waits for its turn");
+  await standsAt("done", "Delivered in PR 8805");
+  await expect(stands).toContainText("Delivered in PR 8805");
+  await expect(stands).not.toContainText(/Wait for the check|Ask again tomorrow|waits for its turn/);
+  await page.screenshot({ path: info.outputPath("closed-work-detail.png") });
+});
+
 test("Other holds only work without a task, and steps aside for a search", async ({ page }) => {
   await boot(page);
   const other = page.locator("details.issue-other-group");

@@ -28,7 +28,8 @@ pub(super) use gh::{
     mark_pr_ready_via_gh, number_is_issue_via_gh, parse_available_fields,
     parse_github_remote_url as parse_pr_remote_url, parse_pr_checks_items_json,
     parse_pr_checks_items_response, parse_pr_number_from_url, probe_github_rate_limit_via_gh,
-    reply_and_resolve_pr_review_threads_via_gh, resolve_pr_fork_url_via_gh,
+    reply_and_resolve_pr_review_threads_via_gh, require_complete_candidate_page,
+    resolve_pr_fork_url_via_gh,
     review_thread_has_comment_body, should_reply_to_review_thread, should_resolve_review_thread,
     update_branch_failure_is_conflict, update_pr_branch_via_gh,
 };
@@ -4302,7 +4303,7 @@ mod tests {
         assert_eq!(
             crate::cli::execution_state::run(
                 &mut env,
-                crate::cli::execution_state::ExecutionCommand::Complete,
+                crate::cli::execution_state::ExecutionCommand::Complete { pr: None },
                 &mut out
             )
             .unwrap(),
@@ -4325,7 +4326,7 @@ mod tests {
         assert_eq!(
             crate::cli::execution_state::run(
                 &mut env,
-                crate::cli::execution_state::ExecutionCommand::Complete,
+                crate::cli::execution_state::ExecutionCommand::Complete { pr: None },
                 &mut out
             )
             .unwrap(),
@@ -4551,7 +4552,7 @@ mod tests {
         assert_eq!(
             crate::cli::execution_state::run(
                 &mut env,
-                crate::cli::execution_state::ExecutionCommand::Complete,
+                crate::cli::execution_state::ExecutionCommand::Complete { pr: None },
                 &mut completion_out,
             )
             .expect("complete generation through the canonical command"),

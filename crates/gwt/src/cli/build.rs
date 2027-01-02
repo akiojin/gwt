@@ -110,7 +110,7 @@ fn run_action<E: CliEnv>(
                 ));
                 return super::execution_state::run(
                     env,
-                    super::execution_state::ExecutionCommand::Complete,
+                    super::execution_state::ExecutionCommand::Complete { pr: None },
                     out,
                 );
             }
@@ -130,6 +130,9 @@ fn run_action<E: CliEnv>(
             out.push_str(&format!(
                 "{VERB}: {SKILL_DISPLAY} lifecycle already finalized for SPEC-{spec}\n"
             ));
+            if matches!(&action, SkillStateAction::Complete { .. }) {
+                note_active_execution(&worktree, session_id.trim(), *spec, out);
+            }
             return Ok(0);
         }
         let SkillStateAction::Complete { pr, .. } = &action else {
@@ -686,8 +689,17 @@ fn run_after_quarantine_precheck<E: CliEnv>(
         }
         _ => None,
     };
+    let unfinished = match &action {
+        SkillStateAction::Complete { spec, .. } if completed_spec.is_none() => Some(*spec),
+        _ => None,
+    };
     let code = skill_state_runtime::run(env, action, SKILL_NAME, SKILL_DISPLAY, VERB, out)?;
     if code == 0 {
+        if let Some(spec) = unfinished {
+            let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
+            let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).unwrap_or_default();
+            note_active_execution(&worktree, session_id.trim(), spec, out);
+        }
         if let Some((spec, session_id)) = recovered_orphan {
             let recovered = gwt_core::skill_state::load(env.repo_path(), SKILL_NAME)
                 .ok()
@@ -721,15 +733,7 @@ fn run_after_quarantine_precheck<E: CliEnv>(
                 // evidence; a build completion without it finalizes the
                 // skill state but leaves the execution active so the Stop
                 // gate keeps the session working toward real evidence.
-                let has_matching_active_record = crate::cli::execution_state::load(&worktree)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|record| {
-                        record.status == crate::cli::execution_state::ExecutionControlStatus::Active
-                            && record.primary_session_id == session_id
-                            && record.owner_number == spec
-                    });
-                if has_matching_active_record {
+                if active_execution_of(&worktree, &session_id, spec) {
                     let status = crate::cli::verification_record::evaluate_evidence(
                         &worktree,
                         &session_id,
@@ -775,6 +779,33 @@ fn run_after_quarantine_precheck<E: CliEnv>(
         }
     }
     Ok(code)
+}
+
+/// A `build.complete` with no build to finish succeeds and settles nothing, so
+/// name the operation that does (execution-gate-removal FR-035).
+fn note_active_execution(
+    worktree: &std::path::Path,
+    session_id: &str,
+    owner: u64,
+    out: &mut String,
+) {
+    if active_execution_of(worktree, session_id, owner) {
+        out.push_str(&format!(
+            "{VERB}: the execution of #{owner} is still active; settle it through execution.complete; name the PR as params.pr:<number> only when that operation asks for it\n"
+        ));
+    }
+}
+
+/// Whether this Session still holds the owner's Active execution here.
+fn active_execution_of(worktree: &std::path::Path, session_id: &str, owner: u64) -> bool {
+    crate::cli::execution_state::load(worktree)
+        .ok()
+        .flatten()
+        .is_some_and(|record| {
+            record.status == crate::cli::execution_state::ExecutionControlStatus::Active
+                && record.primary_session_id == session_id
+                && record.owner_number == owner
+        })
 }
 
 /// An Active or Blocked execution may retain Done Work. End only its exact build
@@ -2698,7 +2729,7 @@ format_version: Some(1),
         assert_eq!(
             crate::cli::execution_state::run(
                 &mut env,
-                crate::cli::execution_state::ExecutionCommand::Complete,
+                crate::cli::execution_state::ExecutionCommand::Complete { pr: None },
                 &mut out,
             )
             .unwrap(),
@@ -2786,7 +2817,7 @@ format_version: Some(1),
         assert_eq!(
             crate::cli::execution_state::run(
                 &mut env,
-                crate::cli::execution_state::ExecutionCommand::Complete,
+                crate::cli::execution_state::ExecutionCommand::Complete { pr: None },
                 &mut out,
             )
             .unwrap(),

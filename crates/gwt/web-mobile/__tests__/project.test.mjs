@@ -1002,6 +1002,66 @@ test("files go with a message to the PM once the computer has them, and come bac
   assert.deepEqual([names(), screen.files.hidden], [[], true]);
 });
 
+// mobile-remote-access FR-054, AC-089
+const PHOTO = () => new File(["photo"], "image.png", { type: "image/png" });
+const part = file => ({ kind: "file", type: "image/png", getAsFile: () => file });
+function paste(screen, { files = [], items = [], text = "", types = files.length || items.length ? ["Files"] : ["text/plain"] }) {
+  const event = { clipboardData: { files, items, types, getData: type => (type === "text/plain" ? text : "") }, isPrevented: false, preventDefault: () => (event.isPrevented = true) };
+  screen.message.onpaste?.(event);
+  return event;
+}
+
+test("a pasted picture waits with the message once, however the browser hands it over, and goes only by Send", async () => {
+  for (const given of [() => ({ files: [PHOTO()] }), () => ({ items: [part(PHOTO())] }), () => ({ files: [PHOTO()], items: [part(PHOTO())] })]) {
+    const uploads = [];
+    const { screen, asked, settle } = open({ upload: (file, signal) => new Promise(resolve => uploads.push({ file, signal, resolve })) });
+    screen.offer([], true);
+    screen.message.value = "Look at";
+    screen.message.oninput();
+    assert.equal(paste(screen, given()).isPrevented, true);
+    assert.equal(paste(screen, given()).isPrevented, true);
+    assert.equal(uploads.length, 2, "one for each paste");
+    assert.deepEqual([screen.message.value, screen.kept.message, screen.send.disabled], ["Look at", "Look at", true]);
+    screen.files.querySelector("button").onclick();
+    assert.deepEqual(uploads.map(({ signal }) => signal.aborted), [true, false]);
+    const uploaded = { upload_id: "u2", filename: "image.png", size: 5 };
+    uploads[1].resolve(uploaded);
+    await settle();
+    assert.deepEqual(asked, [], "a paste sends nothing by itself");
+    screen.tell();
+    screen.tell();
+    assert.deepEqual(asked.map(({ ask }) => ask), [{ ask: "tell", text: "Look at", files: [uploaded] }]);
+  }
+});
+
+test("pasted words stay the browser's own, also beside a picture", () => {
+  const uploads = [];
+  const { screen } = open({ upload: file => new Promise(() => uploads.push(file)) });
+  screen.offer([], true);
+  assert.equal(paste(screen, { text: "words", items: [{ kind: "string", type: "text/plain" }] , types: ["text/plain"] }).isPrevented, false);
+  assert.deepEqual([uploads.length, screen.files.hidden, screen.problem.hidden], [0, true, true]);
+  assert.equal(paste(screen, { text: "words", files: [PHOTO()] }).isPrevented, false);
+  assert.equal(uploads.length, 1);
+});
+
+test("a picture that cannot be pasted says why and what to do, and the words stay", () => {
+  const { screen, asked } = open({ upload: () => new Promise(() => {}) });
+  screen.message.value = "Look at";
+  screen.offer([]);
+  paste(screen, { files: [PHOTO()] });
+  assert.match(screen.problem.textContent, /need a newer gwt on your computer/);
+  assert.equal(screen.files.hidden, true, "an earlier gwt gets none");
+  screen.offer([], true);
+  for (const unread of [{ items: [part(null)] }, { types: ["Files"] }]) {
+    screen.note("message");
+    paste(screen, unread);
+    assert.match(screen.problem.textContent, /could not read.*Use \+/);
+  }
+  assert.deepEqual([screen.message.value, asked], ["Look at", []]);
+  paste(screen, { files: [PHOTO()] });
+  assert.equal(screen.problem.hidden, true);
+});
+
 test("a message shows the names of its files, not where they are", () => {
   const { screen } = open();
   const file = `/home/me/.gwt/drop-files/${"0".repeat(32)}-shot.png`;

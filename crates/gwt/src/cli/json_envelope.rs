@@ -2461,7 +2461,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             }
         }
         "execution.complete" => {
-            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Complete)
+            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Complete {
+                pr: optional_u64(params, "pr")?,
+            })
         }
         "execution.blocked" => {
             stuck_kind_param(params)?;
@@ -3099,6 +3101,18 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     every_project: optional_bool(params, "every_project")?.unwrap_or(false),
                 },
             )))
+        }
+        "pm.turn.record" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::Pm(crate::cli::pm::PmCommand::TurnRecord {
+                record: Box::new(super::pm::turn::parse(params)?),
+            })
+        }
+        "pm.planning_task.create" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::Pm(crate::cli::pm::PmCommand::PlanningTaskCreate {
+                task: Box::new(super::pm::planning_task::parse(params)?),
+            })
         }
         "pm.theme.record" => {
             reject_unknown_params(
@@ -11387,7 +11401,9 @@ mod tests {
         ));
         assert!(matches!(
             ok("execution.complete", json!({})),
-            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Complete)
+            CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Complete {
+                pr: None
+            })
         ));
         assert!(matches!(
             ok(
@@ -12738,6 +12754,18 @@ mod tests {
             ),
             CliCommand::Discuss(_)
         ));
+    }
+
+    #[test]
+    fn execution_complete_pr_selector_is_optional_and_typed() {
+        use crate::cli::execution_state::ExecutionCommand;
+        assert!(matches!(
+            ok("execution.complete", json!({"pr":9001})),
+            CliCommand::Execution(ExecutionCommand::Complete { pr: Some(9001) })
+        ));
+        for params in [json!({"pr":"invalid"}), json!({"spec":5842,"pr":9001})] {
+            assert!(parse(&envelope("execution.complete", params)).is_err());
+        }
     }
 
     #[test]
