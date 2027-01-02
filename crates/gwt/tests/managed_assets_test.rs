@@ -1115,9 +1115,9 @@ fn pm_guidance_mirrors_match_the_canonical_nonblocking_loop() {
         }
         let normalized = contract.split_whitespace().collect::<Vec<_>>().join(" ");
         for phrase in [
-            "`params.timeout_seconds:5`",
-            "as a background task",
-            "Do not await or synchronously poll it",
+            "names only what differs since the last round",
+            "Never write a script around gwtd",
+            "Subscribe to nothing",
             "outer wall-clock deadline of 5 seconds",
             "Never run `pane.send`",
             "Provider approval prompts may be forwarded or answered only with explicit applicable instruction or approval scoped to the actual target and action",
@@ -1134,8 +1134,8 @@ fn pm_guidance_mirrors_match_the_canonical_nonblocking_loop() {
             );
         }
         assert!(
-            !contract.contains("`params.timeout_seconds:60`"),
-            "{mirror} must not restore the 60-second blocking subscribe"
+            !contract.contains("daemon.subscribe"),
+            "{mirror} must not ask the PM to subscribe (pm-agent FR-230)"
         );
     }
 }
