@@ -4645,6 +4645,73 @@ fn a_move_refused_for_now_still_takes_its_conversation_along() {
     assert_eq!(started_over(), 1, "a new conversation");
 }
 
+/// A Codex PM waits at most 30 seconds for one command (pm-agent FR-225), also
+/// an older one in the project's own checkout. That says nothing about how often
+/// gwt tries to bring it back (AS-PM-RESTART-FAST-EXIT).
+#[test]
+fn the_short_wait_of_an_older_codex_pm_does_not_shorten_the_pause_before_its_next_start() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let mut session = gwt_agent::Session::new(&repo, "", gwt_agent::AgentId::Codex);
+    session.agent_session_id = Some("conversation".into());
+    session.update_status(gwt_agent::AgentStatus::Stopped);
+    session.save(&runtime.sessions_dir).unwrap();
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&repo);
+    let mut registration = pm_registration_fixture(&session.id, &repo);
+    registration.agent_id = "codex".into();
+    gwt::pm_registry::try_register_pm(&prefs, registration, |_| false).unwrap();
+    gwt::pm_registry::set_pm_auto_start(&repo, true).unwrap();
+
+    let context = runtime.test_context();
+    let taken = "The saved Session worktree already has a live or pending owner pane";
+    let refuse = |runtime: &mut AppRuntime| {
+        let launches = &runtime.pending_launch_completions;
+        let (id, pending) = launches.iter().next().expect("a launch");
+        let cancellation = super::super::RemoteLaunchCancellation::acknowledged_for_test();
+        let refused = super::super::RemoteOwnerLaunchComplete {
+            context: context.clone(),
+            window_id: id.clone(),
+            generation: pending.generation,
+            owner_pane_id: pending.owner_pane_id.clone(),
+            operation_id: pending.operation_id.clone(),
+            client_cell: pending.client_cell.clone(),
+            cancel_ack: std::sync::Arc::new(tokio::sync::Mutex::new(cancellation)),
+            restore_refusal: None,
+            restore_feedback: None,
+            result: Err(taken.into()),
+        };
+        runtime.handle_remote_owner_launch_complete(refused);
+        assert!(!runtime.pm_start_in_flight(&context));
+    };
+    runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+    refuse(&mut runtime);
+
+    let mut starts = Vec::new();
+    for at in 0..=120 {
+        runtime.retry_transient_pm_launch_failures();
+        let mut budget = super::super::GuiSliceBudget::production();
+        runtime.startup_pm_ensure_slice(&mut budget);
+        if runtime.pm_start_in_flight(&context) {
+            starts.push(at * 10);
+            let config = super::super::launch_config_from_persisted_session(&session);
+            let waits = config.args.iter().filter(|arg| arg.contains("max_timeout"));
+            assert_eq!(
+                waits.collect::<Vec<_>>(),
+                ["background_terminal_max_timeout=30000"]
+            );
+            refuse(&mut runtime);
+        }
+        let state = runtime.project_state_mut(&context).unwrap();
+        state.pm_place_looks.let_time_pass(Duration::from_secs(10));
+    }
+    assert_eq!(starts, [0, 30, 150, 450, 750, 1050]);
+}
+
 /// launch-resolver FR-039: what waits by the setting alone ends with it, and
 /// with the window that the person closes. What a person asked for goes on.
 #[test]
