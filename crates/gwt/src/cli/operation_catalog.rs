@@ -321,6 +321,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("pr.head_check", &[], Read, Project, &["base"]),
     op("pr.list", &[], Read, Project, &[]),
     op("pr.ready", &[], Change, Project, &["number"]),
+    op("pr.review_target.record", &[], Change, Project, &["number"]),
     op("pr.review_threads", &["pr.review-threads"], Read, Project, &["number"]),
     op("pr.review_threads.reply_and_resolve", &["pr.review-threads.reply-and-resolve"], Change, Project, &["body", "number"]),
     op("pr.reviews", &[], Read, Project, &["number"]),

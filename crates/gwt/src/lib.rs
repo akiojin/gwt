@@ -166,6 +166,7 @@ pub mod scheduler_design_phase;
 pub mod scheduler_gate;
 pub mod scheduler_review;
 pub mod scheduler_review_check;
+mod scheduler_review_target;
 pub mod scheduler_settlement;
 pub mod scheduler_worker;
 pub mod seat_host;

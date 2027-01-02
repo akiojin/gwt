@@ -16,6 +16,7 @@ pub(crate) mod ci_delivery;
 mod gh;
 pub(crate) mod head_check;
 pub(crate) mod hidden_characters;
+mod review_target;
 pub(crate) mod types;
 
 #[allow(unused_imports)]
@@ -940,6 +941,7 @@ pub(super) fn run_with_data<E: CliEnv>(
     let code = match cmd {
         PrCommand::CreateFromCi(_) => unreachable!("CI creation dispatched separately"),
         PrCommand::HeadCheck { base, head } => head_check::read(env, &base, head.as_deref(), out)?,
+        PrCommand::ReviewTargetRecord { number } => review_target::record(env, number, out)?,
         PrCommand::Current => {
             match env.fetch_current_pr().map_err(super::io_as_api_error)? {
                 Some(pr) => {
@@ -1172,6 +1174,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             .map_err(super::io_as_api_error)?;
             out.push_str("updated pull request\n");
             render_pr(out, &pr);
+            review_target::hint(env.repo_path(), &pr, mutation_binding.as_ref(), out);
             0
         }
         PrCommand::Close { number, comment } => {
@@ -1322,6 +1325,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             .map_err(super::io_as_api_error)?;
             out.push_str(&format!("marked pull request #{number} ready for review\n"));
             render_pr(out, &pr);
+            review_target::hint(env.repo_path(), &pr, mutation_binding.as_ref(), out);
             0
         }
         // SPEC #3835 AC-15: the way out of `BEHIND`. Deliberately not a
@@ -2336,7 +2340,7 @@ pub(super) fn render_pr_review_threads(out: &mut String, threads: &[PrReviewThre
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn s(value: &str) -> String {
@@ -2491,6 +2495,46 @@ mod tests {
                 inventory,
             },
         );
+    }
+
+    /// `pr.review_target.record` as the Session `session_id` runs it.
+    pub(crate) fn record_review_target(
+        env: &mut crate::cli::TestEnv,
+        session_id: &str,
+        number: u64,
+    ) -> (i32, String) {
+        let _session = gwt_core::test_support::ScopedEnvOverride::set(
+            gwt_agent::GWT_SESSION_ID_ENV,
+            session_id,
+        );
+        let mut out = String::new();
+        let code = run(env, PrCommand::ReviewTargetRecord { number }, &mut out)
+            .expect("the operation answers");
+        (code, out)
+    }
+
+    /// An open pull request from `head_ref` of this repository into develop.
+    pub(crate) fn seed_alias_pr(
+        env: &mut crate::cli::TestEnv,
+        number: u64,
+        head_ref: &str,
+        head_sha: &str,
+    ) {
+        let mut pr = seeded_pr();
+        pr.number = number;
+        pr.head_ref_name = head_ref.to_string();
+        env.seed_pr(number, pr);
+        let mut inventory = seeded_inventory_item();
+        inventory.number = number;
+        env.completion_prs.insert(
+            number,
+            gwt_git::pr_status::PrCompletionSnapshot {
+                state: gwt_git::pr_status::PrState::Open,
+                head_sha: head_sha.to_string(),
+                inventory,
+            },
+        );
+        env.open_head_repositories.insert(number, s("owner/repo"));
     }
 
     #[test]
@@ -2661,7 +2705,7 @@ mod tests {
         );
     }
 
-    fn persist_pr_generation_session(
+    pub(crate) fn persist_pr_generation_session(
         worktree: &std::path::Path,
         session_id: &str,
         identity: gwt_agent::ExecutionBindingIdentity,
@@ -2740,7 +2784,7 @@ mod tests {
             .success());
     }
 
-    fn initialize_pr_generation_authority(
+    pub(crate) fn initialize_pr_generation_authority(
         worktree: &std::path::Path,
         session_id: &str,
     ) -> gwt_agent::ExecutionBindingIdentity {

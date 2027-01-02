@@ -1864,6 +1864,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 head: optional_string(params, "head")?,
             })
         }
+        "pr.review_target.record" => {
+            reject_unknown_params(params, &["number"], "pr.review_target.record")?;
+            CliCommand::Pr(PrCommand::ReviewTargetRecord {
+                number: required_u64(params, "number")?,
+            })
+        }
         "pr.list" => CliCommand::Pr(PrCommand::List {
             stale_after_hours: optional_u64(params, "stale_after_hours")?
                 .map(|hours| i64::try_from(hours).unwrap_or(i64::MAX)),
@@ -11926,6 +11932,19 @@ mod tests {
             ),
             CliParseError::InvalidJson(_)
         ));
+    }
+
+    #[test]
+    fn pr_review_target_record_takes_only_a_number() {
+        assert!(matches!(
+            ok("pr.review_target.record", json!({"number": 9})),
+            CliCommand::Pr(PrCommand::ReviewTargetRecord { number: 9 })
+        ));
+        err("pr.review_target.record", json!({}));
+        err(
+            "pr.review_target.record",
+            json!({"number": 9, "issue": 42}),
+        );
     }
 
     #[test]

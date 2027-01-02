@@ -1617,8 +1617,10 @@ monitor armed. The full gate design and threat model live in SPEC
 To let GitHub itself hold a merge until the review passes, the gwt daemon can
 report the verdict as a check named `Independent Review` on each open PR's
 head. Only a `PASS` for that exact head commit is a success; a PR outside the
-independent review gets a success that says so. Setup (macOS, once per host
-that runs the review):
+independent review gets a success that says so. A PR that an Issue under work
+may deliver through another branch waits instead, until its agent settles that
+with `pr.review_target.record` (see [PR head verification](#pr-head-verification)).
+Setup (macOS, once per host that runs the review):
 
 1. Create a GitHub App with the repository permission **Checks: Read and
    write** and no webhook, install it on the repository, and generate a
@@ -3414,6 +3416,16 @@ can use its passing local verification record; missing evidence is unknown.
 To preserve the diagnostic, copy the reported head comparison into `pr.comment`
 (`params.number`, `params.body`) or `issue.comment` for the owning Issue. Viewing
 a PR does not change its body or confirm that its current head is verified.
+
+The independent review finds the PR of an Issue by its work branch. When an
+Issue is delivered through an existing PR from another branch of the same
+repository, its agent runs `pr.review_target.record` with `params.number` from
+its own worktree, at the commit it delivers. Only the current owner of the Issue
+can record it, and only while the PR is open, goes to the base branch of the
+project, and has that same commit as its head. The review then starts for that
+commit; record the PR again after each push. Without a record, with several
+candidates, or when the PR no longer matches its record, the review waits and
+names the reason and the next step. The operation never changes the PR.
 
 ### GitHub API budget
 
