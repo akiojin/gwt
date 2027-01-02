@@ -88,31 +88,47 @@ const fits = async (page: Page) => expect(await page.evaluate(() => document.doc
 // Whatever moves now inside one of the pictures.
 const moving = (page: Page, inside: string) => page.locator(inside).evaluate(element => element.getAnimations({ subtree: true }).length);
 
-// Sample browser paint events after two frames for the initial layout/paint.
-async function paintsWhileIdle(page: Page) {
+// The rendering updates that painted in so many beats: how long after the count
+// began, in milliseconds, and what was painted. More than one layer can paint in
+// one update.
+async function paintsIn(page: Page, beats: number) {
   const session = await page.context().newCDPSession(page);
-  type Event = { pid: number; tid: number; ts: number };
-  const paints: Event[] = [], frames: Event[] = [];
+  type Event = { name: string; ph: string; pid: number; tid: number; ts: number; args?: { data?: { message?: string; nodeName?: string } } };
+  const paints: Event[] = [], frames: Event[] = [], began = "paints are counted";
+  let start = Infinity;
   session.on("Tracing.dataCollected", ({ value }) => {
-    for (const event of value) {
+    for (const event of value as Event[]) {
       if (event.name === "Paint" && event.ph === "X") paints.push(event);
       if (event.name === "BeginMainThreadFrame") frames.push(event);
+      if (event.name === "TimeStamp" && event.args?.data?.message === began) start = Math.min(start, event.ts);
     }
   });
   try {
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await session.send("Tracing.start", { categories: "devtools.timeline,disabled-by-default-devtools.timeline.frame" });
-    await page.waitForTimeout(8 * 130);
+    await page.evaluate(began => console.timeStamp(began), began);
+    await page.waitForTimeout(beats * 130);
     const complete = new Promise<void>(resolve => session.once("Tracing.tracingComplete", () => resolve()));
     await session.send("Tracing.end");
     await complete;
     frames.sort((left, right) => left.ts - right.ts);
-    // Multiple layers can paint in the same rendering update.
-    return new Set(paints.map(paint => frames.findLast(frame =>
-      frame.pid === paint.pid && frame.tid === paint.tid && frame.ts <= paint.ts) ?? paint)).size;
+    const updates = new Map<Event, string[]>();
+    for (const paint of paints) {
+      const update = frames.findLast(frame => frame.pid === paint.pid && frame.tid === paint.tid && frame.ts <= paint.ts) ?? paint;
+      updates.set(update, [...updates.get(update) ?? [], paint.args?.data?.nodeName ?? "?"]);
+    }
+    return [...updates].map(([update, what]) => ({ at: Math.round((update.ts - start) / 1000), what: what.join(", ") })).sort((left, right) => left.at - right.at);
   } finally {
     await session.detach();
   }
+}
+// What is painted while nothing is done to the page, in eight beats. What a change
+// before it still has to paint is not counted: the count begins once two beats
+// went by without a paint. A page that paints on and on, a beat after a beat, never
+// has such two beats, and is counted as it is after two seconds.
+async function paintsWhileIdle(page: Page) {
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  for (let look = 0; look < 8 && (await paintsIn(page, 2)).length > 0; look += 1);
+  return paintsIn(page, 8);
 }
 
 test("changes the street's poses without repainting the page between updates", async ({ page }) => {
@@ -131,30 +147,75 @@ test("changes the street's poses without repainting the page between updates", a
   await open(page, "?view=issues", { built: 16, running: 3 });
   const person = page.locator(".town__plot .site-person").first();
   await expect(person).toBeInViewport();
-  const pose = () => person.evaluate(element =>
-    getComputedStyle(element, "::before").translate + getComputedStyle(element).backgroundPositionX);
+  // The pose in sight is one of the figure's cells: its own picture is not drawn.
+  const pose = () => person.evaluate(element => [...element.children].findIndex(cell => getComputedStyle(cell).opacity === "1"));
+  expect(await person.evaluate(element => getComputedStyle(element).backgroundImage)).toBe("none");
   const firstPose = await pose();
+  expect(firstPose).toBeGreaterThanOrEqual(0);
   await expect.poll(pose).not.toBe(firstPose);
   // Start after the carrier has entered the street and its layers are visible.
   await expect.poll(() => page.locator(".town__street > .site-person").evaluate(person =>
     person.getBoundingClientRect().left - person.parentElement!.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0);
   expect(await page.evaluate(() => (window as any).duplicateAlignments)).toBe(0);
-  expect(await paintsWhileIdle(page)).toBe(0);
+  expect(await paintsWhileIdle(page)).toEqual([]);
 
   // A street outside the viewport has no moving figures to paint.
   await page.addStyleTag({ content: ".town { margin-block-start: 200vh; }" });
   await expect.poll(() => moving(page, ".town__street")).toBe(0);
-  expect(await paintsWhileIdle(page)).toBe(0);
+  expect(await paintsWhileIdle(page)).toEqual([]);
 });
 
-test("keeps a working site's paints within the 130ms beat", async ({ page }) => {
+// How a figure is drawn: by its cells, or by its own picture.
+const drawnBy = (page: Page, figure: string) => page.locator(figure).first().evaluate(element => ({
+  self: getComputedStyle(element).backgroundImage !== "none",
+  cells: [...element.querySelectorAll(".site-pose")].filter(cell => cell.getClientRects().length > 0).length,
+  motions: element.getAnimations({ subtree: true }).map(motion => (motion as CSSAnimation).animationName),
+}));
+
+// NF-004: who walks about the site is moved, turned and shown in a pose when the page
+// is put together, so a working site is not drawn again.
+test("moves a working site's figures without repainting the page between updates", async ({ page }) => {
   await open(page, "?issue=8232", { running: 3 });
   const ground = page.locator(".site__ground");
   await expect(ground.locator(".site-person[data-trade=carrier]")).toHaveCount(1);
   await expect.poll(() => moving(page, ".site__ground")).toBeGreaterThan(0);
-  // Eight beats, with one extra rendering update allowed at the sample's edge.
   await page.waitForFunction(() => Number(document.timeline.currentTime) >= 16 * 130);
-  expect(await paintsWhileIdle(page)).toBeLessThanOrEqual(9);
+  const foreman = await drawnBy(page, ".site__core > .site-person[data-leads]");
+  expect(foreman.self).toBe(false);
+  expect(foreman.motions).toEqual(expect.arrayContaining(["site-leads-path", "site-leads-pose-1"]));
+  expect(await paintsWhileIdle(page)).toEqual([]);
+});
+
+// NF-005: moved or turned between the screen's own dots, a dot would be drawn beside
+// its place. There every figure draws itself, on the beat, as it did before.
+test.describe("where a dot is not a whole number of the screen's own", () => {
+  test.use({ deviceScaleFactor: 1.25 });
+  test("the figures of the street and of the site draw themselves", async ({ page }) => {
+    await open(page, "?view=issues", { built: 16, running: 3 });
+    await expect(page.locator(".town__plot .site-person").first()).toBeInViewport();
+    expect(await drawnBy(page, ".town__plot .site-person")).toMatchObject({ self: true, cells: 0, motions: ["site-works"] });
+    expect(await drawnBy(page, ".town__street > .site-person")).toMatchObject({ self: true, cells: 0, motions: ["site-walks", "town-strolls"] });
+    await open(page, "?issue=8232", { running: 3 });
+    await expect.poll(() => moving(page, ".site__ground")).toBeGreaterThan(0);
+    expect(await drawnBy(page, ".site__core > .site-person[data-leads]")).toMatchObject({ self: true, cells: 0, motions: ["site-leads"] });
+    await page.waitForFunction(() => Number(document.timeline.currentTime) >= 16 * 130);
+    // Eight beats, with one extra rendering update allowed at the sample's edge. They
+    // are counted although the page never rests: what paints on and on is not missed.
+    const paints = (await paintsWhileIdle(page)).length;
+    expect(paints).toBeGreaterThan(0);
+    expect(paints).toBeLessThanOrEqual(9);
+  });
+});
+test.describe("where the site stands on half a pixel", () => {
+  test.use({ viewport: { width: 1281, height: 860 }, deviceScaleFactor: 1 });
+  test("its figures draw themselves, and those of the street do not", async ({ page }) => {
+    await open(page, "?issue=8232", { running: 3 });
+    await expect.poll(() => moving(page, ".site__ground")).toBeGreaterThan(0);
+    expect(await drawnBy(page, ".site__core > .site-person[data-leads]")).toMatchObject({ self: true, cells: 0, motions: ["site-leads"] });
+    await open(page, "?view=issues", { built: 16, running: 3 });
+    await expect(page.locator(".town__plot .site-person").first()).toBeInViewport();
+    expect(await drawnBy(page, ".town__plot .site-person")).toMatchObject({ self: false, cells: 6 });
+  });
 });
 
 // The words on the picture that a person or a building covers, however these move.
@@ -162,7 +223,7 @@ const covered = (page: Page) => page.evaluate(async () => {
   const found = new Set<string>();
   for (let look = 0; look < 6; look += 1) {
     const ground = document.querySelector(".site__ground")!.getBoundingClientRect();
-    const drawn = [...document.querySelectorAll<HTMLElement>(".site__ground :is(.site-person, .site-bit), .site__building, .site__beside")]
+    const drawn = [...document.querySelectorAll<HTMLElement>(".site__ground :is(.site-person, .site-act, .site-bit), .site__building, .site__beside")]
       .filter(figure => getComputedStyle(figure).visibility !== "hidden");
     for (const word of document.querySelectorAll(".site__words > *")) for (const figure of drawn) {
       const a = word.getBoundingClientRect(), b = figure.getBoundingClientRect();
@@ -240,7 +301,7 @@ for (const [name, viewport] of Object.entries(SIZES)) {
         .map(motion => [(motion as CSSAnimation).animationName, motion.startTime]));
       const together = async () => {
         await expect.poll(async () => (await beats()).filter(([, start]) => start !== 0)).toEqual([]);
-        expect((await beats()).map(([name]) => name)).toEqual(expect.arrayContaining(["site-works-strip", "task-mark-hits"]));
+        expect((await beats()).map(([name]) => name)).toEqual(expect.arrayContaining(["site-works-pose-1", "task-mark-hits"]));
       };
       await together();
       // They still do after the page was hidden for a while.
@@ -260,6 +321,131 @@ for (const [name, viewport] of Object.entries(SIZES)) {
     });
   });
 }
+
+// The pose a figure is seen in, as a column of people.png: by the cell in sight, or
+// by its own picture. `due` is the pose of one who waits, on the beat of the page.
+const poseNow = (page: Page, figure: string) => page.locator(figure).first().evaluate(element => {
+  const cells = [...element.querySelectorAll<HTMLElement>(".site-pose")].filter(cell => cell.getClientRects().length > 0);
+  const cell = cells.find(cell => getComputedStyle(cell).opacity === "1" && getComputedStyle(cell).visibility === "visible");
+  const own = getComputedStyle(element);
+  const seen = cell ? Number(getComputedStyle(cell).getPropertyValue("--pose-frame")) : Math.round(parseFloat(own.backgroundPositionX) / -parseFloat(own.width));
+  return { seen, due: 16 + Math.floor(Number(document.timeline.currentTime) % (16 * 130) / (4 * 130)), self: own.backgroundImage !== "none" };
+});
+// How many different pictures a part of the page shows in so many looks, two beats apart.
+async function pictures(page: Page, part: string, looks = 6) {
+  const seen = new Set<string>();
+  for (let look = 0; look < looks; look += 1) {
+    seen.add((await page.locator(part).first().screenshot()).toString("base64"));
+    await page.waitForTimeout(2 * 130);
+  }
+  return seen.size;
+}
+
+for (const [name, viewport] of Object.entries({ desktop: SIZES.desktop, phone: SIZES.phone })) {
+  test.describe(`the figures of a site on a ${name}`, () => {
+    test.use({ viewport, deviceScaleFactor: 1 });
+
+    // FR-006: while the task goes on, what is seen of the site changes with time, and
+    // it goes on changing when the page, the conversation or the task comes back.
+    test("go on moving when the site is seen again", async ({ page }) => {
+      await open(page, "?issue=8232", { running: 3 });
+      const ground = page.locator(".site__ground");
+      await expect(ground.locator(".site-person[data-trade=carpenter]")).toBeVisible();
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      // The page was hidden, and is seen again.
+      const hide = (hidden: boolean) => page.evaluate(hidden => {
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+      await hide(true);
+      expect(await pictures(page, ".site__ground", 3)).toBe(1);
+      await hide(false);
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      // The terminal was looked at, and the conversation again.
+      await page.getByRole("button", { name: "Terminal", exact: true }).click();
+      await expect(ground).toHaveCount(0);
+      await page.getByRole("button", { name: "Conversation", exact: true }).click();
+      await expect(ground).toBeVisible();
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      // Another task was looked at, and this one again.
+      const task = (id: string) => page.evaluate(id => document.querySelector<HTMLElement>(`[data-side-task="${id}"]`)!.click(), id);
+      await task("t0");
+      await expect(page.locator(".task-talk__number")).toHaveText("#8231");
+      await expect(ground).toBeVisible();
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      await task("t1");
+      await expect(page.locator(".task-talk__number")).toHaveText("#8232");
+      await expect(ground.locator(".site-person[data-trade=carpenter]")).toBeVisible();
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      // It went out of sight, and came back.
+      await page.addStyleTag({ content: ".site[data-away] { margin-block-start: 300vh; }" });
+      await page.locator(".site").evaluate(site => site.toggleAttribute("data-away", true));
+      await expect.poll(() => moving(page, ".site__ground")).toBe(0);
+      await page.locator(".site").evaluate(site => site.toggleAttribute("data-away", false));
+      await expect.poll(() => moving(page, ".site__ground")).toBeGreaterThan(0);
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+    });
+  });
+}
+
+// The face of the PM waves once for something new (PmFigure), and a face out of sight
+// loses what it was told. It draws itself while it waves, and its cells go on after.
+test("a face that waves once draws itself, and its cells take over after it", async ({ page }) => {
+  await open(page, "?view=issues", { built: 16, running: 3 });
+  await expect(page.locator(".town__plot .site-person").first()).toBeInViewport();
+  // The face as PmFigure writes it.
+  await page.evaluate(() => {
+    const face = document.createElement("span"), person = document.createElement("span");
+    face.className = "site-window";
+    person.className = "site-person";
+    Object.assign(person.dataset, { trade: "foreman", does: "work", told: "waves" });
+    for (let cell = 0; cell < 6; cell += 1) person.append(Object.assign(document.createElement("span"), { className: "site-pose" }));
+    face.append(person);
+    document.querySelector(".town")!.prepend(face);
+  });
+  const face = ".town > .site-window > .site-person";
+  expect(await drawnBy(page, face)).toMatchObject({ self: true, cells: 0, motions: ["site-works"] });
+  await page.locator(face).evaluate(person => { delete person.dataset.told; });
+  expect(await drawnBy(page, face)).toMatchObject({ self: false, cells: 6 });
+  expect((await drawnBy(page, face)).motions).toContain("site-works-pose-1");
+});
+
+// What was told once is not told again, and who waits keeps the beat of the page,
+// when the site comes to stand on whole pixels or leaves them: a window is made one
+// pixel wider or narrower.
+test("a figure keeps its beat when the site is drawn the other way", async ({ page }) => {
+  await page.setViewportSize({ width: 1281, height: 860 });
+  await open(page, "?issue=8231");
+  const site = page.locator(".site"), foreman = ".site__core > .site-person[data-trade=foreman]";
+  await expect(site.locator(".site__words b")).toHaveText("Writing code");
+  await record(page, { conditions: { met: 1, total: 4 } });
+  await expect(site).toContainText("1 of 4 conditions met");
+  await record(page, { phase: "reviewing", conditions: { met: 2, total: 4 } });
+  await expect(site).toHaveAttribute("data-event", "met");
+  await record(page, { phase: "implementing", conditions: { met: 2, total: 4 }, sent_back: 1, review_failure: { reviewed_sha: "0123456789" } });
+  await expect(site).toHaveAttribute("data-event", "sent_back");
+  await expect(page.locator(foreman)).toHaveAttribute("data-told", "waves");
+  // The foreman waved three times, and waits.
+  await page.waitForTimeout(2600);
+  const waits = async (self: boolean) => {
+    for (let look = 0; look < 8; look += 1) {
+      const pose = await poseNow(page, foreman);
+      expect(pose, `look ${look}`).toEqual({ seen: pose.due, due: pose.due, self });
+      await page.waitForTimeout(170);
+    }
+  };
+  await waits(true);
+  // What is looked at is what the page shows: the way of drawing changes with the
+  // next picture of the screen, not before it.
+  const wide = async (width: number) => {
+    await page.setViewportSize({ width, height: 860 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  await wide(1280);
+  await waits(false);
+  await wide(1281);
+  await waits(true);
+});
 
 // FR-002: without the pictures the words and the marks are the same.
 test("the pictures can be left out", async ({ page }) => {

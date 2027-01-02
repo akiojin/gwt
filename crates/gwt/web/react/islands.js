@@ -1518,7 +1518,8 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_useInSight = require("src/hosts/useInSight.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
-const Person = ({ trade, does = "wait", children, ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told, children });
+const cellsOf = (count) => Array.from({ length: count }, (_, pose) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-pose" }, pose));
+const Person = ({ trade, does = "wait", roams = false, ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told, children: roams ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-act", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-turn", children: cellsOf(16) }) }) : cellsOf(6) });
 const doingOf = ({ trade, busy }) => busy ? trade === "carrier" ? "walk" : "work" : "wait";
 function Worker({ trade, busy, whole = false }) {
   const ref = (0, import_useInSight.useInSight)();
@@ -1574,12 +1575,12 @@ function Site({ site }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "site__ground", "aria-hidden": "true", ref, children: [
       site.beside ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site__beside", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house: site.beside }) }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "site__core", "data-scaffold": scaffold ? "" : void 0, "data-low": height < 2 || void 0, "data-done": height === 5 || void 0, style: scaffold ? { "--sx": scaffold[0], "--sy": scaffold[1] } : void 0, children: [
-        running && height > 0 && trade !== "repairer" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", ...told.carries ? { "data-told": "carries" } : { "data-walks": "" } }) : null,
+        running && height > 0 && trade !== "repairer" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", roams: true, ...told.carries ? { "data-told": "carries" } : { "data-walks": "" } }) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "site__building", "data-told": told.shakes ? "shakes" : void 0, children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-told": rises ? "rises" : void 0, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house }) }),
           rises ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-told": "goes", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house: from.house }) }) : null
         ] }),
-        crew.filter((name) => name !== "carrier").map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: name, does: does(name), "data-slow": name !== trade || void 0, "data-paces": running && ["architect", "inspector"].includes(name) || void 0, "data-leads": running && name === "foreman" || void 0, "data-told": deed(name) }, name)),
+        crew.filter((name) => name !== "carrier").map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: name, does: does(name), roams: true, "data-slow": name !== trade || void 0, "data-paces": running && ["architect", "inspector"].includes(name) || void 0, "data-leads": running && name === "foreman" || void 0, "data-told": deed(name) }, name)),
         state === "waiting" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-bit": "question" }) : null,
         state === "error" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { className: "site-bit", "data-bit": "rubble" }),
@@ -1629,7 +1630,7 @@ function Town({ town: { count, members, built, total, today, size, url } }) {
       ] }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "town__street", ref, children: [
-      members.some(({ state }) => state === "running") ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", "aria-hidden": "true", children: Array.from({ length: 6 }, (_, pose) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-pose" }, pose)) }) : null,
+      members.some(({ state }) => state === "running") ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Person, { trade: "carrier", does: "walk", "aria-hidden": "true" }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: members.map(({ id, url: to, issue, name, tool, worker, house, state, stateLabel, project }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { "data-state": state, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("a", { href: to, title: `${issue == null ? "" : `#${issue} `}${name} · ${project}`, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "town__plot", "aria-hidden": "true", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Built, { house }),
@@ -3404,6 +3405,7 @@ module.exports = __toCommonJS(useInSight_exports);
 var import_react = require("react");
 var import_useTurningMark = require("src/hosts/useTurningMark.js");
 let observer = null;
+let sized = null;
 function useInSight(which = "") {
   const ref = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => {
@@ -3422,7 +3424,14 @@ function useInSight(which = "") {
       }
     });
     observer.observe(element);
-    return () => observer.unobserve(element);
+    sized ??= typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
+      for (const { target } of entries) (0, import_useTurningMark.onOneBeat)(target);
+    }) : null;
+    sized?.observe(element);
+    return () => {
+      observer.unobserve(element);
+      sized?.unobserve(element);
+    };
   }, [which]);
   (0, import_react.useEffect)(() => {
     if (ref.current) (0, import_useTurningMark.onOneBeat)(ref.current);
@@ -3723,6 +3732,7 @@ function watchWindow(document) {
     document.documentElement.toggleAttribute("data-page-hidden", document.hidden);
     if (!document.hidden) onOneBeat(document.documentElement);
   });
+  document.defaultView?.matchMedia?.("(resolution: 1dppx), (resolution: 2dppx)").addEventListener?.("change", () => onOneBeat(document.documentElement));
 }
 function useTurningMark(turning) {
   const ref = (0, import_react.useRef)(null);

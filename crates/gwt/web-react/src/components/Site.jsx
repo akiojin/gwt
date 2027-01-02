@@ -5,8 +5,12 @@ import { TaskMark } from "./TaskMark.jsx";
 // The pictures of the building site (task-site). `site.css` holds every
 // motion; here is only who is there and what is told. They repeat what the words
 // beside them say, so a screen reader does not hear of them.
-// `does` is one of walk, work, wait, rest and trouble.
-const Person = ({ trade, does = "wait", children, ...told }) => <span className="site-person" data-trade={trade} data-does={does} {...told}>{children}</span>;
+// `does` is one of walk, work, wait, rest and trouble. A figure has a cell for
+// each pose (site.css): six where it stands, and sixteen where it `roams` the
+// site, in a part that is moved and, inside it, one that is turned.
+const cellsOf = count => Array.from({ length: count }, (_, pose) => <span className="site-pose" key={pose} />);
+const Person = ({ trade, does = "wait", roams = false, ...told }) => <span className="site-person" data-trade={trade} data-does={does} {...told}>
+  {roams ? <span className="site-act"><span className="site-turn">{cellsOf(16)}</span></span> : cellsOf(6)}</span>;
 // What the one who has the work does in a list. The foreman's work is to wave.
 const doingOf = ({ trade, busy }) => (busy ? trade === "carrier" ? "walk" : "work" : "wait");
 
@@ -62,12 +66,12 @@ export function Site({ site }) {
       <div className="site__ground" aria-hidden="true" ref={ref} key={now}>
         {site.beside ? <span className="site__beside"><Built house={site.beside} /></span> : null}
         <div className="site__core" data-scaffold={scaffold ? "" : undefined} data-low={height < 2 || undefined} data-done={height === 5 || undefined} style={scaffold ? { "--sx": scaffold[0], "--sy": scaffold[1] } : undefined}>
-          {running && height > 0 && trade !== "repairer" ? <Person trade="carrier" does="walk" {...(told.carries ? { "data-told": "carries" } : { "data-walks": "" })} /> : null}
+          {running && height > 0 && trade !== "repairer" ? <Person trade="carrier" does="walk" roams {...(told.carries ? { "data-told": "carries" } : { "data-walks": "" })} /> : null}
           <span className="site__building" data-told={told.shakes ? "shakes" : undefined}>
             <span data-told={rises ? "rises" : undefined}><Built house={house} /></span>
             {rises ? <span data-told="goes"><Built house={from.house} /></span> : null}
           </span>
-          {crew.filter(name => name !== "carrier").map(name => <Person key={name} trade={name} does={does(name)} data-slow={name !== trade || undefined} data-paces={running && ["architect", "inspector"].includes(name) || undefined} data-leads={running && name === "foreman" || undefined} data-told={deed(name)} />)}
+          {crew.filter(name => name !== "carrier").map(name => <Person key={name} trade={name} does={does(name)} roams data-slow={name !== trade || undefined} data-paces={running && ["architect", "inspector"].includes(name) || undefined} data-leads={running && name === "foreman" || undefined} data-told={deed(name)} />)}
           {state === "waiting" ? <b className="site-bit" data-bit="question" /> : null}
           {state === "error" ? <><b className="site-bit" data-bit="rubble" /><b className="site-bit" data-bit="barrier" /></> : null}
           {told.dust ? <><b className="site-bit" data-told="dust" data-side="left" /><b className="site-bit" data-told="dust" data-side="right" /></> : null}
@@ -92,9 +96,7 @@ export function Town({ town: { count, members, built, total, today, size, url } 
       <h2 id={heading}>{count ? <>At work now{count > members.length ? <span>{members.length} of {count}</span> : null}</> : "Nobody is at work"}
         {total ? <span className="town__total">{url ? <a href={url}>{total.toLocaleString("en")} built</a> : `${total.toLocaleString("en")} built`}{today ? `, ${today} today` : ""}</span> : null}</h2>
       <div className="town__street" ref={ref}>
-        {members.some(({ state }) => state === "running") ? <Person trade="carrier" does="walk" aria-hidden="true">
-          {Array.from({ length: 6 }, (_, pose) => <span className="site-pose" key={pose} />)}
-        </Person> : null}
+        {members.some(({ state }) => state === "running") ? <Person trade="carrier" does="walk" aria-hidden="true" /> : null}
         <ul>{members.map(({ id, url: to, issue, name, tool, worker, house, state, stateLabel, project }) => <li key={id} data-state={state}>
           <a href={to} title={`${issue == null ? "" : `#${issue} `}${name} · ${project}`}>
             <span className="town__plot" aria-hidden="true"><Built house={house} />{worker ? <Person trade={worker.trade} does={doingOf(worker)} /> : null}</span>

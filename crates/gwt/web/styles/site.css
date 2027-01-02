@@ -25,24 +25,12 @@
 .site-person[data-does="rest"] { background-position-x: calc(-20 * var(--cell)); animation: var(--rests) var(--late) infinite; }
 .site-person[data-does="trouble"] { background-position-x: calc(-24 * var(--cell)); animation: var(--troubled) var(--late) infinite; }
 
-/* A fixed clip lets the figures in the street and portraits change poses at
-   composition time. The full site keeps its cell-sized paint for moving figures. */
-:is(.site-window, .town__street) .site-person { overflow: clip; background: none; animation: var(--street-path, none); }
-:is(.site-window, .town__street) .site-person::before {
-  content: ""; display: block; width: calc(32 * var(--cell)); height: var(--cell);
-  background: url("/site/people.png") 0 calc(var(--row) * -1 * var(--cell)) / calc(32 * var(--cell)) calc(6 * var(--cell)) no-repeat;
-  translate: calc(var(--frame) * -1 * var(--cell)); animation: var(--strip-motion);
-}
-.site-person[data-does="walk"] { --frame: 4; --strip-motion: var(--walks-strip) infinite; }
-.site-person[data-does="work"] { --frame: 10; --strip-motion: var(--works-strip) var(--late) infinite; }
-.site-person[data-does="wait"] { --frame: 16; --strip-motion: var(--waits-strip) var(--late) infinite; }
-
 /* Head and shoulders for a row; the whole figure where there is room. */
 .site-window { position: relative; display: block; flex: none; overflow: hidden; width: calc(20 * var(--dot)); height: calc(20 * var(--dot)); background: var(--px-portrait); }
 .site-window > .site-person { position: absolute; left: calc(-2 * var(--dot)); top: calc(-2 * var(--dot)); }
 .site-window[data-whole] { width: var(--cell); height: var(--cell); }
 .site-window[data-whole] > .site-person { left: 0; top: calc(1 * var(--dot)); }
-.site-window > [data-told="waves"] { --strip-motion: var(--works-strip) 2; }
+.site-window > [data-told="waves"] { animation: var(--works) 2; }
 
 /* Said by the row itself: a `:has()` on 500 rows made each choice in a list slower. */
 .knowledge-row-select[data-worker] { grid-template-columns: 40px minmax(0, 1fr) auto; padding-block: 6px; }
@@ -130,13 +118,20 @@
 .site__core > .site-person[data-paces][data-trade="architect"] { animation-name: site-looks-round; animation-duration: var(--looks-round-long); }
 .site__core > .site-person[data-leads] { animation: var(--leads) infinite; }
 /* Who comes, walks in from the left; then the work begins. */
-.site__core > .site-person[data-told="arrives"] { animation: var(--works) var(--arrives-long) infinite, var(--arrives); }
-.site__core > .site-person[data-told="waves"] { animation: var(--waits) infinite, var(--works) 3; }
-.site__core > .site-person[data-told="joy"] { background-position-x: calc(-16 * var(--cell)); animation: var(--waits) infinite, var(--joy) calc(900ms - var(--late) / 6) 6; }
+.site__core > .site-person[data-told="arrives"] { --told-long: var(--arrives-long); animation: var(--works) var(--arrives-long) infinite, var(--arrives), site-self var(--told-long); }
+.site__core > .site-person[data-told="waves"] { --told-long: calc(3 * var(--works-long)); animation: var(--waits) infinite, var(--works) 3, site-self var(--told-long); }
+.site__core > .site-person[data-told="joy"] { --told-long: calc(6 * var(--joy-long)) calc(900ms - var(--late) / 6); background-position-x: calc(-16 * var(--cell)); animation: var(--waits) infinite, var(--joy) calc(900ms - var(--late) / 6) 6, site-self var(--told-long); }
 @keyframes site-puffs { 0% { background-position-x: 0; } 25% { background-position-x: calc(100% / 3); } 50% { background-position-x: calc(200% / 3); } 75% { background-position-x: 100%; } }
 /* The carrier brings a crate, takes another along and is soon back. */
 .site__core > .site-person[data-walks] { animation: var(--comes) infinite; }
-.site__core > .site-person[data-told="carries"] { animation: var(--comes) var(--carries-long) infinite, var(--carries); }
+.site__core > .site-person[data-told="carries"] { --told-long: var(--carries-long); animation: var(--comes) var(--carries-long) infinite, var(--carries), site-self var(--told-long); }
+/* For as long as something is told once, the figure draws itself and its cells are
+   out of sight, whichever way it is drawn after it (see below). Both have a name
+   of their own, so that neither begins again when the way of drawing changes. */
+.site-act, .site-turn { position: absolute; inset: 0; }
+.site__core > .site-person[data-told] > .site-act { animation: site-unseen var(--told-long); }
+@keyframes site-self { from, to { background-image: url("/site/people.png"); } }
+@keyframes site-unseen { from, to { visibility: hidden; } }
 
 .site__words { position: absolute; top: 12px; left: max(var(--space-4), calc((100% - 760px) / 2)); display: grid; gap: 2px; margin: 0; color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.4; }
 .site[data-asks] .site__words { top: 24px; }
@@ -145,10 +140,8 @@
 .site[data-state="limited"] .site__words { color: var(--px-night-muted); }
 .site[data-state="limited"] .site__words b { color: var(--px-night-text); }
 
-:is(.site-window, .site__ground, .town__street)[data-out-of-sight] *,
-:is(.site-window, .town__street)[data-out-of-sight] .site-person::before { animation: none !important; }
-:root[data-page-hidden] :is(.site-window, .site__ground, .town__street) *,
-:root[data-page-hidden] :is(.site-window, .town__street) .site-person::before { animation-play-state: paused !important; }
+:is(.site-window, .site__ground, .town__street)[data-out-of-sight] * { animation: none !important; }
+:root[data-page-hidden] :is(.site-window, .site__ground, .town__street) * { animation-play-state: paused !important; }
 @media (max-height: 600px) { .site { display: none; } }
 @media (max-width: 600px) {
   .site[data-asks]::before { height: 10px; }
@@ -165,10 +158,7 @@
   /* What is asked before a stop needs the room, and the box to write in stays in sight. */
   .site:has(~ .task-talk__stop) { display: none; }
 }
-@media (prefers-reduced-motion: reduce) {
-  :is(.site-window, .site__ground, .town__street) *,
-  :is(.site-window, .town__street) .site-person::before { animation: none !important; }
-}
+@media (prefers-reduced-motion: reduce) { :is(.site-window, .site__ground, .town__street) * { animation: none !important; } }
 
 /* The town, seen from further away: one dot is one pixel. */
 .town { --dot: 1px; --cell: calc(32 * var(--dot)); flex: none; min-width: 0; overflow: hidden; }
@@ -214,13 +204,67 @@
 @media (max-width: 600px) { .town li:not(.town__built li) { width: 112px; } .town__plot > .site-person { left: 78px; } }
 /* Somebody is always on the way along the street. */
 .town__street { position: relative; }
-.town__street > .site-person { position: absolute; left: 0; top: 50px; --street-path: town-strolls calc(650 * var(--site-beat)) steps(650) infinite; }
+.town__street > .site-person { position: absolute; left: 0; top: 50px; animation: var(--walks) infinite, town-strolls calc(650 * var(--site-beat)) steps(650) infinite; }
 @keyframes town-strolls { from { translate: -40px 0; } to { translate: 1910px 0; } }
-/* The long walk is a separate translation. Switch between six fixed cells. */
-.town__street > .site-person::before { content: none; }
-.town__street > .site-person > .site-pose {
-  position: absolute; inset: 0; opacity: 0;
-  background: url("/site/people.png") calc(var(--pose-frame) * -1 * var(--cell)) calc(var(--row) * -1 * var(--cell)) / calc(32 * var(--cell)) calc(6 * var(--cell)) no-repeat;
-  animation: var(--walk-pose) infinite;
+
+/* A figure that goes on and on is not drawn again for each pose (task-site NF-004).
+   It has a cell for each pose, drawn where its own picture would be, and the one
+   in turn is shown when the page is put together: a style that draws is gone
+   through for every picture of the screen, even while nothing changes. The
+   cells stand in only where that leaves every dot as it was (NF-005): where one
+   dot is a whole number of the screen's own. Anywhere else, and for a person who
+   asked for less movement, the figure draws itself as above. */
+.site-pose { display: none; }
+@property --site-half { syntax: "<length>"; inherits: true; initial-value: 1px; }
+/* Half a pixel when the site stands on one: as wide as `.task-talk`, it is centred. */
+.site__core { --site-half: calc(round(up, 50cqw, 1px) - 50cqw); }
+@media (resolution: 1dppx), (resolution: 2dppx) {
+  @media (prefers-reduced-motion: no-preference) {
+    /* A face that waves once draws itself for as long as that is told. */
+    :is(.site-window, .town__plot, .town__street) > .site-person:not(:empty, [data-told]) { background-image: none; animation: none; }
+    .town__street > .site-person:not(:empty) { animation: town-strolls calc(650 * var(--site-beat)) steps(650) infinite; }
+    :is(.site-window, .town__plot, .town__street) > .site-person:not([data-told]) > .site-pose { display: block; }
+    .site-pose { position: absolute; inset: 0; opacity: 0; background: url("/site/people.png") calc(var(--pose-frame, 0) * -1 * var(--cell)) calc(var(--row) * -1 * var(--cell)) / calc(32 * var(--cell)) calc(6 * var(--cell)) no-repeat; }
+    .site-pose:first-child { opacity: 1; }
+    .site-person[data-does="walk"] .site-pose { --pose-frame: var(--walks-frame); animation: var(--walks-pose) infinite; }
+    .site-person[data-does="work"] .site-pose { --pose-frame: var(--works-frame); animation: var(--works-pose) var(--late) infinite; }
+    .site-person[data-does="work"][data-slow] .site-pose { --pose-frame: var(--works-slowly-frame); animation: var(--works-slowly-pose) var(--late) infinite; }
+    .site-person[data-does="wait"] .site-pose { --pose-frame: var(--waits-frame); animation: var(--waits-pose) var(--late) infinite; }
+    .site-person[data-does="rest"] .site-pose { --pose-frame: var(--rests-frame); animation: var(--rests-pose) var(--late) infinite; }
+    .site-person[data-does="trouble"] .site-pose { --pose-frame: var(--troubled-frame); animation: var(--troubled-pose) var(--late) infinite; }
+    /* In the site they walk about and turn round. A figure that is turned on half a
+       pixel lands a dot beside where it was drawn, so there it draws itself. What
+       is told once is drawn by the figure itself, and its cells wait out of sight
+       for what goes on after it. */
+    @container style(--site-half: 0px) {
+      .site__core > .site-person:not(:empty) { --loop-late: var(--late); background-image: none; animation: none; }
+      .site__core .site-pose { display: block; }
+      .site__core > .site-person[data-paces] > .site-act { animation: var(--looks-over-path) var(--loop-late) infinite; }
+      .site__core > .site-person[data-paces] .site-turn { animation: var(--looks-over-turn) var(--loop-late) infinite; }
+      .site__core > .site-person[data-paces] .site-pose { --pose-frame: var(--looks-over-frame); animation: var(--looks-over-pose) var(--loop-late) infinite; }
+      .site__core > .site-person[data-leads] > .site-act { animation: var(--leads-path) infinite; }
+      .site__core > .site-person[data-leads] .site-turn { animation: var(--leads-turn) infinite; }
+      .site__core > .site-person[data-leads] .site-pose { --pose-frame: var(--leads-frame); animation: var(--leads-pose) infinite; }
+      .site__core > .site-person[data-told] { animation: var(--told), site-self var(--told-long); }
+      .site__core > .site-person[data-told] > .site-act { animation: site-unseen var(--told-long); }
+      .site__core > .site-person[data-told] .site-turn { animation: none; }
+      .site__core > .site-person[data-told="arrives"] { --told: var(--arrives); --loop-late: var(--arrives-long); }
+      .site__core > .site-person[data-told="arrives"] .site-pose { --pose-frame: var(--works-frame); animation: var(--works-pose) var(--loop-late) infinite; }
+      .site__core > .site-person[data-told="waves"] { --told: var(--works) 3; --loop-late: 0ms; }
+      .site__core > .site-person[data-told="joy"] { --told: var(--joy) calc(900ms - var(--late) / 6) 6; --loop-late: 0ms; }
+      .site__core > .site-person:is([data-told="waves"], [data-told="joy"]) .site-pose { --pose-frame: var(--waits-frame); animation: var(--waits-pose) infinite; }
+      /* The architect who looks round does so whatever is told, as it always did. */
+      .site__core > .site-person[data-paces][data-trade="architect"] { animation: none; }
+      .site__core > .site-person[data-paces][data-trade="architect"] > .site-act { animation: var(--looks-round-path) var(--loop-late) infinite; }
+      .site__core > .site-person[data-paces][data-trade="architect"] .site-turn { animation: var(--looks-round-turn) var(--loop-late) infinite; }
+      .site__core > .site-person[data-paces][data-trade="architect"] .site-pose { --pose-frame: var(--looks-round-frame); animation: var(--looks-round-pose) var(--loop-late) infinite; }
+      /* The carrier is not there until it comes. */
+      .site__core > .site-person[data-trade="carrier"] > .site-act { visibility: visible; opacity: 0; animation: var(--comes-path) var(--loop-late) infinite; }
+      .site__core > .site-person[data-told="carries"] > .site-act { animation: var(--comes-path) var(--loop-late) infinite, site-unseen var(--told-long); }
+      .site__core > .site-person[data-trade="carrier"] .site-turn { animation: var(--comes-turn) var(--loop-late) infinite; }
+      .site__core > .site-person[data-trade="carrier"] .site-pose { --pose-frame: var(--comes-frame); animation: var(--comes-pose) var(--loop-late) infinite; }
+      .site__core > .site-person[data-walks] { --loop-late: 0ms; }
+      .site__core > .site-person[data-told="carries"] { --told: var(--carries); --loop-late: var(--carries-long); }
+    }
+  }
 }
-.town__street > .site-person > .site-pose:first-child { opacity: 1; }
