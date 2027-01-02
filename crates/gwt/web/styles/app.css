@@ -3013,7 +3013,6 @@ a.wizard-button:not([hidden]) {
 }
 
 .settings-row-control .wizard-button {
-  height: 26px;
   padding: 0 9px;
   font-size: var(--type-xs);
 }
