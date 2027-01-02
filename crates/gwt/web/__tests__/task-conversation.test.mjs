@@ -675,6 +675,39 @@ test("with nobody at work, one of the past that can go on still takes a text, an
   assert.equal(page.last("continue_session").session_id, "b");
   page.model.actions.openTab("terminal");
   assert.deepEqual([page.last("load_session_history").session_id, page.last("load_session_history").include_output], ["b", true]);
+  // It goes on as an agent of its own, and the reader goes with it.
+  page.model.receive({ kind: "session_continue_result", operation_id: page.last("continue_session").operation_id, outcome: "started" });
+  assert.deepEqual([page.model.store.read().past, page.model.store.read().composer.sessionId], [null, "b"]);
+  page.model.show(task([agent("next")], { earlier: [a, b], past: [a, b] }));
+  assert.deepEqual([page.model.store.read().past, page.model.store.read().composer?.sessionId], [null, "next"]);
+  // Who is picked now is only read, also when something was sent to it before.
+  page.model.actions.readPast("b");
+  page.model.show(task([agent("next", { state: "idle", stateLabel: "Idle" })], { earlier: [a, b], past: [a, b] }));
+  assert.equal(page.model.store.read().past?.id, "b");
+  page.close();
+});
+
+test("one of the past opens with its conversation, offers no next task beside an agent at work, and is written to once it works again", () => {
+  const b = before("b", "Dec 24, 10:00 – 11:00", "The parser"), now = { finished: true, earlier: [b], past: [b] };
+  const page = screen(task([agent("a")], now));
+  page.model.actions.openTab("terminal");
+  page.model.actions.readPast("b");
+  const { tab, followUp, composer } = page.model.store.read();
+  assert.deepEqual([tab, followUp, composer], ["conversation", null, null]);
+  page.model.show(task([agent("a"), agent("b")], { finished: true }));
+  assert.deepEqual([page.model.store.read().past, page.model.store.read().composer.sessionId], [null, "b"]);
+  page.close();
+});
+
+test("an agent that ends far down the list of the past brings in nobody who was not asked for", () => {
+  const c = before("c", "Dec 24, 10:00 – 11:00", "The parser"), d = before("d", "Dec 23, 10:00 – 11:00", "The form"), b = before("b", "", "");
+  const page = screen(task([agent("a"), agent("b")], { earlier: [c, d], past: [c, d] }));
+  page.model.show(task([agent("a")], { earlier: [c, d, b], past: [c, d, b] }));
+  for (const id of ["a", "b"]) page.history(id, [words(`${id}1`, "assistant", "Said.", 30)]);
+  const read = () => [...new Set(page.sent.filter(({ kind }) => kind === "load_session_history").map(message => message.session_id))];
+  assert.deepEqual(read(), ["a", "b"]);
+  page.model.actions.loadOlder();
+  assert.deepEqual(read(), ["a", "b", "c"], "the last one who is not there yet follows");
   page.close();
 });
 

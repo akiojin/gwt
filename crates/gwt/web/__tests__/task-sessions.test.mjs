@@ -69,6 +69,10 @@ test("everyone who is not at work is the past of a task, with when and on what, 
   // With nobody at work, those who can go on are in the list as well.
   const over = taskOf(7, { ...sources({ windows: [windows[0], windows[2]], members }), works });
   assert.deepEqual([over.sessions.map(({ id }) => id), told(over)], [["s-a", "s-c"], ended]);
+  // The state at the top is that of the last one, in whatever order the windows stand, and also when its own is closed.
+  const late = history("s-c", "2026-12-05T10:00:00"), last = (...records) => taskOf(7, sources({ windows: [windows[0], windows[2]], members: [{ name: "Ren", history: [...members[0].history, ...records] }] })).sessions.map(({ id, state }) => [id, state]);
+  assert.deepEqual(last(late), [["s-c", "error"], ["s-a", "stopped"]]);
+  assert.deepEqual(last(late, history("closed", "2026-12-06T10:00:00")), [["closed", "stopped"], ["s-c", "error"], ["s-a", "stopped"]]);
   assert.deepEqual(taskOf(7, sources({ windows: [window("b")] })).past, []);
   assert.deepEqual(taskOf(null, { ...sources({ windows, members }), loneWindow: "a" }).past, []);
 });
