@@ -222,6 +222,33 @@ fn handle_with_observation(
         append_boundary_advisory(output, event, waiting)
     });
     let result = result.map(|output| {
+        // At the message itself, as Codex calls no hook while it looks at a
+        // command that still runs, and then at the tools. A sub-agent shares the
+        // session and ends no turn of the PM. A refused tool shows no context,
+        // and a notice nobody sees is not used up.
+        let due = (matches!(event, "UserPromptSubmit" | "PreToolUse")
+            && matches!(
+                &output,
+                HookOutput::Silent
+                    | HookOutput::HookSpecificAdditionalContext { .. }
+                    | HookOutput::PreToolUseAdditionalContext(_)
+            )
+            && super::is_resident_pm_worktree(worktree_root)
+            && !is_a_sub_agents_call(input))
+        .then(|| {
+            run_value(event, "pm-answer-due", || {
+                super::pm_answer_due::notice(
+                    worktree_root,
+                    current_session,
+                    input,
+                    gwt_core::timestamp::UtcTimestamp::now(),
+                )
+            })
+        })
+        .flatten();
+        append_boundary_advisory(output, event, due)
+    });
+    let result = result.map(|output| {
         let advisory = run_value(event, "external-skill-advisory", || {
             super::external_skill_conflicts::advisory_context(event, input, worktree_root)
         });
@@ -1085,6 +1112,15 @@ fn handle_stop(
             tracing::warn!("the turn ended although checks were still open");
         }
         can_be_held
+    });
+    run_value(event, "pm-answer-due", || {
+        super::pm_answer_due::turn_stopped(
+            worktree_root,
+            current_session,
+            input,
+            held.is_some(),
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
     });
     if let Some(reason) = held {
         run_step(event, "blocked-stop-runtime-state", || {
@@ -2015,6 +2051,76 @@ mod tests {
             let saved = Session::load(&sessions.join(format!("{}.toml", session.id))).unwrap();
             assert!(!saved.cut_off_at_work(), "gwt does not tell it to go on");
         });
+    }
+
+    /// pm-agent FR-225: the PM itself hears that the user waits, and hears no
+    /// more of it once its turn has ended.
+    #[test]
+    fn a_pm_that_lets_the_user_wait_is_told_before_its_next_tool() {
+        use gwt_core::test_support::ScopedGwtHome;
+
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let worktree = gwt_core::paths::gwt_projects_dir().join("0123456789abcdef/pm/worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        init_git_repo(&worktree);
+        register_pm(&worktree, "pm-a");
+        let _runtime_path = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+        let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "pm-a");
+        let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+        let _codex_thread_id = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
+        let _provider = crate::board_provider::test_provider_override::force_prompt_provider(
+            Rc::new(gwt_core::coordination::LocalProvider),
+        );
+        let came = || {
+            let earlier = gwt_core::timestamp::UtcTimestamp::now()
+                .checked_add(-time::Duration::minutes(4))
+                .unwrap();
+            super::super::pm_answer_due::prompt_came(&worktree, "pm-a", Some("Start it."), earlier)
+                .unwrap();
+        };
+        let hears = |input: &str| {
+            let output = handle_with_input("PreToolUse", input, &worktree, Some("pm-a")).unwrap();
+            matches!(output, HookOutput::PreToolUseAdditionalContext(text)
+                if text.contains("The user wrote 4 minutes ago and still sees no answer"))
+        };
+        let read = r#"{"tool_name":"Read","tool_input":{"file_path":"README.md"}}"#;
+        let helper = r#"{"agent_id":"a1","agent_type":"Explore","tool_name":"Read","tool_input":{"file_path":"README.md"}}"#;
+        let question = r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Ship today?","options":[{"label":"Ship"},{"label":"Wait"}]}]}}"#;
+        let stop = |words: &str| {
+            let input = serde_json::json!({"last_assistant_message": words}).to_string();
+            handle_with_input("Stop", &input, &worktree, Some("pm-a")).unwrap()
+        };
+        came();
+        assert!(!hears(helper));
+        assert!(!hears(question), "a refused tool shows nothing");
+        assert!(hears(read));
+        assert!(!hears(read), "not at every tool");
+
+        // The next one joins the turn, and the PM hears it with the message.
+        let told = |prompt: &str| {
+            let input = serde_json::json!({"prompt": prompt}).to_string();
+            matches!(
+                handle_with_input("UserPromptSubmit", &input, &worktree, Some("pm-a")).unwrap(),
+                HookOutput::HookSpecificAdditionalContext { text, .. }
+                    if text.contains("still sees no answer")
+            )
+        };
+        assert!(told("And how far are you?"));
+        assert!(!hears(read), "told with the message");
+        stop("Both are started.");
+        assert!(!told("Thank you."), "this one begins a turn");
+
+        // Words that were shown are an answer, also where the turn goes on.
+        let path = super::super::pm_answer_due::state_path(&worktree, "pm-a");
+        std::fs::remove_file(&path).unwrap();
+        came();
+        stop("Both are started.");
+        assert!(!hears(read), "the user has the answer");
     }
 
     /// Issue #7270: the PM turn receipt is a durable fsync sidecar. On a slow
