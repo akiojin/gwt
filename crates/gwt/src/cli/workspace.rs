@@ -3786,10 +3786,17 @@ fn resolve_workspace_ensure_owner(
             number: binding.owner_number,
         }
         .canonical_work_owner_label();
-        if explicit.as_deref().is_some_and(|owner| owner != durable) {
+        // Issue #9845: the number names the owner. A SPEC is an Issue too, so
+        // the kind that the Session keeps stands.
+        if spec
+            .or(issue)
+            .is_some_and(|number| number != binding.owner_number)
+        {
             return Err(GwtError::Other(format!(
-                "workspace.ensure owner mismatch: durable={durable}, requested={}",
-                explicit.as_deref().unwrap_or_default()
+                "workspace.ensure owner mismatch: durable={durable}, requested={}. Leave out spec and issue, or pass {}:{}",
+                explicit.as_deref().unwrap_or_default(),
+                binding.owner_kind,
+                binding.owner_number
             )));
         }
         return Ok(Some(durable));
@@ -3799,7 +3806,7 @@ fn resolve_workspace_ensure_owner(
             || issue.is_some_and(|requested| requested != number)
         {
             return Err(GwtError::Other(format!(
-                "workspace.ensure owner mismatch: durable={number}, requested={}",
+                "workspace.ensure owner mismatch: durable={number}, requested={}. Leave out spec and issue, or pass issue:{number}",
                 spec.or(issue).unwrap_or_default()
             )));
         }
@@ -11994,12 +12001,118 @@ pub(crate) mod tests {
         )
         .expect_err("explicit owner must match the durable Session");
 
-        assert!(error.to_string().contains("owner mismatch"));
+        let message = error.to_string();
+        assert!(message.contains("owner mismatch"), "{message}");
+        assert!(
+            message.contains("Leave out spec and issue, or pass issue:3412"),
+            "{message}"
+        );
         let after = paths
             .iter()
             .map(|path| std::fs::read(path).ok())
             .collect::<Vec<_>>();
         assert_eq!(after, before, "owner refusal must precede every write");
+    }
+
+    /// Issue #9845: the number names the owner, and a refusal says what to pass.
+    #[test]
+    fn workspace_ensure_owner_takes_the_kind_that_the_session_keeps() {
+        let mut session =
+            gwt_agent::Session::new("/repo", "work/spec-7", gwt_agent::AgentId::ClaudeCode);
+        for (kind, label) in [("spec", "SPEC-7"), ("issue", "Issue #7")] {
+            session.execution_binding = Some(gwt_agent::SessionExecutionBinding {
+                schema_version: gwt_agent::SessionExecutionBinding::CURRENT_SCHEMA_VERSION,
+                session_id: session.id.clone(),
+                repo_hash: "repository".to_string(),
+                owner_kind: kind.to_string(),
+                owner_number: 7,
+                identity: gwt_agent::ExecutionBindingIdentity {
+                    generation_id: "generation".to_string(),
+                    binding_id: "binding".to_string(),
+                    ledger_head_hash: "head".to_string(),
+                },
+                capability_generation: 1,
+            });
+            for (spec, issue) in [(None, None), (Some(7), None), (None, Some(7))] {
+                let owner = resolve_workspace_ensure_owner(Some(&session), spec, issue);
+                assert_eq!(owner.unwrap().as_deref(), Some(label), "{spec:?} {issue:?}");
+            }
+            let refused = resolve_workspace_ensure_owner(Some(&session), None, Some(8))
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains(&format!("durable={label}")), "{refused}");
+            assert!(
+                refused.ends_with(&format!("Leave out spec and issue, or pass {kind}:7")),
+                "{refused}"
+            );
+        }
+
+        session.execution_binding = None;
+        session.linked_issue_number = Some(7);
+        let refused = resolve_workspace_ensure_owner(Some(&session), Some(8), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.ends_with("Leave out spec and issue, or pass issue:7"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn workspace_ensure_keeps_existing_work_owner_when_only_the_requested_kind_differs() {
+        use crate::cli::execution_state::ExecutionOwnerKind;
+
+        let _guard = env_guard();
+        let gwt_home = tempfile::tempdir().expect("gwt home");
+        let _home = ScopedHome::set(gwt_home.path());
+        for (kind, label, spec, issue) in [
+            (ExecutionOwnerKind::Spec, "SPEC-3412", None, Some(3412)),
+            (ExecutionOwnerKind::Issue, "Issue #3412", Some(3412), None),
+        ] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let project_root = temp.path().join("workspace-home");
+            let worktree = project_root.join("work").join("issue-3412");
+            let session_id = format!("session-owner-{}", kind.as_str());
+            write_bound_projectionless_session_for_owner(
+                &session_id,
+                &worktree,
+                &project_root,
+                kind,
+                3412,
+            );
+            let work_id = seed_exact_workspace_work(
+                &project_root,
+                &worktree,
+                &session_id,
+                Some(label),
+                "codex",
+            );
+            let before = load_tracked_work_events(&worktree);
+            let result = ensure_workspace_for_agent(
+                &worktree,
+                WorkspaceEnsureInput {
+                    spec,
+                    issue,
+                    ..ensure_input(&session_id)
+                },
+            )
+            .expect("same number must reuse the bound Work");
+
+            assert_eq!(result.workspace_id, work_id);
+            let current = load_workspace_projection(&project_root).unwrap().unwrap();
+            assert_eq!(current.owner.as_deref(), Some(label));
+            let items = load_workspace_work_items(&project_root).unwrap().unwrap();
+            let work = items
+                .work_items
+                .iter()
+                .find(|item| item.id == work_id)
+                .expect("bound Work");
+            assert_eq!(work.owner.as_deref(), Some(label));
+            let after = load_tracked_work_events(&worktree);
+            assert!(newly_persisted_work_events(&before, &after)
+                .iter()
+                .all(|event| event.owner.as_deref().is_none_or(|owner| owner == label)));
+        }
     }
 
     #[test]

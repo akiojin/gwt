@@ -2,7 +2,7 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 48
+version: 49
 revision: 1
 status: current
 depends_on:
@@ -280,7 +280,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-067（正常終了時のスロット解放）**: `exit 0` でも Monitor へ通知しスロットを解放する。完了判定は PR の有無で行われるので、ここで主張するのは「この launch は終わった」ことのみとする。停止したエージェント窓を残す挙動（最終出力を読めるようにする）は維持し、可視性と会計を独立に決める。
 - **FR-068（停滞の観測可能性）**: inbox 行に `last_activity_at` を持つ。判定はせず事実のみを載せ、閾値は読み手が決める。時計は hook 到達（`PreToolUse` / `PostToolUse` / `UserPromptSubmit`）で進める。PTY status は生存中に通知を出さないため使えない。時計は 1 つだけ持ち、読み手と stuck 検出が食い違わないようにする。
 - **FR-069（停滞時の処置分担）**: 機構は停滞の事実を通知するに留め、自動でスロットを解放しない。原因が確実に判定できないため（承認待ち・レートリミット・ハングが区別できない）、健全だが長時間考えているエージェントを誤って終端させない。ただしレートリミットは provider usage で確実に判定できるため例外とし、スロットを解放して Issue をキューへ戻し、reset 時刻を backoff の floor にする。レートリミットは attempt を消費しない（作業にもエージェントにも問題は無くアカウントが尽きただけであり、retry budget を食わせると健全な作業が他人の課金サイクルで `needs_human` に落ちるため）。判定は当該 agent の provider に限定し、別 provider で動くエージェントを巻き込まない。
-- **FR-070（Work owner identity の canonical 表記）**: Work の owner 文字列は表示ラベルではなく identity であり、durable execution binding が出す綴り（SPEC は `SPEC-<n>`、Issue は `Issue #<n>`）と逐語一致しなければならない。`workspace.ensure` はこの 2 つを逐語比較するため、どの resolver も出さない綴りを materialization 時に書き込むと、その Work は生涯 owner mismatch で弾かれ、担当エージェントは title-summary を一度も永続化できない。既に非 canonical な綴りで記録された Work は一方向の upgrade path で吸収し、桁揃えの差・余分な空白・番号不一致・逆方向（canonical からの downgrade）は引き続き fail closed とする。
+- **FR-070（Work owner identity の canonical 表記）**: Work の owner 文字列は表示ラベルではなく identity であり、durable execution binding が出す綴り（SPEC は `SPEC-<n>`、Issue は `Issue #<n>`）と逐語一致しなければならない。`workspace.ensure` はこの 2 つを逐語比較するため、どの resolver も出さない綴りを materialization 時に書き込むと、その Work は生涯 owner mismatch で弾かれ、担当エージェントは title-summary を一度も永続化できない。既に非 canonical な綴りで記録された Work は一方向の upgrade path で吸収し、桁揃えの差・余分な空白・番号不一致・逆方向（canonical からの downgrade）は引き続き fail closed とする。 ただし、`workspace.ensure` の入力 `spec` または `issue` は、Session に記録された所有者の番号と照合する。同じ番号なら指定の種類にかかわらず記録された種類で登録する。番号が違う時は書き込む前に断り、正しい種類と番号、および指定を省けることを伝える（#9845）。
 - **FR-071（canonical lifecycle aggregate）**: GitHub Issue を scope/Acceptance、Git を branch/worktree/HEAD/dirty、ECR を execution authority、session/pane registry を process liveness、GitHub PR を delivery の正本とする。Board は履歴、Work と Monitor は再構築可能な projection とし、いずれも他の正本を上書きしない。
 - **FR-072（canonical owner and project store）**: Issue 番号を唯一の logical owner とし、SPEC/Issue の表示表記差を identity に使用しない。layout root、linked worktree、PM detached worktree、fresh HOME は同じ repository identity と project store へ解決する。managed session は canonical store root を session/ECR identity へ結合し、不一致は fail closed にする。
 - **FR-073（actionable handoff）**: 非終端 Lifecycle は必ず単一の responsible party と次操作を持つ。Stop gate は文章だけの未達報告を拒否し、継続、再試行可能 Blocked、NeedsHuman のいずれかの durable transition を要求する。正規 transition と回復操作、診断表示、invalid-state rejection test、legitimate-state negative test を対で提供する。
@@ -1340,6 +1340,7 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
+- v49 r1（2027-01-02、#9845）：意味変更。作業登録時の指定を番号で照合し、Session に記録した所有者を使う（FR-070）。
 - v48 r1（2027-01-02、#9895）：意味変更。止まったままの担当を gwt が覚え、PM に 3 回まで言い直す FR-224、AC-148 を足した。
 - v47 r1（2027-01-02、#9895）：意味変更。PM への案内を、いつも持つ短い核と、必要な時だけ読む手順に分けた（FR-223、AC-147）。利用者に聞く事に、費用、安全を弱める事、非公開の物を公開する事を足した。
 - v46 r1（2026-12-31、#8121）：意味変更。AS-PM-RESTART-FAST-EXIT に、会話がツールの側に残っていない時の起動と、連続クラッシュの数の引き継ぎを足した。前は、無い会話を約 1 秒ごとに開き直し続けていた。
