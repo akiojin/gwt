@@ -1143,6 +1143,25 @@ test("a reply the PM did not read stays one when it is sent again", async () => 
   assert.deepEqual([screen.message.value, chip(screen)], ["Sure?", "I am back."]);
 });
 
+// Nobody can tell whether the line in front is a reply's or the person's own.
+test("words that may be a reply come back whole, and get no second quote", async () => {
+  for (const text of ["> It is fine.\n\nSure?", "> It is fine."]) {
+    const { screen, asked, press, settle } = open({ view: talk(pmSays("p2", 3, "I am back."), mine(text, "lost", "n1", { passed_on: false })), upload: async file => ({ upload_id: "u", filename: file.name, size: 1 }) });
+    press("Send again", screen.log);
+    asked.at(-1).reject(Object.assign(new Error("The PM is away."), { refused: true }));
+    await settle();
+    screen.offer([], true);
+    Object.defineProperty(screen.picker, "files", { value: [{ name: "a.png", type: "image/png" }], configurable: true });
+    screen.picker.onchange();
+    await settle();
+    replyTo(screen, "p2");
+    press("Edit", screen.log);
+    assert.deepEqual([screen.message.value, screen.files.querySelectorAll("li").length, chip(screen)], [text, 1, null]);
+    screen.tell();
+    assert.equal(asked.at(-1).ask.text, text);
+  }
+});
+
 test("a line in front that the person typed comes back with the rest of it, and is no reply", async () => {
   const typed = "> error: disk full\n\nWhat does this mean?";
   for (const chosen of [null, "p1"]) {

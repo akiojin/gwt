@@ -11,7 +11,7 @@ import { formatClockTime } from "./time-format.js";
 import { RECENT_MS, isPast } from "./recent.js";
 import { overallNotice, pmState } from "./pm-notices.js";
 import { Outbox, isHeldBack, isUnsure, reasonOf } from "./outbox.js";
-import { readReplies, withQuote } from "./pm-reply.js";
+import { mayBeReply, readReplies, withQuote } from "./pm-reply.js";
 
 // Home is the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). Rendered by the React surface `HomeConversation`
@@ -1187,7 +1187,7 @@ export function createHomeConversation({
       const { said, name, old } = topic.again;
       if (said === undefined) return outbox.resend(name);
       forget(topic.projectKey, old);
-      sendToPm({ key: topic.projectKey, title: topic.project }, said, [], topic.quote?.isNamed);
+      sendToPm({ key: topic.projectKey, title: topic.project }, said, [], topic.quote?.isNamed || null);
     },
     // The person is done with one that did not get there.
     dismiss(id) {
@@ -1206,7 +1206,7 @@ export function createHomeConversation({
       // A line in front that nobody here said is the person's own.
       const quote = topic.quote?.isNamed ? topic.quote : null;
       const replyTo = quote && messageReply(topic, quote.id, { mine: quote.mine, words: quote.text, line: quote.line });
-      state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo: current.replyTo ?? replyTo }));
+      state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo: !quote && mayBeReply(item) ? null : current.replyTo ?? replyTo }));
       files.again("box", item.files.map(({ id }) => id));
       forget(item.projectKey, item.name);
       showOutbox();

@@ -10,7 +10,7 @@ import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } fro
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
-import { readReplies, withQuote } from "./pm-reply.js";
+import { mayBeReply, readReplies, withQuote } from "./pm-reply.js";
 
 const TABS = [
   ["pm", "PM"],
@@ -648,7 +648,7 @@ export class ProjectScreen {
       // The person can have done something else with it in the meantime.
       if (!this.view?.messages.some(message => message.name === name && message.sent === sent)) return;
       this.forgetMessage(name);
-      outbox.add(text, [], this.view.messages, undefined, { isReply: quote?.isNamed });
+      outbox.add(text, [], this.view.messages, undefined, { isReply: quote?.isNamed || null });
       this.redraw();
       this.toEnd();
     };
@@ -868,11 +868,12 @@ export class ProjectScreen {
     const message = this.talk.find(({ item }) => item?.name === name);
     // A line in front that nobody here said is the person's own.
     const quote = message?.quote?.isNamed ? message.quote : null;
-    const { text: whole, files } = kept.outbox.take(name);
-    const text = quote ? message.said.text : whole;
+    const item = kept.outbox.take(name), { files } = item;
+    const text = quote ? message.said.text : item.text;
+    const replyTo = quote ? { id: quote.id, mine: quote.mine, words: quote.text, line: quote.line } : null;
     if (kept.outbox.once) this.forgetMessage(name);
     // What it answers comes back beside the words, unless another is chosen.
-    this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files], kept.replyTo ?? (quote && { id: quote.id, mine: quote.mine, words: quote.text, line: quote.line }));
+    this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files], !quote && mayBeReply(item) ? null : kept.replyTo ?? replyTo);
     // The computer may have used them up for the message that did not go.
     kept.composer.again(null, files.map(({ id }) => id));
     this.redraw();

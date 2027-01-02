@@ -382,6 +382,25 @@ test("a reply the PM did not read stays one when it is sent again", async () => 
   assert.match(chatHost.querySelector("[data-home-replychip]").textContent, /I am back\./);
 });
 
+// Nobody can tell whether the line in front is a reply's or the person's own.
+test("words that may be a reply come back whole, and get no second quote", async () => {
+  for (const text of ["> It is fine.\n\nSure?", "> It is fine."]) {
+    const shown = await talkOf([pmSays("n-1", 3, "I am back.")], { sent: [{ id: "s-1", text, at: T(2), state: "lost" }] });
+    const { chat, chatHost } = shown;
+    await click(chatHost.querySelector("[data-home-send-again]"));
+    chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
+    globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: "id-1", filename: file.name });
+    handlers(chatHost.querySelector(".gwt-home__draft")).onPaste({ clipboardData: { files: [{ name: "one.txt", type: "text/plain" }] }, preventDefault() {} });
+    await settle();
+    await replyTo(chatHost, "n-1");
+    await click(chatHost.querySelector("[data-home-edit]"));
+    const draft = handlers(chatHost.querySelector(".gwt-home__draft")).value;
+    assert.deepEqual([draft, chatHost.querySelectorAll(".gwt-home__composer [data-file]").length, chatHost.querySelector("[data-home-replychip]")?.textContent], [text, 1, undefined]);
+    await write(chatHost, draft);
+    assert.equal(sendsOf(shown).at(-1).text, `${text}\r`);
+  }
+});
+
 test("a line in front that the person typed comes back with the rest of it, and is no reply", async () => {
   const typed = "> error: disk full\n\nWhat does this mean?";
   for (const isReplying of [false, true]) {
@@ -395,7 +414,7 @@ test("a line in front that the person typed comes back with the rest of it, and 
     assert.equal(handlers(chatHost.querySelector(".gwt-home__draft")).value, typed);
     const chip = chatHost.querySelector("[data-home-replychip]");
     if (isReplying) assert.match(chip.textContent, /It is fine\./);
-    else assert.equal(chip, null);
+    else assert.equal(chip?.textContent, undefined);
   }
 });
 

@@ -24,6 +24,11 @@ export function splitQuote(text) {
   return quote ? { quote, text: rest } : { quote: "", text };
 }
 
+// Whether these words, which did not go, can be a reply whose quote nobody
+// knows any more. `isReply` is unknown for one that another page sent. They
+// stay as they are, and a second quote in front would be one too many.
+export const mayBeReply = ({ text, isReply }) => isReply == null && Boolean(splitQuote(`${text ?? ""}\n\n`).quote);
+
 // Whose words a quote has, and when they were said. `quoteOf` leaves no `*` in
 // the words, so no message can look like this by itself.
 function readQuote(quote) {
