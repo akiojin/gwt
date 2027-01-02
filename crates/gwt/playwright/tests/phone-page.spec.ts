@@ -985,3 +985,97 @@ test("what waits on every computer is answered in the list, each at its own", as
   expect(await at("7th", '[host.connects, host.open, host.sent.filter(({ type }) => type === "terminals").at(-1).on]')).toEqual([1, true, false]);
   await expect.poll(() => at("6th", "host.connects")).toBe(2);
 });
+
+// operator-design-system FR-097, FR-098, AC-125: the page around the
+// computer's screens is of the same building site, on every tab.
+test("every tab of the phone stands in the same frame", async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  page.on("pageerror", error => errors.push(error.message));
+  await serveKnown(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+  await page.evaluate(view => {
+    const { receive } = (window as any).phone;
+    receive({ kind: "workspace_state", workspace: { tabs: [{ title: "example", workspace: { windows: [
+      { id: "w1", title: "work/issue-412", preset: "agent", status: "running", z_index: 1 },
+      { id: "w2", title: "work/issue-415", preset: "agent", status: "running", z_index: 2 },
+    ] } }] } });
+    receive({ kind: "mobile_project", ...view, pm: { state: "ready" }, working: true, pm_window: "w1" });
+  }, VIEW);
+  // More is there once the computer has other screens.
+  await page.evaluate(() => (window as any).phone.receive({ kind: "computer", name: "example", os: "macos", pm_files: true, screens: [{ id: "specs", name: "Specs" }, { id: "branches", name: "Branches" }] }));
+  const tabs = page.getByRole("navigation", { name: "Screens" });
+
+  const look = () => page.evaluate(() => {
+    const parse = (color: string) => color.match(/[\d.]+/g)!.map(Number);
+    const light = (color: string) => {
+      const [r, g, b] = parse(color).map(part => part / 255).map(part => part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (one: string, other: string) => {
+      const [high, low] = [light(one), light(other)].sort((a, b) => b - a);
+      return (high + 0.05) / (low + 0.05);
+    };
+    const ground = (node: Element | null): string => {
+      for (; node; node = node.parentElement) {
+        const { backgroundColor } = getComputedStyle(node);
+        if ((parse(backgroundColor)[3] ?? 1) > 0) return backgroundColor;
+      }
+      return "rgb(255, 255, 255)";
+    };
+    const seen = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
+    const words = [...document.querySelectorAll("#page *")].filter(node => seen(node) && !node.closest(".terminal-view, .who, .screens, option")
+      && [...node.childNodes].some(child => child.nodeType === 3 && child.textContent!.trim()));
+    const chosen = document.querySelector(".tabs [aria-current]")!;
+    const flag = getComputedStyle(chosen, "::before");
+    const nav = document.querySelector(".tabs")!.getBoundingClientRect();
+    const fields = [...document.querySelectorAll("#page textarea, #page .typing button, #page .keys button")].filter(seen);
+    return {
+      // Text that is hard to read on what it stands on.
+      faint: words.filter(node => !node.closest(":disabled") && contrast(getComputedStyle(node).color, ground(node)) < 4.5).map(node => node.textContent),
+      // Names of the tabs and of the computer that are cut.
+      cut: [...document.querySelectorAll(".tabs button, .keys button, .session-foot button")].filter(node => seen(node) && node.scrollWidth > node.clientWidth).map(node => node.textContent),
+      wide: [...document.querySelectorAll("#page *:not(.terminal-view *)")].filter(node => seen(node) && node.getBoundingClientRect().right > innerWidth + 1).map(node => node.className || node.tagName),
+      under: fields.filter(node => node.getBoundingClientRect().bottom > nav.top + 0.5 && node.getBoundingClientRect().top < nav.bottom).map(node => node.textContent),
+      round: [...document.querySelectorAll("#page *:not(.terminal-view *)")].filter(node => seen(node) && parseFloat(getComputedStyle(node).borderTopLeftRadius) > 0).map(node => node.className || node.tagName),
+      native: [...document.querySelectorAll("#page select")].filter(node => seen(node) && getComputedStyle(node).appearance !== "none").length,
+      beam: getComputedStyle(document.querySelector(".session-head")!).backgroundImage,
+      head: ground(document.querySelector(".session-head")),
+      rail: ground(document.querySelector(".tabs")),
+      flag: { content: flag.content, contrast: contrast(flag.backgroundColor, ground(chosen)), height: parseFloat(flag.height) },
+      others: [...document.querySelectorAll(".tabs button:not([aria-current])")].map(node => getComputedStyle(node, "::before").content),
+      chosen: ground(chosen),
+    };
+  });
+  // iPhone and Android, upright and on their side, and the smallest one.
+  const sizes = [[390, 844], [844, 390], [412, 915], [915, 412], [320, 568]];
+  for (const name of ["PM", "Needs you", "Tasks", "Terminal", "More", "PM"]) {
+    await tabs.getByRole("button", { name }).click();
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      await expect(tabs).toBeInViewport({ ratio: 1 });
+      const at = `${name} at ${width}x${height}`;
+      const seen = await look();
+      expect.soft(seen.faint, `${at}: every word can be read`).toEqual([]);
+      expect.soft(seen.cut, `${at}: nothing is cut`).toEqual([]);
+      expect.soft(seen.wide, `${at}: nothing is wider than the phone`).toEqual([]);
+      expect.soft(seen.under, `${at}: no field lies under the tabs`).toEqual([]);
+      expect.soft(seen.round, `${at}: no corner is round`).toEqual([]);
+      expect.soft(seen.native, `${at}: no list has the look of the browser`).toBe(0);
+      expect.soft(seen.beam, `${at}: a beam below the name of the computer`).toContain("linear-gradient");
+      expect.soft(seen.head, `${at}: the head and the tabs are of one frame`).toBe(seen.rail);
+      // The flag says where the person is, and is not lost in the beam.
+      expect.soft(seen.flag.content, `${at}: the flag`).toBe('""');
+      expect.soft(seen.flag.height).toBeGreaterThan(0);
+      expect.soft(seen.flag.contrast, `${at}: the flag is seen`).toBeGreaterThanOrEqual(3);
+      expect.soft(seen.chosen, `${at}: the chosen tab has a ground of its own`).not.toBe(seen.rail);
+      expect.soft(seen.others.every(content => content === "none"), `${at}: one flag`).toBe(true);
+      const shot = info.outputPath(`phone-frame-${name.replace(" ", "-")}-${width}x${height}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`phone-frame-${name}-${width}x${height}`, { path: shot, contentType: "image/png" });
+    }
+  }
+  expect(errors).toEqual([]);
+});

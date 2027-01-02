@@ -139,9 +139,8 @@ input[type="text"] { width: 100%; min-height: 48px; padding: 0 var(--space-3); b
   #page:has(.message) { justify-content: center; }
   .message { flex: 0 1 auto; }
   .computers { flex: 0 1 auto; padding-top: var(--space-8); }
-  .project .tabs { order: -1; justify-content: center; border-top: 0; border-bottom: 1px solid var(--color-border); }
-  .project .tabs button { flex: 0 0 auto; padding: 0 var(--space-5); border-top: 0; border-bottom: 2px solid transparent; }
-  .project .tabs [aria-current] { border-bottom-color: var(--color-state-active); }
+  .project .tabs { order: -1; justify-content: center; margin-bottom: 0; padding-bottom: 0; border-top: 0; border-bottom: 1px solid var(--color-border); }
+  .project .tabs button { flex: 0 0 auto; padding: 0 var(--space-5); }
   .project .session-head { order: -2; }
   .pane:not(:has(.terminal-view)) { max-width: 760px; }
 }

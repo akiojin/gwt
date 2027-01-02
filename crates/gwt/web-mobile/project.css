@@ -6,8 +6,8 @@
 .pane > :is(.list, .tasks) { flex: 1; overflow-y: auto; }
 
 .tabs { display: flex; border-top: 1px solid var(--color-border); background: var(--color-surface); }
-.tabs button { display: flex; flex: 1 1 auto; gap: var(--space-1); align-items: center; justify-content: center; min-height: 52px; padding: 0 var(--space-1); border: 0; border-top: 2px solid transparent; border-radius: 0; background: none; color: var(--color-text-muted); font-size: 13px; white-space: nowrap; }
-.tabs [aria-current] { border-top-color: var(--color-state-active); color: var(--color-text-strong); }
+.tabs button { display: flex; flex: 1 1 auto; gap: var(--space-1); align-items: center; justify-content: center; min-height: 52px; padding: 0 var(--space-1); border: 0; border-radius: 0; background: none; color: var(--color-text-muted); font-size: 13px; white-space: nowrap; }
+.tabs [aria-current] { color: var(--color-text-strong); }
 .tabs button:focus-visible { outline-offset: -3px; }
 .count { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--color-state-needs-input); color: var(--color-surface); font-size: 12px; line-height: 20px; text-align: center; }
 
@@ -128,8 +128,8 @@
 .dots i { border-radius: 0; }
 
 /* No round corner, and a dot gone from each corner of a box of its own. */
-:root:root :is(button, textarea, input, .words, .thinks, .card, .pm-asks, .files, .screen-note, .checks, .steps, .computers ul, .mark, .count, .pill, code, .camera video) { border-radius: 0; box-shadow: none; }
-:root:root :is(.words, .thinks, .card, .pm-asks, .files, .screen-note, .checks, .steps, .computers ul, textarea, input, button:not(.quiet, .tabs button, .task, .screen, .back, .open, .from, .number-link)) {
+:root:root :is(button, select, textarea, input, .words, .thinks, .card, .pm-asks, .files, .screen-note, .notice, .notice i, .checks, .steps, .computers ul, .mark, .count, .pill, code, .camera video) { border-radius: 0; box-shadow: none; }
+:root:root :is(.words, .thinks, .card, .pm-asks, .files, .screen-note, .notice, .checks, .steps, .computers ul, textarea, input, button:not(.quiet, .tabs button, .task, .screen, .back, .open, .from, .number-link)) {
   border: 2px solid var(--px-line);
   clip-path: polygon(2px 0, calc(100% - 2px) 0, calc(100% - 2px) 2px, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 2px calc(100% - 2px), 0 calc(100% - 2px), 0 2px, 2px 2px);
 }
@@ -153,6 +153,27 @@
 }
 .count { background: var(--px-tape); color: var(--px-tape-dark); }
 
-/* A beam above the names of the screens, and the flag's colour where the person is. */
-.tabs { border-top: 4px solid var(--px-timber); background: var(--color-rail); }
-.tabs [aria-current] { border-top-color: var(--px-flag); }
+/* What the person writes into is a hollow, and a list to choose from too. */
+:root:root :is(textarea, input[type="text"]) { background: var(--color-field); }
+:root:root .session-head select {
+  appearance: none; padding: 0 26px 0 var(--space-2); border: 2px solid var(--color-border-strong);
+  background: linear-gradient(currentColor 0 0) calc(100% - 10px) 45% / 10px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 12px) calc(45% + 2px) / 6px 2px no-repeat, linear-gradient(currentColor 0 0) calc(100% - 14px) calc(45% + 4px) / 2px 2px no-repeat, var(--color-field);
+}
+.tasks li + li, .tasks details .tasks { border-top-width: 2px; }
+
+/* The frame of the page, as on the computer: a beam below its name, and one above
+   the names of the screens. Both reach the edges that a phone keeps free. */
+.session-head {
+  margin-top: calc(-1 * env(safe-area-inset-top)); padding-top: calc(var(--space-1) + env(safe-area-inset-top)); padding-bottom: calc(var(--space-1) + 4px);
+  background: linear-gradient(var(--px-timber-light) 50%, var(--px-timber) 50%) 0 100% / 100% 4px no-repeat, var(--color-rail);
+}
+.tabs { margin-bottom: calc(-1 * env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); border-top: 4px solid var(--px-timber); background: var(--color-rail); }
+/* Where the person is: the flag of the site, above the name. Its colour is that
+   of the beam by day, so it hangs below it on a ground of its own. */
+.tabs button { position: relative; }
+.tabs [aria-current] { background: var(--color-surface); }
+.tabs [aria-current]::before {
+  content: ""; position: absolute; top: 2px; left: calc(50% - 4px); width: 8px; height: 14px; background: var(--px-flag);
+  clip-path: polygon(0 0, 4px 0, 4px 2px, 8px 2px, 8px 6px, 4px 6px, 4px 8px, 2px 8px, 2px 14px, 0 14px);
+}
+@media (forced-colors: active) { .tabs [aria-current]::before { background: Highlight; forced-color-adjust: none; } }
