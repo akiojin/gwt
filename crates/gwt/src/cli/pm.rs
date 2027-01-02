@@ -17,6 +17,8 @@
 
 #[path = "pm_planning_task.rs"]
 pub(super) mod planning_task;
+#[path = "pm_round.rs"]
+pub(super) mod round;
 #[path = "pm_turn.rs"]
 pub(super) mod turn;
 
@@ -56,6 +58,10 @@ pub enum PmCommand {
     /// What the PM records about the user's messages of this turn, in one call.
     TurnRecord {
         record: Box<turn::TurnRecord>,
+    },
+    /// What one supervision round looks at, and what of it is new.
+    Round {
+        round: round::Round,
     },
     /// Hand a specification and its plan to an agent of their own.
     PlanningTaskCreate {
@@ -598,6 +604,7 @@ pub(super) fn run<E: CliEnv>(
         }
         PmCommand::TurnRecord { record } => turn::run(env, *record, out),
         PmCommand::PlanningTaskCreate { task } => planning_task::run(env, *task, out),
+        PmCommand::Round { round } => round::run(env, round, out),
         PmCommand::RequestTasksCapture { request } => {
             request_tasks(env.repo_path(), RequestTasksCall::Capture(&request), out)
         }
