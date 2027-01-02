@@ -14,7 +14,10 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::{HookError, HookEvent, HookOutput};
+use super::{
+    pm_prose_question::{choice_in_prose, ProseQuestion},
+    pm_reporting, HookError, HookEvent, HookOutput,
+};
 use crate::autonomous_handoff::{extract_question, is_question_tool};
 
 /// Denial headline. Stable so the contract is greppable.
@@ -42,15 +45,67 @@ fn denial(input: Option<&Value>) -> HookOutput {
     HookOutput::pre_tool_use_permission(
         PM_QUESTION_SUMMARY,
         format!(
-            "The choice screen opens only in this terminal, so the user may never see it. Register the question; Home shows it as a card with one button per option.\n\n\
+            "The choice screen opens only in this terminal, so the user may never see it. {}\n\n\
+A question whose answer is a name, a number or free text is no decision card. Ask it in the conversation, with an example.",
+            how_to_register(&calls)
+        ),
+    )
+}
+
+fn how_to_register(calls: &[String]) -> String {
+    format!(
+        "Register the question; Home shows it as a card with one button per option.\n\n\
 Fill in every `<...>` and run:\n\n{}\n\n\
 - `options`: 2 to 4, the one you recommend first. `option_effects`: what each one changes, one line each, in the same order.\n\
 - `issue`: add the Issue number when the question belongs to one.\n\
 - Several questions are several registrations.\n\n\
-The answer comes back into this conversation by itself. Do not wait for it: go on with everything that does not depend on it.\n\n\
-A question whose answer is a name, a number or free text is no decision card. Ask it in the conversation, with an example.",
-            calls.join("\n\n")
-        ),
+The answer comes back into this conversation by itself. Do not wait for it: go on with everything that does not depend on it.",
+        calls.join("\n\n")
+    )
+}
+
+/// A choice the PM wrote into its last words goes onto a card too, before the
+/// turn ends (decision-queue FR-039). Once per turn, so a question that is
+/// none, or that cannot be registered, never keeps the PM from ending.
+pub(super) fn handle_stop(input: &str, worktree: &Path, session: Option<&str>) -> HookOutput {
+    let Some(session) = pm_reporting::registered_pm_session(worktree, session) else {
+        return HookOutput::Silent;
+    };
+    let remind = || -> std::io::Result<HookOutput> {
+        let input: Value = serde_json::from_str(input).unwrap_or_default();
+        let said = match input.get("last_assistant_message").and_then(Value::as_str) {
+            Some(answer) => answer.to_owned(),
+            // A choice mentioned while working is not a request for a decision
+            // (pm-conversation-home FR-073).
+            None => super::overall_pm::answer_of_the_turn(&session)?,
+        };
+        let Some(asked) = choice_in_prose(&said) else {
+            return Ok(HookOutput::Silent);
+        };
+        if !pm_reporting::first_unregistered_choice(worktree, &session, &asked.question)? {
+            return Ok(HookOutput::Silent);
+        }
+        Ok(HookOutput::stop_block(prose_reason(&asked)))
+    };
+    remind().unwrap_or_else(|error| {
+        tracing::warn!(%error, "a choice in the PM's text was not looked at");
+        HookOutput::Silent
+    })
+}
+
+fn prose_reason(asked: &ProseQuestion) -> String {
+    let options: Vec<Value> = asked
+        .options
+        .iter()
+        .map(|(label, effect)| json!({"label": label, "description": effect}))
+        .collect();
+    let call = registration(&json!({"question": asked.question, "options": options}));
+    format!(
+        "Your answer ends with a choice for the user: {:?}. Written in the conversation it is easy to miss, and Home does not count it. {}\n\n\
+Then end with one line that says the card is on Home. Do not write the question out again.\n\n\
+End as it is when the user has to answer in their own words (a name, a number, free text), when nobody has to answer it, or when the registration failed. This reminder is issued once per turn.",
+        asked.question,
+        how_to_register(&[call])
     )
 }
 
