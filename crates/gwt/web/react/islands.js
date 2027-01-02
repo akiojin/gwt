@@ -214,81 +214,6 @@ function readLogin(text, typed = []) {
 }
 });
 
-define("../web/pm-reply.js", (module, require) => {
-var pm_reply_exports = {};
-__export(pm_reply_exports, {
-  BOX_IS_TAKEN: () => BOX_IS_TAKEN,
-  hasQuote: () => hasQuote,
-  putBack: () => putBack,
-  quoteOf: () => quoteOf,
-  quotesIn: () => quotesIn,
-  readReplies: () => readReplies,
-  splitQuote: () => splitQuote,
-  withQuote: () => withQuote
-});
-module.exports = __toCommonJS(pm_reply_exports);
-const QUOTE_LENGTH = 200;
-const TIME_UNKNOWN = "time unknown";
-function quoteOf(text) {
-  const words = String(text ?? "").replace(/[#*`|]/g, "").replace(/\s+/g, " ").trim();
-  return words.length > QUOTE_LENGTH ? `${words.slice(0, QUOTE_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : words;
-}
-const withQuote = (quote, text) => quote ? `> ${quote}
-
-${text}` : text;
-function splitQuote(text) {
-  const [, quote, rest] = /^> ([^\n]+)\n\n([\s\S]*)$/.exec(text ?? "") ?? [];
-  return quote ? { quote, text: rest } : { quote: "", text };
-}
-function readQuote(quote) {
-  const [, who, at, words] = /^\*\*(You|Me)(?:, ([^*]+))?:\*\* (.*)$/.exec(quote) ?? [];
-  return who ? { isNamed: true, mine: who === "Me", at, words } : { isNamed: false, mine: false, words: quote };
-}
-function splitReply(text, hasFiles, isSaid) {
-  const reply = splitQuote(text);
-  if (reply.quote || !hasFiles) return reply;
-  const alone = splitQuote(`${text ?? ""}
-
-`), quote = alone.quote && readQuote(alone.quote);
-  return quote && (quote.isNamed || isSaid(quote)) ? alone : reply;
-}
-const secondOf = (at) => {
-  const time = Date.parse(at ?? "");
-  return Number.isNaN(time) ? TIME_UNKNOWN : new Date(time).toISOString();
-};
-function readReplies(messages) {
-  const said = /* @__PURE__ */ new Map();
-  const keyOf = ({ mine, words }) => `${mine}:${words}`;
-  const read = messages.map(({ id, mine, text, files = [], at }) => {
-    const { quote: line, text: own } = mine ? splitReply(text, files.length > 0, (quote2) => said.has(keyOf(quote2))) : { quote: "", text };
-    const quote = line ? readQuote(line) : null;
-    const before = quote ? said.get(keyOf(quote)) ?? [] : [];
-    const fits = quote?.at ? before.filter((one2) => one2.at === quote.at) : before.slice(-1);
-    const one = { id, mine, words: quoteOf(own) || quoteOf(files.join(", ")), at: secondOf(at) };
-    if (said.has(keyOf(one))) said.get(keyOf(one)).push(one);
-    else said.set(keyOf(one), [one]);
-    return { one, text: own, quote: quote && { id: fits.length === 1 ? fits[0].id : null, isNamed: quote.isNamed || fits.length > 0, mine: quote.mine, text: quote.words, line } };
-  });
-  return read.map(({ one, text, quote }) => {
-    const { mine, words, at } = one, isTwice = said.get(keyOf(one)).length > 1;
-    const name = [mine ? "Me" : isTwice && "You", isTwice && at].filter(Boolean).join(", ");
-    return { text, quote, cite: words && { mine, words, line: name ? `**${name}:** ${words}` : words } };
-  });
-}
-const quotesIn = (text) => text.match(/^> .*$/gm) ?? [];
-const hasQuote = (text) => quotesIn(text).length > 0;
-const BOX_IS_TAKEN = "Send or clear your current message and reply first.";
-function putBack({ text, reply, draft, isAnswer = false, isElsewhere = false, replyTo }) {
-  const isBelow = isAnswer || draft.trim() !== "";
-  const isQuoting = Boolean(splitQuote(`${text}
-
-`).quote);
-  if (isQuoting && (isBelow ? /(?:^|\n)> [^\n]*\s*$/.test(draft) : replyTo)) return null;
-  if (isElsewhere && (isBelow || replyTo) && hasQuote(text)) return null;
-  return !isBelow && reply ? reply : { text, replyTo };
-}
-});
-
 define("../web/recent.js", (module, require) => {
 var recent_exports = {};
 __export(recent_exports, {
@@ -7999,9 +7924,9 @@ var import_keys = require("src/hosts/keys.js");
 var import_useFileDrop = require("src/hosts/useFileDrop.js");
 var import_useSteadyPress = require("src/hosts/useSteadyPress.js");
 var import_scroll = require("src/hosts/scroll.js");
+var import_quotes_in_box = require("src/surfaces/quotes-in-box.js");
 var import_time_labels = require("src/surfaces/time-labels.js");
 var import_time_format = require("../web/time-format.js");
-var import_pm_reply = require("../web/pm-reply.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
 var import_Pixel = require("src/components/Pixel.jsx");
 const selectView = (state) => state;
@@ -8055,7 +7980,7 @@ const COPY = {
   needProject: "Choose the project this is for, or name it with @Project name.",
   replyNotHere: "The chat you are replying to is not here right now. To send what you wrote as a new message instead, close the reply.",
   quoteNotHere: "The chat the quoted words are from is not here right now. Take them out to send the rest.",
-  quoteElsewhere: "The quoted words are from another project. Take them out, or close the reply.",
+  quoteElsewhere: "The quoted words are from another project. Take them out to send the rest.",
   noPm: (project) => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
     github: { label: "Import from GitHub", hint: "Pick a repository and it becomes a project." },
@@ -8522,17 +8447,15 @@ function Ended({ topic, named, busy, highlighted, place, actions }) {
     ) : null
   ] });
 }
-const NO_QUOTES = Object.freeze({ projectKey: "", lines: [], isIn: false });
 function HomeConversation({ store, actions, drafts, side = null }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const kept = drafts?.current;
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = (0, import_react.useState)(restored?.draft ?? "");
   const [chosenProject, setChosenProject] = (0, import_react.useState)("");
-  const [cited, setCited] = (0, import_react.useState)(NO_QUOTES);
-  const isCited = cited.lines.some((line) => `${draft}
-`.includes(`${line}
-`)) || cited.isIn && (0, import_pm_reply.hasQuote)(draft);
+  const [lastQuotes, setQuotes] = (0, import_react.useState)(import_quotes_in_box.NO_QUOTES);
+  const quotes = (0, import_quotes_in_box.followQuotes)(lastQuotes, draft);
+  (0, import_react.useLayoutEffect)(() => setQuotes(quotes), [quotes]);
   const [refused, setRefused] = (0, import_react.useState)("");
   const [highlight, setHighlight] = (0, import_react.useState)(null);
   const logRef = (0, import_react.useRef)(null);
@@ -8605,7 +8528,7 @@ function HomeConversation({ store, actions, drafts, side = null }) {
     if (composer.sentCount !== clearedCount.current) {
       clearedCount.current = composer.sentCount;
       setDraft("");
-      setCited(NO_QUOTES);
+      setQuotes(import_quotes_in_box.NO_QUOTES);
     }
   }, [composer.sentCount]);
   const quoted = (0, import_react.useRef)(kept?.quote);
@@ -8646,18 +8569,16 @@ function HomeConversation({ store, actions, drafts, side = null }) {
     setRefused(back.notice ?? "");
     if (back.notice) return;
     if (back.isQuoting && !draft.trim()) setChosenProject(back.projectKey);
-    if (back.quotes.length) {
-      setCited((now) => ({ projectKey: back.projectKey, lines: now.projectKey === back.projectKey ? [...now.lines, ...back.quotes] : back.quotes, isIn: true }));
-    }
-    setDraft((typed) => [typed, back.text].filter(Boolean).join("\n\n"));
+    const words = [draft, back.text].filter(Boolean).join("\n\n");
+    setQuotes((0, import_quotes_in_box.addQuotes)(quotes, words, back.text, back.projectKey));
+    setDraft(words);
     (0, import_focus.focusElement)(draftRef.current);
   };
-  (0, import_react.useEffect)(() => setCited((now) => now.isIn === isCited ? now : { ...now, isIn: isCited }), [isCited]);
   const projects = composer.projects;
-  const bound = isCited ? cited.projectKey : "";
+  const bound = quotes.spots[0]?.projectKey ?? "";
   const mentioned = mentionProject(draft, projects);
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);
-  const isSplit = Boolean(bound && composer.replyTo && composer.replyTo.projectKey !== bound);
+  const isSplit = quotes.spots.some(({ projectKey }) => projectKey !== (composer.replyTo?.projectKey ?? bound));
   const target = isSplit ? null : answering ? { key: composer.replyTo.projectKey } : composer.replyTo ? projects.find((project) => project.key === composer.replyTo.projectKey) ?? null : bound ? projects.find((project) => project.key === bound) ?? null : mentioned ?? projects.find((project) => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !bound && !target && projects.length > 1 && (draft.trim() !== "" || composer.files.length > 0);
   const pmHint = isSplit ? COPY.quoteElsewhere : answering ? "" : composer.replyTo && !target ? COPY.replyNotHere : bound && !target ? COPY.quoteNotHere : !projects.length ? (draft.trim() || composer.files.length) && !view.overall ? COPY.noProject : "" : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
@@ -22502,6 +22423,61 @@ function beginning(text, most) {
   return `${cut.slice(0, Math.max(space, most - 40)).join("").trimEnd()}…`;
 }
 const rowName = (text) => beginning(withoutMarks(text.replace(/```\w*/g, " ")).replace(/(^|\s)#{1,6}\s+/g, " ").replace(/\s+/g, " ").trim(), 120);
+});
+
+define("src/surfaces/quotes-in-box.js", (module, require) => {
+var quotes_in_box_exports = {};
+__export(quotes_in_box_exports, {
+  NO_QUOTES: () => NO_QUOTES,
+  addQuotes: () => addQuotes,
+  followQuotes: () => followQuotes
+});
+module.exports = __toCommonJS(quotes_in_box_exports);
+const NO_QUOTES = Object.freeze({ text: "", spots: [], known: [] });
+const QUOTE = /^> .*\S.*$/gm;
+const isQuote = (words) => /> +\S/.test(words);
+function changeOf(old, text) {
+  const most = Math.min(old.length, text.length), more = text.length - old.length;
+  let from = 0, after = 0;
+  while (from < most && old[from] === text[from]) from += 1;
+  while (after < most - from && old[old.length - 1 - after] === text[text.length - 1 - after]) after += 1;
+  const end = old.length - after;
+  const longer = more > 0 ? text : old, size = Math.abs(more);
+  if (from === (more > 0 ? end : end + more)) {
+    for (let at = from; at >= 0 && (at === from || longer[at] === longer[at + size]); at -= 1) {
+      if (at === 0 || longer[at - 1] === "\n") return { from: at, end: at + end - from, more };
+    }
+  }
+  return { from, end, more };
+}
+function followQuotes(quotes, text) {
+  if (text === quotes.text || !quotes.known.length) return quotes;
+  const { from, end, more } = changeOf(quotes.text, text);
+  const spots = [], known = [...quotes.known];
+  for (const spot of quotes.spots) {
+    const isBefore = spot.to <= from, isAfter = spot.from >= end;
+    const start = isBefore || spot.from < from ? spot.from : isAfter ? spot.from + more : end + more;
+    const stop = isBefore ? spot.to : isAfter || spot.to > end ? spot.to + more : from;
+    if (isQuote(text.slice(start, Math.max(start, stop)))) spots.push({ ...spot, from: start, to: stop });
+    else known.push({ projectKey: spot.projectKey, words: quotes.text.slice(spot.from, spot.to) });
+  }
+  for (const { 0: words, index } of text.matchAll(QUOTE)) {
+    const again = known.find((one) => one.words === words);
+    if (again && !spots.some((spot) => spot.from < index + words.length && spot.to > index)) {
+      spots.push({ projectKey: again.projectKey, from: index, to: index + words.length });
+    }
+  }
+  return { text, spots, known };
+}
+function addQuotes(quotes, text, words, projectKey) {
+  const start = text.length - words.length;
+  const added = [...words.matchAll(QUOTE)].map(({ 0: line, index }) => ({ projectKey, words: line, from: start + index, to: start + index + line.length }));
+  return {
+    text,
+    spots: [...quotes.spots, ...added.map(({ from, to }) => ({ projectKey, from, to }))],
+    known: [...quotes.known, ...added.map(({ words: line }) => ({ projectKey, words: line }))]
+  };
+}
 });
 
 define("src/surfaces/settings-texts.js", (module, require) => {

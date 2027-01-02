@@ -10,9 +10,9 @@ import { sendsOnEnter } from "../hosts/keys.js";
 import { useFileDrop } from "../hosts/useFileDrop.js";
 import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { followEnd, restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
+import { NO_QUOTES, addQuotes, followQuotes } from "./quotes-in-box.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { clockTime } from "../../../web/time-format.js";
-import { hasQuote } from "../../../web/pm-reply.js";
 import { MarkdownTree, TaskWords } from "../hosts/MarkdownTree.jsx";
 import { PixelIcon } from "../components/Pixel.jsx";
 
@@ -78,7 +78,7 @@ const COPY = {
   needProject: "Choose the project this is for, or name it with @Project name.",
   replyNotHere: "The chat you are replying to is not here right now. To send what you wrote as a new message instead, close the reply.",
   quoteNotHere: "The chat the quoted words are from is not here right now. Take them out to send the rest.",
-  quoteElsewhere: "The quoted words are from another project. Take them out, or close the reply.",
+  quoteElsewhere: "The quoted words are from another project. Take them out to send the rest.",
   noPm: project => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
     github: { label: "Import from GitHub", hint: "Pick a repository and it becomes a project." },
@@ -471,8 +471,6 @@ function Ended({ topic, named, busy, highlighted, place, actions }) {
   );
 }
 
-const NO_QUOTES = Object.freeze({ projectKey: "", lines: [], isIn: false });
-
 // `drafts` keeps what was typed while a project's page shows its other tab.
 export function HomeConversation({ store, actions, drafts, side = null }) {
   const view = useStoreSelector(store, selectView);
@@ -480,10 +478,10 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = useState(restored?.draft ?? "");
   const [chosenProject, setChosenProject] = useState("");
-  // The quotes that came back with a message, and their project. While one is in
-  // the box, also cut short or typed in front of, all goes there or nowhere.
-  const [cited, setCited] = useState(NO_QUOTES);
-  const isCited = cited.lines.some(line => `${draft}\n`.includes(`${line}\n`)) || (cited.isIn && hasQuote(draft));
+  // While a quote that came back is in the box, all goes to its project or nowhere.
+  const [lastQuotes, setQuotes] = useState(NO_QUOTES);
+  const quotes = followQuotes(lastQuotes, draft);
+  useLayoutEffect(() => setQuotes(quotes), [quotes]);
   const [refused, setRefused] = useState("");
   const [highlight, setHighlight] = useState(null);
   const logRef = useRef(null);
@@ -565,7 +563,7 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
     if (composer.sentCount !== clearedCount.current) {
       clearedCount.current = composer.sentCount;
       setDraft("");
-      setCited(NO_QUOTES);
+      setQuotes(NO_QUOTES);
     }
   }, [composer.sentCount]);
 
@@ -612,23 +610,20 @@ export function HomeConversation({ store, actions, drafts, side = null }) {
     setRefused(back.notice ?? "");
     if (back.notice) return;
     if (back.isQuoting && !draft.trim()) setChosenProject(back.projectKey);
-    if (back.quotes.length) {
-      setCited(now => ({ projectKey: back.projectKey, lines: now.projectKey === back.projectKey ? [...now.lines, ...back.quotes] : back.quotes, isIn: true }));
-    }
-    setDraft(typed => [typed, back.text].filter(Boolean).join("\n\n"));
+    const words = [draft, back.text].filter(Boolean).join("\n\n");
+    setQuotes(addQuotes(quotes, words, back.text, back.projectKey));
+    setDraft(words);
     focusElement(draftRef.current);
   };
-
-  useEffect(() => setCited(now => now.isIn === isCited ? now : { ...now, isIn: isCited }), [isCited]);
 
   // Where a new message goes: the project it quotes, else the one it names, else
   // the one chosen, else the only open project. Never a silent pick among several.
   const projects = composer.projects;
-  const bound = isCited ? cited.projectKey : "";
+  const bound = quotes.spots[0]?.projectKey ?? "";
   const mentioned = mentionProject(draft, projects);
   // An answer goes to a decision, a reply to the PM that wrote the message.
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);
-  const isSplit = Boolean(bound && composer.replyTo && composer.replyTo.projectKey !== bound);
+  const isSplit = quotes.spots.some(({ projectKey }) => projectKey !== (composer.replyTo?.projectKey ?? bound));
   const target = isSplit ? null : answering ? { key: composer.replyTo.projectKey }
     : composer.replyTo ? projects.find(project => project.key === composer.replyTo.projectKey) ?? null
     : bound ? projects.find(project => project.key === bound) ?? null

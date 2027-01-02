@@ -718,12 +718,16 @@ test("a quote that came back stays with its project however the box is edited", 
     "cut and put back": [answer, `${quote}\n\n${answer}`],
     "all cut and put back": ["", `${quote}\n\n${answer}`],
     "shortened": [`> **Me:** Keep\n\n${answer}`],
+    "changed, then typed in front of": [`> **Me:** Kept it\n\n${answer}`, `H> **Me:** Kept it\n\n${answer}`, `Hi\n> **Me:** Kept it\n\n${answer}`],
+    "changed, then cut and put back": [`> **Me:** Keep\n\n${answer}`, answer, `${answer}\n\n> **Me:** Keep`],
+    "without its sign for a moment": [`${quote.slice(2)}\n\n${answer}`, `${quote}\n\n${answer}`],
   };
   for (const [how, steps] of Object.entries(edits)) {
     const page = await replying("user", "Keep it", { answer });
     await page.failed(false);
     await page.press("[data-home-edit]");
-    for (const step of steps) await page.type(step);
+    // One change at a time, as by hand.
+    for (const step of [`${quote}\n\n${answer}`, ...steps]) await page.type(step);
     await page.open(beta);
     await page.send();
     assert.equal(page.told().length, 1, how);
@@ -734,6 +738,26 @@ test("a quote that came back stays with its project however the box is edited", 
     await page.type(`${quote}\n\nTell @Beta`);
     await page.send();
     assert.equal(page.told()[2][0], beta.project_key, how);
+  }
+});
+
+test("only the quote that came back holds the box, not a line of one's own beside it or after it", async () => {
+  const quote = "> **Me:** Keep it", own = "> error: disk full";
+  const edits = {
+    "typed beside it": [`${quote}\n\n${own}\n\nSure?`, `${own}\n\nSure?`],
+    "in its place": [own],
+    "the same end of a line": ["", `step =${quote}`],
+    "written over": ["> ", "> mine"],
+  };
+  for (const [how, steps] of Object.entries(edits)) {
+    const page = await replying("user", "Keep it");
+    await page.failed(false);
+    await page.press("[data-home-edit]");
+    for (const step of steps) await page.type(step);
+    await page.pick(beta);
+    assert.equal(page.status(), "", how);
+    await page.send();
+    assert.deepEqual(page.told().slice(1), [[beta.project_key, `${steps.at(-1)}\r`]], how);
   }
 });
 
