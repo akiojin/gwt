@@ -360,7 +360,12 @@ mod tests {
         );
         said(103, "assistant", "output_text", "I look at the queue.");
         assert_eq!(pm.told(900), None);
-        said(900, "user", "input_text", "Start both now.");
+        // Codex does not always write an id.
+        pm.adds(
+            &json!({"timestamp": at(900).to_rfc3339_millis(), "type": "response_item",
+            "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "Start both now."}]}}),
+        );
         assert!(pm.told(905).unwrap().contains("in the middle"));
         assert!(pm.told(960).unwrap().contains("1 minute ago"));
     }
