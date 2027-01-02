@@ -376,9 +376,10 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
       reason: "", launch: null, worked: workedOf(record.session_id, record, undefined, works), facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) })))
     .filter(({ id }, index, all) => !working.some(session => session.id === id) && all.findIndex(session => session.id === id) === index)
     .sort((left, right) => right.worked.at - left.worked.at);
-  // With nobody at work, the last one who was, and those whose window is still
-  // open: their conversations can go on.
-  const sessions = working.length ? working : loneWindow ? here : past.filter(({ windowId }, at) => !at || windowId);
+  // With nobody at work, the last one who was: its conversation can go on. Who
+  // only checked the work stands behind those who did it.
+  const ended = past.filter(({ windowId }) => windowId);
+  const sessions = working.length ? working : loneWindow ? here : ended.length ? [...ended.filter(({ review }) => !review), ...ended.filter(({ review }) => review)] : past.slice(0, 1);
   const earlier = past.filter(({ id }) => !sessions.some(session => session.id === id));
   const history = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number && record.role !== "review"))
     .map(record => ({ at: Date.parse(record.started_at) || 0, name: toolOf(record.provider, false, toolName).name })).sort((left, right) => right.at - left.at);

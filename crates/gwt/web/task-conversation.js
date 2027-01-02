@@ -46,10 +46,11 @@ const EMPTY_SESSION = Object.freeze({
 const NO_FOLLOW_UP = Object.freeze({ draft: "", asked: null, error: "", made: null });
 // `reached` names the earlier agents whose conversation was asked for. `past`
 // is the one picked in the work history: it is read alone, and who is selected
-// among the agents of now stays as it was (FR-091).
+// among the agents of now stays as it was (FR-091). `picked` says that a person
+// chose the selected one, and not the order of the agents.
 // `sessions` and `followUps` (by task) also hold what a person wrote for tasks
 // that are not on the screen. `added` is the last task that was made.
-const EMPTY = Object.freeze({ task: null, writing: 0, reached: [], past: null, selected: null, tab: null, sessions: {}, retrying: false, retryError: "", followUps: {}, added: null });
+const EMPTY = Object.freeze({ task: null, writing: 0, reached: [], past: null, selected: null, picked: false, tab: null, sessions: {}, retrying: false, retryError: "", followUps: {}, added: null });
 
 const LOST = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
 const FOLLOW_UP_LOST = "The connection to gwt was lost. Your text is kept; sending it again does not make a second task.";
@@ -288,8 +289,10 @@ function taskConversationView(state) {
   const { task: now } = state;
   if (!now) return null;
   const past = pastOf(state), task = past ? { ...now, ...NOTHING_NOW, sessions: [past], earlier: [] } : now;
-  const current = now.sessions.find(session => session.id === state.selected) ?? now.sessions[0] ?? null, selected = past ?? current;
   const working = now.sessions.filter(session => session.running);
+  const chosen = now.sessions.find(session => session.id === state.selected) ?? now.sessions[0] ?? null, selected = past ?? chosen;
+  // Once nobody works, the task stands as the last one left it.
+  const current = working.length ? chosen : now.sessions[0] ?? null;
   const own = selected && (state.sessions[selected.id] ?? EMPTY_SESSION);
   const shown = shownSessions(state), several = shown.length > 1;
   const running = Boolean(own?.record ? own.record.running : selected?.running);
@@ -477,6 +480,10 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       const past = pastOf({ task, past: base.past })?.id ?? null;
       // One of the past that works again is the one to write to.
       const selected = task.sessions.some(({ id, running }) => running && id === base.past) ? base.past : base.selected;
+      // Once its agent ended, a selection is over, unless a person picked that
+      // one afterwards or has something written for it.
+      const own = base.sessions[selected], stays = task.sessions.some(({ id, running }) => id === selected
+        && (running || (base.picked && !shown.get(id)?.running) || own?.draft || own?.files.length || own?.sending));
       const sessions = Object.fromEntries(keptSessions({ task, reached, past }).map(session => {
         const own = base.sessions[session.id] ?? EMPTY_SESSION, before = known.get(session.id);
         return [session.id, before && (before.running !== session.running || before.state !== session.state) ? { ...own, stale: true } : own];
@@ -485,7 +492,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       const retried = JSON.stringify(base.task?.failure ?? null) !== JSON.stringify(task.failure ?? null);
       return { ...base, sessions: { ...writtenFor(base.sessions), ...sessions }, reached, past, task: { ...task, sessions: task.sessions.map(session => kept(shown.get(session.id), session)),
         notes: (task.notes || []).map((note, index) => kept(base.task?.notes[index], note)) },
-        selected: task.sessions.some(({ id }) => id === selected) ? selected : task.sessions[0]?.id ?? null,
+        selected: stays ? selected : task.sessions[0]?.id ?? null, picked: stays && base.picked,
         retrying: base.retrying && !retried, retryError: retried ? "" : base.retryError };
     });
   }
@@ -504,8 +511,8 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
   }
   const actions = {
     openTab(tab) { look({ tab }); },
-    select(id, tab) { look({ selected: id, past: null, ...(tab ? { tab } : {}) }); },
-    showTerminal(sessionId) { look({ selected: sessionId, past: null, tab: "terminal" }); },
+    select(id, tab) { look({ selected: id, picked: true, past: null, ...(tab ? { tab } : {}) }); },
+    showTerminal(sessionId) { look({ selected: sessionId, picked: true, past: null, tab: "terminal" }); },
     // One of the work history, or null to go back to the task as it is now.
     readPast(id) { look({ past: id, tab: null }); },
     // A text that was begun elsewhere goes on in the box, after what stands there.
@@ -638,7 +645,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       // One of the past that goes on does so as an agent of its own, so the
       // reader is back in the task, where that agent comes.
       const back = started && current.past === expected.sessionId;
-      return withSession(back ? { ...current, past: null, selected: current.task.sessions.some(({ id }) => id === current.past) ? current.past : current.selected } : current, expected.sessionId,
+      return withSession(back ? { ...current, past: null, picked: true, selected: current.task.sessions.some(({ id }) => id === current.past) ? current.past : current.selected } : current, expected.sessionId,
         event.kind === "session_history" ? withHistoryReply(session, event, expected)
           : event.kind === "session_work" ? withWorkReply(session, expected.workId, event)
           : event.kind === "session_files" ? withFilesReply(session, event)

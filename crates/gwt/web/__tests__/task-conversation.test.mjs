@@ -687,6 +687,31 @@ test("with nobody at work, one of the past that can go on still takes a text, an
   page.close();
 });
 
+test("with nobody at work, the task stands for the last one who was, until a person picks or writes to another", () => {
+  const over = (id, state) => before(id, "", "", { windowId: `w-${id}`, state, stateLabel: state === "error" ? "Error" : "Stopped" });
+  const a = over("a", "stopped"), b = over("b", "error"), past = [b, a];
+  const told = page => { const { current, composer } = page.model.store.read(); return [current.id, composer.sessionId]; };
+  // The records of when each worked come after the windows.
+  const page = screen(task([a, b], { past: [a, b] }));
+  for (const id of ["a", "b"]) page.history(id, [], { running: false, continuation: { available: true } });
+  page.model.show(task([b, a], { past }));
+  assert.deepEqual(told(page), ["b", "b"]);
+  // Two that were at work end, and the one that was in front ended first.
+  page.model.show(task([agent("a"), agent("b")]));
+  page.model.actions.select("a");
+  page.model.show(task([b, a], { past }));
+  assert.deepEqual(told(page), ["b", "b"]);
+  // What is being written stays with whom it is for, and so does a pick.
+  page.model.actions.showTerminal("a");
+  page.model.show(task([b, a], { past }));
+  assert.deepEqual(told(page), ["b", "a"]);
+  page.model.show(task([agent("a"), agent("b")]));
+  page.model.actions.edit("Go on");
+  page.model.show(task([b, a], { past }));
+  assert.deepEqual([told(page), page.model.store.read().composer.draft], [["b", "a"], "Go on"]);
+  page.close();
+});
+
 test("one of the past opens with its conversation, offers no next task beside an agent at work, and is written to once it works again", () => {
   const b = before("b", "Dec 24, 10:00 – 11:00", "The parser"), now = { finished: true, earlier: [b], past: [b] };
   const page = screen(task([agent("a")], now));
