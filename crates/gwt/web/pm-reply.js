@@ -73,14 +73,13 @@ export function readReplies(messages) {
 
 // What goes back into the box of a message that did not go: its words, and what
 // the box answers then. `reply` is there when the chat knows what the message
-// answers: that, and the words alone. `draft` and `replyTo` are in the box
-// already, and what was chosen last stays. A line in front that nobody here said
-// can be a quote or the person's own. Nobody can tell, so it stays too, and no
-// quote goes right above it that the person did not choose for it.
-export function putBack({ text, reply }, { draft, replyTo }) {
-  const isOnTop = words => Boolean(splitQuote(`${words}\n\n`).quote);
-  const isEmpty = !draft.trim();
-  if (!reply) return { text, replyTo: isEmpty && isOnTop(text) ? null : replyTo };
-  if (!replyTo && !isEmpty && isOnTop(draft)) return { text, replyTo };
-  return { text: reply.text, replyTo: replyTo ?? reply.replyTo };
+// answers: that, and the words alone. The quote is for what is on top, so below
+// other words, or in the answer to a question (`isBelow`), the message keeps its
+// own. In a box without words what was chosen last stays. But a line in front
+// that nobody here said can be a quote or the person's own: nobody can tell, so
+// it stays, and no quote goes right above it that was not chosen for it.
+export function putBack({ text, reply, isBelow, replyTo }) {
+  if (isBelow) return { text, replyTo };
+  if (reply) return { text: reply.text, replyTo: replyTo ?? reply.replyTo };
+  return { text, replyTo: splitQuote(`${text}\n\n`).quote ? null : replyTo };
 }

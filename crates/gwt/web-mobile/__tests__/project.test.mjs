@@ -1174,6 +1174,18 @@ test("two that did not go keep a quote each in one box, and none goes above a li
   }
 });
 
+test("two replies that did not go each keep their quote in one box", async () => {
+  const { screen, asked, press, tell } = withRefusal({ view: talk(me("u1", 1, "Check the footer"), me("u2", 2, "And the header")) });
+  for (const [id, text] of [["u1", "One"], ["u2", "Two"]]) {
+    replyTo(screen, id);
+    await tell(text);
+  }
+  press("Edit", screen.log);
+  press("Edit", screen.log);
+  screen.tell();
+  assert.equal(asked.at(-1).ask.text, "> **Me:** Check the footer\n\nOne\n> **Me:** And the header\n\nTwo");
+});
+
 test("the words being written and what they answer stay when another that did not go comes back", async () => {
   const { screen, press, tell } = withRefusal({ view: talk(pmSays("p2", 3, "I am back.")) });
   await tell(LOST);

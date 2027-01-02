@@ -435,6 +435,20 @@ test("two that did not go keep a quote each in one box, and none goes above a li
   }
 });
 
+test("two replies that did not go each keep their quote in one box", async () => {
+  const shown = await talkOf([me("u-1", 1, "Check the footer"), me("u-2", 2, "And the header")]);
+  const { chatHost } = shown;
+  for (const [id, text] of [["u-1", "One"], ["u-2", "Two"]]) {
+    await replyTo(chatHost, id);
+    await write(chatHost, text);
+    await refuse(shown);
+  }
+  await edit(chatHost);
+  await edit(chatHost);
+  await write(chatHost, draftOf(chatHost));
+  assert.equal(sendsOf(shown).at(-1).text, "> **Me:** Check the footer\n\nOne\n\n> **Me:** And the header\n\nTwo\r");
+});
+
 test("the words being written and what they answer stay when another that did not go comes back", async () => {
   const shown = await talkOf([pmSays("n-1", 3, "I am back.")]);
   const { chatHost } = shown;
@@ -448,14 +462,17 @@ test("the words being written and what they answer stay when another that did no
 });
 
 test("the question being answered stays when a message that did not go comes back", async () => {
-  const shown = await talkOf([], { waiting_count: 1, decisions: [decision("d-1", "Merge it?")] });
-  const { chatHost } = shown;
-  await write(chatHost, LOST);
-  await refuse(shown);
-  await replyTo(chatHost, "d-1");
-  await edit(chatHost);
-  assert.equal(draftOf(chatHost), LOST);
-  assert.match(chipOf(chatHost), /Merge it\?/);
+  for (const [id, text, whole] of [[null, LOST, LOST], ["u-1", "Done?", "> **Me:** Check the footer\n\nDone?"]]) {
+    const shown = await talkOf([me("u-1", 1, "Check the footer")], { waiting_count: 1, decisions: [decision("d-1", "Merge it?")] });
+    const { chatHost } = shown;
+    if (id) await replyTo(chatHost, id);
+    await write(chatHost, text);
+    await refuse(shown);
+    await replyTo(chatHost, "d-1");
+    await edit(chatHost);
+    assert.equal(draftOf(chatHost), whole);
+    assert.match(chipOf(chatHost), /Merge it\?/);
+  }
 });
 
 test("what the PM said in a folded line can be replied to", async () => {

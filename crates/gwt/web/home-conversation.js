@@ -1204,9 +1204,8 @@ export function createHomeConversation({
       if (!item) return null;
       const { quote } = topic, chosen = state.read().replyTo;
       const reply = quote?.isNamed ? { text: topic.lines[0] ?? "", replyTo: messageReply(topic, quote.id, { mine: quote.mine, words: quote.text, line: quote.line }) } : null;
-      const { text, replyTo } = putBack({ text: item.text, reply }, { draft, replyTo: chosen });
-      // An answer to a question carries no quote.
-      state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo: chosen?.question ? chosen : replyTo }));
+      const { text, replyTo } = putBack({ text: item.text, reply, isBelow: Boolean(draft.trim() || chosen?.question), replyTo: chosen });
+      state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo }));
       files.again("box", item.files.map(({ id }) => id));
       forget(item.projectKey, item.name);
       showOutbox();

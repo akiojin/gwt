@@ -868,7 +868,7 @@ export class ProjectScreen {
     const { quote, said } = this.talk.find(({ item }) => item?.name === name) ?? {};
     const { text: whole, files } = kept.outbox.take(name);
     const reply = quote?.isNamed ? { text: said.text, replyTo: { id: quote.id, mine: quote.mine, words: quote.text, line: quote.line } } : null;
-    const { text, replyTo } = putBack({ text: whole, reply }, { draft: kept.message, replyTo: kept.replyTo });
+    const { text, replyTo } = putBack({ text: whole, reply, isBelow: Boolean(kept.message.trim()), replyTo: kept.replyTo });
     if (kept.outbox.once) this.forgetMessage(name);
     this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files], replyTo);
     // The computer may have used them up for the message that did not go.
