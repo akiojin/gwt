@@ -341,6 +341,9 @@ pub(super) fn dispatch_input<E: CliEnv>(
             if let Err(err) = write_dispatch_response(env, &mut captured, &payload) {
                 return report_undelivered_response(env, prog, &operation, &err);
             }
+            if code == 0 && operation == "pm.round" {
+                super::pm::round::delivered(env.repo_path());
+            }
             match (code, declared_block) {
                 (0, Some(block)) => super::board::auto_file_declared_block(env, &block),
                 (0, None) => {}
@@ -3112,6 +3115,12 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             params.keys().for_each(|key| param_audit::note(key));
             CliCommand::Pm(crate::cli::pm::PmCommand::TurnRecord {
                 record: Box::new(super::pm::turn::parse(params)?),
+            })
+        }
+        "pm.round" => {
+            params.keys().for_each(|key| param_audit::note(key));
+            CliCommand::Pm(crate::cli::pm::PmCommand::Round {
+                round: super::pm::round::parse(params)?,
             })
         }
         "pm.planning_task.create" => {
