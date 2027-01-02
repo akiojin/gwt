@@ -2,7 +2,7 @@
 // and a stand-in `claude`, and talks to it as the browser does.
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, existsSync, appendFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, existsSync, appendFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -24,7 +24,10 @@ const inTime = (over, ms, late) => {
 export const lines = file => existsSync(file) ? readFileSync(file, "utf8").split("\n").slice(0, -1).filter(Boolean).map(line => JSON.parse(line)) : [];
 
 let sent = 0;
-export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = mkdtempSync(join(tmpdir(), "gwt-rehearsal-")), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, phone = false, tokens, codexWorks, asks = () => false } = {}) {
+// On a Mac the folder for temporary files is a link, and a tool that gwt starts
+// tells its real name.
+const newHome = () => realpathSync(mkdtempSync(join(tmpdir(), "gwt-rehearsal-")));
+export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here, "../../../../target/debug"), home = newHome(), files = {}, base = "develop", pace = 0, boot = 0, projects = ["rehearsal"], config = "", codex = null, updates = false, phone = false, tokens, codexWorks, asks = () => false } = {}) {
   const at = (...names) => join(home, ...names), owned = [];
   // Each project is a clone of a repository of the stand-in GitHub.
   const folder = name => at(`work/${name}`), origin = name => at(`origins/${name}.git`), project = folder(projects[0]);
@@ -32,6 +35,8 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   // no CI: there gwt looks for no new version by itself, unlike on a PC.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CI$|GWT_|CODEX_|CLAUDE|ANTHROPIC|OPENAI|GIT_|GH_|GITHUB_|SSH_|XDG_)|TOKEN|SECRET|API_KEY|_proxy$|_PROXY$/i.test(name)));
   Object.assign(env, {
+    // The stand-ins tell in UTC when a limit ends, and gwt reads it by its clock.
+    TZ: "UTC",
     HOME: home, USERPROFILE: home, REHEARSAL_HOME: home, PATH: `${at("bin")}:${env.PATH}`, SHELL: "/bin/bash", LANG: "C.UTF-8", TERM: "xterm-256color",
     // Whatever still tries to leave this machine meets a closed door.
     HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", http_proxy: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
@@ -112,8 +117,12 @@ export async function open({ bin = process.env.GWT_REHEARSAL_BIN ?? resolve(here
   // The stand-in agents and the daemons of this home, and nothing else.
   // A daemon names no home on its command line, only in its surroundings.
   const own = pid => { try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`REHEARSAL_HOME=${home}`); } catch { return false; } };
-  const mine = () => execFileSync("ps", ["-ww", "-eo", "pid=,ppid=,args="], { encoding: "utf8" }).split("\n").map(row => row.trim()).filter(Boolean)
-    .map(row => /^(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter(Boolean).map(([, pid, parent, row]) => ({ pid: Number(pid), parent: Number(parent), row })).filter(({ pid, row }) => pid !== process.pid && (row.includes(home) || own(pid)));
+  // A Mac has no /proc. Its `ps -E` writes the environment behind the arguments.
+  // Those of other programs are in it too, so a failure tells nothing of what it read.
+  const surroundings = () => { try { return execFileSync("ps", ["-E", "-ww", "-axo", "pid=,args="], { encoding: "utf8", maxBuffer: 1 << 28 }); } catch { throw new Error("`ps -E` failed"); } };
+  const ownOnMac = () => new Set(surroundings().split("\n").filter(row => `${row} `.includes(` REHEARSAL_HOME=${home} `)).map(row => parseInt(row, 10)));
+  const mine = (onMac = process.platform === "darwin" ? ownOnMac() : null) => execFileSync("ps", ["-ww", "-eo", "pid=,ppid=,args="], { encoding: "utf8" }).split("\n").map(row => row.trim()).filter(Boolean)
+    .map(row => /^(\d+)\s+(\d+)\s+(.*)$/.exec(row)).filter(Boolean).map(([, pid, parent, row]) => ({ pid: Number(pid), parent: Number(parent), row })).filter(({ pid, row }) => pid !== process.pid && (row.includes(home) || (onMac ? onMac.has(pid) : own(pid))));
 
   const ends = async () => { rig.startedAgain = true; rig.socket?.close(); for (const page of Object.values(rig.pages)) page.close(); rig.gwt.child.kill("SIGKILL"); await rig.gwt.over; };
   // What gwt had written down by now. The next gwt writes over it, and only this

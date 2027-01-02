@@ -8,10 +8,10 @@
 // GWT_REHEARSAL_BIN names the folder of another build.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { layOlderHome } from "./older-home.mjs";
 import { open, sleep } from "./rig.mjs";
 
@@ -48,7 +48,7 @@ async function walk({ older, ...options }, body) {
     await step("nothing waits for the person at the end", () => assert.deepEqual(open_notices(rig).filter(row => row.category === "decision"), []));
     await step("no tool asked for an answer that only a person can give", () => assert.deepEqual(rig.lines("questions.jsonl").filter(row => !options.asks?.(row.cwd)), []));
     await step("nothing stopped a stand-in part", () => {
-      assert.deepEqual(rig.lines("mistakes.jsonl"), []);
+      assert.deepEqual(rig.lines("mistakes.jsonl").filter(row => !options.mayStop?.(row)), []);
       // Only while gwt starts again may a note of an agent not get there.
       if (!rig.startedAgain) assert.deepEqual(rig.lines("notes-not-taken.jsonl"), []);
     });
@@ -173,7 +173,7 @@ function watching(rig) {
   });
 }
 
-describe("a task from the request to the report", { concurrency: 8, timeout: 660_000 }, () => {
+describe("a task from the request to the report", { concurrency: 8, timeout: 1_020_000 }, () => {
   // The person asks while the PM still starts.
   test("asked, answered, stopped, put back, merged and reported", () => walk({ pace: 12, boot: 3000 }, async (rig, step) => {
     await step("the PM makes a theme and one task", () => rig.asks());
@@ -300,6 +300,77 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
       assert.equal(agents().length, before + 1, "nothing else started for the task");
     });
     await step("checked, reviewed, merged and reported", () => rig.finishes());
+  }));
+
+  // What a project that was used for long looks like when gwt starts: the PC went
+  // down while agents worked, the folder of one is gone, and the record of another
+  // names an execution that its task's ledger does not know. On a PC like that no
+  // task started any more, and nothing said why.
+  // Before an update an agent has time to put up its pull request. When its folder
+  // is gone after that, nobody merges what was reviewed and no agent starts, so
+  // that is left out until gwt can do it.
+  for (const [how, what, options, goes] of [
+    ["the PC goes down", "two of their records do", {}, async (rig, mess) => { await rig.powerCut(); mess(); await rig.start(); }],
+    ["an update", "one of their records does", { updates: true }, (rig, mess) => rig.update(mess)],
+  ]) test(`${how} while three agents work, and ${what} not fit any more`, () => walk({
+    // They still work when an update has come down.
+    pace: 30, ...options,
+    // The agent with the unfit record can't name its work, and another takes over.
+    mayStop: ({ cwd, error }) => cwd.endsWith("issue-2") && /execution_binding_mismatch/.test(error),
+  }, async (rig, step) => {
+    const MANY = [2, 3, 4], [UNFIT, GONE] = MANY, folder = number => `work/rehearsal/work/issue-${number}`;
+    rig.sendPage({ kind: "set_issue_monitor_max_active_agents", max_active_agents: 3 });
+    await step("the PM makes three tasks", async () => {
+      await rig.tell("Please make it say goodbye in three ways.");
+      await rig.until("the tasks are on GitHub", async () => (await rig.github()).issues.length === 4, 60_000, 1000);
+    });
+    const questions = await step("three agents ask", () => rig.until("three questions", async () => { const { decisions } = await rig.homePage(); return decisions.length === 3 && decisions; }, 240_000, 1500));
+    await step("they work, and gwt ends and starts again", async () => {
+      for (const question of questions) rig.answer(question);
+      await rig.until("all three work", () => MANY.every(number => rig.lines("operations.jsonl").some(row => row.cwd.endsWith(`issue-${number}`) && row.operation === "decision.record")));
+      await goes(rig, () => {
+        const records = readdirSync(rig.at(".gwt/sessions")).filter(name => name.endsWith(".toml")).map(name => rig.at(`.gwt/sessions/${name}`));
+        // Its reviewer has a record too, in another folder.
+        const file = records.find(file => readFileSync(file, "utf8").includes(`${folder(UNFIT)}"\n`)), before = readFileSync(file, "utf8");
+        const other = { generation_id: "gen-0123456789abcdef01234567", binding_id: "00000000-0000-4000-8000-000000000002", ledger_head_hash: "01".repeat(32) };
+        const after = Object.entries(other).reduce((text, [name, value]) => text.replace(new RegExp(`^${name} = ".*"$`, "m"), `${name} = "${value}"`), before);
+        for (const value of Object.values(other)) assert.ok(after.includes(value), "the record has another shape");
+        writeFileSync(file, after);
+        if (!options.updates) renameSync(rig.at(folder(GONE)), rig.at("gone"));
+      });
+      await rig.openProject();
+    });
+    await step("all three are done, and nobody is asked", async () => {
+      await rig.until("every task is closed", async () => (await rig.github()).issues.every(issue => issue.state === "CLOSED"), 420_000, 2000);
+      assert.equal((await rig.github()).pulls.filter(pull => pull.state === "MERGED" || pull.merged).length, 3, "each is merged once");
+    });
+  }));
+
+  // Nobody presses anything between two tasks, and something else stands where
+  // the folder of the first one has to be.
+  test("three tasks and one place: each starts by itself once the one before is merged", () => walk({ pace: 6 }, async (rig, step) => {
+    const MANY = [2, 3, 4], starts = number => rig.lines("claude-starts.jsonl").filter(row => new RegExp(`/issue-${number}(-\\d+)?$`).test(row.cwd));
+    const theirs = rig.at("work/rehearsal/work/issue-2/notes.txt");
+    mkdirSync(dirname(theirs), { recursive: true }); writeFileSync(theirs, "not of gwt");
+    rig.sendPage({ kind: "set_issue_monitor_max_active_agents", max_active_agents: 1 });
+    await step("the PM makes three tasks", async () => {
+      await rig.tell("Please make it say goodbye in three ways.");
+      await rig.until("the tasks are on GitHub", async () => (await rig.github()).issues.length === 4, 60_000, 1000);
+    });
+    // Whether a task is merged is read after who started, so a start just after
+    // the merge is never taken for an early one.
+    const closed = async (place, number) => {
+      const early = MANY.slice(place + 1).flatMap(starts), { issues, pulls } = await rig.github();
+      if (pulls.filter(pull => pull.mergedAt).length <= place) assert.deepEqual(early, [], "one at a time");
+      return issues.find(issue => issue.number === number).state === "CLOSED";
+    };
+    for (const [place, number] of MANY.entries()) await step(`task ${number} starts, asks and is merged`, async () => {
+      const question = await rig.until("its agent asks", async () => (await rig.homePage()).decisions.find(row => row.issue === number), 240_000, 1500);
+      assert.equal(await closed(place, number), false);
+      rig.answer(question);
+      await rig.until("it is closed", () => closed(place, number), 240_000, 500);
+    });
+    await step("what stood in the way is still there", () => assert.equal(readFileSync(theirs, "utf8"), "not of gwt"));
   }));
 
   // The seat host is off until a person turns it on. With it, an agent outlives

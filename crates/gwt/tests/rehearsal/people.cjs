@@ -219,7 +219,7 @@ async function update(api, params) {
 }
 
 async function agent(api, text) {
-  const number = Number(/issue-(\d+)$/.exec(api.cwd)?.[1]);
+  const number = Number(/issue-(\d+)(-\d+)?$/.exec(api.cwd)?.[1]);
   const at = read(api);
   // A new session on the same work names itself again before it goes on.
   if (at.named !== api.session()) {
@@ -254,7 +254,13 @@ async function agent(api, text) {
     // Slow enough for the person to stop it half-way.
     fs.writeFileSync(path.join(api.cwd, "greet.sh"), `#!/bin/sh\nif [ "$1" = "--bye" ]; then echo ${word}; exit 0; fi\necho hello\n`);
     fs.writeFileSync(path.join(api.cwd, "test.sh"), `#!/bin/sh\nset -e\n[ "$(sh greet.sh)" = hello ]\n[ "$(sh greet.sh --bye)" = ${word} ]\necho ok\n`);
-    await api.bash("npm test");
+    // gwt forgets the name of its work when it opens a conversation again, and
+    // says so at the first command. A real agent names it and goes on.
+    try { await api.bash("npm test"); } catch (error) {
+      if (!/Agent Workspace identity is required/.test(error)) throw error;
+      await update(api, { purpose: "Say goodbye as well as hello", current_focus: "Write it" });
+      await api.bash("npm test");
+    }
     for (let i = 0; i < api.rehearsal.pace; i++) { await api.bash("git diff --stat"); await api.sleep(1000); }
     await api.bash("git add -A && git commit -qm 'feat: say goodbye as well as hello'");
     await update(api, { current_focus: "Check the change", progress_summary: "greet.sh prints the goodbye with --bye, and its test covers both.", summary: "Written, being checked" });

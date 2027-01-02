@@ -41,3 +41,5 @@ crates/gwt/web/react/islands.js linguist-generated=true
 # frozen read-only compatibility history in the legacy monolith.
 **/.gwt/work/events.jsonl merge=union
 **/.gwt/work/board-remote-roots.jsonl merge=union
+# What a terminal was sent, byte for byte.
+crates/gwt/tests/looks/*.ansi binary

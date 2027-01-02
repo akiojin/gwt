@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "The real tools that gwt's tests talk to. A new version comes with its own recording, see record.py.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "@openai/codex": "0.180.0"
+  }
+}
