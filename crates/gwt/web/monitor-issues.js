@@ -66,15 +66,15 @@ export function startWaitHelp({ code, link, detail, blocked_by: numbers = [] }) 
 const STUCK_KINDS = { dependency: say`Waits for another task`, decision: say`Waits for a decision`, information: say`Waits for information`,
   environment: say`Waits for a tool, access or a release`, conflict: say`Waits for other work`, external: say`Waits for someone outside the project` };
 export function stuckView(stuck) {
-  const kind = Object.hasOwn(STUCK_KINDS, stuck?.kind ?? "") ? stuck.kind : null, reason = said(text(stuck?.reason));
+  const kind = Object.hasOwn(STUCK_KINDS, stuck?.kind ?? "") ? stuck.kind : null, reason = stuck?.byAgent ? text(stuck.reason) : said(text(stuck?.reason));
   return kind || reason ? { kind, label: kind ? STUCK_KINDS[kind] : "", reason } : null;
 }
 
 // How the review of a task stands, as the scheduler writes it, in words for a
-// person. Any other text stays as it is.
-export function reviewInWords(message) {
+// person. Any other text is a sentence of gwt, unless `other` says whose it is.
+export function reviewInWords(message, other = said) {
   const written = text(message), own = /^independent review for PR #(\d+) (?:at \S+ )?(.*)$/s.exec(written);
-  if (!own) return said(written);
+  if (!own) return other(written);
   const pr = own[1], at = value => clockTime(value) || value;
   const later = /^is backing off until (\S+) \(attempt (\d+)\/(\d+) failed: (.*)\)$/s.exec(own[2]);
   if (later) return say`The review of pull request #${pr} is tried again at ${at(later[1])}. Try ${later[2]} of ${later[3]} failed: ${said(later[4])}`;

@@ -36,7 +36,7 @@ function localTime(date, now, timeZone, before = " ") {
   if (dayKey(at) === day(-DAY)) return inSentence ? say`yesterday at ${clock}` : say`yesterday ${clock}`;
   if (dayKey(at) === day(DAY)) return inSentence ? say`tomorrow at ${clock}` : say`tomorrow ${clock}`;
   const written = dayInWords(date, at, at.year !== today.year, timeZone);
-  return inSentence ? say`${written} at ${clock}` : say`${written}, ${clock}`;
+  return inSentence ? say`${written} at ${clock}` : say`${written}, ${clock}##time`;
 }
 
 // "Dec 27" or "Dec 27, 2026", and in another language as it writes them.
@@ -59,7 +59,7 @@ export function dateOf(value) {
 }
 export function dateAndClock(value, now = new Date()) {
   const date = momentOf(value), at = date && parts(date);
-  return at ? say`${dayInWords(date, at, at.year !== parts(now).year)}, ${`${at.hour}:${at.minute}`}` : "";
+  return at ? say`${dayInWords(date, at, at.year !== parts(now).year)}, ${`${at.hour}:${at.minute}`}##time` : "";
 }
 
 // "14:30", or with the date when it is another day; "" when it is not a time.

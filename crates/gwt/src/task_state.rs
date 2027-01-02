@@ -81,6 +81,9 @@ pub struct TaskStanding<'a> {
     pub reason: Option<Cow<'a, str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<NextMove>,
+    /// The reason is in the words of an agent, which no screen translates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
 }
 
 /// What the queue knows of the task.
@@ -475,6 +478,7 @@ impl<'a> TaskStanding<'a> {
             kind: None,
             reason: None,
             next,
+            by_agent: false,
         }
     }
 
@@ -505,6 +509,14 @@ impl<'a> TaskStanding<'a> {
         Self {
             kind,
             ..Self::new(TaskState::Stuck, Some(next)).because(own.or(words), NO_REASON)
+        }
+    }
+
+    /// What an agent said on the Board that it cannot go on without.
+    fn told(blocked: &'a StuckReason) -> Self {
+        Self {
+            by_agent: !blocked.reason.trim().is_empty(),
+            ..Self::stuck(Some(blocked), None)
         }
     }
 
@@ -576,7 +588,7 @@ impl<'a> TaskStanding<'a> {
             return Self::new(TaskState::Queued, Some(NextMove::Gwt));
         }
         if let Some(blocked) = facts.blocked {
-            return Self::stuck(Some(blocked), None);
+            return Self::told(blocked);
         }
         failed().unwrap_or_else(|| Self::new(TaskState::NotQueued, Some(NextMove::Pm)))
     }
@@ -598,7 +610,7 @@ impl<'a> TaskStanding<'a> {
         }
         // It has nothing to do because of what it said it cannot go on without.
         if let Some(blocked) = facts.blocked {
-            return Self::stuck(Some(blocked), None);
+            return Self::told(blocked);
         }
         // gwt gave it up. The Project Manager looks at it first, and the
         // person only once a question is there (decision-queue FR-019).
@@ -675,6 +687,7 @@ impl<'a> TaskStanding<'a> {
             pause: self.pause,
             kind: self.kind,
             next: self.next,
+            by_agent: self.by_agent,
         }
     }
 }

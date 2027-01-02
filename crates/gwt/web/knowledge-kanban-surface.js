@@ -1,7 +1,7 @@
 import { isContainedPlacement } from "./agent-kanban-surface.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { freeResetHint } from "./chat-notices.js";
-import { cleanupBlockedTitle, closeBlockedText, prStateText } from "./issue-other-surface.js";
+import { cleanupBlockedTitle, closeBlockedText, prStateText, workWords } from "./issue-other-surface.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
@@ -327,15 +327,16 @@ function issueRowFacts({ entry, work, attention, primary, localLive = null }) {
   const canonicalHuman = entry?.monitor_state === "needs_human" && Object.hasOwn(entry, "human_attention");
   const steeringReason = entry?.steering_attention?.reason
     ? entry?.readiness_diagnosis || failureReason || exclusion || entry.steering_attention.reason : "";
-  const reason = reviewInWords(cleanupPending ? say`Session cleanup pending`
+  const cause = cleanupPending ? say`Session cleanup pending`
     : stopReason ?? (canonicalHuman ? entry.human_attention?.reason || ""
-      : steeringReason || entry?.review_attention?.reason || entry?.readiness_diagnosis || failureReason || exclusion || attentionReason));
+      : steeringReason || entry?.review_attention?.reason || entry?.readiness_diagnosis || failureReason || exclusion || attentionReason);
   // Who stopped the task, and the agent that is stuck, wrote their own words.
-  const written = !cleanupPending && (stopReason !== null || reason === attentionReason);
+  const reason = reviewInWords(cause, cleanupPending || cause !== (stopReason ?? attentionReason) ? said
+    : stopReason !== null ? theirs => theirs : workWords);
   if (reason) {
-    const title = reason === exclusion && startWaits.length > 1
+    const title = cause === exclusion && startWaits.length > 1
       ? startWaits.map(startWaitLabel).join("\n") : "";
-    items.push({ kind: "reason", key: "reason", label: written ? reason : said(reason), ...(title ? { title } : {}) });
+    items.push({ kind: "reason", key: "reason", label: reason, ...(title ? { title } : {}) });
   }
   // The Issues the agent of this one works on too.
   const bundle = Array.isArray(entry?.dependency?.bundle_with) ? entry.dependency.bundle_with : [];
@@ -3617,7 +3618,7 @@ export function createKnowledgeKanbanSurface({
         const wait = group === "queued" ? queuedIssueWaitReason(entry) : null;
         const stopReason = halted ? issueStopReason(entry) : null, stuck = halted || paused ? null : stuckOn(standing, entry);
         const why = stopReason !== null ? stopOf(schedulerModel.read().status, entry.number)?.line || say`This task was stopped. “${stopReason}”`
-          : paused ? waitInWords(standing.reason) || said(standing.reason) : reviewInWords(standing.reason);
+          : paused ? waitInWords(standing.reason) || said(standing.reason) : reviewInWords(standing.reason, standing.byAgent ? theirs => theirs : said);
         const unwatched = group === "active" && work?.managed_hook_health?.status === "degraded";
         // The state the list has no word for says what holds the task.
         const cause = ["needs", "error", "stopped", "queued"].includes(group) && ![TASK_GROUPS.queued.label, TASK_GROUPS[group].label].includes(primary.label) ? primary.label : "";

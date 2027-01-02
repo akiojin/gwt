@@ -197,7 +197,7 @@ function agentStuck(sessions, works) {
   for (const { id } of sessions) {
     const { row, child } = workOf(id, works);
     const own = [child, row].flatMap(work => work?.agents || []).find(agent => agent.session_id === id && agent.stuck);
-    if (own) return stuckView(own.stuck);
+    if (own) return stuckView({ ...own.stuck, byAgent: true });
   }
   return null;
 }
