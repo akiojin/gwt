@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,8 +24,9 @@ const LOOK = JSON.parse(readFileSync(join(here, "../looks/texts.json"), "utf8"))
 const RICH = "It is ready to look at: [the page](https://example.com/settings).\n\n- first\n- second\n\n| Task | State |\n| --- | --- |\n| #2 | merged |\n\n```sh\nnpm test\n```";
 
 async function walk(name, tool, noColors, body) {
-  // Codex keeps its helpers out of /tmp.
-  const home = mkdtempSync("/var/tmp/gwt-rehearsal-"), at = name => join(home, name), passed = [];
+  // Codex keeps its helpers out of /tmp. On a Mac /var is a link, and Codex
+  // knows a folder, and the hooks gwt trusted in it, by its real name only.
+  const home = realpathSync(mkdtempSync("/var/tmp/gwt-rehearsal-")), at = name => join(home, name), passed = [];
   const model = spawn(process.execPath, [join(here, "model.mjs"), home], { stdio: "inherit" });
   while (!existsSync(at("model-url"))) { assert.equal(model.exitCode, null, "the stand-in for the model ended"); await sleep(20); }
   const url = readFileSync(at("model-url"), "utf8");
