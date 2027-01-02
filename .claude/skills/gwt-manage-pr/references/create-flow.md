@@ -215,9 +215,10 @@ merge_state="$(printf '%s\n' "$pr_summary" | sed -n 's/^mergeable: //p' | head -
 
 # A failed read or a missing row leaves strict unknown, which synchronizes.
 behind_may_stay() {
+  number="$(printf '%s\n' "$pr_summary" | sed -n 's/^PR #\([0-9]*\) .*/\1/p' | head -n1)"
   printf '%s' '{"schema_version":1,"operation":"pr.list","params":{}}' | "$GWT_BIN" |
-    jq -e --arg head "$head" '.data.pull_requests[]
-      | select(.head_ref_name == $head and (.is_cross_repository | not))
+    jq -e --argjson number "${number:-0}" '.data.pull_requests[]
+      | select(.number == $number)
       | .required_status_checks_strict == false
         or ((.default_action // "") | startswith("leave:"))' >/dev/null
 }

@@ -31,7 +31,7 @@ Per-status templates:
 Templates map directly from the Preflight 2×2 matrix:
 
 - **N > 0, no open PR:** `>> CREATE PR -- <N> new commit(s) not covered by any PR.`
-- **N > 0, open PR, clean merge state:** `> PUSH ONLY -- Unmerged PR #<number> open for <head>.` + PR URL
+- **N > 0, open PR, any other merge state:** `> PUSH ONLY -- Unmerged PR #<number> open for <head>.` + PR URL
 - **Open PR with blocking merge state:** `~ FIX -- PR #<number> is <mergeable>; resolve base sync/conflicts before push-only.`
 - **N = 0, open PR:** `~ FIX -- PR #<number> open, checking CI/reviews/conflicts.`
 - **N = 0, no open PR:** `-- NO ACTION -- No commits ahead of <base>, no open PR.`

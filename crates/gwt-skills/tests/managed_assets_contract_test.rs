@@ -1892,10 +1892,29 @@ fn a_behind_pr_is_synchronized_only_when_the_base_requires_it() {
                 );
             }
         }
-        for file in ["check-flow.md", "create-flow.md"] {
+        // Where the condition leads, not only that it is stated.
+        for (file, outcome) in [
+            ("routing-preflight.md", format!("{blocks} → **fix**")),
+            ("check-flow.md", format!("{blocks}, route to `FIX` immediately.")),
+            ("check.md", format!("{blocks} → `~ FIX")),
+            (
+                "create-flow.md",
+                format!("{blocks}) --> switch to fix mode before push-only."),
+            ),
+            ("create.md", format!("{blocks} → enter Fix mode")),
+        ] {
+            assert!(read(file).contains(&outcome), "{host}: {file}: {outcome}");
+        }
+        for (file, action) in [
+            ("check-flow.md", "status=\"OPEN_PR_BLOCKED\"; action=\"FIX\""),
+            ("create-flow.md", "action=fix"),
+        ] {
             let text = read(file);
+            let branch =
+                format!("[ \"$merge_state\" = BEHIND ] && ! behind_may_stay; then {action} elif");
             for step in [
-                "[ \"$merge_state\" = BEHIND ] && ! behind_may_stay; then",
+                branch.as_str(),
+                "select(.number == $number)",
                 ".required_status_checks_strict == false or ((.default_action // \"\") | startswith(\"leave:\"))",
             ] {
                 assert!(text.contains(step), "{host}: {file} must run {step}");
