@@ -123,7 +123,7 @@ export class Asks {
   }
 
   receive({ id, error }) {
-    this.settle(id, error == null ? null : refusal(said(error)));
+    this.settle(id, error == null ? null : refusal(error));
   }
 
   settle(id, error) {
@@ -786,7 +786,7 @@ export class ProjectScreen {
       await this.ask(ask);
       done?.();
     } catch (error) {
-      this.note(name, error?.refused ? error.message : UNSURE);
+      this.note(name, error?.refused ? said(error.message) : UNSURE);
       failed?.();
     }
     this.busy.delete(name);
