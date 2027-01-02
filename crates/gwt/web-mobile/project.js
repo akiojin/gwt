@@ -865,9 +865,11 @@ export class ProjectScreen {
   /// What did not go, back in the field to be changed.
   edit({ name }) {
     const { kept } = this;
-    const { quote, said } = this.talk.find(({ item }) => item?.name === name) ?? {};
+    const message = this.talk.find(({ item }) => item?.name === name);
+    // A line in front that nobody here said is the person's own.
+    const quote = message?.quote?.isNamed ? message.quote : null;
     const { text: whole, files } = kept.outbox.take(name);
-    const text = quote ? said.text : whole;
+    const text = quote ? message.said.text : whole;
     if (kept.outbox.once) this.forgetMessage(name);
     // What it answers comes back beside the words, unless another is chosen.
     this.fill([kept.message, text].filter(Boolean).join("\n"), [...kept.files, ...files], kept.replyTo ?? (quote && { id: quote.id, mine: quote.mine, words: quote.text, line: quote.line }));

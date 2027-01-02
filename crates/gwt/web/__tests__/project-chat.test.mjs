@@ -369,6 +369,23 @@ test("a reply that did not go comes back with what it answers, and is not quoted
   assert.equal(sendsOf(shown).at(-1).text, "> It is fine.\n\nReally sure?\r");
 });
 
+test("a line in front that the person typed comes back with the rest of it, and is no reply", async () => {
+  const typed = "> error: disk full\n\nWhat does this mean?";
+  for (const isReplying of [false, true]) {
+    const shown = await talkOf([pmSays("m-1", 1, "It is fine.")]);
+    const { chat, chatHost } = shown;
+    await write(chatHost, typed);
+    chat.receive({ kind: "pane_send_result", request_id: sendsOf(shown).at(-1).request_id, ok: false, error: "No Project Manager is running for this project." });
+    await settle();
+    if (isReplying) await replyTo(chatHost, "m-1");
+    await click(chatHost.querySelector("[data-home-edit]"));
+    assert.equal(handlers(chatHost.querySelector(".gwt-home__draft")).value, typed);
+    const chip = chatHost.querySelector("[data-home-replychip]");
+    if (isReplying) assert.match(chip.textContent, /It is fine\./);
+    else assert.equal(chip, null);
+  }
+});
+
 test("what the PM said in a folded line can be replied to", async () => {
   const { chatHost } = await talkOf([pmSays("m-0", 1, "Ready."), pmSays("m-1", 2, "No change."), pmSays("m-2", 3, "Noted.")]);
   await replyTo(chatHost, "m-2");

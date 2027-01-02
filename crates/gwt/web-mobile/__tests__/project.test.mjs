@@ -1109,3 +1109,17 @@ test("a reply keeps what was typed when it is changed or ended, and comes back w
   assert.deepEqual(told, Array(2).fill("> **Me:** Check the footer\n\nHalf a thou"), "it is not quoted twice");
   assert.equal(asked.length, 0);
 });
+
+test("a line in front that the person typed comes back with the rest of it, and is no reply", async () => {
+  const typed = "> error: disk full\n\nWhat does this mean?";
+  for (const chosen of [null, "p1"]) {
+    const { screen, asked, press, settle } = open({ view: talk(pmSays("p1", 1, "It is fine.")), kept: wordsFor(new Map(), "a of this one") });
+    screen.message.value = typed;
+    screen.tell();
+    asked[0].reject(Object.assign(new Error("The PM is away."), { refused: true }));
+    await settle();
+    if (chosen) replyTo(screen, chosen);
+    press("Edit", screen.log);
+    assert.deepEqual([screen.message.value, chip(screen)], [typed, chosen && "It is fine."]);
+  }
+});

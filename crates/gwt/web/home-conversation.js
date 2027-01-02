@@ -1203,7 +1203,8 @@ export function createHomeConversation({
       const item = topic?.edit && outbox.take(topic.name);
       if (!item) return null;
       // What it answers comes back beside the words, unless another is chosen.
-      const { quote } = topic;
+      // A line in front that nobody here said is the person's own.
+      const quote = topic.quote?.isNamed ? topic.quote : null;
       const replyTo = quote && messageReply(topic, quote.id, { mine: quote.mine, words: quote.text, line: quote.line });
       state.update(current => ({ ...current, files: [...current.files, ...item.files], replyTo: current.replyTo ?? replyTo }));
       files.again("box", item.files.map(({ id }) => id));
