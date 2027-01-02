@@ -25,12 +25,24 @@
 .site-person[data-does="rest"] { background-position-x: calc(-20 * var(--cell)); animation: var(--rests) var(--late) infinite; }
 .site-person[data-does="trouble"] { background-position-x: calc(-24 * var(--cell)); animation: var(--troubled) var(--late) infinite; }
 
+/* A fixed clip lets the figures in the street and portraits change poses at
+   composition time. The full site keeps its cell-sized paint for moving figures. */
+:is(.site-window, .town__street) .site-person { overflow: clip; background: none; animation: var(--street-path, none); }
+:is(.site-window, .town__street) .site-person::before {
+  content: ""; display: block; width: calc(32 * var(--cell)); height: var(--cell);
+  background: url("/site/people.png") 0 calc(var(--row) * -1 * var(--cell)) / calc(32 * var(--cell)) calc(6 * var(--cell)) no-repeat;
+  translate: calc(var(--frame) * -1 * var(--cell)); animation: var(--strip-motion);
+}
+.site-person[data-does="walk"] { --frame: 4; --strip-motion: var(--walks-strip) infinite; }
+.site-person[data-does="work"] { --frame: 10; --strip-motion: var(--works-strip) var(--late) infinite; }
+.site-person[data-does="wait"] { --frame: 16; --strip-motion: var(--waits-strip) var(--late) infinite; }
+
 /* Head and shoulders for a row; the whole figure where there is room. */
 .site-window { position: relative; display: block; flex: none; overflow: hidden; width: calc(20 * var(--dot)); height: calc(20 * var(--dot)); background: var(--px-portrait); }
 .site-window > .site-person { position: absolute; left: calc(-2 * var(--dot)); top: calc(-2 * var(--dot)); }
 .site-window[data-whole] { width: var(--cell); height: var(--cell); }
 .site-window[data-whole] > .site-person { left: 0; top: calc(1 * var(--dot)); }
-.site-window > [data-told="waves"] { animation: var(--works) 2; }
+.site-window > [data-told="waves"] { --strip-motion: var(--works-strip) 2; }
 
 /* Said by the row itself: a `:has()` on 500 rows made each choice in a list slower. */
 .knowledge-row-select[data-worker] { grid-template-columns: 40px minmax(0, 1fr) auto; padding-block: 6px; }
@@ -133,8 +145,10 @@
 .site[data-state="limited"] .site__words { color: var(--px-night-muted); }
 .site[data-state="limited"] .site__words b { color: var(--px-night-text); }
 
-:is(.site-window, .site__ground, .town__street)[data-out-of-sight] * { animation: none !important; }
-:root[data-page-hidden] :is(.site-window, .site__ground, .town__street) * { animation-play-state: paused !important; }
+:is(.site-window, .site__ground, .town__street)[data-out-of-sight] *,
+:is(.site-window, .town__street)[data-out-of-sight] .site-person::before { animation: none !important; }
+:root[data-page-hidden] :is(.site-window, .site__ground, .town__street) *,
+:root[data-page-hidden] :is(.site-window, .town__street) .site-person::before { animation-play-state: paused !important; }
 @media (max-height: 600px) { .site { display: none; } }
 @media (max-width: 600px) {
   .site[data-asks]::before { height: 10px; }
@@ -151,7 +165,10 @@
   /* What is asked before a stop needs the room, and the box to write in stays in sight. */
   .site:has(~ .task-talk__stop) { display: none; }
 }
-@media (prefers-reduced-motion: reduce) { :is(.site-window, .site__ground, .town__street) * { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  :is(.site-window, .site__ground, .town__street) *,
+  :is(.site-window, .town__street) .site-person::before { animation: none !important; }
+}
 
 /* The town, seen from further away: one dot is one pixel. */
 .town { --dot: 1px; --cell: calc(32 * var(--dot)); flex: none; min-width: 0; overflow: hidden; }
@@ -197,5 +214,13 @@
 @media (max-width: 600px) { .town li:not(.town__built li) { width: 112px; } .town__plot > .site-person { left: 78px; } }
 /* Somebody is always on the way along the street. */
 .town__street { position: relative; }
-.town__street > .site-person { position: absolute; left: 0; top: 50px; animation: var(--walks) infinite, town-strolls calc(650 * var(--site-beat)) steps(650) infinite; }
+.town__street > .site-person { position: absolute; left: 0; top: 50px; --street-path: town-strolls calc(650 * var(--site-beat)) steps(650) infinite; }
 @keyframes town-strolls { from { translate: -40px 0; } to { translate: 1910px 0; } }
+/* The long walk is a separate translation. Switch between six fixed cells. */
+.town__street > .site-person::before { content: none; }
+.town__street > .site-person > .site-pose {
+  position: absolute; inset: 0; opacity: 0;
+  background: url("/site/people.png") calc(var(--pose-frame) * -1 * var(--cell)) calc(var(--row) * -1 * var(--cell)) / calc(32 * var(--cell)) calc(6 * var(--cell)) no-repeat;
+  animation: var(--walk-pose) infinite;
+}
+.town__street > .site-person > .site-pose:first-child { opacity: 1; }

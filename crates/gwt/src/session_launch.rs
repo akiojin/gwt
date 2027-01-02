@@ -210,6 +210,7 @@ pub fn launch_config_to_go_on(
             crate::pm_registry::GWT_PM_SCRATCH_DIR_ENV.to_string(),
             scratch.to_string_lossy().into_owned(),
         );
+        config.keep_waits_short();
         config.suppress_execution_control = true;
     }
     if session.review_dispatch {

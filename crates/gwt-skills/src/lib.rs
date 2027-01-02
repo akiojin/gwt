@@ -1319,8 +1319,7 @@ mod tests {
                 "expected canonical no-PR sentinel guidance in {relative}"
             );
             assert!(
-                create_flow.contains("`CONFLICTING` / `DIRTY` / `BEHIND`")
-                    || create_flow.contains("CONFLICTING` / `DIRTY` / `BEHIND"),
+                create_flow.contains("`CONFLICTING` / `DIRTY`"),
                 "expected conflict-first routing guidance in {relative}"
             );
             assert!(
@@ -1431,8 +1430,8 @@ mod tests {
             "unexpected bare gwtd fallback in gwt-manage-pr command"
         );
         assert!(
-            pr_command.contains("conflicting") || pr_command.contains("behind"),
-            "expected gwt-manage-pr command wrapper to mention conflict/behind fix routing"
+            pr_command.contains("If the PR is conflicting"),
+            "expected gwt-manage-pr command wrapper to mention conflict fix routing"
         );
     }
 
