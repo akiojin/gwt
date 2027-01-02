@@ -698,7 +698,8 @@ export class ProjectScreen {
   }
 
   /// One sign at the end, however many messages wait, for as long as the PM is
-  /// in the middle of a turn.
+  /// in the middle of a turn. A message that was read and has no answer yet
+  /// looks forgotten, so the words beside the sign say where it is.
   drawThinking(canAnswer, messages) {
     const { view } = this;
     const { now } = this.pmWindows();
@@ -706,11 +707,13 @@ export class ProjectScreen {
     const isOn = canAnswer && works;
     this.thinking.hidden = !isOn;
     const waits = messages.some(({ item, sent }) => (item ? item.state === "given" : sent === "arrived"));
-    const words = !isOn ? "" : waits ? "Still at work. It reads your message next." : "The PM is thinking";
+    const last = messages.at(-1);
+    const isRead = Boolean(last) && !last.item && !last.pm && !last.about && !last.waits && (last.sent ?? "read") === "read";
+    const words = !isOn ? "" : waits ? "Still at work. It reads your message next." : isRead ? "It read your message and is at work. The answer comes next." : "The PM is thinking";
     if (this.thinks.dataset.words === words) return;
     this.thinks.dataset.words = words;
     const { element } = this;
-    this.thinks.replaceChildren(...(isOn ? [element("span", { className: "dots", ariaHidden: "true" }, element("i"), element("i"), element("i")), waits ? element("small", {}, words) : this.who(words)] : []));
+    this.thinks.replaceChildren(...(isOn ? [element("span", { className: "dots", ariaHidden: "true" }, element("i"), element("i"), element("i")), waits || isRead ? element("small", {}, words) : this.who(words)] : []));
   }
 
   /// Makes the parts of what the PM wrote. All words stay text: nothing in them
