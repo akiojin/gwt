@@ -1906,7 +1906,7 @@ fn a_behind_pr_is_synchronized_only_when_the_base_requires_it() {
             assert!(read(file).contains(&outcome), "{host}: {file}: {outcome}");
         }
         for (file, action) in [
-            ("check-flow.md", "status=\"OPEN_PR_BLOCKED\"; action=\"FIX\""),
+            ("check-flow.md", "pr_status=\"OPEN_PR_BLOCKED\"; action=\"FIX\""),
             ("create-flow.md", "action=fix"),
         ] {
             let text = read(file);
@@ -1953,4 +1953,133 @@ fn a_behind_pr_is_synchronized_only_when_the_base_requires_it() {
         )),
         "{delivery}"
     );
+}
+
+/// pr-lifecycle-monitoring AC-018: the text checks above passed while both
+/// snippets read nothing from a real response (PR #9981), so run them.
+#[cfg(unix)]
+#[test]
+fn the_pr_routing_snippets_read_the_response_gwtd_prints() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // `gwtd` prints one JSON envelope; the text lines are its `output`.
+    let current = |lines: &str| {
+        serde_json::json!({"ok": true, "exit_code": 0, "operation": "pr.current", "output": lines})
+            .to_string()
+    };
+    let open = |mergeable: &str| {
+        current(&format!(
+            "PR #7 [OPEN] fix: x\nurl: https://example.invalid/pull/7\n\
+             head_ref_name: work/x\nci: SUCCESS\nmergeable: {mergeable}\n\
+             merge_state: {mergeable}\nreview: \n"
+        ))
+    };
+    let rows = |rows: serde_json::Value| {
+        serde_json::json!({"ok": true, "data": {"pull_requests": rows}}).to_string()
+    };
+    let strict = |value: bool, action: &str| {
+        rows(serde_json::json!([{
+            "number": 7, "required_status_checks_strict": value, "default_action": action
+        }]))
+    };
+    let behind = open("BEHIND");
+    // `pr.current` returns the branch's newest PR, whatever its state.
+    let finished = |state: &str, mergeable: &str| open(mergeable).replace("[OPEN]", state);
+    let none = rows(serde_json::json!([]));
+    let no_pr = current("no current pull request\n");
+    // `commits` is what the base does not have yet; "" is a count that failed.
+    // An empty response stands for a command that failed.
+    let cases = [
+        ("strict off", "1", &behind, strict(false, "leave: base"), "push_only"),
+        ("leave", "1", &behind, strict(true, "leave: queue"), "push_only"),
+        ("strict on", "1", &behind, strict(true, "update-branch"), "fix"),
+        ("strict unknown", "1", &behind, rows(serde_json::json!([{"number": 7}])), "fix"),
+        (
+            "only another PR's row",
+            "1",
+            &behind,
+            rows(serde_json::json!([{"number": 8, "required_status_checks_strict": false}])),
+            "fix",
+        ),
+        ("list failed", "1", &behind, String::new(), "fix"),
+        ("conflict", "1", &open("CONFLICTING"), strict(false, "leave: base"), "fix"),
+        ("dirty", "1", &open("DIRTY"), strict(false, "leave: base"), "fix"),
+        ("clean", "1", &open("MERGEABLE"), none.clone(), "push_only"),
+        ("not computed yet", "1", &open("UNKNOWN"), none.clone(), "push_only"),
+        ("clean, nothing new", "0", &open("MERGEABLE"), none.clone(), "fix"),
+        ("closed, conflict", "1", &finished("[CLOSED]", "CONFLICTING"), none.clone(), "create"),
+        ("closed, behind", "1", &finished("[CLOSED]", "BEHIND"), none.clone(), "create"),
+        ("closed, nothing new", "0", &finished("[CLOSED]", "DIRTY"), none.clone(), "none"),
+        ("merged", "1", &finished("[MERGED] docs: [OPEN]", "DIRTY"), none.clone(), "create"),
+        ("merged, nothing new", "0", &finished("[MERGED]", "UNKNOWN"), none.clone(), "none"),
+        ("no PR", "1", &no_pr, none.clone(), "create"),
+        ("no PR, nothing new", "0", &no_pr, none.clone(), "none"),
+        // What cannot be read decides nothing, so nothing is written.
+        ("no PR, count failed", "", &no_pr, none.clone(), "stopped"),
+        ("merged, count failed", "", &finished("[MERGED]", "UNKNOWN"), none.clone(), "stopped"),
+        ("clean, count failed", "", &open("MERGEABLE"), none.clone(), "stopped"),
+        ("open, no merge state", "1", &current("PR #7 [OPEN] fix: x\n"), none.clone(), "stopped"),
+        ("unknown state", "1", &finished("[LOCKED]", "MERGEABLE"), none.clone(), "stopped"),
+        ("empty text", "1", &current(""), none.clone(), "stopped"),
+        ("read failed", "1", &String::new(), none.clone(), "stopped"),
+        ("not JSON", "1", &"no current pull request\n".to_string(), none.clone(), "stopped"),
+        ("no text", "1", &r#"{"ok":true}"#.to_string(), none.clone(), "stopped"),
+        (
+            "refused",
+            "1",
+            &no_pr.replace("\"ok\":true", "\"ok\":false"),
+            none.clone(),
+            "stopped",
+        ),
+    ];
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let gwtd = root.path().join("gwtd");
+    fs::write(
+        &gwtd,
+        "#!/bin/sh\ncase \"$(cat)\" in\n*pr.current*) f=current ;;\n*) f=list ;;\nesac\n\
+         [ -s \"${0%/*}/$f\" ] && cat \"${0%/*}/$f\"\n",
+    )
+    .expect("write fake gwtd");
+    fs::set_permissions(&gwtd, fs::Permissions::from_mode(0o755)).expect("make it executable");
+
+    for host in [".claude", ".codex"] {
+        for (file, end) in [
+            ("check-flow.md", "# For checks/reviews/threads"),
+            ("create-flow.md", "case \"$action\" in"),
+        ] {
+            let text = fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(host)
+                    .join("skills/gwt-manage-pr/references")
+                    .join(file),
+            )
+            .expect("read the flow");
+            let snippet = markdown_block(&text, "if ! pr_", Some(end))
+                .replace("/tmp/", &format!("{}/", root.path().display()));
+            for (name, commits, response, list, expected) in &cases {
+                fs::write(root.path().join("current"), response).expect("write response");
+                fs::write(root.path().join("list"), list).expect("write rows");
+                let output = hidden_command("bash")
+                    .args(["-c", &format!("commit_count={commits}\n{snippet}\nprintf %s \"$action\"")])
+                    .env("GWT_BIN", &gwtd)
+                    .output()
+                    .expect("run the snippet");
+                let routed = if output.status.success() {
+                    String::from_utf8_lossy(&output.stdout)
+                        .to_lowercase()
+                        .replace("create_pr", "create")
+                        .replace("no_action", "none")
+                } else {
+                    "stopped".to_string()
+                };
+                assert_eq!(
+                    routed, *expected,
+                    "{host}: {file}: {name}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
 }

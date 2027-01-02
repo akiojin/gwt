@@ -953,6 +953,7 @@ impl OwnerRuntimeProbe {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum OwnerLaunchStage {
     ManualPredecessorStoppedBeforePreparation,
+    SchedulerAdmissionPrepared,
     FinalizedBeforeRuntimePublication,
     MaterializedBeforeInstall,
     #[default]
