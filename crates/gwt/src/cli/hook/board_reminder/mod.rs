@@ -972,6 +972,11 @@ fn terminal_work_state_reminders_suppressed(resolved_worktree: &Path, session_id
         })
 }
 
+/// The start of a Project Manager that has no room for its rules in full.
+pub(super) fn with_named_pm_rules(text: &str) -> String {
+    text.replace(texts::PM_REMINDER, texts::PM_REMINDER_NAMED)
+}
+
 /// Whether a person started this agent without an Issue. Then the Host refuses
 /// `pane.name` and `workspace.update` each time, and gwt has named the work.
 fn works_without_a_record(session: &Session) -> bool {

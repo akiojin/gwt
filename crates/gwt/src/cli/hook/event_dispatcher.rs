@@ -166,7 +166,11 @@ fn handle_with_observation(
                     is_pm,
                     handover_room(&output, is_pm),
                 );
-                append_handover(output, intent_event, worktree_root, is_pm, handover)
+                let output = append_handover(output, intent_event, worktree_root, is_pm, handover);
+                if is_pm {
+                    tell_again_what_was_cut(&output, intent_event, current_session);
+                }
+                output
             });
             // Taking what the PM left spends it, so only where it is shown.
             if matches!(
@@ -1309,10 +1313,10 @@ fn handover_room(output: &HookOutput, is_pm: bool) -> usize {
     }
 }
 
-/// The start of a conversation has to fit. The oldest posts of the Board make
-/// room first, then the rules for posts and the standing instructions of a
-/// Project Manager get shorter, and say where they are in full. What still does
-/// not fit is cut here, from the top: the Board and the records of the Issue can
+/// The start of a conversation has to fit. A Project Manager's own rules make
+/// room first, then the oldest posts of the Board. Then the rules for posts and
+/// the standing instructions of a Project Manager get shorter, and say where
+/// they are in full. What still does not fit is cut here, from the top: the Board and the records of the Issue can
 /// be read again, and behind them is what is told once. The handover stays whole
 /// and last, where Codex, which cuts out the middle, shows it too.
 fn append_handover(
@@ -1334,6 +1338,11 @@ fn append_handover(
     let handover = handover.map_or_else(String::new, |handover| format!("\n\n{handover}"));
     let room = (SHOWN_CHARS - BEHIND_HANDOVER).saturating_sub(shown_length(&handover));
     let missing = |text: &str| shown_length(text).saturating_sub(room);
+    if missing(&text) > 0 && is_pm {
+        // The next prompt gives its own rules in full; what the others say and
+        // what the person decided comes only here.
+        text = board_reminder::with_named_pm_rules(&text);
+    }
     if missing(&text) > 0 {
         text = board_reminder::without_oldest_posts(&text, missing(&text));
     }
@@ -1371,6 +1380,24 @@ fn append_handover(
         text = format!("{CUT}{}", &text[kept..]);
     }
     HookOutput::hook_specific_additional_context(event, format!("{text}{handover}"))
+}
+
+/// The rules of a Project Manager count as told only where the start shows them
+/// whole (common-pm-per-terminal FR-036). If not, the next prompt gives them in
+/// full.
+fn tell_again_what_was_cut(
+    output: &HookOutput,
+    event: IntentBoundaryEvent,
+    current_session: Option<&str>,
+) {
+    let whole = matches!(
+        output,
+        HookOutput::HookSpecificAdditionalContext { text, .. }
+            if text.contains(gwt_skills::pm_guidance::PM_CORE)
+    );
+    if event == IntentBoundaryEvent::SessionStart && !whole {
+        super::pm_told::forget(current_session);
+    }
 }
 
 fn append_pm_standing_context(
@@ -2346,6 +2373,32 @@ mod tests {
                 assert!(whole || shown_length(&text) > 9_200, "{text}");
             }
         }
+    }
+
+    /// pm-agent FR-223: rules that the cut took are not named as if they were
+    /// there.
+    #[test]
+    fn rules_that_a_long_start_cut_are_told_again() {
+        use super::super::pm_told::{gave, holds, REMINDER};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let start = IntentBoundaryEvent::SessionStart;
+        let core = gwt_skills::pm_guidance::PM_CORE;
+        let pm = Some("pm-session");
+        for (behind, whole) in [(100, true), (8_000, false)] {
+            gave(pm, REMINDER, core, true);
+            let output = HookOutput::hook_specific_additional_context(
+                start,
+                format!("{core}\n\n{}", "b".repeat(behind)),
+            );
+            let output = append_handover(output, start, Path::new("/"), false, None);
+            tell_again_what_was_cut(&output, start, pm);
+            assert_eq!(holds(pm, REMINDER, core), whole);
+        }
+        gave(pm, REMINDER, core, true);
+        let prompt = IntentBoundaryEvent::UserPromptSubmit;
+        tell_again_what_was_cut(&HookOutput::Silent, prompt, pm);
+        assert!(holds(pm, REMINDER, core));
     }
 
     /// Issue #9163: what the PM left for an Issue comes with the first input of
