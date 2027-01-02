@@ -19073,10 +19073,7 @@ impl SchedulerState {
                         readiness: item.issue.readiness,
                         recoverable_merged,
                         completion_reason,
-                        blocked_by_owner: item
-                            .blocked_by_owner
-                            .as_deref()
-                            .map(crate::process::claim_computer_name),
+                        blocked_by_owner: item.blocked_by_owner.clone(),
                         // Issue #4077 AC-2: the deadline and the reason travel
                         // with the row, so a silent queue explains itself.
                         claim_expires_at: item.claim_expires_at.clone().or_else(|| {
