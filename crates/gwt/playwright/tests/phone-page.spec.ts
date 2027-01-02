@@ -7,6 +7,8 @@ const ORIGIN = "https://phone.test";
 const CRATE = path.join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT ?? path.resolve(__dirname, "../../../.."), "crates/gwt");
 // Where `web-mobile/build.mjs` takes the files that are not the page's own.
 const SHARED: Record<string, string> = {
+  "say.js": "web/say.js",
+  "words-ja.js": "web/words/ja.js",
   "vendor/tokens.css": "web/styles/tokens.css",
   "vendor/site.css": "web/styles/site.css",
   "vendor/site-motions.css": "web/styles/site-motions.css",

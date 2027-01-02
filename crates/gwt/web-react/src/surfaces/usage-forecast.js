@@ -2,17 +2,18 @@
 // (provider-usage-and-rate-limits FR-055). It is an estimate, so it never
 // names a moment more exactly than it can be known.
 import { dateAndClock } from "../../../web/time-format.js";
+import { locale, say } from "../../../web/say.js";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 
 // Within a week, the year goes without saying: "Dec 31, 14:20".
-const withoutYear = at => dateAndClock(at).replace(/, \d{4}(?=,)/, "");
+const withoutYear = at => dateAndClock(at, new Date(at));
 
 // "Dec 31 evening"
 function partOfDay(at) {
-  const [day, clock] = withoutYear(at).split(", ");
-  const hour = Number(clock.slice(0, 2));
-  return hour < 5 ? `early ${day}` : `${day} ${hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening"}`;
+  const date = new Date(at), hour = date.getHours();
+  const day = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(date);
+  return hour < 5 ? say`early ${day}` : hour < 12 ? say`${day} morning` : hour < 17 ? say`${day} afternoon` : say`${day} evening`;
 }
 
 function aroundWhen(at, left) {
@@ -23,14 +24,14 @@ function aroundWhen(at, left) {
 
 export function forecastText(forecast, now = Date.now()) {
   switch (forecast?.kind) {
-    case "lasts": return "Lasts until the reset at this pace";
-    case "close": return "Close to the limit by the reset at this pace";
-    case "early": return "Too early to tell how long it lasts";
-    case "idle": return "Not used lately, so no estimate";
+    case "lasts": return say`Lasts until the reset at this pace`;
+    case "close": return say`Close to the limit by the reset at this pace`;
+    case "early": return say`Too early to tell how long it lasts`;
+    case "idle": return say`Not used lately, so no estimate`;
     case "limit": {
       const at = Date.parse(forecast.at), left = at - now;
       if (!(left > 0)) return "";
-      return left < 10 * MINUTE ? "Limit within minutes at this pace" : `Limit around ${aroundWhen(at, left)} at this pace`;
+      return left < 10 * MINUTE ? say`Limit within minutes at this pace` : say`Limit around ${aroundWhen(at, left)} at this pace`;
     }
     default: return "";
   }

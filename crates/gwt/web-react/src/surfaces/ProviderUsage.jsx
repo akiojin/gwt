@@ -1,13 +1,14 @@
 import { Cells, PixelText } from "../components/Pixel.jsx";
 import { dateAndClock } from "../../../web/time-format.js";
 import { forecastText } from "./usage-forecast.js";
+import { say, said } from "../../../web/say.js";
 const USAGE_WINDOW_LABEL = {
-  five_hour: "5-hour",
-  weekly: "Weekly",
-  opus_weekly: "Opus weekly",
-  sonnet_weekly: "Sonnet weekly",
-  fable_weekly: "Fable weekly",
-  code_review_weekly: "Code review weekly",
+  five_hour: say`5-hour`,
+  weekly: say`Weekly`,
+  opus_weekly: say`Opus weekly`,
+  sonnet_weekly: say`Sonnet weekly`,
+  fable_weekly: say`Fable weekly`,
+  code_review_weekly: say`Code review weekly`,
 };
 
 // Issue #3860 — a window's reported length in minutes, when it is a
@@ -19,17 +20,17 @@ function usageWindowMinutes(w) {
 
 // "1-day" / "5-hour" / "90-minute" style length for labels.
 function usageWindowLengthShort(minutes) {
-  if (minutes % 1440 === 0) return `${minutes / 1440}-day`;
-  if (minutes % 60 === 0) return `${minutes / 60}-hour`;
-  return `${minutes}-minute`;
+  if (minutes % 1440 === 0) return say`${minutes / 1440}-day`;
+  if (minutes % 60 === 0) return say`${minutes / 60}-hour`;
+  return say`${minutes}-minute`;
 }
 
 // "7 days" / "5 hours" / "90 minutes" style length for tooltips.
 function usageWindowLengthLong(minutes) {
-  const unit = (n, name) => `${n} ${name}${n === 1 ? "" : "s"}`;
-  if (minutes % 1440 === 0) return unit(minutes / 1440, "day");
-  if (minutes % 60 === 0) return unit(minutes / 60, "hour");
-  return unit(minutes, "minute");
+  const days = minutes / 1440, hours = minutes / 60;
+  if (Number.isInteger(days)) return days === 1 ? say`1 day` : say`${days} days`;
+  if (Number.isInteger(hours)) return hours === 1 ? say`1 hour` : say`${hours} hours`;
+  return minutes === 1 ? say`1 minute` : say`${minutes} minutes`;
 }
 
 // Row label for one window. Known kinds keep their fixed label; an
@@ -41,22 +42,22 @@ function usageWindowLabel(w) {
   if (known) return known;
   if (w.kind !== "unknown") return w.kind;
   const minutes = usageWindowMinutes(w);
-  return minutes == null ? "Unknown" : `Unknown (${usageWindowLengthShort(minutes)})`;
+  return minutes == null ? say`Unknown` : say`Unknown (${usageWindowLengthShort(minutes)})`;
 }
 
 function usageStateReason(state) {
   if (!state) return "";
   switch (state.kind) {
     case "disabled":
-      return "Usage collection is off";
+      return say`Usage collection is off`;
     case "no_data":
-      return "No data yet";
+      return say`No data yet`;
     case "unavailable":
-      return state.reason ? `Unavailable — ${state.reason}` : "Unavailable";
+      return state.reason ? say`Unavailable — ${said(state.reason)}` : say`Unavailable`;
     case "unknown":
-      return state.reason ? `Usage unknown (${state.reason})` : "Usage unknown";
+      return state.reason ? say`Usage unknown (${said(state.reason)})` : say`Usage unknown`;
     case "stale":
-      return `stale ${Math.round((state.age_secs || 0) / 60)}m`;
+      return say`stale ${Math.round((state.age_secs || 0) / 60)}m`;
     default:
       return "";
   }
@@ -90,7 +91,7 @@ function UsageRow({ label, minutes, percent, limit, credits, detail, forecast })
   return (
     <div className="op-usage-win" data-usage-credits={credits}>
       <span className="op-usage-win__lbl" data-window-minutes={minutes}
-        title={minutes == null ? undefined : `Window length: ${usageWindowLengthLong(minutes)}`}>{label}</span>
+        title={minutes == null ? undefined : say`Window length: ${usageWindowLengthLong(minutes)}`}>{label}</span>
       {percent == null ? <span className="op-usage-win__bar" /> : (
         <Cells full={Math.round(width)} of={100} severity={severity} />
       )}
@@ -126,7 +127,7 @@ function usageAmount(value, currency) {
 function UsageCredits({ extra }) {
   const values = [extra.used_credits, extra.monthly_limit]
     .map(value => usageAmount(value, extra.currency)).join(" / ");
-  return <UsageRow credits label="Usage credits" percent={Number.isFinite(extra.utilization) ? extra.utilization : null}
+  return <UsageRow credits label={say`Usage credits`} percent={Number.isFinite(extra.utilization) ? extra.utilization : null}
     detail={extra.currency ? `${values} ${extra.currency}` : values} />;
 }
 
@@ -137,9 +138,9 @@ export function Consumption({ data }) {
   return (
     <div className="op-usage-card__cons">
       <div className="op-usage-cgrid">
-        <span className="op-usage-cgrid__hdr">tokens</span>
-        {["in", "out", "cached"].map(label => <span key={label} className="op-usage-cgrid__colh">{label}</span>)}
-        {[["Today", data.today], ["Week", data.this_week]].flatMap(([label, values]) => [
+        <span className="op-usage-cgrid__hdr">{say`tokens`}</span>
+        {[say`in##tokens`, say`out##tokens`, say`cached`].map(label => <span key={label} className="op-usage-cgrid__colh">{label}</span>)}
+        {[[say`Today`, data.today], [say`Week`, data.this_week]].flatMap(([label, values]) => [
           <span key={label} className="op-usage-cgrid__rowh">{label}</span>,
           ...["input", "output", "cached"].map(field => (
             <span key={label + field} className="op-usage-cgrid__num">{usageFmtTokens(values?.[field] || 0)}{data.partial ? "+" : ""}</span>
@@ -151,7 +152,7 @@ export function Consumption({ data }) {
           {days.map((day, i) => (
             <div key={i} className="op-usage-chart__col" data-today={i === days.length - 1 || undefined}>
               <div className="op-usage-chart__bar" style={{ height: `${Math.max(2, Math.round(totals[i] / max * 100))}%` }}
-                title={`${day.date}: ${usageFmtTokens(totals[i])} tokens`} />
+                title={say`${day.date}: ${usageFmtTokens(totals[i])} tokens`} />
             </div>
           ))}
         </div>
@@ -162,29 +163,29 @@ export function Consumption({ data }) {
 
 function ContextLeft({ session, reason, left }) {
   let text = "—";
-  let title = "Context limit unknown for this model";
+  let title = say`Context limit unknown for this model`;
   let severity;
   if (session.eligible === false) {
-    text = "n/a";
-    title = "Not on the subscription quota (API-key backend or unsupported agent)";
+    text = say`n/a`;
+    title = say`Not on the subscription quota (API-key backend or unsupported agent)`;
   } else if (reason) {
     text = reason;
     title = undefined;
   } else if (left != null) {
     const bounded = Math.max(0, Math.min(100, left));
-    text = `${Math.round(bounded)}% left`;
+    text = say`${Math.round(bounded)}% left`;
     severity = usageSessionSeverity(bounded);
     const { context_used_tokens: used, context_limit_tokens: limit } = session;
     title = used != null && limit != null
-      ? `Context remaining (approx.): ${usageFmtTokens(used)} / ${usageFmtTokens(limit)} used`
-      : "Context remaining (approx.)";
+      ? say`Context remaining (approx.): ${usageFmtTokens(used)} / ${usageFmtTokens(limit)} used`
+      : say`Context remaining (approx.)`;
   }
   return <span className="op-usage-sess__ctx" title={title} data-severity={severity}>{text}</span>;
 }
 
 function SessionRow({ session: s, name, left }) {
   const reason = usageStateReason(s.state);
-  const title = reason || `Total tokens: in ${usageFmtTokens(s.input_tokens || 0)} · out ${usageFmtTokens(s.output_tokens || 0)}`;
+  const title = reason || say`Total tokens: in ${usageFmtTokens(s.input_tokens || 0)} · out ${usageFmtTokens(s.output_tokens || 0)}`;
   return (
     <div className="op-usage-sess__row" data-session-id={s.session_id || ""} data-eligible={s.eligible !== false}
       data-limit={s.limit_reached || undefined}>
@@ -198,9 +199,9 @@ function SessionRow({ session: s, name, left }) {
 
 function creditBalance(credits, rate) {
   const format = n => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
-  const amount = credits.unlimited ? "unlimited"
-    : Number.isFinite(credits.balance) && credits.balance >= 0 ? `${format(credits.balance)} credits` : "— credits";
-  return `Balance: ${amount}` + (Number.isFinite(rate) ? ` · ${format(rate)} credits/hour (observed)` : "");
+  const known = Number.isFinite(credits.balance) && credits.balance >= 0;
+  const amount = credits.unlimited ? say`unlimited` : say`${known ? format(credits.balance) : "—"} credits`;
+  return say`Balance: ${amount}` + (Number.isFinite(rate) ? ` · ${say`${format(rate)} credits/hour (observed)`}` : "");
 }
 
 export function ProviderUsage({ account, descriptor, creditRate, consumption, sessions = [], sessionCount = 0 }) {
@@ -219,10 +220,10 @@ export function ProviderUsage({ account, descriptor, creditRate, consumption, se
         <span className="op-usage-card__icon">{descriptor?.short_label || "⬡"}</span>
         <span className="op-usage-card__name">{descriptor?.display_name || account.provider}</span>
         {account.plan && <span className="op-usage-card__plan">{account.plan}</span>}
-        {usingCredits && <span className="op-usage-card__plan">Using credits</span>}
-        {limit && <span className="op-usage-card__limit">Limit reached</span>}
+        {usingCredits && <span className="op-usage-card__plan">{say`Using credits`}</span>}
+        {limit && <span className="op-usage-card__limit">{say`Limit reached`}</span>}
       </div>
-      {account.account_label && <div className="op-usage-card__account">Account: {account.account_label}</div>}
+      {account.account_label && <div className="op-usage-card__account">{say`Account: ${account.account_label}`}</div>}
       {windows.length > 0 && <div className="op-usage-wins">
         {windows.map((w, i) => <UsageWindow key={i} window={w} limit={limit} />)}
       </div>}
@@ -233,9 +234,9 @@ export function ProviderUsage({ account, descriptor, creditRate, consumption, se
       </div>}
       {consumption && <Consumption data={consumption} />}
       {sessionCount > 0 && <div className="op-usage-sess">
-        <div className="op-usage-sess__head">Sessions ({sessionCount})</div>
+        <div className="op-usage-sess__head">{say`Sessions (${sessionCount})`}</div>
         {sessions.map((row, i) => <SessionRow key={row.session.session_id || i} {...row} />)}
-        {hidden > 0 && <div className="op-usage-sess__more">+{hidden} more session{hidden === 1 ? "" : "s"}</div>}
+        {hidden > 0 && <div className="op-usage-sess__more">{hidden === 1 ? say`+1 more session` : say`+${hidden} more sessions`}</div>}
       </div>}
     </div>
   );

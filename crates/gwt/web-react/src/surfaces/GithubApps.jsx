@@ -3,6 +3,7 @@ import { useId, useRef } from "react";
 import { StateIcon } from "../components/StateIcon.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 // gwt's own GitHub App: setting it up, what is left of a removed one, and
 // whose name a project writes with. The host owns the state, the rules and
@@ -216,7 +217,7 @@ function Leftover({ left, copy, busy, actions }) {
         {left.steps.map(step => (
           <li key={step.text} data-state={step.state}>
             {{ done: <StateIcon name="done" />, failed: <StateIcon name="error" />, running: <StateIcon name="activity" />, yours: <StateIcon name="decision" /> }[step.state] || null}
-            {step.text}{step.state === "skipped" ? ` (${copy.skipped})` : step.state === "yours" ? ` (${copy.yours})` : ""}
+            {step.state === "skipped" ? say`${step.text} (${copy.skipped})` : step.state === "yours" ? say`${step.text} (${copy.yours})` : step.text}
           </li>
         ))}
       </ol>

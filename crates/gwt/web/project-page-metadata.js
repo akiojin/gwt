@@ -1,12 +1,16 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { formatClockTime } from "./time-format.js";
 import { isPast } from "./recent.js";
+import { say } from "./say.js";
 
 // A route key can also arrive as the title when project metadata is incomplete.
-export function projectDisplayName(project, fallback = "Untitled project") {
+export function projectDisplayName(project, fallback = say`Untitled project`) {
   const title = project?.title?.trim();
   return title && title !== project.project_key && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(title) ? title : fallback;
 }
+
+// How many tasks or questions wait for the person.
+export const needYou = waiting => waiting === 1 ? say`1 needs you` : say`${waiting} need you`;
 
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
 
@@ -53,12 +57,12 @@ export function monitorPresentation(status = {}) {
   } else if (state === "quota_hold") {
     state = "idle";
   }
-  let label = "Idle";
-  if (state === "error") label = "Error";
-  else if (state === "auth_required") label = "Sign-in needed";
-  else if (state === "launching" || state === "active") label = "Running";
-  else if (state === "quota_hold") label = "On hold";
-  else if (state === "disabled") label = "Off";
+  let label = say`Idle`;
+  if (state === "error") label = say`Error`;
+  else if (state === "auth_required") label = say`Sign-in needed`;
+  else if (state === "launching" || state === "active") label = say`Running`;
+  else if (state === "quota_hold") label = say`On hold`;
+  else if (state === "disabled") label = say`Off`;
   return { state, label, quotaHold: quotaHold && Object.freeze(quotaHold) };
 }
 
@@ -68,41 +72,41 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
   const auto = monitorPresentation(monitor ?? {});
   const effective = execution?.effective_state;
   let { state, label } = auto;
-  let patrol = "Run automatically is on";
+  let patrol = say`Run automatically is on`;
   if (paused || effective === "stopped" || effective === "stopping") {
     state = effective === "stopping" ? "project_stopping" : "project_stopped";
-    label = effective === "stopping" ? "Project stopping" : "Project stopped";
-    patrol = "Stopped with the project";
+    label = effective === "stopping" ? say`Project stopping` : say`Project stopped`;
+    patrol = say`Stopped with the project`;
   } else if (monitor?.enabled === false || monitor?.state === "disabled") {
-    patrol = "Run automatically is off";
+    patrol = say`Run automatically is off`;
   } else if (pm.kind === "starting") {
     state = "pm_starting";
-    label = "PM starting";
+    label = say`PM starting`;
   } else if (pm.kind === "stopped" || pm.kind === "blocked") {
     state = `pm_${pm.kind}`;
-    label = pm.kind === "blocked" ? "PM blocked" : "PM stopped";
+    label = pm.kind === "blocked" ? say`PM blocked` : say`PM stopped`;
   } else if (pm.kind === "unavailable") {
     state = "pm_unavailable";
-    label = "PM unavailable";
+    label = say`PM unavailable`;
   } else if (pm.kind === "running") {
     if (execution?.degraded || !["running", "waiting", "selection_pending"].includes(effective)) {
       state = "unknown";
-      label = "Unknown";
-      patrol = "Project status unavailable";
+      label = say`Unknown`;
+      patrol = say`Project status unavailable`;
     } else if (effective === "waiting" || effective === "selection_pending") {
       state = effective;
-      label = effective === "waiting" ? "Waiting" : "Selection pending";
-      patrol = effective === "waiting" ? "Project waiting" : "Project selection pending";
+      label = effective === "waiting" ? say`Waiting` : say`Selection pending`;
+      patrol = effective === "waiting" ? say`Project waiting` : say`Project selection pending`;
     } else if (monitor?.enabled !== true) {
       state = "unknown";
-      label = "Unknown";
-      patrol = "Run automatically: unknown";
+      label = say`Unknown`;
+      patrol = say`Run automatically: unknown`;
     } else if (auto.state === "error" || auto.state === "auth_required" || auto.state === "quota_hold") {
-      patrol = `Run automatically: ${auto.label}`;
+      patrol = say`Run automatically: ${auto.label}`;
     }
   }
   if (pm.kind !== "running") patrol = "";
-  const detail = pm.kind === "loading" ? "" : [`PM: ${pm.text}`, patrol].filter(Boolean).join(" · ");
+  const detail = pm.kind === "loading" ? "" : [say`PM: ${pm.text}`, patrol].filter(Boolean).join(" · ");
   return Object.freeze({ ...pm, paused, state, label, patrol, detail, monitorState: auto.state, quotaHold: auto.quotaHold });
 }
 
@@ -113,10 +117,11 @@ export function decisionWaitsView(waits, pmKind, options) {
   if (!waits?.count || (options?.enabled === false && isPast(waits.newest || waits.since))) return null;
   const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
   const one = waits.count === 1, at = formatClockTime(waits.since, options);
-  const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";
-  return { count: waits.count, since: waits.since, stopped,
-    text: `${one ? "1 task waits" : `${waits.count} tasks wait`} for the Project Manager's decision${since}.${
-      stopped ? ` The Project Manager is not running, so ${one ? "it does" : "they do"} not start.` : ""}` };
+  const waiting = one
+    ? at.title ? say`1 task waits for the Project Manager's decision since ${at.text}.` : say`1 task waits for the Project Manager's decision.`
+    : at.title ? say`${waits.count} tasks wait for the Project Manager's decision, the first one since ${at.text}.` : say`${waits.count} tasks wait for the Project Manager's decision.`;
+  const why = !stopped ? "" : one ? say`The Project Manager is not running, so it does not start.` : say`The Project Manager is not running, so they do not start.`;
+  return { count: waits.count, since: waits.since, stopped, text: [waiting, why].filter(Boolean).join(" ") };
 }
 
 const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
@@ -185,7 +190,7 @@ export function createProjectPageMetadata({
   readImage = async () => null,
   scheduleFrame,
 } = {}) {
-  let name = "Project";
+  let name = say`Project`;
   const model = createUiStateStore({ running_count: 0, block_count: 0, idle_count: 0, error_count: 0, unread: false }, { scheduleFrame });
   // SPEC 5016 AC-HS1: the latest input of each source and their one derived summary.
   let inputs = { aggregate: model.read(), monitor: null, stuck: "" };
@@ -219,12 +224,12 @@ export function createProjectPageMetadata({
     // An image that arrives late never draws over the project that came after.
     if (signal?.aborted) return;
     if (!project) {
-      documentRef.title = "gwt — Home";
+      documentRef.title = say`gwt — Home`;
       try { showIcon("data:,"); } catch { /* optional favicon */ }
       return;
     }
     const { running, block: blocked, error: errors, trouble } = summary.read();
-    documentRef.title = `${unread ? "● " : ""}${name} — ${running} running · ${blocked} ${blocked === 1 ? "needs" : "need"} you — gwt`;
+    documentRef.title = `${unread ? "● " : ""}${say`${name} — ${running} running · ${needYou(blocked)} — gwt`}`;
     try {
       // A PM that stopped with an error is no task, and marks the project all the same.
       const state = errors > 0 || trouble ? "error" : blocked > 0 ? "blocked" : running > 0 ? "running" : "idle";
@@ -251,7 +256,7 @@ export function createProjectPageMetadata({
     picture = image;
     render();
   }
-  function setProjectName(value) { name = String(value || "Project"); render(); }
+  function setProjectName(value) { name = String(value || say`Project`); render(); }
   function reportAttention() {
     if (!project) return;
     send({

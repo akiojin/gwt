@@ -1,5 +1,6 @@
 import { createToastRegion, mountIsland } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say } from "./say.js";
 
 // SPEC #3206 — shared floating-toast primitive.
 //
@@ -28,7 +29,7 @@ export function createNoticeStack(document, parent) {
     className: "toast-alerts",
     ariaRole: "status",
     ariaLive: "polite",
-    ariaLabel: "Agent notifications",
+    ariaLabel: say`Agent notifications`,
     newestOnTop: true,
     animateDismiss: true,
     // The oldest card leaves first; the history keeps every notice.

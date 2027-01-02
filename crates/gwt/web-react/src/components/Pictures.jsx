@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
+import { say } from "../../../web/say.js";
 
 // Pictures that were sent: small ones in the message, and one of them large
 // when it is pressed (pm-conversation-home FR-063).
 const COPY = {
-  open: name => `See ${name} large`,
-  of: (index, count) => `${index + 1} of ${count}`,
-  previous: "Previous picture",
-  next: "Next picture",
-  close: "Close",
+  open: name => say`See ${name} large`,
+  of: (index, count) => say`${index + 1} of ${count}`,
+  previous: say`Previous picture`,
+  next: say`Next picture`,
+  close: say`Close`,
 };
 
 function Viewer({ pictures, index, onShow, onClose, document }) {
@@ -54,7 +55,7 @@ export function Pictures({ pictures, onGone }) {
   const [shown, setShown] = useState(null);
   const list = useRef(null);
   return <>
-    <ul className="gwt-pictures" aria-label="Pictures" data-one={pictures.length === 1 || undefined} ref={list}>
+    <ul className="gwt-pictures" aria-label={say`Pictures`} data-one={pictures.length === 1 || undefined} ref={list}>
       {pictures.map(({ id, name, preview }, index, all) => <li key={id}>
         <button type="button" data-picture={name} aria-label={COPY.open(name)} title={name} onClick={() => setShown(index)}><img src={preview} alt={name} onError={() => onGone?.(all[index])} /></button>
       </li>)}

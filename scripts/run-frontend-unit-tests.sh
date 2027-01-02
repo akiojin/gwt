@@ -7,6 +7,9 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/attachment-upload.test.mjs \
   crates/gwt/web/__tests__/project-execution-policy-model.test.mjs \
   crates/gwt/web/__tests__/time-format.test.mjs \
+  crates/gwt/web/__tests__/say.test.mjs \
+  crates/gwt/web/__tests__/screen-words.test.mjs \
+  crates/gwt/web/__tests__/screens-ja.test.mjs \
   crates/gwt/web/__tests__/project-page.test.mjs \
   crates/gwt/web/__tests__/socket-project-scope.test.mjs \
   crates/gwt/web/__tests__/frontend-route.test.mjs \
@@ -44,6 +47,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web-mobile/__tests__/page.test.mjs \
   crates/gwt/web-mobile/__tests__/pictures.test.mjs \
   crates/gwt/web-mobile/__tests__/project.test.mjs \
+  crates/gwt/web-mobile/__tests__/project-ja.test.mjs \
   crates/gwt/web-mobile/__tests__/screen-frame.test.mjs \
   crates/gwt/web-mobile/__tests__/store.test.mjs \
   crates/gwt/web-mobile/__tests__/together.test.mjs \

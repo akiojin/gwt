@@ -15,6 +15,7 @@
 import { mountIsland, createDetachedIslandContainer } from "./react/islands.js";
 import { formatObservedTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say, said } from "./say.js";
 
 let releaseNotesRequestSequence = 0;
 const IMPACT_INTERVAL_MS = 30_000;
@@ -236,7 +237,7 @@ export function createReleaseNotesWindow({
     model.update((current) => ({
       ...current,
       loading: false,
-      error: message || "Release notes could not be loaded.",
+      error: said(message) || say`Release notes could not be loaded.`,
       missing: missing || current.missing,
     }));
   }

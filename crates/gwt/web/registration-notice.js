@@ -1,4 +1,5 @@
 import { createIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // What a computer that knew registered agents is told once (work-slots
 // FR-025), what the overall Project Manager changes for one that worked
@@ -8,42 +9,39 @@ import { createIslandContainer, mountIsland } from "./react/islands.js";
 // loses nothing.
 
 function linesOf({ worker_count: count, earlier_personalities: texts }) {
-  const now = Number.isInteger(count)
-    ? `Tasks at once on this computer: ${count}. `
-    : "";
   return [
-    "gwt picks a tool and an account for each task by itself.",
-    `${now}You can change the number in Settings, under Tasks.`,
-    "The names your agents had stay in the history, and running work goes on.",
+    say`gwt picks a tool and an account for each task by itself.`,
+    [Number.isInteger(count) && say`Tasks at once on this computer: ${count}.`, say`You can change the number in Settings, under Tasks.`].filter(Boolean).join(" "),
+    say`The names your agents had stay in the history, and running work goes on.`,
     ...(texts?.length
-      ? ["What you wrote about how each agent should work is no longer used. You can read and copy it in Settings, under Tasks."]
+      ? [say`What you wrote about how each agent should work is no longer used. You can read and copy it in Settings, under Tasks.`]
       : []),
   ];
 }
 
 const OVERALL_PM_LINES = [
-  "Write to it here. It passes what you say on to the Project Manager of the right project, and tells you here what comes back.",
-  "Each project keeps its own Project Manager, its settings and its conversation. Running work goes on.",
-  "It is one more agent that runs, so it uses some of your plans too.",
+  say`Write to it here. It passes what you say on to the Project Manager of the right project, and tells you here what comes back.`,
+  say`Each project keeps its own Project Manager, its settings and its conversation. Running work goes on.`,
+  say`It is one more agent that runs, so it uses some of your plans too.`,
 ];
 
-const gotIt = field => [{ label: "Got it", change: { [field]: true } }];
+const gotIt = field => [{ label: say`Got it`, change: { [field]: true } }];
 
 // The notice of Claude Code itself, which nobody would see in the terminal of
 // what gwt starts by itself.
 function askedAbout({ account_id, owner, account }) {
   const answer = (label, accept) => ({ label, change: { bypass_answer: { account_id, owner, accept } } });
   return {
-    title: "Let Claude Code run without asking first?",
+    title: say`Let Claude Code run without asking first?`,
     lines: [
-      `Account: ${account}`,
-      "With Yes, Claude Code changes files and runs commands on this computer without asking you before each one. Claude Code recommends this only in a sandbox with restricted internet access, and you take responsibility for what it does.",
-      "Yes is for this account only, and only for what gwt starts. gwt does not change Claude Code's own settings.",
-      "With No, Claude Code shows this warning in its own terminal, and the Project Manager or a task waits there until you answer it.",
-      "Until you answer, gwt starts nothing by itself with this account.",
+      say`Account: ${account}`,
+      say`With Yes, Claude Code changes files and runs commands on this computer without asking you before each one. Claude Code recommends this only in a sandbox with restricted internet access, and you take responsibility for what it does.`,
+      say`Yes is for this account only, and only for what gwt starts. gwt does not change Claude Code's own settings.`,
+      say`With No, Claude Code shows this warning in its own terminal, and the Project Manager or a task waits there until you answer it.`,
+      say`Until you answer, gwt starts nothing by itself with this account.`,
     ],
-    link: { label: "What Claude Code says about security", href: "https://code.claude.com/docs/en/security" },
-    buttons: [answer("Yes, for this account", true), answer("No, ask me in the terminal", false)],
+    link: { label: say`What Claude Code says about security`, href: "https://code.claude.com/docs/en/security" },
+    buttons: [answer(say`Yes, for this account`, true), answer(say`No, ask me in the terminal`, false)],
   };
 }
 
@@ -51,8 +49,8 @@ function askedAbout({ account_id, owner, account }) {
 // the question, so it goes first.
 function noticeOf(event) {
   if (event.bypass_question) return askedAbout(event.bypass_question);
-  if (event.registration_notice) return { title: "You no longer register agents", lines: linesOf(event), buttons: gotIt("registration_notice_read") };
-  if (event.overall_pm_notice) return { title: "One Project Manager for all your projects", lines: OVERALL_PM_LINES, buttons: gotIt("overall_pm_notice_read") };
+  if (event.registration_notice) return { title: say`You no longer register agents`, lines: linesOf(event), buttons: gotIt("registration_notice_read") };
+  if (event.overall_pm_notice) return { title: say`One Project Manager for all your projects`, lines: OVERALL_PM_LINES, buttons: gotIt("overall_pm_notice_read") };
   return null;
 }
 

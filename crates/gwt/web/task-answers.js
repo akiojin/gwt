@@ -1,9 +1,11 @@
+import { say, said } from "./say.js";
+
 // What a person answers on a task's screen besides the conversation itself:
 // replies to what agents put on record (task-conversation-screen FR-029), and
 // the checks of a merged change that only a person makes
 // (issue-completion-settlement FR-031, FR-032).
-const OFFLINE = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
-const LOST = "The connection was lost while this was sent. Look whether it arrived before you send it again.";
+const OFFLINE = say`Not connected to gwt. Your text is kept; send it again when the connection is back.`;
+const LOST = say`The connection was lost while this was sent. Look whether it arrived before you send it again.`;
 const WAITING = new Set(["awaiting_measurement", "awaiting_verification"]);
 const keyOf = (number, check) => `${number}:${check.id}:${check.text}`;
 
@@ -17,7 +19,7 @@ export function createTaskAnswers({ send, onChange, requestsAfter = 0 }) {
   let checks = { number: null, list: [], error: "" }, reading = null, again = false;
   const told = new Map();
   // Once the PM wrote a new result, the person may look again.
-  const saidOf = (number, check) => { const said = told.get(keyOf(number, check)); return said && said.evidence === check.evidence ? said.how : null; };
+  const toldOf = (number, check) => { const last = told.get(keyOf(number, check)); return last && last.evidence === check.evidence ? last.how : null; };
 
   const ask = (message, kind) => new Promise(resolve => {
     const id = ++sequence;
@@ -36,7 +38,7 @@ export function createTaskAnswers({ send, onChange, requestsAfter = 0 }) {
     reading = null;
     const found = event.tasks?.find(task => task.issue_number === number)?.checks ?? [];
     // A read that failed takes nothing away from what stands there.
-    checks = event.error ? { number, list: checks.number === number ? checks.list : [], error: event.error } : { number, list: found, error: "" };
+    checks = event.error ? { number, list: checks.number === number ? checks.list : [], error: said(event.error) } : { number, list: found, error: "" };
     onChange();
     if (again) readChecks(number);
     return true;
@@ -47,7 +49,7 @@ export function createTaskAnswers({ send, onChange, requestsAfter = 0 }) {
     checksOf(number) {
       if (checks.number !== number || (!checks.list.length && !checks.error)) return null;
       return { left: checks.list.filter(check => !check.done).length, error: checks.error,
-        rows: checks.list.map(check => ({ ...check, told: check.done ? null : saidOf(number, check) })) };
+        rows: checks.list.map(check => ({ ...check, told: check.done ? null : toldOf(number, check) })) };
     },
     // Both answer why it was not sent, or "".
     reply: (number, noteId, text) => ask({ kind: "reply_to_task_note", issue_number: number, note_id: noteId, text }, "task_note_reply"),
@@ -61,7 +63,7 @@ export function createTaskAnswers({ send, onChange, requestsAfter = 0 }) {
       const expected = waiting.get(event?.request_id);
       if (!expected || expected.kind !== event.kind) return false;
       waiting.delete(event.request_id);
-      expected.resolve(event.error || (event.ok === false ? "It was not sent." : ""));
+      expected.resolve(said(event.error) || (event.ok === false ? say`It was not sent.` : ""));
       return true;
     },
     // What was asked on a connection that went gets no reply any more.

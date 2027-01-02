@@ -1123,12 +1123,13 @@ You can also start an agent yourself, on a branch of your choice, from **Branche
 More on some screens:
 
 - **Env vars** — manage named sets of overrides and inherited variables to disable. Choose the set of a project under **Settings → This project → Environment variables**. The choice applies to new launches in that project. On upgrade, registered projects and the device default retain the previous set. Newly registered projects start with **None**.
-- **Settings** — **gwt settings → General → Output Language**
-  chooses the narrative output language (Auto / English / 日本語) used
-  for work summaries and the messages between agents. `Auto` resolves against
-  the OS locale and falls back to English when the locale is `C` / `POSIX`
-  or unavailable. The setting is global and persisted under `[ai].language`
-  in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
+- **Settings** — **gwt settings → General → Language** (Auto / English / 日本語)
+  chooses one language for gwt's screens, the phone's page, the notifications,
+  what the PM answers and what the agents write. `Auto` follows the language of
+  this computer, and is English when that is another one or unknown. The setting
+  is global and persisted under `[ai].language` in `~/.gwt/config.toml`. Logs and
+  the output of `gwtctl` stay English
+  ([specification](specs/gui/screen-languages.md)).
   Application settings and project settings are labeled separately. Open
   `This project` for **Run automatically**, **Work without asking**, the
   accounts the project uses, and its environment variables. The PM decides what runs next, and gwt picks a tool and an account that has room.

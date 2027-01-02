@@ -10,6 +10,7 @@ import { classifyTerminalCopyKeyEvent } from "./terminal-copy-shortcut.js";
 import { createTerminalInputCommitGate } from "./terminal-input-commit.js";
 import { applicationScrollInputForWheel, hasNormalScrollback, isTerminalMouseTrackingActive } from "./terminal-wheel-scroll.js";
 import { touchScroll } from "./touch-scroll.js";
+import { say } from "./say.js";
 
 /// The size a new terminal has until the PC's screen shows it. A smaller one
 /// here would push the first lines out of view.
@@ -111,7 +112,7 @@ export class TerminalScreen {
     // The computer is away: what is pressed waits for it.
     this.away = false;
     /// For the head of the page, which names the computer and the project.
-    this.choose = element("select", { ariaLabel: "Terminal" });
+    this.choose = element("select", { ariaLabel: say`Terminal` });
     this.choose.onchange = () => {
       this.pick(this.choose.value);
       this.use();
@@ -124,8 +125,8 @@ export class TerminalScreen {
     };
     this.line = element("textarea", {
       rows: 1,
-      placeholder: "Type here",
-      ariaLabel: "Text to send",
+      placeholder: say`Type here`,
+      ariaLabel: say`Text to send`,
       autocapitalize: "off",
       autocomplete: "off",
       spellcheck: false,
@@ -147,7 +148,7 @@ export class TerminalScreen {
       // Nothing is left to say to one that ended.
       if (!this.line.value && ENDED.includes(this.pane()?.status)) this.project(this.tab);
     };
-    const send = element("button", { className: "primary", type: "submit" }, "Send");
+    const send = element("button", { className: "primary", type: "submit" }, say`Send`);
     const form = element("form", { className: "typing" }, this.line, send);
     form.onsubmit = event => {
       event.preventDefault();
@@ -225,7 +226,7 @@ export class TerminalScreen {
       return true;
     }
     if (this.isStrange && !line && this.shown && !this.away) {
-      this.say(`${this.pane() ? this.nameOf(this.pane()) : "Another terminal"} is shown now. Press it first, then your keys go there.`);
+      this.say(say`${this.pane() ? this.nameOf(this.pane()) : say`Another terminal`} is shown now. Press it first, then your keys go there.`);
       return false;
     }
     if (!this.takesKeys()) {
@@ -244,7 +245,7 @@ export class TerminalScreen {
   }
 
   tellEnded() {
-    this.say(`This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`);
+    this.say(say`This program has ended, so your text stays here. You can start it in gwt on ${THERE}.`);
   }
 
   /// The computer is there, or it is not. Then a line that was held goes back
@@ -451,7 +452,7 @@ export class TerminalScreen {
     const isFirst = pane => pane.id === pm.now;
     const left = [...new Set([...this.kept.lines.keys(), ...this.held.map(({ id }) => id)])]
       .filter(id => !isRunning(id) && this.hasWords(id))
-      .map(id => all.find(pane => pane.id === id) ?? { preset: "agent", title: this.kept.names.get(id) ?? "A terminal", ...this.panes.find(pane => pane.id === id), id, status: "stopped" });
+      .map(id => all.find(pane => pane.id === id) ?? { preset: "agent", title: this.kept.names.get(id) ?? say`A terminal`, ...this.panes.find(pane => pane.id === id), id, status: "stopped" });
     const was = this.pane() && { id: this.shown, name: this.nameOf(this.pane()), wasPm: this.shown === this.wasPm };
     this.panes = [...running.filter(isFirst), ...running.filter(pane => !isFirst(pane)), ...left];
     const known = new Set(this.panes.map(pane => pane.id));
@@ -461,7 +462,7 @@ export class TerminalScreen {
       this.kept.lines.delete(id);
     }
     this.choose.replaceChildren(...this.panes.map(pane =>
-      new Option(`${this.nameOf(pane)}${isRunning(pane.id) ? "" : " (ended)"}`, pane.id, false, pane.id === this.shown)));
+      new Option(isRunning(pane.id) ? this.nameOf(pane) : say`${this.nameOf(pane)} (ended)`, pane.id, false, pane.id === this.shown)));
     // With nothing shown a browser would choose the first by itself.
     this.choose.value = this.shown ?? "";
     this.choose.hidden = this.panes.length < 2 && !this.waitsForPm;
@@ -484,7 +485,7 @@ export class TerminalScreen {
       this.picked = false;
       this.show(null);
       this.choose.hidden = !this.panes.length;
-      return this.note("The PM's terminal has ended. It is shown here again once the PM runs.");
+      return this.note(say`The PM's terminal has ended. It is shown here again once the PM runs.`);
     }
     const latest = [...running].sort((a, b) => b.z_index - a.z_index)[0];
     const chosen = known.has(this.kept.terminal) && this.kept.picked === this.kept.terminal;
@@ -493,8 +494,8 @@ export class TerminalScreen {
     this.show(chosen ? before : isRunning(pm.now) ? pm.now : before ?? latest?.id ?? null);
     // Keys that were meant for the one before do not reach this one.
     this.isStrange = Boolean(was) && !known.has(was.id);
-    if (!this.shown) this.note(`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
-    if (was && !known.has(was.id) && was.name !== "PM" && !was.wasPm) this.say(`${was.name} has ended.${this.shown && this.shown === pm.now ? " This is the PM's terminal." : ""}`);
+    if (!this.shown) this.note(say`No terminal is open in this project. Open one in gwt on ${THERE}, and it appears here.`);
+    if (was && !known.has(was.id) && was.name !== "PM" && !was.wasPm) this.say([say`${was.name} has ended.`, this.shown && this.shown === pm.now && say`This is the PM's terminal.`].filter(Boolean).join(" "));
   }
 
   /// Whether something the person wrote for it did not go.
@@ -524,7 +525,7 @@ export class TerminalScreen {
   pick(id) {
     if (this.tab && !this.panes.some(pane => pane.id === id)) {
       this.wanted = id;
-      this.say("That terminal does not run now. It opens here if it starts again.");
+      this.say(say`That terminal does not run now. It opens here if it starts again.`);
       return false;
     }
     this.waitsForPm = false;
@@ -560,7 +561,7 @@ export class TerminalScreen {
       if (!this.shown || !this.isEmpty(this.shown)) return;
       // On a slow network its screen may still be on the way.
       if (!this.paneOf(this.shown).came && (this.waited += 1) < 10) {
-        this.note("Loading this terminal…");
+        this.note(say`Loading this terminal…`);
         return this.look();
       }
       const isPm = this.shown === this.pmOf?.().now;
@@ -570,7 +571,9 @@ export class TerminalScreen {
         return this.show(other.id);
       }
       const pane = this.pane();
-      this.note(`${pane ? this.nameOf(pane) : "This terminal"} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
+      this.note(pane
+        ? say`${this.nameOf(pane)} has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`
+        : say`This terminal has nothing to show. It may not be running. You can start it in gwt on ${THERE}.`);
     }, EMPTY_MS);
   }
 

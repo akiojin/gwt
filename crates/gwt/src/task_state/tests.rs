@@ -266,6 +266,12 @@ fn a_reason_is_the_one_that_was_given() {
         ("stuck".into(), "Waits for #12.".into(), Some(NextMove::Gwt)),
         "what its agent said, while nobody answered"
     );
+    let by_agent = |facts: &TaskFacts| TaskStanding::of(facts).by_agent;
+    assert!(by_agent(&blocked), "the words are the agent's");
+    assert!(
+        !by_agent(&facts(with(Row::NeedsHuman, "stopped: not now"))),
+        "the queue's words are not an agent's"
+    );
     let again = TaskFacts {
         in_line: true,
         ..blocked

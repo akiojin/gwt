@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { useInSight } from "../hosts/useInSight.js";
 import { TaskMark } from "./TaskMark.jsx";
+import { say } from "../../../web/say.js";
 
 // The pictures of the building site (task-site). `site.css` holds every
 // motion; here is only who is there and what is told. They repeat what the words
@@ -58,7 +59,7 @@ export function Site({ site }) {
   // Everyone on the site works while the task goes on, and nobody once it stops.
   const does = name => (state === "limited" ? "rest" : state === "error" ? "trouble" : running || name === trade ? "work" : "wait");
   return (
-    <section className="site" data-state={state} data-event={event ?? undefined} data-asks={state === "waiting" || undefined} data-size={site.size} aria-label="How the task stands">
+    <section className="site" data-state={state} data-event={event ?? undefined} data-asks={state === "waiting" || undefined} data-size={site.size} aria-label={say`How the task stands`}>
       <div className="site__ground" aria-hidden="true" ref={ref} key={now}>
         {site.beside ? <span className="site__beside"><Built house={site.beside} /></span> : null}
         <div className="site__core" data-scaffold={scaffold ? "" : undefined} data-low={height < 2 || undefined} data-done={height === 5 || undefined} style={scaffold ? { "--sx": scaffold[0], "--sy": scaffold[1] } : undefined}>
@@ -76,8 +77,8 @@ export function Site({ site }) {
         {state === "limited" ? <div className="site__night"><b className="site-bit" data-bit="moon" /></div> : null}
       </div>
       <p className="site__words"><b>{site.says}</b>
-        {site.conditions ? <span>{site.conditions.met} of {site.conditions.total} conditions met</span> : null}
-        {site.sentBack ? <span>Sent back {site.sentBack === 1 ? "once" : `${site.sentBack} times`}</span> : null}</p>
+        {site.conditions ? <span>{say`${site.conditions.met} of ${site.conditions.total} conditions met`}</span> : null}
+        {site.sentBack ? <span>{site.sentBack === 1 ? say`Sent back once` : say`Sent back ${site.sentBack} times`}</span> : null}</p>
     </section>
   );
 }
@@ -89,8 +90,8 @@ export function Town({ town: { count, members, built, total, today, size, url } 
   const ref = useInSight(), heading = useId();
   return (
     <section className="town" data-size={size} aria-labelledby={heading}>
-      <h2 id={heading}>{count ? <>At work now{count > members.length ? <span>{members.length} of {count}</span> : null}</> : "Nobody is at work"}
-        {total ? <span className="town__total">{url ? <a href={url}>{total.toLocaleString("en")} built</a> : `${total.toLocaleString("en")} built`}{today ? `, ${today} today` : ""}</span> : null}</h2>
+      <h2 id={heading}>{count ? <>{say`At work now`}{count > members.length ? <span>{say`${members.length} of ${count}`}</span> : null}</> : say`Nobody is at work`}
+        {total ? <span className="town__total">{url ? <a href={url}>{say`${total.toLocaleString("en")} built`}</a> : say`${total.toLocaleString("en")} built`}{today ? say`, ${today} today` : ""}</span> : null}</h2>
       <div className="town__street" ref={ref}>
         {members.some(({ state }) => state === "running") ? <Person trade="carrier" does="walk" aria-hidden="true">
           {Array.from({ length: 6 }, (_, pose) => <span className="site-pose" key={pose} />)}
@@ -101,7 +102,7 @@ export function Town({ town: { count, members, built, total, today, size, url } 
             <span className="town__words"><b>{issue == null ? null : <span>{`#${issue}`}</span>} <span className="town__title">{name}</span></b>
               <span className="town__state"><TaskMark state={state} />{stateLabel}<small>{tool}</small></span></span>
           </a></li>)}</ul>
-        {built.length ? <ul className="town__built" aria-label="Finished last">{built.map(({ id, title, url: to, house }) => <li key={id}>
+        {built.length ? <ul className="town__built" aria-label={say`Finished last`}>{built.map(({ id, title, url: to, house }) => <li key={id}>
           <a href={to} title={title} aria-label={title}><span className="town__plot" aria-hidden="true"><Built house={house} /></span></a></li>)}</ul> : null}
       </div>
     </section>

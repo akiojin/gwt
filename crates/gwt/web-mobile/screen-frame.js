@@ -6,6 +6,7 @@
 
 import { HERE, THERE } from "./device.js";
 import { Uploads } from "./uploads.js";
+import { say } from "./say.js";
 
 const NAME = "gwt-screens";
 const STORE = "files";
@@ -31,31 +32,31 @@ const OPENS = new Set([
 ]);
 
 const WHY = {
-  computer: `Do this on ${THERE}.`,
-  later: `This is not on the phone yet. Do it on ${THERE}.`,
-  sure: "Nothing was done. Choose it once more, and say yes when you are asked.",
+  computer: say`Do this on ${THERE}.`,
+  later: say`This is not on the phone yet. Do it on ${THERE}.`,
+  sure: say`Nothing was done. Choose it once more, and say yes when you are asked.`,
 };
 /// What a computer could not send, by the kind of its event.
 const LONG = {
-  active_work_projection: "The list of work is",
-  active_work_projection_patch: "The list of work is",
-  agent_roster: "The agent history is",
-  finished_work: "The list of finished tasks is",
-  issue_monitor_inbox: "The list of tasks is",
-  issue_monitor_status: "The list of tasks is",
-  knowledge_detail: "This task is",
-  knowledge_entries: "The list of tasks is",
-  knowledge_search_results: "The list of tasks is",
-  repository: "What you opened is",
-  session_history: "This conversation is",
-  session_work: "This conversation is",
-  spec_detail: "This spec is",
-  specs: "The list of specs is",
-  task_notes: "The notes on this task are",
+  active_work_projection: say`The list of work is too long for this ${HERE}. Look at it on ${THERE}.`,
+  active_work_projection_patch: say`The list of work is too long for this ${HERE}. Look at it on ${THERE}.`,
+  agent_roster: say`The agent history is too long for this ${HERE}. Look at it on ${THERE}.`,
+  finished_work: say`The list of finished tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  issue_monitor_inbox: say`The list of tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  issue_monitor_status: say`The list of tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  knowledge_detail: say`This task is too long for this ${HERE}. Look at it on ${THERE}.`,
+  knowledge_entries: say`The list of tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  knowledge_search_results: say`The list of tasks is too long for this ${HERE}. Look at it on ${THERE}.`,
+  repository: say`What you opened is too long for this ${HERE}. Look at it on ${THERE}.`,
+  session_history: say`This conversation is too long for this ${HERE}. Look at it on ${THERE}.`,
+  session_work: say`This conversation is too long for this ${HERE}. Look at it on ${THERE}.`,
+  spec_detail: say`This spec is too long for this ${HERE}. Look at it on ${THERE}.`,
+  specs: say`The list of specs is too long for this ${HERE}. Look at it on ${THERE}.`,
+  task_notes: say`The notes on this task are too long for this ${HERE}. Look at it on ${THERE}.`,
 };
 const tooLong = kind => kind
-  ? `${LONG[kind] ?? "Something on this screen is"} too long for this ${HERE}. Look at it on ${THERE}.`
-  : `What you sent is too long for this ${HERE}. Make it shorter, or send it on ${THERE}.`;
+  ? LONG[kind] ?? say`Something on this screen is too long for this ${HERE}. Look at it on ${THERE}.`
+  : say`What you sent is too long for this ${HERE}. Make it shorter, or send it on ${THERE}.`;
 
 const bytesFrom = text => Uint8Array.from(atob(text), character => character.charCodeAt(0));
 const hexOf = async bytes => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -158,7 +159,7 @@ export class ScreenFrame {
 
   close() {
     this.opened = false;
-    for (const id of [...this.sending.keys()]) this.takeBack(id, "The connection was lost before the file arrived. Try again.");
+    for (const id of [...this.sending.keys()]) this.takeBack(id, say`The connection was lost before the file arrived. Try again.`);
     this.arriving.events = new Parts();
     this.port?.postMessage({ closed: true });
   }
@@ -169,7 +170,7 @@ export class ScreenFrame {
     this.shown = true;
     if (!this.connection) return;
     if (this.port) this.connect();
-    else this.load().catch(() => this.connection && this.say(`The screens of ${THERE} did not arrive. Choose Tasks again.`));
+    else this.load().catch(() => this.connection && this.say(say`The screens of ${THERE} did not arrive. Choose Tasks again.`));
   }
 
   /// One of the screens, at once or when the pages are there.
@@ -233,7 +234,7 @@ export class ScreenFrame {
 
   draw(files) {
     this.loaded = files;
-    const frame = this.element("iframe", { title: `Tasks on ${THERE}` });
+    const frame = this.element("iframe", { title: say`Tasks on ${THERE}` });
     // No `allow-same-origin`: then it could read this phone's keys.
     frame.setAttribute("sandbox", "allow-scripts");
     frame.setAttribute("allow", "clipboard-write");
@@ -255,7 +256,7 @@ export class ScreenFrame {
   again() {
     this.drop();
     this.starts = [...this.starts.filter(at => Date.now() - at < AGAIN_MS), Date.now()];
-    if (this.starts.length > AGAIN_MOST) return this.say(`The screens of ${THERE} do not stay open on this phone.`);
+    if (this.starts.length > AGAIN_MOST) return this.say(say`The screens of ${THERE} do not stay open on this phone.`);
     this.draw(this.loaded);
   }
 
@@ -296,7 +297,7 @@ export class ScreenFrame {
 
   /// A page sends a file to its computer.
   upload(id, file, name) {
-    if (!(file instanceof Blob) || !this.opened) return this.toldOf(id, { problem: "Not connected to the computer." });
+    if (!(file instanceof Blob) || !this.opened) return this.toldOf(id, { problem: say`Not connected to the computer.` });
     let ended = false;
     const takeBack = this.uploads.add(file, String(name), news => {
       ended = news.written === undefined;
@@ -335,7 +336,7 @@ export class ScreenFrame {
     else if (later) this.say(WHY.later);
     else if (questions) this.openQuestions();
     else if (typeof link === "string") this.follow(link);
-    else if (failed) this.say(`The screens of ${THERE} could not start on this phone.`);
+    else if (failed) this.say(say`The screens of ${THERE} could not start on this phone.`);
   }
 
   ask(text) {
@@ -350,7 +351,7 @@ export class ScreenFrame {
   follow(address) {
     const url = URL.canParse(address) ? new URL(address) : null;
     if (url?.protocol === "https:" && OPENS.has(url.host) && !url.username) this.open(url.href, "_blank", "noopener");
-    else this.say(`Open this link on ${THERE}.`);
+    else this.say(say`Open this link on ${THERE}.`);
   }
 
   /// One frame of the connection that is about the screens.

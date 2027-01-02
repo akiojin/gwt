@@ -1,6 +1,8 @@
 // The building site (task-site): one task is one building. This file
 // turns what gwt recorded into what is seen, and says no more than the record.
 
+import { say } from "./say.js";
+
 const whole = value => (Number.isSafeInteger(value) && value >= 0 ? value : null);
 export function conditionsOf(record) {
   const total = whole(record?.conditions?.total), met = whole(record?.conditions?.met);
@@ -30,7 +32,7 @@ export const workerOf = (state, facts) => {
   return trade ? { trade, busy: true } : { done: { trade: "foreman", busy: false }, error: { trade: "repairer", busy: false } }[state] ?? null;
 };
 
-const WORDS = Object.freeze({ limited: "Rests until the limit is over", error: "Stopped", done: "Done", architect: "Getting started", carpenter: "Writing code", inspector: "Being checked", carrier: "Delivering the change", repairer: "Fixing what failed", foreman: "Waits for your answer" });
+const WORDS = Object.freeze({ limited: say`Rests until the limit is over`, error: say`Stopped`, done: say`Done`, architect: say`Getting started`, carpenter: say`Writing code`, inspector: say`Being checked`, carrier: say`Delivering the change`, repairer: say`Fixing what failed`, foreman: say`Waits for your answer` });
 
 // What kind of building a task puts up, from what its Issue says of itself: a
 // label first, then how its title begins (`fix(gui): …`). Whatever says nothing is

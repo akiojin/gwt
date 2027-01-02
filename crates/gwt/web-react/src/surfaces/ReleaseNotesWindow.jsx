@@ -5,8 +5,9 @@ import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { revealBlock } from "../hosts/focus.js";
 import { TaskMark } from "../components/TaskMark.jsx";
-import { interruption, runningNow } from "../components/update-impact.js";
+import { interruption, listed, runningNow } from "../components/update-impact.js";
 import { PixelIcon } from "../components/Pixel.jsx";
+import { say, said } from "../../../web/say.js";
 
 // The "gwt updates" screen (SPEC release-notes-window FR-026..FR-034): the
 // running version and its update on top, every release below. The host passes
@@ -15,72 +16,73 @@ const CHANGELOG_URL = "https://github.com/akiojin/gwt/blob/main/CHANGELOG.md";
 
 // Every string this surface shows.
 const COPY = {
-  title: "gwt updates",
-  lead: "The version of gwt on this computer, its updates and what changed.",
+  title: say`gwt updates`,
+  lead: say`The version of gwt on this computer, its updates and what changed.`,
   phase: {
-    checking: "Checking…",
-    unchecked: "Not checked yet",
-    upToDate: "Up to date",
-    checkFailed: "Check failed",
-    available: version => `Update available (${version})`,
-    noAsset: version => `${version} is out`,
-    ready: version => `${version} is downloaded`,
-    draining: version => `${version} waits for agents to finish`,
-    scheduled: version => `${version} is about to be installed`,
-    applying: version => (version ? `Updating to ${version}…` : "Updating…"),
-    error: "Update failed",
-    osRestart: version => `${version} is installed`,
+    checking: say`Checking…`,
+    unchecked: say`Not checked yet`,
+    upToDate: say`Up to date`,
+    checkFailed: say`Check failed`,
+    available: version => say`Update available (${version})`,
+    noAsset: version => say`${version} is out`,
+    ready: version => say`${version} is downloaded`,
+    draining: version => say`${version} waits for agents to finish`,
+    scheduled: version => say`${version} is about to be installed`,
+    applying: version => (version ? say`Updating to ${version}…` : say`Updating…`),
+    error: say`Update failed`,
+    osRestart: version => say`${version} is installed`,
   },
-  osRestart: version => `Restart Windows to start using ${version}. gwt does not restart Windows by itself.`,
-  nextStart: "Updates when gwt next opens",
-  checked: time => `Last checked: ${time}`,
-  auto: "Update automatically",
-  autoHelp: "While a project runs automatically, gwt updates by itself after its agents finish.",
-  nightHelp: "While a project runs automatically, gwt updates by itself between 23:00 and 6:00, after its agents finish.",
-  check: "Check for updates",
-  update: version => `Update to ${version}`,
-  updateNow: "Update now",
-  tryAgain: "Try again",
-  updateNextStart: "Update when gwt next opens",
-  cancelNextStart: "Cancel",
-  countdown: seconds => `gwt updates automatically in ${seconds} s.`,
-  skip: "Skip this time",
-  skipping: "Cancelling…",
-  waitingFor: (count, noun) => (count
-    ? `Waiting for ${count} ${noun}${count === 1 ? "" : "s"} to finish. gwt starts no new tasks until then, and updates by itself after that.`
-    : "Everything has finished. gwt updates shortly."),
-  waitingList: "What the update waits for",
-  stopWaiting: "Stop waiting",
-  noAssetWhy: "This release has no download for this computer.",
-  releasePage: "Open the release page",
-  restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
-  nothingStops: "Nothing is running now, so updating stops no work.",
-  running: list => `Running now: ${list}.`,
-  toolUpdate: "gwt cannot restart until the update of the AI tool is done.",
-  allContinue: "The agents keep working while gwt restarts.",
-  stops: "If you update now, they stop. Before gwt restarts, it asks you and can wait until all of them finish.",
-  someStop: (stopping, agents) => `If you update now, ${stopping} of ${agents} agents stop and the others keep working. Before gwt restarts, it asks you and can wait until all of them finish.`,
-  onlyOthersStop: "If you update now, the agents keep working. Tasks about to start and checks are interrupted, and begin again.",
-  failedAt: (stage, reason) => (stage ? `${stage}: ${reason}` : reason),
-  stillRuns: version => `${version ? `gwt ${version}` : "The version in use"} is still running, and no agent was stopped.`,
-  openLog: "Open log",
-  retry: "Retry update",
-  install: "Manual install",
-  history: "Update history",
-  historyLead: "The updates of this gwt, newest first.",
-  updated: version => `Updated to ${version}`,
-  wentBack: version => `Went back to ${version}`,
-  notUpdated: version => `Could not update to ${version}`,
-  attempts: count => `tried ${count} times`,
-  stopsAutomatic: "Automatic updates turn off, so that gwt does not update again by itself. You can turn them on again on this screen.",
-  goBack: version => `Go back to ${version}`,
-  changes: "What changed",
-  builders: "Changes for the people who build gwt",
-  changesLead: "Open a version to read the details.",
-  loading: "Loading release notes…",
-  changelog: "Open the full changelog",
-  current: "In use",
-  newer: "New",
+  osRestart: version => say`Restart Windows to start using ${version}. gwt does not restart Windows by itself.`,
+  nextStart: say`Updates when gwt next opens`,
+  checked: time => say`Last checked: ${time}`,
+  auto: say`Update automatically`,
+  autoHelp: say`While a project runs automatically, gwt updates by itself after its agents finish.`,
+  nightHelp: say`While a project runs automatically, gwt updates by itself between 23:00 and 6:00, after its agents finish.`,
+  check: say`Check for updates`,
+  update: version => say`Update to ${version}`,
+  updateNow: say`Update now`,
+  tryAgain: say`Try again`,
+  updateNextStart: say`Update when gwt next opens`,
+  cancelNextStart: say`Cancel`,
+  countdown: seconds => say`gwt updates automatically in ${seconds} s.`,
+  skip: say`Skip this time`,
+  skipping: say`Cancelling…`,
+  waitingFor: (count, allTasks) => (count
+    ? `${allTasks ? count === 1 ? say`Waiting for 1 task to finish.` : say`Waiting for ${count} tasks to finish.`
+      : count === 1 ? say`Waiting for 1 step to finish.` : say`Waiting for ${count} steps to finish.`} ${say`gwt starts no new tasks until then, and updates by itself after that.`}`
+    : say`Everything has finished. gwt updates shortly.`),
+  waitingList: say`What the update waits for`,
+  stopWaiting: say`Stop waiting`,
+  noAssetWhy: say`This release has no download for this computer.`,
+  releasePage: say`Open the release page`,
+  restart: say`gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.`,
+  nothingStops: say`Nothing is running now, so updating stops no work.`,
+  running: list => say`Running now: ${list}.`,
+  toolUpdate: say`gwt cannot restart until the update of the AI tool is done.`,
+  allContinue: say`The agents keep working while gwt restarts.`,
+  stops: say`If you update now, they stop. Before gwt restarts, it asks you and can wait until all of them finish.`,
+  someStop: (stopping, agents) => say`If you update now, ${stopping} of ${agents} agents stop and the others keep working. Before gwt restarts, it asks you and can wait until all of them finish.`,
+  onlyOthersStop: say`If you update now, the agents keep working. Tasks about to start and checks are interrupted, and begin again.`,
+  failedAt: (stage, reason) => (stage ? say`${said(stage)}: ${said(reason)}` : said(reason)),
+  stillRuns: version => (version ? say`gwt ${version} is still running, and no agent was stopped.` : say`The version in use is still running, and no agent was stopped.`),
+  openLog: say`Open log`,
+  retry: say`Retry update`,
+  install: say`Manual install`,
+  history: say`Update history`,
+  historyLead: say`The updates of this gwt, newest first.`,
+  updated: version => say`Updated to ${version}`,
+  wentBack: version => say`Went back to ${version}`,
+  notUpdated: version => say`Could not update to ${version}`,
+  attempts: count => say`tried ${count} times`,
+  stopsAutomatic: say`Automatic updates turn off, so that gwt does not update again by itself. You can turn them on again on this screen.`,
+  goBack: version => say`Go back to ${version}`,
+  changes: say`What changed`,
+  builders: say`Changes for the people who build gwt`,
+  changesLead: say`Open a version to read the details.`,
+  loading: say`Loading release notes…`,
+  changelog: say`Open the full changelog`,
+  current: say`In use`,
+  newer: say`New`,
 };
 
 // `major.minor.patch-rc.N` comparison (FR-015): a candidate comes before the
@@ -185,7 +187,7 @@ function restartNotice(impact) {
     : !stopsWork ? COPY.allContinue
     : !continuing ? COPY.stops
       : continuing === agents ? COPY.onlyOthersStop : COPY.someStop(agents - continuing, agents);
-  return `${COPY.running(running.join(", "))} ${effect}`;
+  return `${COPY.running(listed(running))} ${effect}`;
 }
 
 function Notices({ overview, currentVersion, actions }) {
@@ -202,7 +204,7 @@ function Notices({ overview, currentVersion, actions }) {
       {phase === "draining" ? (
         <>
           <Notice icon="clock">
-            <span data-updates-waiting>{COPY.waitingFor(waitingFor.length, waitingFor.every(row => row.state) ? "task" : "step")}</span>
+            <span data-updates-waiting>{COPY.waitingFor(waitingFor.length, waitingFor.every(row => row.state))}</span>
             <button type="button" className="gwt-updates__button" data-updates-stop-waiting onClick={actions.stopWaiting}>{COPY.stopWaiting}</button>
           </Notice>
           {waitingFor.length ? <WaitingFor rows={waitingFor} open={actions.openWaiting} /> : null}
@@ -243,7 +245,7 @@ function VersionCard({ overview, currentVersion, checkedAt, actions }) {
     && overview.staged.version === overview.version
     && ["available", "ready"].includes(overview.phase);
   return (
-    <section className="gwt-updates__card" aria-label="Version">
+    <section className="gwt-updates__card" aria-label={say`Version`}>
       <div className="gwt-updates__summary">
         <span className="gwt-updates__logo" aria-hidden="true">g</span>
         <div className="gwt-updates__facts">
@@ -278,17 +280,14 @@ function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
       <div ref={ref} className="update-modal__panel modal-shell" role="dialog" aria-modal="true"
         aria-labelledby="release-notes-downgrade-title" tabIndex={-1}
         onKeyDown={event => { if (event.key === "Escape") cancel(); }}>
-        <div className="modal-header"><h2 id="release-notes-downgrade-title">Downgrade to v{version}?</h2><SheetClose onClose={cancel} /></div>
+        <div className="modal-header"><h2 id="release-notes-downgrade-title">{say`Downgrade to v${version}?`}</h2><SheetClose onClose={cancel} /></div>
         <div className="modal-body">
-          <p className="update-modal__hint">
-            Downgrading installs an older build. Data formats are not guaranteed
-            to be backward-compatible across versions.
-          </p>
+          <p className="update-modal__hint">{say`Downgrading installs an older build. Data formats are not guaranteed to be backward-compatible across versions.`}</p>
           {stopsAutomatic ? <p className="update-modal__hint" data-downgrade-stops-automatic>{COPY.stopsAutomatic}</p> : null}
         </div>
         <div className="update-modal__actions modal-footer">
-          <button type="button" className="update-modal__btn update-modal__btn--secondary release-notes-downgrade-confirm__cancel" onClick={cancel}>Cancel</button>
-          <button type="button" className="update-modal__btn update-modal__btn--primary release-notes-downgrade-confirm__confirm" onClick={() => apply(version)}>Confirm downgrade</button>
+          <button type="button" className="update-modal__btn update-modal__btn--secondary release-notes-downgrade-confirm__cancel" onClick={cancel}>{say`Cancel`}</button>
+          <button type="button" className="update-modal__btn update-modal__btn--primary release-notes-downgrade-confirm__confirm" onClick={() => apply(version)}>{say`Confirm downgrade`}</button>
         </div>
       </div>
     </div>
@@ -299,11 +298,10 @@ function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
   if (!currentVersion) return null;
   const comparison = compareVersions(version, currentVersion);
   const disabled = comparison === null || comparison === 0;
-  const action = comparison === -1 ? "Downgrade" : "Update";
   return (
-    <button type="button" className={`release-notes-update-action is-${disabled ? "current" : action.toLowerCase()}`}
+    <button type="button" className={`release-notes-update-action is-${disabled ? "current" : comparison === -1 ? "downgrade" : "update"}`}
       disabled={disabled || blocked} onClick={() => (comparison === -1 ? confirm(version) : apply(version))}>
-      {comparison === 0 ? "Current version" : disabled ? "Unavailable" : `${action} to v${version}`}
+      {comparison === 0 ? say`Current version` : disabled ? say`Unavailable` : comparison === -1 ? say`Downgrade to v${version}` : say`Update to v${version}`}
     </button>
   );
 }
@@ -337,7 +335,7 @@ function countsOf(entry) {
   const { users, builders } = byReader(entry);
   const told = users.some(section => section.items?.length) ? users : builders;
   return told.filter(section => section.items?.length)
-    .map(section => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
+    .map(section => `${section.heading || say`Changes`} ${section.items.length}`).join(" · ");
 }
 
 const Release = memo(function Release({ entry, open, focus, currentVersion, blocked, toggle, apply, confirm }) {
@@ -393,7 +391,7 @@ function History({ rows, currentVersion, busy, apply, confirm }) {
               <span className="gwt-updates__history-text">
                 <strong>{updated ? (compareVersions(row.to_version, row.from_version) === -1 ? COPY.wentBack : COPY.updated)(row.to_version) : COPY.notUpdated(row.to_version)}</strong>
                 <span className="gwt-updates__meta" title={row.at.title}>
-                  {[row.at.text, row.attempt > 1 ? COPY.attempts(row.attempt) : "", updated ? "" : row.message].filter(Boolean).join(" · ")}
+                  {[row.at.text, row.attempt > 1 ? COPY.attempts(row.attempt) : "", updated ? "" : said(row.message)].filter(Boolean).join(" · ")}
                 </span>
               </span>
               {index === 0 && back?.comparison ? (

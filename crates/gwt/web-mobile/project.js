@@ -10,35 +10,36 @@ import { TASK_NUMBER, domElementFactory, renderInlines, renderMarkdownTree } fro
 import { Outbox, isHeldBack, reasonOf } from "./outbox.js";
 import { Pictures, pictureId } from "./pictures.js";
 import { treeOf, wordsOf } from "./plain-words.js";
+import { locale, said, say } from "./say.js";
 import { UNREAD } from "./uploads.js";
 
 const TABS = [
   ["pm", "PM"],
-  ["questions", "Needs you"],
-  ["tasks", "Tasks"],
-  ["terminal", "Terminal"],
-  ["more", "More"],
+  ["questions", say`Needs you`],
+  ["tasks", say`Tasks`],
+  ["terminal", say`Terminal`],
+  ["more", say`More`],
 ];
 const TASKS = {
-  waiting: ["Needs you", "–"],
-  error: ["Problem", "×"],
-  running: ["Working", "●"],
-  paused: ["Stuck", "‖"],
-  stopped: ["Stopped", "‖"],
-  idle: ["Ready", "○"],
+  waiting: [say`Needs you`, "–"],
+  error: [say`Problem`, "×"],
+  running: [say`Working`, "●"],
+  paused: [say`Stuck`, "‖"],
+  stopped: [say`Stopped`, "‖"],
+  idle: [say`Ready`, "○"],
 };
 /// What is at work, or waits for the person. The rest is folded away.
 const isNow = ({ state, window }) => state === "waiting" || state === "running" || (state === "paused" && Boolean(window));
 /// The branch that is the PM's alone. A window is named after its branch.
 const PM_BRANCH = "pm/resident";
 /// The words for a send whose answer never came. It is never sent again by itself.
-const UNSURE = `The connection ended before ${THERE} confirmed this. Check before you send it again.`;
+const UNSURE = say`The connection ended before ${THERE} confirmed this. Check before you send it again.`;
 
 /// Why a file cannot go with a message, and what to do instead.
-const CHOOSE_IT = `This ${HERE} could not read it. Use + to choose it instead.`;
-const NEEDS_NEWER = `Photos and files for the PM need a newer gwt on ${THERE}.`;
+const CHOOSE_IT = say`This ${HERE} could not read it. Use + to choose it instead.`;
+const NEEDS_NEWER = say`Photos and files for the PM need a newer gwt on ${THERE}.`;
 /// Stands for a pasted file that the browser named and did not hand over.
-const NOT_HANDED_OVER = { name: "Pasted file", type: "" };
+const NOT_HANDED_OVER = { name: say`Pasted file`, type: "" };
 const because = reason => Object.assign(new Error(reason), { reason });
 
 /// A time as the phone writes it: the hour today, the day before that.
@@ -46,28 +47,29 @@ export function timeLabel(iso, now = new Date()) {
   const at = new Date(iso ?? NaN);
   if (Number.isNaN(at.getTime())) return "";
   return at.toDateString() === now.toDateString()
-    ? at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
-    : at.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    ? at.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
+    : at.toLocaleDateString(locale, { month: "short", day: "numeric" });
 }
 
 /// Why the PM cannot answer now, or nothing.
 export function pmNote(pm, now) {
   const until = timeLabel(pm.until, now);
-  return {
-    stopped: `The PM is not running. Start it on ${THERE}.${pm.reason ? ` Last time: ${pm.reason}` : ""}`,
-    limit: `The PM has reached its usage limit${until ? ` until ${until}` : ""}.`,
-    starting: "The PM is starting.",
-    signed_out: `The PM cannot answer before ${pm.tool} is signed in to again on ${THERE}.`,
-    no_account: `The PM cannot answer. No account can go on with this conversation: ${pm.detail}`,
-  }[pm.state] ?? "";
+  const notes = {
+    stopped: () => [say`The PM is not running. Start it on ${THERE}.`, pm.reason && say`Last time: ${said(pm.reason)}`].filter(Boolean).join(" "),
+    limit: () => until ? say`The PM has reached its usage limit until ${until}.` : say`The PM has reached its usage limit.`,
+    starting: () => say`The PM is starting.`,
+    signed_out: () => say`The PM cannot answer before ${pm.tool} is signed in to again on ${THERE}.`,
+    no_account: () => say`The PM cannot answer. No account can go on with this conversation: ${said(pm.detail)}`,
+  };
+  return notes[pm.state]?.() ?? "";
 }
 
 /// What became of a message of the person: how it is drawn and how it is read
 /// out. One that the PM read says so in letters.
 const SIGNS = {
-  sending: ["Sending", "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 5v3.2l2 1.3"],
-  arrived: [`Arrived at ${THERE}`, "m3.5 8.5 3 3 6-7"],
-  read: ["Read"],
+  sending: [say`Sending`, "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12M8 5v3.2l2 1.3"],
+  arrived: [say`Arrived at ${THERE}`, "m3.5 8.5 3 3 6-7"],
+  read: [say`Read##message`],
 };
 function signOf(path) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -111,7 +113,7 @@ export class Asks {
   ask(ask) {
     const frame = { type: "project_ask", id: ++this.last, ask };
     if (new TextEncoder().encode(JSON.stringify(frame)).length > MAX_FRAME_BYTES) {
-      return Promise.reject(refusal("This is too long to send from here."));
+      return Promise.reject(refusal(say`This is too long to send from here.`));
     }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.settle(frame.id, new Error("no answer")), this.waitMs);
@@ -255,13 +257,13 @@ export class ProjectScreen {
     this.said = element("div", { className: "lines" });
     this.log = element("div", { className: "talk", tabIndex: -1 }, this.said, this.thinking);
     this.pm = element("p", { className: "note", role: "status", hidden: true });
-    this.asks = element("section", { className: "pm-asks", ariaLabel: "The PM waits for you", hidden: true });
+    this.asks = element("section", { className: "pm-asks", ariaLabel: say`The PM waits for you`, hidden: true });
     this.older = element("p", { className: "note", hidden: true });
     this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
-    this.message = element("textarea", { rows: 1, ariaLabel: "Message to the PM", placeholder: "Message the PM", value: this.kept.message });
+    this.message = element("textarea", { rows: 1, ariaLabel: say`Message to the PM`, placeholder: say`Message the PM`, value: this.kept.message });
     this.message.oninput = () => (this.kept.message = this.message.value);
     this.message.onpaste = event => this.paste(event);
-    this.send = element("button", { type: "submit", className: "primary" }, "Send");
+    this.send = element("button", { type: "submit", className: "primary" }, say`Send`);
     // It stays in the page: a phone can lose one that is nowhere.
     this.picker = element("input", { type: "file", multiple: true, hidden: true });
     this.picker.onchange = () => {
@@ -269,9 +271,9 @@ export class ProjectScreen {
       this.picker.value = "";
       if (chosen.length) this.take(chosen);
     };
-    this.attach = element("button", { type: "button", className: "attach", ariaLabel: "Attach photos or files", hidden: true }, "+");
+    this.attach = element("button", { type: "button", className: "attach", ariaLabel: say`Attach photos or files`, hidden: true }, "+");
     this.attach.onclick = () => this.picker.click();
-    this.files = element("ul", { className: "files", ariaLabel: "Files to send", hidden: true });
+    this.files = element("ul", { className: "files", ariaLabel: say`Files to send`, hidden: true });
     const form = element("form", { className: "typing" }, this.attach, this.message, this.send, this.picker);
     form.onsubmit = event => {
       event.preventDefault();
@@ -297,13 +299,13 @@ export class ProjectScreen {
     this.others = new Set();
     this.more = element("ul", { className: "tasks" });
     // The terminals draw themselves in here.
-    this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
+    this.terminal = element("section", { className: "pane", ariaLabel: say`Terminal` });
     this.panes = {
       pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.asks, this.pm, this.older, this.problem, this.files, form)),
-      questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
-      tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks, this.screens),
+      questions: element("section", { className: "pane", ariaLabel: say`Needs you` }, this.questions),
+      tasks: element("section", { className: "pane", ariaLabel: say`Tasks` }, this.tasks, this.screens),
       terminal: this.terminal,
-      more: element("section", { className: "pane", ariaLabel: "More" }, this.more),
+      more: element("section", { className: "pane", ariaLabel: say`More` }, this.more),
     };
     this.tabs = TABS.map(([key, label]) => {
       const count = element("span", { className: "count", hidden: true });
@@ -312,11 +314,11 @@ export class ProjectScreen {
       return { key, tab, count };
     });
     // Whose work this is stays in sight on every screen.
-    this.back = element("button", { type: "button", className: "back quiet", ariaLabel: "Your computers" }, element("i", { ariaHidden: "true" }, "‹"), "Computers");
+    this.back = element("button", { type: "button", className: "back quiet", ariaLabel: say`Your computers` }, element("i", { ariaHidden: "true" }, "‹"), say`Computers`);
     this.back.onclick = () => this.leave?.();
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.head = element("header", { className: "session-head" }, this.back, this.title);
-    this.nav = element("nav", { className: "tabs", ariaLabel: "Screens", hidden: true }, ...this.tabs.map(({ tab }) => tab));
+    this.nav = element("nav", { className: "tabs", ariaLabel: say`Screens`, hidden: true }, ...this.tabs.map(({ tab }) => tab));
     this.node = element("div", { className: "project" }, this.head, ...Object.values(this.panes), this.nav);
     this.note("message", this.kept.notes.get("message"));
     this.drawFiles();
@@ -370,7 +372,7 @@ export class ProjectScreen {
     this.kept.outbox.once = pmOnce;
     this.others = new Set(screens.map(({ id }) => id));
     this.more.replaceChildren(...screens.map(({ id, name }) => {
-      const row = this.element("button", { type: "button", className: "screen" }, name);
+      const row = this.element("button", { type: "button", className: "screen" }, said(name));
       row.onclick = () => this.openOther(id);
       return this.element("li", {}, row);
     }));
@@ -381,7 +383,9 @@ export class ProjectScreen {
     if (pmTakesFiles) for (const { id, error } of this.kept.files) if (error === NEEDS_NEWER) this.kept.composer.retry(null, id);
     // An earlier gwt has less, and what is missing is not left unsaid.
     this.older.hidden = pmTakesFiles && Boolean(screens.length);
-    this.older.textContent = `${screens.length ? "Photos and files for the PM" : "Photos, files and gwt's other screens"} need a newer gwt on ${THERE}.`;
+    this.older.textContent = screens.length
+      ? say`Photos and files for the PM need a newer gwt on ${THERE}.`
+      : say`Photos, files and gwt's other screens need a newer gwt on ${THERE}.`;
     this.drawSend();
   }
 
@@ -399,14 +403,14 @@ export class ProjectScreen {
     const isNew = failed.some(({ id }) => !this.failed.has(id));
     this.failed = new Set(failed.map(({ id }) => id));
     this.files.replaceChildren(...[...failed, ...kept.files.filter(file => !failed.includes(file))].map(({ id, name, state, error, held }) => {
-      const drop = element("button", { type: "button", className: "quiet", ariaLabel: `Remove ${name}` }, "×");
+      const drop = element("button", { type: "button", className: "quiet", ariaLabel: say`Remove ${name}` }, "×");
       drop.onclick = () => {
         kept.composer.drop(null, id);
         this.sweep();
       };
-      const again = element("button", { type: "button", className: "quiet" }, "Try again");
+      const again = element("button", { type: "button", className: "quiet" }, say`Try again`);
       again.onclick = () => kept.composer.retry(null, id);
-      const now = { adding: "Adding…", failed: error }[state];
+      const now = { adding: say`Adding…`, failed: error }[state];
       return element("li", {}, element("span", {}, element("b", {}, name), ...(now ? [element("small", { role: "status" }, now)] : [])), ...(state === "failed" && !held ? [again] : []), drop);
     }));
     this.files.hidden = !kept.files.length;
@@ -532,11 +536,11 @@ export class ProjectScreen {
     });
     messages.push(...items.filter(item => !messages.some(message => message.item === item)).map(item => ({ item })));
     const asks = this.pmAsks(view);
-    const none = asks ? [] : [this.empty("No messages yet", "Tell the PM what you want to get done.")];
+    const none = asks ? [] : [this.empty(say`No messages yet`, say`Tell the PM what you want to get done.`)];
     this.lay(messages.length ? messages.map(message => this.drawnOnce(message)) : none);
     this.drawAsks(asks);
     const { talk_problem: problem } = view;
-    const note = pmNote(view.pm, this.now()) || (problem === undefined ? "" : `What the PM says cannot be shown here. ${problem}`.trim());
+    const note = pmNote(view.pm, this.now()) || (problem === undefined ? "" : [say`What the PM says cannot be shown here.`, said(problem)].filter(Boolean).join(" "));
     this.pm.textContent = note;
     this.pm.hidden = !note;
     this.drawThinking(!asks && !note, messages);
@@ -574,16 +578,16 @@ export class ProjectScreen {
     if (message.item) return this.drawOwn(message.item);
     const { id, pm, begins, text, tree, about, at, waits, sent } = message;
     const { element } = this;
-    const time = [timeLabel(at, this.now()), waits && "The PM reads this when it is back"].filter(Boolean).join(" · ");
+    const time = [timeLabel(at, this.now()), waits && say`The PM reads this when it is back`].filter(Boolean).join(" · ");
     const head = about ? [element("p", { className: "about" }, about)] : [];
     if (pm) {
       // Plain words come without a tree, and an earlier gwt sends none at all.
-      const said = this.block(...renderMarkdownTree(tree?.length ? tree : treeOf(text), this.maker()));
+      const drawn = this.block(...renderMarkdownTree(tree?.length ? tree : treeOf(text), this.maker()));
       // Told once: a message is drawn anew when its time reads otherwise.
       const isNew = this.now() - new Date(at) < NEW_MS && !this.pointed.has(id);
       if (isNew) this.pointed.add(id);
       const face = begins ? [pmFace(element, "still", isNew), element("p", { className: "about pm-name" }, this.view.pm.name ?? "PM")] : [];
-      return element("div", { className: "said by-pm" }, ...face, ...head, said, ...this.when(at, time));
+      return element("div", { className: "said by-pm" }, ...face, ...head, drawn, ...this.when(at, time));
     }
     const { text: words, files, places } = withoutFiles(text) ?? { text, files: [], places: [] };
     // An earlier gwt only sends what the PM read, or what waits for it.
@@ -600,17 +604,17 @@ export class ProjectScreen {
       ...this.when(at, timeLabel(at, this.now()), isOut ? null : state === "given" ? "arrived" : "sending"));
     if (!isOut) return node;
     const { outbox } = this.kept;
-    const words = [sure ? "Not sent." : outbox.once || why ? "Not confirmed." : UNSURE, why].filter(Boolean).join(" ");
+    const words = [sure ? say`Not sent.` : outbox.once || why ? say`Not confirmed.` : UNSURE, why].filter(Boolean).join(" ");
     // Only a computer that knows its name gives one to the PM once.
     const again = sure || outbox.once ? [this.sendAgain(name, why, () => outbox.resend(name))] : [];
-    const edit = sure || !outbox.once ? [["Edit", () => this.edit(item)]] : [];
-    node.append(this.trouble(words, [...again, ...edit, ["Dismiss", () => this.dismiss(name)]]));
+    const edit = sure || !outbox.once ? [[say`Edit`, () => this.edit(item)]] : [];
+    node.append(this.trouble(words, [...again, ...edit, [say`Dismiss`, () => this.dismiss(name)]]));
     return node;
   }
 
   /// One that the PM's terminal lost, or that nobody knows to be there.
   notRead({ text, sent, name, why }) {
-    const words = { lost: "The PM ended before it read this.", unsure: "Not confirmed. If the PM does not answer, send it again.", refused: `Not sent. ${reasonOf(why)}`.trim() }[sent];
+    const words = { lost: say`The PM ended before it read this.`, unsure: say`Not confirmed. If the PM does not answer, send it again.`, refused: [say`Not sent.`, reasonOf(why)].filter(Boolean).join(" ") }[sent];
     if (!words) return [];
     const { outbox } = this.kept;
     const again = () => {
@@ -622,14 +626,14 @@ export class ProjectScreen {
       this.toEnd();
     };
     // What was cut for this phone is not all of it.
-    return [this.trouble(words, [...(text.endsWith("…") ? [] : [this.sendAgain(name, why, again)]), ["Dismiss", () => this.dismiss(name)]])];
+    return [this.trouble(words, [...(text.endsWith("…") ? [] : [this.sendAgain(name, why, again)]), [say`Dismiss`, () => this.dismiss(name)]])];
   }
 
   /// Words that wait in the PM's terminal go away first, as the person says so
   /// here. Where nothing waits any more, the keys do nothing.
   sendAgain(name, why, send) {
-    if (!isHeldBack(why) || !this.typeInto) return ["Send again", send];
-    return ["Clear them and send", () => {
+    if (!isHeldBack(why) || !this.typeInto) return [say`Send again`, send];
+    return [say`Clear them and send`, () => {
       if (this.clears.has(name)) return;
       this.clears.add(name);
       // The PM can run in another terminal by now.
@@ -679,7 +683,7 @@ export class ProjectScreen {
       picture.setAttribute("aria-label", name);
       return picture;
     });
-    return element("div", { className: "words" }, this.who("You: "), ...renderInlines([{ type: "text", text: words }], this.maker()), ...drawn);
+    return element("div", { className: "words" }, this.who(`${say`You:`} `), ...renderInlines([{ type: "text", text: words }], this.maker()), ...drawn);
   }
 
   /// The time of a message, and in the same line what became of it.
@@ -705,7 +709,7 @@ export class ProjectScreen {
     const waits = messages.some(({ item, sent }) => (item ? item.state === "given" : sent === "arrived"));
     const last = messages.at(-1);
     const isRead = Boolean(last) && !last.item && !last.pm && !last.about && !last.waits && (last.sent ?? "read") === "read";
-    const words = !isOn ? "" : waits ? "Still at work. It reads your message next." : isRead ? "It read your message and is at work. The answer comes next." : "The PM is thinking";
+    const words = !isOn ? "" : waits ? say`Still at work. It reads your message next.` : isRead ? say`It read your message and is at work. The answer comes next.` : say`The PM is thinking`;
     if (this.thinks.dataset.words === words) return;
     this.thinks.dataset.words = words;
     const { element } = this;
@@ -729,7 +733,7 @@ export class ProjectScreen {
     if (!this.canOpenTasks) return [words];
     return words.split(TASK_NUMBER).map((part, index) => {
       if (index % 2 === 0) return part;
-      const button = this.element("button", { type: "button", className: "number-link", ariaLabel: `Open task #${part}` }, `#${part}`);
+      const button = this.element("button", { type: "button", className: "number-link", ariaLabel: say`Open task #${part}` }, `#${part}`);
       button.onclick = () => this.openTask(Number(part));
       return button;
     }).filter(part => part !== "");
@@ -740,14 +744,14 @@ export class ProjectScreen {
     const { element } = this;
     this.asks.hidden = !asks;
     if (!asks) return this.asks.replaceChildren();
-    const open = element("button", { type: "button", className: "primary" }, "Open its terminal");
+    const open = element("button", { type: "button", className: "primary" }, say`Open its terminal`);
     open.onclick = () => {
       this.show("terminal");
       this.openTerminal?.(asks.window);
     };
     this.asks.replaceChildren(
-      element("h2", {}, "The PM waits for your answer in its terminal"),
-      element("p", {}, asks.detail ? `It says: ${asks.detail}` : "Answer it there first. Then the PM reads what you send here."),
+      element("h2", {}, say`The PM waits for your answer in its terminal`),
+      element("p", {}, asks.detail ? say`It says: ${asks.detail}` : say`Answer it there first. Then the PM reads what you send here.`),
       open,
     );
   }
@@ -782,7 +786,7 @@ export class ProjectScreen {
       await this.ask(ask);
       done?.();
     } catch (error) {
-      this.note(name, error?.refused ? error.message : UNSURE);
+      this.note(name, error?.refused ? said(error.message) : UNSURE);
       failed?.();
     }
     this.busy.delete(name);
@@ -815,7 +819,7 @@ export class ProjectScreen {
     this.note("message");
     for (let left = files.length - read.length; left; left--) this.hold(NOT_HANDED_OVER.name, CHOOSE_IT);
     const refused = read.length && this.kept.composer.choose(null, read);
-    if (refused) this.hold(read.length > 1 ? `${read.length} files` : read[0].name || "file", `${refused} Remove this, then use + to choose fewer.`);
+    if (refused) this.hold(read.length > 1 ? say`${read.length} files` : read[0].name || say`file`, `${refused} ${say`Remove this, then use + to choose fewer.`}`);
   }
 
   /// It counts as no file of the message, and there is nothing to try again.
@@ -880,8 +884,8 @@ export class ProjectScreen {
     const heights = () => [...this.questions.children].map(({ offsetHeight }) => offsetHeight).join();
     const before = heights();
     const cards = shown.map(question => this.card(question));
-    if (view.problem) cards.unshift(element("p", { className: "note bad" }, "Some questions could not be read, so this list may be incomplete."));
-    else if (!cards.length) cards.push(this.empty("Nothing needs you", "When the PM or an agent needs your decision, it appears here."));
+    if (view.problem) cards.unshift(element("p", { className: "note bad" }, say`Some questions could not be read, so this list may be incomplete.`));
+    else if (!cards.length) cards.push(this.empty(say`Nothing needs you`, say`When the PM or an agent needs your decision, it appears here.`));
     if (shown.length < all.length) cards.push(this.rest(all.length - shown.length));
     const first = !this.questions.childElementCount;
     this.questions.replaceChildren(...cards);
@@ -904,7 +908,7 @@ export class ProjectScreen {
 
   /// The questions after the first one, until the person asks for them.
   rest(count) {
-    const button = this.element("button", { type: "button", className: "rest" }, `Show ${count} more`);
+    const button = this.element("button", { type: "button", className: "rest" }, say`Show ${count} more`);
     button.onclick = () => {
       this.unfolded = true;
       this.drawQuestions();
@@ -920,12 +924,16 @@ export class ProjectScreen {
     const { element } = this;
     const busy = this.busy.has(id);
     const note = this.kept.notes.get(id);
-    const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
-    const body = [element("div", { className: "asked" }, pmFace(element, "question"), element("div", {}, element("h2", {}, ...(exact ? [question] : this.written(question))), element("small", {}, about)))];
-    if (why) body.push(exact ? element("p", {}, why) : element("p", {}, ...this.written(why)));
+    const about = [issue && say`Task #${issue}`, timeLabel(at, this.now()), later && say`Decide later`].filter(Boolean).join(" · ");
+    // A question that lets gwt act is in gwt's own words. The others are in those
+    // of the PM or an agent. An earlier gwt leaves its own to the computer.
+    const own = (exact ?? onComputer) ? said : text => text;
+    const [asked, reason] = [own(question), own(why)];
+    const body = [element("div", { className: "asked" }, pmFace(element, "question"), element("div", {}, element("h2", {}, ...(exact ? [asked] : this.written(asked))), element("small", {}, about)))];
+    if (reason) body.push(exact ? element("p", {}, reason) : element("p", {}, ...this.written(reason)));
     if (more.length) body.push(this.details(id, more));
     if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
-    if (onComputer && exact === undefined) body.push(element("p", { className: "note" }, `Answer this one on ${THERE}.`));
+    if (onComputer && exact === undefined) body.push(element("p", { className: "note" }, say`Answer this one on ${THERE}.`));
     else {
       const button = (label, act, className = "") => {
         const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));
@@ -938,17 +946,17 @@ export class ProjectScreen {
           this.twice = null;
           act();
         };
-        const ask = element("div", { className: "twice", role: "group", ariaLabel: "Are you sure?" },
-          element("h3", {}, "Are you sure?"), element("p", {}, sure),
-          button(options[0].label, answer(() => choose(0)), "danger"), button("Cancel", answer(() => this.drawQuestions())));
+        const ask = element("div", { className: "twice", role: "group", ariaLabel: say`Are you sure?` },
+          element("h3", {}, say`Are you sure?`), element("p", {}, said(sure)),
+          button(own(options[0].label), answer(() => choose(0)), "danger"), button(say`Cancel`, answer(() => this.drawQuestions())));
         return this.framed([...body, ask], busy);
       }
       const choices = options.map(({ label, effect, recommended }, option) =>
         button(
           [
-            element("b", {}, ...this.written(label)),
-            ...(recommended ? [element("span", { className: "pill" }, "Recommended")] : []),
-            ...(effect ? [element("small", {}, ...this.written(effect))] : []),
+            element("b", {}, ...this.written(own(label))),
+            ...(recommended ? [element("span", { className: "pill" }, say`Recommended`)] : []),
+            ...(effect ? [element("small", {}, ...this.written(own(effect)))] : []),
           ],
           () => (sure && option === 0 ? this.askTwice(id) : choose(option)),
           "choice",
@@ -958,9 +966,9 @@ export class ProjectScreen {
       if (!options.length || this.kept.answers.has(id)) body.push(this.ownAnswer(id, busy));
       const others = [];
       if (options.length && !this.kept.answers.has(id)) {
-        others.push(button("Answer in your own words", () => this.write(id), "quiet"));
+        others.push(button(say`Answer in your own words`, () => this.write(id), "quiet"));
       }
-      if (!later) others.push(button("Decide later", () => this.run(id, { ask: "later", question: id }), "quiet"));
+      if (!later) others.push(button(say`Decide later`, () => this.run(id, { ask: "later", question: id }), "quiet"));
       if (others.length) body.push(element("div", { className: "others" }, ...others));
     }
     return this.framed(body, busy);
@@ -984,8 +992,8 @@ export class ProjectScreen {
 
   details(id, more) {
     const { element } = this;
-    const facts = more.flatMap(({ label, text }) => [element("dt", {}, label), element("dd", {}, text)]);
-    const node = element("details", { className: "more", open: this.unfoldedMore.has(id) }, element("summary", {}, "Details"), element("dl", {}, ...facts));
+    const facts = more.flatMap(({ label, text }) => [element("dt", {}, said(label)), element("dd", {}, text)]);
+    const node = element("details", { className: "more", open: this.unfoldedMore.has(id) }, element("summary", {}, say`Details`), element("dl", {}, ...facts));
     node.ontoggle = () => this.unfoldedMore[node.open ? "add" : "delete"](id);
     return node;
   }
@@ -1000,10 +1008,10 @@ export class ProjectScreen {
 
   ownAnswer(id, busy) {
     const { element } = this;
-    const field = element("textarea", { rows: 2, ariaLabel: "Your answer", value: this.kept.answers.get(id) ?? "", readOnly: busy });
+    const field = element("textarea", { rows: 2, ariaLabel: say`Your answer`, value: this.kept.answers.get(id) ?? "", readOnly: busy });
     field.dataset.question = id;
     field.oninput = () => this.kept.answers.set(id, field.value);
-    const form = element("form", { className: "typing" }, field, element("button", { type: "submit", className: "primary", disabled: busy }, "Send"));
+    const form = element("form", { className: "typing" }, field, element("button", { type: "submit", className: "primary", disabled: busy }, say`Send`));
     form.onsubmit = event => {
       event.preventDefault();
       const text = field.value;
@@ -1036,9 +1044,9 @@ export class ProjectScreen {
     const all = this.tasksOf(view);
     const rows = all.filter(isNow).map(row);
     const rest = all.filter(task => !isNow(task));
-    if (!rows.length) rows.push(element("li", {}, element("p", { className: "none" }, "Nothing is running now.")));
+    if (!rows.length) rows.push(element("li", {}, element("p", { className: "none" }, say`Nothing is running now.`)));
     if (rest.length) {
-      const old = element("details", { open: Boolean(this.unfoldedTasks) }, element("summary", {}, `Not running: ${rest.length}`), element("ul", { className: "tasks" }, ...rest.map(row)));
+      const old = element("details", { open: Boolean(this.unfoldedTasks) }, element("summary", {}, say`Not running: ${rest.length}`), element("ul", { className: "tasks" }, ...rest.map(row)));
       old.ontoggle = () => (this.unfoldedTasks = old.open);
       rows.push(element("li", {}, old));
     }

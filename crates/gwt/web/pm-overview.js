@@ -8,15 +8,16 @@ import { createSection } from "./team-settings.js";
 import { overallStarts } from "./pm-notices.js";
 import { formatClockTime } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { say, said } from "./say.js";
 
 export function conditionText({ state, detail, next_step: next, returns_at: returns }) {
   switch (state) {
-    case "running": return "Running";
-    case "starting": return "Starting";
-    case "waiting": return detail ? `Needs you in its terminal: ${detail}` : "Needs you in its terminal";
-    case "limit": return returns ? `At its limit. It goes on ${formatClockTime(returns).text}.` : "At its limit. It goes on when the limit resets.";
-    case "blocked": return `It could not start: ${String(detail).replace(/\.$/, "")}. ${next ?? ""}`.trim();
-    default: return "Not running";
+    case "running": return say`Running`;
+    case "starting": return say`Starting`;
+    case "waiting": return detail ? say`Needs you in its terminal: ${said(detail)}` : say`Needs you in its terminal`;
+    case "limit": return returns ? say`At its limit. It goes on ${formatClockTime(returns).text}.` : say`At its limit. It goes on when the limit resets.`;
+    case "blocked": return `${say`It could not start: ${said(String(detail)).replace(/[.。]$/, "")}.`} ${said(next ?? "")}`.trim();
+    default: return say`Not running`;
   }
 }
 const described = row => ({ ...row, text: conditionText(row) });
@@ -44,11 +45,11 @@ export function createPmOverview({ send, replies, starts, changes, projectKey, o
     request += 1;
     const message = { kind: "start_overall_pm", request_id: request, ...(id === "overall-start-over" ? { new_conversation: true } : {}) };
     const sent = send(message) !== "unavailable";
-    start.update(() => (sent ? { asked: id, error: "" } : { asked: null, error: "Not connected to gwt. Try again once the connection is back." }));
+    start.update(() => (sent ? { asked: id, error: "" } : { asked: null, error: say`Not connected to gwt. Try again once the connection is back.` }));
   }
   starts?.subscribe(reply => reply, reply => {
     if (reply?.request_id !== request) return;
-    start.update(() => ({ asked: null, error: reply.error ?? "" }));
+    start.update(() => ({ asked: null, error: said(reply.error ?? "") }));
     section.refresh();
   });
   return Object.freeze({

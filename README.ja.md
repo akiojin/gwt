@@ -1047,11 +1047,12 @@ signal で停止できます。
 画面の補足:
 
 - **Env vars** — 上書きする値と継承を無効にする変数を、名前付きのセットとして管理します。プロジェクトで使うセットは **Settings → This project → Environment variables** で選びます。そのプロジェクトで次に起動するエージェントに適用されます。アップグレード時は登録済みプロジェクトと端末の既定に旧セットを引き継ぎます。新規登録したプロジェクトは **None** から始まります。
-- **Settings** — **gwt settings → General → Output Language** で、作業の要約と
-  エージェント同士の連絡の言語を `Auto / English / 日本語` から選択できます
-  (Auto は OS locale を参照し、`C` / `POSIX` や未設定時は English にフォール
-  バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
-  されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
+- **Settings** — **gwt settings → General → Language**（Auto / English / 日本語）で、
+  gwt の画面、スマホ用のページ、通知、PM の返事、エージェントが書く文の言語を
+  1つにまとめて選びます。`Auto` はこの端末の表示の言語に合わせ、ほかの言語や分からない
+  時は English になります。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に
+  保存されます。ログと `gwtctl` の出力は英語のままです
+  （[仕様](specs/gui/screen-languages.md)）。
   アプリ全体とプロジェクトごとの設定は区別して表示します。`This project` では
   **Run automatically**、**Work without asking**、使うアカウント、環境変数を編集できます。
   次に進める作業は PM が決め、ツールと、枠に余裕のあるアカウントは gwt が選びます。

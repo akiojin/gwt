@@ -1,3 +1,5 @@
+import { say, said } from "./say.js";
+
 // An answer that nobody can take back, on a phone (mobile-remote-access
 // FR-065). gwt keeps none of those back on a computer. To a phone it says what
 // to ask once more (`asks` holds that result), and takes the same answer with
@@ -16,11 +18,11 @@ export function createAskedTwice({ asks, send, sheet, tell }) {
     let yes = false;
     if (answer?.decision_id === result.decision_id) {
       open = result;
-      yes = await sheet.ask(sure, { title: "Are you sure?", action: option });
+      yes = await sheet.ask(said(sure), { title: say`Are you sure?`, action: option });
       if (open === result) open = null;
     }
-    if (!yes) tell({ ...ended, error: "Nothing was sent." });
-    else if (send({ ...answer, sure: true }) !== "sent") tell({ ...ended, error: "Not connected to gwt. Answer again when the connection is back." });
+    if (!yes) tell({ ...ended, error: say`Nothing was sent.` });
+    else if (send({ ...answer, sure: true }) !== "sent") tell({ ...ended, error: say`Not connected to gwt. Answer again when the connection is back.` });
   });
   return {
     sends(message) {

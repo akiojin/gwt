@@ -1,6 +1,7 @@
 import { SheetClose } from "../components/SheetClose.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 const selectOpen = state => state.open;
 
@@ -14,7 +15,7 @@ export function Guide({ store, topics, onClose }) {
       <div ref={dialog} className="modal-shell gwt-guide" role="dialog" aria-modal="true" aria-labelledby="gwt-guide-title" tabIndex={-1}
         onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
         <header className="gwt-guide__head">
-          <h2 id="gwt-guide-title">How to use gwt</h2>
+          <h2 id="gwt-guide-title">{say`How to use gwt`}</h2>
           <SheetClose onClose={onClose} />
         </header>
         {topics.map(({ id, title, text }) => (

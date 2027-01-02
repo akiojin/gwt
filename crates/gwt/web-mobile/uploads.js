@@ -3,13 +3,15 @@
 // (`project.js`). They go one after the other over the one connection, and the
 // terminals go first.
 
+import { say } from "./say.js";
+
 /// Parts of a file, and more of them once the computer has written these.
 const FILE_PART = 12_000;
 const FILE_PARTS = 16;
 const MOST_FILE = 50 * 1024 * 1024;
 const FILE_NAME_BYTES = 200;
-const LOST = "The connection was lost before the file arrived. Try again.";
-export const UNREAD = "This phone could not read the file.";
+const LOST = say`The connection was lost before the file arrived. Try again.`;
+export const UNREAD = say`This phone could not read the file.`;
 
 /// The end of a long name, with what kind of file it is. A computer counts the
 /// bytes of a name, and some letters have four.
@@ -58,7 +60,7 @@ export class Uploads {
   /// that it has `kept`, or the `problem`. Answers how to take the file back.
   add(file, name, told, { stays = false } = {}) {
     if (file.size > MOST_FILE) {
-      told({ problem: "A phone can send files of up to 50 MB.", status: 413 });
+      told({ problem: say`A phone can send files of up to 50 MB.`, status: 413 });
       return () => {};
     }
     const one = { file, name: fileName(name), told, stays, number: null, sent: 0 };
@@ -121,7 +123,7 @@ export class Uploads {
       return;
     }
     this.sending.shift();
-    now.told(kept ? { kept } : { problem: "The computer did not take the file." });
+    now.told(kept ? { kept } : { problem: say`The computer did not take the file.` });
     this.next();
   }
 }

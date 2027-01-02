@@ -579,7 +579,7 @@ fn accounts(view: &ExecutionEnvironmentsView, project: &ProjectKey) -> Execution
     let of_this_project = |impact: &mut PoolAccountDeletionImpact| {
         for title in &mut impact.sessions {
             if !known.contains(title) {
-                *title = "A task of another project".into();
+                *title = crate::words::said("A task of another project");
             }
         }
     };
@@ -765,8 +765,10 @@ fn shorter_task(detail: &KnowledgeDetailView) -> Option<KnowledgeDetailView> {
         _ => format!("{earlier} earlier comments are not shown here"),
     };
     detail.sections.push(knowledge_detail_section(
-        title,
-        "This task is too long to show all of it here. Open it on the computer to read the rest.",
+        crate::words::said(&title),
+        crate::words::said(
+            "This task is too long to show all of it here. Open it on the computer to read the rest.",
+        ),
     ));
     Some(detail)
 }
@@ -1487,7 +1489,7 @@ mod tests {
         for told in [
             "#7",
             "Another project",
-            "A task of another project",
+            &crate::words::said("A task of another project"),
             "comma",
         ] {
             assert!(sent.contains(told), "{told}: {sent}");
@@ -1990,7 +1992,7 @@ mod tests {
             [
                 "Description",
                 "Comment 4",
-                "3 earlier comments are not shown here"
+                &crate::words::said("3 earlier comments are not shown here")
             ],
             "none of the earlier ones comes out of its place"
         );
@@ -2000,7 +2002,7 @@ mod tests {
                 "Description",
                 "Comment 2",
                 "Comment 3",
-                "1 earlier comment is not shown here"
+                &crate::words::said("1 earlier comment is not shown here")
             ]
         );
     }

@@ -3,6 +3,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { formatElapsed } from "./time-format.js";
 import { accountChoice } from "./project-execution-environments.js";
+import { say, said } from "./say.js";
 
 // Opening a project for the first time (first-run-setup FR-024 to
 // FR-031): choose it, see what gwt found without changing anything, start.
@@ -15,104 +16,103 @@ const REQUEST_PREFIX = "open-view-";
 export const isOpenProjectRequest = id => String(id || "").startsWith(REQUEST_PREFIX);
 
 const COPY = {
-  heading: "Open a project",
+  heading: say`Open a project`,
   pick: {
-    title: "Where is it?",
-    lead: "Choose it, and gwt looks inside before anything starts. Nothing changes yet.",
-    sources: { github: "GitHub", folder: "This computer", url: "URL" },
-    query: "Search GitHub repositories",
-    queryHint: "owner/name, or words from it",
-    search: "Search all of GitHub",
-    searchingLabel: "Searching…",
-    none: "No repository matches.",
-    own: "Yours, the last changed first",
-    ownNone: "None of yours matches. Search all of GitHub for others.",
-    listingLabel: "Reading your repositories…",
-    found: "On GitHub",
-    open: "Open", here: "On this computer",
-    url: "Address of the GitHub repository",
+    title: say`Where is it?`,
+    lead: say`Choose it, and gwt looks inside before anything starts. Nothing changes yet.`,
+    sources: { github: "GitHub", folder: say`This computer`, url: "URL" },
+    query: say`Search GitHub repositories`,
+    queryHint: say`owner/name, or words from it`,
+    search: say`Search all of GitHub`,
+    searchingLabel: say`Searching…`,
+    none: say`No repository matches.`,
+    own: say`Yours, the last changed first`,
+    ownNone: say`None of yours matches. Search all of GitHub for others.`,
+    listingLabel: say`Reading your repositories…`,
+    found: say`On GitHub`,
+    open: say`Open##state`, here: say`On this computer`,
+    url: say`Address of the GitHub repository`,
     urlPlaceholder: "https://github.com/owner/name",
-    path: "Folder",
-    pathPlaceholder: "Part of the name, or the full path",
-    folders: "Beside your projects, the last changed first",
-    foldersNone: "No folder here matches. Type its full path, or choose it.",
-    choose: "Choose a folder…",
-    choosingLabel: "Choosing…",
-    go: "Look inside",
-    badUrl: "This is not the address of a GitHub repository. Use https://github.com/owner/name.",
+    path: say`Folder`,
+    pathPlaceholder: say`Part of the name, or the full path`,
+    folders: say`Beside your projects, the last changed first`,
+    foldersNone: say`No folder here matches. Type its full path, or choose it.`,
+    choose: say`Choose a folder…`,
+    choosingLabel: say`Choosing…`,
+    go: say`Look inside`,
+    badUrl: say`This is not the address of a GitHub repository. Use https://github.com/owner/name.`,
   },
   check: {
-    title: name => `Looking inside ${name}`, lead: "Nothing has changed.", cancel: "Cancel",
-    steps: { github: "Look at the repository on GitHub", folder: "Read the folder", branches: "Read the branches", tasks: "Read the checks, the tasks and the instructions for agents" },
+    title: name => say`Looking inside ${name}`, lead: say`Nothing has changed.`, cancel: say`Cancel`,
+    steps: { github: say`Look at the repository on GitHub`, folder: say`Read the folder`, branches: say`Read the branches`, tasks: say`Read the checks, the tasks and the instructions for agents` },
   },
   run: {
-    title: name => `Starting ${name}`, lead: "The conversation with the Project Manager opens when this is done.",
-    copy: "Copy the repository to this computer", open: "Open the project",
+    title: name => say`Starting ${name}`, lead: say`The conversation with the Project Manager opens when this is done.`,
+    copy: say`Copy the repository to this computer`, open: say`Open the project`,
   },
   confirm: {
-    ready: name => `${name} is ready to start`,
-    readOnly: name => `${name} can be opened to talk about it`,
-    lead: "The Project Manager and the agents use the settings of this computer.",
-    checkout: "Each agent works in a folder of its own, so gwt first changes how this folder is laid out. It asks you once more before that, makes a backup, and puts everything back if it fails.",
-    readOnlyNote: "You cannot write to this repository, so changes cannot be merged. The Project Manager can still talk about it. Ask the owner for the Write permission to go further.",
-    noGit: name => `${name} is not under Git yet`,
-    noGitLead: "The Project Manager and the agents divide the work with Git's records. gwt starts them now, and the files in this folder stay as they are.",
+    ready: name => say`${name} is ready to start`,
+    readOnly: name => say`${name} can be opened to talk about it`,
+    lead: say`The Project Manager and the agents use the settings of this computer.`,
+    checkout: say`Each agent works in a folder of its own, so gwt first changes how this folder is laid out. It asks you once more before that, makes a backup, and puts everything back if it fails.`,
+    readOnlyNote: say`You cannot write to this repository, so changes cannot be merged. The Project Manager can still talk about it. Ask the owner for the Write permission to go further.`,
+    noGit: name => say`${name} is not under Git yet`,
+    noGitLead: say`The Project Manager and the agents divide the work with Git's records. gwt starts them now, and the files in this folder stay as they are.`,
     keep: {
-      label: "Where to keep the project",
+      label: say`Where to keep the project`,
       ways: [
-        { id: "github", title: "Also on GitHub", text: "In a private repository that only you can see. Tasks and automatic work need this." },
-        { id: "local", title: "Only on this computer", text: "You can talk with the Project Manager. Tasks need GitHub." },
+        { id: "github", title: say`Also on GitHub`, text: say`In a private repository that only you can see. Tasks and automatic work need this.` },
+        { id: "local", title: say`Only on this computer`, text: say`You can talk with the Project Manager. Tasks need GitHub.` },
       ],
-      name: "Name on GitHub",
+      name: say`Name on GitHub`,
     },
     record: {
-      label: "Goes into the first record",
-      files: n => (n === 1 ? "1 file" : `${n} files`),
-      nothing: "Nothing yet. The folder is empty.",
-      leftOut: n => `Left out (${n})`,
-      leftOutNote: "gwt leaves these where they are and keeps them out of Git.",
-      more: "and more",
-      moreFiles: n => (n === 1 ? "1 more file" : `${n} more files`),
-      why: { secret: "It may hold a password or a key", made_again: "A tool makes it again", large: "Too large for GitHub", repository: "A Git repository of its own", unreadable: "It could not be read" },
-      github: "Create and continue", local: "Continue", working: "Working…",
+      label: say`Goes into the first record`,
+      files: n => (n === 1 ? say`1 file` : say`${n} files`),
+      nothing: say`Nothing yet. The folder is empty.`,
+      leftOut: n => say`Left out (${n})`,
+      leftOutNote: say`gwt leaves these where they are and keeps them out of Git.`,
+      more: say`and more`,
+      moreFiles: n => (n === 1 ? say`1 more file` : say`${n} more files`),
+      why: { secret: say`It may hold a password or a key`, made_again: say`A tool makes it again`, large: say`Too large for GitHub`, repository: say`A Git repository of its own`, unreadable: say`It could not be read` },
+      github: say`Create and continue`, local: say`Continue`, working: say`Working…`,
     },
     trust: {
-      label: "Do you trust the files in this project?",
-      text: "Its settings, hooks and scripts can run on this computer without asking you first. Choose Trust only if you know who wrote them. gwt asks this once for each new project, before it starts.",
+      label: say`Do you trust the files in this project?`,
+      text: say`Its settings, hooks and scripts can run on this computer without asking you first. Choose Trust only if you know who wrote them. gwt asks this once for each new project, before it starts.`,
       ways: [
-        { id: "yes", title: "Trust", text: "gwt tells Claude Code, Codex and Antigravity CLI for this project only, so the Project Manager and the agents do not stop to ask." },
-        { id: "no", title: "Not now", text: "A tool that asks waits in its own terminal for your answer. Codex and Antigravity CLI do not ask in the folders that gwt makes for tasks, and Grok Build does not ask at all." },
+        { id: "yes", title: say`Trust`, text: say`gwt tells Claude Code, Codex and Antigravity CLI for this project only, so the Project Manager and the agents do not stop to ask.` },
+        { id: "no", title: say`Not now`, text: say`A tool that asks waits in its own terminal for your answer. Codex and Antigravity CLI do not ask in the folders that gwt makes for tasks, and Grok Build does not ask at all.` },
       ],
     },
-    rows: { base: "Starts from", auto: "Moves on by itself", crew: "Project Manager and agents", place: "Goes into", accounts: "Accounts" },
-    baseNote: "New tasks start from this branch and are merged back into it.",
-    crew: "The same as on this computer.",
-    autoChecked: "Changes that pass the required checks are merged after the Project Manager confirms them.",
-    autoUnchecked: "No task starts by itself yet: GitHub requires no check before a merge into this branch. You can still start tasks yourself.",
-    autoUnknown: "No task starts by itself yet: the checks GitHub requires before a merge could not be read. You can still start tasks yourself.",
-    autoForced: "No task starts by itself yet: GitHub allows force pushes to this branch. Turn them off on GitHub under Settings > Branches. You can still start tasks yourself.",
-    autoForcedUnknown: "No task starts by itself yet: gwt could not check whether GitHub blocks force pushes to this branch. A repository administrator can check. You can still start tasks yourself.",
-    autoLocal: "Not available: tasks need GitHub, and this project is only on this computer.",
-    autoReadOnly: "Not available: you cannot write to this repository.",
-    pause: " You can pause it from Projects at any time.",
-    autoOff: "It opens stopped. You can talk with the Project Manager, and no task starts until you press Start in Projects.",
-    autoRuns: "It goes on as before. You can pause it from Projects at any time.",
-    autoStopped: "It is stopped, and stays so until you press Start in Projects.",
-    facts: "What gwt found",
-    change: "Change",
-    close: "Close",
-    back: "Choose another",
-    start: "Start",
-    starting: "Starting…",
-    again: "Check again",
-    noSpace: (needed, free) => `Changing the layout needs ${needed} for the backup, and ${free} is free. Free some space, then check again.`,
-    taken: path => `${path} already exists. Choose another place, or open that folder instead.`,
-    locked: list => `Git has locked ${list}, so the layout cannot change. Unlock it with "git worktree unlock", then check again.`,
-    accountsGone: "The accounts you chose for this project are gone. Choose again under Accounts.",
-    unread: "Could not be read",
-    checkingBase: name => `Looking at ${name}…`,
+    rows: { base: say`Starts from`, auto: say`Moves on by itself`, crew: say`Project Manager and agents`, place: say`Goes into`, accounts: say`Accounts` },
+    baseNote: say`New tasks start from this branch and are merged back into it.`,
+    crew: say`The same as on this computer.`,
+    autoChecked: say`Changes that pass the required checks are merged after the Project Manager confirms them. You can pause it from Projects at any time.`,
+    autoUnchecked: say`No task starts by itself yet: GitHub requires no check before a merge into this branch. You can still start tasks yourself.`,
+    autoUnknown: say`No task starts by itself yet: the checks GitHub requires before a merge could not be read. You can still start tasks yourself.`,
+    autoForced: say`No task starts by itself yet: GitHub allows force pushes to this branch. Turn them off on GitHub under Settings > Branches. You can still start tasks yourself.`,
+    autoForcedUnknown: say`No task starts by itself yet: gwt could not check whether GitHub blocks force pushes to this branch. A repository administrator can check. You can still start tasks yourself.`,
+    autoLocal: say`Not available: tasks need GitHub, and this project is only on this computer.`,
+    autoReadOnly: say`Not available: you cannot write to this repository.`,
+    autoOff: say`It opens stopped. You can talk with the Project Manager, and no task starts until you press Start in Projects.`,
+    autoRuns: say`It goes on as before. You can pause it from Projects at any time.`,
+    autoStopped: say`It is stopped, and stays so until you press Start in Projects.`,
+    facts: say`What gwt found`,
+    change: say`Change`,
+    close: say`Close`,
+    back: say`Choose another`,
+    start: say`Start`,
+    starting: say`Starting…`,
+    again: say`Check again`,
+    noSpace: (needed, free) => say`Changing the layout needs ${needed} for the backup, and ${free} is free. Free some space, then check again.`,
+    taken: path => say`${path} already exists. Choose another place, or open that folder instead.`,
+    locked: list => say`Git has locked ${list}, so the layout cannot change. Unlock it with "git worktree unlock", then check again.`,
+    accountsGone: say`The accounts you chose for this project are gone. Choose again under Accounts.`,
+    unread: say`Could not be read`,
+    checkingBase: name => say`Looking at ${name}…`,
   },
-  offline: "The connection to gwt was lost. It continues when the connection is back.",
+  offline: say`The connection to gwt was lost. It continues when the connection is back.`,
 };
 
 function size(bytes) {
@@ -135,20 +135,20 @@ const nameForGithub = name => name.normalize("NFKC").replace(/[^A-Za-z0-9._-]+/g
 function factsOf(found) {
   const { unread } = COPY.confirm;
   const { issues, folder } = found;
-  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const facts = [
-    ["GitHub", !found.repository ? "Not on GitHub"
-      : `${found.repository} · ${found.can_write === true ? "you can write" : found.can_write === false ? "read only" : "your permission could not be read"}`],
-    ...(!found.repository ? [] : [["Required checks", found.required_checks == null ? unread : found.required_checks ? String(found.required_checks) : "None"],
-    ...(found.required_checks ? [["Force pushes", found.force_push_refused == null ? unread : found.force_push_refused ? "Refused" : "Allowed"]] : []),
-    ["Open issues", !issues ? unread : issues.open ? `${issues.open}${issues.more ? " or more" : ""}` : "None"]]),
+    ["GitHub", !found.repository ? say`Not on GitHub`
+      : `${found.repository} · ${found.can_write === true ? say`you can write` : found.can_write === false ? say`read only` : say`your permission could not be read`}`],
+    ...(!found.repository ? [] : [[say`Required checks`, found.required_checks == null ? unread : found.required_checks ? String(found.required_checks) : say`None`],
+    ...(found.required_checks ? [[say`Force pushes`, found.force_push_refused == null ? unread : found.force_push_refused ? say`Refused` : say`Allowed`]] : []),
+    [say`Open issues`, !issues ? unread : issues.open ? (issues.more ? say`${issues.open} or more` : String(issues.open)) : say`None`]]),
   ];
-  if (issues?.outside) facts.push(["From other people", `${count(issues.outside, "issue", "issues")} by people who cannot write to the repository`]);
-  if (issues?.unconfirmed) facts.push(["Author not confirmed", count(issues.unconfirmed, "issue", "issues")]);
-  facts.push(["Instructions for agents", !found.instructions ? unread
-    : found.instructions.length ? found.instructions.join(", ") : "None. The Project Manager can propose one."]);
-  if (folder?.uncommitted) facts.push(["Changes not committed", `${folder.uncommitted}. They stay as they are.`]);
-  if (folder?.space) facts.push(["Space for the backup", `${size(folder.space.needed_bytes)} needed, ${size(folder.space.free_bytes)} free`]);
+  if (issues?.outside) facts.push([say`From other people`, issues.outside === 1
+    ? say`1 issue by people who cannot write to the repository` : say`${issues.outside} issues by people who cannot write to the repository`]);
+  if (issues?.unconfirmed) facts.push([say`Author not confirmed`, issues.unconfirmed === 1 ? say`1 issue` : say`${issues.unconfirmed} issues`]);
+  facts.push([say`Instructions for agents`, !found.instructions ? unread
+    : found.instructions.length ? found.instructions.join(", ") : say`None. The Project Manager can propose one.`]);
+  if (folder?.uncommitted) facts.push([say`Changes not committed`, say`${folder.uncommitted}. They stay as they are.`]);
+  if (folder?.space) facts.push([say`Space for the backup`, say`${size(folder.space.needed_bytes)} needed, ${size(folder.space.free_bytes)} free`]);
   return facts.map(([label, value]) => ({ label, value }));
 }
 
@@ -184,7 +184,7 @@ function noGitView(state) {
   const { files = 0, left_out: leftOut = [], more_left_out: more = 0, refused = "" } = found.folder.first_record || {};
   const named = keep === "local" || Boolean(state.githubName);
   return {
-    title: copy.noGit(target.name), lead: copy.noGitLead, note: "", warning: refused,
+    title: copy.noGit(target.name), lead: copy.noGitLead, note: "", warning: said(refused),
     keep: refused ? null : { ...copy.keep, value: keep, githubName: state.githubName },
     rows: refused ? [] : [{ id: "record", label: words.label, value: files ? words.files(files) : words.nothing }],
     factsTitle: words.leftOut(leftOut.length + more), factsNote: words.leftOutNote, factsOpen: leftOut.some(({ why }) => why === "secret"),
@@ -202,7 +202,7 @@ function automaticStart({ required_checks: checks, force_push_refused: refused }
   if (checks == null) return copy.autoUnknown;
   if (!checks) return copy.autoUnchecked;
   if (refused == null) return copy.autoForcedUnknown;
-  return refused ? copy.autoChecked + copy.pause : copy.autoForced;
+  return refused ? copy.autoChecked : copy.autoForced;
 }
 
 function confirmView(state) {
@@ -262,7 +262,10 @@ function confirmView(state) {
 }
 
 const markOf = ({ project_key: key, open }) => key ? (open ? COPY.pick.open : COPY.pick.here) : "";
-const changed = at => at && `changed ${formatElapsed(at)} ago`;
+const changed = at => at && say`changed ${formatElapsed(at)} ago`;
+// What GitHub says of who can see a repository.
+const VISIBILITY = { private: say`private`, public: say`public`, internal: say`internal` };
+const visibilityOf = ({ visibility }) => VISIBILITY[visibility?.toLowerCase()] ?? visibility?.toLowerCase();
 
 // The folders beside the projects, until a path is being typed.
 function foldersToChoose({ folders, path }) {
@@ -277,10 +280,10 @@ function repositoriesToChoose({ results, own, ownError, query }) {
   const row = result => ({
     id: result.full_name, name: result.full_name,
     mark: markOf(result),
-    detail: [result.description, result.visibility?.toLowerCase(), changed(result.updated_at)].filter(Boolean).join(" · "),
+    detail: [result.description, visibilityOf(result), changed(result.updated_at)].filter(Boolean).join(" · "),
   });
   if (results) return { title: COPY.pick.found, rows: results.map(row), none: COPY.pick.none };
-  if (ownError) return { title: COPY.pick.own, rows: [], none: `Your repositories could not be read: ${ownError}` };
+  if (ownError) return { title: COPY.pick.own, rows: [], none: say`Your repositories could not be read: ${said(ownError)}` };
   if (!own) return null;
   const words = query.trim().toLowerCase().split(/\s+/);
   const rows = own.filter(result => words.every(word => `${result.full_name} ${result.description ?? ""}`.toLowerCase().includes(word)));
@@ -304,7 +307,7 @@ function openProjectView(state) {
     heading: COPY.heading,
     step: work || state.step,
     status: state.connected ? "" : COPY.offline,
-    error: state.error,
+    error: said(state.error),
     existingUrl: state.existingUrl,
     pick: {
       ...COPY.pick, source: state.source,
@@ -448,8 +451,8 @@ export function createOpenProject({ document, send, events, definitions, chooseF
         else if (current.searching && event.query === current.searched) set({ searching: false, results: event.repositories || [] });
         break;
       case "github_repository_search_error":
-        if (!event.query) set({ ownError: event.message || "GitHub gave no answer." });
-        else if (current.searching && event.query === current.searched) set({ searching: false, error: event.message || "The search failed." });
+        if (!event.query) set({ ownError: event.message || say`GitHub gave no answer.` });
+        else if (current.searching && event.query === current.searched) set({ searching: false, error: event.message || say`The search failed.` });
         break;
       case "project_folders":
         set({ folders: event.folders || [] });
@@ -460,12 +463,12 @@ export function createOpenProject({ document, send, events, definitions, chooseF
       case "project_inspected":
         if (mine && current.pendingBase) {
           set({ pendingBase: "", ...(event.inspection ? { found: event.inspection, base: current.pendingBase }
-            : { error: event.error || "gwt could not look inside." }) });
+            : { error: event.error || say`gwt could not look inside.` }) });
           break;
         }
         // The folder is under Git now, or stays on the screen that asked.
         if (mine && current.step === "confirm") {
-          set({ opening: false, ...(event.inspection ? { found: event.inspection, asksTrust: Boolean(event.asks_trust) } : { error: event.error || "The folder could not be put under Git." }) });
+          set({ opening: false, ...(event.inspection ? { found: event.inspection, asksTrust: Boolean(event.asks_trust) } : { error: event.error || say`The folder could not be put under Git.` }) });
           break;
         }
         if (!mine || current.step !== "check") break;
@@ -474,7 +477,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
           // Known only for the place gwt proposed.
           taken: Boolean(event.clone_exists) && (!current.parent || current.parent === event.clone_parent),
         });
-        else set({ step: "pick", target: null, error: event.error || "gwt could not look inside." });
+        else set({ step: "pick", target: null, error: event.error || say`gwt could not look inside.` });
         break;
       case "clone_project_progress":
         // It says once more when the copy is there and the project opens.
@@ -482,7 +485,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
         break;
       case "clone_project_error":
         if (cloning) set({
-          opening: false, error: event.message || "The repository could not be copied.",
+          opening: false, error: event.message || say`The repository could not be copied.`,
           existingUrl: event.existing_project_key ? projectUrl(event.existing_project_key) : "",
         });
         break;
@@ -493,7 +496,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
         if (mine) finish(event);
         break;
       case "project_open_error":
-        if (mine) set({ opening: false, error: event.message || "The project could not be opened." });
+        if (mine) set({ opening: false, error: event.message || say`The project could not be opened.` });
         break;
       default:
     }

@@ -204,6 +204,8 @@ struct Computer<'a> {
     pm_files: bool,
     /// It gives a message to its PM once, however often the phone sends it.
     pm_once: bool,
+    /// The language it is shown in, `en` or `ja`.
+    language: &'static str,
 }
 
 #[derive(Serialize)]
@@ -825,6 +827,7 @@ impl MobileReadPump {
             screens: &SCREENS,
             pm_files: true,
             pm_once: true,
+            language: crate::words::language(),
         };
         if let Ok(frame) = encode_text_frame(&frame) {
             self.grids.push(MobileReadDelivery {

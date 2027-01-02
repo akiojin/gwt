@@ -5,6 +5,7 @@ import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { say } from "../../../web/say.js";
 
 // Opening a project for the first time. The host (crates/gwt/web/open-project.js)
 // derives everything shown here; this surface only draws it.
@@ -58,7 +59,7 @@ function Work({ view, actions, titleRef }) {
       <ol className="gwt-initial__list gwt-open__steps" data-open-steps>
         {view.steps.map(step => (
           <li className="gwt-initial__row" key={step.label} data-state={step.state} aria-current={step.state === "running" ? "step" : undefined}>
-            <TaskMark state={{ done: "done", running: "running", next: "idle" }[step.state]} label={{ done: "Done", running: "Now", next: "Next" }[step.state]} />
+            <TaskMark state={{ done: "done", running: "running", next: "idle" }[step.state]} label={{ done: say`Done`, running: say`Now`, next: say`Next` }[step.state]} />
             <span>{step.label}</span>
           </li>
         ))}
@@ -128,7 +129,7 @@ function Confirm({ view, actions, titleRef }) {
               {row.turn ? <input type="checkbox" role="switch" className="settings-checkbox settings-switch" data-open-auto aria-label={row.turn.label}
                 checked={row.turn.on} disabled={view.opening} onChange={() => actions.turnAuto(!row.turn.on)} /> : null}
               {row.pick ? <SettingsSelect aria-label={row.label} data-open-base="" value={row.pick.value} disabled={view.opening || row.pick.busy}
-                choices={row.pick.names.map(name => [name, name || "Choose…"])} onChoose={actions.useBase} /> : null}
+                choices={row.pick.names.map(name => [name, name || say`Choose…`])} onChoose={actions.useBase} /> : null}
               {row.open ? <AccountChoice choice={row.choice} disabled={view.opening} onChoose={actions.useAccounts} /> : null}
             </li>
           ))}
@@ -166,7 +167,7 @@ export function OpenProject({ store, actions }) {
         <p className="gwt-initial__status" role="status">{view.status}</p>
         {view.error ? (
           <p className="gwt-initial__error gwt-open__error" role="alert" data-open-error>
-            {view.error}{view.existingUrl ? <> <a href={view.existingUrl}>Open it</a></> : null}
+            {view.error}{view.existingUrl ? <> <a href={view.existingUrl}>{say`Open it`}</a></> : null}
           </p>
         ) : null}
         {view.step === "confirm" ? <Confirm view={view.confirm} actions={actions} titleRef={titleRef} />

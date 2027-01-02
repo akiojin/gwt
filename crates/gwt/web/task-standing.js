@@ -23,7 +23,7 @@ export function withStandings(before, { revision, full, tasks, removed }) {
 // its agent waits for something gwt goes on with. `idle`: its agent has nothing to do.
 export function standingView(standing, { closed = false } = {}) {
   // Only uncatalogued tasks lack an answer. Never override a supplied state.
-  const { state, pause = null, kind = null, reason = "", next = null } = standing ?? {};
+  const { state, pause = null, kind = null, reason = "", next = null, by_agent: byAgent = false } = standing ?? {};
   const fallback = closed ? "done" : "backlog";
-  return { group: GROUPS[state] ?? fallback, halted: pause === "stopped", paused: pause === "waits", idle: pause === "idle", kind, reason, next };
+  return { group: GROUPS[state] ?? fallback, halted: pause === "stopped", paused: pause === "waits", idle: pause === "idle", kind, reason, next, byAgent };
 }

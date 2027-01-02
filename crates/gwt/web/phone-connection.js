@@ -5,6 +5,7 @@
 import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { qrPath } from "./qr-code.js";
+import { say } from "./say.js";
 
 const ENDPOINT = "/internal/mobile/panel";
 // Asked only while the person waits for the next step of a pairing, or for the
@@ -47,9 +48,9 @@ export function createPhoneConnection({ window, project }) {
     try {
       const response = await window.fetch(ENDPOINT, request(action));
       const body = await response.json().catch(() => ({}));
-      answer = response.ok ? { view: body } : { error: body.error || "gwt could not do this. Try again." };
+      answer = response.ok ? { view: body } : { error: body.error || say`gwt could not do this. Try again.` };
     } catch {
-      answer = { error: "Not connected to gwt. Try again once the connection is back." };
+      answer = { error: say`Not connected to gwt. Try again once the connection is back.` };
     }
     // A later press already asked for something newer.
     if (mine !== latest) return;
@@ -72,7 +73,7 @@ export function createPhoneConnection({ window, project }) {
     turnOff: () => act({ action: "disable" }),
     pair(createRepository = false) {
       const key = project();
-      if (!key) return update({ error: "Open a project first. A phone is allowed for one project." });
+      if (!key) return update({ error: say`Open a project first. A phone is allowed for one project.` });
       return act({ action: "pair", project: key, create_repository: createRepository });
     },
     cancelPairing: () => act({ action: "cancel_pairing" }),

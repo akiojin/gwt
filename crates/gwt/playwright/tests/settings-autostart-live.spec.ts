@@ -483,7 +483,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "system" } })));
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       const panel = settings.locator('[data-system-settings-content]');
-      const language = panel.getByLabel("Language agents write in", { exact: true });
+      const language = panel.getByLabel("Language", { exact: true });
       const trust = panel.getByLabel("Let Codex run gwt's checks", { exact: true });
       const status = panel.locator('[data-role="system-settings-status"]');
       const show = (tab: string) => openSettingsTab(settings, tab);
@@ -663,7 +663,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const toggle = panel.getByLabel("Launch gwt at login", { exact: true });
       const status = panel.locator('[data-role="autostart-settings-status"]');
       const systemStatus = panel.locator('[data-role="system-settings-status"]');
-      const language = panel.getByLabel("Language agents write in", { exact: true });
+      const language = panel.getByLabel("Language", { exact: true });
       const show = (tab: string) => openSettingsTab(settings, tab);
       const saveLanguage = async (value: string) => {
         await show("general");

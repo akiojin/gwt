@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { say } from "./say.js";
 
 // What the person asked the project's PM (issue-window-sole-work-surface
 // FR-083 to FR-085). The PM keeps a record of each request with its purpose,
@@ -8,8 +9,8 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // reports, which this page reads anyway; only an open request is read by itself.
 
 const NO_ANSWER_MS = 15_000;
-const NOT_RUNNING = "This project's PM is not running, so its records cannot be read now.";
-const CHANGED = "This request changed meanwhile, so nothing was sent. It is shown as it is now. What you wrote is still here.";
+const NOT_RUNNING = say`This project's PM is not running, so its records cannot be read now.`;
+const CHANGED = say`This request changed meanwhile, so nothing was sent. It is shown as it is now. What you wrote is still here.`;
 const CLOSED = Object.freeze({ key: null, form: null, problem: null });
 const BEFORE_IT_ENDS = ["pending", "in_progress", "waiting"];
 

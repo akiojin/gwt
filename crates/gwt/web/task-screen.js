@@ -6,6 +6,7 @@ import { uploadAttachmentFile } from "./attachment-upload.js";
 import { OUT_OF_QUEUE, decidedOf, notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
 import { TASK_GROUPS } from "./tasks-view.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
+import { say, said } from "./say.js";
 
 // What the task itself is doing, in the words of the Tasks list. One agent at
 // work says it better, so its own state stands there until the task needs a
@@ -13,8 +14,8 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 function stateOf(task) {
   if (task.number === null) return null;
   const { group, halted } = task.standing, { label } = TASK_GROUPS[group];
-  if (halted) return { state: "stopped", stateLabel: "Stopped" };
-  if (group === "queued") return { state: "queued", stateLabel: task.position ? `${label} · ${task.position}` : label };
+  if (halted) return { state: "stopped", stateLabel: say`Stopped` };
+  if (group === "queued") return { state: "queued", stateLabel: task.position ? say`Queued · ${task.position}` : label };
   // One agent at work says it better.
   if (group === "backlog" || group === "active" && task.sessions.length < 2) return null;
   return { state: TASK_GROUPS[group].mark, stateLabel: label };
@@ -47,14 +48,15 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions,
     replyTo: (noteId, text) => answers.reply(place.read().number, noteId, text),
     reportCheck: (check, works, note) => answers.reportCheck(place.read().number, check, works, note),
+    // A report goes to gwt's own Issues, so it stays in English.
     reportFailure: onReport && (({ held, stopped, reason }) => {
       const { number } = place.read();
       onReport({ message: `${number ? `Task #${number}` : "An agent"} ${held ? "was given up" : stopped ? "stopped part-way" : "could not start"}: ${reason}` });
     }),
     startOnHost: onStartOnHost && (() => onStartOnHost(place.read().number)),
-    askPmAbout: onAskPm && (question => onAskPm(`About “${question.question}”${place.read().number ? ` (#${place.read().number})` : ""}: `)),
+    askPmAbout: onAskPm && (question => onAskPm(`${place.read().number ? say`About “${question.question}” (#${place.read().number}):` : say`About “${question.question}”:`} `)),
     readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenTask, openTheme: onOpenTheme, openFact: onOpenFact,
-    moveInQueue, goTo: onGo, retryGithub: onGithubRetry, askPm: onAskPm && (request => onAskPm(`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
+    moveInQueue, goTo: onGo, retryGithub: onGithubRetry, askPm: onAskPm && (request => onAskPm(say`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   let drafted = null, recordsRead = null;
   // What was put on record about the task on the screen, read when it is shown
@@ -83,7 +85,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   }
   function receiveTokens(event) {
     if (!used.requestId || used.requestId !== event.request_id) return false;
-    used = { ...used, requestId: null, tokens: event.tokens ?? used.tokens, error: event.error || "" };
+    used = { ...used, requestId: null, tokens: event.tokens ?? used.tokens, error: said(event.error) || "" };
     draw();
     return true;
   }
@@ -124,22 +126,22 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     if (notes.question?.id !== question.id || notes.question.busy) return;
     const requestId = ++reads;
     const went = send({ ...(answer ? { kind: "answer_decision", answer } : { kind: "defer_decision" }), id: project, request_id: requestId, decision_id: question.id });
-    mark(went === "sent" ? { reply: answer?.replace(/^\d+\. /, ""), busy: true, status: answer ? "Sending your answer…" : null, error: null, requestId }
-      : { busy: false, status: null, error: "Not connected to gwt. Answer again when the connection is back." });
+    mark(went === "sent" ? { reply: answer?.replace(/^\d+\. /, ""), busy: true, status: answer ? say`Sending your answer…` : null, error: null, requestId }
+      : { busy: false, status: null, error: say`Not connected to gwt. Answer again when the connection is back.` });
   }
-  const DISCONNECTED = "Not connected to gwt. Try again when the connection is back.";
+  const DISCONNECTED = say`Not connected to gwt. Try again when the connection is back.`;
   // The last answer given here can be taken back; the question then waits again.
-  function takeBackAnswer(said) {
+  function takeBackAnswer(last) {
     const requestId = ++reads;
-    const went = send({ kind: "reopen_decision", id: project, request_id: requestId, decision_id: said.id });
-    notes = { ...notes, said: { ...said, busy: went === "sent", requestId, error: went === "sent" ? "" : DISCONNECTED } };
+    const went = send({ kind: "reopen_decision", id: project, request_id: requestId, decision_id: last.id });
+    notes = { ...notes, said: { ...last, busy: went === "sent", requestId, error: went === "sent" ? "" : DISCONNECTED } };
     draw();
   }
   function receiveAnswer(event) {
-    const { said } = notes;
-    if (event.action === "reopen" && event.id === project && said?.busy && event.request_id === said.requestId) {
+    const { said: last } = notes;
+    if (event.action === "reopen" && event.id === project && last?.busy && event.request_id === last.requestId) {
       if (event.ok) answered = null;
-      notes = { ...notes, said: event.ok ? null : { ...said, busy: false, error: event.error || "The answer could not be taken back." } };
+      notes = { ...notes, said: event.ok ? null : { ...last, busy: false, error: said(event.error) || say`The answer could not be taken back.` } };
       draw();
       readNotes();
       return true;
@@ -147,12 +149,12 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     const mine = event.id === project && notes.question?.busy && event.request_id === notes.question.requestId;
     if (mine && event.ok && event.action === "defer") mark({ busy: false, status: null, error: null, deferred: true });
     else if (mine && event.ok) {
-      const { id, question, kind, reply } = notes.question;
+      const { id, question, approval, reply } = notes.question;
       answered = { id: event.decision_id, reads };
       // An approval has let its one step go ahead.
-      notes = { ...notes, question: null, said: kind === "Approval" ? null : { id, question, answer: reply, busy: false, error: "" } };
+      notes = { ...notes, question: null, said: approval ? null : { id, question, answer: reply, busy: false, error: "" } };
       draw();
-    } else if (mine) mark({ busy: false, status: null, error: event.error || "The answer was not recorded." });
+    } else if (mine) mark({ busy: false, status: null, error: said(event.error) || say`The answer was not recorded.` });
     // Answered somewhere else, it is not asked here any more either.
     readNotes();
     return mine;
@@ -189,7 +191,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   function receiveQueue(event) {
     if (!queueing.asked || event.operation !== queueing.operation || !event.issue_numbers?.includes(queueing.number)) return false;
     const [held] = event.held || [];
-    queueing = { ...queueing, asked: false, error: event.error || (held ? held.working ? `Not added. ${held.machine} is working on it.` : `Not added. It is in the queue of ${held.machine}.` : "") };
+    queueing = { ...queueing, asked: false, error: said(event.error) || (held ? held.working ? say`Not added. ${held.machine} is working on it.` : say`Not added. It is in the queue of ${held.machine}.` : "") };
     draw();
     return true;
   }
@@ -205,7 +207,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   }
   function receiveStop(event) {
     if (stopping.requestId !== event.request_id) return false;
-    stopping = { number: event.issue_number, requestId: null, error: event.error || "" };
+    stopping = { number: event.issue_number, requestId: null, error: said(event.error) || "" };
     draw();
     return true;
   }

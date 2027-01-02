@@ -1,6 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { ultrafastUnavailableReason } from "./launch-controls.js";
 import { mountIsland } from "./react/islands.js";
+import { say, said } from "./say.js";
 
 // Starting an agent by hand (launch-wizard). gwt owns the wizard and sends it
 // whole after every change; this keeps it with what only the page knows: what
@@ -20,7 +21,7 @@ const CLOSED = Object.freeze({
   advisory: { loading: false, results: [] },
 });
 // What was found, in the words of the screens that open it.
-const SIMILAR_KINDS = { works: "Earlier work", issues: "Task", specs: "Specification", board: "Message" };
+const SIMILAR_KINDS = { works: say`Earlier work`, issues: say`Task`, specs: say`Specification`, board: say`Message` };
 const HOLDER_ACTIONS = ["stop_and_start_successor", "move_existing_pane"];
 const ADVISORY_DELAY_MS = 280;
 
@@ -30,14 +31,14 @@ const STEP_PHASES = { path: "path", setup: "settings", runtime: "runtime", start
   tool: "settings", plan: "runtime", confirm: "confirm" };
 
 const METHOD_GROUPS = [
-  { id: "recommended", title: "Recommended", copy: "Best next step for the current state." },
-  { id: "available", title: "Available", copy: "Other ways to start, resume, or focus this agent." },
-  { id: "unavailable", title: "Unavailable", copy: "Requires saved settings, saved sessions, or a running agent." },
+  { id: "recommended", title: say`Recommended`, copy: say`Best next step for the current state.` },
+  { id: "available", title: say`Available`, copy: say`Other ways to start, resume, or focus this agent.` },
+  { id: "unavailable", title: say`Unavailable`, copy: say`Requires saved settings, saved sessions, or a running agent.` },
 ];
 // The resume methods open an earlier conversation again with its input on.
 // Going on with a work as a new generation is the work's own action.
 const METHOD_INTENTS = { continue_last_session: "resume", open_session_picker: "resume", focus_running_session: "focus" };
-const PENDING_METHOD = { resume: "Opening...", focus: "Focusing...", launch: "Preparing..." };
+const PENDING_METHOD = { resume: say`Opening...`, focus: say`Focusing...`, launch: say`Preparing...` };
 
 // Remote and local branches are one thing here: only the name is shown. The
 // action keeps the name as gwt sent it.
@@ -80,8 +81,8 @@ function methodsOf(state) {
     const enabled = method.enabled !== false, intent = METHOD_INTENTS[method.kind] ?? "launch";
     const pending = state.pending?.action.kind === "use_start_method" && state.pending.action.method === method.kind;
     const group = groups.get(method.group) ?? groups.get(enabled ? "available" : "unavailable");
-    group.push({ kind: method.kind, intent, enabled, pending, recommended: method.recommended === true, badge: method.badge, summary: method.summary,
-      title: pending ? PENDING_METHOD[intent] : method.label, detail: enabled ? method.detail : method.disabled_reason });
+    group.push({ kind: method.kind, intent, enabled, pending, recommended: method.recommended === true, badge: said(method.badge), summary: said(method.summary),
+      title: pending ? PENDING_METHOD[intent] : said(method.label), detail: said(enabled ? method.detail : method.disabled_reason) });
   }
   return METHOD_GROUPS.map(group => ({ ...group, methods: groups.get(group.id) })).filter(group => group.methods.length);
 }
@@ -89,9 +90,9 @@ function methodsOf(state) {
 function speedOf(wizard) {
   if (wizard.selected_agent_id !== "codex" || !wizard.show_codex_speed) return null;
   const unavailable = ultrafastUnavailableReason(wizard.codex_ultrafast_unavailable_reason);
-  const options = [{ value: "off", label: "Off" }, { value: "fast", label: "Fast" }];
+  const options = [{ value: "off", label: say`Off` }, { value: "fast", label: say`Fast` }];
   // A saved speed stays visible; the reason below says that it is unavailable.
-  if (!unavailable || wizard.codex_speed === "ultrafast") options.push({ value: "ultrafast", label: "Ultrafast", disabled: Boolean(unavailable) });
+  if (!unavailable || wizard.codex_speed === "ultrafast") options.push({ value: "ultrafast", label: say`Ultrafast`, disabled: Boolean(unavailable) });
   return { options, selected: wizard.codex_speed || "off", unavailable };
 }
 
@@ -106,22 +107,22 @@ function runtimeOf(wizard, confirmation, confirm, setup) {
 function holderView(holder) {
   const target = canTarget(holder);
   return { fingerprint: holder.fingerprint || "", summary: holder.holder_summary || (holder.holder_session_id
-    ? `Session ${holder.holder_session_id} is holding this work.` : "An existing session is holding this work."),
+    ? say`Session ${holder.holder_session_id} is holding this work.` : say`An existing session is holding this work.`),
   reasons: [
-    !(target && holder.stop_available === true) && (holder.stop_unavailable_reason || "Stop and start successor is unavailable for this session."),
-    !(target && holder.move_available === true) && (holder.move_unavailable_reason || "Move existing pane is unavailable for this session."),
+    !(target && holder.stop_available === true) && (said(holder.stop_unavailable_reason) || say`Stop and start successor is unavailable for this session.`),
+    !(target && holder.move_available === true) && (said(holder.move_unavailable_reason) || say`Move existing pane is unavailable for this session.`),
   ].filter(Boolean) };
 }
 
-const submitLabel = wizard => wizard.primary_action_label || (wizard.is_hydrating ? "Loading..." : wizard.runtime_context_resolved === false ? "Continue"
-  : wizard.branch_mode === "create_new" ? "Create and launch" : "Launch");
+const submitLabel = wizard => said(wizard.primary_action_label) || (wizard.is_hydrating ? say`Loading...` : wizard.runtime_context_resolved === false ? say`Continue`
+  : wizard.branch_mode === "create_new" ? say`Create and launch` : say`Launch`);
 
 function launchWizardView(state) {
   const { wizard, opening, openError, pending } = state;
   if (!isOpen(state)) return null;
-  if (opening) return { busy: true, title: opening.title, meta: opening.meta, message: opening.message, cancel: { label: "Cancel", disabled: true } };
-  if (openError) return { title: openError.title, meta: openError.title === "Start Work" ? "Plan Agent launch" : "Launch Agent", error: openError.message,
-    cancel: { label: "Close", disabled: false } };
+  if (opening) return { busy: true, title: opening.title, meta: opening.meta, message: opening.message, cancel: { label: say`Cancel`, disabled: true } };
+  if (openError) return { title: said(openError.title), meta: openError.title === "Start Work" ? say`Plan Agent launch` : say`Launch Agent`, error: said(openError.message),
+    cancel: { label: say`Close`, disabled: false } };
   const locked = isLocked(state), holder = holderOf(wizard), target = canTarget(holder);
   const launching = pending?.action.kind === "submit" || Boolean(wizard.launch_materialization_pending);
   const waits = Boolean(wizard.is_hydrating || wizard.runtime_resolution_pending);
@@ -136,23 +137,23 @@ function launchWizardView(state) {
   const picker = wizard.mode === "existing_branch";
   return {
     wizard, plan, confirm, settings, blocked: locked, busy: locked, answered: state.answered >= state.awaiting,
-    title: wizard.title || "Launch Agent",
-    meta: takesRequest(state) ? "Plan Agent launch" : `Selected branch · ${branchLabel(wizard.selected_branch_name || wizard.branch_name || "Work")}`,
-    error: wizard.error || wizard.hydration_error || "",
+    title: said(wizard.title) || say`Launch Agent`,
+    meta: takesRequest(state) ? say`Plan Agent launch` : say`Selected branch · ${branchLabel(wizard.selected_branch_name || wizard.branch_name || say`Work`)}`,
+    error: said(wizard.error || wizard.hydration_error || ""),
     dimmed: Boolean(wizard.runtime_resolution_pending) || locked,
     locked: Boolean(wizard.runtime_resolution_pending || locked || wizard.agent_setup?.pending),
-    back: holder ? { label: pending?.action.kind === "move_existing_pane" ? "Moving..." : "Move existing pane", disabled: locked || !target || holder.move_available !== true }
-      : wizard.show_back_button ? { label: "Back", disabled: locked || waits } : null,
-    cancel: { label: "Cancel", disabled: locked },
-    submit: holder ? { destructive: true, label: pending?.action.kind === "stop_and_start_successor" ? "Stopping..." : "Stop and start successor",
+    back: holder ? { label: pending?.action.kind === "move_existing_pane" ? say`Moving...` : say`Move existing pane`, disabled: locked || !target || holder.move_available !== true }
+      : wizard.show_back_button ? { label: say`Back`, disabled: locked || waits } : null,
+    cancel: { label: say`Cancel`, disabled: locked },
+    submit: holder ? { destructive: true, label: pending?.action.kind === "stop_and_start_successor" ? say`Stopping...` : say`Stop and start successor`,
       disabled: locked || !target || holder.stop_available !== true }
-      : { label: launching ? "Launching..." : submitLabel(wizard), disabled: locked || waits || wizard.primary_action_enabled === false },
-    steps: (wizard.progress_steps || []).map(step => ({ key: step.key, label: step.label, detail: step.detail, state: step.state || "pending",
+      : { label: launching ? say`Launching...` : submitLabel(wizard), disabled: locked || waits || wizard.primary_action_enabled === false },
+    steps: (wizard.progress_steps || []).map(step => ({ key: step.key, label: said(step.label), detail: said(step.detail), state: step.state || "pending",
       phase: ["active", "done"].includes(step.state) ? STEP_PHASES[step.key] ?? null : null })),
     notes: [
-      wizard.is_hydrating && { text: "Loading the branch, recent sessions, and Docker options..." },
-      wizard.runtime_resolution_pending && { text: wizard.runtime_resolution_message || "Preparing runtime..." },
-      launching && { text: wizard.launch_materialization_message || "Preparing worktree...", pending: true },
+      wizard.is_hydrating && { text: say`Loading the branch, recent sessions, and Docker options...` },
+      wizard.runtime_resolution_pending && { text: said(wizard.runtime_resolution_message) || say`Preparing runtime...` },
+      launching && { text: said(wizard.launch_materialization_message) || say`Preparing worktree...`, pending: true },
     ].filter(Boolean),
     holder: holder && holderView(holder),
     request: takesRequest(state) && !plan ? { draft: state.request.draft, advisory: state.advisory } : null,
@@ -299,7 +300,7 @@ export function createLaunchWizardSurface({ document, sendWizardAction, requestW
   return {
     visibilityModel,
     openLaunchAgentPendingWizard() {
-      state.update(() => ({ ...CLOSED, opening: { title: "Launch Agent", meta: "Agent launch", message: "Preparing Launch Agent..." } }));
+      state.update(() => ({ ...CLOSED, opening: { title: say`Launch Agent`, meta: say`Agent launch`, message: say`Preparing Launch Agent...` } }));
     },
     applyLaunchWizardStateEvent({ wizard }) {
       const anew = Boolean(wizard && !state.read().wizard);
@@ -308,12 +309,12 @@ export function createLaunchWizardSurface({ document, sendWizardAction, requestW
       if (anew) bringBackRequest();
     },
     applyLaunchWizardOpenErrorEvent({ title, message }) {
-      state.update(() => ({ ...CLOSED, openError: { title: title || "Launch Agent", message: message || "Unable to open Launch Wizard" } }));
+      state.update(() => ({ ...CLOSED, openError: { title: title || say`Launch Agent`, message: message || say`Unable to open Launch Wizard` } }));
     },
     applyWorkAdvisoryResultEvent(event) {
       if (event?.request_id < latestAdvisory) return;
       const found = Array.isArray(event?.results) ? event.results.slice(0, 5) : [];
-      patch({ advisory: { loading: false, results: found.map(result => ({ kind: SIMILAR_KINDS[result.scope] || "Earlier work",
+      patch({ advisory: { loading: false, results: found.map(result => ({ kind: SIMILAR_KINDS[result.scope] || say`Earlier work`,
         title: result.title || "", subtitle: result.subtitle || "", opens: similarWork.opens(result), found: result })) } });
     },
     // The answer to a search was lost with the connection.

@@ -2,10 +2,11 @@
 // project (worktree-cleanup FR-022). The Branches screen has the same choice.
 import { createUiStateStore } from "./ui-state-store.js";
 import { createIslandContainer, mountIsland, removeIslandContainer } from "./react/islands.js";
+import { say } from "./say.js";
 
 // The Branches screen counts its requests from 1 on the same replies.
 const FIRST_REQUEST = 2_000_000_000;
-const NOT_CONNECTED = "gwt is not connected. Try again once it is.";
+const NOT_CONNECTED = say`gwt is not connected. Try again once it is.`;
 const EMPTY = Object.freeze({ cleanup: null, pending: false, asking: false, error: "" });
 
 export function createProjectCleanup({ send, repliesModel }) {
@@ -23,7 +24,7 @@ export function createProjectCleanup({ send, repliesModel }) {
     // A later press already asked for something newer.
     if (!reply || reply.request_id !== request) return;
     if (reply.reply === "auto_cleanup") set({ pending: false, cleanup: reply.auto_cleanup });
-    else set({ pending: false, error: reply.message || "gwt could not read this." });
+    else set({ pending: false, error: reply.message || say`gwt could not read this.` });
   });
 
   const save = mode => ask({ action: "set_auto_cleanup", mode });

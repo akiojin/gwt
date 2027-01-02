@@ -2142,6 +2142,7 @@ mod tests {
                 "screens": crate::mobile_screen::SCREENS,
                 "pm_files": true,
                 "pm_once": true,
+                "language": crate::words::language(),
             })
         );
         let Some(MobileProjectRequest::View {

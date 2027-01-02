@@ -3,13 +3,14 @@ import { useCopied } from "../hosts/useCopied.js";
 import { useNativeChange } from "../hosts/useNativeChange.js";
 import { useSlidingMark } from "../hosts/useSlidingMark.js";
 import { CopyMark } from "./CopyMark.jsx";
+import { say } from "../../../web/say.js";
 
 export const SettingsButton = ({ children, ...rest }) => <button type="button" className="wizard-button" {...rest}>{children}</button>;
 
 // What copying came to stands on the button that was pressed.
 export function SettingsCopy({ text, onCopy, ...rest }) {
   const [said, copy] = useCopied(() => onCopy(text), { failureStays: true });
-  return <SettingsButton {...rest} data-said={said ?? undefined} onClick={copy}><CopyMark copied={said === "copied"} />{{ copied: "Copied", failed: "Not copied" }[said] ?? "Copy"}</SettingsButton>;
+  return <SettingsButton {...rest} data-said={said ?? undefined} onClick={copy}><CopyMark copied={said === "copied"} />{{ copied: say`Copied`, failed: say`Not copied` }[said] ?? say`Copy`}</SettingsButton>;
 }
 
 // Something the other settings screen decides (FR-038).

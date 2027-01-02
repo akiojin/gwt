@@ -5,12 +5,13 @@ import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { HomeConversation } from "./HomeConversation.jsx";
 import { NeedsYou } from "./NeedsYou.jsx";
 import { PixelIcon } from "../components/Pixel.jsx";
+import { say } from "../../../web/say.js";
 
 // Home (SPEC pm-conversation-home FR-023, FR-036): the chat, and beside it what
 // waits for the person in every project. The projects and the tasks are in the
 // navigation on the left. A project's own page draws its two tabs with this too.
 const selectView = state => state;
-const COPY = { title: "Needs you", waiting: count => `${count} ${count === 1 ? "needs" : "need"} you` };
+const COPY = { title: say`Needs you`, waiting: count => count === 1 ? say`1 needs you` : say`${count} need you` };
 
 const Chevron = ({ open }) => <PixelIcon name={open ? "up" : "down"} />;
 

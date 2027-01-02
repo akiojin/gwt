@@ -26,7 +26,7 @@ from this chat, so never send them to another screen to give an instruction,
 get a result or answer a decision.
 
 Run every operation below as gwtd JSON, one envelope per call. Reply in the
-owner's language.
+language that `Use language` names, until the owner asks for another one.
 
 ## What a project's PM gets
 

@@ -4,6 +4,7 @@
 // FR-072). `gwt` is the one this page is connected to.
 
 import { withoutFiles } from "./composer-files.js";
+import { say, said } from "./say.js";
 
 /// A page that is open over plain http has no `randomUUID`.
 const nameOfItsOwn = () => crypto.randomUUID?.()
@@ -17,9 +18,9 @@ export const isUnsure = why => /^(?:PTY I\/O error|Input delivery is uncertain|g
 /// of the PM's terminal, or stood there with it.
 const LEFT_THERE = /input line holds text that was not sent|is not in the agent's input line/;
 export const isHeldBack = why => why === HELD_BACK || LEFT_THERE.test(why ?? "");
-const HELD_BACK = "The PM's terminal holds words that were not sent.";
+const HELD_BACK = say`The PM's terminal holds words that were not sent.`;
 /// Why it did not go, in words that help.
-export const reasonOf = why => (isHeldBack(why) ? HELD_BACK : why ?? "");
+export const reasonOf = why => (isHeldBack(why) ? HELD_BACK : said(why ?? ""));
 
 /// How long one may be without any word of gwt before the person is
 /// told and decides.
@@ -27,10 +28,10 @@ const PATIENCE_MS = 30_000;
 /// Words the terminal broke or joined, and long ones that were cut, are the same.
 const plain = text => (text ?? "").split(/\s+/).join(" ").trim();
 function isText(text, sent) {
-  const said = withoutFiles(text) ?? { text, files: [] };
-  const [one, other] = [plain(said.text), plain(sent.text)];
+  const words = withoutFiles(text) ?? { text, files: [] };
+  const [one, other] = [plain(words.text), plain(sent.text)];
   const same = one === other || (one.endsWith("…") && one.length > 1000 && other.startsWith(one.slice(0, -1)));
-  return same && said.files.length === sent.files.length;
+  return same && words.files.length === sent.files.length;
 }
 
 /// One of them: `state` is `files` while its files go to gwt once
@@ -102,7 +103,7 @@ export class Outbox {
       if (!this.items.includes(item) || !["waiting", "files", "lost", "given"].includes(item.state)) return;
       // gwt said that the PM has it, and its list is about newer ones by now.
       if (item.state === "given") this.done(item);
-      else this.fail(item, item.asked ? "" : "The connection was lost.", !item.asked);
+      else this.fail(item, item.asked ? "" : say`The connection was lost.`, !item.asked);
       this.changed();
     }, PATIENCE_MS);
     // Only a test outside of a browser would wait for it.
@@ -210,8 +211,8 @@ export class Outbox {
       if (item.there && !["sending", "refused", "lost"].includes(item.there.sent)) this.settle(item);
     } catch (error) {
       if (error?.refused && isHeldBack(error.message)) this.fail(item, HELD_BACK, true);
-      else if (error?.refused && isUnsure(error.message)) this.fail(item, "Look at the PM's terminal before you send it again.", false);
-      else if (error?.refused) this.fail(item, error.message, true);
+      else if (error?.refused && isUnsure(error.message)) this.fail(item, say`Look at the PM's terminal before you send it again.`, false);
+      else if (error?.refused) this.fail(item, said(error.message), true);
       else if (this.connection === connection) this.fail(item, "", false);
       else {
         item.state = "lost";

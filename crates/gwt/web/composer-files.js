@@ -1,3 +1,5 @@
+import { say } from "./say.js";
+
 // The files that go with a message to an agent (task-conversation-screen
 // FR-030). They are added as soon as they are chosen, so what is wrong with one
 // is known before the message goes. Once sent, only their place in the agent's
@@ -8,7 +10,7 @@
 const MOST = 16;
 const PREVIEWED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 // An `upload` that knows what the person can do about it says so in `reason`.
-const reasonOf = error => error?.reason ? error.reason : error?.status === 413 ? "This file is too large." : "This file could not be added.";
+const reasonOf = error => error?.reason ? error.reason : error?.status === 413 ? say`This file is too large.` : say`This file could not be added.`;
 
 // `read` and `write` hold the files of one session's composer. `write` ignores
 // a session that is no longer on the screen. `upload` gets a signal, which
@@ -31,7 +33,7 @@ export function createComposerFiles({ upload, read, write, urls = globalThis.URL
   return {
     // Answers why nothing was added, or "".
     choose(sessionId, chosen) {
-      if (read(sessionId).length + chosen.length > MOST) return `Add up to ${MOST} files to one message.`;
+      if (read(sessionId).length + chosen.length > MOST) return say`Add up to ${MOST} files to one message.`;
       const added = chosen.map(file => {
         const id = ++last, preview = PREVIEWED.has(file.type) ? urls.createObjectURL(file) : null;
         originals.set(id, { file, preview });
