@@ -45,6 +45,7 @@ mod identity;
 pub mod known_workarounds;
 mod overall_pm;
 mod pm_answer_due;
+mod pm_at_hand;
 pub mod pm_loop_stop_check;
 pub mod pm_question_guard;
 pub(crate) mod pm_reporting;

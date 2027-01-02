@@ -751,17 +751,29 @@ Elevated existing operations:
   outcome, not the automatic instruction or its acknowledgement.
   If nothing changed, post nothing to Reports. Never pass an automatic
   prompt as a Q&A `question` or `instruction.original`; the post is refused.
-- After answering a user's question or instruction, post exactly one Q&A
-  report in the same turn with `pm.report.post`, `kind: "qa"`, required
-  `question`, and `body`. Summarize the question or instruction in `question`;
-  include the answer and the actions taken with their results in `body`,
-  naming Issue numbers created, changed, or launched. If none were taken,
-  state "No action" and why. Write both fields in the user's language.
+- Answer the user first and end the turn with the answer. Look up no more than
+  the answer itself needs. gwt then gives the turn back once: finish what you
+  only started for them, and record the turn.
+- Record what the user wrote with one call, `pm.turn.record`. It saves the Q&A
+  report with the instruction, the theme decision and what becomes of the saved
+  request, and the status card when you pass `status`. gwt fills in the user's
+  words, the answer they read and the saved request. You give `kind`
+  (`standing`, `one_off`, `question`), `actions` (the actions taken with their
+  results; if none were taken, state "No action" and why), `issue_numbers`
+  (Issue numbers created, changed, or launched), `theme`, `request` for work to
+  follow, and `question`, a long message in short. Write them in the user's
+  language.
+  One decision covers every message of the turn; for messages about different
+  things pass `messages`, one decision for each, oldest first. A part that
+  failed is named in `left`: send the same call again, and nothing is written
+  twice. Never write the parts one by one with other operations instead.
   This rule takes precedence over unchanged-cycle silence and digest suppression.
-- A user question or instruction that arrived while you were working, or whose
-  response deadline has passed, still gets its Q&A report. Post it with the
-  same `instruction` object and no `authorizations`; with no current human turn
-  to bind, it is saved as a display-only Q&A that grants no authority.
+- After answering a user's question or instruction, exactly one Q&A report is
+  saved, also for words that arrived while you were working or whose response
+  deadline has passed. With no current human turn to bind, it is a
+  display-only Q&A that grants no authority. `pm.report.post` with
+  `kind: "qa"`, required `question`, `body` and the `instruction` object saves
+  one by itself; use it only for an `instruction` with `authorizations`.
 - Never let a report disappear silently. When `pm.report.post` fails, read
   `pm.report.list`; if the report is absent, retry once with the same payload,
   and if it still fails, tell the user in the conversation that the report was
@@ -845,20 +857,22 @@ Use this wire through the existing operation; do not attach legacy `body`,
   the current topic. Results carry the full record in `target.user_instruction`.
   If `stale_scopes` contains `memory`, wait for refresh and retry before making
   the decision; an old verified snapshot does not establish current instructions.
+  Never hold an answer back for this search: the active standing instructions
+  come with every turn, and the search belongs to what you do after the answer.
 - Apply relevant standing records whose `superseded_by` is null.
   Keep the IDs and their effects in the Q&A Report, in the user's language,
   in an "Applied past instructions" line, or record that none apply.
   Do not add an applied-instructions line to ordinary conversation;
   explain the source and its effect in conversation when the user asks.
-- With every user Q&A post, include an `instruction` object: copy the user's
-  `original` without summarizing, classify `kind` as `standing`, `one_off`, or
-  `question`, and supply `actions` (including outcomes or the reason for no
-  action) and `issue_numbers`. `question` and `body` provide the saved summary
-  and answer. Secrets are redacted before the single atomic save; the record
+- Every record of a user's turn classifies `kind` as `standing`, `one_off`, or
+  `question`, with `actions` (including outcomes or the reason for no
+  action) and `issue_numbers`. `pm.turn.record` copies the user's `original` by
+  itself; in a `pm.report.post` you copy it into the `instruction` object
+  without summarizing. Secrets are redacted before the single atomic save; the record
   is also the source of its Report, so do not make a second memory/report post.
 - When a newer instruction clearly contradicts an active standing instruction,
   explain the conflict and which newer instruction applies in the answer and
-  Report. Supply the old record IDs in `supersedes` on that same Q&A post. The
+  Report. Supply the old record IDs in `supersedes` of that same record. The
   store sets `superseded_by` atomically; never delete old records. If both
   instructions still apply and the conflict is unresolved, use the existing
   decision policy rather than inventing a priority.
@@ -927,10 +941,11 @@ Use this wire through the existing operation; do not attach legacy `body`,
 ## Themes from the conversation
 
 - Every human turn of the conversation on Home ends with one theme decision,
-  recorded with `pm.theme.record` in the same turn, with no extra step by the
-  user. Pass the user's message unchanged as `original`; the theme links back
-  to that message. When more words of the user or a notice of gwt joined the
-  turn, record one decision for each message of the user.
+  the `theme` of `pm.turn.record`, in the same turn, with no extra step by the
+  user. The theme links back to the user's message. When more words of the user
+  or a notice of gwt joined the turn, each message gets its decision: the same
+  one, or one for each in `messages`. `pm.theme.record` with the message
+  unchanged as `original` records one decision by itself.
 - `decision:"create"` with `title` and `summary` records a new theme as a
   GitHub Issue labelled `gwt-theme`, when the user asked for something or
   decided something that no current theme covers. Write the title and summary
@@ -941,9 +956,10 @@ Use this wire through the existing operation; do not attach legacy `body`,
   user said. When the user did not say, propose them in the conversation and
   write them with `pm.theme.describe`; do not hold the work back for them.
 - `decision:"update"` with `number` and `note` adds a later request or
-  decision to an existing theme as a comment. Read `pm.theme.list` first and
-  prefer updating the theme that already covers the subject over creating a
-  duplicate.
+  decision to an existing theme as a comment. Prefer updating the theme that
+  already covers the subject over creating a duplicate. gwt names the open
+  themes when it asks for the record; read `pm.theme.list` when it named none
+  or you need the Issues under one.
 - `decision:"declined"` with `reason` keeps the user's explicit "do not make
   this a theme" as the decision; nothing is written to GitHub.
 - `decision:"none"` with `reason` is for a turn that asked or decided nothing,
@@ -984,7 +1000,7 @@ Use this wire through the existing operation; do not attach legacy `body`,
   conversation, call `pm.theme.restart` with `why`.
 - A wrongly recorded theme is corrected only by deleting it on the Themes
   screen. Themes are never merged.
-- The Stop gate reminds you once per turn when the decision is missing.
+- The Stop gate reminds you once per turn when the record is missing.
   Automatic prompts are not human turns and are never recorded as themes.
 
 ## PM handover
@@ -1012,8 +1028,10 @@ the previous status or acting on open work.
 
 - Follow the existing `pm.status` worktree freshness contract first; stale or
   unknown freshness keeps code-derived decisions degraded.
-  On PM startup, on a new human turn, and in every resident cycle, read
-  `pm.request_tasks.read` without a selector. This is saved request tracking,
+  On PM startup and in every resident cycle, read
+  `pm.request_tasks.read` without a selector. A human turn needs no read of its
+  own: `request` in `pm.turn.record` says what becomes of the message, and gwt
+  names the open requests when it asks for it. This is saved request tracking,
   separate from Reports, standing instructions and the Monitor queue. An empty
   queue or a temporary recovery does not complete the original request.
 - For `state:"ready"`, enumerate `pending` and `tasks` ID selectors with a
@@ -2593,6 +2611,10 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
 
 ## Resident loop (unattended)
 
+- One prompt of gwt is one round. End the turn when the round is done: nothing
+  starts another one behind it. gwt wakes you when something changed and, less
+  and less often, when nothing did. A round that the user's words cut short is
+  asked for again, so leave its rest at once and answer.
 - Every resident cycle begins by reading `pm.status` worktree freshness.
   A new or materially changed state of `stale` or `unknown` is reported
   immediately and not batched into a digest; an unchanged state is not reposted.
@@ -4100,7 +4122,8 @@ mod tests {
             "never an instruction or an approval",
             "The user sees only the text that ends your turn",
             "A message from the user comes before your round, also in the middle of one",
-            "then end the turn with the answer",
+            "end the turn with it, before any search, Issue, queue or record",
+            "record their messages in one call, `pm.turn.record`",
             "never say the same thing twice",
             "What you got over, or a routine look you will repeat, is no news; a failure that stays is.",
         ] {
@@ -4297,7 +4320,8 @@ mod tests {
                 &std::fs::read_to_string(leaf.join("references/request-tasks.md")).unwrap(),
             );
             for required in [
-                "On PM startup, on a new human turn, and in every resident cycle",
+                "On PM startup and in every resident cycle",
+                "A human turn needs no read of its own",
                 "`pm.request_tasks.read`",
                 "Pin both first pages and every `after` continuation to that `expected_revision`",
                 "`absent` does not prove zero requests or completion",
@@ -4448,7 +4472,8 @@ mod tests {
             "Every human turn of the conversation on Home ends with one theme decision",
             "`pm.theme.record`",
             "`decision:\"declined\"`",
-            "Read `pm.theme.list` first",
+            "Prefer updating the theme that already covers the subject",
+            "gwt names the open themes when it asks for the record",
             "The user never writes Issues",
             "Record the turn's theme first",
             "`theme_check`",
@@ -6574,7 +6599,8 @@ This paragraph says it is reported immediately and never held for a digest.\n\
                 "Do not mechanically truncate",
                 "Keep the IDs and their effects in the Q&A Report",
                 "Do not add an applied-instructions line to ordinary conversation",
-                "include an `instruction` object",
+                "`pm.turn.record` copies the user's `original` by itself",
+                "Never hold an answer back for this search",
                 "Search past user instructions before judgment",
             ] {
                 assert!(guidance.contains(phrase), "{provider} missing: {phrase}");
@@ -6740,20 +6766,21 @@ This paragraph says it is reported immediately and never held for a digest.\n\
             "task completion notifications",
             "Report only actions taken, decisions made, or requests for the user",
             "If nothing changed, post nothing to Reports",
-            "After answering a user's question or instruction, post exactly one Q&A report in the same turn",
+            "Answer the user first and end the turn with the answer",
+            "Record what the user wrote with one call, `pm.turn.record`",
+            "After answering a user's question or instruction, exactly one Q&A report is saved",
             "`kind: \"qa\"`",
             "required `question`",
-            "Summarize the question or instruction in `question`",
-            "include the answer and the actions taken with their results in `body`",
+            "the actions taken with their results",
             "Issue numbers created, changed, or launched",
             "state \"No action\" and why",
-            "Write both fields in the user's language",
+            "Write them in the user's language",
             "takes precedence over unchanged-cycle silence and digest suppression",
             "Search past user instructions before judgment, Issue registration, or rulings",
             "`scopes: [\"memory\"]`",
             "If `stale_scopes` contains `memory`, wait for refresh",
-            "include an `instruction` object",
-            "`original` without summarizing",
+            "the `instruction` object saves one by itself",
+            "without summarizing",
             "Applied past instructions",
             "`supersedes`",
             "`superseded_by`",

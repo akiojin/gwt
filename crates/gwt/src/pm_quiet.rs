@@ -113,7 +113,13 @@ impl Reason {
 }
 
 fn path(project_root: &Path) -> std::path::PathBuf {
-    gwt_core::paths::gwt_project_dir_for_repo_path(project_root).join("project-state/pm-quiet.json")
+    path_in(&gwt_core::paths::gwt_project_dir_for_repo_path(
+        project_root,
+    ))
+}
+
+fn path_in(project: &Path) -> std::path::PathBuf {
+    project.join("project-state/pm-quiet.json")
 }
 
 /// SPEC #4093 FR-008 (Issue #3879): what a PM cycle can act on, reduced to a
@@ -408,20 +414,27 @@ fn run_key((name, run): &(String, String)) -> String {
 }
 
 fn load(project_root: &Path) -> Seen {
+    load_from(&path(project_root))
+}
+
+fn load_from(path: &Path) -> Seen {
     // Unreadable means that nothing was seen: one look too many, none too few.
-    std::fs::read(path(project_root))
+    std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
 fn save(project_root: &Path, seen: &Seen) -> io::Result<()> {
+    save_to(&path(project_root), seen)
+}
+
+fn save_to(path: &Path, seen: &Seen) -> io::Result<()> {
     let bytes = serde_json::to_vec(seen).map_err(io::Error::other)?;
-    let path = path(project_root);
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory)?;
     }
-    gwt_core::atomic_file::write_atomic(&path, &bytes)
+    gwt_core::atomic_file::write_atomic(path, &bytes)
 }
 
 fn seconds_between(before: &str, now: &str) -> Option<i64> {
@@ -536,10 +549,19 @@ fn reason(
 
 /// The wake never reached the PM, so it still has to look.
 pub fn missed(project_root: &Path) {
-    if !path(project_root).exists() {
+    missed_at(&path(project_root));
+}
+
+/// The same, where the gwt folder of the project is known.
+pub fn missed_in(project: &Path) {
+    missed_at(&path_in(project));
+}
+
+fn missed_at(path: &Path) {
+    if !path.exists() {
         return;
     }
-    let mut seen = load(project_root);
+    let mut seen = load_from(path);
     let due = std::mem::take(&mut seen.telling);
     for run in &due {
         seen.told.remove(run);
@@ -551,7 +573,7 @@ pub fn missed(project_root: &Path) {
             .retain(|_, told| Some(&*told) != woken_at.as_ref());
     }
     seen.snapshot = None;
-    if let Err(error) = save(project_root, &seen) {
+    if let Err(error) = save_to(path, &seen) {
         tracing::warn!(%error, "a missed PM wake could not be recorded");
     }
 }
