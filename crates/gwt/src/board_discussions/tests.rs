@@ -626,6 +626,236 @@ fn lost_answers_are_looked_up_instead_of_posted_twice() {
     }
 }
 
+const COPIED_STAMP: &str = concat!(
+    "Before\n",
+    "<!-- gwt-agent-work {\"provider\":\"orchid-pc\",\"session_id\":\"cec416d2-private\",",
+    "\"phase\":\"write\",\"role\":\"pm\"} -->\n",
+    "— PM (orchid-pc) · session cec416d2\n",
+    "After"
+);
+
+#[test]
+fn retry_strips_a_copied_writer_stamp_and_reconciles_a_lost_reply_by_post_id() {
+    let (github, a) = (GitHub::default(), Machine::new());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(a.root());
+    a.post(BoardEntryKind::Decision, "first", None);
+    a.settle(&github);
+    let body = COPIED_STAMP;
+    let mut draft = Machine::draft(BoardEntryKind::Decision, body, None);
+    draft.origin.session_id = "b0d145fd-local".into();
+    let entry = a.write(draft);
+    let mut item = a.outbox().load().remove(0);
+    item.state = OutboxState::Failed;
+    item.error = Some("no_permission".into());
+    item.attempts = 3;
+    a.outbox().update(&item).unwrap();
+
+    // A fresh sync reads the old on-disk item, then loses the write response.
+    a.outbox().retry_failed().unwrap();
+    github.lose_answer.set(true);
+    a.sync(&github);
+    a.settle(&github);
+    assert!(a.waiting().is_empty());
+    assert_eq!(github.posts(), 2);
+    let discussions = github.discussions.borrow();
+    let sent = &discussions[0].as_ref().unwrap().comments[1].body;
+    assert!(sent.contains(&entry.id));
+    assert!(sent.ends_with("Before\nAfter"));
+    for private in ["orchid-pc", "cec416d2", "b0d145fd", "gwt-agent-work"] {
+        assert!(!sent.contains(private));
+    }
+    let local = coordination::load_board_entry(a.root(), &entry.id).unwrap().unwrap();
+    assert_eq!(local.origin_session_id.as_deref(), Some("b0d145fd-local"));
+    assert_eq!(local.body, body);
+}
+
+#[test]
+fn retry_holds_an_ambiguous_writer_stamp_locally_and_sends_the_next_post() {
+    let (github, a) = (GitHub::default(), Machine::new());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(a.root());
+    let body = "Keep\n<!-- gwt-agent-work {broken} -->\n— PM · session cec416d2";
+    a.post(BoardEntryKind::Decision, body, None);
+    a.post(BoardEntryKind::Decision, "safe", None);
+    a.settle(&github);
+    a.outbox().retry_failed().unwrap();
+    a.settle(&github);
+    assert_eq!(github.posts(), 1);
+    assert_eq!(a.waiting(), [(OutboxState::Failed, Some("unsafe_writer_stamp".into()))]);
+    assert_eq!(a.outbox().load()[0].entry.body, body);
+}
+
+#[test]
+fn retry_after_recording_the_receipt_only_finishes_outbox_cleanup() {
+    let (github, a) = (GitHub::default(), Machine::new());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(a.root());
+    let entry = a.post(BoardEntryKind::Decision, "already confirmed", None);
+    a.settle(&github);
+    assert!(a.store().ledger().get(&entry.id).unwrap().account.is_none());
+
+    // Recreate the disk state after ledger.record succeeded but remove failed.
+    a.outbox().file_post(&entry).unwrap();
+    let mut item = a.outbox().load().remove(0);
+    item.state = OutboxState::Unconfirmed;
+    a.outbox().update(&item).unwrap();
+    a.settle(&github);
+    assert!(a.waiting().is_empty());
+    assert_eq!(github.posts(), 1);
+    assert_eq!(a.bodies(), ["already confirmed"]);
+}
+
+#[test]
+fn an_unconfirmed_legacy_signature_waits_for_late_delivery_without_blocking_other_posts() {
+    for (body, session) in [("heading only", "b0d145fd-local"), (COPIED_STAMP, "")] {
+        let (github, a) = (GitHub::default(), Machine::new());
+        let _home = gwt_core::test_support::ScopedGwtHome::set(a.root());
+        github.open(true, "#8151", &wire::topic_body(wire::TopicKey::Issue(8151)));
+        let mut draft = Machine::draft(BoardEntryKind::Decision, body, None);
+        draft.origin.session_id = session.into();
+        let entry = a.write(draft);
+        let mut pending = a.outbox().load().remove(0);
+        pending.state = OutboxState::Unconfirmed;
+        // Even an offline error with zero counted attempts may hide a write.
+        pending.error = Some("offline".into());
+        a.outbox().update(&pending).unwrap();
+        let mut queued = Machine::draft(BoardEntryKind::Decision, COPIED_STAMP, None);
+        queued.origin.session_id = "fefea123-local".into();
+        let other = a.write(queued);
+        a.settle(&github);
+        a.settle(&github);
+        assert_eq!(github.posts(), 1);
+        let fresh = github.discussions.borrow()[0].as_ref().unwrap().comments[0].body.clone();
+        assert!(fresh.contains(&other.id));
+        assert!(fresh.ends_with("Before\nAfter"));
+        assert!(!fresh.contains("fefea123"));
+        let waiting = a.outbox().load();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].state, OutboxState::Unconfirmed);
+        assert_eq!(waiting[0].error.as_deref(), Some("legacy_delivery_unconfirmed"));
+        assert_eq!(waiting[0].repository, pending.repository);
+        assert_eq!(waiting[0].entry.id, entry.id);
+        assert_eq!(waiting[0].entry.origin_session_id, entry.origin_session_id);
+        assert_eq!(waiting[0].entry.body, body);
+        assert!(a.store().ledger().get(&entry.id).is_none());
+
+        // A blanket retry of failed posts must not release this thread.
+        let reply = a.post(BoardEntryKind::Handoff, "answer", Some(&entry));
+        a.outbox().retry_failed().unwrap();
+        assert_eq!(a.sync(&github).status, "synced");
+        assert_eq!(github.posts(), 1);
+
+        // The original request finishes only after the new reader saw no match.
+        let encoded = wire::encode(&entry, None, a.root()).unwrap();
+        let (meta, _) = encoded.split_once('\n').unwrap();
+        let suffix = if session.is_empty() { "" } else { " · session b0d145fd" };
+        let late = format!("{meta}\n**codex**{suffix} · decision\n\n<!-- gwt-board-body -->\n{body}");
+        let comment = github.person(1, None, true, &late);
+        a.settle(&github);
+        assert!(a.waiting().is_empty());
+        assert_eq!(github.posts(), 3);
+        assert_eq!(a.store().ledger().get(&entry.id).unwrap().comment, comment);
+        assert_eq!(a.store().ledger().get(&reply.id).unwrap().thread, comment);
+    }
+}
+
+#[test]
+fn a_current_attempt_with_a_session_retries_if_the_clean_write_never_arrived() {
+    let (github, a) = (GitHub::default(), Machine::new());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(a.root());
+    github.open(true, "#8151", &wire::topic_body(wire::TopicKey::Issue(8151)));
+    let mut draft = Machine::draft(BoardEntryKind::Decision, "current", None);
+    draft.origin.session_id = "fefea123-local".into();
+    let entry = a.write(draft);
+    *github.refuse_writes.borrow_mut() = Some(ApiError::Network("offline".into()));
+    assert_eq!(a.sync(&github).status, "blocked");
+    assert_eq!(a.waiting()[0].0, OutboxState::Unconfirmed);
+    *github.refuse_writes.borrow_mut() = None;
+    a.settle(&github);
+    assert!(a.waiting().is_empty());
+    assert_eq!(github.posts(), 1);
+    assert!(a.store().ledger().get(&entry.id).is_some());
+}
+
+#[test]
+fn bulk_retry_does_not_turn_a_legacy_remote_error_into_proof_of_non_delivery() {
+    let (github, a) = (GitHub::default(), Machine::new());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(a.root());
+    github.open(true, "#8151", &wire::topic_body(wire::TopicKey::Issue(8151)));
+    let entry = a.post(BoardEntryKind::Decision, COPIED_STAMP, None);
+    let mut item = a.outbox().load().remove(0);
+    item.state = OutboxState::Failed;
+    item.error = Some("remote_error".into());
+    item.attempts = 3;
+    a.outbox().update(&item).unwrap();
+    a.outbox().retry_failed().unwrap();
+    a.settle(&github);
+    assert_eq!(github.posts(), 0);
+    assert!(a.outbox().load()[0].awaiting_receipt());
+    let late = wire::encode(&entry, None, a.root()).unwrap();
+    github.person(1, None, true, &late);
+    a.settle(&github);
+    assert_eq!(github.posts(), 1);
+    assert!(a.waiting().is_empty());
+}
+
+#[test]
+fn a_wrong_topic_cannot_release_a_waiting_parent_or_redirect_its_reply() {
+    let (github, a) = (GitHub::default(), Machine::new());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(a.root());
+    github.open(true, "#8151", &wire::topic_body(wire::TopicKey::Issue(8151)));
+    github.open(true, "#8262", &wire::topic_body(wire::TopicKey::Issue(8262)));
+    let parent = a.post(BoardEntryKind::Decision, COPIED_STAMP, None);
+    let mut item = a.outbox().load().remove(0);
+    item.state = OutboxState::Unconfirmed;
+    a.outbox().update(&item).unwrap();
+    a.settle(&github);
+    let reply = a.post(BoardEntryKind::Handoff, "answer", Some(&parent));
+    let body = wire::encode(&parent, None, a.root()).unwrap();
+    github.person(2, None, true, &body);
+    a.settle(&github);
+    assert_eq!(github.posts(), 1);
+    assert_eq!(a.waiting().len(), 2);
+    assert!(a.store().ledger().get(&parent.id).is_none());
+    let accepted = github.person(1, None, true, &body);
+    a.settle(&github);
+    assert!(a.waiting().is_empty());
+    assert_eq!(a.store().ledger().get(&reply.id).unwrap().thread, accepted);
+}
+
+#[test]
+fn a_wrong_receipt_on_disk_or_in_another_thread_cannot_confirm_a_reply() {
+    let (github, a) = (GitHub::default(), Machine::new());
+    let _home = gwt_core::test_support::ScopedGwtHome::set(a.root());
+    let root = a.post(BoardEntryKind::Decision, "intended thread", None);
+    a.settle(&github);
+    let intended = a.store().ledger().get(&root.id).unwrap().thread.clone();
+    let wrong = github.person(1, None, true, "different thread");
+    let parent = a.post(BoardEntryKind::Handoff, COPIED_STAMP, Some(&root));
+    let mut item = a.outbox().load().remove(0);
+    item.state = OutboxState::Unconfirmed;
+    a.outbox().update(&item).unwrap();
+    let reply = a.post(BoardEntryKind::Handoff, "nested reply", Some(&parent));
+    a.store().ledger().record(vec![state::Shared {
+        entry: parent.id.clone(),
+        topic: "D_1".into(),
+        thread: wrong.clone(),
+        comment: "stale".into(),
+        account: None,
+    }]).unwrap();
+    a.settle(&github);
+    assert_eq!(a.waiting().len(), 2);
+    let body = wire::encode(&parent, None, a.root()).unwrap();
+    github.person(1, Some(&wrong), true, &body);
+    a.settle(&github);
+    assert_eq!(a.waiting().len(), 2);
+    let accepted = github.person(1, Some(&intended), true, &body);
+    a.settle(&github);
+    assert!(a.waiting().is_empty());
+    let ledger = a.store().ledger();
+    assert_eq!(ledger.get(&parent.id).unwrap().comment, accepted);
+    assert_eq!(ledger.get(&reply.id).unwrap().thread, intended);
+    assert_eq!(github.posts(), 5);
+}
+
 #[test]
 fn a_crash_after_sending_does_not_repeat_the_post() {
     let (github, a) = (GitHub::default(), Machine::new());

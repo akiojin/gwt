@@ -354,7 +354,11 @@ impl SchedulerState {
                     "Another gwt is working on this issue.",
                 )
                 .until(item.claim_expires_at.clone())
-                .detail(item.blocked_by_owner.clone()),
+                .detail(
+                    item.blocked_by_owner
+                        .as_deref()
+                        .map(crate::process::claim_computer_name),
+                ),
             ),
             _ => return Vec::new(),
         }

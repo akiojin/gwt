@@ -327,6 +327,13 @@ impl<'a, C: IssueClient> IssueClient for ClientRef<'a, C> {
     ) -> Result<gwt_github::client::FetchResult, gwt_github::client::ApiError> {
         self.inner.fetch(number, since)
     }
+    fn fetch_for_staged_cleanup(
+        &self,
+        number: IssueNumber,
+    ) -> Result<IssueSnapshot, gwt_github::client::ApiError> {
+        self.inner.fetch_for_staged_cleanup(number)
+    }
+
     fn patch_body(
         &self,
         number: IssueNumber,

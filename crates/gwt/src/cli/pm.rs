@@ -1149,8 +1149,21 @@ pub(super) fn run<E: CliEnv>(
                 message_id,
                 recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             };
-            let number = crate::themes::record_theme(env.client(), &decision, &source)
-                .map_err(|error| SpecOpsError::from(ApiError::Unexpected(error.0)))?;
+            let machine = match decision {
+                crate::themes::ThemeDecision::Create { .. }
+                | crate::themes::ThemeDecision::Update { .. } => {
+                    Some(crate::request_task_sharing::this_machine().map_err(SpecOpsError::LocalIo)?)
+                }
+                _ => None,
+            };
+            let number = crate::themes::record_theme(
+                env.client(),
+                &decision,
+                &source,
+                machine.as_ref(),
+                &crate::overall_pm::project_key(&repo_path),
+            )
+            .map_err(|error| SpecOpsError::from(ApiError::Unexpected(error.0)))?;
             let record = super::hook::pm_reporting::record_theme_decision(
                 &repo_path, &turn, &decision, number, &source,
             )

@@ -552,3 +552,98 @@ fn held(draft: &TaskDraft) -> Task {
         ..task
     }
 }
+
+/// A claim on a public Issue shows a marker. The other computers of the same
+/// person still go by their name on the screen, and only there.
+#[test]
+fn another_own_computer_has_its_name_on_the_screen() {
+    let fixture = Fixture::new();
+    let claim = |machine| {
+        fixture.on(machine, |_| {
+            let host = crate::process::current_hostname();
+            gwt_core::public_identity::owner(&marker(&this_machine().unwrap(), &host), 7)
+        })
+    };
+    let laptop = claim("laptop");
+    let seen = |machine| fixture.on(machine, |_| crate::process::claim_computer_name(&laptop));
+    assert!(seen("desk").starts_with("Computer "));
+
+    fixture.track("laptop", "report");
+    fixture.sync("laptop");
+    fixture.sync("desk");
+    assert_eq!(seen("desk"), crate::process::current_hostname());
+    assert!(!laptop.contains(&crate::process::current_hostname()));
+}
+
+#[test]
+fn a_damaged_computer_name_store_is_reported_and_left_intact() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let path = names_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let damaged = b"not a names map";
+    std::fs::write(&path, damaged).unwrap();
+    assert!(note_names(&[computer_document("fixture-new")]).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), damaged);
+}
+
+fn computer_document(name: &str) -> Document {
+    Document::new(
+        Purpose::OwnMachines,
+        "fixture-project",
+        "fixture-machine".to_string().try_into().unwrap(),
+        name,
+        UtcTimestamp::from_unix_seconds(1).unwrap(),
+    )
+}
+
+#[test]
+fn a_full_computer_name_store_keeps_the_existing_bytes() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let path = names_path();
+    let documents: Vec<_> = (0..MAX_COMPUTER_NAMES)
+        .map(|index| computer_document(&format!("fixture-{index}")))
+        .collect();
+    note_names(&documents).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+
+    assert!(note_names(&[computer_document("another-fixture")]).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert_eq!(own_computer_names().unwrap().len(), MAX_COMPUTER_NAMES);
+}
+
+#[test]
+fn computers_discovered_by_two_projects_are_both_remembered() {
+    let home = tempfile::tempdir().unwrap();
+    let started = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for name in ["fixture-desk", "fixture-laptop"] {
+            let home = home.path();
+            let started = &started;
+            scope.spawn(move || {
+                let _home = ScopedGwtHome::set(home);
+                let mut document = computer_document(name);
+                document.project = name.into();
+                started.wait();
+                note_names(&[document]).unwrap();
+            });
+        }
+    });
+    let _home = ScopedGwtHome::set(home.path());
+    let mut names = own_computer_names().unwrap();
+    names.sort();
+    assert_eq!(names, ["fixture-desk", "fixture-laptop"]);
+}
+
+#[test]
+fn public_text_does_not_publish_peer_names_when_the_name_store_is_unreadable() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let name = "test-fixture-private-workstation";
+    note_names(&[computer_document(name)]).unwrap();
+    let text = format!("Reproduced on {name}.");
+    assert!(!crate::process::public_text(&text).unwrap().contains(name));
+    std::fs::write(names_path(), b"unreadable fixture names").unwrap();
+    assert!(crate::process::public_text(&text).is_err());
+}

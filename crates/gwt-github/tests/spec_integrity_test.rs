@@ -86,6 +86,16 @@ impl IssueClient for InterleavedClient {
         self.inner.fetch(number, since)
     }
 
+    fn fetch_for_staged_cleanup(&self, number: IssueNumber) -> Result<IssueSnapshot, ApiError> {
+        // This fixture returns one in-memory snapshot and injects failures in fetch.
+        match self.fetch(number, None)? {
+            FetchResult::Updated(snapshot) => Ok(snapshot),
+            FetchResult::NotModified => Err(ApiError::Unexpected(
+                "unconditional fetch reported not modified".into(),
+            )),
+        }
+    }
+
     fn patch_body(&self, number: IssueNumber, body: &str) -> Result<IssueSnapshot, ApiError> {
         self.check_lock();
         let attempt = self.patches.fetch_add(1, Ordering::SeqCst);
@@ -233,11 +243,19 @@ fn assert_all_indexed_comments_exist(snapshot: &IssueSnapshot) {
     );
 }
 
+fn assert_readback_failure_kept_referenced_parts(error: SpecOpsError) {
+    let SpecOpsError::StagedCleanupIncomplete { cause, details } = error else {
+        panic!("expected readback failure and a cleanup explanation, got {error}");
+    };
+    assert!(matches!(cause.as_ref(), SpecOpsError::ReadbackMismatch { .. }), "{cause}");
+    assert!(details.contains("referenced by the latest index"), "{details}");
+}
+
 #[test]
 fn failed_rollback_retains_new_parts_still_referenced_by_index() {
     let (_temp, ops) = fixture(Interference::FailedRollback, false);
     let result = ops.write_section(NUMBER, &SectionName("tasks".into()), &multipart_content());
-    assert!(matches!(result, Err(SpecOpsError::ReadbackMismatch { .. })));
+    assert_readback_failure_kept_referenced_parts(result.unwrap_err());
     assert_eq!(
         ops.client().patches.load(Ordering::SeqCst),
         2,
@@ -293,7 +311,7 @@ fn postwrite_missing_reference_in_other_section_refuses_verified_receipt() {
 fn readback_mismatch_does_not_roll_back_another_writers_body() {
     let (_temp, ops) = fixture(Interference::ForeignReadback, false);
     let result = ops.write_section(NUMBER, &SectionName("tasks".into()), &multipart_content());
-    assert!(matches!(result, Err(SpecOpsError::ReadbackMismatch { .. })));
+    assert_readback_failure_kept_referenced_parts(result.unwrap_err());
     assert_eq!(
         ops.client().patches.load(Ordering::SeqCst),
         1,

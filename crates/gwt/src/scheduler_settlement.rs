@@ -679,7 +679,7 @@ pub(crate) fn tell_certified<C: IssueClient + ?Sized>(
     criteria: &[CertifiedCriterion],
     writer: Option<&crate::session_launch::GithubWriter>,
 ) -> OwnerMutationResult<Option<gwt_github::CommentId>> {
-    let text = render_certification_comment(criteria);
+    let text = render_certification_comment(criteria).map_err(settlement_stamp_error)?;
     // An attempt whose save failed, or an older gwt, already showed it.
     if snapshot
         .comments
@@ -695,7 +695,9 @@ pub(crate) fn tell_certified<C: IssueClient + ?Sized>(
         FinishStep::Certified {
             text,
             signature: writer
-                .map(|writer| crate::session_launch::stamp_github_body("", Some(writer))),
+                .map(|writer| crate::session_launch::stamp_github_body("", Some(writer)))
+                .transpose()
+                .map_err(settlement_stamp_error)?,
             withdrawn: criteria.iter().any(|criterion| !criterion.met),
         },
     )
@@ -758,7 +760,7 @@ fn said<T>(japanese: T, english: T) -> T {
 
 /// The public record of a certification: which criteria, judged how, by what
 /// evidence. The saved file, not this comment, is what a settlement trusts.
-pub fn render_certification_comment(criteria: &[CertifiedCriterion]) -> String {
+pub fn render_certification_comment(criteria: &[CertifiedCriterion]) -> io::Result<String> {
     let mut body = format!(
         "<!-- gwt-issue-certification v1 -->\n\n## {}\n",
         said("PM の認定", "What the Project Manager certified")
@@ -799,8 +801,9 @@ pub fn render_certification_comment(criteria: &[CertifiedCriterion]) -> String {
             body.push_str(&format!("\n  - {}: #{target}", said("主担当", "Handed to")));
         }
     }
-    body
+    crate::process::public_text(&body)
 }
+
 /// Proof that a settlement may complete an Issue. Only
 /// [`certify_completion`] creates it.
 #[derive(Debug)]
@@ -885,7 +888,7 @@ pub fn post_delivery_warning<C: IssueClient + ?Sized>(
         DeliveryCheck::BeforeDirectClose,
         &gwt_git::integration_base_branch(repo_path),
         delivery,
-    );
+    ).map_err(|error| ApiError::Unexpected(error.to_string()))?;
     if let Some(warning) = warning.as_deref().filter(|_| confirmed) {
         if !snapshot
             .comments
@@ -982,6 +985,10 @@ pub fn settlement_already_commented<'a>(
     comment_bodies.into_iter().any(|body| body.contains(marker))
 }
 
+fn settlement_stamp_error(error: io::Error) -> OwnerMutationError {
+    OwnerMutationError::PreSubmit(ApiError::Unexpected(error.to_string()))
+}
+
 /// Render the settlement comment in the language gwt writes; the marker keeps
 /// it machine-recognizable.
 ///
@@ -992,7 +999,7 @@ pub fn render_settlement_comment(
     pr_number: u64,
     merge_sha: Option<&str>,
     action: &MergedIssueSettlementAction,
-) -> String {
+) -> io::Result<String> {
     let sha = merge_sha.unwrap_or("unknown");
     let mut body = format!("{}\n\n", settlement_marker(pr_number, merge_sha));
     let open = |unmet: &[String]| {
@@ -1072,7 +1079,7 @@ fn render_awaiting_certification_comment(
     pr_number: u64,
     merge_sha: Option<&str>,
     action: &MergedIssueSettlementAction,
-) -> String {
+) -> io::Result<String> {
     let unmet = match action {
         MergedIssueSettlementAction::AwaitClose { unmet } => unmet.join(", "),
         _ => String::new(),
@@ -1118,7 +1125,7 @@ pub fn issue_delivery_warning(
     repo_path: &Path,
     issue_number: u64,
     stage: DeliveryCheck,
-) -> Option<String> {
+) -> io::Result<Option<String>> {
     render_issue_delivery_warning(
         issue_number,
         stage,
@@ -1232,9 +1239,9 @@ pub fn render_issue_delivery_warning(
     stage: DeliveryCheck,
     base: &str,
     check: Result<Vec<String>, String>,
-) -> Option<String> {
+) -> io::Result<Option<String>> {
     let detail = match check {
-        Ok(changes) if changes.is_empty() => return None,
+        Ok(changes) if changes.is_empty() => return Ok(None),
         Ok(changes) => {
             let changes = changes.join("\n");
             said(
@@ -1252,9 +1259,10 @@ pub fn render_issue_delivery_warning(
         format!("警告: Issue #{issue_number} の{when}で、{detail}"),
         format!("Warning: at the check {when} of Issue #{issue_number}, {detail}"),
     );
-    Some(format!(
+    // What git says about a failure names folders.
+    Ok(Some(crate::process::public_text(&format!(
         "<!-- gwt-issue-close-delivery-warning v1 -->\n\n{warning}"
-    ))
+    ))?))
 }
 
 /// Run one settlement against GitHub. Idempotent per delivery: a retry that
@@ -1289,7 +1297,8 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
         // An earlier attempt of this close announced it, then stopped before
         // it marked the certification used.
         let announced =
-            render_settlement_comment(&base, issue_number, pr_number, merge_sha, action);
+            render_settlement_comment(&base, issue_number, pr_number, merge_sha, action)
+                .map_err(settlement_stamp_error)?;
         if snapshot
             .comments
             .iter()
@@ -1391,7 +1400,7 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
         } else {
             DeliveryCheck::AfterMerge
         };
-        if let Some(warning) = issue_delivery_warning(repo_path, issue_number, stage) {
+        if let Some(warning) = issue_delivery_warning(repo_path, issue_number, stage).map_err(settlement_stamp_error)? {
             if !snapshot
                 .comments
                 .iter()
@@ -1407,7 +1416,7 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
         render_awaiting_certification_comment(issue_number, pr_number, merge_sha, action)
     } else {
         render_settlement_comment(&base, issue_number, pr_number, merge_sha, action)
-    };
+    }.map_err(settlement_stamp_error)?;
     let delivery = FinishDelivery {
         base,
         pr_number,
@@ -1757,7 +1766,7 @@ mod tests {
                 },
             ]
             .iter()
-            .map(|action| render_settlement_comment("main", 42, 7, Some("abc"), action))
+            .map(|action| render_settlement_comment("main", 42, 7, Some("abc"), action).unwrap())
             .collect();
             let waits = Action::AwaitClose {
                 unmet: unmet.clone(),
@@ -1767,14 +1776,14 @@ mod tests {
                 7,
                 Some("abc"),
                 &waits,
-            ));
+            ).unwrap());
             all.push(render_certification_comment(&[
                 criterion(true),
                 criterion(false),
-            ]));
+            ]).unwrap());
             for check in [Ok(vec!["M a.rs".to_string()]), Err("x".to_string())] {
                 let stage = DeliveryCheck::AfterMerge;
-                all.extend(render_issue_delivery_warning(42, stage, "main", check));
+                all.extend(render_issue_delivery_warning(42, stage, "main", check).unwrap());
             }
             all
         };
@@ -1797,7 +1806,7 @@ mod tests {
         let repo = delivery_repo();
         let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
         let close = MergedIssueSettlementAction::Close { delegated: false };
-        let announced = render_settlement_comment("develop", 42, 7, Some("abc"), &close);
+        let announced = render_settlement_comment("develop", 42, 7, Some("abc"), &close).unwrap();
         for (comments, completed) in [(vec![], None), (vec![announced.as_str()], Some(true))] {
             certify(repo.path(), 42);
             seed_open_issue(&client, 42, comments);
@@ -1913,7 +1922,8 @@ mod tests {
             Some(settlement_marker(7, Some("abc")).as_str())
         );
         assert!(waiting.contains("PM の認定待ち"), "{waiting}");
-        assert!(waiting.contains("Codex（session one-sess）が対応を完了"));
+        assert!(waiting.contains("Codexが対応を完了"));
+        assert!(!waiting.contains("one-sess"));
 
         let certified = certify_unproven(repo.path());
         prove_certified_at_merge(&client, repo.path(), 42, |_, _| Ok(())).unwrap();
@@ -1927,7 +1937,7 @@ mod tests {
             "PR #7（merge commit `abc`）が develop に merge されたため",
             &certified.criteria[0].evidence,
             "PR #7（`aaa`）で合格",
-            "Codex（session one-sess）が対応を完了",
+            "Codexが対応を完了",
         ] {
             assert!(told.contains(part), "{part} is missing in {told}");
         }
@@ -1942,6 +1952,39 @@ mod tests {
         let issue = read();
         assert_eq!(issue.comments.len(), 3);
         assert_eq!(&issue.comments[1].body, told);
+    }
+
+    #[test]
+    fn completing_a_saved_legacy_certification_cleans_the_republished_signature() {
+        let client = FakeIssueClient::new();
+        let repo = delivery_repo();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        seed_open_issue(&client, 42, vec![]);
+        let read = || match client.fetch(IssueNumber(42), None).unwrap() {
+            FetchResult::Updated(issue) => issue,
+            FetchResult::NotModified => panic!("snapshot"),
+        };
+        let signature = r#"<!-- gwt-agent-work {"provider":"fixture-pm-host","session_id":"89abcdef-private-session","phase":"write","role":"pm"} -->
+— PM (fixture-pm-host) · session 89abcdef"#;
+        let saved: serde_json::Value = serde_json::json!({
+            "comment_id": client.create_comment(
+                IssueNumber(42), &format!("Certified criteria.\n\n{signature}\n"),
+            ).unwrap().id.0,
+            "certified": "Certified criteria.",
+            "signature": signature,
+        });
+        let path = certification_path(repo.path(), 42).with_file_name("42.comment.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        tell_completed(&client, repo.path(), &read()).unwrap();
+
+        let issue = read();
+        assert_eq!(issue.comments.len(), 1);
+        let body = &issue.comments[0].body;
+        assert!(body.contains("Certified criteria."));
+        assert!(body.contains("— PM"));
+        assert!(!body.contains("89abcdef"));
+        assert!(!body.contains("fixture-pm-host"));
     }
 
     /// A comment that somebody edited is theirs: gwt writes a new one.
@@ -2034,14 +2077,14 @@ mod tests {
             7,
             Some("abc"),
             &MergedIssueSettlementAction::Close { delegated: false },
-        );
+        ).unwrap();
         assert!(body.contains("trunk に merge されたため"), "{body}");
         let unknown = render_issue_delivery_warning(
             42,
             DeliveryCheck::BeforeSettlement,
             "trunk",
             Err("x".into()),
-        );
+        ).unwrap();
         assert!(unknown.unwrap().contains("変更が trunk に配信済みか"));
         assert!(body.contains("gwt Issues が Issue #42 を close します"));
         assert_eq!(
@@ -2056,7 +2099,7 @@ mod tests {
             crate::session_launch::stamp_github_body(
                 &body,
                 Some(&crate::session_launch::issues_github_writer())
-            ),
+            ).unwrap(),
             body
         );
     }
@@ -2664,6 +2707,7 @@ mod tests {
             &["update-ref", "refs/heads/work/issue-42", &head],
         );
         let warning = issue_delivery_warning(repo.path(), 42, DeliveryCheck::BeforeClose)
+            .unwrap()
             .expect("local source warning");
         assert!(warning.contains("`refs/heads/work/issue-42`"));
         assert!(!warning.contains("refs/remotes/origin/work/issue-42"));
@@ -2727,7 +2771,7 @@ mod tests {
     fn close_ignores_bookkeeping_but_warns_when_remote_coverage_is_unknown() {
         let repo = delivery_repo();
         push_unlanded_commit(repo.path(), ".gwt/state");
-        assert!(issue_delivery_warning(repo.path(), 42, DeliveryCheck::BeforeClose).is_none());
+        assert!(issue_delivery_warning(repo.path(), 42, DeliveryCheck::BeforeClose).unwrap().is_none());
         git(
             repo.path(),
             &[
@@ -2736,7 +2780,7 @@ mod tests {
                 "+refs/heads/develop:refs/remotes/origin/develop",
             ],
         );
-        assert!(issue_delivery_warning(repo.path(), 42, DeliveryCheck::BeforeClose).is_some());
+        assert!(issue_delivery_warning(repo.path(), 42, DeliveryCheck::BeforeClose).unwrap().is_some());
     }
 
     #[test]

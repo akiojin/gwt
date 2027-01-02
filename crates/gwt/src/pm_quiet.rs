@@ -58,6 +58,9 @@ pub struct Observation {
     /// Work that should be moving. An Issue that waits for the user, or that
     /// is done, is not.
     open_work: bool,
+    /// The Issues whose agents rest for a reason that gwt knows. No news by
+    /// itself: what follows from it changes the snapshot.
+    rests: BTreeSet<u64>,
 }
 
 /// What the PM was last woken for.
@@ -148,6 +151,7 @@ fn observe(
     inbox: &[SchedulerInboxItem],
     premises: &Premises,
     standing_work: BTreeSet<String>,
+    now: &str,
 ) -> Observation {
     // As it is saved, so that what only one process holds is no change.
     let prefs = monitor.prefs();
@@ -160,6 +164,10 @@ fn observe(
         .map(|record| (record.issue_number, record.reviewed_sha.clone()))
         .collect();
     let asked = prefs.autonomous_records.iter().filter_map(asked).collect();
+    let rests = (prefs.autonomous_records.iter())
+        .filter(|record| rests_for_a_reason(record, now))
+        .map(|record| record.issue_number)
+        .collect();
     let status = SchedulerState::with_prefs(Default::default(), prefs).agent_status();
     let mut lines = vec![
         format!("{passed:?}"),
@@ -204,7 +212,18 @@ fn observe(
         snapshot: crate::pm_registry::pm_delivery_prompt_sha256(&lines.join("\n")),
         asked,
         open_work,
+        rests,
     }
+}
+
+/// Whether the agent of an Issue has nothing to do because something else comes
+/// first: its review, its merge, a person, or what it or the Project Manager
+/// said it waits for (pm-agent FR-224).
+fn rests_for_a_reason(record: &AutonomousIssueRecord, now: &str) -> bool {
+    !matches!(
+        record.phase,
+        AutonomousPhase::Idle | AutonomousPhase::Implementing
+    ) || crate::scheduler::autonomous_wait_in_force(record, now)
 }
 
 /// Names what gwt asks the PM about one Issue. The same words about another
@@ -287,7 +306,7 @@ impl Tick {
                 // Nothing else wakes it for a message of another PM.
                 standing_work.extend(messages(project_root));
             }
-            observe(project_root, monitor, &inbox, premises, standing_work)
+            observe(project_root, monitor, &inbox, premises, standing_work, now)
         };
         let is_home = crate::overall_pm::is_home(project_root);
         Self {
@@ -295,6 +314,12 @@ impl Tick {
             looks_every: alone.then(|| interval(project_root)),
             due: due_work(project_root, now),
         }
+    }
+
+    /// Whether the agent of this Issue rests for a reason that gwt knows.
+    /// Where nothing was read, nobody can say that it does not.
+    pub fn rests_for_a_reason(&self, issue: u64) -> bool {
+        (self.observation.as_ref()).is_none_or(|observation| observation.rests.contains(&issue))
     }
 
     /// Why the PM has to look now, or `None` when it need not be woken.
@@ -542,6 +567,7 @@ mod tests {
                 snapshot: snapshot.into(),
                 asked: Default::default(),
                 open_work,
+                rests: Default::default(),
             }),
             looks_every: None,
             due: due
@@ -624,6 +650,7 @@ mod tests {
                 &[],
                 &Default::default(),
                 Default::default(),
+                "2027-01-01T00:00:00Z",
             )
             .snapshot
         };
@@ -656,7 +683,14 @@ mod tests {
             };
             let monitor = SchedulerState::with_prefs(Default::default(), prefs);
             let none = Default::default();
-            let mut observation = observe(root.path(), &monitor, &[], &none, Default::default());
+            let mut observation = observe(
+                root.path(),
+                &monitor,
+                &[],
+                &none,
+                Default::default(),
+                "2027-01-01T00:00:00Z",
+            );
             observation.open_work = true;
             Tick {
                 looks_every: None,
@@ -765,7 +799,15 @@ mod tests {
             let mut monitor = SchedulerState::with_prefs(Default::default(), prefs);
             monitor.record_review_failure(1, "it did not start", "2026-12-31T00:00:00Z");
             let none = Default::default();
-            observe(root.path(), &monitor, &[], &none, Default::default()).asked
+            observe(
+                root.path(),
+                &monitor,
+                &[],
+                &none,
+                Default::default(),
+                "2027-01-01T00:00:00Z",
+            )
+            .asked
         };
         let first = given_up("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1");
         assert_eq!(first.len(), 1, "it asks");

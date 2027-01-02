@@ -466,8 +466,12 @@ fn local(error: impl std::fmt::Display) -> LinkError {
 /// This installation's identity, created on first use next to the mailbox.
 /// Kept in one directory with it: a copy of one is a copy of both.
 pub fn machine_id(root: &Path) -> io::Result<MachineId> {
-    fs::create_dir_all(root)?;
     let path = root.join("machine-id");
+    // It is written once and whole, so reading it needs no lock.
+    if let Ok(text) = fs::read_to_string(&path) {
+        return MachineId::try_from(text.trim().to_string()).map_err(io::Error::other);
+    }
+    fs::create_dir_all(root)?;
     let _lock = NamedFileLock::acquire(&root.join("machine-id.lock"), "sharing.machine_id")?;
     match fs::read_to_string(&path) {
         Ok(text) => MachineId::try_from(text.trim().to_string()).map_err(io::Error::other),

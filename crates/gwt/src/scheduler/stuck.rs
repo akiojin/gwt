@@ -48,7 +48,8 @@ impl SchedulerInboxItem {
                 StuckKind::Conflict,
                 match self.blocked_by_owner.as_deref().map(str::trim) {
                     Some(owner) if !owner.is_empty() => {
-                        format!("Another gwt works on this task: {owner}.")
+                        let computer = crate::process::claim_computer_name(owner);
+                        format!("Another gwt works on this task: {computer}.")
                     }
                     _ => "Another gwt works on this task.".to_string(),
                 },
@@ -212,6 +213,14 @@ mod tests {
                 item.blocked_by_owner = Some("mac-7".into());
             }),
             "Another gwt works on this task: mac-7."
+        );
+        // A marker says nothing to a person (FR-259).
+        assert_eq!(
+            words(|item| {
+                item.state = MonitorInboxState::BlockedByClaim;
+                item.blocked_by_owner = Some("pc-0123456789abcdef:gwt:7".into());
+            }),
+            "Another gwt works on this task: Computer cdef."
         );
         assert_eq!(
             words(|item| {
