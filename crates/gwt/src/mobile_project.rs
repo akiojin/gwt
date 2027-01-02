@@ -833,7 +833,7 @@ mod tests {
         assert!(seen.messages[0].waits && !seen.messages[0].pm);
     }
 
-    // mobile-remote-access FR-058, AC-089
+    // mobile-remote-access FR-058, AC-092
     #[test]
     fn a_message_says_whether_it_was_passed_on() {
         let project = ProjectKey::parse(PROJECT).unwrap();

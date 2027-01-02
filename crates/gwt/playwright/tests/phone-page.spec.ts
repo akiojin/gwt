@@ -712,7 +712,7 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
   await shoot("tasks-all");
 });
 
-// mobile-remote-access FR-058, AC-089
+// mobile-remote-access FR-058, AC-092
 test("one's own words are replied to on a phone, and the quote leads back", async ({ page }, info) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -731,9 +731,10 @@ test("one's own words are replied to on a phone, and the quote leads back", asyn
     };
     const asked: object[] = [];
     const ask = async (what: object) => void asked.push(what);
-    const screen = new ProjectScreen(element, { ask, upload: () => new Promise(() => {}), kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
+    const screen = new ProjectScreen(element, { ask, upload: async (file: File) => ({ upload_id: "u1", filename: file.name, size: file.size }), kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
     document.getElementById("page")!.replaceChildren(screen.node);
     screen.follows(true);
+    screen.offer([], true);
     screen.receive(view);
     Object.assign(window, { asked });
   }, { ...VIEW, pm: { state: "working" }, messages });
@@ -760,6 +761,15 @@ test("one's own words are replied to on a phone, and the quote leads back", asyn
   await reply("1").click();
   await expect(chip).toContainText("Replying to you");
   await shoot("reply-chosen");
+  await field.evaluate(node => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(["photo"], "image.png", { type: "image/png" }));
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  const files = page.getByRole("list", { name: "Files to send" }).getByRole("listitem");
+  await expect(files).toHaveCount(1);
+  await expect(chip).toContainText("Replying to you");
+  await shoot("reply-with-picture");
   for (const button of [reply("1"), page.getByRole("button", { name: "Stop replying" })]) {
     const box = (await button.boundingBox())!;
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
@@ -767,11 +777,13 @@ test("one's own words are replied to on a phone, and the quote leads back", asyn
   await reply("3").click();
   await expect(chip).toContainText("Go on");
   await expect(field).toHaveValue("This one is done");
+  await expect(files).toHaveCount(1);
   await page.getByRole("button", { name: "Send" }).click();
   await expect(chip).toBeHidden();
   const told = `> **Me, 2026-12-26T08:10:00.000Z:** Go on\n\nThis one is done`;
-  const asked = await page.evaluate(() => (window as unknown as { asked: { text: string }[] }).asked);
-  expect(asked.map(({ text }) => text)).toEqual([told]);
+  const asked = await page.evaluate(() => (window as unknown as { asked: object[] }).asked);
+  expect(asked).toMatchObject([{ text: told, files: [{ upload_id: "u1", filename: "image.png", size: 5 }] }]);
+  expect(asked).toHaveLength(1);
   // The PM read it, and the page is opened anew.
   await open([...messages, mine("6", "08:55", told), mine("7", "08:56", `> **Me:** ${long}\n\nThey have all tried it`)]);
   const quotes = page.locator(".quote");
@@ -784,6 +796,132 @@ test("one's own words are replied to on a phone, and the quote leads back", asyn
   expect(await frame(".is-meant")).not.toBe(await frame(".mine:not(.is-meant)"));
   await shoot("reply-led-back");
   expect(errors).toEqual([]);
+});
+
+// mobile-remote-access FR-054, AC-089: from the paste to what the computer gets.
+// The browser makes the paste here, not a finger on a real phone.
+test("a pasted picture reaches the computer once, after Send and over a new connection", async ({ page }, info) => {
+  const problems: string[] = [];
+  page.on("console", message => message.type() === "error" && problems.push(message.text()));
+  page.on("pageerror", error => problems.push(String(error)));
+  await serve(page);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await page.evaluate(async view => {
+    document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    const [project, files] = ["/project.js", "/uploads.js"];
+    const { Asks, ProjectScreen, keptWords } = await import(project);
+    const { Uploads } = await import(files);
+    const element = (name: string, props = {}, ...children: Node[]) => {
+      const node = Object.assign(document.createElement(name), props);
+      node.append(...children);
+      return node;
+    };
+    const uploads = new Uploads();
+    // The computer: what it was asked, and what it keeps of whole files.
+    const computer = { told: [] as object[], kept: {} as Record<string, string>, writes: true };
+    let asks: any, now: any = null;
+    const connect = (takesFiles = true) => {
+      let open: any = null;
+      const send = (frame: any) => {
+        if (now !== send) return;
+        if (frame.type === "project_ask") {
+          computer.told.push(frame.ask);
+          setTimeout(() => asks.receive({ id: frame.id, error: null }));
+        } else if (frame.type === "screen_upload") open = { ...frame, data: "" };
+        else if (!frame.data_base64) open = null;
+        else {
+          open.data += atob(frame.data_base64);
+          if (!computer.writes) return;
+          const { id, name, size, data } = open;
+          setTimeout(() => {
+            uploads.receive({ id, written: data.length });
+            if (data.length < size) return;
+            computer.kept[`${name}-${id}`] = data;
+            uploads.receive({ id, upload_id: `${name}-${id}` });
+          });
+        }
+      };
+      now = send;
+      asks = new Asks(send);
+      uploads.follows(send);
+      screen.follows(true);
+      screen.offer([{ id: "specs", name: "Specs" }], takesFiles, true);
+      uploads.takes(takesFiles);
+    };
+    const lose = () => {
+      const lost = now;
+      now = null;
+      screen.follows(false);
+      asks.end();
+      uploads.ended(lost);
+    };
+    const screen = new ProjectScreen(element, { ask: (ask: object) => asks.ask(ask), upload: (file: File, signal: AbortSignal) => uploads.forMessage(file, signal), kept: keptWords() });
+    document.getElementById("page")!.replaceChildren(screen.node);
+    connect();
+    screen.receive(view);
+    Object.assign(window, { computer, connect, lose });
+  }, { ...VIEW, pm: { state: "ready" } });
+
+  const message = page.getByRole("textbox", { name: "Message to the PM" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const waiting = page.getByRole("list", { name: "Files to send" });
+  const paste = (content: string) => message.evaluate((field, content) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([content], "image.png", { type: "image/png" }));
+    // The same picture is in both lists, as in Safari.
+    if (clipboardData.files.length !== 1 || clipboardData.items.length !== 1) throw new Error("not in both lists");
+    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, content);
+  const computer = () => page.evaluate(() => (window as any).computer);
+
+  await message.fill("Look at this");
+  await page.evaluate(() => ((window as any).computer.writes = false));
+  await paste("first");
+  await paste("second");
+  await expect(waiting.getByRole("listitem")).toHaveCount(2);
+  await expect(send).toBeDisabled();
+  await expect(message).toHaveValue("Look at this");
+  const shot = info.outputPath("phone-pm-pasted-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-pm-pasted-390", { path: shot, contentType: "image/png" });
+  await waiting.getByRole("button", { name: "Remove image.png" }).first().click();
+  await expect(waiting.getByRole("listitem")).toHaveCount(1);
+
+  await page.evaluate(() => (window as any).lose());
+  await expect(send).toBeDisabled();
+  await page.evaluate(() => {
+    (window as any).computer.writes = true;
+    (window as any).connect();
+  });
+  await expect(send).toBeEnabled();
+  expect((await computer()).told).toEqual([]);
+  await send.click();
+  await expect(waiting).toBeHidden();
+  const first = await computer();
+  expect(first.told).toMatchObject([{ ask: "tell", text: "Look at this", files: [{ filename: "image.png", size: 6 }] }]);
+  expect(Object.values(first.kept)).toEqual(["second"]);
+  expect(Object.keys(first.kept)).toEqual([first.told[0].files[0].upload_id]);
+
+  await paste("alone");
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(async () => (await computer()).told.length).toBe(2);
+  const second = await computer();
+  expect(second.told[1]).toMatchObject({ ask: "tell", text: "", files: [{ size: 5 }] });
+  expect(second.kept[second.told[1].files[0].upload_id]).toBe("alone");
+
+  await page.evaluate(() => {
+    (window as any).lose();
+    (window as any).connect(false);
+  });
+  await message.fill("Words stay");
+  await paste("unwanted");
+  await expect(page.getByRole("alert")).toContainText("need a newer gwt on your computer");
+  await expect(waiting).toBeHidden();
+  await expect(message).toHaveValue("Words stay");
+  expect((await computer()).told).toHaveLength(2);
+  expect(problems).toEqual([]);
 });
 
 // mobile-remote-access FR-043, AC-043

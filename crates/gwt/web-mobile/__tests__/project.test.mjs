@@ -1002,6 +1002,66 @@ test("files go with a message to the PM once the computer has them, and come bac
   assert.deepEqual([names(), screen.files.hidden], [[], true]);
 });
 
+// mobile-remote-access FR-054, AC-089
+const PHOTO = () => new File(["photo"], "image.png", { type: "image/png" });
+const part = file => ({ kind: "file", type: "image/png", getAsFile: () => file });
+function paste(screen, { files = [], items = [], text = "", types = files.length || items.length ? ["Files"] : ["text/plain"] }) {
+  const event = { clipboardData: { files, items, types, getData: type => (type === "text/plain" ? text : "") }, isPrevented: false, preventDefault: () => (event.isPrevented = true) };
+  screen.message.onpaste?.(event);
+  return event;
+}
+
+test("a pasted picture waits with the message once, however the browser hands it over, and goes only by Send", async () => {
+  for (const given of [() => ({ files: [PHOTO()] }), () => ({ items: [part(PHOTO())] }), () => ({ files: [PHOTO()], items: [part(PHOTO())] })]) {
+    const uploads = [];
+    const { screen, asked, settle } = open({ upload: (file, signal) => new Promise(resolve => uploads.push({ file, signal, resolve })) });
+    screen.offer([], true);
+    screen.message.value = "Look at";
+    screen.message.oninput();
+    assert.equal(paste(screen, given()).isPrevented, true);
+    assert.equal(paste(screen, given()).isPrevented, true);
+    assert.equal(uploads.length, 2, "one for each paste");
+    assert.deepEqual([screen.message.value, screen.kept.message, screen.send.disabled], ["Look at", "Look at", true]);
+    screen.files.querySelector("button").onclick();
+    assert.deepEqual(uploads.map(({ signal }) => signal.aborted), [true, false]);
+    const uploaded = { upload_id: "u2", filename: "image.png", size: 5 };
+    uploads[1].resolve(uploaded);
+    await settle();
+    assert.deepEqual(asked, [], "a paste sends nothing by itself");
+    screen.tell();
+    screen.tell();
+    assert.deepEqual(asked.map(({ ask }) => ask), [{ ask: "tell", text: "Look at", files: [uploaded] }]);
+  }
+});
+
+test("pasted words stay the browser's own, also beside a picture", () => {
+  const uploads = [];
+  const { screen } = open({ upload: file => new Promise(() => uploads.push(file)) });
+  screen.offer([], true);
+  assert.equal(paste(screen, { text: "words", items: [{ kind: "string", type: "text/plain" }] , types: ["text/plain"] }).isPrevented, false);
+  assert.deepEqual([uploads.length, screen.files.hidden, screen.problem.hidden], [0, true, true]);
+  assert.equal(paste(screen, { text: "words", files: [PHOTO()] }).isPrevented, false);
+  assert.equal(uploads.length, 1);
+});
+
+test("a picture that cannot be pasted says why and what to do, and the words stay", () => {
+  const { screen, asked } = open({ upload: () => new Promise(() => {}) });
+  screen.message.value = "Look at";
+  screen.offer([]);
+  paste(screen, { files: [PHOTO()] });
+  assert.match(screen.problem.textContent, /need a newer gwt on your computer/);
+  assert.equal(screen.files.hidden, true, "an earlier gwt gets none");
+  screen.offer([], true);
+  for (const unread of [{ items: [part(null)] }, { types: ["Files"] }]) {
+    screen.note("message");
+    paste(screen, unread);
+    assert.match(screen.problem.textContent, /could not read.*Use \+/);
+  }
+  assert.deepEqual([screen.message.value, asked], ["Look at", []]);
+  paste(screen, { files: [PHOTO()] });
+  assert.equal(screen.problem.hidden, true);
+});
+
 test("a message shows the names of its files, not where they are", () => {
   const { screen } = open();
   const file = `/home/me/.gwt/drop-files/${"0".repeat(32)}-shot.png`;
@@ -1011,7 +1071,7 @@ test("a message shows the names of its files, not where they are", () => {
   assert.equal(words.querySelector(".file").textContent, "shot.png");
 });
 
-// pm-conversation-home FR-046, mobile-remote-access AC-089.
+// pm-conversation-home FR-046, mobile-remote-access AC-092.
 const T = minute => `2026-12-26T10:${String(minute).padStart(2, "0")}:00.000Z`;
 const me = (id, minute, text, change = {}) => ({ id, pm: false, text, at: T(minute), sent: "read", passed_on: false, ...change });
 const pmSays = (id, minute, text) => ({ id, pm: true, text, at: T(minute), passed_on: false });
@@ -1043,6 +1103,29 @@ test("what the PM said and what it read of the person can be replied to, and the
     quote.onclick();
     assert.equal(again.log.querySelector(".is-meant").querySelector("button.reply").dataset.reply, id);
   }
+});
+
+test("a pasted picture goes with the quote and the words, which all stay until Send", async () => {
+  const uploaded = { upload_id: "u1", filename: "image.png", size: 5 };
+  const { screen, asked, settle } = open({ view: talk(me("u1", 1, "Go on"), pmSays("p1", 2, "Done.")), upload: async () => uploaded });
+  screen.offer([], true);
+  const names = () => [...screen.files.querySelectorAll("li")].length;
+  replyTo(screen, "p1");
+  screen.message.value = "Look at";
+  screen.message.oninput();
+  paste(screen, { files: [PHOTO()] });
+  await settle();
+  assert.deepEqual([screen.message.value, chip(screen), names()], ["Look at", "Done.", 1]);
+  replyTo(screen, "u1");
+  paste(screen, { items: [part(null)] });
+  assert.deepEqual([screen.message.value, chip(screen), names()], ["Look at", "Go on", 1]);
+  screen.note("message");
+  screen.replying.querySelector(".stop").onclick();
+  assert.deepEqual([screen.message.value, chip(screen), names()], ["Look at", null, 1]);
+  replyTo(screen, "u1");
+  screen.tell();
+  screen.tell();
+  assert.deepEqual(asked.map(({ ask }) => ask), [{ ask: "tell", text: "> **Me:** Go on\n\nLook at", files: [uploaded] }]);
 });
 
 test("a long message leads back too, and one that is not there only shows its words", () => {
