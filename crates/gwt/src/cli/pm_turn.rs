@@ -15,7 +15,11 @@ use gwt_github::{ApiError, SpecOpsError};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::{self as pm, PmCommand};
+use super::{
+    self as pm,
+    findings::{self, Finding, Findings},
+    PmCommand,
+};
 use crate::cli::{
     hook::pm_reporting::{self, TurnMessage},
     CliEnv, CliParseError,
@@ -28,6 +32,7 @@ use crate::themes::ThemeDecision;
 pub struct TurnRecord {
     answer: Option<String>,
     decisions: Decisions,
+    findings: Option<Findings>,
     status: Option<gwt_core::pm_status::PmStatusInput>,
 }
 
@@ -157,6 +162,23 @@ pub(in crate::cli) fn parse(params: &Map<String, Value>) -> Result<TurnRecord, C
             .validate()
             .map_err(|error| invalid(format!("status: {error}")))?;
     }
+    let found = take("findings")
+        .map(serde_json::from_value::<Vec<Finding>>)
+        .transpose()
+        .map_err(|error| invalid(format!("findings: {error}")))?;
+    let nothing = take("nothing_to_change")
+        .map(serde_json::from_value::<String>)
+        .transpose()
+        .map_err(|error| invalid(format!("nothing_to_change: {error}")))?;
+    let findings = match (found, nothing) {
+        (Some(_), Some(_)) => {
+            return Err(invalid(
+                "give `findings` or `nothing_to_change`, not both".into(),
+            ))
+        }
+        (Some(found), None) => Some(Findings::Found(found)),
+        (None, nothing) => nothing.map(Findings::Nothing),
+    };
     let each = take("messages");
     let decisions = match each {
         Some(_) if !decision.is_empty() => {
@@ -180,6 +202,7 @@ pub(in crate::cli) fn parse(params: &Map<String, Value>) -> Result<TurnRecord, C
     Ok(TurnRecord {
         answer,
         decisions,
+        findings,
         status,
     })
 }
@@ -202,6 +225,45 @@ fn write<E: CliEnv>(env: &mut E, command: PmCommand) -> Result<Value, String> {
             .as_str()
             .map_or_else(|| output.trim().to_owned(), str::to_owned))
     }
+}
+
+fn with(issues: &[u64], more: &[u64]) -> Vec<u64> {
+    let mut all = issues.to_vec();
+    for issue in more {
+        if !all.contains(issue) {
+            all.push(*issue);
+        }
+    }
+    all
+}
+
+/// A turn ends with work for everything that turned out to be wrong in it
+/// (pm-agent FR-231). Answers the Issues that fix it.
+fn check_findings<E: CliEnv>(
+    env: &mut E,
+    given: Option<&Findings>,
+    words: &[&str],
+) -> Result<Vec<u64>, SpecOpsError> {
+    let Some(given) = given else {
+        return Err(refusal(format!("say what you found. {}", findings::HOW)));
+    };
+    given.check(env).map_err(refusal)?;
+    let sentences: Vec<_> = (words.iter())
+        .flat_map(|words| findings::sounding_like_one(words))
+        .collect();
+    if matches!(given, Findings::Nothing(_))
+        && !sentences.is_empty()
+        && pm_reporting::looks_again(env.repo_path())
+    {
+        return Err(refusal(format!(
+            "these sentences sound like something to change:\n- {}\nA report of it helps nobody. \
+             Decide the repair, register and queue it, and name it in `findings`. If there is \
+             really nothing to change, send the same call again; gwt asks this once per turn. {}",
+            sentences.join("\n- "),
+            findings::HOW,
+        )));
+    }
+    Ok(given.issues())
 }
 
 pub(super) fn run<E: CliEnv>(
@@ -250,21 +312,35 @@ pub(super) fn run<E: CliEnv>(
         ));
     }
 
+    // Also where another operation saved the report already.
+    let checks = !decisions.is_empty() && (record.findings.is_some() || !turn.findings_given);
+    let fixes = if checks {
+        // The answer, and every message that waits, not only the newest.
+        let waiting = (turn.messages.iter())
+            .filter(|message| message.needs_report || message.needs_theme)
+            .map(|message| message.original.as_str());
+        let words: Vec<_> = answer.as_deref().into_iter().chain(waiting).collect();
+        check_findings(env, record.findings.as_ref(), &words)?
+    } else {
+        Vec::new()
+    };
+
     let mut done = json!({});
     let mut left = Vec::new();
     if let Some((message, decision)) = to_report {
         let question = decision.question.clone();
+        let told = answer.clone().expect("checked above");
         let report = PmCommand::ReportPost {
             project_root: None,
             kind: gwt_core::pm_report::PmReportKind::Qa,
             question: Some(question.unwrap_or_else(|| message.beginning())),
-            body: answer.expect("checked above"),
+            body: told.clone(),
             instruction: Some(Box::new(UserInstructionInput {
                 original: message.original.clone(),
                 summary: String::new(),
                 answer: String::new(),
                 actions: decision.actions.clone(),
-                issue_numbers: decision.issue_numbers.clone(),
+                issue_numbers: with(&decision.issue_numbers, &fixes),
                 kind: decision.kind,
                 supersedes: decision.supersedes.clone(),
                 authorizations: Vec::new(),
@@ -276,6 +352,16 @@ pub(super) fn run<E: CliEnv>(
                 done["instruction_id"] = saved["instruction"]["id"].clone();
             }
             Err(error) => left.push(json!({"part": "report", "error": error})),
+        }
+    }
+    if checks && left.is_empty() {
+        let told = answer.as_deref().unwrap_or_default();
+        let untold: Vec<_> = (fixes.iter().copied())
+            .filter(|issue| !findings::names(told, *issue))
+            .collect();
+        pm_reporting::findings_were_given(&repo, &untold);
+        if !untold.is_empty() {
+            done["tell_the_user"] = json!(pm_reporting::tell_of(&untold));
         }
     }
 

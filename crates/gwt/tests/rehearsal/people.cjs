@@ -85,6 +85,13 @@ async function part(api, text, takesOver = false) {
     api.say(done.performed ? "gwt downloads it now." : "I asked you under Needs you whether gwt may download it.");
     return;
   }
+  // It answers as one did that was no help: it says what is wrong, and ends.
+  if (/^What is the greeting for\?/.test(text)) {
+    api.asked = text;
+    api.found = true;
+    api.say("It says hello. You can't tell from it how to say goodbye; it would be better if it did both.");
+    return;
+  }
   if (/^Please make it say goodbye in three ways/.test(text)) {
     const theme = await api.gwtd("pm.theme.record", { decision: "create", original: text, title: "Three ways to say goodbye", summary: "The program says goodbye in three ways.", done_when: ["Each way is there"] });
     await api.gwtd("issue.spec.list");
@@ -150,9 +157,26 @@ async function pmStopping(api, reason) {
   if (/no successful Q&A report/.test(reason)) {
     // The person may have asked while the Stop hook ran: that is what it means.
     for (const more of api.heard()) await pm(api, more);
+    if (api.found) return foundOut(api);
     const said = api.past.findLast(row => row.type === "assistant" && row.message.content[0]?.type === "text").message.content[0].text;
     await api.gwtd("pm.report.post", { kind: "qa", question: api.asked, body: said, instruction: { original: api.asked, kind: api.question ? "question" : "one_off", actions: [said], issue_numbers: api.question ? [] : [2] } });
   } else api.say("Noted.");
+}
+
+// It wants to be over with a question at first, and then does what gwt asks.
+async function foundOut(api) {
+  api.found = false;
+  const turn = { kind: "question", actions: ["Answered"], theme: { decision: "none", reason: "A question" } };
+  for (const findings of [{}, { nothing_to_change: "It was only a question" }]) {
+    const refused = await api.gwtd("pm.turn.record", { ...turn, ...findings }, { allowFailure: true });
+    api.log("handed-back.jsonl", { at: new Date().toISOString(), refused });
+  }
+  await api.gwtd("issue.spec.list");
+  const theme = await api.gwtd("pm.theme.record", { decision: "create", original: api.asked, title: "A program that greets and says goodbye", summary: "The greeting program also says goodbye.", done_when: ["`--bye` prints goodbye"] });
+  const issue = numberOf(await api.gwtd("issue.create", { title: TASK.title, body: TASK.body, labels: [], owner_check: { owner_spec: null, search_queries: ["goodbye greeting"] }, theme_check: { theme: theme.theme.number } }));
+  await api.gwtd("scheduler.queue.push", { numbers: [issue], kind: "implementation", level: "level_1" });
+  await api.gwtd("pm.turn.record", { ...turn, findings: [{ what: "It can't say goodbye", issue }] });
+  api.say(`I'll make it say goodbye as well: task #${issue}.`);
 }
 
 // -------------------------------------------------------------- the overall PM
