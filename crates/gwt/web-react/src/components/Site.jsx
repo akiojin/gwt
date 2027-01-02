@@ -6,7 +6,7 @@ import { TaskMark } from "./TaskMark.jsx";
 // motion; here is only who is there and what is told. They repeat what the words
 // beside them say, so a screen reader does not hear of them.
 // `does` is one of walk, work, wait, rest and trouble.
-const Person = ({ trade, does = "wait", ...told }) => <span className="site-person" data-trade={trade} data-does={does} {...told} />;
+const Person = ({ trade, does = "wait", children, ...told }) => <span className="site-person" data-trade={trade} data-does={does} {...told}>{children}</span>;
 // What the one who has the work does in a list. The foreman's work is to wave.
 const doingOf = ({ trade, busy }) => (busy ? trade === "carrier" ? "walk" : "work" : "wait");
 
@@ -92,7 +92,9 @@ export function Town({ town: { count, members, built, total, today, size, url } 
       <h2 id={heading}>{count ? <>At work now{count > members.length ? <span>{members.length} of {count}</span> : null}</> : "Nobody is at work"}
         {total ? <span className="town__total">{url ? <a href={url}>{total.toLocaleString("en")} built</a> : `${total.toLocaleString("en")} built`}{today ? `, ${today} today` : ""}</span> : null}</h2>
       <div className="town__street" ref={ref}>
-        {members.some(({ state }) => state === "running") ? <Person trade="carrier" does="walk" aria-hidden="true" /> : null}
+        {members.some(({ state }) => state === "running") ? <Person trade="carrier" does="walk" aria-hidden="true">
+          {Array.from({ length: 6 }, (_, pose) => <span className="site-pose" key={pose} />)}
+        </Person> : null}
         <ul>{members.map(({ id, url: to, issue, name, tool, worker, house, state, stateLabel, project }) => <li key={id} data-state={state}>
           <a href={to} title={`${issue == null ? "" : `#${issue} `}${name} · ${project}`}>
             <span className="town__plot" aria-hidden="true"><Built house={house} />{worker ? <Person trade={worker.trade} does={doingOf(worker)} /> : null}</span>

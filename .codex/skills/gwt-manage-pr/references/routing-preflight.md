@@ -86,9 +86,9 @@ On invocation, run Shared Preflight, then route:
 4. **Auto-detect for manual launches** (no explicit mode) — use the
    commit-count-first decision from Preflight Step 7. Manual auto-detect never
    selects **deliver**.
-   - open PR + `mergeable: CONFLICTING|DIRTY|BEHIND` → **fix**
+   - open PR + `mergeable: CONFLICTING|DIRTY`, or `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:` → **fix**
    - `N > 0` + no open PR → **create**
-   - `N > 0` + open PR + clean merge state → **create** (push-only + post-push fix)
+   - `N > 0` + open PR + any other merge state → **create** (push-only + post-push fix)
    - `N = 0` + open PR → **fix** (check CI / reviews / conflicts)
    - `N = 0` + no open PR → report **NO ACTION**
 
@@ -120,7 +120,7 @@ impossible.**
    - Treat the literal line `no current pull request` as the canonical no-PR sentinel.
    - If create mode needs lower-level repo/head lookup, treat it as internal transport managed by the toolchain rather than part of the agent-facing workflow.
    - `has_open_pr` = any entry with `state == "open" && merged_at == null`
-   - When an open PR exists, inspect `mergeable:`. `CONFLICTING`, `DIRTY`, and `BEHIND` are blocking merge states and immediately upgrade routing to **fix**.
+   - When an open PR exists, inspect `mergeable:`. `CONFLICTING`, `DIRTY`, and `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`, are blocking merge states and immediately upgrade routing to **fix**.
 7. **Route using the 2×2 matrix, with merge-state override:**
 
    | Commits (N) | Open PR? | Action |
@@ -130,6 +130,6 @@ impossible.**
    | N = 0 | Yes | **FIX** (CI / reviews / conflicts) |
    | N = 0 | No | **NO ACTION** |
 
-   If the open PR reports `mergeable: CONFLICTING`, `DIRTY`, or `BEHIND`,
+   If the open PR is in a blocking merge state (step 6),
    use **FIX** immediately instead of push-only/create. Outside that
    override, PR state (MERGED / CLOSED) is not consulted.

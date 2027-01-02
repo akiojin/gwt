@@ -5,7 +5,7 @@ Detailed logic in [references/fix-flow.md](fix-flow.md).
 ### Inspection Targets
 
 - **CI failures:** REST check-runs + GitHub Actions log extraction
-- **Merge conflicts:** `mergeable` / `mergeStateStatus` fields (CONFLICTING/DIRTY/BEHIND)
+- **Merge conflicts:** `mergeable` / `mergeStateStatus` fields (CONFLICTING/DIRTY)
 - **Reviewer comments:** REST reviews + inline comments + issue comments (full text, no truncation)
 - **Unresolved threads:** GraphQL only
 - **Change requests:** Reviews with `CHANGES_REQUESTED` state
@@ -44,7 +44,7 @@ Blocking items: <N>
 
 **Classification:**
 
-- BLOCKING: merge conflicts, BEHIND, CI failure/cancelled/timed_out, CHANGES_REQUESTED, unresolved threads, unanswered review comments (any reviewer comment with no reply)
+- BLOCKING: merge conflicts, `BEHIND` unless its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`, CI failure/cancelled/timed_out, CHANGES_REQUESTED, unresolved threads, unanswered review comments (any reviewer comment with no reply)
 - INFORMATIONAL: review comments that already have a reply, pending CI, outdated threads
 
 **Each CHANGE-REQUEST, UNRESOLVED-THREAD, and UNANSWERED-COMMENT is a separate B-item.**
@@ -57,7 +57,7 @@ Blocking items: <N>
 ### Fix Implementation
 
 - Apply fixes, commit, push.
-- For BRANCH-BEHIND: `git fetch origin <base> && git merge origin/<base> && git push`
+- For BRANCH-BEHIND: change nothing when its `pr.list` row has `required_status_checks_strict: false` or a `default_action` that starts with `leave:`; otherwise run `pr.update_branch`
 - For CONFLICT: inspect both sides, resolve if clear, ask user if ambiguous.
 
 ### Comment Response Policy

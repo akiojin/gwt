@@ -11,6 +11,7 @@ import { useFileDrop } from "../hosts/useFileDrop.js";
 import { useSteadyPress } from "../hosts/useSteadyPress.js";
 import { followEnd, restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
+import { clockTime } from "../../../web/time-format.js";
 import { MarkdownTree, TaskWords } from "../hosts/MarkdownTree.jsx";
 import { PixelIcon } from "../components/Pixel.jsx";
 
@@ -105,6 +106,13 @@ function Time({ iso }) {
   return <time dateTime={iso} title={localTimeLabel(iso) ?? undefined}>{label}</time>;
 }
 
+// When something was said: by the clock of this device, so that nobody has to
+// point at it, and nothing when it is not known (pm-conversation-home FR-062).
+function SaidAt({ iso }) {
+  const label = clockTime(iso);
+  return label ? <time dateTime={iso} title={localTimeLabel(iso)}>{label}</time> : null;
+}
+
 function PmFace({ avatar, stance, told }) {
   return (
     <span className="gwt-home__face" aria-hidden="true">
@@ -189,7 +197,8 @@ function Mark({ is }) {
 
 // One message, in the shape a task's conversation has: who speaks and when stand
 // above, the balloon holds the words alone, and someone who goes on speaking is
-// not named again. What can be done with it shows when it is pointed at.
+// not named again, while each message keeps its time. What can be done with it
+// shows when it is pointed at.
 function Message({ side = "pm", avatar, name, about = null, at = null, tools = null, quote = null, words = null, files = null, mark = null, continued = false, highlighted = false, stance, told, place, children, ...box }) {
   return (
     <article className={`gwt-home__msg gwt-home__msg--${side}${highlighted ? " is-highlighted" : ""}`} data-continued={continued ? "" : undefined}
@@ -197,7 +206,8 @@ function Message({ side = "pm", avatar, name, about = null, at = null, tools = n
       {side === "pm" ? <PmFace avatar={avatar} stance={stance} told={told} /> : null}
       <div className="gwt-home__said">
         <p className="gwt-home__meta">
-          {continued ? null : <><span className="gwt-home__meta-name">{name}</span>{about}<Time iso={at} /></>}
+          {continued ? null : <><span className="gwt-home__meta-name">{name}</span>{about}</>}
+          <SaidAt iso={at} />
           {tools ? <span className="gwt-home__tools">{tools}</span> : null}
         </p>
         {quote}
@@ -350,8 +360,9 @@ function Question({ topic, view, highlighted, place, actions, onReply }) {
         {view.overall && !topic.pm ? <span>{topic.project}</span> : null}
         <TaskLink topic={topic} actions={actions} />
         <span className="gwt-home__chip gwt-home__chip--waiting">{COPY.asks[topic.asks]}</span>
-        {waiting ? <span title={localTimeLabel(topic.createdAt) ?? undefined}>{COPY.waitingFor(waiting)}</span> : null}
+        {waiting ? <span>{COPY.waitingFor(waiting)}</span> : null}
       </>}
+      at={topic.createdAt}
       tools={<ReplyButton id={topic.id} label={COPY.reply} onReply={onReply} />}
       words={<>
         {lines.map((line, index) => <p key={index} className={line === topic.subject ? "gwt-home__question" : undefined}>{line}</p>)}
@@ -377,7 +388,7 @@ function NothingNew({ topic, view, highlighted, place, actions, onReply }) {
   const names = [...new Set(topic.said.map(said => speaker(view, said)))];
   return (
     <details className={`gwt-home__quiet${highlighted ? " is-highlighted" : ""}`} data-home-nothing-new={topic.said.length} tabIndex={-1} ref={place}>
-      <summary><span>{COPY.nothingNew(topic.said.length)}</span>{view.inProject ? null : <small>{names.join(", ")}</small>}<Time iso={topic.sortAt ?? topic.createdAt} /></summary>
+      <summary><span>{COPY.nothingNew(topic.said.length)}</span>{view.inProject ? null : <small>{names.join(", ")}</small>}<SaidAt iso={topic.createdAt} /></summary>
       {topic.said.map((said, index) => <Said key={said.id} topic={said} view={view} continued={continues(topic.said[index - 1], said)} highlighted={false} actions={actions} onReply={onReply} />)}
     </details>
   );
@@ -430,8 +441,8 @@ function Ended({ topic, named, busy, highlighted, place, actions }) {
       <TaskMark state={answered ? "done" : "stopped"} />
       <div>
         <p>{topic.question} <TaskLink topic={topic} actions={actions} />{named && topic.project ? <small> {topic.project}</small> : null}</p>
-        {answered ? <p>{COPY.answered} <b>{topic.answer}</b> <Time iso={topic.answeredAt} /></p>
-          : <p>{COPY.withdrawn} {topic.reason} <Time iso={topic.withdrawnAt} /></p>}
+        {answered ? <p>{COPY.answered} <b>{topic.answer}</b> <SaidAt iso={topic.answeredAt} /></p>
+          : <p>{COPY.withdrawn} {topic.reason} <SaidAt iso={topic.withdrawnAt} /></p>}
         {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
         {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
       </div>
