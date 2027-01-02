@@ -1101,16 +1101,15 @@ test("more pictures than a message takes hold it back, pasted or chosen", async 
     screen.message.value = "Look at";
     add(screen, many(10));
     add(screen, many(7));
-    await settle();
-    const last = screen.files.lastElementChild;
-    assert.match(last.textContent, /7 files.*up to 16 files.*\+/);
-    assert.equal(last.querySelectorAll("button").length, 1, "the same ones cannot fit when they are tried again");
-    screen.tell();
-    assert.deepEqual([asked, screen.message.value], [[], "Look at"], "the words do not go without them");
-    last.querySelector("button").onclick();
     // What was not taken does not count.
     add(screen, many(6));
     await settle();
+    const left = screen.files.firstElementChild;
+    assert.match(left.textContent, /7 files.*up to 16 files.*\+/);
+    assert.equal(left.querySelectorAll("button").length, 1, "the same ones cannot fit when they are tried again");
+    screen.tell();
+    assert.deepEqual([asked, screen.message.value], [[], "Look at"], "the words do not go without them");
+    left.querySelector("button").onclick();
     screen.tell();
     assert.deepEqual(asked.map(({ ask }) => [ask.text, ask.files.length]), [["Look at", 16]]);
   }

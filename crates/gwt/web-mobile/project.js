@@ -194,6 +194,8 @@ export class ProjectScreen {
     // The question that is asked once more, and those whose details are open.
     this.twice = null;
     this.unfoldedMore = new Set();
+    // The files whose reason was shown.
+    this.failed = new Set();
     // Not known before the computer says it.
     this.pmTakesFiles = null;
     // The page may show no picture that is not its own, so none has a preview
@@ -389,10 +391,14 @@ export class ProjectScreen {
     if (this.view) this.redraw();
   }
 
-  /// The files of the message that is being written, each until it is sent.
+  /// The files of the message that is being written, each until it is sent. What
+  /// holds the message back comes first, as a long list shows only its start.
   drawFiles() {
     const { element, kept } = this;
-    this.files.replaceChildren(...kept.files.map(({ id, name, state, error, held }) => {
+    const failed = kept.files.filter(({ state }) => state === "failed");
+    const isNew = failed.some(({ id }) => !this.failed.has(id));
+    this.failed = new Set(failed.map(({ id }) => id));
+    this.files.replaceChildren(...[...failed, ...kept.files.filter(file => !failed.includes(file))].map(({ id, name, state, error, held }) => {
       const drop = element("button", { type: "button", className: "quiet", ariaLabel: `Remove ${name}` }, "×");
       drop.onclick = () => {
         kept.composer.drop(null, id);
@@ -404,6 +410,7 @@ export class ProjectScreen {
       return element("li", {}, element("span", {}, element("b", {}, name), ...(now ? [element("small", { role: "status" }, now)] : [])), ...(state === "failed" && !held ? [again] : []), drop);
     }));
     this.files.hidden = !kept.files.length;
+    if (isNew) this.files.scrollTop = 0;
     this.drawSend();
   }
 
