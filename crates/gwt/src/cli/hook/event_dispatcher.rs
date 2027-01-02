@@ -987,7 +987,7 @@ fn handle_stop(
         // decision.
         (
             "pm-reporting-stop-check",
-            Box::new(|| super::pm_reporting::handle_record_stop(worktree_root, current_session)),
+            Box::new(|| super::pm_reporting::handle_record_stop(worktree_root, current_session, input)),
         ),
         (
             "board-read-stop-check",

@@ -274,6 +274,31 @@ describe("a task from the request to the report", { concurrency: 8, timeout: 660
     assert.ok(!rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && /usage limit has reset/.test(row.params.question)), "the PM answers people only");
   }));
 
+  // pm-agent FR-231: asked what something is for, a PM once said what is wrong
+  // with it, and left it at that.
+  test("a question shows what is wrong, and it gets repaired without being asked for", () => walk({ pace: 12 }, async (rig, step) => {
+    await step("the PM answers first", async () => {
+      await rig.takes("What is the greeting for?");
+      await rig.until("its answer is in the chat", async () => (await rig.homePage()).conversation.messages.some(row => row.role === "assistant" && /it would be better if it did both/.test(row.text)), 60_000, 1000);
+    });
+    await step("gwt hands it back until there is work", async () => {
+      await rig.until("the task is on GitHub", async () => (await rig.github()).issues.some(issue => issue.title === TITLE), 60_000, 1000);
+      const [first, second] = rig.lines("handed-back.jsonl").map(row => JSON.stringify(row.refused));
+      assert.match(first, /say what you found/);
+      assert.match(second, /sound like something to change/);
+    });
+    await step("the person reads what changes", () => rig.until("the number of the task", async () => (await rig.homePage()).conversation.messages.some(row => row.role === "assistant" && row.text.includes(`#${NUMBER}`)), 60_000, 1000));
+    const question = await step("the agent starts and asks", () => rig.question());
+    await step("it goes on after the answer", async () => { rig.answer(question); await rig.goesOn("the agent works"); });
+    await step("a plain question makes no task", async () => {
+      const before = await rig.answers(), tasks = (await rig.github()).issues.length;
+      await rig.takes("How is this project doing?");
+      await rig.until("the answer", async () => await rig.answers() > before, 90_000, 1000);
+      assert.equal((await rig.github()).issues.length, tasks);
+    });
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+  }));
+
   // pm-agent AS-PM-RESTART-FAST-EXIT. Claude Code deletes old conversations.
   test("the conversation of the PM is gone from its tool", () => walk({ pace: 12 }, async (rig, step) => {
     const ask = async what => { const from = await rig.answers(); await rig.takes("How is this project doing?"); await rig.until(what, async () => await rig.answers() > from, 60_000, 1000); };
