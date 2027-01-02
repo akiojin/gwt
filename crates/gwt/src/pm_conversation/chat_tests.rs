@@ -279,25 +279,26 @@ fn a_page_of_the_chat_counts_only_what_it_shows() {
 fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
     // Claude Code 2.1.358 and Codex 0.173. They print a clock without its zone
     // or in one that gwt does not read, so these days are ahead or over in all.
-    const CLAUDE: [&str; 2] = [
+    // The third says where a person raises what can be spent, and nothing else does.
+    const CLAUDE: [&str; 3] = [
         "You've hit your weekly limit · resets Dec 31 at 6am (UTC)",
         "You've hit your weekly limit · resets Dec 29 at 6am (UTC)",
+        "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
     ];
-    const CODEX: [&str; 2] = [
+    const CODEX: [&str; 3] = [
         "Error: You've hit your usage limit. Upgrade to Pro or try again at Dec 31st, 2026 6:00 AM.",
         "Error: You've hit your usage limit. Upgrade to Pro or try again at Dec 29th, 2026 6:00 AM.",
+        "Error: You've hit your monthly spend limit.",
     ];
-    // Waiting does not end the last one: a person has to raise it.
-    const OTHERS: [&str; 5] = [
+    const OTHERS: [&str; 4] = [
         "Error: API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
         "Error: Server is temporarily limiting requests (not your usage limit)",
         "Error: Selected model is at capacity. Please try a different model.",
         "Error: Please run /login",
-        "You've hit your monthly spend limit · raise it at clau.de/usage-credits",
     ];
     with_each_tool(|chat| {
         let is_claude = chat.session.agent_id == AgentId::ClaudeCode;
-        let [limit, over] = if is_claude { CLAUDE } else { CODEX };
+        let [limit, over, spent] = if is_claude { CLAUDE } else { CODEX };
         chat.write(&[Person("How is it going?"), Meanwhile("I look."), Failed(limit)]);
         assert!(chat.pm_says().is_empty());
         assert_eq!(chat.reader.read_answer_of_the_turn(&chat.session), None);
@@ -305,10 +306,10 @@ fn a_refusal_at_a_usage_limit_is_no_message_of_the_pm() {
         let handed_over = chat.reader.read_for_handover(&chat.session, None);
         assert_eq!(handed_over.latest.messages.last().unwrap().text, limit);
         // gwt gives no notice of a limit that is over when the tool names it.
-        chat.write(&[Failed(over)]);
+        chat.write(&[Failed(over), Failed(spent)]);
         chat.write(&OTHERS.map(Failed));
         chat.write(&[Person("What did it say?"), Ends(limit)]);
-        let shown: Vec<_> = [over].into_iter().chain(OTHERS).chain([limit]).collect();
+        let shown: Vec<_> = [over, spent].into_iter().chain(OTHERS).chain([limit]).collect();
         assert_eq!(chat.pm_says(), shown);
     });
 }

@@ -1049,8 +1049,8 @@ fn scan_records(
 /// Whether gwt gives its own notice of this refusal at a usage limit. It reads
 /// the words on the screen as it does here, at the time they were said. What it
 /// does not read as a limit stays in the chat: the reason stands nowhere else
-/// (pm-conversation-home FR-075). So does a limit on what is spent: waiting does
-/// not end it, and only these words say where a person raises it.
+/// (pm-conversation-home FR-075). So does a limit on what is spent: only these
+/// words say where a person raises it.
 fn gwt_tells_of_it(words: &str, record: &serde_json::Value, provider: UsageProvider) -> bool {
     let said_at = record["timestamp"].as_str();
     let said_at = said_at.and_then(UtcTimestamp::parse_rfc3339);

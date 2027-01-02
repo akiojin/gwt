@@ -492,8 +492,8 @@ fn pm_launch_refusal_is_transient(detail: &str) -> bool {
 /// A PM that waits to come back, for room or for its place.
 pub(crate) struct PmToBringBack {
     pub(super) session: String,
-    /// gwt started it by itself when this was noted. Otherwise it was open when
-    /// gwt closed, or somebody asked for it, and the setting says nothing of it.
+    /// The setting was on when this was noted, so turning it off ends the wait.
+    /// Otherwise it was open when gwt closed, or somebody asked for it.
     by_the_setting: bool,
 }
 
@@ -882,6 +882,10 @@ impl AppRuntime {
             .as_ref()
             .and_then(|registration| self.live_pm_window_id(&registration.session_id))
         {
+            // It can have come back without the look that was to start it.
+            if let Some(state) = self.project_state_for_root_mut(&project_root) {
+                state.pm_to_bring_back = None;
+            }
             Self::forget_that_the_last_pm_runs(&project_root);
             // FR-019: the PM launcher must always land the user on the PM, so
             // focusing selects its rail surface.
