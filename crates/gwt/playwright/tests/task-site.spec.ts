@@ -322,6 +322,109 @@ for (const [name, viewport] of Object.entries(SIZES)) {
   });
 }
 
+// The pose a figure is seen in, as a column of people.png: by the cell in sight, or
+// by its own picture. `due` is the pose of one who waits, on the beat of the page.
+const poseNow = (page: Page, figure: string) => page.locator(figure).first().evaluate(element => {
+  const cells = [...element.querySelectorAll<HTMLElement>(".site-pose")].filter(cell => cell.getClientRects().length > 0);
+  const cell = cells.find(cell => getComputedStyle(cell).opacity === "1" && getComputedStyle(cell).visibility === "visible");
+  const own = getComputedStyle(element);
+  const seen = cell ? Number(getComputedStyle(cell).getPropertyValue("--pose-frame")) : Math.round(parseFloat(own.backgroundPositionX) / -parseFloat(own.width));
+  return { seen, due: 16 + Math.floor(Number(document.timeline.currentTime) % (16 * 130) / (4 * 130)), self: own.backgroundImage !== "none" };
+});
+// How many different pictures a part of the page shows in so many looks, two beats apart.
+async function pictures(page: Page, part: string, looks = 6) {
+  const seen = new Set<string>();
+  for (let look = 0; look < looks; look += 1) {
+    seen.add((await page.locator(part).first().screenshot()).toString("base64"));
+    await page.waitForTimeout(2 * 130);
+  }
+  return seen.size;
+}
+
+for (const [name, viewport] of Object.entries({ desktop: SIZES.desktop, phone: SIZES.phone })) {
+  test.describe(`the figures of a site on a ${name}`, () => {
+    test.use({ viewport, deviceScaleFactor: 1 });
+
+    // FR-006: while the task goes on, what is seen of the site changes with time, and
+    // it goes on changing when the page, the conversation or the task comes back.
+    test("go on moving when the site is seen again", async ({ page }) => {
+      await open(page, "?issue=8232", { running: 3 });
+      const ground = page.locator(".site__ground");
+      await expect(ground.locator(".site-person[data-trade=carpenter]")).toBeVisible();
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      // The page was hidden, and is seen again.
+      const hide = (hidden: boolean) => page.evaluate(hidden => {
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+      await hide(true);
+      expect(await pictures(page, ".site__ground", 3)).toBe(1);
+      await hide(false);
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      // The terminal was looked at, and the conversation again.
+      await page.getByRole("button", { name: "Terminal", exact: true }).click();
+      await expect(ground).toHaveCount(0);
+      await page.getByRole("button", { name: "Conversation", exact: true }).click();
+      await expect(ground).toBeVisible();
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      // Another task was looked at, and this one again.
+      const task = (id: string) => page.evaluate(id => document.querySelector<HTMLElement>(`[data-side-task="${id}"]`)!.click(), id);
+      await task("t0");
+      await expect(page.locator(".task-talk__number")).toHaveText("#8231");
+      await expect(ground).toBeVisible();
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      await task("t1");
+      await expect(page.locator(".task-talk__number")).toHaveText("#8232");
+      await expect(ground.locator(".site-person[data-trade=carpenter]")).toBeVisible();
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+      // It went out of sight, and came back.
+      await page.addStyleTag({ content: ".site[data-away] { margin-block-start: 300vh; }" });
+      await page.locator(".site").evaluate(site => site.toggleAttribute("data-away", true));
+      await expect.poll(() => moving(page, ".site__ground")).toBe(0);
+      await page.locator(".site").evaluate(site => site.toggleAttribute("data-away", false));
+      await expect.poll(() => moving(page, ".site__ground")).toBeGreaterThan(0);
+      expect(await pictures(page, ".site__ground")).toBeGreaterThan(2);
+    });
+  });
+}
+
+// What was told once is not told again, and who waits keeps the beat of the page,
+// when the site comes to stand on whole pixels or leaves them: a window is made one
+// pixel wider or narrower.
+test("a figure keeps its beat when the site is drawn the other way", async ({ page }) => {
+  await page.setViewportSize({ width: 1281, height: 860 });
+  await open(page, "?issue=8231");
+  const site = page.locator(".site"), foreman = ".site__core > .site-person[data-trade=foreman]";
+  await expect(site.locator(".site__words b")).toHaveText("Writing code");
+  await record(page, { conditions: { met: 1, total: 4 } });
+  await expect(site).toContainText("1 of 4 conditions met");
+  await record(page, { phase: "reviewing", conditions: { met: 2, total: 4 } });
+  await expect(site).toHaveAttribute("data-event", "met");
+  await record(page, { phase: "implementing", conditions: { met: 2, total: 4 }, sent_back: 1, review_failure: { reviewed_sha: "0123456789" } });
+  await expect(site).toHaveAttribute("data-event", "sent_back");
+  await expect(page.locator(foreman)).toHaveAttribute("data-told", "waves");
+  // The foreman waved three times, and waits.
+  await page.waitForTimeout(2600);
+  const waits = async (self: boolean) => {
+    for (let look = 0; look < 8; look += 1) {
+      const pose = await poseNow(page, foreman);
+      expect(pose, `look ${look}`).toEqual({ seen: pose.due, due: pose.due, self });
+      await page.waitForTimeout(170);
+    }
+  };
+  await waits(true);
+  // What is looked at is what the page shows: the way of drawing changes with the
+  // next picture of the screen, not before it.
+  const wide = async (width: number) => {
+    await page.setViewportSize({ width, height: 860 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  await wide(1280);
+  await waits(false);
+  await wide(1281);
+  await waits(true);
+});
+
 // FR-002: without the pictures the words and the marks are the same.
 test("the pictures can be left out", async ({ page }) => {
   await open(page, "?view=issues&site=off", { built: 3 });

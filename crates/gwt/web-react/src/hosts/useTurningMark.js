@@ -34,6 +34,10 @@ export function watchWindow(document) {
     document.documentElement.toggleAttribute("data-page-hidden", document.hidden);
     if (!document.hidden) onOneBeat(document.documentElement);
   });
+  // At another zoom the figures are drawn another way (site.css). What goes round
+  // begins anew then, and it begins on the beat.
+  document.defaultView?.matchMedia?.("(resolution: 1dppx), (resolution: 2dppx)")
+    .addEventListener?.("change", () => onOneBeat(document.documentElement));
 }
 
 export function useTurningMark(turning) {

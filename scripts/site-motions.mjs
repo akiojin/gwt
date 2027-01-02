@@ -73,17 +73,24 @@ function cells(name, beats, first = beats[0].frame) {
   });
 }
 
-// Where a figure of the site is, which way it looks and whether it is there:
-// all of it can be done when the page is put together.
+// Where a figure of the site is and whether it is there, and which way it looks:
+// both are done when the page is put together, each by a part of its own.
 function path(name, beats) {
-  const hides = beats.some(beat => beat.hidden), lines = [];
-  let last = "";
-  beats.forEach(({ x, back, hidden: away }, index) => {
-    const says = [`translate: calc(${x} * var(--dot));`, `scale: ${back ? "-1 1" : "none"};`, ...(hides ? [`opacity: ${away ? 0 : 1};`] : [])].join(" ");
-    if (says !== last) lines.push(`  ${moment(index, beats.length, 1)}% { ${says} }`);
-    last = says;
-  });
-  return `@keyframes site-${name}-path {\n${lines.join("\n")}\n}\n.site-person { --${name}-path: site-${name}-path ${beats.length * BEAT}ms step-end; }`;
+  const hides = beats.some(beat => beat.hidden);
+  const lines = says => {
+    const out = [];
+    let last = "";
+    beats.forEach((beat, index) => {
+      const said = says(beat);
+      if (said !== last) out.push(`  ${moment(index, beats.length, 1)}% { ${said} }`);
+      last = said;
+    });
+    return out.join("\n");
+  };
+  const long = `${beats.length * BEAT}ms step-end`;
+  return `@keyframes site-${name}-path {\n${lines(({ x, hidden: away }) => [`translate: calc(${x} * var(--dot));`, ...(hides ? [`opacity: ${away ? 0 : 1};`] : [])].join(" "))}\n}
+@keyframes site-${name}-turn {\n${lines(({ back }) => `scale: ${back ? "-1 1" : "none"};`)}\n}
+.site-person { --${name}-path: site-${name}-path ${long}; --${name}-turn: site-${name}-turn ${long}; }`;
 }
 
 function cellMotions() {

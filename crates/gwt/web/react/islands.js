@@ -1519,7 +1519,7 @@ var import_react = require("react");
 var import_useInSight = require("src/hosts/useInSight.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 const cellsOf = (count) => Array.from({ length: count }, (_, pose) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-pose" }, pose));
-const Person = ({ trade, does = "wait", cells = 6, roams = false, ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told, children: roams ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-act", children: cellsOf(16) }) : cellsOf(cells) });
+const Person = ({ trade, does = "wait", cells = 6, roams = false, ...told }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-person", "data-trade": trade, "data-does": does, ...told, children: roams ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-act", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "site-turn", children: cellsOf(16) }) }) : cellsOf(cells) });
 const doingOf = ({ trade, busy }) => busy ? trade === "carrier" ? "walk" : "work" : "wait";
 function Worker({ trade, busy, whole = false }) {
   const ref = (0, import_useInSight.useInSight)();
@@ -3405,6 +3405,7 @@ module.exports = __toCommonJS(useInSight_exports);
 var import_react = require("react");
 var import_useTurningMark = require("src/hosts/useTurningMark.js");
 let observer = null;
+let sized = null;
 function useInSight(which = "") {
   const ref = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => {
@@ -3423,7 +3424,14 @@ function useInSight(which = "") {
       }
     });
     observer.observe(element);
-    return () => observer.unobserve(element);
+    sized ??= typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
+      for (const { target } of entries) (0, import_useTurningMark.onOneBeat)(target);
+    }) : null;
+    sized?.observe(element);
+    return () => {
+      observer.unobserve(element);
+      sized?.unobserve(element);
+    };
   }, [which]);
   (0, import_react.useEffect)(() => {
     if (ref.current) (0, import_useTurningMark.onOneBeat)(ref.current);
@@ -3724,6 +3732,7 @@ function watchWindow(document) {
     document.documentElement.toggleAttribute("data-page-hidden", document.hidden);
     if (!document.hidden) onOneBeat(document.documentElement);
   });
+  document.defaultView?.matchMedia?.("(resolution: 1dppx), (resolution: 2dppx)").addEventListener?.("change", () => onOneBeat(document.documentElement));
 }
 function useTurningMark(turning) {
   const ref = (0, import_react.useRef)(null);

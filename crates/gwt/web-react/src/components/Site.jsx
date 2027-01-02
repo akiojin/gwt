@@ -7,10 +7,10 @@ import { TaskMark } from "./TaskMark.jsx";
 // beside them say, so a screen reader does not hear of them.
 // `does` is one of walk, work, wait, rest and trouble. A figure has a cell for
 // each pose (site.css): six where it stands, and sixteen where it `roams` the
-// site, in a part that is moved and turned. What is only told once it draws itself (`cells` 0).
+// site, in a part that is moved and, inside it, one that is turned. What is only told once it draws itself (`cells` 0).
 const cellsOf = count => Array.from({ length: count }, (_, pose) => <span className="site-pose" key={pose} />);
 const Person = ({ trade, does = "wait", cells = 6, roams = false, ...told }) => <span className="site-person" data-trade={trade} data-does={does} {...told}>
-  {roams ? <span className="site-act">{cellsOf(16)}</span> : cellsOf(cells)}</span>;
+  {roams ? <span className="site-act"><span className="site-turn">{cellsOf(16)}</span></span> : cellsOf(cells)}</span>;
 // What the one who has the work does in a list. The foreman's work is to wave.
 const doingOf = ({ trade, busy }) => (busy ? trade === "carrier" ? "walk" : "work" : "wait");
 

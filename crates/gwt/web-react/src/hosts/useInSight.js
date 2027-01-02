@@ -5,6 +5,10 @@ import { onOneBeat, watchWindow } from "./useTurningMark.js";
 // told is over when it comes back: nothing is played late. What was only there to
 // be told is gone then; a person or a wall stays as it is.
 let observer = null;
+// A picture that becomes wider or narrower may be drawn another way (site.css: a
+// site draws itself where it stands on half a pixel). What goes round begins anew
+// then, and it begins on the beat.
+let sized = null;
 
 // `which` names the picture: another one is another element to watch.
 export function useInSight(which = "") {
@@ -25,7 +29,9 @@ export function useInSight(which = "") {
       }
     });
     observer.observe(element);
-    return () => observer.unobserve(element);
+    sized ??= typeof ResizeObserver === "function" ? new ResizeObserver(entries => { for (const { target } of entries) onOneBeat(target); }) : null;
+    sized?.observe(element);
+    return () => { observer.unobserve(element); sized?.unobserve(element); };
   }, [which]);
   // A new stance is a new motion.
   useEffect(() => { if (ref.current) onOneBeat(ref.current); });
