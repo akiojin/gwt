@@ -341,7 +341,15 @@ function input(chunk) {
   }
   let text = held + chunk; held = "";
   while (text) {
-    if (pasting) { const end = text.indexOf("\x1b[201~"); if (end < 0) { typed += text; text = ""; } else { typed += text.slice(0, end); text = text.slice(end + 6); pasting = false; } continue; }
+    if (pasting) {
+      const end = text.indexOf("\x1b[201~");
+      if (end >= 0) { typed += text.slice(0, end); text = text.slice(end + 6); pasting = false; continue; }
+      // A terminal hands over a long paste in parts (a Mac after 1022 bytes),
+      // and the mark that ends it can be cut in two.
+      held = /\x1b(\[(2(0(1)?)?)?)?$/.exec(text)?.[0] ?? "";
+      typed += text.slice(0, text.length - held.length);
+      break;
+    }
     if (text.startsWith("\x1b[200~")) { pasting = true; text = text.slice(6); continue; }
     if ("\x1b[200~".startsWith(text) && text.length > 1) { held = text; break; }
     const c = text[0];
