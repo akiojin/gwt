@@ -7401,6 +7401,10 @@ fn read_merged_review_issue<E: CliEnv>(
 }
 
 fn merged_review_acceptance(issue: &IssueSnapshot) -> crate::scheduler_gate::AcceptanceCriteria {
+    crate::scheduler_gate::classify_acceptance_criteria(&merged_review_text(issue))
+}
+
+fn merged_review_text(issue: &IssueSnapshot) -> String {
     let comments = issue
         .comments
         .iter()
@@ -7409,10 +7413,9 @@ fn merged_review_acceptance(issue: &IssueSnapshot) -> crate::scheduler_gate::Acc
             body: comment.body.clone(),
         })
         .collect::<Vec<_>>();
-    let body = SpecBody::parse(&issue.body, &comments)
+    SpecBody::parse(&issue.body, &comments)
         .map(|spec| crate::scheduler_worker::acceptance_source_text(&issue.body, &spec))
-        .unwrap_or_else(|_| issue.body.clone());
-    crate::scheduler_gate::classify_acceptance_criteria(&body)
+        .unwrap_or_else(|_| issue.body.clone())
 }
 
 fn merged_review_acceptance_matches(
@@ -7528,11 +7531,6 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
             ));
         }
     }
-    if acceptance.snapshot().reviewed_ids().is_empty() {
-        return Err(SpecOpsError::Validation(
-            "the Issue has no acceptance criterion that a source review judges".into(),
-        ));
-    }
     verify_merged_review_target(env, pr_number, reviewed_sha)?;
     let commit = format!("{reviewed_sha}^{{commit}}");
     let has_head = || {
@@ -7570,6 +7568,31 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
     )
     .map_err(|error| SpecOpsError::Operation(error.to_string()))?
     .ok_or_else(|| SpecOpsError::Operation("merged PR diff is unavailable".into()))?;
+    let is_spec = gwt_github::body::is_spec_body(&issue.body);
+    // Issue #9842: the scope that a failed review of this pull request had. The
+    // daemon answers no more than a refusal, so the reason is given here, before
+    // a comment is written for a review that cannot start.
+    let slice = match record
+        .filter(|record| is_spec && record.failed_slice(pr_number, reviewed_sha).is_some())
+    {
+        Some(record) => {
+            let pr_body = gwt_git::pr_status::try_fetch_pr_body(env.repo_path(), pr_number)
+                .map_err(|error| SpecOpsError::Operation(error.to_string()))?;
+            let named = crate::scheduler_review::spec_pr_review_scope(
+                &merged_review_text(&issue),
+                pr_body.as_deref().unwrap_or_default(),
+            );
+            record
+                .merged_review_slice(pr_number, reviewed_sha, Some(named))
+                .map_err(SpecOpsError::Validation)?
+        }
+        None => None,
+    };
+    if slice.is_none() && acceptance.snapshot().reviewed_ids().is_empty() {
+        return Err(SpecOpsError::Validation(
+            "the Issue has no acceptance criterion that a source review judges".into(),
+        ));
+    }
     let dispatch = crate::AutonomousReviewDispatch {
         issue_number,
         pr_number,
@@ -7578,12 +7601,12 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
         criterion_texts: acceptance.criterion_texts,
         diff,
         merged_evidence: None,
-        linked_issue_kind: if gwt_github::body::is_spec_body(&issue.body) {
+        linked_issue_kind: if is_spec {
             crate::LinkedIssueKind::Spec
         } else {
             crate::LinkedIssueKind::Issue
         },
-        slice: None,
+        slice,
         design: None,
         bundle: Vec::new(),
     };

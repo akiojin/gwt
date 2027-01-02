@@ -7923,6 +7923,9 @@ pub struct MergedEvidenceReview {
     pub previous_fail_id: String,
     verdict_token_hash: String,
     pub outcome: MergedEvidenceReviewOutcome,
+    /// The slice of a SPEC this one judged in place of the Issue's criteria.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slice: Option<String>,
     /// A later delivery passed its own review, so this one holds nothing. It
     /// stays as the record of what was already judged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -8139,6 +8142,48 @@ impl AutonomousIssueRecord {
         })
     }
 
+    /// The slice of a SPEC that the current review judged, or was asked to, in
+    /// place of the Issue's own criteria (Issue #9842).
+    fn reviewed_slice(&self) -> Option<&str> {
+        let snapshot = self.acceptance_snapshot.as_ref()?;
+        let first = self.review_criteria.as_deref()?.first()?;
+        (!snapshot.ids.contains(first)).then_some(first.as_str())
+    }
+
+    /// The slice that a failed review of exactly this delivery judged.
+    pub(crate) fn failed_slice(&self, pr_number: u64, reviewed_sha: &str) -> Option<&str> {
+        let failed_here = self.pr_number == Some(pr_number)
+            && self.reviewed_sha.as_deref() == Some(reviewed_sha)
+            && self.review_attempts.as_ref().is_some_and(|attempts| {
+                attempts.verdict_failed && attempts.reviewed_sha == reviewed_sha
+            });
+        self.reviewed_slice().filter(|_| failed_here)
+    }
+
+    /// Issue #9842: the slice that a review of merged work judges. One that
+    /// failed on a slice of a SPEC is judged on that slice again. Any other is
+    /// asked for to certify the Issue, so it reads all the criteria. The
+    /// refusal is for the PM, who asked.
+    pub(crate) fn merged_review_slice(
+        &self,
+        pr_number: u64,
+        reviewed_sha: &str,
+        named: Option<crate::scheduler_review::SliceReviewScope>,
+    ) -> Result<Option<crate::scheduler_review::SliceReviewScope>, String> {
+        let (Some(failed), Some(named)) = (self.failed_slice(pr_number, reviewed_sha), named)
+        else {
+            return Ok(None);
+        };
+        // Only a review that found no slice named may get one now.
+        if failed == named.slice_id || failed == crate::scheduler_review::UNDECLARED_SLICE_CRITERION
+        {
+            return Ok(Some(named));
+        }
+        Err(format!(
+            "the review that failed judged the slice {failed}, and the pull request no longer names it: put `Slice: {failed}` back in its body"
+        ))
+    }
+
     /// Whether the PM may ask for one more independent review of merged source:
     /// after a failed one, or for a delivery no review ever passed.
     pub(crate) fn admits_merged_evidence_review(
@@ -8151,7 +8196,10 @@ impl AutonomousIssueRecord {
             self.phase == AutonomousPhase::Reviewing && self.review_passed.is_none();
         !awaits_verdict
             && !(self.review_passed == Some(true)
-                && self.reviewed_sha.as_deref() == Some(reviewed_sha))
+                && self.reviewed_sha.as_deref() == Some(reviewed_sha)
+                // Issue #9842: a slice that passed is no proof of the Issue's
+                // criteria, so its commit can still get the review that is.
+                && self.reviewed_slice().is_none())
             && self
                 .merged_evidence_reviews
                 .last()
@@ -8159,7 +8207,7 @@ impl AutonomousIssueRecord {
             && !self.merged_evidence_reviews.iter().any(|review| {
                 review.reviewed_sha == reviewed_sha
                     && match review.outcome {
-                        MergedEvidenceReviewOutcome::Pass => true,
+                        MergedEvidenceReviewOutcome::Pass => review.slice.is_none(),
                         // Its reviewer left without a verdict.
                         MergedEvidenceReviewOutcome::Interrupted => false,
                         MergedEvidenceReviewOutcome::Pending
@@ -22454,11 +22502,30 @@ impl SchedulerState {
         let failed_snapshot = same_delivery
             .filter(|_| !previous_fail_id.is_empty())
             .and_then(|record| record.acceptance_snapshot.clone());
+        dispatch.slice = match (record, dispatch.slice.take()) {
+            (Some(record), slice) => record
+                .merged_review_slice(dispatch.pr_number, &dispatch.reviewed_sha, slice)
+                .map_err(|reason| AutonomousReviewDispatchHold {
+                    reason,
+                    since: now.to_string(),
+                    maker_waits: false,
+                })?,
+            (None, _) => None,
+        };
         let (snapshot, review_criteria) = match failed_snapshot {
             Some(snapshot) => {
-                dispatch.required_criteria = snapshot.ids.clone();
-                dispatch.criterion_texts = snapshot.criterion_texts.clone().unwrap_or_default();
-                (snapshot, None)
+                if let Some(slice) = &dispatch.slice {
+                    dispatch.required_criteria = vec![slice.slice_id.clone()];
+                    dispatch.criterion_texts.clear();
+                } else {
+                    dispatch.required_criteria = snapshot.ids.clone();
+                    dispatch.criterion_texts = snapshot.criterion_texts.clone().unwrap_or_default();
+                }
+                let reviewed = dispatch
+                    .slice
+                    .is_some()
+                    .then(|| dispatch.required_criteria.clone());
+                (snapshot, reviewed)
             }
             None => {
                 let snapshot =
@@ -22481,6 +22548,7 @@ impl SchedulerState {
             previous_fail_id,
             outcome: MergedEvidenceReviewOutcome::Pending,
             verdict_token_hash: format!("{:x}", Sha256::digest(verdict_token.as_bytes())),
+            slice: dispatch.slice.as_ref().map(|slice| slice.slice_id.clone()),
             resolved: false,
         };
         let issue_number = dispatch.issue_number;
@@ -61920,6 +61988,146 @@ mod tests {
         assert_eq!(audit[0].previous_fail_id, old_fail_id);
         assert_eq!(audit[0].outcome, MergedEvidenceReviewOutcome::Fail);
         assert_eq!(audit[1].outcome, MergedEvidenceReviewOutcome::Pass);
+    }
+
+    /// Issue #9842: the review after the merge keeps the slice that the failed
+    /// one judged, and a first review of merged work reads all the criteria.
+    #[test]
+    fn a_merged_evidence_review_keeps_the_slice_of_the_failed_review() {
+        for (failed_on_slice, expected) in [(true, "T21.6p.2"), (false, "AC-1")] {
+            let mut monitor = test_monitor(SchedulerConfig {
+                enabled: true,
+                ..Default::default()
+            });
+            scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+            monitor.capture_acceptance_snapshot(
+                42,
+                crate::scheduler_gate::classify_acceptance_criteria(
+                    "## Acceptance Criteria\n- [x] AC-1: done\n",
+                )
+                .snapshot(),
+            );
+            let mut dispatch = review_dispatch_for(42, 7);
+            dispatch.reviewed_sha = "aaa".into();
+            dispatch.criterion_texts = vec![("AC-1".into(), "done".into())];
+            dispatch.slice = Some(crate::scheduler_review::SliceReviewScope {
+                slice_id: "T21.6p.2".into(),
+                section: "Acceptance: x".into(),
+            });
+            let first = dispatch.clone();
+            monitor.begin_review(42, 7, "aaa");
+            if failed_on_slice {
+                monitor.autonomous_record_mut(42).review_criteria = Some(vec!["T21.6p.2".into()]);
+            }
+            monitor.record_review_verdict(42, false);
+            monitor
+                .dispatch_merged_evidence_review(
+                    dispatch,
+                    123,
+                    "comment:456",
+                    "token".into(),
+                    "2026-09-01T00:01:00Z",
+                )
+                .unwrap();
+            let sent = monitor.pending_review_dispatches.back().unwrap();
+            assert_eq!(sent.required_criteria, [expected]);
+            assert_eq!(sent.slice.is_some(), failed_on_slice);
+            if !failed_on_slice {
+                continue;
+            }
+            // A passed slice leaves the review of the Issue's criteria open.
+            let verdict = r#"{"schema":"gwt-autonomous-review/v1","overall":"pass","criteria":[{"id":"T21.6p.2","verdict":"pass"}]}"#;
+            assert_eq!(
+                monitor.apply_merged_evidence_review_verdict(42, "aaa", "token", verdict),
+                Some(true)
+            );
+            monitor
+                .dispatch_merged_evidence_review(
+                    first.clone(),
+                    124,
+                    "comment:457",
+                    "second".into(),
+                    "2026-09-01T00:02:00Z",
+                )
+                .unwrap();
+            let sent = monitor.pending_review_dispatches.back().unwrap();
+            assert_eq!(sent.required_criteria, ["AC-1"]);
+            assert!(sent.slice.is_none());
+        }
+    }
+
+    /// Issue #9842: a slice that passed before the merge is no review of the
+    /// Issue's criteria, and those that passed are not reviewed twice.
+    #[test]
+    fn a_slice_passed_before_the_merge_leaves_the_criteria_review_open() {
+        for (judged, open) in [("T21.6p.2", true), ("AC-1", false)] {
+            let mut monitor = test_monitor(SchedulerConfig {
+                enabled: true,
+                ..Default::default()
+            });
+            scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+            monitor.capture_acceptance_snapshot(
+                42,
+                crate::scheduler_gate::classify_acceptance_criteria(
+                    "## Acceptance Criteria\n- [x] AC-1: done\n",
+                )
+                .snapshot(),
+            );
+            monitor.begin_review(42, 7, "aaa");
+            monitor.autonomous_record_mut(42).review_criteria = Some(vec![judged.into()]);
+            monitor.record_review_verdict(42, true);
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(
+                record.admits_merged_evidence_review("aaa", 123, "comment:456"),
+                open,
+                "{judged}"
+            );
+        }
+    }
+
+    /// Issue #9842: the words of the pull request do not move a failed review
+    /// to another slice.
+    #[test]
+    fn a_failed_slice_is_not_reviewed_again_as_another_one() {
+        for (failed, admitted) in [
+            ("T21.6p.1", false),
+            ("T21.6p.2", true),
+            (crate::scheduler_review::UNDECLARED_SLICE_CRITERION, true),
+        ] {
+            let mut monitor = test_monitor(SchedulerConfig {
+                enabled: true,
+                ..Default::default()
+            });
+            scan_queued_candidates(&mut monitor, &[checked_issue(42)], "2026-09-01T00:00:00Z");
+            monitor.capture_acceptance_snapshot(
+                42,
+                crate::scheduler_gate::classify_acceptance_criteria(
+                    "## Acceptance Criteria\n- [x] AC-1: done\n",
+                )
+                .snapshot(),
+            );
+            let mut dispatch = review_dispatch_for(42, 7);
+            dispatch.reviewed_sha = "aaa".into();
+            dispatch.slice = Some(crate::scheduler_review::SliceReviewScope {
+                slice_id: "T21.6p.2".into(),
+                section: "Acceptance: x".into(),
+            });
+            monitor.begin_review(42, 7, "aaa");
+            monitor.autonomous_record_mut(42).review_criteria = Some(vec![failed.into()]);
+            monitor.record_review_verdict(42, false);
+            let asked = monitor.dispatch_merged_evidence_review(
+                dispatch,
+                123,
+                "comment:456",
+                "token".into(),
+                "2026-09-01T00:01:00Z",
+            );
+            assert_eq!(asked.is_ok(), admitted, "{failed}: {asked:?}");
+            // The PM is told which slice to put back.
+            if let Err(hold) = asked {
+                assert!(hold.reason.contains("`Slice: T21.6p.1`"), "{hold:?}");
+            }
+        }
     }
 
     /// issue-completion-settlement FR-011 / FR-022: work that merged without a
