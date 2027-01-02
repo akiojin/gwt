@@ -390,11 +390,95 @@ fn actor(worktree: &Path, session_id: &str, request: &CiCreateRequest) -> io::Re
     Ok(Actor::Owner(binding))
 }
 
+/// What keeps the PM from marking a producer's Draft Ready
+/// (pr-lifecycle-monitoring FR-010). What could not be read is never reported
+/// as a difference, and neither one grants the authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProducerRefusalKind {
+    /// The head names no Issue gwt manages, so no producer can be looked up.
+    UnmanagedHead,
+    /// The producer, or a fact about it, could not be established.
+    Unknown,
+    /// The producer was read, and this head is not its own.
+    Mismatch,
+    /// The producer holds other source than the pull request's head.
+    HeadMismatch,
+    /// The producer has no verification record that can be read.
+    EvidenceMissing,
+    /// The producer's verification or permission does not allow Ready.
+    EvidenceRefused,
+}
+
+#[derive(Debug)]
+struct ProducerRefusal {
+    kind: ProducerRefusalKind,
+    reason: String,
+}
+
+impl ProducerRefusal {
+    fn new(kind: ProducerRefusalKind, reason: impl std::fmt::Display) -> Self {
+        Self {
+            kind,
+            reason: reason.to_string(),
+        }
+    }
+
+    fn unknown(reason: impl std::fmt::Display) -> Self {
+        Self::new(ProducerRefusalKind::Unknown, reason)
+    }
+
+    fn evidence(reason: impl std::fmt::Display) -> Self {
+        Self::new(ProducerRefusalKind::EvidenceRefused, reason)
+    }
+
+    /// The `blocker` of the `pr.list` row.
+    fn code(&self) -> &'static str {
+        match self.kind {
+            ProducerRefusalKind::UnmanagedHead => "producer_unmanaged_head",
+            ProducerRefusalKind::Unknown => "producer_unknown",
+            ProducerRefusalKind::Mismatch => "producer_mismatch",
+            ProducerRefusalKind::HeadMismatch => "producer_head_mismatch",
+            ProducerRefusalKind::EvidenceMissing => "producer_evidence_missing",
+            ProducerRefusalKind::EvidenceRefused => "producer_evidence_refused",
+        }
+    }
+
+    /// The reason and who can go on, the same text in `pr.list` and `pr.ready`.
+    fn told(&self, head: &str) -> String {
+        let recovery = match self.kind {
+            ProducerRefusalKind::UnmanagedHead
+            | ProducerRefusalKind::Unknown
+            | ProducerRefusalKind::Mismatch => format!(
+                "The owning Session of `{head}` runs verify.plan, verify.run and pr.ready from its own worktree; if that Session is gone, report it once and let a person decide"
+            ),
+            ProducerRefusalKind::HeadMismatch => format!(
+                "The owning Session of `{head}` commits and pushes its source, then runs verify.plan and verify.run on that head"
+            ),
+            ProducerRefusalKind::EvidenceMissing | ProducerRefusalKind::EvidenceRefused => format!(
+                "The owning Session of `{head}` settles this and runs verify.plan and verify.run on the pushed head"
+            ),
+        };
+        format!(
+            "{}. {recovery}. Do not repeat pr.ready until pr.list names it for this row.",
+            self.reason.trim_end().trim_end_matches('.')
+        )
+    }
+}
+
+impl From<ProducerRefusal> for io::Error {
+    fn from(refusal: ProducerRefusal) -> Self {
+        refused(refusal.reason)
+    }
+}
+
+type ProducerContext = (PathBuf, Option<String>, Option<u64>);
+
 fn target_context(
     worktree: &Path,
     actor: &Actor,
     request: &CiCreateRequest,
-) -> io::Result<(PathBuf, Option<String>, Option<u64>)> {
+) -> Result<ProducerContext, ProducerRefusal> {
+    use ProducerRefusalKind::{HeadMismatch, Mismatch, UnmanagedHead};
     let owner = match actor {
         Actor::Owner(binding) => Some(binding.owner_number),
         Actor::Pm => request
@@ -404,33 +488,36 @@ fn target_context(
             .and_then(|number| number.parse().ok()),
     };
     let target = if matches!(actor, Actor::Pm) {
-        owner
-            .and_then(|number| {
-                crate::cli::execution_state::diagnose_owner(
-                    worktree,
-                    crate::cli::execution_state::ExecutionOwnerKey {
-                        kind: crate::cli::execution_state::ExecutionOwnerKind::Issue,
-                        number,
-                    },
-                )
-                .holder_worktree
-            })
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                refused("PM nomination requires a provable managed Issue head and producing holder")
-            })?
+        const UNPROVEN: &str =
+            "PM nomination requires a provable managed Issue head and producing holder";
+        let number = owner.ok_or_else(|| ProducerRefusal::new(UnmanagedHead, UNPROVEN))?;
+        crate::cli::execution_state::diagnose_owner(
+            worktree,
+            crate::cli::execution_state::ExecutionOwnerKey {
+                kind: crate::cli::execution_state::ExecutionOwnerKind::Issue,
+                number,
+            },
+        )
+        .holder_worktree
+        .map(PathBuf::from)
+        .ok_or_else(|| ProducerRefusal::unknown(UNPROVEN))?
     } else {
         worktree.to_path_buf()
     };
-    let record = crate::cli::execution_state::load(&target)?
-        .ok_or_else(|| refused("producing execution is unknown"))?;
+    let record = crate::cli::execution_state::load(&target)
+        .map_err(ProducerRefusal::unknown)?
+        .ok_or_else(|| ProducerRefusal::unknown("producing execution is unknown"))?;
     if !crate::cli::execution_state::integrity_ok(&record) || Some(record.owner_number) != owner {
-        return Err(refused("producing owner is inconsistent"));
+        return Err(ProducerRefusal::new(
+            Mismatch,
+            "producing owner is inconsistent",
+        ));
     }
     let session = gwt_agent::Session::load(
         &gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", record.primary_session_id)),
-    )?;
-    let target_canonical = dunce::canonicalize(&target)?;
+    )
+    .map_err(ProducerRefusal::unknown)?;
+    let target_canonical = dunce::canonicalize(&target).map_err(ProducerRefusal::unknown)?;
     if session.branch != request.head
         || dunce::canonicalize(&session.worktree_path).ok().as_ref() != Some(&target_canonical)
         || crate::cli::delivered_owner::trusted_no_action_for_session(
@@ -439,18 +526,24 @@ fn target_context(
         )
         .is_some()
     {
-        return Err(refused(
+        return Err(ProducerRefusal::new(
+            Mismatch,
             "nominated head does not match its producing Session",
         ));
     }
     let session = Some(record.primary_session_id);
-    if super::current_branch_name(&target).as_deref() != Some(&request.head)
-        || git(&target, &["rev-parse", "HEAD"])? != request.head_sha
+    let branch = super::current_branch_name(&target).ok_or_else(|| {
+        ProducerRefusal::unknown("the branch of the producing worktree could not be read")
+    })?;
+    if branch != request.head
+        || git(&target, &["rev-parse", "HEAD"]).map_err(ProducerRefusal::unknown)?
+            != request.head_sha
         || !crate::cli::verify_derivation::changed_source_paths_since(&target, "HEAD")
-            .map_err(refused)?
+            .map_err(ProducerRefusal::unknown)?
             .is_empty()
     {
-        return Err(refused(
+        return Err(ProducerRefusal::new(
+            HeadMismatch,
             "nominated producing worktree must match the complete pushed head",
         ));
     }
@@ -567,6 +660,118 @@ pub(super) fn open_review_refusal(number: u64, open_threads: Option<usize>) -> O
     }
 }
 
+/// What `pr.ready` by the PM rests on.
+struct ProducerProof {
+    target: PathBuf,
+    session: String,
+    owner: Option<u64>,
+    record: crate::cli::verification_record::VerificationRunRecord,
+    adjudications: Vec<crate::cli::verification_record::VerificationAdjudicationRef>,
+}
+
+/// The producer's own permission and obligations, read again at dispatch.
+fn producer_permission(
+    worktree: &Path,
+    target: &Path,
+    session: &str,
+    owner: Option<u64>,
+) -> Result<(), ProducerRefusal> {
+    crate::cli::permission_readiness::settlement_refusal(target)
+        .or_else(|| {
+            owner.and_then(|owner| {
+                crate::cli::permission_readiness::owner_settlement_refusal(worktree, owner)
+            })
+        })
+        .or_else(|| {
+            crate::cli::action_obligation::open_obligation_refusal(
+                target,
+                session,
+                &[crate::cli::action_obligation::ObligationKind::Pr],
+            )
+        })
+        .map_or(Ok(()), |reason| Err(ProducerRefusal::evidence(reason)))
+}
+
+/// The one decision whether the PM may mark this head Ready for its producer
+/// (pr-lifecycle-monitoring FR-010). `pr.ready` acts on it and `pr.list` offers
+/// `pr.ready` by it, so the two cannot disagree. It only reads.
+fn prove_producer(
+    worktree: &Path,
+    request: &CiCreateRequest,
+) -> Result<ProducerProof, ProducerRefusal> {
+    use crate::cli::verification_record as verification;
+    let (target, session, owner) = target_context(worktree, &Actor::Pm, request)?;
+    let session =
+        session.ok_or_else(|| ProducerRefusal::unknown("producing Session is unknown"))?;
+    producer_permission(worktree, &target, &session, owner)?;
+    for value in gwt_git::pr_status::user_verification_results(&request.body) {
+        if let Some(reason) = verification::autonomous_confirmation_refusal(Some(&session), value) {
+            return Err(ProducerRefusal::evidence(reason));
+        }
+    }
+    let missing =
+        |reason: String| ProducerRefusal::new(ProducerRefusalKind::EvidenceMissing, reason);
+    let stored = verification::load(&target)
+        .map_err(|error| missing(format!("producing verification is unreadable: {error}")))?
+        .ok_or_else(|| missing("producing verification is missing".to_string()))?;
+    let record = super::ready_verification(&target, Some(&session), &request.body, true)
+        .map_err(ProducerRefusal::evidence)?
+        .unwrap_or(stored);
+    if record.owner_number != owner
+        || record.session_id != session
+        || record.verified_head.as_deref() != Some(&request.head_sha)
+    {
+        return Err(ProducerRefusal::evidence(
+            "producing verification does not match the owner, Session and current PR head",
+        ));
+    }
+    let adjudications = verification::evaluate_pr_ready_evidence(&target, &session, owner)
+        .map_err(|status| ProducerRefusal::evidence(status.describe()))?;
+    Ok(ProducerProof {
+        target,
+        session,
+        owner,
+        record,
+        adjudications,
+    })
+}
+
+/// Take `pr.ready` off the `pr.list` rows it would refuse. The class stays:
+/// it says the checks and the review are done, not who may act on them.
+pub(super) fn withhold_unproven_ready(worktree: &Path, items: &mut [gwt_git::PrInventoryItem]) {
+    for item in items
+        .iter_mut()
+        .filter(|item| item.default_action_operation.as_deref() == Some("pr.ready"))
+    {
+        let refusal = if item.is_cross_repository == Some(true) {
+            ProducerRefusal::new(
+                ProducerRefusalKind::UnmanagedHead,
+                "the head is in another repository",
+            )
+        } else if let Some(head_sha) = item.head_sha.clone() {
+            let request = CiCreateRequest {
+                base: item.base_ref_name.clone(),
+                head: item.head_ref_name.clone(),
+                head_sha,
+                title: item.title.clone(),
+                body: item.body.clone(),
+                labels: Vec::new(),
+            };
+            match prove_producer(worktree, &request) {
+                Ok(_) => continue,
+                Err(refusal) => refusal,
+            }
+        } else {
+            ProducerRefusal::unknown("the head commit of the pull request is unknown")
+        };
+        item.default_action = format!("leave as Draft: {}", refusal.code());
+        item.default_action_executable = false;
+        item.default_action_operation = None;
+        item.blocker = Some(refusal.code().to_string());
+        item.fallback = Some(refusal.told(&item.head_ref_name));
+    }
+}
+
 /// Ready is a metadata operation the registered PM may perform for a producer.
 /// Its evidence stays attached to the producing Session, never the PM's own
 /// worktree. CI and review policy continue to gate merging after promotion.
@@ -607,65 +812,28 @@ pub(super) fn ready_by_pm<E: crate::cli::CliEnv>(
             body: fields.body.clone(),
             labels: Vec::new(),
         };
-        let (target, producing_session, owner) = target_context(&worktree, &Actor::Pm, &request)?;
+        let ProducerProof {
+            target,
+            session: producing_session,
+            owner,
+            record,
+            adjudications,
+        } = match prove_producer(&worktree, &request) {
+            Ok(proof) => proof,
+            Err(refusal) => return Err(refused(refusal.told(&request.head))),
+        };
         let hidden = env.hidden_in_change(&request.base, &request.head_sha)?;
         if let Some(reason) = super::hidden_characters::refusal(
             &worktree,
             &super::hidden_characters::Asked {
                 branch: &request.head,
                 issue: owner,
-                session: producing_session.as_deref(),
+                session: Some(&producing_session),
             },
             &hidden,
         )? {
             return Err(refused(reason));
         }
-        let producing_session =
-            producing_session.ok_or_else(|| refused("producing Session is unknown"))?;
-        let check_permissions = || -> io::Result<()> {
-            if let Some(reason) = crate::cli::permission_readiness::settlement_refusal(&target)
-                .or_else(|| {
-                    owner.and_then(|owner| {
-                        crate::cli::permission_readiness::owner_settlement_refusal(&worktree, owner)
-                    })
-                })
-                .or_else(|| {
-                    crate::cli::action_obligation::open_obligation_refusal(
-                        &target,
-                        &producing_session,
-                        &[crate::cli::action_obligation::ObligationKind::Pr],
-                    )
-                })
-            {
-                return Err(refused(reason));
-            }
-            Ok(())
-        };
-        check_permissions()?;
-        for value in gwt_git::pr_status::user_verification_results(&request.body) {
-            if let Some(reason) =
-                verification::autonomous_confirmation_refusal(Some(&producing_session), value)
-            {
-                return Err(refused(reason));
-            }
-        }
-        let record = match super::ready_verification(&target, Some(&producing_session), &request.body, true)
-            .map_err(refused)?
-        {
-            Some(record) => record,
-            None => verification::load(&target)?.ok_or_else(|| refused("producing verification is missing; continue the owner and run verify.plan / verify.run"))?,
-        };
-        if record.owner_number != owner
-            || record.session_id != producing_session
-            || record.verified_head.as_deref() != Some(&request.head_sha)
-        {
-            return Err(refused(
-                "producing verification does not match the owner, Session and current PR head",
-            ));
-        }
-        let adjudications =
-            verification::evaluate_pr_ready_evidence(&target, &producing_session, owner)
-                .map_err(|status| refused(status.describe()))?;
         if !record.quarantined_failures.is_empty() {
             verification::validate_current_quarantine_references(env, &record, Some(number))
                 .map_err(refused)?;
@@ -689,7 +857,7 @@ pub(super) fn ready_by_pm<E: crate::cli::CliEnv>(
                     "registered PM authority changed before Ready dispatch",
                 ));
             }
-            check_permissions()?;
+            producer_permission(&worktree, &target, &producing_session, owner)?;
             let fresh = env.fetch_completion_pr(number)?;
             if fresh.state != snapshot.state
                 || !fresh.inventory.is_draft
@@ -719,7 +887,7 @@ pub(super) fn ready_by_pm<E: crate::cli::CliEnv>(
                     "registered PM authority changed before Ready dispatch",
                 ));
             }
-            check_permissions()?;
+            producer_permission(&worktree, &target, &producing_session, owner)?;
             env.mark_pr_ready(number)
         })
     })();

@@ -45,9 +45,15 @@ pub(super) fn registration_theme<E: CliEnv>(
     if !super::pm::caller_is_registered_pm(env.repo_path()) {
         return match theme_check {
             Some(_) => Err(SpecOpsError::Validation(
-                "theme_check is the registered PM's decision. Register the Issue without it; the PM puts it under a theme with pm.theme.link.".into(),
+                "theme_check is the registered PM's decision. Register the Issue without it: what a planning task registers goes under its own theme, and the PM puts any other under one with pm.theme.link.".into(),
             )),
-            None => Ok(None),
+            // pm-agent FR-229: what a planning task registers belongs to the
+            // theme it plans for, and nobody has to say so.
+            None => super::hook::design_source_guard::planning_issue_of_caller(env.repo_path())
+                .map_or(Ok(None), |issue| {
+                    crate::themes::theme_of(env.client(), issue)
+                        .map_err(|refusal| SpecOpsError::Validation(refusal.0))
+                }),
         };
     }
     let check = theme_check
@@ -86,6 +92,85 @@ pub(super) fn place_registered_issue<E: CliEnv>(
             1
         }
     }
+}
+
+/// What an Issue is created from, once nothing speaks against creating it.
+pub(super) struct NewIssue {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub owner_spec: Option<std::num::NonZeroU64>,
+    pub theme_check: Option<crate::themes::IssueThemeCheck>,
+}
+
+/// Create an Issue and put it under its theme: the exit code and its number.
+pub(super) fn create_issue<E: CliEnv>(
+    env: &mut E,
+    issue: NewIssue,
+    out: &mut String,
+) -> Result<(i32, u64), SpecOpsError> {
+    let NewIssue {
+        title,
+        body,
+        labels,
+        owner_spec,
+        theme_check,
+    } = issue;
+    crate::spec_assignments::refuse_ambiguous_claims(env.repo_path(), &body)
+        .map_err(SpecOpsError::Validation)?;
+    let title = crate::process::public_text(&title).map_err(super::io_as_api_error)?;
+    let theme = registration_theme(env, theme_check.as_ref())?;
+    let caller_is_pm = super::pm::caller_is_registered_pm(env.repo_path());
+    let body =
+        crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref())
+            .map_err(super::io_as_api_error)?;
+    let registered = if caller_is_pm {
+        crate::themes::find_registered_issue(env.client(), &title, &body)?
+    } else {
+        None
+    };
+    let reused = registered.is_some();
+    let snapshot = match registered {
+        Some(snapshot) => snapshot,
+        None => {
+            let snapshot = env.client().create_issue(&title, &body, &labels)?;
+            crate::work_results::record_created(env.repo_path(), snapshot.number.0);
+            snapshot
+        }
+    };
+    let lineage_error = if caller_is_pm {
+        owner_spec
+            .zip(super::pm::ambient_session_id())
+            .and_then(|(parent, issuer)| {
+                crate::project_execution_policy::record_derived_owner(
+                    env.repo_path(),
+                    snapshot.number.0,
+                    parent.get(),
+                    &issuer,
+                    &format!(
+                        "issue.create:{}:{}",
+                        snapshot.number.0, snapshot.updated_at.0
+                    ),
+                )
+                .err()
+            })
+    } else {
+        None
+    };
+    super::intake_outcome::auto_record_issue_operation(
+        env.repo_path(),
+        "issue.create",
+        super::intake_outcome::IntakeOutcomeKind::IssueCreated,
+        snapshot.number.0,
+    );
+    let renewal = Cache::new(env.cache_root()).write_snapshot_with_receipt(&snapshot)?;
+    let code = finish_issue_create(&snapshot, renewal, reused, out);
+    let placed = place_registered_issue(env, theme, snapshot.number.0, out);
+    if let Some(error) = lineage_error {
+        out.push_str(&format!("warning: Issue #{} was created, but its continued-parent receipt could not be saved: {error}. Do not create this Issue again. Render this Project or capture a new normal human instruction for this existing child Issue to continue it. project.execution.status is diagnostic only; it does not repair the receipt.\n", snapshot.number.0));
+        return Ok((1, snapshot.number.0));
+    }
+    Ok((code.max(placed), snapshot.number.0))
 }
 
 pub(super) fn parse(args: &[String]) -> Result<IssueCommand, CliParseError> {
@@ -203,63 +288,14 @@ pub(super) fn run_with_data<E: CliEnv>(
             theme_check,
         } => {
             guard_pm_owner_check(env.repo_path(), owner_check.as_ref())?;
-            crate::spec_assignments::refuse_ambiguous_claims(env.repo_path(), &body)
-                .map_err(SpecOpsError::Validation)?;
-            let title = crate::process::public_text(&title).map_err(super::io_as_api_error)?;
-            let theme = registration_theme(env, theme_check.as_ref())?;
-            let caller_is_pm = super::pm::caller_is_registered_pm(env.repo_path());
-            let body =
-                crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref())
-                    .map_err(super::io_as_api_error)?;
-            let registered = if caller_is_pm {
-                crate::themes::find_registered_issue(env.client(), &title, &body)?
-            } else {
-                None
+            let issue = NewIssue {
+                title,
+                body,
+                labels,
+                owner_spec: owner_check.and_then(|check| check.owner_spec),
+                theme_check,
             };
-            let reused = registered.is_some();
-            let snapshot = match registered {
-                Some(snapshot) => snapshot,
-                None => {
-                    let snapshot = env.client().create_issue(&title, &body, &labels)?;
-                    crate::work_results::record_created(env.repo_path(), snapshot.number.0);
-                    snapshot
-                }
-            };
-            let lineage_error = if caller_is_pm {
-                owner_check
-                    .as_ref()
-                    .and_then(|check| check.owner_spec)
-                    .zip(super::pm::ambient_session_id())
-                    .and_then(|(parent, issuer)| {
-                        crate::project_execution_policy::record_derived_owner(
-                            env.repo_path(),
-                            snapshot.number.0,
-                            parent.get(),
-                            &issuer,
-                            &format!(
-                                "issue.create:{}:{}",
-                                snapshot.number.0, snapshot.updated_at.0
-                            ),
-                        )
-                        .err()
-                    })
-            } else {
-                None
-            };
-            super::intake_outcome::auto_record_issue_operation(
-                env.repo_path(),
-                "issue.create",
-                super::intake_outcome::IntakeOutcomeKind::IssueCreated,
-                snapshot.number.0,
-            );
-            let renewal = Cache::new(env.cache_root()).write_snapshot_with_receipt(&snapshot)?;
-            let code = finish_issue_create(&snapshot, renewal, reused, out);
-            let placed = place_registered_issue(env, theme, snapshot.number.0, out);
-            if let Some(error) = lineage_error {
-                out.push_str(&format!("warning: Issue #{} was created, but its continued-parent receipt could not be saved: {error}. Do not create this Issue again. Render this Project or capture a new normal human instruction for this existing child Issue to continue it. project.execution.status is diagnostic only; it does not repair the receipt.\n", snapshot.number.0));
-                return Ok(1);
-            }
-            code.max(placed)
+            create_issue(env, issue, out)?.0
         }
         IssueCommand::CacheRepair { number } => {
             run_issue_cache_repair(env, IssueNumber(number), out)?
@@ -25480,6 +25516,114 @@ command = "my-agent-cli"
             .is_ok(),
             "typed PM child of the admitted parent remains runnable"
         );
+    }
+
+    /// pm-agent FR-229, AC-153: one call makes the planning task and queues it
+    /// as design work, and what that task registers stands under its theme.
+    #[test]
+    fn a_planning_task_and_the_tasks_it_registers_stand_under_one_theme() {
+        use gwt_core::test_support::ScopedEnvOverride;
+        use serde_json::json;
+
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(&repo);
+        let origin = "https://github.com/example/planning.git";
+        git_in(&repo, &["remote", "set-url", "origin", origin]);
+        crate::pm_registry::try_register_pm(
+            &crate::pm_registry::pm_prefs_path_for_repo_path(&repo),
+            crate::pm_registry::PmRegistration {
+                session_id: "planning-pm".into(),
+                agent_id: "codex".into(),
+                worktree_path: repo.to_string_lossy().into_owned(),
+                created_at: None,
+                consecutive_crashes: 0,
+                next_not_before: None,
+            },
+            |_| false,
+        )
+        .unwrap();
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let labels = [gwt_github::client::THEME_LABEL.to_string()];
+        let theme = env
+            .client
+            .create_issue("Theme", "purpose", &labels)
+            .unwrap();
+        let theme = theme.number.0;
+        let under_theme = |env: &crate::cli::TestEnv| -> Vec<u64> {
+            env.client
+                .list_themes()
+                .unwrap()
+                .themes
+                .iter()
+                .flat_map(|theme| theme.sub_issues.iter().map(|issue| issue.number.0))
+                .collect()
+        };
+        let start = |env: &mut crate::cli::TestEnv, params: serde_json::Value| {
+            let parsed =
+                crate::cli::json_envelope::parse_operation("pm.planning_task.create", &params)
+                    .map_err(|error| error.to_string())?;
+            let crate::cli::CliCommand::Pm(command) = parsed else {
+                unreachable!()
+            };
+            let mut out = String::new();
+            let code =
+                crate::cli::pm::run(env, command, &mut out).map_err(|error| error.to_string())?;
+            Ok::<_, String>((code, serde_json::from_str::<serde_json::Value>(&out).unwrap()))
+        };
+        let wanted = json!({"title": "Search the log", "purpose": "Find a line quickly.",
+            "constraints": ["Keep the colours"], "theme_check": {"theme": theme}});
+
+        // Nobody but the PM starts one, and not without saying what for.
+        let _nobody = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "somebody");
+        assert!(start(&mut env, wanted.clone()).is_err());
+        drop(_nobody);
+        let _pm = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "planning-pm");
+        assert!(start(&mut env, json!({"title": "x", "theme_check": {"theme": theme}})).is_err());
+        assert!(under_theme(&env).is_empty());
+
+        let (code, made) = start(&mut env, wanted.clone()).unwrap();
+        assert_eq!((code, &made["queued"]), (0, &json!(true)), "{made}");
+        let planning = made["issue"].as_u64().unwrap();
+        assert_eq!(under_theme(&env), [planning]);
+        let body = fetched(&env, planning).body;
+        for part in ["Find a line quickly.", "- Keep the colours", "- [ ] AC-3: (measurement)"] {
+            assert!(body.contains(part), "missing `{part}`: {body}");
+        }
+        assert!(crate::cli::hook::design_source_guard::is_design_work(
+            &repo, planning
+        ));
+        // The same call again makes no second one.
+        assert_eq!(start(&mut env, wanted).unwrap().1["issue"], planning);
+        assert_eq!(under_theme(&env), [planning]);
+        drop(_pm);
+
+        // Its agent registers a part without naming a theme. Another agent's
+        // Issue stays outside.
+        let register = |env: &mut crate::cli::TestEnv, title: &str| {
+            let create = IssueCommand::CreateBody {
+                title: title.into(),
+                body: "- [ ] AC-1: it works".into(),
+                labels: Vec::new(),
+                owner_check: None,
+                theme_check: None,
+            };
+            run(env, create, &mut String::new()).unwrap()
+        };
+        for (issue, title) in [(planning, "Part one"), (99, "Unrelated")] {
+            let mut session =
+                gwt_agent::Session::new(&repo, "work/plan", gwt_agent::AgentId::ClaudeCode);
+            session.linked_issue_number = Some(issue);
+            session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+            let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+            assert_eq!(register(&mut env, title), 0);
+        }
+        assert_eq!(under_theme(&env), [planning, planning + 1]);
     }
 
     /// SPEC gui/theme-management AC-010 and AC-012.

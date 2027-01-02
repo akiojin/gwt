@@ -1471,7 +1471,10 @@ SPEC [#3200](https://github.com/akiojin/gwt/issues/3200) を参照してくだ�
 レビュー通過まで GitHub 自身にマージを止めさせるため、gwt daemon は判定を
 `Independent Review` という名前の check として、open な各 PR の head に報告
 できます。成功になるのは、その head コミットに対する `PASS` だけです。独立
-レビューの対象外の PR には、対象外であることを示す成功を報告します。設定
+レビューの対象外の PR には、対象外であることを示す成功を報告します。作業中の
+Issue が別のブランチから提出しているかもしれない PR は、担当エージェントが
+`pr.review_target.record` で確定するまで待機になります
+（[PR HEAD の検証](#pr-head-の検証)を参照）。設定
 （macOS、レビューを実行するホストごとに 1 回）:
 
 1. リポジトリ権限 **Checks: Read and write**、Webhook なしの GitHub App を
@@ -3105,6 +3108,15 @@ drift を報告します。現在の branch に対応する旧 PR は PASS 済�
 `pr.comment`（`params.number` と
 `params.body`）または owner Issue の `issue.comment` に記録します。PR の表示だけでは
 本文を変更せず、現在の HEAD が検証済みであるとも認定しません。
+
+独立レビューは、Issue の作業ブランチから PR を見つけます。同じリポジトリの別の
+ブランチから出ている既存の PR で Issue を届ける時は、担当エージェントが自分の
+worktree から、届けるコミットの状態で `pr.review_target.record` に `params.number`
+を渡して実行します。記録できるのは Issue の今の担当だけです。PR が open で、
+プロジェクトのベースブランチに向いていて、head がそのコミットと同じ時に限ります。
+レビューはそのコミットに対して始まるので、push するたびに記録し直してください。
+記録が無い時、候補が複数ある時、PR が記録と食い違う時は、レビューは待機し、理由と
+次の手順を示します。この操作は PR を変更しません。
 
 ### GitHub API 予算
 
