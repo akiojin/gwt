@@ -11979,13 +11979,14 @@ pub(crate) mod tests {
         let paths = [
             gwt_core::paths::gwt_workspace_projection_path_for_repo_path(&project_root),
             gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&project_root),
-            gwt_core::paths::gwt_repo_local_work_events_path(&worktree),
             worktree.join(".gitattributes"),
         ];
-        let before = paths
-            .iter()
-            .map(|path| std::fs::read(path).ok())
-            .collect::<Vec<_>>();
+        let before = workspace_recovery_state_bytes(&paths);
+        let events_dir = gwt_core::paths::gwt_repo_local_work_events_dir(&worktree);
+        let events_dir_before = events_dir
+            .try_exists()
+            .expect("inspect tracked Work event directory");
+        let events_before = tracked_work_event_store_snapshot(&worktree);
 
         let error = ensure_workspace_for_agent(
             &worktree,
@@ -12007,11 +12008,23 @@ pub(crate) mod tests {
             message.contains("Leave out spec and issue, or pass issue:3412"),
             "{message}"
         );
-        let after = paths
-            .iter()
-            .map(|path| std::fs::read(path).ok())
-            .collect::<Vec<_>>();
-        assert_eq!(after, before, "owner refusal must precede every write");
+        assert_eq!(
+            workspace_recovery_state_bytes(&paths),
+            before,
+            "owner refusal must precede every workspace state write"
+        );
+        assert_eq!(
+            events_dir
+                .try_exists()
+                .expect("inspect tracked Work event directory"),
+            events_dir_before,
+            "owner refusal must preserve the Work event directory's existence"
+        );
+        assert_eq!(
+            tracked_work_event_store_snapshot(&worktree),
+            events_before,
+            "owner refusal must preserve all tracked Work event paths and bytes"
+        );
     }
 
     /// Issue #9845: the number names the owner, and a refusal says what to pass.
