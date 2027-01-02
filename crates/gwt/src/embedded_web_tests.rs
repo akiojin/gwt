@@ -61,6 +61,15 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     assert!(static_asset_text("/styles/tokens.css").contains("--color-state-done"));
 }
 
+/// screen-languages: English pages get no table, Japanese ones the one gwt has.
+#[test]
+fn embedded_web_serves_the_words_of_the_chosen_language() {
+    assert!(words_in("ja").contains("globalThis.gwtWords = { lang: \"ja\""));
+    for language in ["en", "zh"] {
+        assert_eq!(words_in(language), ENGLISH_WORDS, "{language}");
+    }
+}
+
 /// Issue #7633 (SPEC #7007 T-015, AC-6/AC-7): the shared status bar and the
 /// tab title read the one shared summary in plain English words. The old
 /// abbreviations and the encoded `Q9 A3/6` monitor value must not come back.
