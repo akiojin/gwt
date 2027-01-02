@@ -816,6 +816,8 @@ pub(crate) struct TurnToRecord {
     pub messages: Vec<TurnMessage>,
     /// What the user read at the end of the turn.
     pub answer: Option<String>,
+    /// The PM said already what it found in this turn.
+    pub findings_given: bool,
 }
 
 /// The messages of the user in the turn of the calling PM, in their own words.
@@ -867,6 +869,7 @@ pub(crate) fn turn_to_record(repo: &Path) -> io::Result<TurnToRecord> {
     Ok(TurnToRecord {
         messages,
         answer: receipt.answer,
+        findings_given: receipt.findings_given,
     })
 }
 
@@ -1752,11 +1755,15 @@ pub(super) mod tests {
             if at == 0 {
                 found["waits_for"] = json!("the merge of #40");
             } else {
-                let queue = json!({"entries": [{"number": 41, "queued_at": "2027-01-03T00:00:00Z"}]});
+                let queue = json!({"entries": [{"number": 41, "queued_at": "2027-01-03T00:00:00Z"},
+                    {"number": 42, "queued_at": "2027-01-03T00:00:00Z"}]});
                 let queue = serde_json::from_value(queue).unwrap();
                 prefs.terminal_queues.insert("this-machine".into(), queue);
             }
             crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+            // A closed one fixes nothing, also while it still stands in a queue.
+            let closed = refused(json!({"findings": [{"what": "rows alike", "issue": 42}]}));
+            assert!(closed.contains("#42 is closed"), "{closed}");
             let found = json!({"findings": [found, found]});
             let (code, saved) = record_turn(&mut env, record(found)).unwrap();
             assert_eq!(code, 0, "{saved}");
@@ -1775,6 +1782,21 @@ pub(super) mod tests {
         let (code, saved) = record_turn(&mut env, plain).unwrap();
         assert_eq!((code, &saved["recorded"]["tell_the_user"]), (0, &json!(null)), "{saved}");
         assert_eq!(stop("[gwt] Reports only"), "");
+
+        // The report that another operation saved takes the check from nobody.
+        submit("native-saved", "この一覧は分かりにくい");
+        stop("一覧の並びの説明です。");
+        let identity = capture_qa_turn(&worktree).unwrap().unwrap();
+        acknowledge_qa(&worktree, &identity, "a-report").unwrap();
+        let unsaid = record_turn(&mut env, record(json!({}))).unwrap_err();
+        assert!(unsaid.contains("say what you found"), "{unsaid}");
+        let found = json!({"findings": [
+            {"what": "the order", "issue": 41, "waits_for": "the merge of #40"}]});
+        let (code, saved) = record_turn(&mut env, record(found)).unwrap();
+        assert_eq!(code, 0, "{saved}");
+        assert!(stop("[gwt] Reports only").contains("#41"));
+        // The same record again asks for nothing more.
+        assert_eq!(record_turn(&mut env, record(json!({}))).unwrap().0, 0);
 
         // Also what the PM says by itself, in a round.
         submit("native-gwt", "$gwt-pm");
@@ -1933,6 +1955,17 @@ pub(super) mod tests {
                 "nothing_to_change": "A new name, and one thing to leave." })).unwrap();
         assert_eq!(code, 0, "{saved}");
         assert_eq!((pending(), themes().len()), ((0, 2), before));
+
+        // The earlier of two messages is read for what bothers the user, too.
+        submit("この一覧は紛らわしい");
+        submit("調子はどう？");
+        stop("動いています。");
+        let question = json!({"kind":"question","actions":["No action"],
+            "nothing_to_change":"They only asked how things stand.",
+            "theme":{"decision":"none","reason":"A status question"}});
+        let again = record_turn(&mut env, question.clone()).unwrap_err();
+        assert!(again.contains("この一覧は紛らわしい"), "{again}");
+        assert_eq!(record_turn(&mut env, question).unwrap().0, 0);
 
         // No message waits: a prompt of gwt is no message of the user.
         submit(notice);

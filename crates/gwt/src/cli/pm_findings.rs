@@ -168,19 +168,22 @@ impl Finding {
             }
             *moving = Some(found);
         }
-        if moving
-            .as_ref()
-            .is_some_and(|moving| moving.contains(&number))
-        {
-            return Ok(());
-        }
-        let issue = json_envelope::answer_of(env, "issue.view", json!({ "number": number }))
-            .map_err(|error| format!("`{what}`: Issue #{number} could not be read: {error}"))?;
-        if issue["state"] == "closed" {
-            return Err(format!(
-                "`{what}`: Issue #{number} is closed, so it fixes nothing any more; name the open \
-                 one, or register it"
-            ));
+        let moves = (moving.as_ref()).is_some_and(|moving| moving.contains(&number));
+        match json_envelope::answer_of(env, "issue.view", json!({ "number": number })) {
+            // Also a closed one can still stand in a queue.
+            Ok(issue) if issue["state"] == "closed" => {
+                return Err(format!(
+                    "`{what}`: Issue #{number} is closed, so it fixes nothing any more; name the \
+                     open one, or register it"
+                ))
+            }
+            _ if moves => return Ok(()),
+            Ok(_) => {}
+            Err(error) => {
+                return Err(format!(
+                    "`{what}`: Issue #{number} could not be read: {error}"
+                ))
+            }
         }
         if !filled(&self.waits_for) {
             return Err(format!(
@@ -205,7 +208,9 @@ fn queued_just_now(repo: &std::path::Path) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// The Issues that are queued, run, or were delivered and are being settled.
+/// The Issues that are queued, that somebody works on, or that were delivered
+/// and are being settled. Every other state, also one that is added later,
+/// needs `waits_for`.
 fn moving_issues(status: &Value) -> Vec<u64> {
     let queue = status["queue"].as_array().into_iter().flatten();
     let rows = status["inbox"].as_array().into_iter().flatten();
@@ -213,9 +218,18 @@ fn moving_issues(status: &Value) -> Vec<u64> {
         .filter_map(Value::as_u64)
         .chain(
             rows.filter(|row| {
-                !matches!(
+                matches!(
                     row["state"].as_str(),
-                    None | Some("not_ready" | "source_excluded" | "released")
+                    Some(
+                        "queued"
+                            | "launching"
+                            | "launched"
+                            | "bundled_with"
+                            | "blocked_by_claim"
+                            | "merged"
+                            | "awaiting_measurement"
+                            | "awaiting_verification"
+                    )
                 )
             })
             .filter_map(|row| row["issue_number"].as_u64()),
@@ -293,7 +307,9 @@ mod tests {
     fn an_issue_moves_while_it_waits_for_a_seat_or_runs() {
         let status = json!({"queue": [4], "inbox": [
             {"issue_number": 4, "state": "queued"}, {"issue_number": 5, "state": "launched"},
-            {"issue_number": 6, "state": "not_ready"}, {"issue_number": 7, "state": "released"}]});
+            {"issue_number": 6, "state": "not_ready"}, {"issue_number": 7, "state": "released"},
+            {"issue_number": 8, "state": "skipped"}, {"issue_number": 9, "state": "needs_human"},
+            {"issue_number": 10, "state": "agent_failed"}]});
         assert_eq!(moving_issues(&status), [4, 4, 5]);
     }
 }

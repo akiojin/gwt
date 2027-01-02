@@ -242,16 +242,14 @@ fn with(issues: &[u64], more: &[u64]) -> Vec<u64> {
 fn check_findings<E: CliEnv>(
     env: &mut E,
     given: Option<&Findings>,
-    asked: &str,
-    answer: &str,
+    words: &[&str],
 ) -> Result<Vec<u64>, SpecOpsError> {
     let Some(given) = given else {
         return Err(refusal(format!("say what you found. {}", findings::HOW)));
     };
     given.check(env).map_err(refusal)?;
-    let sentences: Vec<_> = [answer, asked]
-        .into_iter()
-        .flat_map(findings::sounding_like_one)
+    let sentences: Vec<_> = (words.iter())
+        .flat_map(|words| findings::sounding_like_one(words))
         .collect();
     if matches!(given, Findings::Nothing(_))
         && !sentences.is_empty()
@@ -314,18 +312,24 @@ pub(super) fn run<E: CliEnv>(
         ));
     }
 
-    let fixes = match (&to_report, &answer) {
-        (Some((message, _)), Some(answer)) => {
-            check_findings(env, record.findings.as_ref(), &message.original, answer)?
-        }
-        _ => Vec::new(),
+    // Also where another operation saved the report already.
+    let checks = !decisions.is_empty() && (record.findings.is_some() || !turn.findings_given);
+    let fixes = if checks {
+        // The answer, and every message that waits, not only the newest.
+        let waiting = (turn.messages.iter())
+            .filter(|message| message.needs_report || message.needs_theme)
+            .map(|message| message.original.as_str());
+        let words: Vec<_> = answer.as_deref().into_iter().chain(waiting).collect();
+        check_findings(env, record.findings.as_ref(), &words)?
+    } else {
+        Vec::new()
     };
 
     let mut done = json!({});
     let mut left = Vec::new();
     if let Some((message, decision)) = to_report {
         let question = decision.question.clone();
-        let told = answer.expect("checked above");
+        let told = answer.clone().expect("checked above");
         let report = PmCommand::ReportPost {
             project_root: None,
             kind: gwt_core::pm_report::PmReportKind::Qa,
@@ -344,17 +348,20 @@ pub(super) fn run<E: CliEnv>(
         };
         match write(env, report) {
             Ok(saved) => {
-                let untold: Vec<_> = (fixes.iter().copied())
-                    .filter(|issue| !findings::names(&told, *issue))
-                    .collect();
-                pm_reporting::findings_were_given(&repo, &untold);
-                if !untold.is_empty() {
-                    done["tell_the_user"] = json!(pm_reporting::tell_of(&untold));
-                }
                 done["report_id"] = saved["report"]["id"].clone();
                 done["instruction_id"] = saved["instruction"]["id"].clone();
             }
             Err(error) => left.push(json!({"part": "report", "error": error})),
+        }
+    }
+    if checks && left.is_empty() {
+        let told = answer.as_deref().unwrap_or_default();
+        let untold: Vec<_> = (fixes.iter().copied())
+            .filter(|issue| !findings::names(told, *issue))
+            .collect();
+        pm_reporting::findings_were_given(&repo, &untold);
+        if !untold.is_empty() {
+            done["tell_the_user"] = json!(pm_reporting::tell_of(&untold));
         }
     }
 
