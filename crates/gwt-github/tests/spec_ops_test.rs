@@ -2,8 +2,8 @@
 
 use gwt_github::{
     client::{
-        fake::FakeIssueClient, CommentId, CommentSnapshot, IssueClient, IssueNumber, IssueSnapshot,
-        IssueState, UpdatedAt,
+        fake::FakeIssueClient, ApiError, CommentId, CommentSnapshot, FetchResult, IssueClient,
+        IssueNumber, IssueSnapshot, IssueState, UpdatedAt,
     },
     sections::SectionName,
     spec_ops::{SpecOps, SpecOpsError},
@@ -732,6 +732,269 @@ fn red_92_multipart_failure_zero_partial_overwrite() {
     assert_eq!(got, oversized_content(20_000));
 }
 
+#[test]
+fn staged_cleanup_keeps_body_changed_before_partial_create_failure() {
+    let (tmp, client, original) = staged_cleanup_fixture();
+    let number = original.number;
+    client.fail_create_comment_after(2);
+    let other_writer = client.clone();
+    client.after_next_comment_create(move |created| {
+        let FetchResult::Updated(mut changed) = other_writer.fetch(number, None).unwrap() else {
+            panic!("expected an unconditional snapshot");
+        };
+        let comment = changed
+            .comments
+            .iter_mut()
+            .find(|comment| comment.id == created.id)
+            .unwrap();
+        comment
+            .body
+            .push_str("\nA concurrent change in the same second.");
+        other_writer.seed(changed);
+    });
+    let ops = SpecOps::new(client, Cache::new(tmp.path().to_path_buf()));
+
+    let error = ops
+        .write_section(number, &n("tasks"), &oversized_content(150_000))
+        .unwrap_err();
+    let expected = ops.client().comments(number);
+    assert_eq!(expected.len(), 1, "{:?}", ops.client().call_log());
+    assert!(expected[0]
+        .body
+        .ends_with("A concurrent change in the same second."));
+    assert_staged_cleanup_reason(&error, expected[0].id, "changed");
+    assert!(
+        error
+            .to_string()
+            .contains("injected create_comment failure"),
+        "{error}"
+    );
+    assert!(ops
+        .client()
+        .call_log()
+        .contains(&"delete_comment:comment:2".to_string()));
+    assert_eq!(staged_cleanup_issue(&ops, number).body, original.body);
+}
+
+#[test]
+fn staged_cleanup_keeps_revision_changed_before_index_swap_conflict() {
+    let (tmp, client, original) = staged_cleanup_fixture();
+    let number = original.number;
+    let other_writer = client.clone();
+    let replacement = format!("{}\nA concurrent Issue body change.", original.body);
+    let expected_body = replacement.clone();
+    client.after_next_comment_create(move |created| {
+        other_writer
+            .patch_comment(created.id, &created.body)
+            .unwrap();
+        other_writer.patch_body(number, &replacement).unwrap();
+    });
+    let ops = SpecOps::new(client, Cache::new(tmp.path().to_path_buf()));
+
+    let error = ops
+        .write_section(number, &n("tasks"), &oversized_content(150_000))
+        .unwrap_err();
+    let remaining = ops.client().comments(number);
+    assert_eq!(remaining.len(), 1, "{:?}", ops.client().call_log());
+    assert_eq!(remaining[0].id, CommentId(1));
+    assert!(!remaining[0].body.contains("A concurrent"));
+    assert_staged_cleanup_reason(&error, remaining[0].id, "changed");
+    assert!(
+        error.to_string().contains("changed during the write"),
+        "{error}"
+    );
+    for deleted in [2, 3] {
+        assert!(ops
+            .client()
+            .call_log()
+            .contains(&format!("delete_comment:comment:{deleted}")));
+    }
+    assert_eq!(staged_cleanup_issue(&ops, number).body, expected_body);
+}
+
+#[test]
+fn staged_cleanup_preserves_comments_if_cleanup_read_fails() {
+    for partial_create in [true, false] {
+        let (tmp, client, original) = staged_cleanup_fixture();
+        let number = original.number;
+        let other_writer = client.clone();
+        if partial_create {
+            client.fail_create_comment_after(2);
+        }
+        client.after_next_comment_create(move |_| {
+            if partial_create {
+                other_writer.fail_next_fetch(ApiError::Network("cleanup read unavailable".into()));
+            } else {
+                other_writer
+                    .patch_body(number, &format!("{}\nA concurrent change.", original.body))
+                    .unwrap();
+                let reader = other_writer.clone();
+                other_writer.after_next_fetch(move || {
+                    reader.fail_next_fetch(ApiError::Network("cleanup read unavailable".into()));
+                });
+            }
+        });
+        let ops = SpecOps::new(client, Cache::new(tmp.path().to_path_buf()));
+
+        let error = ops
+            .write_section(number, &n("tasks"), &oversized_content(150_000))
+            .unwrap_err();
+        let remaining = ops.client().comments(number);
+        assert_eq!(remaining.len(), if partial_create { 2 } else { 3 });
+        assert!(!ops
+            .client()
+            .call_log()
+            .iter()
+            .any(|call| call.starts_with("delete_comment")));
+        for comment in remaining {
+            assert_staged_cleanup_reason(&error, comment.id, "cleanup read unavailable");
+        }
+    }
+}
+
+#[test]
+fn staged_cleanup_preserves_latest_references_and_removes_unchanged_unreferenced_parts() {
+    for partial_create in [true, false] {
+        let (tmp, client, original) = staged_cleanup_fixture();
+        let number = original.number;
+        let other_writer = client.clone();
+        if partial_create {
+            client.fail_create_comment_after(2);
+        }
+        client.after_next_comment_create(move |created| {
+            let latest = original.body.replacen(
+                "tasks=body",
+                &format!("tasks=body\nnotes={}", created.id),
+                1,
+            );
+            other_writer.patch_body(number, &latest).unwrap();
+        });
+        let ops = SpecOps::new(client, Cache::new(tmp.path().to_path_buf()));
+
+        let error = ops
+            .write_section(number, &n("tasks"), &oversized_content(150_000))
+            .unwrap_err();
+        let remaining = ops.client().comments(number);
+        assert_eq!(remaining.len(), 1, "{:?}", ops.client().call_log());
+        assert_eq!(remaining[0].id, CommentId(1));
+        assert!(staged_cleanup_issue(&ops, number)
+            .body
+            .contains("notes=comment:1"));
+        assert_staged_cleanup_reason(&error, remaining[0].id, "referenced");
+        assert!(ops
+            .client()
+            .call_log()
+            .contains(&"delete_comment:comment:2".to_string()));
+    }
+}
+
+#[test]
+fn staged_cleanup_keeps_all_parts_when_a_section_index_row_is_duplicated() {
+    for reference_first in [true, false] {
+        assert_staged_cleanup_rejects_ambiguous_index(
+            reference_first,
+            |body, first, second| {
+                body.replacen(
+                    "tasks=body",
+                    &format!("tasks=body\nnotes={first}\nnotes={second}"),
+                    1,
+                )
+            },
+            "duplicate row",
+        );
+    }
+}
+
+#[test]
+fn staged_cleanup_keeps_all_parts_when_index_blocks_are_duplicated() {
+    for reference_first in [true, false] {
+        assert_staged_cleanup_rejects_ambiguous_index(
+            reference_first,
+            |body, first, second| {
+                body.replacen(
+                "<!-- sections:\nspec=body\ntasks=body\n-->",
+                &format!("<!-- sections:\nspec=body\ntasks=body\nnotes={first}\n-->\n<!-- sections:\nspec=body\ntasks=body\nnotes={second}\n-->"),
+                1,
+            )
+            },
+            "multiple index blocks",
+        );
+    }
+}
+
+fn assert_staged_cleanup_rejects_ambiguous_index(
+    reference_first: bool,
+    duplicate_index: impl FnOnce(&str, &str, &str) -> String + Send + 'static,
+    reason: &str,
+) {
+    let (tmp, client, original) = staged_cleanup_fixture();
+    let number = original.number;
+    let other_writer = client.clone();
+    client.fail_create_comment_after(2);
+    client.after_next_comment_create(move |created| {
+        let reference = created.id.to_string();
+        let (first, second) = if reference_first {
+            (&reference[..], "body")
+        } else {
+            ("body", &reference[..])
+        };
+        let latest = duplicate_index(&original.body, first, second);
+        assert_ne!(
+            latest, original.body,
+            "the fixture must introduce an ambiguous index"
+        );
+        other_writer.patch_body(number, &latest).unwrap();
+    });
+    let ops = SpecOps::new(client, Cache::new(tmp.path().to_path_buf()));
+
+    let error = ops
+        .write_section(number, &n("tasks"), &oversized_content(150_000))
+        .unwrap_err();
+    let remaining = ops.client().comments(number);
+    assert_eq!(remaining.len(), 2, "{:?}", ops.client().call_log());
+    assert!(!ops
+        .client()
+        .call_log()
+        .iter()
+        .any(|call| call.starts_with("delete_comment")));
+    let SpecOpsError::StagedCleanupIncomplete { cause, details } = error else {
+        panic!("expected the original failure with cleanup details, got {error}");
+    };
+    assert!(matches!(cause.as_ref(), SpecOpsError::Api(_)), "{cause}");
+    for comment in remaining {
+        assert!(details.contains(&comment.id.to_string()), "{details}");
+    }
+    assert!(details.contains(reason), "{details}");
+}
+
+fn staged_cleanup_fixture() -> (TempDir, FakeIssueClient, IssueSnapshot) {
+    let tmp = TempDir::new().unwrap();
+    let client = FakeIssueClient::new();
+    let original = seed_spec(
+        &client,
+        &Cache::new(tmp.path().to_path_buf()),
+        1,
+        "v1",
+        "t1",
+    );
+    (tmp, client, original)
+}
+
+fn staged_cleanup_issue(ops: &SpecOps<FakeIssueClient>, number: IssueNumber) -> IssueSnapshot {
+    let FetchResult::Updated(snapshot) = ops.client().fetch(number, None).unwrap() else {
+        panic!("expected an unconditional snapshot");
+    };
+    snapshot
+}
+
+fn assert_staged_cleanup_reason(error: &SpecOpsError, id: CommentId, reason: &str) {
+    let message = error.to_string();
+    assert!(
+        message.contains(&id.to_string()) && message.contains(reason),
+        "{message}"
+    );
+}
+
 // RED-93: post-write readback verifies the remote content actually matches
 // what was written; server-side corruption fails closed and rolls back.
 #[test]
@@ -868,6 +1131,108 @@ fn missing_index_reference_is_not_reported_as_absent_section() {
         "{message}"
     );
     assert!(!matches!(error, SpecOpsError::SectionNotFound(_)));
+}
+
+#[test]
+fn spec_edit_review_three_promoting_to_comments_preserves_all_exterior_bytes() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let client = FakeIssueClient::new();
+    let number = IssueNumber(1);
+    let mut original = seed_spec(&client, &cache, number.0, "old", "tasks");
+    let prefix = "Before the managed section  \n\n";
+    let suffix = "\n\nAfter the managed section  \r\n\r\n";
+    original.body = original.body
+        .replace("<!-- artifact:spec BEGIN -->", &format!("{prefix}<!-- artifact:spec BEGIN -->"))
+        .replace("<!-- artifact:spec END -->", &format!("<!-- artifact:spec END -->{suffix}"));
+    client.seed(original.clone());
+    let ops = SpecOps::new(client, cache);
+
+    let content = "A large managed section.\n\n".repeat(1200);
+    let receipt = ops.write_section(number, &n("spec"), &content).unwrap();
+    assert_eq!(receipt.location, "comments");
+    let new_index = format!("spec=comment:{}", receipt.comment_ids[0]);
+    let expected = original.body
+        .replace("<!-- artifact:spec BEGIN -->\nold\n<!-- artifact:spec END -->", "")
+        .replace("spec=body", &new_index);
+    let gwt_github::client::FetchResult::Updated(after) = ops.client().fetch(number, None).unwrap()
+    else {
+        panic!("expected unconditional snapshot");
+    };
+    assert_eq!(after.body, expected);
+}
+
+fn assert_no_section_writes_since(client: &FakeIssueClient, start: usize) {
+    let calls = client.call_log();
+    assert!(
+        !calls[start..].iter().any(|call| call.starts_with("patch_")
+            || call.starts_with("create_") || call.starts_with("delete_")),
+        "{:?}", &calls[start..]
+    );
+}
+
+#[test]
+fn spec_edit_review_three_refuses_body_conflict_before_creating_any_comments() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let client = FakeIssueClient::new();
+    let number = IssueNumber(1);
+    let mut changed = seed_spec(&client, &cache, number.0, "old", "tasks");
+    changed.body.push_str("\nA concurrent change.\n");
+    let writer = client.clone();
+    let expected = changed.clone();
+    client.after_next_fetch(move || writer.seed(changed));
+    let ops = SpecOps::new(client, cache);
+    let calls = ops.client().call_log().len();
+
+    let content = "A large managed section.\n\n".repeat(3000);
+    let error = ops.write_section(number, &n("spec"), &content).unwrap_err();
+    assert!(matches!(error, SpecOpsError::ConcurrentWrite), "{error}");
+    assert_no_section_writes_since(ops.client(), calls);
+    assert_eq!(ops.client().fetch(number, None).unwrap(),
+        gwt_github::client::FetchResult::Updated(expected));
+}
+
+#[test]
+fn spec_edit_review_three_refuses_comment_conflict_before_patch() {
+    assert_existing_comment_conflict_refused(false);
+}
+
+#[test]
+fn spec_edit_review_three_refuses_comment_conflict_before_multipart_creation() {
+    assert_existing_comment_conflict_refused(true);
+}
+
+fn assert_existing_comment_conflict_refused(multipart: bool) {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let client = FakeIssueClient::new();
+    let number = IssueNumber(1);
+    seed_spec(&client, &cache, number.0, "old", "tasks");
+    let ops = SpecOps::new(client, cache);
+    let name = n("plan");
+    let receipt = ops.write_section(number, &name, "original plan").unwrap();
+    let gwt_github::client::FetchResult::Updated(mut changed) = ops.client().fetch(number, None).unwrap()
+    else {
+        panic!("expected unconditional snapshot");
+    };
+    let comment = changed.comments.iter_mut().find(|comment| comment.id.0 == receipt.comment_ids[0]).unwrap();
+    comment.body = comment.body.replace("original plan", "concurrent edit");
+    let writer = ops.client().clone();
+    let expected = changed.clone();
+    ops.client().after_next_fetch(move || writer.seed(changed));
+    let calls = ops.client().call_log().len();
+    let content = if multipart {
+        "A large managed section.\n\n".repeat(3000)
+    } else {
+        "another plan".into()
+    };
+
+    let error = ops.write_section(number, &name, &content).unwrap_err();
+    assert!(matches!(error, SpecOpsError::ConcurrentWrite), "{error}");
+    assert_no_section_writes_since(ops.client(), calls);
+    assert_eq!(ops.client().fetch(number, None).unwrap(),
+        gwt_github::client::FetchResult::Updated(expected));
 }
 
 #[test]

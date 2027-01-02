@@ -93,6 +93,9 @@ pub(super) fn theme_request(
             gwt::scheduler::AgentAssignmentDecider::User,
         ),
     }?;
+    if let Err(error) = gwt::themes::attach_local_theme_sources(&mut view, project_root) {
+        tracing::warn!(%error, "local theme conversation links could not be loaded");
+    }
     view.completed_today = gwt::usage_collection::landed_local_today()
         .and_then(|today| gwt::work_results::finished_since(project_root, today).ok());
     Ok(view)

@@ -320,6 +320,15 @@ pub trait IssueClient: Send + Sync {
         since: Option<&UpdatedAt>,
     ) -> Result<FetchResult, ApiError>;
 
+    /// Read the Issue and comments for rollback cleanup. Clients that join
+    /// multiple pages verify the Issue revision across the pages before
+    /// the result can be used as evidence for deleting a staged comment.
+    fn fetch_for_staged_cleanup(&self, _number: IssueNumber) -> Result<IssueSnapshot, ApiError> {
+        Err(ApiError::Unexpected(
+            "this Issue client cannot verify a snapshot for staged comment cleanup".into(),
+        ))
+    }
+
     /// The account GitHub knows this client as, in the spelling an author has.
     /// `None` where the transport cannot say.
     fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
@@ -333,6 +342,11 @@ pub trait IssueClient: Send + Sync {
         _label: &str,
     ) -> Result<Option<LabelAssignment>, ApiError> {
         Ok(None)
+    }
+
+    /// Whether this connection can update the Issue's body. Unknown authority denies correction.
+    fn viewer_can_update_issue(&self, _number: IssueNumber) -> Result<bool, ApiError> {
+        Ok(false)
     }
 
     fn patch_body(&self, number: IssueNumber, new_body: &str) -> Result<IssueSnapshot, ApiError>;

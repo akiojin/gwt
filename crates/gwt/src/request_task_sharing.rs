@@ -28,7 +28,8 @@ pub mod team;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
+    fs::File,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -41,6 +42,7 @@ use gwt_core::{
         self, Action, ActorKind, Request, Snapshot, Task, TaskDraft, TaskError, TaskStatus,
         TaskStore,
     },
+    public_identity::marker,
     sharing::{
         document::{ChangeOutcome, Line, SCHEMA_VERSION},
         git_mailbox::{self, GitMailbox},
@@ -70,6 +72,8 @@ const PRIVATE_GRACE_SECONDS: i64 = 24 * 60 * 60;
 const HIDDEN: &str = "[REDACTED";
 const MAX_FINISHED: usize = 50;
 const MAX_OUTCOMES: usize = 50;
+const MAX_COMPUTER_NAMES: usize = 256;
+const MAX_COMPUTER_NAMES_BYTES: u64 = 64 * 1024;
 
 /// The text as it leaves this machine. The PM shares from its own worktree and
 /// the scan of Issues from the project's folder, so neither is named here: the
@@ -279,6 +283,73 @@ pub struct View {
 
 fn root() -> PathBuf {
     gwt_core::paths::gwt_home().join("task-sharing")
+}
+
+/// The random id this computer made for itself.
+pub(crate) fn this_machine() -> io::Result<MachineId> {
+    git_mailbox::machine_id(&root())
+}
+
+fn names_path() -> PathBuf {
+    root().join("computer-names.json")
+}
+
+/// Keep what the person's other computers are called. A claim on an Issue
+/// shows a marker only, and just this file leads from it to a name.
+fn note_names(others: &[Document]) -> io::Result<()> {
+    let path = names_path();
+    std::fs::create_dir_all(root())?;
+    let _lock = NamedFileLock::acquire(&path.with_extension("lock"), "task_sharing_computer_names")?;
+    let known = computer_names(&path)?;
+    let mut names = known.clone();
+    // Another project can have met other computers, so none is taken out.
+    names.extend(others.iter().map(|document| {
+        let name = &document.machine_name;
+        (marker(&document.machine, name), name.clone())
+    }));
+    if names == known {
+        return Ok(());
+    }
+    if names.len() > MAX_COMPUTER_NAMES {
+        return Err(io::Error::other("the shared computer name store is full"));
+    }
+    let text = serde_json::to_string(&names).map_err(io::Error::other)?;
+    if text.len() as u64 > MAX_COMPUTER_NAMES_BYTES {
+        return Err(io::Error::other("the shared computer name store exceeds its byte limit"));
+    }
+    gwt_config::atomic::write_atomic(&path, &text).map_err(io::Error::other)
+}
+
+fn computer_names(path: &Path) -> io::Result<BTreeMap<String, String>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_COMPUTER_NAMES_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_COMPUTER_NAMES_BYTES {
+        return Err(io::Error::other("the shared computer name store exceeds its byte limit"));
+    }
+    let names: BTreeMap<String, String> = serde_json::from_slice(&bytes).map_err(|error| {
+        io::Error::new(io::ErrorKind::InvalidData, format!("read shared computer names: {error}"))
+    })?;
+    if names.len() > MAX_COMPUTER_NAMES {
+        return Err(io::Error::other("the shared computer name store exceeds its entry limit"));
+    }
+    Ok(names)
+}
+
+/// What the person's other computers are called.
+pub(crate) fn own_computer_names() -> io::Result<Vec<String>> {
+    Ok(computer_names(&names_path())?.into_values().collect())
+}
+
+/// The name of another computer of this person, by its public marker.
+pub(crate) fn own_computer_name(marker: &str) -> io::Result<Option<String>> {
+    Ok(computer_names(&names_path())?
+        .remove(marker)
+        .filter(|name| !name.trim().is_empty()))
 }
 
 fn project_dir(project_root: &Path) -> PathBuf {
@@ -728,6 +799,9 @@ fn run(
         Ok(()) => {
             state.last_success = Some(now);
             state.last_error = None;
+            if let Err(error) = note_names(&state.others) {
+                tracing::warn!(%error, "the names of the other computers were not kept");
+            }
         }
         Err(error) => state.last_error = Some(error.to_string()),
     }

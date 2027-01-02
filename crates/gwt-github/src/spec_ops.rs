@@ -14,7 +14,7 @@ use crate::{
         legacy_artifact, legacy_spec_id, Comment as BodyComment, SectionLocation, SectionsIndex,
         SpecMeta,
     },
-    cache::{Cache, CacheError},
+    cache::{Cache, CacheEntry, CacheError},
     client::{
         ApiError, CommentId, CommentSnapshot, FetchResult, IssueClient, IssueNumber, IssueSnapshot,
         UpdatedAt,
@@ -44,8 +44,14 @@ pub enum SpecOpsError {
     SectionNotFound(String),
     #[error("SPEC index integrity error: {0}; run issue.spec.lint to locate missing references and orphan artifacts")]
     IndexIntegrity(String),
-    #[error("issue body changed during section write; refusing to overwrite a newer index")]
+    #[error("the issue body or a section comment changed during the write; read the section again before retrying")]
     ConcurrentWrite,
+    #[error("{cause}. Staged comment cleanup incomplete. {details}")]
+    StagedCleanupIncomplete {
+        #[source]
+        cause: Box<SpecOpsError>,
+        details: String,
+    },
     /// A targeted cache read could not validate a stable generation after retries.
     #[error("issue {0} cache conflict: concurrent writers prevented a stable validated read; retry the operation")]
     CacheConflict(IssueNumber),
@@ -160,13 +166,15 @@ impl<C: IssueClient> SpecOps<C> {
     /// #3284) and written with `part=N/M` markers.
     ///
     /// Write protocol for part-count-changing comment writes is
-    /// create-then-swap-then-delete: new part comments are created first, a
-    /// guarded `patch_body` swaps the section index to the new
-    /// comment ids, and stale comments are deleted only after the post-write
+    /// create-then-swap-then-delete: compare the Issue body and source comments
+    /// before writing, stage new part comments, then compare again before
+    /// updating the section index. Delete stale comments only after post-write
     /// readback verifies the remote content. A failure before the index swap
     /// leaves readers on the previous content (zero partial overwrite); a
     /// readback mismatch rolls back only a body still equal to our write.
-    /// Host-local writers share a lock; GitHub PATCH is not a cross-host CAS.
+    /// After an aborted swap, clean up only staged comments confirmed as
+    /// unchanged and unreferenced. Remote reads and mutations are separate
+    /// requests, and the host-local lock cannot serialize other hosts.
     pub fn write_section(
         &self,
         number: IssueNumber,
@@ -185,13 +193,36 @@ impl<C: IssueClient> SpecOps<C> {
         name: &SectionName,
         rewrite: impl FnOnce(Option<&str>, &str) -> Result<String, SpecOpsError>,
     ) -> Result<WriteReceipt, SpecOpsError> {
+        self.rewrite_section_preparing_body(
+            number,
+            name,
+            rewrite,
+            |_| Ok(None),
+            |_| Ok(()),
+            |_| Ok(()),
+        )
+    }
+
+    /// Prepare the Issue body under the same lock, before any mutation that
+    /// republishes it. Compare fresh reads against the retrieved body. If
+    /// preparation changed it, rollback restores the prepared copy so the
+    /// original rejected material cannot be published again.
+    /// Validate the edited body and the exact wrapped comments before writing.
+    pub fn rewrite_section_preparing_body(
+        &self,
+        number: IssueNumber,
+        name: &SectionName,
+        rewrite: impl FnOnce(Option<&str>, &str) -> Result<String, SpecOpsError>,
+        prepare_body: impl FnOnce(&str) -> Result<Option<String>, SpecOpsError>,
+        validate_body: impl FnOnce(&str) -> Result<(), SpecOpsError>,
+        validate_comment: impl Fn(&str) -> Result<(), SpecOpsError>,
+    ) -> Result<WriteReceipt, SpecOpsError> {
         let _writer_lock = self.cache.lock_spec_write(number)?;
         // updatedAt has second granularity: never use a conditional read here.
-        self.force_refresh_cache(number)?;
-        let entry = self
-            .cache
-            .load_entry(number)
-            .ok_or_else(|| SpecOpsError::SectionNotFound(format!("issue {}", number.0)))?;
+        // Keep the remote comment revisions, which the on-disk cache doesn't store.
+        let original = self.fetch_fresh(number)?;
+        self.cache.write_snapshot(&original)?;
+        let entry = CacheEntry::from_snapshot(original);
         // Issue #4392: an unparseable SPEC surfaces with an empty section
         // map. Routing from it would rewrite the index and orphan every
         // comment-resident section, so the body must be repaired first.
@@ -237,19 +268,19 @@ impl<C: IssueClient> SpecOps<C> {
 
         // Read the previous location (if any) so we can decide between
         // create_comment / patch_comment / patch_body.
-        let prev_location = spec_body
-            .sections_index
-            .0
-            .get(name)
-            .cloned()
-            .filter(|location| {
-                // Legacy comments remain intact as history. Existing indexed
-                // canonical comments still use the normal update protocol.
-                !matches!(location, SectionLocation::Comments(ids) if
+        let original_location = spec_body.sections_index.0.get(name);
+        let source_comment_ids = match original_location {
+            Some(SectionLocation::Comments(ids)) => ids.as_slice(),
+            _ => &[],
+        };
+        let prev_location = original_location.cloned().filter(|location| {
+            // Legacy comments remain intact as history. Existing indexed
+            // canonical comments still use the normal update protocol.
+            !matches!(location, SectionLocation::Comments(ids) if
                 legacy_spec_id(&entry.snapshot.body).is_some()
-                    && entry.snapshot.comments.iter().any(|comment|
-                        ids.contains(&comment.id.0) && legacy_artifact(&comment.body).is_some()))
-            });
+                && entry.snapshot.comments.iter().any(|comment|
+                    ids.contains(&comment.id.0) && legacy_artifact(&comment.body).is_some()))
+        });
 
         let new_location = new_routing
             .0
@@ -257,10 +288,19 @@ impl<C: IssueClient> SpecOps<C> {
             .cloned()
             .unwrap_or(SectionLocation::Body);
 
-        // Start from the latest full body text and patch it in place. Keep
-        // the original for rollback after a readback mismatch.
-        let original_body = entry.snapshot.body.clone();
-        let mut issue_body = entry.snapshot.body;
+        let single_comment_update = matches!(
+            (&prev_location, &new_location),
+            (Some(SectionLocation::Comments(ids)), SectionLocation::Comments(_)) if ids.len() == 1
+                && canonical.len() <= crate::routing::COMMENT_PART_BUDGET_BYTES
+        );
+        let original = &entry.snapshot;
+        let prepared_body = if single_comment_update {
+            None
+        } else {
+            prepare_body(&original.body)?
+        };
+        let rollback_body_text = prepared_body.as_deref().unwrap_or(&original.body);
+        let mut issue_body = rollback_body_text.to_owned();
         let mut new_sections_index = spec_body.sections_index.clone();
         if legacy_spec_id(&issue_body).is_some()
             && matches!(
@@ -274,30 +314,62 @@ impl<C: IssueClient> SpecOps<C> {
             ));
         }
 
+        if !single_comment_update {
+            issue_body = match (&prev_location, &new_location) {
+                (Some(SectionLocation::Comments(_)), SectionLocation::Body) => {
+                    insert_body_section(&issue_body, name, &canonical)
+                }
+                (_, SectionLocation::Body) => rewrite_body_section(&issue_body, name, &canonical),
+                (Some(SectionLocation::Body), SectionLocation::Comments(_)) => {
+                    strip_body_section(&issue_body, name)
+                }
+                (_, SectionLocation::Comments(_)) => issue_body,
+            };
+            validate_body(&issue_body)?;
+        }
+
         let prev_ids: Vec<u64> = match &prev_location {
             Some(SectionLocation::Comments(ids)) => ids.clone(),
             _ => Vec::new(),
         };
 
+        let mut largest_part_bytes = canonical.len();
+        let mut comment_bodies = Vec::new();
+        if matches!(&new_location, SectionLocation::Comments(_)) {
+            let parts = split_section_into_parts(&canonical)?;
+            let total = parts.len();
+            largest_part_bytes = parts.iter().map(String::len).max().unwrap_or(0);
+            for (i, part) in parts.iter().enumerate() {
+                let body = wrap_comment_part_body(name, part, i + 1, total);
+                validate_comment(&body).map_err(|error| {
+                    SpecOpsError::Validation(format!(
+                        "section '{}' comment part {}/{} cannot be published: {error}",
+                        name.0, i + 1, total,
+                    ))
+                })?;
+                comment_bodies.push(body);
+            }
+        }
+
+        self.check_section_source(original, source_comment_ids)?;
+
         // Comments created by this write (rolled back on readback mismatch)
         // and stale comments to delete after a verified swap.
-        let mut created_ids: Vec<u64> = Vec::new();
+        let mut staged_comments = Vec::new();
         let mut stale_ids: Vec<u64> = Vec::new();
         // Whether rolling back means restoring the original body text.
         let mut rollback_body = false;
-        let mut largest_part_bytes = canonical.len();
 
         let result = (|| -> Result<WriteReceipt, SpecOpsError> {
             let parts_written: usize;
             match (&prev_location, &new_location) {
                 // Stay in body: rewrite the section between the markers, then patch.
                 (Some(SectionLocation::Body) | None, SectionLocation::Body) => {
-                    issue_body = rewrite_body_section(&issue_body, name, &canonical);
                     new_sections_index
                         .0
                         .insert(name.clone(), SectionLocation::Body);
                     issue_body = rewrite_index_map(&issue_body, &new_sections_index);
-                    self.patch_body_if_unchanged(number, &original_body, &issue_body)?;
+                    self.client.patch_body(number, &issue_body)?;
                     rollback_body = true;
                     parts_written = 0;
                 }
@@ -305,48 +377,37 @@ impl<C: IssueClient> SpecOps<C> {
                 // existing comment in place (stable comment id, single atomic
                 // mutation).
                 (Some(SectionLocation::Comments(ids)), SectionLocation::Comments(_))
-                    if ids.len() == 1
-                        && canonical.len() <= crate::routing::COMMENT_PART_BUDGET_BYTES =>
+                    if single_comment_update =>
                 {
-                    let comment_body = wrap_comment_part_body(name, &canonical, 1, 1);
-                    let _patched = self
-                        .client
-                        .patch_comment(CommentId(ids[0]), &comment_body)?;
+                    self.client
+                        .patch_comment(CommentId(ids[0]), &comment_bodies[0])?;
                     parts_written = 1;
                 }
                 // Every other comment-resident shape (promotion from body, part
                 // count changes, or an index entry with no recorded id):
                 // create-then-swap-then-delete.
                 (_, SectionLocation::Comments(_)) => {
-                    let parts = split_section_into_parts(&canonical)?;
-                    let total = parts.len();
-                    largest_part_bytes = parts.iter().map(String::len).max().unwrap_or(0);
-                    for (i, part) in parts.iter().enumerate() {
-                        let comment_body = wrap_comment_part_body(name, part, i + 1, total);
-                        let comment: CommentSnapshot =
-                            self.client.create_comment(number, &comment_body)?;
-                        created_ids.push(comment.id.0);
+                    for body in &comment_bodies {
+                        staged_comments.push(self.client.create_comment(number, body)?);
                     }
+                    let ids = staged_comments.iter().map(|comment| comment.id.0).collect();
                     new_sections_index
                         .0
-                        .insert(name.clone(), SectionLocation::Comments(created_ids.clone()));
-                    if matches!(&prev_location, Some(SectionLocation::Body)) {
-                        issue_body = strip_body_section(&issue_body, name);
-                    }
+                        .insert(name.clone(), SectionLocation::Comments(ids));
                     issue_body = rewrite_index_map(&issue_body, &new_sections_index);
-                    self.patch_body_if_unchanged(number, &original_body, &issue_body)?;
+                    self.check_section_source(original, source_comment_ids)?;
+                    self.client.patch_body(number, &issue_body)?;
                     rollback_body = true;
                     stale_ids = prev_ids;
-                    parts_written = total;
+                    parts_written = comment_bodies.len();
                 }
                 // Comment -> Body: (rare) inline the content back into the body.
                 (Some(SectionLocation::Comments(_)), SectionLocation::Body) => {
-                    issue_body = insert_body_section(&issue_body, name, &canonical);
                     new_sections_index
                         .0
                         .insert(name.clone(), SectionLocation::Body);
                     issue_body = rewrite_index_map(&issue_body, &new_sections_index);
-                    self.patch_body_if_unchanged(number, &original_body, &issue_body)?;
+                    self.client.patch_body(number, &issue_body)?;
                     rollback_body = true;
                     stale_ids = prev_ids;
                     parts_written = 0;
@@ -367,7 +428,7 @@ impl<C: IssueClient> SpecOps<C> {
             rollback_body = false;
             // Recheck the live index before cleanup; never delete a referenced part.
             let verification_error = (|| -> Result<(), SpecOpsError> {
-                self.delete_unreferenced(number, &stale_ids)?;
+                self.delete_unreferenced(number, &stale_ids, Some(&original.comments))?;
                 if !self.readback_section(number, name, &canonical)? {
                     return Err(SpecOpsError::ReadbackMismatch {
                         section: name.0.clone(),
@@ -392,17 +453,23 @@ impl<C: IssueClient> SpecOps<C> {
                 verification_error,
             })
         })();
-        if result.is_err() {
+        result.map_err(|cause| {
             // Roll back only our own body. A foreign writer's body must survive.
-            // A failed PATCH may have committed remotely: keep comments until a
-            // fresh index proves they are unreferenced, even after rollback fails.
+            // A failed remote PATCH may have committed; check the live index
+            // even when rollback fails.
             if rollback_body {
-                let _ = self.patch_body_if_unchanged(number, &issue_body, &original_body);
+                let _ = self.patch_body_if_unchanged(number, &issue_body, rollback_body_text);
             }
-            let _ = self.delete_unreferenced(number, &created_ids);
+            let cleanup = self.cleanup_staged_comments(number, &staged_comments);
             let _ = self.force_refresh_cache(number);
-        }
-        result
+            match cleanup {
+                Ok(()) => cause,
+                Err(details) => SpecOpsError::StagedCleanupIncomplete {
+                    cause: Box::new(cause),
+                    details,
+                },
+            }
+        })
     }
 
     /// Create a brand-new SPEC.
@@ -512,6 +579,18 @@ impl<C: IssueClient> SpecOps<C> {
         }
     }
 
+    fn check_section_source(
+        &self,
+        original: &IssueSnapshot,
+        comment_ids: &[u64],
+    ) -> Result<(), SpecOpsError> {
+        let fresh = self.fetch_fresh(original.number)?;
+        if fresh.body != original.body {
+            return Err(SpecOpsError::ConcurrentWrite);
+        }
+        check_comment_sources(&original.comments, &fresh.comments, comment_ids)
+    }
+
     fn patch_body_if_unchanged(
         &self,
         number: IssueNumber,
@@ -525,11 +604,19 @@ impl<C: IssueClient> SpecOps<C> {
         Ok(())
     }
 
-    fn delete_unreferenced(&self, number: IssueNumber, ids: &[u64]) -> Result<(), SpecOpsError> {
+    fn delete_unreferenced(
+        &self,
+        number: IssueNumber,
+        ids: &[u64],
+        original_comments: Option<&[CommentSnapshot]>,
+    ) -> Result<(), SpecOpsError> {
         if ids.is_empty() {
             return Ok(());
         }
         let fresh = self.fetch_fresh(number)?;
+        if let Some(original) = original_comments {
+            check_comment_sources(original, &fresh.comments, ids)?;
+        }
         let index = match crate::body::parse_index_map(&fresh.body) {
             Err(crate::body::ParseError::MissingIndex) if legacy_spec_id(&fresh.body).is_some() => {
                 // A failed first write may have left the original legacy
@@ -539,13 +626,72 @@ impl<C: IssueClient> SpecOps<C> {
             result => result?,
         };
         for id in ids {
-            if !index.0.values().any(
-                |location| matches!(location, SectionLocation::Comments(refs) if refs.contains(id)),
-            ) {
+            if !comment_is_referenced(&index, CommentId(*id)) {
                 self.client.delete_comment(CommentId(*id))?;
             }
         }
         Ok(())
+    }
+
+    fn cleanup_staged_comments(
+        &self,
+        number: IssueNumber,
+        staged: &[CommentSnapshot],
+    ) -> Result<(), String> {
+        if staged.is_empty() {
+            return Ok(());
+        }
+        let staged_ids = || {
+            staged
+                .iter()
+                .map(|comment| comment.id.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let latest = self.client.fetch_for_staged_cleanup(number).map_err(|error| {
+            format!(
+                "Kept {} because the latest Issue could not be read ({error})",
+                staged_ids()
+            )
+        })?;
+        let index = crate::body::parse_index_map_for_cleanup(&latest.body).map_err(|error| {
+            format!(
+                "Kept {} because the latest index could not be verified ({error})",
+                staged_ids()
+            )
+        })?;
+
+        let mut details = Vec::new();
+        for created in staged {
+            let id = created.id;
+            let current = latest.comments.iter().find(|comment| comment.id == id);
+            let reason = match current {
+                _ if comment_is_referenced(&index, id) => Some("referenced by the latest index"),
+                None => Some("missing from the latest Issue read"),
+                Some(current)
+                    if created.updated_at.0.trim().is_empty()
+                        || current.updated_at.0.trim().is_empty() =>
+                {
+                    Some("update time could not be verified")
+                }
+                Some(current)
+                    if current.body != created.body || current.updated_at != created.updated_at =>
+                {
+                    Some("body or update time changed after creation")
+                }
+                Some(_) => None,
+            };
+            if let Some(reason) = reason {
+                details.push(format!("Kept {id} ({reason})"));
+            } else if let Err(error) = self.client.delete_comment(id) {
+                details.push(format!("Could not confirm deletion of {id} ({error})"));
+            }
+        }
+        if details.is_empty() {
+            Ok(())
+        } else {
+            Err(details.join(". "))
+        }
     }
 
     fn check_cached_index(&self, number: IssueNumber) -> Result<(), SpecOpsError> {
@@ -648,7 +794,7 @@ impl<C: IssueClient> SpecOps<C> {
             if let Some(body) = &written_body {
                 let _ = self.patch_body_if_unchanged(number, body, &original);
             }
-            let _ = self.delete_unreferenced(number, &created_ids);
+            let _ = self.delete_unreferenced(number, &created_ids, None);
             let _ = self.force_refresh_cache(number);
         }
         result
@@ -907,6 +1053,30 @@ fn insert_body_section(body: &str, name: &SectionName, content: &str) -> String 
     out
 }
 
+fn comment_is_referenced(index: &SectionsIndex, id: CommentId) -> bool {
+    index.0.values().any(
+        |location| matches!(location, SectionLocation::Comments(refs) if refs.contains(&id.0)),
+    )
+}
+
+fn check_comment_sources(
+    original: &[CommentSnapshot],
+    fresh: &[CommentSnapshot],
+    ids: &[u64],
+) -> Result<(), SpecOpsError> {
+    for id in ids {
+        let before = original.iter().find(|comment| comment.id.0 == *id);
+        let after = fresh.iter().find(|comment| comment.id.0 == *id);
+        let unchanged = before.zip(after).is_some_and(|(before, after)| {
+            before.body == after.body && before.updated_at == after.updated_at
+        });
+        if !unchanged {
+            return Err(SpecOpsError::ConcurrentWrite);
+        }
+    }
+    Ok(())
+}
+
 fn strip_body_section(body: &str, name: &SectionName) -> String {
     let begin = format!("<!-- artifact:{} BEGIN -->", name.0);
     let end = format!("<!-- artifact:{} END -->", name.0);
@@ -919,9 +1089,8 @@ fn strip_body_section(body: &str, name: &SectionName) -> String {
     };
     let end_idx = search_from + end_rel + end.len();
     let mut out = String::with_capacity(body.len());
-    out.push_str(body[..begin_idx].trim_end_matches(['\n', ' ']));
-    out.push('\n');
-    out.push_str(body[end_idx..].trim_start_matches('\n'));
+    out.push_str(&body[..begin_idx]);
+    out.push_str(&body[end_idx..]);
     out
 }
 

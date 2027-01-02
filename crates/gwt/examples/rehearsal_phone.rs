@@ -137,7 +137,20 @@ async fn main() {
                 }
             }
             frame = frame => match frame {
-                Some(frame) => say(&json!({"frame": frame})),
+                Some(frame) => {
+                    // A long rehearsal is asked for the phone's key again. Only
+                    // this program has it, so it answers, and the page's code
+                    // that hears every other frame does not.
+                    let asked = serde_json::from_str::<Value>(&frame)
+                        .ok()
+                        .filter(|frame| frame["type"] == "auth_challenge");
+                    match (asked, &line, &phone) {
+                        (Some(challenge), Some(line), Some(phone)) => {
+                            line.prove(phone, &challenge);
+                        }
+                        _ => say(&json!({"frame": frame})),
+                    }
+                }
                 None => {
                     line = None;
                     say(&json!({"ended": true}));

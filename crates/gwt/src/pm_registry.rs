@@ -91,6 +91,13 @@ pub const PM_CYCLE_REPORTING_CLAUSE: &str =
 /// Physical wake decorations shared by producers and human-prompt classification.
 pub const PM_ESCALATION_PROMPT_PREFIX: &str = " UNRESOLVED BLOCKED ESCALATIONS (";
 pub const PM_AGENT_IDLE_WAKE_PREFIX: &str = "[gwt] Agent idle: ";
+pub const PM_AGENT_IDLE_WAKE_SUFFIX: &str =
+    ". Reconcile pane.list and issue.monitor.status; steer the idle agents.";
+/// Where at least one of them was named before and nobody moved it (FR-224).
+pub const PM_AGENT_LEFT_WAKE_SUFFIX: &str =
+    ". Move each one on in this turn: give it its next step with `pm.message.send`, requeue it, \
+     or record why it rests with `scheduler.wait` (`number`, `reason`, `resume_condition`). \
+     gwt names it again until it runs or has a reason.";
 
 /// Canonical periodic instruction shared by delivery and prompt classification.
 /// ASCII punctuation preserves the exact text through Windows terminal input.
