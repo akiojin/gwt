@@ -95,7 +95,7 @@ try {
         if (!$savedEnvironment.ContainsKey($key)) { $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key) }
         [Environment]::SetEnvironmentVariable($key, $testVariables[$key])
     }
-    # verify.run appends --headed and its evidence reporter through this array.
+    # verify.run appends --trace=on and its evidence reporter through this array.
     & node "$deps/node_modules/@playwright/test/cli.js" test --config crates/gwt/playwright/playwright.config.ts --output $artifacts --workers=1 periodic-notification-worker-live.spec.ts @PlaywrightArguments
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed with exit $LASTEXITCODE" }
     Write-Output "Browser evidence: $artifacts"

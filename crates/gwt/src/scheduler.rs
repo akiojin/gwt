@@ -39,6 +39,7 @@ mod incident;
 pub mod person_order;
 mod person_pause;
 mod person_stop;
+mod review_tally;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
@@ -49,6 +50,7 @@ pub use incident::{
 };
 pub use person_pause::{PersonPause, PersonPauseReading};
 pub use person_stop::{stop_project_for_person, PersonStops};
+pub use review_tally::{ConditionsMet, ReviewTally};
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
@@ -4044,6 +4046,10 @@ pub struct SchedulerWindowObservation {
     /// Issue #4905: lets the daemon read delivery health while the GUI stalls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// What the agent does for its task (work-item-model-unification FR-018).
+    /// Missing from an older observer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_agent: Option<crate::task_state::TaskAgent<'static>>,
 }
 
 /// Issue #4084: the complete set of agent windows on one project tab at
@@ -4439,7 +4445,7 @@ pub struct SchedulerClearedRetryHold {
 /// SPEC-3431 FR-033: marks an inbox error as a deliberate stop rather than a
 /// failure, so FR-031 diagnostics can tell "the PM stopped this" apart from
 /// "this ran out of retries".
-const STOP_ONLY_REASON_PREFIX: &str = "stopped: ";
+pub(crate) const STOP_ONLY_REASON_PREFIX: &str = "stopped: ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerLaunchRequest {
@@ -5111,6 +5117,10 @@ pub struct SchedulerAgentStatus {
     /// only a live monitor could have written.
     #[serde(default)]
     pub source: SchedulerStatusSource,
+    /// The agents of each task, as their windows were seen last
+    /// (work-item-model-unification FR-018). Missing while nobody sees them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_agents: Option<BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>>>,
     pub queue: Vec<u64>,
     /// Issue #8526: queued Issues that wait for the PM's assignment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -6308,6 +6318,13 @@ pub struct AutonomousIssueSummary {
     /// The failed tries that make up `attempts`, the oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tries: Vec<AutonomousTry>,
+    /// What the last review confirmed (task-site FR-018). Unset where it is
+    /// not known: the marks that the agent put itself are no answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<ConditionsMet>,
+    /// How often a review sent the task back since it last landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_back: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -7245,6 +7262,9 @@ pub struct AutonomousIssueRecord {
     /// The next review of the very same thing is then not needed, once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_stands: bool,
+    /// What the reviews said so far, for the status.
+    #[serde(default, skip_serializing_if = "ReviewTally::is_empty")]
+    pub review_tally: ReviewTally,
     /// Issue #9047: the merged correction of a failed delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrected_delivery: Option<CorrectedDelivery>,
@@ -7750,7 +7770,7 @@ pub(crate) fn wait_cap_has_time(wait: &AutonomousWaitDeclaration, now: &str) -> 
 }
 
 /// Whether `record`'s wait declaration still suspends stuck detection at `now`.
-fn autonomous_wait_in_force(record: &AutonomousIssueRecord, now: &str) -> bool {
+pub(crate) fn autonomous_wait_in_force(record: &AutonomousIssueRecord, now: &str) -> bool {
     !record
         .wait_control
         .as_ref()
@@ -8287,6 +8307,7 @@ impl AutonomousIssueRecord {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -11881,6 +11902,7 @@ impl SchedulerState {
         snapshot: crate::scheduler_gate::AcceptanceSnapshot,
     ) {
         let record = self.autonomous_record_mut(issue_number);
+        record.forget_confirmed_unless(&snapshot);
         record.acceptance_snapshot = Some(snapshot);
         record.criteria_change = None;
     }
@@ -18652,6 +18674,8 @@ impl SchedulerState {
                     let handoff = self.open_autonomous_handoff(record.issue_number);
                     AutonomousIssueSummary {
                         issue_number: record.issue_number,
+                        conditions: record.conditions_met(),
+                        sent_back: record.times_sent_back(),
                         phase,
                         attempts: record.attempts,
                         non_agent_attempts: record.non_agent_attempts,
@@ -18943,6 +18967,22 @@ impl SchedulerState {
         gwt_core::repo_hash::with_repo_identity_memo(|_| self.agent_status_projection_at(now))
     }
 
+    /// The agents that a window was seen of, by the Issue they work on. `None`
+    /// while no window was seen lately, or an older gwt saw them.
+    fn task_agents_at(
+        &self,
+        now: &str,
+    ) -> Option<BTreeMap<u64, Vec<crate::task_state::TaskAgent<'static>>>> {
+        let mut agents = BTreeMap::<_, Vec<_>>::new();
+        for window in &self.fresh_window_snapshot(now)?.windows {
+            if let Some(issue) = window.issue_number {
+                let agent = window.task_agent.clone()?;
+                agents.entry(issue).or_default().push(agent);
+            }
+        }
+        Some(agents)
+    }
+
     /// Open Issues that wait for something they lack. A theme only groups
     /// Issues, so it is never one that gets ready.
     fn not_ready_count(&self) -> usize {
@@ -18972,6 +19012,7 @@ impl SchedulerState {
             // Issue #4413: this is the live driver talking about itself. Only
             // a reader that failed to reach one may downgrade the provenance.
             source: SchedulerStatusSource::Daemon,
+            task_agents: self.task_agents_at(now),
             queue: self.queued_issue_numbers(),
             active_launches: self.active_issue_numbers(),
             occupied_slot_count: Some(self.occupied_slot_count()),
@@ -20085,7 +20126,9 @@ impl SchedulerState {
                 // Use the existing reopen fence without resetting retry history.
                 let retry_record = self.autonomous_records.get(&issue_number).cloned();
                 if self.clear_completion_hold(issue_number) {
-                    if let Some(record) = retry_record {
+                    if let Some(mut record) = retry_record {
+                        // What the reviews said was about what landed.
+                        record.review_tally = Default::default();
                         self.autonomous_records.insert(issue_number, record);
                     }
                 }
@@ -20613,14 +20656,14 @@ impl SchedulerState {
         diagnostic
     }
 
-    fn record_claim_update_success(&mut self, claim: &ClaimComment, now: &str) {
+    fn record_claim_update_success(&mut self, claim: &ClaimComment, owner: &str, now: &str) {
         let diagnostic = self
             .claim_diagnostics
             .entry(claim.issue_number)
             .or_default();
         diagnostic.state = SchedulerClaimHealth::Active;
         diagnostic.claim_id = Some(claim.claim_id.clone());
-        diagnostic.owner = Some(claim.owner.clone());
+        diagnostic.owner = Some(owner.to_string());
         diagnostic.expires_at = Some(claim.expires_at.clone());
         diagnostic.last_attempt_at = Some(now.to_string());
         diagnostic.last_success_at = Some(now.to_string());
@@ -20661,7 +20704,7 @@ impl SchedulerState {
         };
         match result {
             Ok(ClaimAcquireOutcome::Acquired(claim)) => {
-                self.record_claim_update_success(claim, now)
+                self.record_claim_update_success(claim, &claim.owner, now)
             }
             Ok(ClaimAcquireOutcome::Blocked(claim))
             | Ok(ClaimAcquireOutcome::Lost {
@@ -20712,7 +20755,9 @@ impl SchedulerState {
                 claim,
                 conflicting_claims,
             }) => {
-                self.record_claim_update_success(claim, now);
+                // The public owner may have been migrated. The pending
+                // release still uses the exact identity saved by the scheduler.
+                self.record_claim_update_success(claim, owner, now);
                 conflicting_claims
             }
             Ok(ClaimRenewOutcome::NotRenewed {
@@ -23072,6 +23117,10 @@ impl SchedulerState {
         }
         let findings_only =
             defer_external && outcome == crate::scheduler_review::ReviewGateOutcome::Findings;
+        let confirmed = crate::scheduler_review::confirmed_criteria(verdict_raw, &required);
+        let record = self.autonomous_record_mut(issue_number);
+        let confirmed = confirmed.filter(|_| record.judges_conditions(&required));
+        record.count_review(passed, confirmed);
         self.record_review_verdict_with_failures(
             issue_number,
             passed,
@@ -25153,7 +25202,7 @@ impl SchedulerState {
                             &effect.effect_id,
                             now,
                         ) {
-                            self.record_claim_update_success(&claim, now);
+                            self.record_claim_update_success(&claim, &claim.owner, now);
                             launches.extend(
                                 self.launch_request_for(&format!("launch:{}", effect.effect_id)),
                             );
@@ -30850,6 +30899,7 @@ impl SchedulerState {
                 snapshot.observed_at.clear();
                 for window in &mut snapshot.windows {
                     window.last_output_at = None;
+                    window.task_agent = None;
                 }
                 snapshot
                     .windows
@@ -35188,6 +35238,7 @@ mod tests {
                 unconfirmed_departures: Vec::new(),
                 source: SchedulerStatusSource::Daemon,
                 active_launches_incomplete: false,
+                task_agents: Default::default(),
                 queue: Vec::new(),
                 active_launches: Vec::new(),
                 occupied_slot_count: Some(0),
@@ -36853,6 +36904,7 @@ mod tests {
             hold_reason: None,
             last_output_at: None,
             session_id: None,
+            task_agent: None,
         }
     }
 
@@ -37387,6 +37439,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37532,6 +37585,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37623,6 +37677,7 @@ mod tests {
                 review_passed: None,
                 review_basis: None,
                 review_stands: false,
+                review_tally: Default::default(),
                 corrected_delivery: None,
                 wait: None,
                 wait_control: None,
@@ -37714,6 +37769,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -37794,6 +37850,7 @@ mod tests {
             review_passed: None,
             review_basis: None,
             review_stands: false,
+            review_tally: Default::default(),
             corrected_delivery: None,
             wait: None,
             wait_control: None,
@@ -50834,6 +50891,7 @@ mod tests {
                     hold_reason: None,
                     last_output_at: None,
                     session_id: None,
+                    task_agent: None,
                 }],
             });
             scan_queued_candidates(&mut monitor, &[issue(42)], now);
@@ -50885,6 +50943,7 @@ mod tests {
                 hold_reason: None,
                 last_output_at: None,
                 session_id: None,
+                task_agent: None,
             })
             .collect(),
         });
@@ -56909,6 +56968,7 @@ mod tests {
                 hold_reason: hold_reason.map(str::to_string),
                 last_output_at: last_output_at.map(str::to_string),
                 session_id: None,
+                task_agent: None,
             }],
         }
     }
@@ -66161,6 +66221,7 @@ mod tests {
             hold_reason: None,
             last_output_at: None,
             session_id: None,
+            task_agent: None,
         }
     }
 
@@ -66621,6 +66682,7 @@ mod tests {
                     ),
                     last_output_at: None,
                     session_id: None,
+                    task_agent: None,
                 },
                 idle_observation("tab-1::healthy-42", Some(42), WindowState::Running, false),
             ],

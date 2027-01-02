@@ -388,13 +388,26 @@ pub(crate) fn parse_header(body: &str) -> Result<SpecMeta, ParseError> {
 }
 
 pub(crate) fn parse_index_map(body: &str) -> Result<SectionsIndex, ParseError> {
-    // Multi-line comment block beginning with `<!-- sections:` and ending
-    // with `-->` on its own. We accept content across newlines.
-    static INDEX: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)<!--\s*sections:\s*(?P<entries>.*?)\s*-->").expect("valid index regex")
-    });
-    let caps = INDEX.captures(body).ok_or(ParseError::MissingIndex)?;
-    let raw_entries = caps.name("entries").unwrap().as_str();
+    parse_index(body, false)
+}
+
+/// Determine references for cleanup only when the index is unambiguous.
+pub(crate) fn parse_index_map_for_cleanup(body: &str) -> Result<SectionsIndex, ParseError> {
+    parse_index(body, true)
+}
+
+fn parse_index(body: &str, require_unique: bool) -> Result<SectionsIndex, ParseError> {
+    static INDEX_START: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<!--\s*sections:").expect("valid index opening regex"));
+    let mut starts = INDEX_START.find_iter(body);
+    let start = starts.next().ok_or(ParseError::MissingIndex)?;
+    if require_unique && starts.next().is_some() {
+        return Err(ParseError::BrokenIndex("multiple index blocks".into()));
+    }
+    let (entries, _) = body[start.end()..]
+        .split_once("-->")
+        .ok_or(ParseError::MissingIndex)?;
+    let raw_entries = entries.trim();
 
     let mut index = SectionsIndex::default();
     for (lineno, line) in raw_entries.lines().enumerate() {
@@ -432,7 +445,12 @@ pub(crate) fn parse_index_map(body: &str) -> Result<SectionsIndex, ParseError> {
             }
             SectionLocation::Comments(ids)
         };
-        index.0.insert(name, location);
+        if index.0.insert(name, location).is_some() && require_unique {
+            return Err(ParseError::BrokenIndex(format!(
+                "duplicate row on line {}",
+                lineno + 1
+            )));
+        }
     }
     Ok(index)
 }

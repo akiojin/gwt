@@ -35,14 +35,17 @@ const ROOT_MODULES = new Set([
   "terminal-widths.js",
   // Issue #7648 — Execution environments island host imported by app.js.
   "execution-environments.js",
+  "login-text.js",
   // Issue #7740 — shared header and footer imported by app.js, hub-app.js and frontend-route.js.
   "app-chrome.js",
   // Issue #7639 — Home conversation host imported by hub-app.js.
   "home-conversation.js",
   "project-chat.js",
+  "site-work.js",
   "task-screen.js",
   "task-conversation.js",
   "task-sessions.js",
+  "task-standing.js",
   "task-answers.js",
   "composer-files.js",
   "outbox.js",
@@ -201,6 +204,43 @@ const ROOT_MODULES = new Set([
   // SPEC-2359 US-42 — Workspace Resume Picker modal renderer.
 ]);
 
+// These pages have no gwt behind them, and how a task stands is gwt's to say
+// (work-item-model-unification FR-018). The Tasks surface is served with a
+// stand-in that answers from gwt's own table, for what the fixture sends.
+// A decision changes what gwt sends even when no window or queue row changed.
+const TASKS_SURFACE = "/knowledge-kanban-surface.js";
+const REAL_TASKS_SURFACE = "/knowledge-kanban-surface.real.js";
+const WAITS = "/usage limit reached|^Resuming with another account$|^Waiting to resume/";
+
+async function standInFor(pathname: string): Promise<string | null> {
+  if (pathname !== TASKS_SURFACE) return null;
+  const tests = path.join(WEB_ROOT, "__tests__");
+  const [core, table] = await Promise.all([readFile(path.join(tests, "task-standings-core.mjs"), "utf8"),
+    readFile(path.join(tests, "fixtures/task-states.json"), "utf8")]);
+  return `${core.replace("export function standIn", "function standIn")}
+import { createKnowledgeKanbanSurface as real } from "${REAL_TASKS_SURFACE}";
+export * from "${REAL_TASKS_SURFACE}";
+const { withStandings } = standIn(${table});
+export function createKnowledgeKanbanSurface(deps) {
+  const { agentActivityModel, windowCatalogModel, getWorkspaceWindows } = deps;
+  const questions = new Set();
+  const surface = withStandings(real(deps), number => {
+    const ids = (agentActivityModel?.read().byIssue[number] ?? []).map(agent => agent.window_id);
+    const { runtimeStates = {}, waitingDetails = {} } = windowCatalogModel?.read().catalog ?? {};
+    const windows = getWorkspaceWindows?.() ?? [], detail = ids.map(id => waitingDetails[id]).find(Boolean) ?? null;
+    return { detail, asked: questions.has(number) ? "waiting" : ${WAITS}.test(detail ?? "") ? "paused" : null,
+      agents: ids.map(id => runtimeStates[id] ?? windows.find(item => item.id === id)?.status ?? "running") };
+  }, [agentActivityModel, windowCatalogModel].filter(Boolean), () => [...questions]);
+  globalThis.__gwtAsked = (number, question) => {
+    if (question) questions.add(number);
+    else questions.delete(number);
+    surface.tellStandings();
+  };
+  return surface;
+}
+`;
+}
+
 /** `origin` stands for the address the person reached gwt at. */
 export async function installEmbeddedRoutes(page: any, origin = ORIGIN_URL): Promise<void> {
   await page.route(`${origin}**`, async (route: any) => {
@@ -209,6 +249,11 @@ export async function installEmbeddedRoutes(page: any, origin = ORIGIN_URL): Pro
     // stands in for a build that has none; a test of its own registers more.
     if (url.pathname === "/internal/mobile/panel") {
       await route.fulfill({ json: { available: false, pairing: { stage: "none" } } });
+      return;
+    }
+    const standIn = await standInFor(url.pathname);
+    if (standIn) {
+      await route.fulfill({ body: standIn, contentType: "text/javascript" });
       return;
     }
     const assetPath = resolveAssetPath(url.pathname);
@@ -237,6 +282,11 @@ export async function serveEmbeddedFrontend() {
     }
     const assetPath = resolveAssetPath(pathname);
     try {
+      const standIn = await standInFor(pathname);
+      if (standIn) {
+        response.writeHead(200, { "Content-Type": "text/javascript" }).end(standIn);
+        return;
+      }
       if (assetPath) {
         const body = await readFile(assetPath);
         response.writeHead(200, { "Content-Type": contentTypeFor(assetPath) }).end(body);
@@ -282,10 +332,13 @@ function resolveAssetPath(pathname: string): string | null {
   if (pathname.startsWith("/assets/fonts/")) {
     return path.join(WEB_ROOT, "fonts", path.basename(pathname));
   }
+  if (pathname.startsWith("/site/")) {
+    return path.join(WEB_ROOT, "site", path.basename(pathname));
+  }
   if (pathname.startsWith("/styles/")) {
     return path.join(WEB_ROOT, "styles", path.basename(pathname));
   }
-  const moduleName = pathname.slice(1);
+  const moduleName = pathname === REAL_TASKS_SURFACE ? TASKS_SURFACE.slice(1) : pathname.slice(1);
   if (ROOT_MODULES.has(moduleName)) {
     return path.join(WEB_ROOT, moduleName);
   }
@@ -299,5 +352,6 @@ function contentTypeFor(assetPath: string): string {
     return "text/javascript";
   }
   if (assetPath.endsWith(".woff2")) return "font/woff2";
+  if (assetPath.endsWith(".png")) return "image/png";
   return "application/octet-stream";
 }

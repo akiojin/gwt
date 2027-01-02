@@ -90,7 +90,7 @@ Issue #3264 では、監視処理そのものが GUI event loop を飽和させ�
    周期処理を計測する場合は、増加数が周期回数と一致し、時間や画面更新回数に比例して増えないことを確認する。
 4. **対照測定をする。** 同じ binary・fixture・host で、`[perf] enabled = false`（control）と
    `true`（treatment）を各 5 回以上実行し、対象経路の所要時間を perf log の外側から測る
-   （headed E2E の timing、既存の性能の fixture など）。control では perf log が出力されないので、
+   （ブラウザ E2E の timing、既存の性能の fixture など）。control では perf log が出力されないので、
    計測対象自身の記録は比較に使えない。
 5. **判定する。** treatment の p95 が control の最悪値以下であれば合格とする。
    超えた場合は記録の頻度か配置を直し、手順 3〜4 をやり直す。同じ条件で再現した超過を

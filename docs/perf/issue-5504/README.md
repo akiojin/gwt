@@ -112,7 +112,7 @@ are retained instead of discarding unfavorable observations.
 ## Reproduction and acceptance
 
 Build this checkout with `cargo build -p gwt --bin gwt --bin gwtd`.
-Run `pwsh -NoProfile -File scripts/verify-issue-5504.ps1 --headed`.
+Run `pwsh -NoProfile -File scripts/verify-issue-5504.ps1`.
 The driver uses the checkout executables, an isolated home, stable managed
 hooks, PM/Monitor opt-outs, an owned websocket anchor, and exact-PID cleanup.
 It hashes the clock asset actually served by that fresh process.

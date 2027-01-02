@@ -115,8 +115,16 @@ async fn main() {
                 if !ask["pair"].is_null() {
                     let pc = Pc::at(home.clone().into(), endpoint.clone(), unix_now);
                     phone = Some(pair(&github, &pc, &ask["pair"]).await);
-                    // The gwt of this home takes the list of phones over.
+                    // The gwt of this home takes the list of phones over, once
+                    // the last work of this one has let go of it.
                     pc.end();
+                    let list = std::path::Path::new(&home).join(".gwt/mobile/host/registry.lock");
+                    let list = std::fs::File::open(list).unwrap();
+                    until("the end of this PC's own connection", || {
+                        fs2::FileExt::try_lock_exclusive(&list).ok()
+                    })
+                    .await;
+                    drop(list);
                     say(&json!({"paired": true}));
                 } else if !ask["dial"].is_null() {
                     let phone = phone.as_ref().expect("a phone that was let in");
@@ -129,7 +137,20 @@ async fn main() {
                 }
             }
             frame = frame => match frame {
-                Some(frame) => say(&json!({"frame": frame})),
+                Some(frame) => {
+                    // A long rehearsal is asked for the phone's key again. Only
+                    // this program has it, so it answers, and the page's code
+                    // that hears every other frame does not.
+                    let asked = serde_json::from_str::<Value>(&frame)
+                        .ok()
+                        .filter(|frame| frame["type"] == "auth_challenge");
+                    match (asked, &line, &phone) {
+                        (Some(challenge), Some(line), Some(phone)) => {
+                            line.prove(phone, &challenge);
+                        }
+                        _ => say(&json!({"frame": frame})),
+                    }
+                }
                 None => {
                     line = None;
                     say(&json!({"ended": true}));

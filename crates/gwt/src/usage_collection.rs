@@ -2683,6 +2683,7 @@ mod tests {
             origin: None,
             sign_in_identity: None,
             api_key_end: None,
+            added_on_phone: None,
         });
         let state = || AccountState {
             codex_auth_observed: true,
@@ -2822,6 +2823,7 @@ mod tests {
                 origin: None,
                 sign_in_identity: None,
                 api_key_end: None,
+                added_on_phone: None,
             });
         }
         let config = UsageConfig {
@@ -3169,6 +3171,7 @@ mod tests {
                 origin: None,
                 sign_in_identity: None,
                 api_key_end: None,
+                added_on_phone: None,
             });
         }
         assert_eq!(today(&store), (20, 101));

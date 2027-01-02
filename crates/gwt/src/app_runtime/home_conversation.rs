@@ -215,7 +215,7 @@ impl AppRuntime {
                                     lock(words).read_in(&session.id, &said);
                                 }
                             }
-                            let page = reader.read_home_page(
+                            let page = reader.read_chat_page(
                                 &session,
                                 history.get(&project.project_key).map(String::as_str),
                             );
@@ -313,26 +313,8 @@ impl AppRuntime {
         self.asked_of_the_person(id).is_some()
     }
 
-    /// What a window that waits needs from the person: an answer, its tool
-    /// signed in to again, or an account that can take the work on.
-    /// `Some(None)` is a question its tool does not name.
-    /// With a usage limit, on the way to another account, or after an error
-    /// that passes, gwt goes on by itself.
     fn asked_of_the_person(&self, id: &str) -> Option<Option<String>> {
-        use gwt::pm_hold::{of_waiting_window, PmHold};
-        let detail = self.window_details.get(id).map(String::as_str);
-        if detail.is_some_and(|detail| {
-            gwt::pm_limit::from_status_detail(detail).is_some()
-                || detail.ends_with(gwt::pm_hold::GOES_ON_BY_ITSELF)
-        }) {
-            return None;
-        }
-        match of_waiting_window(detail) {
-            PmHold::Asking { detail } => Some(detail),
-            PmHold::SignedOut { tool } => Some(Some(format!("Sign in to {tool} again"))),
-            PmHold::NoAccount { detail } => Some(Some(format!("It cannot go on: {detail}"))),
-            _ => None,
-        }
+        gwt::pm_hold::asked_of_the_person(self.window_details.get(id).map(String::as_str))
     }
 
     /// The agents of a project that wait in their terminal for the person's

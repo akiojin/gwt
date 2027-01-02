@@ -169,6 +169,8 @@ pub(crate) struct WindowRuntime {
     rollback_monitor_failure: Option<(super::monitor::MonitorLaunch, String)>,
     member_cleanup: Option<(gwt_agent::Session, String)>,
     detail: Option<String>,
+    /// What the window says now. `detail` keeps the last words it had.
+    told: Option<String>,
     ordinary_error_detail: Option<super::runtime_events::OrdinaryAgentErrorDetail>,
     last_output_at: Option<String>,
     last_published_output_seq: u64,
@@ -3498,6 +3500,7 @@ impl OwnerState {
                 child_started_at,
                 current,
                 detail: None,
+                told: None,
                 ordinary_error_detail: None,
                 last_output_at: None,
                 last_published_output_seq: 0,
@@ -5429,13 +5432,17 @@ impl OwnerState {
             let pane = runtime.pane.lock().map_err(|error| error.to_string())?;
             let agent = runtime.agent.as_ref();
             let (rows, cols) = pane.screen().size();
+            // Words from before say nothing of an agent that is there. How one
+            // ended is the last that it said.
+            let ended = runtime.pending_exit.is_some() || pane.last_exit().is_some();
+            let detail = if ended { &runtime.detail } else { &runtime.told };
             Ok(json!({
                 "id":id, "incarnation":incarnation, "grid":(cols, rows), "screen":pane.screen().contents(),
                 "screen_ansi":pane.snapshot_bytes(), "screen_seq":pane.output_seq(), "seq":pane.output_seq(),
                 "has_unsent_user_input":pane.has_unsent_user_input(),
                 "input_observation":super::events::OwnerInputObservation::capture(&runtime.pty),
                 "child_pid":runtime.pty.process_id(), "started_at_ms":runtime.started_at_ms,
-                "raw_status":runtime.pty_status, "status":Self::runtime_status(runtime), "detail":runtime.detail,
+                "raw_status":runtime.pty_status, "status":Self::runtime_status(runtime), "detail":detail,
                 "last_output_at":runtime.last_output_at,
                 "exit_confirmed":pane.last_exit().is_some(), "exit_code":pane.last_exit().map(|exit| exit.exit_code),
                 "session_id":agent.map(|agent| &agent.active.session_id),
@@ -7753,6 +7760,14 @@ impl OwnerState {
                         if let Err(cause) = recorded {
                             tracing::warn!(%cause, "launch refusal was not recorded");
                         }
+                        if error == super::installation::SCHEDULER_SPAWN_ADMISSION_STALE
+                            && admission_feedback
+                                .as_ref()
+                                .is_some_and(|feedback| feedback.scheduler_review_dispatch)
+                        {
+                            input.launch_feedback_context = admission_feedback.clone();
+                            review_held_before_its_folder = true;
+                        }
                     })
                     .map_err(AgentLaunchError::from)?;
                     phase.finish();
@@ -8384,7 +8399,7 @@ impl OwnerState {
                     && admission_feedback
                         .as_ref()
                         .is_some_and(|feedback| feedback.scheduler_review_dispatch)
-                    && crate::machine_agent_admission::is_capacity_hold(&error.detail);
+                    && super::installation::review_start_waits(&error.detail);
                 if deferred_review {
                     let cleanup = (|| {
                         if review_held_before_its_folder && input.current.load(Ordering::Acquire) {
@@ -8930,15 +8945,14 @@ impl OwnerState {
                         operation.cancellation_cleaned = true;
                     }
                     self.refresh_registry_projection();
-                    let review_capacity_deferred =
-                        crate::machine_agent_admission::is_capacity_hold(&error.detail)
-                            && input
-                                .launch_feedback_context
-                                .as_ref()
-                                .is_some_and(|feedback| feedback.scheduler_review_dispatch);
+                    let review_deferred = super::installation::review_start_waits(&error.detail)
+                        && input
+                            .launch_feedback_context
+                            .as_ref()
+                            .is_some_and(|feedback| feedback.scheduler_review_dispatch);
                     // A pending review only exists in the requesting GUI.
                     // Its exact RPC receipt identifies the launch operation.
-                    if !review_capacity_deferred {
+                    if !review_deferred {
                         if !launch_withdrawn {
                             let _ = self.events.send(OwnerEvent::LaunchFailed {
                                 id: id.clone(),
@@ -9339,23 +9353,47 @@ impl OwnerState {
     }
 
     fn owner_monitor_window_snapshot(&self, excluded_id: &str) -> crate::SchedulerWindowSnapshot {
-        let observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+        let now = gwt_core::timestamp::UtcTimestamp::now();
+        let observed_at = now.to_rfc3339();
+        let now_ms = u64::try_from(now.timestamp_millis()).unwrap_or(0);
         let windows = self
             .runtimes
             .iter()
             .filter_map(|(id, runtime)| {
                 let agent = runtime.agent.as_ref()?;
+                let status = Self::runtime_status(runtime);
+                let works = matches!(
+                    status,
+                    WindowProcessStatus::Running
+                        | WindowProcessStatus::Starting
+                        | WindowProcessStatus::Waiting
+                );
+                // An agent that rests writes nothing any more.
+                let last = (runtime.last_output_at.as_deref())
+                    .and_then(gwt_core::timestamp::UtcTimestamp::parse_rfc3339)
+                    .and_then(|at| u64::try_from(at.timestamp_millis()).ok());
+                let last = last.max(Some(runtime.started_at_ms));
+                let live = runtime.pending_exit.is_none() && !runtime.pty.tree_exit_confirmed();
                 Some(crate::SchedulerWindowObservation {
                     monitor_owned: crate::cli::execution_state::session_launch_route_from_session(
                         &agent.snapshot,
                     ) == gwt_agent::LaunchRoute::Autonomous,
                     window_id: id.clone(),
                     issue_number: agent.snapshot.linked_issue_number,
-                    status: Self::runtime_status(runtime),
+                    status,
                     review_dispatch: agent.snapshot.review_dispatch,
                     hold_reason: None,
                     last_output_at: None,
                     session_id: Some(agent.active.session_id.clone()),
+                    task_agent: Some(
+                        crate::task_state::TaskAgent::new(
+                            status,
+                            live,
+                            live && works || crate::task_state::is_recent(last, now_ms),
+                            runtime.told.as_deref(),
+                        )
+                        .into_owned(),
+                    ),
                 })
             })
             .chain(
@@ -9412,6 +9450,12 @@ impl OwnerState {
                             hold_reason: None,
                             last_output_at: None,
                             session_id: operation.session_id.clone(),
+                            task_agent: Some(crate::task_state::TaskAgent::new(
+                                crate::WindowProcessStatus::Starting,
+                                true,
+                                true,
+                                None,
+                            )),
                         }
                     }),
             )
@@ -13777,6 +13821,7 @@ impl OwnerState {
             if detail.is_some() {
                 runtime.detail = detail.clone();
             }
+            runtime.told.clone_from(&detail);
         }
         let expected_session = self
             .runtimes
@@ -19699,6 +19744,7 @@ mod tests {
             child_started_at: None,
             current: Arc::new(AtomicBool::new(true)),
             detail: None,
+            told: None,
             ordinary_error_detail: None,
             last_output_at: None,
             last_published_output_seq: 0,
@@ -21712,6 +21758,7 @@ mod drop_tests {
             rollback_monitor_failure: None,
             member_cleanup: None,
             detail: None,
+            told: None,
             ordinary_error_detail: None,
             last_output_at: None,
             last_published_output_seq: 0,

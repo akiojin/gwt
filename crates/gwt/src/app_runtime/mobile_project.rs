@@ -221,7 +221,10 @@ impl AppRuntime {
 
     /// What a page of this computer's screens asked from a phone, as the
     /// request of a page of that project. `None` once the access ended.
-    pub(crate) fn mobile_screen_event(&self, request: MobileScreenRequest) -> Option<UserEvent> {
+    pub(crate) fn mobile_screen_event(
+        &mut self,
+        request: MobileScreenRequest,
+    ) -> Option<UserEvent> {
         let MobileScreenRequest {
             access,
             client_id,
@@ -231,6 +234,16 @@ impl AppRuntime {
         if !access.is_open(&authority, now()) {
             return None;
         }
+        let device_id = access.device_id();
+        let name = authority
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .devices()
+            .iter()
+            .find(|device| device.id() == device_id)
+            .map(|device| device.name().to_owned())?;
+        let page = super::execution_environments::PhonePage { device_id, name };
+        self.phone_pages.asked(&client_id, page);
         let still_allowed = {
             let access = access.clone();
             move || access.is_open(&authority, now())

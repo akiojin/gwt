@@ -28,6 +28,7 @@ use crate::client::{
 };
 
 type FetchHook = Box<dyn FnOnce() + Send>;
+type CommentCreateHook = Box<dyn FnOnce(&CommentSnapshot) + Send>;
 
 /// In-memory fake [`IssueClient`].
 #[derive(Clone)]
@@ -52,6 +53,7 @@ pub struct FakeIssueClient {
     fail_next_create_issue_reply: Arc<Mutex<Option<ApiError>>>,
     fail_next_sub_issue_write: Arc<Mutex<Option<ApiError>>>,
     after_next_fetch: Arc<Mutex<Option<FetchHook>>>,
+    after_next_comment_create: Arc<Mutex<Option<CommentCreateHook>>>,
 }
 
 struct FakeState {
@@ -158,6 +160,7 @@ impl FakeIssueClient {
             fail_next_create_issue_reply: Arc::new(Mutex::new(None)),
             fail_next_sub_issue_write: Arc::new(Mutex::new(None)),
             after_next_fetch: Arc::new(Mutex::new(None)),
+            after_next_comment_create: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -169,6 +172,11 @@ impl FakeIssueClient {
     /// Run once after capturing a fetch response, before returning it to the reader.
     pub fn after_next_fetch(&self, hook: impl FnOnce() + Send + 'static) {
         *self.after_next_fetch.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    /// Run once after storing a comment, before returning its creation response.
+    pub fn after_next_comment_create(&self, hook: impl FnOnce(&CommentSnapshot) + Send + 'static) {
+        *self.after_next_comment_create.lock().unwrap() = Some(Box::new(hook));
     }
 
     /// Fail the next Issue read without affecting a preceding mutation.
@@ -659,6 +667,13 @@ fn listed_themes(state: &FakeState, wanted: IssueState) -> Vec<ThemeIssue> {
 }
 
 impl IssueClient for FakeIssueClient {
+    fn viewer_can_update_issue(&self, number: IssueNumber) -> Result<bool, ApiError> {
+        let state = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let issue = state.issues.get(&number).ok_or(ApiError::NotFound(number))?;
+        Ok(state.login.as_deref().zip(issue.author_login.as_deref())
+            .is_some_and(|(viewer, author)| viewer.eq_ignore_ascii_case(author)))
+    }
+
     fn authenticated_login(&self) -> Result<Option<String>, ApiError> {
         Ok(self
             .inner
@@ -715,6 +730,15 @@ impl IssueClient for FakeIssueClient {
             hook();
         }
         Ok(result)
+    }
+
+    fn fetch_for_staged_cleanup(&self, number: IssueNumber) -> Result<IssueSnapshot, ApiError> {
+        match self.fetch(number, None)? {
+            FetchResult::Updated(snapshot) => Ok(snapshot),
+            FetchResult::NotModified => Err(ApiError::Unexpected(
+                "unconditional fetch reported not modified".into(),
+            )),
+        }
     }
 
     fn patch_body(&self, number: IssueNumber, new_body: &str) -> Result<IssueSnapshot, ApiError> {
@@ -857,6 +881,11 @@ impl IssueClient for FakeIssueClient {
         };
         issue.comments.push(snapshot.clone());
         issue.updated_at = snapshot.updated_at.clone();
+        drop(state);
+        let hook = self.after_next_comment_create.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(&snapshot);
+        }
         Ok(snapshot)
     }
 

@@ -64,7 +64,7 @@ the generic matrix in this skill. The matrix here is the fallback frame.
 |---|---|---|
 | `--mode full` (default) | gwt-execute Phase 3, standalone completion gate | Full matched matrix per changed surface, including integration / E2E / visual when a UI surface is in scope — by the diff, or by acceptance-aware escalation ([references/surface-taxonomy.md](surface-taxonomy.md)). A human handoff is required only on explicit owner request (see below). |
 | `--mode pre-pr` | gwt-manage-pr before PR create / update | Use the approved CI-backed local subset when the project supports it; otherwise use the `full` matrix. Keep acceptance tests, checks absent from required CI, and all existing automated visual gates plus explicitly requested human checks. |
-| `--headed` (flag) | Manual UI / design verification | When supplied alongside any mode that runs a browser-based test runner (Playwright / Cypress / Selenium / WinAppDriver / Unity Editor headed), launch the runner in headed mode so the user can watch. Default is headless to match CI. |
+| `--headed` (retired flag) | None | `gwt-verify` has no `--headed` flag, gwtd never adds `--headed`, and the `GWT_HEADED_E2E` opt-in is retired and has no effect. In the gwt repository a request for a window is refused before a browser starts; in another project its own Playwright configuration decides the browser mode. See [agent visual](agent-visual.md). |
 
 For narrow TDD checks, run the relevant test command directly. Canonical
 `verify.plan` accepts only `full` (the default) and `pre-pr`; register and run
@@ -95,7 +95,8 @@ For the gwt repository, register the explicit policy with:
 Replace the example acceptance test with the tests that fix the current
 Issue's AC. `acceptance_commands` is mandatory for a nontrivial gwt change.
 With `mode: "pre-pr"`, optional `params.commands` adds checks that required
-CI does not cover, including nominated headed E2E for UI changes.
+CI does not cover, including nominated browser E2E (`headed_e2e_commands`)
+for UI changes.
 
 For `mode: "full"` (also the default when `mode` is omitted), choose either
 `params.derive: true` or an explicit `params.commands` list. If you need to
@@ -150,13 +151,13 @@ In `autonomous` mode:
 
 - **Skip the User Verification Handoff phase entirely.** Do not prepare a
   user handoff instance, share a verification URL, or call the question tool.
-  Prepare an isolated instance for the agent's own headed E2E when UI is in
+  Prepare an isolated instance for the agent's own measured browser E2E when UI is in
   scope; for gwt use `browser-check` and the current checkout with a fresh HOME.
 - Record `User Verification Result: n/a (autonomous)` for new work, with or
   without a UI surface. This is a launch-mode fact, never `skipped(<reason>)`
   or `confirmed`. The agent's own check does not confirm a human check.
 - Require `Agent Visual Check: pass` for UI work and `n/a (no UI surface)`
-  otherwise. Automated test, headed E2E, or CI failures and known blockers must
+  otherwise. Automated test, browser E2E, or CI failures and known blockers must
   be repaired; absent human visual confirmation is not a blocker.
 - After fresh passing verification and the other Ready PR Gate conditions,
   create a Ready PR or call `pr.ready`, then follow the existing CI auto-merge

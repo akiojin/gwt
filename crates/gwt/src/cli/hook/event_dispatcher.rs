@@ -166,7 +166,11 @@ fn handle_with_observation(
                     is_pm,
                     handover_room(&output, is_pm),
                 );
-                append_handover(output, intent_event, worktree_root, is_pm, handover)
+                let output = append_handover(output, intent_event, worktree_root, is_pm, handover);
+                if is_pm {
+                    tell_again_what_was_cut(&output, intent_event, current_session);
+                }
+                output
             });
             // Taking what the PM left spends it, so only where it is shown.
             if matches!(
@@ -1309,10 +1313,10 @@ fn handover_room(output: &HookOutput, is_pm: bool) -> usize {
     }
 }
 
-/// The start of a conversation has to fit. The oldest posts of the Board make
-/// room first, then the rules for posts and the standing instructions of a
-/// Project Manager get shorter, and say where they are in full. What still does
-/// not fit is cut here, from the top: the Board and the records of the Issue can
+/// The start of a conversation has to fit. A Project Manager's own rules make
+/// room first, then the oldest posts of the Board. Then the rules for posts and
+/// the standing instructions of a Project Manager get shorter, and say where
+/// they are in full. What still does not fit is cut here, from the top: the Board and the records of the Issue can
 /// be read again, and behind them is what is told once. The handover stays whole
 /// and last, where Codex, which cuts out the middle, shows it too.
 fn append_handover(
@@ -1334,6 +1338,11 @@ fn append_handover(
     let handover = handover.map_or_else(String::new, |handover| format!("\n\n{handover}"));
     let room = (SHOWN_CHARS - BEHIND_HANDOVER).saturating_sub(shown_length(&handover));
     let missing = |text: &str| shown_length(text).saturating_sub(room);
+    if missing(&text) > 0 && is_pm {
+        // The next prompt gives its own rules in full; what the others say and
+        // what the person decided comes only here.
+        text = board_reminder::with_named_pm_rules(&text);
+    }
     if missing(&text) > 0 {
         text = board_reminder::without_oldest_posts(&text, missing(&text));
     }
@@ -1371,6 +1380,24 @@ fn append_handover(
         text = format!("{CUT}{}", &text[kept..]);
     }
     HookOutput::hook_specific_additional_context(event, format!("{text}{handover}"))
+}
+
+/// The rules of a Project Manager count as told only where the start shows them
+/// whole (common-pm-per-terminal FR-036). If not, the next prompt gives them in
+/// full.
+fn tell_again_what_was_cut(
+    output: &HookOutput,
+    event: IntentBoundaryEvent,
+    current_session: Option<&str>,
+) {
+    let whole = matches!(
+        output,
+        HookOutput::HookSpecificAdditionalContext { text, .. }
+            if text.contains(gwt_skills::pm_guidance::PM_CORE)
+    );
+    if event == IntentBoundaryEvent::SessionStart && !whole {
+        super::pm_told::forget(current_session);
+    }
 }
 
 fn append_pm_standing_context(
@@ -2346,6 +2373,32 @@ mod tests {
                 assert!(whole || shown_length(&text) > 9_200, "{text}");
             }
         }
+    }
+
+    /// pm-agent FR-223: rules that the cut took are not named as if they were
+    /// there.
+    #[test]
+    fn rules_that_a_long_start_cut_are_told_again() {
+        use super::super::pm_told::{gave, holds, REMINDER};
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let start = IntentBoundaryEvent::SessionStart;
+        let core = gwt_skills::pm_guidance::PM_CORE;
+        let pm = Some("pm-session");
+        for (behind, whole) in [(100, true), (8_000, false)] {
+            gave(pm, REMINDER, core, true);
+            let output = HookOutput::hook_specific_additional_context(
+                start,
+                format!("{core}\n\n{}", "b".repeat(behind)),
+            );
+            let output = append_handover(output, start, Path::new("/"), false, None);
+            tell_again_what_was_cut(&output, start, pm);
+            assert_eq!(holds(pm, REMINDER, core), whole);
+        }
+        gave(pm, REMINDER, core, true);
+        let prompt = IntentBoundaryEvent::UserPromptSubmit;
+        tell_again_what_was_cut(&HookOutput::Silent, prompt, pm);
+        assert!(holds(pm, REMINDER, core));
     }
 
     /// Issue #9163: what the PM left for an Issue comes with the first input of
@@ -3909,6 +3962,290 @@ mod tests {
             serde_json::json!({"source": "compact"}),
         );
         assert!(resumed.contains("Passed on."), "{resumed}");
+    }
+
+    /// pm-conversation-home FR-073: a tool that hands the hook no answer has
+    /// it read from its record. Home then gets what ended the turn, and neither
+    /// a word said on the way nor the answer of the turn before. Every word is
+    /// made up.
+    #[test]
+    fn home_gets_no_word_a_pm_said_on_the_way_when_the_hook_hands_no_answer() {
+        use crate::overall_pm::{self, record::Author};
+        use crate::pm_registry::{
+            PM_CYCLE_REPORTING_CLAUSE, PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
+            PM_STILL_WAKE_INSTRUCTION,
+        };
+        use gwt_agent::AgentId;
+        use std::io::Write;
+        const SILENT: &str = gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
+        /// How the tool marks what the PM says.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Mark {
+            OnTheWay,
+            Ends,
+            Unmarked,
+            /// The tool itself says that the turn failed.
+            Failure,
+            /// The tool writes it in the person's place: the word that a task
+            /// in the background is done, or a hook that lets the PM go on.
+            OfTheTool,
+        }
+        use Mark::*;
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let round = format!("{PM_STILL_WAKE_INSTRUCTION} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} {PM_CYCLE_REPORTING_CLAUSE}");
+        for agent in [AgentId::ClaudeCode, AgentId::Codex] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            // SPEC #4740: what arrives is under test, not how long the record may take.
+            let _record_time = ScopedEnvOverride::set("GWT_TEST_BUDGET_PM_TURN_RECORD_MS", "30000");
+            let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
+            let _forward_url = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_URL_ENV);
+            let _forward_token = ScopedEnvOverride::unset(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV);
+            let _codex_thread = ScopedEnvOverride::unset("CODEX_THREAD_ID");
+            let tools = home.path().join("tools");
+            let _claude = ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &tools);
+            let _codex = ScopedEnvOverride::set("CODEX_HOME", &tools);
+            let overall = overall_pm::prepare_home().unwrap();
+            let worktree = crate::pm_registry::pm_worktree_path_for_repo_path(&overall);
+            std::fs::create_dir_all(&worktree).unwrap();
+            register_pm(&worktree, "overall-pm");
+            let mut session = gwt_agent::Session::new(&worktree, "pm", agent.clone());
+            session.id = "overall-pm".into();
+            session.agent_session_id = Some("conversation".into());
+            session
+                .save(&gwt_core::paths::gwt_sessions_dir())
+                .unwrap();
+            let cwd = worktree.display().to_string();
+            let claude = agent == AgentId::ClaudeCode;
+            let file = tools.join(if claude {
+                "projects/project/conversation.jsonl"
+            } else {
+                "sessions/2026/12/31/rollout-2026-12-31T00-00-00-conversation.jsonl"
+            });
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let meta = serde_json::json!({"type": "session_meta",
+                "payload": {"id": "conversation", "cwd": cwd}});
+            std::fs::write(&file, if claude { String::new() } else { format!("{meta}\n") })
+                .unwrap();
+            let written = std::cell::Cell::new(0);
+            let write = |role: &str, text: &str, mark: Mark| {
+                written.set(written.get() + 1);
+                let at = written.get();
+                let line = if claude {
+                    let mut message = serde_json::json!({"role": role,
+                        "content": [{"type": "text", "text": text}]});
+                    match mark {
+                        OnTheWay | Failure => message["stop_reason"] = "tool_use".into(),
+                        Ends => message["stop_reason"] = "end_turn".into(),
+                        Unmarked | OfTheTool => {}
+                    }
+                    let mut line = serde_json::json!({"type": role, "uuid": format!("m{at}"),
+                        "sessionId": "conversation", "cwd": cwd, "message": message});
+                    if mark == Failure {
+                        line["isApiErrorMessage"] = true.into();
+                    }
+                    if mark == OfTheTool {
+                        line["origin"] = serde_json::json!({"kind": "task-notification"});
+                    }
+                    line
+                } else if mark == Failure {
+                    serde_json::json!({"type": "event_msg", "payload": {"type": "task_complete",
+                        "turn_id": at.to_string(), "last_agent_message": null,
+                        "error": {"message": text}}})
+                } else {
+                    let kind = if role == "user" { "input_text" } else { "output_text" };
+                    let text = match mark {
+                        OfTheTool => format!("<hook_prompt hook_run_id=\"run-{at}\">{text}</hook_prompt>"),
+                        _ => text.to_owned(),
+                    };
+                    let mut payload = serde_json::json!({"type": "message", "role": role,
+                        "id": format!("m{at}"), "content": [{"type": kind, "text": text}]});
+                    match mark {
+                        OnTheWay => payload["phase"] = "commentary".into(),
+                        Ends => payload["phase"] = "final_answer".into(),
+                        Unmarked | Failure | OfTheTool => {}
+                    }
+                    serde_json::json!({"type": "response_item", "payload": payload})
+                };
+                let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+                writeln!(out, "{line}").unwrap();
+            };
+            let on_home = || -> Vec<String> {
+                let conversation = overall_pm::record::conversation().unwrap();
+                (conversation.messages.iter())
+                    .filter(|message| message.author == Author::Pm)
+                    .map(|message| message.text.clone())
+                    .collect()
+            };
+            overall_pm::set_enabled(true).unwrap();
+            let seen = std::cell::Cell::new(0);
+            // What a turn adds to Home, with what the hook was handed at its end.
+            let ends = |handed: Value| -> Vec<String> {
+                {
+                    let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "overall-pm");
+                    let _clock =
+                        gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
+                    handle_with_input("Stop", &handed.to_string(), &worktree, Some("overall-pm"))
+                        .unwrap();
+                }
+                let all = on_home();
+                let added = all[seen.get()..].to_vec();
+                seen.set(all.len());
+                added
+            };
+            let nothing = || serde_json::json!({});
+            let null = || serde_json::json!({"last_assistant_message": null});
+            let none: [&str; 0] = [];
+            let tool = format!("{agent:?}");
+
+            // An answer ends the turn: it is read from the record.
+            write("user", "Is it out?", Unmarked);
+            write("assistant", "I look at the release.", OnTheWay);
+            write("assistant", "It is out.", Ends);
+            assert_eq!(ends(nothing()), ["It is out."], "{tool}");
+            // Only words on the way: neither they nor the answer before reach Home.
+            write("user", "And the next one?", Unmarked);
+            write("assistant", "I look at the next one.", OnTheWay);
+            assert_eq!(ends(nothing()), none, "{tool}");
+            write("user", "And the one after it?", Unmarked);
+            write("assistant", "I look at that one.", OnTheWay);
+            assert_eq!(ends(null()), none, "{tool}");
+            // A round without news. gwt woke the PM, and nobody sees that prompt.
+            write("user", "Is it still out?", Unmarked);
+            write("assistant", "Yes, it is.", Ends);
+            assert_eq!(ends(nothing()), ["Yes, it is."], "{tool}");
+            write("user", &round, Unmarked);
+            write("assistant", "I compare the records.", OnTheWay);
+            write("assistant", SILENT, Ends);
+            assert_eq!(ends(nothing()), none, "{tool}");
+            write("user", &round, Unmarked);
+            write("assistant", "I compare the records.", OnTheWay);
+            write("assistant", SILENT, Ends);
+            assert_eq!(ends(serde_json::json!({"last_assistant_message": SILENT})), none);
+            write("user", &round, Unmarked);
+            write("assistant", "I compare the records.", OnTheWay);
+            assert_eq!(ends(null()), none, "{tool}");
+            write("user", &round, Unmarked);
+            write("assistant", "I compare the records.", OnTheWay);
+            write("assistant", SILENT, Ends);
+            assert_eq!(ends(null()), none, "{tool}");
+            // The tool lets the PM go on after its answer, and nobody sees with
+            // which words. What it says then is on the way.
+            write("user", "Start the build.", Unmarked);
+            write("assistant", "Started. I tell you when it is done.", Ends);
+            assert_eq!(
+                ends(nothing()),
+                ["Started. I tell you when it is done."],
+                "{tool}"
+            );
+            write("user", "The task in the background is done.", OfTheTool);
+            write("assistant", "I look at the result.", OnTheWay);
+            assert_eq!(ends(null()), none, "{tool}");
+            write("user", "Go on.", OfTheTool);
+            write("assistant", "I look at the result.", OnTheWay);
+            write("assistant", SILENT, Ends);
+            assert_eq!(ends(nothing()), none, "{tool}");
+            write("user", "Go on.", OfTheTool);
+            write("assistant", "The build failed.", Ends);
+            assert_eq!(ends(nothing()), ["The build failed."], "{tool}");
+            // A line as it is, for what `write` has no mark for.
+            let put = |line: &str| {
+                let mut out = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+                writeln!(out, "{line}").unwrap();
+            };
+            if claude {
+                // Claude Code also writes such a word as a command that waited.
+                let waited = serde_json::json!({"type": "attachment", "uuid": "waited",
+                    "sessionId": "conversation", "cwd": cwd, "isSidechain": false,
+                    "attachment": {"type": "queued_command", "commandMode": "prompt",
+                        "prompt": "<task-notification>done</task-notification>",
+                        "origin": {"kind": "task-notification"}}});
+                put(&waited.to_string());
+                write("assistant", "I look at the result.", OnTheWay);
+                assert_eq!(ends(null()), none);
+                // And a hook that lets the PM go on, as a word nobody is shown.
+                write("user", "Is the build done?", Unmarked);
+                write("assistant", "The build is done.", Ends);
+                assert_eq!(ends(nothing()), ["The build is done."]);
+                let feedback = serde_json::json!({"type": "user", "uuid": "feedback",
+                    "isMeta": true, "message": {"role": "user",
+                        "content": "Stop hook feedback:\nRun one more round."}});
+                put(&feedback.to_string());
+                write("assistant", "I run one more round.", OnTheWay);
+                assert_eq!(ends(null()), none);
+            }
+            // A record that cannot be read may have given something to the PM.
+            write("user", "Is the release done?", Unmarked);
+            write("assistant", "The release is done.", Ends);
+            assert_eq!(ends(nothing()), ["The release is done."], "{tool}");
+            put("{\"type\": \"user\", cut off");
+            assert_eq!(ends(null()), none, "{tool}");
+            // What a tool answers is no new turn. An older record has no mark, so
+            // the words before the call of the tool are an answer, as before.
+            write("user", "Go on.", Unmarked);
+            write("assistant", "Done, before a tool without a mark.", Unmarked);
+            put(&if claude {
+                serde_json::json!({"type": "user", "uuid": "result", "sessionId": "conversation",
+                    "cwd": cwd, "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "call", "content": "ok"}]}})
+            } else {
+                serde_json::json!({"type": "response_item", "payload": {
+                    "type": "function_call_output", "call_id": "call", "output": "ok"}})
+            }
+            .to_string());
+            assert_eq!(
+                ends(null()),
+                ["Done, before a tool without a mark."],
+                "{tool}"
+            );
+            // Something is given to the PM behind its answer, and the hook hands
+            // none. The record does not tell whether that answer already went to
+            // Home at an earlier end of the turn, so it is not written on a guess.
+            write("user", "Is it done?", Unmarked);
+            write("assistant", "It is done.", Ends);
+            write("user", &round, Unmarked);
+            assert_eq!(ends(null()), none, "{tool}");
+
+            // What the hook hands over stays the answer, whatever the record says.
+            write("user", "What now?", Unmarked);
+            write("assistant", "I look at it.", OnTheWay);
+            assert_eq!(
+                ends(serde_json::json!({"last_assistant_message": "Handed over."})),
+                ["Handed over."]
+            );
+            // A question with choices, and the same words as on the way, when they end the turn.
+            let choices = "Which one?\n1. Wait (Recommended)\n2. Ship it";
+            write("user", "Go on.", Unmarked);
+            write("assistant", "I look at the release.", OnTheWay);
+            write("assistant", choices, Ends);
+            assert_eq!(ends(nothing()), [choices], "{tool}");
+            write("user", "Go on.", Unmarked);
+            write("assistant", "I look at the release.", Ends);
+            assert_eq!(ends(nothing()), ["I look at the release."], "{tool}");
+            // A warning that ends the turn.
+            write("user", "Go on.", Unmarked);
+            write("assistant", "The release failed.", Ends);
+            assert_eq!(ends(nothing()), ["The release failed."], "{tool}");
+            // An older record has no mark: its words are an answer, as before.
+            write("user", "Go on.", Unmarked);
+            write("assistant", "Done, without a mark.", Unmarked);
+            assert_eq!(ends(nothing()), ["Done, without a mark."], "{tool}");
+            // What the tool itself says of a failure. Claude Code writes it as a
+            // message, and it goes to Home as before. Codex writes it only at the
+            // end of the turn, and Home got nothing of it before either.
+            write("user", "Go on.", Unmarked);
+            write("assistant", "I look at it.", OnTheWay);
+            write("assistant", "API Error: 529 Overloaded", Failure);
+            let failed = ends(nothing());
+            if claude {
+                assert_eq!(failed, ["API Error: 529 Overloaded"]);
+            } else {
+                assert_eq!(failed, none);
+            }
+            overall_pm::set_enabled(false).unwrap();
+        }
     }
 
     #[test]

@@ -395,6 +395,87 @@ test("an account's own page has the tasks that use it, and names the account the
   assert.match(screen.element.querySelector('[data-account-session="two"]').textContent, /No other account of this tool is signed in\./);
 });
 
+// mobile-remote-access AC-086 and AC-087.
+test("a phone signs in with a link, a code and a field, and comes back to the same sign-in", async () => {
+  const { parseHTML } = await import("linkedom");
+  const { document, window } = parseHTML("<main></main>");
+  Object.assign(globalThis, { document, window, requestAnimationFrame: run => setImmediate(run), cancelAnimationFrame: () => {} });
+  const { createExecutionEnvironments } = await import("../execution-environments.js");
+  const { createUiStateStore } = await import("../ui-state-store.js");
+  const definitionsModel = createUiStateStore({ view: null, look: null, refusal: null });
+  const loginEventModel = createUiStateStore(null);
+  const settle = async (ms = 0) => { await new Promise(resolve => setTimeout(resolve, ms)); for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const store = value => ({ read: () => value, subscribe: () => () => {} });
+  const [sent, later] = [[], []];
+  const openLoginText = onText => {
+    let all = "";
+    return { appendOutput: data => onText(all += atob(data)), dispose: () => {} };
+  };
+  const screen = createExecutionEnvironments({
+    document, definitionsModel, loginEventModel, usageModel: store({ providers: PROVIDERS, accounts: [] }), getAccountUsage: () => ({}), send: message => { sent.push(message); },
+    scheduleFrame: run => run(), phone: { mayShow: name => { later.push(name); return false; } }, openLoginText,
+  });
+  const view = pooled().view;
+  definitionsModel.update(state => ({ ...state, view: { ...view, accounts: view.accounts.map(account => account.id === "codex" ? { ...account, added_on_phone: { phone: "My phone", at: "2027-01-01T12:00:00Z" } } : account) } }));
+  document.querySelector("main").append(screen.element);
+  screen.open("tools");
+  assert.deepEqual(later, ["tools"], "the tools are on the computer");
+  screen.open("detail", "codex");
+  await settle();
+  assert.match(screen.element.querySelector("[data-added-on-phone]").textContent, /^Added from the phone “My phone” on .*2027|^Added from the phone “My phone” on /);
+
+  const tell = event => loginEventModel.update(() => event);
+  tell({ kind: "pool_account_login_started", login_id: "l", account_id: "codex" });
+  tell({ kind: "pool_account_login_output", login_id: "l", data_base64: btoa("Open https://auth.openai.com/codex/device\nand enter ABCD-12345") });
+  await settle();
+  const dialog = () => document.querySelector("[data-phone-login]");
+  assert.equal(document.querySelector("[data-account-login-terminal]"), null, "no terminal on a phone");
+  assert.equal(dialog().querySelector("[data-sign-in-page]").getAttribute("href"), "https://auth.openai.com/codex/device");
+  assert.equal(dialog().querySelector("[data-sign-in-code]").textContent, "ABCD-12345");
+  assert.match(dialog().querySelector("[data-otherwise]").textContent, /device code in ChatGPT.*API key/);
+
+  // The person is on the maker's page, and the phone drops this connection.
+  screen.connectionLost();
+  await settle();
+  assert.match(document.querySelector('[role="status"].exec-env__hint').textContent, /Connecting to the computer again/);
+  screen.reconnected();
+  assert.deepEqual(sent.at(-1), { kind: "pool_account_login_input", login_id: "l", data: "" });
+  tell({ kind: "pool_account_login_started", login_id: "l", account_id: "codex", said_base64: btoa("Paste code here >") });
+  await settle();
+  assert.match(dialog().textContent, /Paste code here >/);
+
+  const field = dialog().querySelector('[name="answer"]');
+  field.value = "one-time#code";
+  field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  await settle();
+  dialog().querySelector("form").reset = () => { field.value = ""; };
+  dialog().querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle(200);
+  assert.deepEqual(sent.slice(-2).map(message => message.data), ["one-time#code", "\r"]);
+  assert.equal(field.value, "");
+  tell({ kind: "pool_account_login_output", login_id: "l", data_base64: btoa(" one-time#code") });
+  await settle();
+  assert.doesNotMatch(dialog().textContent, /one-time#code/, "what was typed is not shown again");
+  tell({ kind: "pool_account_login_finished", login_id: "l" });
+  await settle();
+  assert.equal(dialog().querySelector("form, a, [data-sign-in-code]"), null, "a sign-in that ended asks for nothing more");
+  screen.dispose();
+});
+
+test("the text of a sign-in gives its links and its code", async () => {
+  const { readLogin, terminalText } = await import("../login-text.js");
+  const line = (text, isWrapped = false) => ({ isWrapped, translateToString: () => text });
+  const lines = [line("Visit https://claude.com/cai/oauth/author"), line("ize?state=a", true), line(""), line(""), line("")];
+  assert.equal(terminalText({ length: lines.length, getLine: index => lines[index] }), "Visit https://claude.com/cai/oauth/authorize?state=a");
+  const long = `https://accounts.x.ai/oauth2/device?user_code=WXYZ-1234&${"a".repeat(80)}`;
+  const { links, code, parts } = readLogin(`Go to ${long}.\nCode: WXYZ-1234 (https://docs.x.ai)`);
+  assert.deepEqual(links.map(link => link.host), ["accounts.x.ai", "docs.x.ai"]);
+  assert.equal(links[0].href, long);
+  assert.equal(code, "WXYZ-1234");
+  assert.equal(parts.map(part => part.text).join(""), "Go to accounts.x.ai/….\nCode: WXYZ-1234 (https://docs.x.ai)");
+  assert.equal(readLogin("no ABCDE-1234-FGHI here").code, null);
+});
+
 // runtime-environment-model FR-042.
 test("where tasks run is chosen on the project, and what an account kept from before can only be cleared", async () => {
   const { parseHTML } = await import("linkedom");

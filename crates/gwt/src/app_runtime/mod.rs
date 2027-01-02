@@ -630,6 +630,32 @@ pub(crate) enum UpdateAutoApplyRelease {
     PreviousFailure,
 }
 
+/// One agent's hold on the execution of its worktree, as the event loop saw it.
+struct HeldExecution {
+    worktree: PathBuf,
+    session_id: String,
+    quiet_secs: u64,
+    /// It waits for the person's answer.
+    asks: bool,
+    child_pid: Option<u32>,
+}
+
+impl HeldExecution {
+    fn holds_update(&self, sessions_dir: &Path, now: gwt_core::timestamp::UtcTimestamp) -> bool {
+        // A turn between two looks is known from its hooks only.
+        let quiet_secs = gwt::idle_seats::secs_since_work(&self.session_id, sessions_dir, now)
+            .map_or(self.quiet_secs, |secs| secs.min(self.quiet_secs));
+        gwt::update_drain::execution_holds_update(quiet_secs, || {
+            self.child_pid.is_some_and(|pid| {
+                // At a limit it waits for no answer.
+                let asks = self.asks
+                    && !gwt::persistence::waits_at_a_limit(&self.worktree, &self.session_id);
+                asks || gwt::idle_seats::left_work_going(&self.session_id, pid, sessions_dir)
+            })
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct UpdateDrainObservation {
     context: ProjectContext,
@@ -1431,6 +1457,7 @@ mod task_notes;
 mod task_stop;
 mod task_tokens;
 pub(crate) use task_stop::TaskStopCompletion;
+pub(crate) mod task_sites;
 pub(crate) mod terminal_convergence;
 mod title_sync;
 mod today;
@@ -2639,8 +2666,11 @@ pub struct AppRuntime {
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
     /// The navigation's list as every connected page has it.
     pub(crate) sent_side_list: Option<side_list::SideList>,
+    /// How the tasks of each open project stood when its pages heard last.
+    pub(crate) sent_standings: HashMap<gwt_core::repo_hash::ProjectKey, side_list::Standings>,
     /// When each agent came to rest, as far as this process saw it.
     pub(crate) agent_rests: HashMap<String, side_list::AgentRest>,
+    pub(crate) task_sites: task_sites::TaskSites,
     /// The notices of every project (notification-toast-center FR-033).
     pub(crate) notices: gwt::notices::NoticeList,
     /// Projects that were asked whether their older Board copy ended.
@@ -2831,6 +2861,7 @@ pub struct AppRuntime {
     pub(crate) active_agent_sessions: HashMap<String, ActiveAgentSession>,
     pub(crate) pool_account_logins:
         HashMap<String, execution_environments::PoolAccountLoginTerminal>,
+    pub(crate) phone_pages: execution_environments::PhonePages,
     /// Issue #7742: decision answers whose pane write this process confirmed,
     /// so a tick racing the durable receipt never submits one twice.
     pub(crate) decision_answers_sent: HashSet<String>,
@@ -2859,6 +2890,7 @@ pub struct AppRuntime {
     /// When a scan last looked for seats without work.
     pub(crate) idle_seats_checked_at: Option<Instant>,
     pub(crate) update_drain_scan_in_flight: bool,
+    pub(crate) quiet_executions: gwt::update_drain::QuietExecutions,
     pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
     pub(crate) automatic_update_watch: gwt::update_settings::AutomaticUpdateWatch,
     pub(crate) project_marks: std::cell::OnceCell<side_list::ProjectMarks>,
@@ -4416,6 +4448,8 @@ fn execute_local_scheduler_claim_effects(
         acquire_bundle_claim_mutation, observe_claim_acquisition, release_claim_mutation,
         ClaimComment, ClaimStatus,
     };
+    // What an earlier version left to do ends under this computer's marker.
+    gwt::process::current_claim_owner();
     monitor.set_source_repository(Some((owner, repo)));
 
     let mut execute = |effect: &gwt::PendingSchedulerEffect,
@@ -5955,7 +5989,9 @@ impl AppRuntime {
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
             sent_side_list: None,
+            sent_standings: HashMap::new(),
             agent_rests: HashMap::new(),
+            task_sites: Default::default(),
             notices: Default::default(),
             board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
@@ -6036,6 +6072,7 @@ impl AppRuntime {
             startup_restore_drain_phase: None,
             active_agent_sessions: HashMap::new(),
             pool_account_logins: HashMap::new(),
+            phone_pages: Default::default(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
             decision_answers_held: HashMap::new(),
@@ -6048,6 +6085,7 @@ impl AppRuntime {
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
+            quiet_executions: Default::default(),
             update_hours: Default::default(),
             automatic_update_watch: Default::default(),
             project_marks: Default::default(),
@@ -10024,6 +10062,29 @@ impl AppRuntime {
         })
     }
 
+    // During restore the source Session carries the Issue and launch route
+    // until launch preparation attaches the new Session (#4804).
+    fn task_session_id<'a>(
+        &'a self,
+        id: &str,
+        window: &'a gwt::PersistedWindowState,
+    ) -> Option<&'a str> {
+        window.session_id.as_deref().or_else(|| {
+            self.restore_launch_windows.get(id).and_then(Option::as_deref)
+        })
+    }
+
+    fn task_issue_number(
+        window: &gwt::PersistedWindowState,
+        pending: Option<&LaunchFeedbackContext>,
+        session_issue: impl FnOnce() -> Option<u64>,
+    ) -> Option<u64> {
+        pending
+            .and_then(|context| context.scheduler_issue_number)
+            .or(window.linked_issue_number)
+            .or_else(session_issue)
+    }
+
     fn scheduler_window_snapshot_with_session_metadata(
         &self,
         project_tab_id: &str,
@@ -10033,6 +10094,12 @@ impl AppRuntime {
         self.tab(project_tab_id)?;
         let tab_ids = self.scheduler_project_tab_ids(project_tab_id);
         let session_metadata = &session_metadata;
+        // Until the owner told of its panes, none here has a process, and that
+        // says nothing of the agents.
+        let seen = (self.runtimes.keys()).any(|id| {
+            let address = self.window_lookup.get(id);
+            address.is_some_and(|address| tab_ids.contains(&address.tab_id))
+        });
         let windows = self
             .tabs
             .iter()
@@ -10057,23 +10124,11 @@ impl AppRuntime {
                             // Binding the placeholder would prevent exact deferral.
                             return None;
                         }
-                        let (session_issue, monitor_owned) = window
-                            .session_id
-                            .as_deref()
-                            // Issue #4804: a restored pane has no new Session
-                            // until launch preparation applies, but its source
-                            // carries the Issue and autonomous launch route.
-                            .or_else(|| {
-                                self.restore_launch_windows
-                                    .get(&window_id)
-                                    .and_then(Option::as_deref)
-                            })
+                        let (session_issue, monitor_owned) = self
+                            .task_session_id(&window_id, window)
                             .map(session_metadata)
                             .unwrap_or_default();
-                        let issue_number = pending
-                            .and_then(|context| context.scheduler_issue_number)
-                            .or(window.linked_issue_number)
-                            .or(session_issue);
+                        let issue_number = Self::task_issue_number(window, pending, || session_issue);
                         Some(gwt::SchedulerWindowObservation {
                             monitor_owned: pending
                                 .is_some_and(|context| context.scheduler_issue_number.is_some())
@@ -10103,6 +10158,7 @@ impl AppRuntime {
                             } else {
                                 window.status
                             },
+                            task_agent: seen.then(|| self.observed_task_agent(&window_id, window)),
                             window_id,
                         })
                     })
@@ -10302,7 +10358,10 @@ impl AppRuntime {
         now: String,
         source: Result<ScheduledSchedulerScanOutcome, String>,
         cache: &launch::LaunchWizardMemoryCache,
-        quiescence: (Vec<gwt::update_drain::PaneObservation>, Vec<PathBuf>),
+        quiescence: (
+            Vec<gwt::update_drain::PaneObservation>,
+            Vec<gwt::update_drain::WorktreeObservation>,
+        ),
         pending_stop: Option<(u64, u64)>,
     ) -> PreparedScheduledSchedulerScan {
         // Stamp before reading: a concurrent control change during preparation
@@ -10516,25 +10575,13 @@ impl AppRuntime {
             events.extend(self.close_window_after_scheduler_finalize_events(&close.window_id));
         }
         if let Some(drain) = status.update_drain.as_mut() {
-            // Keep worker-read durable blockers; only panes are GUI-owned and
-            // may have changed (including the idle closes just applied).
-            drain.blocking.retain(|blocker| {
-                !matches!(blocker, gwt::update_drain::UpdateBlocker::ActivePane { .. })
-            });
-            let (panes, _) = self.capture_update_quiescence_inputs();
-            let mut pane_blockers = gwt::update_drain::update_quiescence(
-                &gwt::update_drain::UpdateQuiescenceSnapshot {
-                    panes,
-                    ..Default::default()
-                },
-            )
-            .err()
-            .unwrap_or_default();
-            pane_blockers.append(&mut drain.blocking);
-            drain.blocking = pane_blockers;
+            // The panes may have changed, by the idle closes just applied too.
+            self.enrich_update_drain_blockers(drain);
         }
         self.replace_knowledge_terminal_queue(&project_root, &status.terminal_queue);
-        self.replace_knowledge_monitor_snapshot(&project_root, &monitor.inbox);
+        // The rows as every reader has them, with what each one waits for.
+        let inbox = monitor.inbox_view_at(&gwt_core::timestamp::UtcTimestamp::now().to_rfc3339());
+        self.replace_knowledge_monitor_snapshot(&project_root, &inbox);
         events.extend(self.pm_wake_events(&project_root, &monitor.inbox_with_assignment_waits()));
         events.extend(self.pm_periodic_wake_events_for_prepared_monitor_at(
             &project_root,
@@ -10551,10 +10598,7 @@ impl AppRuntime {
         ));
         events.push(OutboundEvent::project(
             context.project_key,
-            BackendEvent::SchedulerInbox {
-                items: monitor
-                    .inbox_view_at(&gwt_core::timestamp::UtcTimestamp::now().to_rfc3339()),
-            },
+            BackendEvent::SchedulerInbox { items: inbox },
         ));
         events
     }
@@ -10635,7 +10679,8 @@ impl AppRuntime {
                 project_root,
                 &monitor.status_view().terminal_queue,
             );
-            self.replace_knowledge_monitor_snapshot(project_root, &monitor.inbox);
+            let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+            self.replace_knowledge_monitor_snapshot(project_root, &monitor.inbox_view_at(&now));
             events
                 .extend(self.pm_wake_events(project_root, &monitor.inbox_with_assignment_waits()));
         }
@@ -11154,6 +11199,8 @@ impl AppRuntime {
     ) {
         if let Some(drain) = status.update_drain.as_mut() {
             drain.blocking = self.update_drain_blockers(monitor);
+            // The last look knows which executions hold the update.
+            self.enrich_update_drain_blockers(drain);
         }
     }
 
@@ -11198,7 +11245,10 @@ impl AppRuntime {
     /// Capture GUI-owned observations without reading durable execution or host state.
     pub(super) fn capture_update_quiescence_inputs(
         &self,
-    ) -> (Vec<gwt::update_drain::PaneObservation>, Vec<PathBuf>) {
+    ) -> (
+        Vec<gwt::update_drain::PaneObservation>,
+        Vec<gwt::update_drain::WorktreeObservation>,
+    ) {
         let mut window_ids: Vec<&String> = self.window_lookup.keys().collect();
         window_ids.sort();
         let mut panes: Vec<gwt::update_drain::PaneObservation> = window_ids
@@ -11232,6 +11282,7 @@ impl AppRuntime {
                         self.window_status(window_id).unwrap_or(window.status)
                     },
                     resident_pm,
+                    work: self.work_in_window(window_id),
                 })
             })
             .collect();
@@ -11241,14 +11292,85 @@ impl AppRuntime {
                 label: "Agent maintenance process".into(),
                 state: WindowProcessStatus::Running,
                 resident_pm: false,
+                work: Default::default(),
             });
         }
         let worktrees = self
             .active_agent_sessions
             .values()
-            .map(|session| session.worktree_path.clone())
+            .map(|session| gwt::update_drain::WorktreeObservation {
+                path: session.worktree_path.clone(),
+                work: self.work_in_window(&session.window_id),
+            })
             .collect();
         (panes, worktrees)
+    }
+
+    /// What the screens call the work of a window while an update waits for it.
+    pub(super) fn work_in_window(&self, window_id: &str) -> gwt::update_drain::BlockedWork {
+        let window = self.window_lookup.get(window_id).and_then(|address| {
+            let tab = self.tab(&address.tab_id)?;
+            tab.workspace.window(&address.raw_id)
+        });
+        gwt::update_drain::BlockedWork {
+            project_key: self
+                .project_key_for_window(window_id)
+                .map(ToString::to_string),
+            issue_number: window.and_then(|window| window.linked_issue_number),
+            title: window.and_then(|window| window.purpose_title.clone()),
+            elsewhere: false,
+        }
+    }
+
+    /// Look which agents work, for [`Self::held_executions`].
+    fn observe_quiet_executions(&mut self, now: gwt_core::timestamp::UtcTimestamp) {
+        let mut worktrees = std::collections::BTreeMap::new();
+        for session in self.active_agent_sessions.values() {
+            let id = &session.window_id;
+            // What a window says stands still while its project is not connected.
+            let connected = self
+                .window_lookup
+                .get(id)
+                .and_then(|address| self.project_context(&address.tab_id))
+                .and_then(|context| self.project_state(&context))
+                .and_then(|state| state.project_owner_health.as_ref())
+                .is_none_or(|health| {
+                    health.state == gwt::protocol::ProjectOwnerHealthState::Healthy
+                });
+            let works = self.window_has_a_process(id)
+                && matches!(
+                    self.window_status(id),
+                    Some(WindowProcessStatus::Running | WindowProcessStatus::Starting)
+                );
+            let busy = works
+                || !connected
+                || self.window_launch_is_in_flight(id)
+                || self.restore_launch_windows.contains_key(id);
+            *worktrees
+                .entry(session.worktree_path.clone())
+                .or_insert(false) |= busy;
+        }
+        self.quiet_executions
+            .observe(now.timestamp().max(0) as u64, &worktrees);
+    }
+
+    fn held_executions(&self) -> Vec<HeldExecution> {
+        self.active_agent_sessions
+            .values()
+            .map(|session| {
+                let id = &session.window_id;
+                HeldExecution {
+                    worktree: session.worktree_path.clone(),
+                    session_id: session.session_id.clone(),
+                    quiet_secs: self.quiet_executions.quiet_secs(&session.worktree_path),
+                    asks: self.window_status(id) == Some(WindowProcessStatus::Waiting),
+                    child_pid: self
+                        .window_has_a_process(id)
+                        .then(|| self.runtimes.get(id)?.child_pid)
+                        .flatten(),
+                }
+            })
+            .collect()
     }
 
     fn pending_acquire_claims(monitor: &gwt::SchedulerState) -> Vec<u64> {
@@ -11267,23 +11389,21 @@ impl AppRuntime {
     /// Complete the captured snapshot on a worker when preparing a launch result.
     pub(super) fn read_update_quiescence_snapshot(
         panes: Vec<gwt::update_drain::PaneObservation>,
-        worktrees: Vec<PathBuf>,
+        worktrees: Vec<gwt::update_drain::WorktreeObservation>,
         monitor: &gwt::SchedulerState,
     ) -> gwt::update_drain::UpdateQuiescenceSnapshot {
         let pending_acquire_claims = Self::pending_acquire_claims(monitor);
-        let mut active_executions: Vec<String> = worktrees
+        let mut active_executions: Vec<_> = worktrees
             .into_iter()
-            .filter(|worktree| {
-                matches!(
-                    gwt::cli::execution_state::load(worktree),
-                    Ok(Some(record))
-                        if record.status == gwt::cli::execution_state::ExecutionControlStatus::Active
-                )
+            .filter_map(|mut worktree| {
+                let record = gwt::cli::execution_state::load(&worktree.path).ok()??;
+                let active = gwt::cli::execution_state::ExecutionControlStatus::Active;
+                (worktree.work.issue_number).get_or_insert(record.owner_number);
+                (record.status == active).then_some(worktree)
             })
-            .map(|worktree| worktree.to_string_lossy().to_string())
             .collect();
-        active_executions.sort();
-        active_executions.dedup();
+        active_executions.sort_by(|left, right| left.path.cmp(&right.path));
+        active_executions.dedup_by(|left, right| left.path == right.path);
         let held_verification_leases =
             gwt_core::index_coordinator::IndexCoordinator::open_default_verification()
                 .ok()
@@ -11632,6 +11752,7 @@ impl AppRuntime {
         &mut self,
         now: gwt_core::timestamp::UtcTimestamp,
     ) -> Vec<OutboundEvent> {
+        self.observe_quiet_executions(now);
         if self.update_drain_scan_in_flight {
             return Vec::new();
         }
@@ -11647,6 +11768,7 @@ impl AppRuntime {
             Vec::new()
         };
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
+        let held = self.held_executions();
         let sessions_dir = self.sessions_dir.clone();
         let restoring_session_ids = self.restoring_session_ids();
         // Only a raised drain reads the host's executions and leases; one of
@@ -11678,9 +11800,10 @@ impl AppRuntime {
                 // the same exact holder/runtime revalidation on this worker,
                 // retaining admitted restores until their launch completes.
                 if drains.iter().any(|(_, drain)| drain.is_some()) {
+                    let folders: Vec<_> = worktrees.iter().map(|it| it.path.clone()).collect();
                     startup::reap_defunct_active_generations(
                         &sessions_dir,
-                        &worktrees,
+                        &folders,
                         &[],
                         &restoring_session_ids,
                         startup::GenerationReaperFailureLog::Debug,
@@ -11689,14 +11812,21 @@ impl AppRuntime {
                 // They are the same for every project of this tick.
                 let host_read = drain_shown || drains.iter().any(|(_, drain)| drain.is_some());
                 let host = if host_read {
-                    Self::read_update_quiescence_snapshot(
+                    let mut host = Self::read_update_quiescence_snapshot(
                         panes,
                         worktrees,
                         &gwt::SchedulerState::with_prefs(
                             gwt::SchedulerConfig::default(),
                             Default::default(),
                         ),
-                    )
+                    );
+                    host.active_executions.retain(|worktree| {
+                        held.iter().any(|execution| {
+                            execution.worktree == worktree.path
+                                && execution.holds_update(&sessions_dir, now)
+                        })
+                    });
+                    host
                 } else {
                     gwt::update_drain::UpdateQuiescenceSnapshot {
                         panes,
@@ -15348,6 +15478,8 @@ impl AppRuntime {
                 },
             ));
         }
+        // A page that was away missed the changes, and its next one builds on this.
+        events.extend(self.task_standings_reply(context, client_id));
         // SPEC-1934 US-6.1: surface pending migrations to a newly-connected
         // frontend during state hydration so the modal opens without waiting
         // for another roundtrip.
@@ -18947,7 +19079,9 @@ impl AppRuntime {
                         .pending_launch_feedback_contexts
                         .get(&window_id)
                         .and_then(|feedback| feedback.pending_review_dispatch.as_deref())
-                        .filter(|_| gwt::machine_agent_admission::is_capacity_hold(&detail));
+                        .filter(|_| {
+                            gwt::project_runtime::installation::review_start_waits(&detail)
+                        });
                     let mut events = if let Some(dispatch) = deferred_review {
                         self.defer_scheduler_review_dispatch_events(
                             &context,

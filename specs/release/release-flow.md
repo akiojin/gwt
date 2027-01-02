@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 22
+version: 23
 revision: 1
 status: current
 depends_on: []
@@ -193,7 +193,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 
 - **FR-RC1**: develop へのマージを契機に、RC リリースを出す。（Issue #8213）
 - **FR-RC2**: RC リリースと正式リリースは、チャンネルを分ける。RC は正式リリースの最新版として扱わない。RC は GitHub のプレリリースとして公開する。GitHub は、プレリリースを最新のリリースとして返さない。（Issue #8213「正式リリースとのチャンネルの切り分け」）
-- **FR-RC3**: RC リリースの版番号は、どのビルドから作られたかを 1 つに特定できる形で付ける。形は `vX.Y.Z-rc.N` とする。`X.Y.Z` は、直前の正式リリースからそのコミットまでの変更で決まる、次の正式リリースの版番号である（FR-RA2 の `bump=auto` と同じ決め方）。`N` は、その `X.Y.Z` の RC に 1 から順に付ける連番である。RC のタグは、その RC を作った develop のコミットに付ける。（Issue #8213「マージ／ビルド単位の採番」）
+- **FR-RC3**: RC リリースの版番号は、どのビルドから作られたかを 1 つに特定できる形で付ける。形は `vX.Y.Z-rc.N` とする。`X.Y.Z` は、直前の正式リリースからそのコミットまでの変更で決まる、次の正式リリースの版番号である（FR-RA2 の `bump=auto` と同じ決め方。オーナーが次の版を決めてある時は FR-RC12）。`N` は、その `X.Y.Z` の RC に 1 から順に付ける連番である。RC のタグは、その RC を作った develop のコミットに付ける。（Issue #8213「マージ／ビルド単位の採番」）
 - **FR-RC4**: RC はビルド単位で出す。Release ワークフローは develop への push ごとに起動し、同じブランチでは 1 つずつ実行する。実行中のビルドは、新しい push が来ても取り消さない。待っている間に来た push は最新の 1 つにまとまり、その実行がまとめて含める。タグ作成後、公開の前に止まった実行はタグだけを残す。プレリリースが公開されていないタグは、直前の RC と数えない。次の場合は RC を出さない。(1) 直前に公開した RC（その版番号の RC がまだ無ければ直前の正式リリース）から、変更ファイルが 1 つも無いか、すべて `specs/` 配下の Markdown である。(2) Prepare Release が版番号を上げたコミットが develop にあり、その版番号の正式タグがまだ無い。（Issue #8213）
 - **FR-RC11**: RC は、そのコミットで Build・Test・Lint の検査がすべて成功した後に限り公開する。検査は Release ワークフローの中で実行する（`specs/ci/pr-ci-throughput.md` FR-024）。検査に落ちた場合はタグだけが残り、FR-RC4 の「公開の前に止まった実行」と同じに扱う。正式リリースは、main 向けの Release PR が同じ検査を通っているため、繰り返さない。（Issue #5170）（2026-12-29 追加：RC の Mac の署名と公証は、この検査がすべて成功した後に始める。検査に落ちた RC は、公証の返事を待たずに終わる。公開されない RC が返事を待つ間、後のマージの RC が始まらないためである。正式リリースの順番は変えない）
 - **FR-RC5**: RC の配布物は、正式リリースと同じ資産（FR-001、installer-and-update の asset 契約）を持つ。RC のバイナリは、自分の版番号として RC の版番号を返す。develop の `Cargo.toml` の版番号は正式リリースの版番号のままにし、RC の版番号はビルド用の作業コピーの中だけで当てる。Windows の MSI の版番号は数字だけなので `X.Y.Z` とし、同じ版番号の MSI による置き換え（RC から次の RC、RC から正式リリース）を許す。RC と正式リリースは、どちらも `Cargo.toml` の `[profile.release]` のとおりに、同じ設定で組み立てる。RC で試した組み立てのまま配るためである。設定の選び方と CPU の使い方の差は `docs/build-profiles.md` に記録する。（Issue #8213）
@@ -202,6 +202,7 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-RC8**: RC のタグは、正式リリースの境界として扱わない。直前のリリースのタグの取得、CHANGELOG の区切り、リリース後の feedback 通知の範囲は、正式リリースのタグだけを見る。RC の公開では、Issue を閉じ直す確認（#3545）と feedback への公開結果の記録を行わない。（Issue #8213）
 - **FR-RC9**: インストーラーで入れた gwt と、別の実行ファイルから起動した gwt は、`HOME`（Windows では `USERPROFILE`）を分ければ同じマシンで同時に起動できる。待受ポート、`~/.gwt` 配下の保存状態、daemon の endpoint、保留中の更新は、`HOME` ごとに分かれる。更新の適用対象は、更新を取得した実行ファイルである（installer-and-update FR-RC3）。`HOME` を共有する 2 つの gwt は同時に起動できない（tray-only-browser-front-door FR-011、gwt-cli FR-099）。（Issue #8213 AC-7）
 - **FR-RC10**: `HOME` を分けても分離できない箇所は、次のとおりとし、対処を併せて定める。(1) 同じ checkout を両方で開いた場合の、checkout の中にある `.gwt/work` と、管理対象の hook ファイル。対処：計測用の gwt には、計測専用の checkout か fixture を開かせる。(2) 設定で番号を固定する待受（OAuth の受け口）。対処：2 つ目の gwt は警告を記録して起動を続ける。その待受を使う操作は、先に起動した側で行う。（Issue #8213 AC-7）
+- **FR-RC12**（2027-01-01）: オーナーが次の正式リリースの版番号を決めた時は、`.github/next-release-version` に `X.Y.Z` を1行で書く。RC は最初の1つからその版番号で出し（`v10.0.0-rc.1` から）、`bump=auto` の Prepare Release も同じ版番号にする。変更から決まる版番号の方が大きい時は、そちらを使う。その版が出た後は効かない。コミットの目印（`type!:`、`BREAKING CHANGE:`）がメジャーを上げない定め（Issue #4373）は変えない。このファイルを変えるのは、オーナーが版番号を決めた時だけとする。書き方が正しくない時は、RC も正式リリースの準備も、理由を示して止まる。
 
 FR-020 との関係：`release.yml` は main への push に加えて develop への push でも発動する。main への push では従来どおり正式リリースを作り、develop への push では RC を作る（FR-020 を書き換えた）。Prepare Release と Release PR の流れ（FR-RA1〜FR-RS3）は残し、FR-RC6 の確認を先頭に足す。pr-source-check は変えない。
 
@@ -241,6 +242,7 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - **AC-025**: 1万件の変更がある節でも、説明は GitHub の受け取れる長さに収まり、載せていない件数と全部の一覧へのリンクがある。短い節はそのまま載る。公開の段は、説明を命令の引数で渡さない。（検証方法：`scripts/test_release_notes.py` と `release_workflow_contract_test` の `a_long_changelog_does_not_stop_the_release_at_its_last_step`）（FR-RA12）
 - **AC-023**: Build・Test・Lint のどれかの検査が失敗した develop の push では、RC が公開されない。（検証方法：`ci_concurrency_contract_test` の `a_release_candidate_waits_for_the_checks_pull_requests_skip`）（FR-RC11）
 - **AC-026**: Build・Test・Lint のどれかの検査が失敗した RC では、Mac の署名と公証の段が始まらない。正式リリースでは、その段がこれまでどおり組み立ての後に始まる。（検証方法：`release_workflow_contract_test` の `a_failed_candidate_is_not_sent_to_apple`）（FR-RC11）
+- **AC-027**: `.github/next-release-version` に `10.0.0` がある時、v9.188.0 の後の最初の RC は `v10.0.0-rc.1`、次は `v10.0.0-rc.2` になり、`bump=auto` の正式リリースは 10.0.0 になる。v10.0.0 が出た後は、変更から決まる版番号に戻る。（検証方法：`scripts/test_release_candidate.py` と `scripts/test_compute_release_version.py`）（FR-RC12）
 - **AC-I04-1**: リリースの成果物にシンボルが含まれず、そのリリースのシンボルが保管場所から取り出せる。（検証方法：配布物の中身と保管場所の確認）（FR-I04-1）
 
 ## 非機能要件
@@ -286,3 +288,4 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - v20 r1（2026-12-29）：意味追加。RC の Mac の署名と公証を、検査の成功の後に始める定め（FR-RC11、AC-026）を加えた。検査に落ちた RC が公証の返事を約5時間待ち、その間、後のマージの RC が作られなかったためである。
 - v21 r1（2026-12-30）：意味変更。FR-RC5 を、RC と正式リリースを同じ設定で組み立てる定めに変えた。v9.187.0 の正式リリースで、RC と違う重い設定の Windows の組み立てが、記憶の不足で落ちたためである。RC では気付けなかった。
 - v22 r1（2026-12-30）：意味変更。RC の公開と、Mac の署名と公証の始まりの条件に、Lint の検査の成功を加えた（FR-RC11、AC-023、AC-026）。失敗しても何も止めない検査を流さない定め（`specs/ci/pr-ci-throughput.md` FR-030）に合わせた。
+- v23 r1（2027-01-01）：意味追加。オーナーが決めた次の版番号を、RC の最初の1つから使う定め（FR-RC12、AC-027）を加えた。次の版を v10.0.0 にすると決まったが、版番号は変更から自動で決まり、メジャーは正式リリースの準備の時にしか選べず、RC が v9.189.0-rc.1 になるためである。

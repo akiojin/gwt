@@ -1466,10 +1466,12 @@ fn mutation_release_promotes_partial_presubmit_failure_and_replay_converges() {
     );
 }
 
+const RENEWAL_OWNER: &str = "pc-aabbccdd11223344:gwt:12";
+
 fn renewal_own_claim() -> ClaimComment {
     claim(
         "claim-own",
-        "host-a/session-a",
+        RENEWAL_OWNER,
         "2026-06-23T10:00:00Z",
         "2026-06-23T10:30:00Z",
     )
@@ -1480,7 +1482,7 @@ fn renew_fixture_claim(client: &impl IssueClient) -> OwnerMutationResult<ClaimRe
         client,
         IssueNumber(42),
         "claim-own",
-        "host-a/session-a",
+        RENEWAL_OWNER,
         "2026-06-23T11:00:00Z",
         "2026-06-23T11:30:00Z",
     )
@@ -1725,7 +1727,7 @@ fn a_renewal_carries_the_progress_and_the_end_takes_it_away() {
         &client,
         IssueNumber(42),
         "claim-own",
-        "host-a/session-a",
+        RENEWAL_OWNER,
         now,
         "2026-06-23T11:30:00Z",
         Some(&work),
@@ -2120,4 +2122,234 @@ fn running_work_is_not_taken_and_an_offered_issue_leaves_the_queue() {
         keep(&client, DESK, AT, KEPT_UNTIL),
         QueuePlaceOutcome::NotNeeded
     );
+}
+
+/// How gwt up to v9.188.0 told whether two owners are one machine. The rest of
+/// what it does with a claim is the code here.
+fn earlier_version_says_same(left: &str, right: &str) -> bool {
+    fn host_user(owner: &str) -> Option<&str> {
+        let (prefix, pid) = owner.rsplit_once(':')?;
+        (prefix.contains(':') && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(prefix)
+    }
+    left == right || matches!((host_user(left), host_user(right)), (Some(a), Some(b)) if a == b)
+}
+
+/// Machines with this version and with an earlier one on the same Issue: only
+/// one of them has it, whoever came first.
+#[test]
+fn machines_with_different_versions_keep_out_of_each_others_way() {
+    use gwt_core::public_identity::{marker, owner};
+    let id = |text: &str| marker(&text.to_string().try_into().unwrap(), text);
+    let (tower, other) = (id("tower"), id("other"));
+    let (now, restarted, foreign) = (owner(&tower, 1), owner(&tower, 2), owner(&other, 1));
+
+    assert!(earlier_version_says_same(&now, &restarted));
+    assert!(!earlier_version_says_same(&now, &foreign));
+    assert!(!earlier_version_says_same(&now, LAPTOP));
+
+    for (first, second) in [
+        (now.as_str(), LAPTOP),
+        (LAPTOP, now.as_str()),
+        (&now, &foreign),
+    ] {
+        let client = FakeIssueClient::new();
+        client.seed(snapshot(Vec::new()));
+        keep(&client, first, AT, KEPT_UNTIL);
+        assert!(matches!(
+            keep(&client, second, AT, KEPT_UNTIL),
+            QueuePlaceOutcome::HeldByOther(_)
+        ));
+        assert!(matches!(
+            start_at(&client, second, AT),
+            ClaimAcquireOutcome::Blocked(_)
+        ));
+        assert!(matches!(
+            start_at(&client, first, AT),
+            ClaimAcquireOutcome::Acquired(_)
+        ));
+        assert_eq!(holder(&client, second, AT).as_deref(), Some(first));
+    }
+}
+
+/// After the update a machine goes on with the place it took before, and its
+/// name leaves the comment with the first renewal.
+#[test]
+fn a_place_taken_before_the_update_stays_and_loses_the_name() {
+    use gwt_core::public_identity::{marker, owner, remember_this_computer};
+    let marker = marker(&"studio".to_string().try_into().unwrap(), "studio");
+    remember_this_computer("studio:hana".into(), &marker);
+    let client = FakeIssueClient::new();
+    client.seed(snapshot(Vec::new()));
+    let place = |owner: &str, now, until| {
+        keep_queue_place(&client, IssueNumber(42), owner, "random", now, until).unwrap()
+    };
+    place("studio:hana:10", AT, KEPT_UNTIL);
+
+    let now = owner(&marker, 11);
+    assert_eq!(holder(&client, &now, AT), None);
+    assert!(matches!(
+        place(&now, LATER, KEPT_LONGER),
+        QueuePlaceOutcome::Kept(_)
+    ));
+    let comments = client.comments(IssueNumber(42));
+    assert_eq!(comments.len(), 1);
+    assert!(!comments[0].body.contains("studio") && !comments[0].body.contains("hana"));
+    assert_eq!(holder(&client, LAPTOP, LATER), Some(now));
+
+    // An existing Active claim changes only its public owner when renewed.
+    let client = FakeIssueClient::new();
+    let old_owner = "studio:hana:12";
+    let public_owner = owner(&marker, 12);
+    let id = "gwt-auto-improve:423b6a67-0000-4000-8000-000000000042";
+    let old = claim(id, old_owner, AT, KEPT_UNTIL);
+    client.seed(snapshot(vec![comment(100, &old)]));
+
+    for (issue, claim_id, requester) in [
+        (IssueNumber(43), id, old_owner),
+        (IssueNumber(42), "wrong-id", old_owner),
+        (IssueNumber(42), id, "foreign-device:other-user:12"),
+        (IssueNumber(42), id, "studio:hana:13"),
+        (IssueNumber(42), id, public_owner.as_str()),
+    ] {
+        assert!(!matches!(
+            renew_claim_mutation(&client, issue, claim_id, requester, LATER, KEPT_LONGER),
+            Ok(ClaimRenewOutcome::Renewed { .. })
+        ));
+    }
+    assert_eq!(client.comments(IssueNumber(42)), vec![comment(100, &old)]);
+
+    let renew = |now, until| renew_claim_mutation(
+        &client, IssueNumber(42), id, old_owner, now, until
+    );
+    let renewed = renew(LATER, KEPT_LONGER).unwrap();
+    assert!(matches!(renewed, ClaimRenewOutcome::Renewed { claim, .. }
+        if claim.owner == public_owner && claim.comment_id == old.comment_id));
+    let comments = client.comments(IssueNumber(42));
+    assert_eq!(comments.len(), 1);
+    let body = &comments[0].body;
+    for private in ["studio", "hana", "session_id", "feea9832", "feea9832-fixture-session"] {
+        assert!(!body.contains(private));
+    }
+    assert!(matches!(renew(LATER, KEPT_LONGER), Ok(ClaimRenewOutcome::Renewed { .. })));
+    let other_process = owner(&marker, 13);
+    for other in [other_process.as_str(), "studio:hana:13", "foreign-device:other-user:12"] {
+        assert!(matches!(
+            renew_claim_mutation(&client, IssueNumber(42), id, other, LATER, KEPT_LONGER),
+            Ok(ClaimRenewOutcome::NotRenewed { .. })
+        ));
+        assert!(matches!(
+            acquire_claim_mutation(
+                &client, IssueNumber(42), claim("contender", other, LATER, KEPT_LONGER), LATER
+            ),
+            Ok(ClaimAcquireOutcome::Blocked(_))
+        ));
+    }
+    assert_eq!(client.comments(IssueNumber(42)), comments);
+
+    // If the process used a temporary marker, a later lasting marker can still
+    // recognize the exact previous spelling of its own PID.
+    let lasting = gwt_core::public_identity::marker(
+        &"lasting-studio".to_string().try_into().unwrap(), "studio"
+    );
+    remember_this_computer("studio:hana".into(), &lasting);
+    let after_public_expiry = "2026-12-26T19:01:00Z";
+    let later_expiry = "2026-12-26T22:00:00Z";
+    assert!(matches!(
+        renew(after_public_expiry, later_expiry),
+        Ok(ClaimRenewOutcome::Renewed { claim, .. }) if claim.owner == public_owner
+    ));
+    assert!(matches!(
+        release_claim_mutation(&client, IssueNumber(42), id, old_owner),
+        Ok(ClaimReleaseOutcome::Released(_))
+    ));
+    let ended = client.comments(IssueNumber(42));
+    let released = parse_claim_comment(Some(ended[0].id), &ended[0].body).unwrap();
+    assert_eq!(released.status, ClaimStatus::Released);
+    assert_eq!(released.owner, public_owner);
+    assert!(matches!(
+        release_claim_mutation(&client, IssueNumber(42), id, old_owner),
+        Ok(ClaimReleaseOutcome::AlreadyReleased(Some(_)))
+    ));
+    assert!(matches!(
+        renew(LATER, later_expiry),
+        Ok(ClaimRenewOutcome::NotRenewed { .. })
+    ));
+
+    let expired = FakeIssueClient::new();
+    let mut past = old.clone();
+    past.expires_at = LATER.to_string();
+    expired.seed(snapshot(vec![comment(100, &past)]));
+    assert!(matches!(
+        renew_claim_mutation(&expired, IssueNumber(42), id, old_owner, LATER, later_expiry),
+        Ok(ClaimRenewOutcome::NotRenewed { .. })
+    ));
+    assert_eq!(expired.comments(IssueNumber(42)), vec![comment(100, &past)]);
+    let replacement = claim("after-expiry", &other_process, LATER, KEPT_LONGER);
+    assert!(matches!(
+        acquire_claim_mutation(&expired, IssueNumber(42), replacement, LATER),
+        Ok(ClaimAcquireOutcome::Acquired(_))
+    ));
+
+    // Unsupported owner and payload shapes cannot be renewed with their
+    // previous, possibly identifying body fields.
+    for (unsupported_owner, unsupported_id) in [
+        ("elsewhere:former-user:12", id),
+        ("pc-0000000000000001:gwt:feea9832-fixture-session", id),
+        (old_owner, "gwt-auto-improve:feea9832-fixture-session"),
+    ] {
+        let unsupported = FakeIssueClient::new();
+        let legacy = claim(unsupported_id, unsupported_owner, AT, KEPT_UNTIL);
+        unsupported.seed(snapshot(vec![comment(100, &legacy)]));
+        assert!(matches!(
+            renew_claim_mutation(&unsupported, IssueNumber(42), unsupported_id, unsupported_owner, LATER, later_expiry),
+            Ok(ClaimRenewOutcome::NotRenewed { .. })
+        ));
+        assert_eq!(unsupported.comments(IssueNumber(42)), vec![comment(100, &legacy)]);
+    }
+}
+
+#[test]
+fn releasing_an_older_automatic_claim_omits_its_private_owner_and_id() {
+    let old_owner = "old-device:old-account:29";
+    let legacy_id = format!("gwt-auto-improve:{old_owner}:42:{AT}");
+    let opaque_id = "gwt-auto-improve:6f08d5fb-0000-4000-8000-000000000042";
+    for (mutation, claim_id) in [(false, legacy_id.as_str()), (true, legacy_id.as_str()), (true, opaque_id)] {
+        let client = FakeIssueClient::new();
+        let old = claim(claim_id, old_owner, AT, KEPT_UNTIL);
+        client.seed(snapshot(vec![comment(100, &old)]));
+        for other in ["old-device:old-account:30", "elsewhere:account:29"] {
+            assert!(matches!(
+                release_claim_mutation(&client, IssueNumber(42), claim_id, other).unwrap(),
+                ClaimReleaseOutcome::AlreadyReleased(None)
+            ));
+        }
+        assert_eq!(client.comments(IssueNumber(42)), vec![comment(100, &old)]);
+        let release = || {
+            if mutation {
+                release_claim_mutation(&client, IssueNumber(42), claim_id, old_owner).unwrap()
+            } else {
+                release_claim(&client, IssueNumber(42), claim_id, old_owner).unwrap()
+            }
+        };
+        assert!(matches!(release(), ClaimReleaseOutcome::Released(ref claim)
+            if claim.claim_id == claim_id && claim.owner == old_owner));
+        let stored = client.comments(IssueNumber(42));
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, CommentId(100));
+        let body = &stored[0].body;
+        assert!(!body.contains("old-device") && !body.contains("old-account"));
+        let ended = parse_claim_comment(Some(stored[0].id), body).unwrap();
+        assert_eq!(ended.status, ClaimStatus::Released);
+        assert_eq!(
+            ended.claim_id,
+            if claim_id == opaque_id { opaque_id } else { "gwt-terminal:100" }
+        );
+        assert!(matches!(release(), ClaimReleaseOutcome::AlreadyReleased(_)));
+        assert_eq!(client.comments(IssueNumber(42)), stored);
+        assert_eq!(
+            client.call_log().iter().filter(|call| call.starts_with("patch_comment:")).count(),
+            1
+        );
+    }
 }

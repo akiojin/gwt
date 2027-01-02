@@ -3010,7 +3010,12 @@ fn workspace_view_marks_only_the_registered_pm_window() {
     fs::write(
         native_dir.join("native-pm.jsonl"),
         format!(
-            "{}\n",
+            "{}\n{}\n",
+            serde_json::json!({
+                "type":"assistant", "uuid":"working", "sessionId":"native-pm", "cwd":repo,
+                "message":{"role":"assistant","stop_reason":"tool_use",
+                    "content":[{"type":"text","text":"I look at it"}]}
+            }),
             serde_json::json!({
                 "type":"assistant", "uuid":"answer", "sessionId":"native-pm", "cwd":repo,
                 "message":{"role":"assistant","content":[{"type":"text","text":"PM answer"}]}
@@ -5709,6 +5714,10 @@ fn the_pm_is_no_work_and_no_running_agent() {
         let mut session = sample_active_agent_session("tab-1", &window_id);
         session.session_id = format!("{id}-session");
         session.worktree_path = worktree;
+        if id == "task" {
+            insert_test_pane_runtime(&mut runtime, &window_id);
+            runtime.runtimes.get_mut(&window_id).unwrap().status = WindowProcessStatus::Running;
+        }
         runtime.active_agent_sessions.insert(window_id, session);
     }
 

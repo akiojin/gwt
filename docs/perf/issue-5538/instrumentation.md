@@ -45,7 +45,7 @@ tests. Real-provider results and the historical fleet baseline are separate
 artifacts so their workloads and collector versions cannot be confused.
 
 Reproduction uses `cargo build -p gwt --bin gwt --bin gwtd`, followed by
-`pwsh -NoProfile -File scripts/verify-issue-5538.ps1 --headed`. The opt-in
+`pwsh -NoProfile -File scripts/verify-issue-5538.ps1`. The opt-in
 `-Fleet` variant uses eight real builtin Codex agents in disposable Git projects,
 existing Codex authentication in a private temporary home, and at least thirty
 complete collector windows after all eight providers start their fixture

@@ -1,5 +1,4 @@
 use super::{same_path, PmConversationMessage, PmConversationRole};
-use gwt_skills::pm_guidance::REPORTS_ONLY_RESPONSE;
 use serde_json::Value;
 use std::path::Path;
 
@@ -40,6 +39,38 @@ pub(super) fn is_context(text: &str) -> bool {
         .any(|(start, end)| text.starts_with(start) && text.ends_with(end))
 }
 
+/// Whether something was given to the PM here: the words of a person, of gwt
+/// or of the tool. What the PM says next is of a new piece of its work.
+pub(super) fn is_input(value: &Value) -> bool {
+    let payload = &value["payload"];
+    value["type"] == "response_item" && payload["type"] == "message" && payload["role"] == "user"
+}
+
+/// Whether the PM goes on working after these words.
+pub(super) fn goes_on(value: &Value) -> bool {
+    let payload = &value["payload"];
+    payload["phase"] == "commentary" || payload["channel"] == "commentary"
+}
+
+/// What Codex says of a turn that an error ended. No answer comes then, and it
+/// stands only in the record that ends the turn.
+pub(super) fn failure(value: &Value) -> Option<PmConversationMessage> {
+    let payload = &value["payload"];
+    if value["type"] != "event_msg" || payload["type"] != "task_complete" {
+        return None;
+    }
+    let why = payload["error"]["message"].as_str()?.trim();
+    let turn = payload["turn_id"].as_str().or(value["timestamp"].as_str());
+    (!why.is_empty()).then(|| PmConversationMessage {
+        id: format!("failed-{}", turn.unwrap_or_default()),
+        role: PmConversationRole::Assistant,
+        text: format!("Error: {why}"),
+        timestamp: value["timestamp"].as_str().map(str::to_owned),
+        source_key: None,
+        author: None,
+    })
+}
+
 pub(super) fn message(value: &Value) -> Result<Option<PmConversationMessage>, &'static str> {
     let payload = &value["payload"];
     if value["type"] != "response_item" || payload["type"] != "message" {
@@ -78,9 +109,7 @@ pub(super) fn message(value: &Value) -> Result<Option<PmConversationMessage>, &'
         .filter(|text| role != PmConversationRole::User || !is_context(text))
         .collect::<Vec<_>>()
         .join("\n");
-    if text.trim().is_empty()
-        || (role == PmConversationRole::Assistant && text.trim() == REPORTS_ONLY_RESPONSE)
-    {
+    if text.trim().is_empty() {
         return Ok(None);
     }
     let id = payload["id"]

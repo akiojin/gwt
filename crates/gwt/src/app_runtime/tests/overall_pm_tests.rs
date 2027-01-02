@@ -1421,8 +1421,11 @@ fn every_page_hears_what_the_overall_pm_is_doing() {
     let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
     let session = probe.session.as_ref().unwrap().id.clone();
     let pm = |runtime: &mut AppRuntime| {
-        let change = runtime.side_list_change()?;
-        assert_eq!(change.target, DispatchTarget::Hub);
+        let changes = runtime.side_list_change();
+        let mut lists = changes
+            .iter()
+            .filter(|change| change.target == DispatchTarget::Hub);
+        let change = lists.next()?;
         Some(serde_json::to_value(&change.event).unwrap()["pm"].clone())
     };
     assert_eq!(pm(&mut runtime), Some(serde_json::Value::Null));

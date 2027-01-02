@@ -1845,6 +1845,7 @@ mod tests {
                     origin: Some(AccountOrigin::Added),
                     sign_in_identity: None,
                     api_key_end: None,
+                    added_on_phone: None,
                 });
             }
             Ok(())

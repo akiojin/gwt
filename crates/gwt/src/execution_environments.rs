@@ -71,6 +71,25 @@ pub struct Account {
     /// ([`api_key_accounts`]). `None` for an account with a sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_end: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_on_phone: Option<AddedOnPhone>,
+}
+
+/// From which paired phone an account was added, by the name the phone had
+/// then (mobile-remote-access FR-073).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedOnPhone {
+    pub phone: String,
+    pub at: gwt_core::timestamp::UtcTimestamp,
+}
+
+impl AddedOnPhone {
+    pub fn now(phone: &str) -> Self {
+        Self {
+            phone: phone.to_owned(),
+            at: gwt_core::timestamp::UtcTimestamp::now(),
+        }
+    }
 }
 
 impl Account {
@@ -514,6 +533,7 @@ impl Store {
             origin: Some(AccountOrigin::Added),
             sign_in_identity: None,
             api_key_end: None,
+            added_on_phone: None,
         };
         if self.environment_for_tool(&account.tool).is_none() {
             self.environments.push(ExecutionEnvironment {
@@ -1214,6 +1234,7 @@ impl Store {
             origin: None,
             sign_in_identity: None,
             api_key_end: None,
+            added_on_phone: None,
         };
         let slot = self.slot_of_a_new_sign_in(tool);
         self.accounts.insert(slot, account);
@@ -1875,6 +1896,18 @@ pub fn enroll_pool_account(tool: &str) -> io::Result<Account> {
     mutate(|store| store.add_pool_account(&tool)).map(|(_, account)| account)
 }
 
+/// Keep with the account that it came from the phone of that name.
+pub fn note_phone(account_id: &str, phone: &str) -> io::Result<Account> {
+    mutate(|store| {
+        let mut accounts = store.accounts.iter_mut();
+        let account = accounts.find(|account| account.id == account_id);
+        let account = account.ok_or_else(|| io::Error::other("Account not found."))?;
+        account.added_on_phone = Some(AddedOnPhone::now(phone));
+        Ok(account.clone())
+    })
+    .map(|(_, account)| account)
+}
+
 /// The account to open the sign-in of. The one of a tool that keeps a single
 /// account is signed out first, so that the next one can be another
 /// (tools-and-accounts FR-048).
@@ -1912,7 +1945,12 @@ pub fn note_sign_in(tool: &str) {
     }
 }
 
-pub fn save_copilot_account(account_id: Option<&str>, login: &str, token: &str) -> io::Result<()> {
+/// Returns the id of the account it added, or nothing for one that was here.
+pub fn save_copilot_account(
+    account_id: Option<&str>,
+    login: &str,
+    token: &str,
+) -> io::Result<Option<String>> {
     if let Some(refusal) = Store::pool_add_refusal("gh") {
         return Err(refusal.into());
     }
@@ -1935,7 +1973,7 @@ fn save_verified_copilot_account(
     token: &str,
     save_token: impl FnOnce(&str, &str, bool) -> io::Result<()>,
     remove_token: impl FnOnce(&str),
-) -> io::Result<()> {
+) -> io::Result<Option<String>> {
     let mut created = None;
     let result = mutate(|store| {
         if let Some(id) = account_id {
@@ -1977,15 +2015,13 @@ fn save_verified_copilot_account(
             .sign_in_identity = Some(identity.to_owned());
         Ok(())
     });
-    if result.is_err() {
-        if let Some((id, saved)) = created {
-            if saved {
-                remove_token(&id);
-            }
-            let _ = crate::account_homes::remove("gh", &id);
+    if let (Err(_), Some((id, saved))) = (&result, &created) {
+        if *saved {
+            remove_token(id);
         }
+        let _ = crate::account_homes::remove("gh", id);
     }
-    result.map(|_| ())
+    result.map(|_| created.map(|(id, _)| id))
 }
 
 pub(crate) fn adopt_default_accounts(tools: &[&str]) -> io::Result<Store> {
@@ -2724,6 +2760,7 @@ mod tests {
                 origin: None,
                 sign_in_identity: None,
                 api_key_end: None,
+                added_on_phone: None,
             });
         }
     }

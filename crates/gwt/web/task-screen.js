@@ -1,5 +1,6 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createTaskConversation } from "./task-conversation.js";
+import { createSite, recordOf, siteOf } from "./site-work.js";
 import { createTaskAnswers, waitsForChecks } from "./task-answers.js";
 import { uploadAttachmentFile } from "./attachment-upload.js";
 import { OUT_OF_QUEUE, decidedOf, notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
@@ -9,28 +10,14 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 // What the task itself is doing, in the words of the Tasks list. One agent at
 // work says it better, so its own state stands there until the task needs a
 // person (FR-067). Nothing for an agent without an issue, which is its own task.
-const inWords = (state, group) => ({ state, stateLabel: TASK_GROUPS[group].label });
 function stateOf(task) {
-  const { sessions, failure } = task, working = sessions.filter(session => session.running);
   if (task.number === null) return null;
-  // The window of an agent stays open after the merge, and holds no work.
-  if (task.finished && working.every(session => session.state === "idle")) return task.ownChecks ? inWords("waiting", "needs") : inWords("done", "done");
-  if (task.question || task.ownChecks || task.asked === "waiting") return inWords("waiting", "needs");
-  // Only what the person answers needs them: at a usage limit gwt goes on by itself.
-  if (working.some(session => session.state === "waiting")) {
-    if (task.asked === null) return inWords("waiting", "needs");
-    if (task.asked === "paused") return inWords("stopped", "stopped");
-    if (task.asked === "error" && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("error", "error");
-  }
-  // Nothing goes on with it any more, whatever it once ended with.
-  if (failure && !working.length && task.asked === "stopped") return { state: "stopped", stateLabel: "Stopped" };
-  // gwt gave it up. Until a question is there, the Project Manager looks at it.
-  if (failure?.held && !working.some(session => ["running", "starting"].includes(session.state))) return inWords("stopped", "stopped");
-  if (working.length) return sessions.length > 1 ? inWords("running", "active") : null;
-  if (failure) return inWords("error", "error");
-  if (task.stop?.state === "stopped") return { state: "stopped", stateLabel: "Stopped" };
-  if (task.position) return { state: "queued", stateLabel: `${TASK_GROUPS.queued.label} · ${task.position}` };
-  return task.stuck ? inWords("stopped", "stopped") : null;
+  const { group, halted } = task.standing, { label } = TASK_GROUPS[group];
+  if (halted) return { state: "stopped", stateLabel: "Stopped" };
+  if (group === "queued") return { state: "queued", stateLabel: task.position ? `${label} · ${task.position}` : label };
+  // One agent at work says it better.
+  if (group === "backlog" || group === "active" && task.sessions.length < 2) return null;
+  return { state: TASK_GROUPS[group].mark, stateLabel: label };
 }
 
 // The screen of one task on a project's page (task-conversation-screen). It
@@ -227,9 +214,18 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   // Putting a stopped task back can be refused as well.
   const withRefusal = (stop, number) => stop?.state === "stopped" && queueing.number === number && queueing.error ? { ...stop, error: queueing.error } : stop;
   const taskFor = (number, { title, loneWindow } = {}) => taskOf(number, { ...read(), title, loneWindow });
+  const follows = createSite();
+  // The lights are on in what was finished today, or a moment ago.
+  const wasToday = at => !at || new Date(at).toDateString() === new Date().toDateString();
+  function siteNow(task) {
+    const { status, statusObserved = true, showsSite = true } = read(), state = (stateOf(task) ?? task.sessions[0])?.state;
+    return showsSite && follows.follow(siteOf(task, { state, record: recordOf(status ?? undefined, rowOf(task.number), task.number),
+      issue: { labels: rowOf(task.number)?.issue?.labels ?? [] }, town: read().town ?? null, lit: wasToday(read().finishedTaskOf?.(task.number)?.landed_at) }), statusObserved);
+  }
   const draw = () => {
     const { number, loneWindow, title, shown } = place.read();
-    if (!shown || (number ?? loneWindow) === null) return;
+    // What happens while nobody looks is not told afterwards.
+    if (!shown || (number ?? loneWindow) === null) { follows.follow(null); return; }
     const found = withTokens(taskFor(number, { title, loneWindow }), number !== null && used.number === number ? used : null);
     // What an agent without an issue said stays when its window is closed.
     if (loneWindow && !found.sessions.length && !found.failure) return;
@@ -241,7 +237,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       answers: notes.answers.filter(({ id }) => id !== notes.said?.id), sessions: found.sessions.map(session => ({ ...session, paused: pausedOf(session, notes.paused) })), question: notes.question, answered: notes.said } : {}),
       // The question stands in the conversation itself; answering it is what helps.
       ...(found.failure?.held && notes.number === number && notes.question ? { failure: null } : {}), ...(number ? { stop: withRefusal(stopFor(found), number) } : {}) };
-    talk.show({ ...task, status: stateOf(task) });
+    talk.show({ ...task, status: stateOf(task), site: siteNow(task) });
     const session = task.sessions.find(({ windowId }) => windowId && windowId === wanted);
     wanted = null;
     if (session) talk.actions.select(session.id, onTerminal ? "terminal" : "conversation");

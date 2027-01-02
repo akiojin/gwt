@@ -46,6 +46,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createProviderUsageSurface } from "/provider-usage-surface.js";
       import { createAgentTools } from "/agent-tools.js";
       import { createExecutionEnvironments } from "/execution-environments.js";
+      import { terminalText } from "/login-text.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createFinishedWork } from "/finished-work.js";
       import { createProjectRequests } from "/project-requests.js";
@@ -1033,7 +1034,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
         // These explicit writes belong to this live connection.
         // Never replay an unacknowledged write after reconnect.
-        if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
+        if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "save_api_key_account", "model_server", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login", "start_github_sign_in"].includes(message.kind) ||
             ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "repair_project_record", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "load_task_tokens", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "answer_agent_question", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" ||
@@ -1123,7 +1124,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
         onStagedChange: () => releaseNotesWindow.refreshStaged(),
         showLog: () => openMachineLog(),
-        findTask: windowId => appChrome.taskInWindow(windowId),
+        findTask: (windowId, projectKey, issue) => appChrome.taskInWindow(windowId)
+          ?? (issue ? appChrome.taskOf(projectKey, issue) : null),
+        ownProject: () => routeProjectKey,
+        // On a phone the corner belongs to the conversation; what an update
+        // says stands under More.
+        showNotice: !window.gwtPhone,
+        phone: Boolean(window.gwtPhone),
         openTask: task => openWaitingTask(task),
       });
 
@@ -1134,6 +1141,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         overviewModel: updateCtaController.overviewModel,
         overviewActions: updateCtaController.overviewActions,
         getVersions: () => versionState,
+        phone: Boolean(window.gwtPhone),
         beginUpdateDownloading: (version) =>
           updateCtaController.beginDownloadingFor(version),
       });
@@ -1363,6 +1371,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         socketReceiveDispatcher?.dispose?.();
         socketReceiveDispatcherGeneration += 1;
         const ownGeneration = socketReceiveDispatcherGeneration;
+        schedulerModel.update(model => ({ ...model, standings: null, standingsGap: false }));
         socketReceiveDispatcher = createSocketReceiveDispatcher({
           receive: (event) => {
             if (ownGeneration !== socketReceiveDispatcherGeneration) {
@@ -3784,6 +3793,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applySchedulerStatus: applyKnowledgeSchedulerStatus,
         applyRepositoryLabels,
         applySchedulerInbox: applyKnowledgeSchedulerInbox,
+        applyTaskStandings,
+        standingOfTask,
         applyPmDecisions,
         applyPmReviewAttention,
         scheduleSchedulerProjectionRefresh,
@@ -3811,6 +3822,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openLoneAgent: id => openTask({ windowId: id }),
         taskStop: number => readTaskStop(number),
         taskReplies: taskReplyModel, projectKey: routeProjectKey,
+        showsWorkers: () => showsSite,
+        commitsOf: id => worksTelemetryModel.read().by_window?.[id]?.ahead_of_base ?? null,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
         agentAccountChoice: id => worksTelemetryModel.read().by_window?.[id]?.account_choice,
@@ -3903,6 +3916,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         },
         formatTime: formatObservedTime,
         formatResume: formatClockTime,
+      });
+      schedulerModel.subscribe(model => model.standingsGap, gap => {
+        if (gap && socketProjectKey) connectSocket(true);
       });
       schedulerModel.subscribe(model => model.status, status =>
         updateCtaController.handleSchedulerStatus(status));
@@ -5257,6 +5273,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             applyKnowledgeSchedulerInbox(event.items);
             scheduleSchedulerProjectionRefresh();
             break;
+          case "task_standings":
+            applyTaskStandings(event);
+            break;
           case "issue_monitor_launch_failed":
             scheduleSchedulerProjectionRefresh();
             break;
@@ -5290,7 +5309,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "window_state":
             terminalStatusModel.update(() => ({
-              kind: event.kind, id: event.window_id, status: event.state,
+              kind: event.kind, id: event.window_id, status: event.state, detail: event.detail,
             }));
             break;
           case "project_index_status":
@@ -5853,6 +5872,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           dispose: () => { input.dispose(); terminal.dispose(); },
         };
       }
+      // A phone shows what the sign-in says as text, out of a terminal that
+      // is never on the page.
+      function openLoginText(onText) {
+        const terminal = new Terminal({ cols: 1000, rows: 24, scrollback: 500 });
+        return {
+          appendOutput: data => writeTerminal(terminal, decodeBase64(data), () => onText(terminalText(terminal.buffer.active))),
+          dispose: () => terminal.dispose(),
+        };
+      }
       const projectsFolder = createProjectsFolder({ send,
         chooseFolder: () => chooseFolder((path, message) => projectsFolder.folderChosen(path, message)) });
       // Issue #7648: Execution environments is the one screen that shows
@@ -5862,7 +5890,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
-        openLoginTerminal,
+        openLoginTerminal, openLoginText, phone: window.gwtPhone,
         onSetUsageCollection: (provider, enabled) => {
           if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
         },
@@ -5942,15 +5970,17 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       const setSpecsHost = hostedScreen(projectSpecs.element, shown => { if (shown) projectSpecs.reload(); });
       // task-conversation-screen: one task, its conversation first.
+      // `?site=off` shows the page without the figures, to compare its load.
+      const showsSite = new URLSearchParams(window.location.search).get("site") !== "off";
       const readTaskSources = () => ({
         projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
         roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
-        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
+        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status, statusObserved: schedulerModel.read().statusObserved,
         themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         // Known once the Tasks screen has read its finished tasks; nothing is read for it.
-        askedOf: appChrome.taskAsked.of,
+        standingOf: standingOfTask, town: appChrome.taskAsked.town(),
         finishedTaskOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number),
-        toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
+        showsSite, toolName: knownToolName, githubStop: githubStopOf(chatNotices.store.read()),
       });
       readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({
