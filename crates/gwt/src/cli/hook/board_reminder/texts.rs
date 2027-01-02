@@ -240,15 +240,16 @@ pub(super) fn progress_summary_reminder(stale: bool, stop: bool) -> &'static str
 
 pub(super) const NO_RECENT_POSTS_LINE: &str = "- (no recent posts from other Agents)\n";
 
-/// Format the narrative-output language directive appended to agent-facing
+/// Format the language directive appended to agent-facing
 /// reminders (SessionStart / UserPromptSubmit). Stop reminders are
-/// user-facing and do not receive this directive.
+/// user-facing and do not receive this directive. It is short because the
+/// start of a session has room for little (event_dispatcher `SHOWN_CHARS`).
 ///
 /// SPEC-1933 FR-010 / SC-003.
 pub(super) fn format_language_directive(lang: &str) -> String {
     format!(
-        "\n**Use language: {}** for narrative outputs (Board post bodies and Work summaries; \
-gwtd subcommands, flags, and code examples stay English).\n",
+        "\n**Use language: {}** in replies, questions, reports and narrative outputs (Board, Work summaries) \
+unless asked otherwise; gwtd and code: English.\n",
         narrative_language_tag(lang)
     )
 }
